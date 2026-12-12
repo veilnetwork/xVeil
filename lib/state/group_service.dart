@@ -683,12 +683,15 @@ typedef _DevicePostScope = ({
   bool Function() isCurrent,
 });
 
+enum _PresentationWrite { edit, seed }
+
 typedef _QueuedDevicePost = ({
   DeviceSyncEvent event,
   MediaObject? attachment,
   Completer<bool> done,
   bool queueReplication,
   _DevicePostScope? scope,
+  _PresentationWrite? presentation,
 });
 
 /// Voice access and both epochs from the same folded group data.
@@ -23406,6 +23409,35 @@ class GroupService implements ArchiveGroups {
   Future<bool> postDeviceEvent(DeviceSyncEvent e, {MediaObject? attachment}) =>
       _queueDeviceEvents([(event: e, attachment: attachment)]).single;
 
+  /// Order a local UI preference against the current admitted value of that
+  /// key. Startup backfill may seed a missing key but cannot replace a row
+  /// that arrived while the bridge was reading preferences.
+  Future<bool> postPresentationSetting(
+    String key,
+    String value, {
+    bool onlyIfMissing = false,
+  }) {
+    if (!DevicePreferenceChange.presentationKeys.contains(key)) {
+      throw ArgumentError.value(key, 'key', 'not a presentation preference');
+    }
+    return _queueDeviceEvents(
+      [
+        (
+          event: DeviceSyncEvent(
+            kind: DeviceSyncKind.settingSet,
+            key: key,
+            tsMs: 0,
+            payload: {'v': value},
+          ),
+          attachment: null,
+        ),
+      ],
+      presentation: onlyIfMissing
+          ? _PresentationWrite.seed
+          : _PresentationWrite.edit,
+    ).single;
+  }
+
   Future<void>? _identityDocumentPost;
 
   /// Publish only the stored document acknowledged by this running node.
@@ -23487,6 +23519,7 @@ class GroupService implements ArchiveGroups {
     List<({DeviceSyncEvent event, MediaObject? attachment})> events, {
     bool queueReplication = false,
     _DevicePostScope? scope,
+    _PresentationWrite? presentation,
   }) {
     if (events.length > kDevicePostBatch) {
       throw ArgumentError.value(events.length, 'events', 'device post batch exceeds limit');
@@ -23501,7 +23534,7 @@ class GroupService implements ArchiveGroups {
     if (_disposed) return [for (final _ in events) Future.value(false)];
     final pending = <Future<bool>>[];
     for (final item in events) {
-      _deviceOutgoingCtl.add(item.event);
+      if (presentation == null) _deviceOutgoingCtl.add(item.event);
       final done = Completer<bool>();
       _devicePostQueue.add((
         event: item.event,
@@ -23509,6 +23542,7 @@ class GroupService implements ArchiveGroups {
         done: done,
         queueReplication: queueReplication,
         scope: scope,
+        presentation: presentation,
       ));
       pending.add(done.future);
     }
@@ -23600,16 +23634,53 @@ class GroupService implements ArchiveGroups {
     // readers must not publish a row whose final batch save can still fail.
     final draft = _DevicePostWorkingBundle(start);
     final results = <bool>[];
+    List<DeviceSyncEvent>? presentationEvents;
     for (final item in batch) {
-      results.add(
-        await _postMessage(
-          gid,
-          item.event.toBody(),
-          attachment: item.attachment,
-          broadcast: false,
-          deviceBatch: draft,
-        ),
+      var event = item.event;
+      if (item.presentation != null) {
+        final rows = await _messagesOfBundle(
+          draft.bundle,
+          applyLocalRetention: false,
+        );
+        final now = _clockNowMs();
+        int? floor;
+        var exists = false;
+        for (final row in rows) {
+          final prior = DeviceSyncEvent.fromBody(row.body);
+          if (prior == null ||
+              prior.kind != DeviceSyncKind.settingSet ||
+              prior.key != event.key) {
+            continue;
+          }
+          exists = true;
+          if (deviceSyncEffectiveAt(prior, now)) {
+            floor = max(floor ?? prior.tsMs, prior.tsMs);
+          }
+        }
+        if (exists && item.presentation == _PresentationWrite.seed) {
+          results.add(true);
+          continue;
+        }
+        event = DeviceSyncEvent(
+          kind: event.kind,
+          key: event.key,
+          // A winner exactly at the skew limit needs one more millisecond.
+          // Persist the edit so normal deferred replay can apply it.
+          tsMs: floor == null ? now : max(now, floor + 1),
+          payload: event.payload,
+        );
+      }
+      final posted = await _postMessage(
+        gid,
+        event.toBody(),
+        attachment: item.attachment,
+        broadcast: false,
+        deviceBatch: draft,
       );
+      results.add(posted);
+      if (posted && item.presentation != null) {
+        (presentationEvents ??= []).add(event);
+      }
     }
     final proposed = draft.bundle;
     if (scope?.isCurrent() == false) return List.filled(batch.length, false);
@@ -23674,6 +23745,11 @@ class GroupService implements ArchiveGroups {
       for (final m in working.messages)
         if (!before.contains(m.ref)) m,
     ];
+    if (!_disposed && presentationEvents != null) {
+      for (final event in presentationEvents) {
+        _deviceOutgoingCtl.add(event);
+      }
+    }
     // _save also shares complete snapshots when it learns epoch keys. Defer
     // that independent sender along with the ordinary delta: an intermediate
     // committed bundle may still need expiry removal or physical cleanup.

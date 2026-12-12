@@ -30,6 +30,7 @@ import '../domain/call_log.dart';
 import '../domain/chat.dart'
     show ContactStatus, NotificationMuteMode, SignaturePolicy;
 import '../domain/device_history_ask.dart';
+import '../domain/device_preference_causality.dart';
 import '../domain/device_sync.dart';
 import '../domain/clear_policy.dart';
 import '../domain/disappearing_messages.dart' show DisappearingSetting;
@@ -291,6 +292,14 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
         await svc.deviceSyncState(),
       );
       for (final entry in missing.entries) {
+        if (DevicePreferenceChange.presentationKeys.contains(entry.key)) {
+          await svc.postPresentationSetting(
+            entry.key,
+            entry.value,
+            onlyIfMissing: true,
+          );
+          continue;
+        }
         await svc.postDeviceEvent(
           DeviceSyncEvent(
             kind: DeviceSyncKind.settingSet,
@@ -465,6 +474,10 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
   contactPublisher.start();
   prefsPublisher.start();
   hub.onLocalSet = (key, value) {
+    if (DevicePreferenceChange.presentationKeys.contains(key)) {
+      tasks.start(() => svc.postPresentationSetting(key, value));
+      return;
+    }
     tasks.start(
       () => svc.postDeviceEvent(
         DeviceSyncEvent(
@@ -1372,7 +1385,8 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
   // [deviceSyncOwnEventRidesGate] for why the gate must hear of it.
   final ownSub = svc.deviceOutgoing.listen((e) {
     // Consent has a durable storage floor already. This stream is emitted
-    // BEFORE the group commit, so it must not persist an uncommitted floor.
+    // before the group commit for contact updates, so it must not persist
+    // an uncommitted floor.
     // Boot replay and verified incoming events still apply committed rows.
     if (e.kind == DeviceSyncKind.contactUp && e.key.startsWith('s:')) return;
     if (deviceSyncOwnEventRidesGate(e.kind)) {

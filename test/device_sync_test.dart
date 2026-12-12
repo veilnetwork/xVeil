@@ -219,6 +219,39 @@ void main() {
     expect(applied, ['dark', 'light']);
   });
 
+  test('a corrected clock lets the live presentation slot follow the fold',
+      () async {
+    const base = 1700000000000;
+    final fast = base + const Duration(hours: 1).inMilliseconds;
+    var now = fast;
+    final deferred = <DeviceSyncEvent>[];
+    final gate = DeviceSyncApplyGate(
+      nowMs: () => now,
+      onClockDeferred: deferred.add,
+    );
+    final applied = <DeviceSyncEvent>[];
+    bool offer(DeviceSyncEvent e) =>
+        gate.offer(e, () => () async => applied.add(e));
+    final newLocale = ev(DeviceSyncKind.settingSet, 'locale', base);
+    final futureLocale = ev(DeviceSyncKind.settingSet, 'locale', fast);
+    const policy = 'signature_policy';
+    expect(offer(futureLocale), isTrue);
+    expect(offer(ev(DeviceSyncKind.settingSet, policy, fast)), isTrue);
+    await gate.settle();
+    now = base;
+    expect(offer(newLocale), isTrue);
+    expect(deferred, [futureLocale]);
+    expect(offer(futureLocale), isFalse);
+    expect(offer(ev(DeviceSyncKind.settingSet, policy, base)), isFalse);
+    await gate.settle();
+    expect(applied.last, same(newLocale));
+    now = fast;
+    expect(offer(futureLocale), isTrue);
+    await gate.settle();
+    expect(applied.last, same(futureLocale));
+    await gate.close();
+  });
+
   test('a queued ordinary write is deferred after a wall-clock correction', () async {
     const base = 1700000000000;
     var now = base;

@@ -15378,6 +15378,79 @@ void main() {
   });
 
   test(
+    'presentation edits use the current key after a calendar rollback',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+      final twoMinutes = const Duration(minutes: 2).inMilliseconds;
+      final oneYear = const Duration(days: 365).inMilliseconds;
+      var wall = base + twoMinutes;
+      final service = GroupService(storage, _FakeSigner(owner))
+        ..debugWallClockMs = () => wall;
+      addTearDown(service.dispose);
+      expect(await service.linkDevice(bob, sovereign: sovereign), isTrue);
+      final outgoing = <DeviceSyncEvent>[];
+      final subscription = service.deviceOutgoing.listen(outgoing.add);
+      addTearDown(subscription.cancel);
+
+      expect(await service.postPresentationSetting('locale', 'ru'), isTrue);
+      wall = base + oneYear;
+      expect(await service.postPresentationSetting('locale', 'de'), isTrue);
+      wall = base;
+      expect(
+        await Future.wait([
+          service.postPresentationSetting('locale', 'fr'),
+          service.postPresentationSetting('locale', 'en'),
+          service.postPresentationSetting('show_reactions', '0'),
+          service.postPresentationSetting('locale', 'it', onlyIfMissing: true),
+        ]),
+        everyElement(isTrue),
+      );
+      final folded = await service.deviceSyncState();
+      final locale = folded[(DeviceSyncKind.settingSet, 'locale')];
+      expect(locale?.payload['v'], 'en');
+      expect(locale?.tsMs, base + twoMinutes + 2);
+      expect(
+        folded[(DeviceSyncKind.settingSet, 'show_reactions')]?.tsMs,
+        base,
+      );
+      expect(
+        outgoing
+            .where((event) => event.key == 'locale')
+            .map((event) => event.payload['v']),
+        ['ru', 'de', 'fr', 'en'],
+      );
+      final edge = base + kDeviceSyncClockSkew.inMilliseconds;
+      expect(
+        await service.postDeviceEvent(DeviceSyncEvent(
+          kind: DeviceSyncKind.settingSet,
+          key: 'show_reactions',
+          tsMs: edge,
+          payload: const {'v': '0'},
+        )),
+        isTrue,
+      );
+      expect(await service.postPresentationSetting('show_reactions', '1'), isTrue);
+      Future<Object?> reactions() async =>
+          (await service.deviceSyncState())[
+            (DeviceSyncKind.settingSet, 'show_reactions')
+          ]?.payload['v'];
+      expect(await reactions(), '0');
+      wall += 1;
+      expect(await reactions(), '1');
+      wall = base + oneYear;
+      expect(
+        (await service.deviceSyncState())[(DeviceSyncKind.settingSet, 'locale')]
+            ?.payload['v'],
+        'de',
+        reason: 'the retained future row becomes effective at its normal time',
+      );
+    },
+  );
+
+  test(
     'draft logical preferences project only admitted device journal rows',
     () async {
       final storage = FakeHvContainer().storage();

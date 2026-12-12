@@ -8,6 +8,7 @@ import 'dart:convert';
 
 import '../core/ids.dart';
 import 'chat.dart' show isAcceptableWireSeq;
+import 'device_preference_causality.dart' show DevicePreferenceChange;
 import 'disappearing_messages.dart';
 import 'inline_custom_emoji.dart';
 import 'message_edit.dart';
@@ -620,13 +621,23 @@ class DeviceSyncApplyGate {
   /// Returns whether the work was accepted.
   bool offer(DeviceSyncEvent event, Future<void> Function()? Function() plan) {
     if (_closed) return false;
-    if (!deviceSyncEffectiveAt(event, _now())) {
+    final now = _now();
+    if (!deviceSyncEffectiveAt(event, now)) {
       onClockDeferred?.call(event);
       return false;
     }
     final slot = slotOf(event);
     final applied = _applied[slot];
-    if (applied != null && !isNewerDeviceSync(event, applied)) return false;
+    if (applied != null && !isNewerDeviceSync(event, applied)) {
+      // A corrected clock can move the previous UI value out of the
+      // effective fold. Let the live view follow the journal in that case.
+      if (event.kind != DeviceSyncKind.settingSet ||
+          !DevicePreferenceChange.presentationKeys.contains(event.key) ||
+          deviceSyncEffectiveAt(applied, now)) {
+        return false;
+      }
+      onClockDeferred?.call(applied);
+    }
     final run = plan();
     if (run == null) return false;
     _applied[slot] = event;

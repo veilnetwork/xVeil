@@ -407,10 +407,10 @@ void main() {
     final sent = <(String, String)>[];
     hub.onLocalSet = (k, v) => sent.add((k, v));
 
-    // A registered applier that itself calls notifyLocalSet — exactly what a
-    // real controller's set() does. The _applying guard must swallow it.
+    final continueIncoming = Completer<void>();
     final applied = <String>[];
     hub.register(kSyncShowReactions, (v) async {
+      await continueIncoming.future;
       applied.add(v);
       hub.notifyLocalSet(kSyncShowReactions, v);
     });
@@ -418,9 +418,17 @@ void main() {
     hub.notifyLocalSet(kSyncShowReactions, '0');
     expect(sent, [(kSyncShowReactions, '0')]);
 
-    expect(await hub.applyIncoming(kSyncShowReactions, '1'), isTrue);
+    final incoming = hub.applyIncoming(kSyncShowReactions, '1');
+    hub.notifyLocalSet(kSyncShowReactions, '0');
+    hub.notifyLocalSet(kSyncLocale, 'en');
+    continueIncoming.complete();
+    expect(await incoming, isTrue);
     expect(applied, ['1']);
-    expect(sent.length, 1, reason: 'an applied value must not echo back');
+    expect(sent, [
+      (kSyncShowReactions, '0'),
+      (kSyncShowReactions, '0'),
+      (kSyncLocale, 'en'),
+    ]);
 
     expect(
       await hub.applyIncoming('close_to_tray', '1'),
