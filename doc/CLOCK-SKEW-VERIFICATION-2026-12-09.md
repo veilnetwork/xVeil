@@ -2727,3 +2727,22 @@ and call-signaling stand passed at all 14 injected application-calendar
 offsets in 67 seconds. Both embedded nodes shut down, and all three test
 relay PIDs exited. The OS clock was not changed; there was no production
 deployment or release.
+
+### Count elapsed downtime when restoring a DHT value snapshot
+
+Periodic and shutdown snapshots now capture a sleep-inclusive uptime
+reading alongside the entry ages, with a local digest of the boot
+identifier. The v2 file carries one optional observation for the entire
+snapshot. On restore within the same OS boot, a matching non-regressing
+reading adds the elapsed full seconds since capture. Entries that reach
+the existing cache TTL are discarded before admission. Without continuity,
+the saved age remains the estimate. Older v2 files use that same fallback.
+The existing base64 JSON reader handles both file variants. Both writing
+paths capture the snapshot on a blocking worker, and the optional clock
+record adds constant storage without a per-entry allocation.
+
+Veil `535f3760f58d8d096d6f43f54d0435e4769c66f6` passed 242 RocksDB-enabled DHT library tests and six
+runtime persistence tests. Coverage includes the saved-age fallback,
+same-boot TTL crossing, a real file written and reopened on macOS, wrong
+schema rejection, and reading a v2 file without a clock record. The
+existing native stand binaries still correspond to the earlier pin.
