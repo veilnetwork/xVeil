@@ -16081,7 +16081,9 @@ void main() {
     'causal device manifest requires compatible seals from the whole roster',
     () async {
       final primaryStore = FakeHvContainer().storage();
-      final secondaryStore = FakeHvContainer().storage();
+      final secondaryStore = _AdoptionCredentialWriteFault(
+        FakeHvContainer().passwordOpener,
+      );
       final legacyStore = FakeHvContainer().storage();
       for (final storage in [primaryStore, secondaryStore, legacyStore]) {
         await storage.open(password: 'pw', createIfMissing: true);
@@ -16103,6 +16105,12 @@ void main() {
       for (final service in [primary, secondary, legacy]) {
         addTearDown(service.dispose);
       }
+      final oldCredential = Uint8List.fromList(List.filled(48, 1));
+      final newCredential = Uint8List.fromList(List.filled(48, 2));
+      await primaryStore.storeFile(
+        GroupService.kSovereignBundleSetting,
+        oldCredential,
+      );
       expect(await primary.linkDevice(bob, sovereign: sovereign), isTrue);
       final source = NodeId.fromHex((await primary.deviceGroupIdHex())!);
       Future<String> snapshot(GroupService service, NodeId gid) async =>
@@ -16168,7 +16176,14 @@ void main() {
         await primary.ingestSnapshot(await snapshot(secondary, source)),
         isTrue,
       );
+      await primaryStore.storeFile(
+        GroupService.kSovereignBundleSetting,
+        newCredential,
+      );
       final candidate = (await primary.prepareDraftCausalDeviceGroup(
+        sovereign,
+      ))!;
+      final competing = (await primary.prepareDraftCausalDeviceGroup(
         sovereign,
       ))!;
       expect(candidate, isNot(source));
@@ -16177,6 +16192,10 @@ void main() {
       expect(
         (await primary.load(candidate))!.manifest.version,
         SpaceManifest.causalDeviceVersion,
+      );
+      expect(
+        (await primary.load(candidate))!.manifest.previousDeviceGroup,
+        source,
       );
       expect(await legacy.ingestSnapshot(wire), isFalse);
       expect(await legacy.deviceGroupIdHex(), source.hex);
@@ -16192,9 +16211,45 @@ void main() {
         await secondary.ingestSnapshot(jsonEncode(withDowngrade)),
         isFalse,
       );
+      manifest['v'] = SpaceManifest.causalDeviceVersion;
+      manifest['prevDeviceGroup'] = carol.hex;
+      expect(
+        await secondary.ingestSnapshot(jsonEncode(withDowngrade)),
+        isFalse,
+      );
 
       expect(await secondary.ingestSnapshot(wire), isTrue);
+      expect(
+        await secondary.ingestSnapshot(await snapshot(primary, competing)),
+        isTrue,
+      );
+      secondaryStore.rejectGroupPointer = true;
+      await expectLater(
+        secondary.adoptDeviceGroup(candidate),
+        throwsStateError,
+      );
+      expect(await secondary.deviceGroupIdHex(), source.hex);
+      expect(await secondary.localSovereignBundle(), oldCredential);
+      secondaryStore.rejectGroupPointer = false;
+      secondaryStore.loseAtomicReply = true;
+      await expectLater(
+        secondary.adoptDeviceGroup(candidate),
+        throwsStateError,
+      );
+      expect(await secondary.deviceGroupIdHex(), candidate.hex);
+      expect(await secondaryStore.getSetting('devices.gid'), source.hex);
+      expect(await secondary.localSovereignBundle(), newCredential);
       expect(await secondary.adoptDeviceGroup(candidate), isTrue);
+      expect(await secondary.adoptDeviceGroup(source), isFalse);
+      expect(await secondary.adoptDeviceGroup(competing), isFalse);
+
+      final reopened = GroupService(secondaryStore, _FakeSigner(bob));
+      addTearDown(reopened.dispose);
+      expect(await reopened.deviceGroupIdHex(), candidate.hex);
+      expect(await reopened.localSovereignBundle(), newCredential);
+      expect(await reopened.load(candidate), isNull);
+      expect(await reopened.clearStaleDeviceGroupPointer(), isFalse);
+      expect(await reopened.adoptDeviceGroup(source), isFalse);
       expect(await secondary.postPresentationSetting('locale', 'de'), isFalse);
       final legacyEdit = DeviceSyncEvent(
         kind: DeviceSyncKind.settingSet,

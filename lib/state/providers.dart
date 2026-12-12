@@ -284,7 +284,7 @@ final identityRecoveryProvider =
           if (read.corrupt) throw const IdentityMaterialUnavailable();
           kind = material.sovereignCredentialKindOf(read.bundle);
           if (kind == null) {
-            final gid = await storage.getSetting('devices.gid');
+            final gid = await GroupService.storedDeviceGroupId(storage);
             if (gid != null && gid.isNotEmpty) {
               // The active group's credential may be its only surviving copy.
               // Do not declare it absent before that group can be read.

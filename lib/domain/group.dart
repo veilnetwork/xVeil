@@ -71,6 +71,7 @@ class SpaceManifest {
     this.version = 1,
     this.kind,
     this.signatureAlgorithm,
+    this.previousDeviceGroup,
     this.sovereignBundleHash,
     this.description,
     this.avatarContentId,
@@ -122,6 +123,9 @@ class SpaceManifest {
   final String? kind;
   final String? signatureAlgorithm;
 
+  /// Signed predecessor of a causal device registry.
+  final NodeId? previousDeviceGroup;
+
   /// Optional immutable genesis profile. Later changes are signed control-log
   /// entries rather than manifest rewrites.
   final String? description;
@@ -160,6 +164,9 @@ class SpaceManifest {
 
   bool get isSovereignDevice =>
       (version == sovereignDeviceVersion || version == causalDeviceVersion) &&
+      (version == causalDeviceVersion
+          ? previousDeviceGroup != null && previousDeviceGroup != groupId
+          : previousDeviceGroup == null) &&
       kind == sovereignDeviceKind &&
       signatureAlgorithm != null &&
       signature.isNotEmpty;
@@ -175,6 +182,8 @@ class SpaceManifest {
         'name': name,
         'ts': createdAtMs,
         if (signatureAlgorithm != null) 'alg': signatureAlgorithm,
+        if (previousDeviceGroup != null)
+          'prevDeviceGroup': previousDeviceGroup!.hex,
         if (version == spaceVersion) ...{
           'desc': description ?? '',
           if (avatarContentId != null) 'avatar': avatarContentId,
@@ -197,6 +206,7 @@ class SpaceManifest {
     version: version,
     kind: kind,
     signatureAlgorithm: signatureAlgorithm,
+    previousDeviceGroup: previousDeviceGroup,
     sovereignBundleHash: sovereignBundleHash,
     description: description,
     avatarContentId: avatarContentId,
@@ -229,6 +239,8 @@ class SpaceManifest {
     'name': name,
     'ts': createdAtMs,
     if (signatureAlgorithm != null) 'alg': signatureAlgorithm,
+    if (previousDeviceGroup != null)
+      'prevDeviceGroup': previousDeviceGroup!.hex,
     if (version == spaceVersion) ...{
       'desc': description ?? '',
       if (avatarContentId != null) 'avatar': avatarContentId,
@@ -260,6 +272,17 @@ class SpaceManifest {
     }
     try {
       final pk = base64Decode(gpk);
+      final previous = j['prevDeviceGroup'];
+      if (version == causalDeviceVersion
+          ? previous is! String
+          : previous != null) {
+        return null;
+      }
+      final previousDeviceGroup = previous is String
+          ? NodeId.fromHex(previous)
+          : null;
+      final groupId = NodeId.fromHex(gid);
+      if (previousDeviceGroup == groupId) return null;
       final signature = j['msig'] is String
           ? Uint8List.fromList(base64Decode(j['msig'] as String))
           : Uint8List(0);
@@ -306,7 +329,7 @@ class SpaceManifest {
         return null;
       }
       return SpaceManifest(
-        groupId: NodeId.fromHex(gid),
+        groupId: groupId,
         owner: NodeId.fromHex(owner),
         genesisPubKey: Uint8List.fromList(pk),
         name: name,
@@ -314,6 +337,7 @@ class SpaceManifest {
         version: version,
         kind: j['kind'] is String ? j['kind'] as String : null,
         signatureAlgorithm: j['alg'] is String ? j['alg'] as String : null,
+        previousDeviceGroup: previousDeviceGroup,
         sovereignBundleHash: bundleHash,
         description: description is String ? description : null,
         avatarContentId: avatar is String ? avatar : null,

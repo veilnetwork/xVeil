@@ -96,8 +96,14 @@ of records is not treated as a usable state by silently truncating history.
    disabled refuse the version 4 manifest. Version 4 blocks calendar-ranked
    presentation writes and filters old presentation payloads from application
    reads and the incoming stream. Other device settings keep their own rules.
-   Production activation still requires an atomic pointer handoff, a rule for
-   late queued edits and protection against reverting to the retired registry.
+   The stand publishes the new registry pointer and its encrypted owner
+   credential in the same commit. A signed predecessor and the same owner
+   key are required when replacing an active registry. The v4 pointer takes
+   precedence after restart, and a missing bundle leaves it in place. A later
+   invitation to the legacy registry or to a competing successor cannot
+   replace the active pointer. Earlier clients that predate this mechanism
+   can still write to their local copy of the old registry. Production
+   activation still needs to reconcile pending and late edits at the handoff.
 3. Integrate durable publication of a new revision with the signed journal's
    serialized writer. Compute its observed frontier from the current admitted
    state, not cached UI or a process calendar; only report success after the

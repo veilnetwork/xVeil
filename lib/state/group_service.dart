@@ -21343,6 +21343,14 @@ class GroupService implements ArchiveGroups {
   Future<void> _devicePublicationTail = Future<void>.value();
   Future<void>? _devicePublicationPending;
   int _devicePublicationEpoch = 0;
+  static const _legacyDevicePointer = 'devices.gid';
+  static const _causalDevicePointer = 'devices.gid.v4';
+
+  /// Identity-local durable pointer, including the version boundary. A
+  /// missing new bundle must never redirect a device to its legacy journal.
+  static Future<String?> storedDeviceGroupId(Storage storage) async =>
+      await storage.getSetting(_causalDevicePointer) ??
+      await storage.getSetting(_legacyDevicePointer);
 
   /// My device group's id (hex), or null before the first link/adopt.
   Future<String?> deviceGroupIdHex() async {
@@ -21354,7 +21362,7 @@ class GroupService implements ArchiveGroups {
       }
       final epoch = _devicePublicationEpoch;
       if (_deviceGidCache == null) {
-        final stored = await _storage.getSetting('devices.gid');
+        final stored = await storedDeviceGroupId(_storage);
         if (epoch != _devicePublicationEpoch ||
             _devicePublicationPending != null) {
           continue;
@@ -21371,24 +21379,27 @@ class GroupService implements ArchiveGroups {
   /// bundle and fails before it can mint a fresh sovereign group. Clearing
   /// is refused while the pointed-at bundle actually exists, so a working
   /// device group can never be detached by this path.
-  Future<bool> clearStaleDeviceGroupPointer() async {
-    final hex = await deviceGroupIdHex();
-    if (hex == null) return true;
-    try {
-      if (await load(NodeId.fromHex(hex)) != null) return false;
-    } catch (_) {
-      return false;
-    }
-    await _storage.putSetting('devices.gid', '');
-    _deviceGidCache = null;
-    _invalidateDeviceMembersCache();
-    return true;
-  }
+  Future<bool> clearStaleDeviceGroupPointer() => _withDevicePublication(
+    () async {
+      if (await _storage.getSetting(_causalDevicePointer) != null) return false;
+      final hex = await _storage.getSetting(_legacyDevicePointer);
+      if (hex == null || hex.isEmpty) return true;
+      try {
+        if (await load(NodeId.fromHex(hex)) != null) return false;
+      } catch (_) {
+        return false;
+      }
+      await _storage.putSetting(_legacyDevicePointer, '');
+      _deviceGidCache = null;
+      _invalidateDeviceMembersCache();
+      return true;
+    },
+  );
 
   /// Raw reads only: also used inside the device-publication queue, whose
   /// readers must not await their own pending barrier.
   Future<GroupBundle?> _activeCredentialGroup() async {
-    final hex = await _storage.getSetting('devices.gid');
+    final hex = await storedDeviceGroupId(_storage);
     if (hex == null || hex.isEmpty) return null;
     final group = await load(NodeId.fromHex(hex));
     if (group == null ||
@@ -21617,7 +21628,7 @@ class GroupService implements ArchiveGroups {
     final encrypted = Uint8List.fromList(certificate);
     final gid = await _withDevicePublication<NodeId?>(() async {
       // Recheck freshness inside the SAME queue as adoption and first opens.
-      final active = await _storage.getSetting('devices.gid');
+      final active = await storedDeviceGroupId(_storage);
       if (active != null && active.isNotEmpty) return null;
       final existing = await material.readSovereignCredential(_storage);
       if (existing.corrupt) {
@@ -21642,8 +21653,9 @@ class GroupService implements ArchiveGroups {
         if (prepared == null) return null;
         // Already inside the publication queue. Publish the credential + gid
         // together; no standalone credential install or compensating delete.
-        await _publishDeviceGroupLocked(prepared.bundle, prepared.state);
-        return prepared.bundle.manifest.groupId;
+        return await _publishDeviceGroupLocked(prepared.bundle, prepared.state)
+            ? prepared.bundle.manifest.groupId
+            : null;
       } finally {
         signer.close();
       }
@@ -22284,10 +22296,11 @@ class GroupService implements ArchiveGroups {
   @override
   Future<List<String>> archivableGroupIds() async {
     // Do not wait for device-group publication: this is an offline inventory.
-    final deviceGroupHex = await _storage.getSetting('devices.gid');
+    final deviceGroupHex = await storedDeviceGroupId(_storage);
+    final legacyHex = await _storage.getSetting(_legacyDevicePointer);
     final result = <String>{};
     for (final hex in await _index(forUpdate: true)) {
-      if (hex == deviceGroupHex) continue;
+      if (hex == deviceGroupHex || hex == legacyHex) continue;
       try {
         final id = NodeId.fromHex(hex);
         final bundle = await load(id);
@@ -22334,7 +22347,10 @@ class GroupService implements ArchiveGroups {
     } catch (_) {
       return null;
     }
-    if (groupId.hex == await _storage.getSetting('devices.gid')) return null;
+    if (groupId.hex == await storedDeviceGroupId(_storage) ||
+        groupId.hex == await _storage.getSetting(_legacyDevicePointer)) {
+      return null;
+    }
     final b = await load(groupId);
     if (b == null || !_archivableBundle(b)) return null;
     return snapshotJson(b, ownDevice: true);
@@ -22433,7 +22449,9 @@ class GroupService implements ArchiveGroups {
       migrateFrom: migrateFrom,
     );
     if (prepared == null) return null;
-    await _publishDeviceGroup(prepared.bundle, prepared.state);
+    if (!await _publishDeviceGroup(prepared.bundle, prepared.state)) {
+      return null;
+    }
     final gid = prepared.bundle.manifest.groupId;
     if (broadcastSnapshot) await broadcast(gid, reseed: true);
     return gid;
@@ -22513,19 +22531,22 @@ class GroupService implements ArchiveGroups {
       return null;
     }
     final gid = _randomGroupId();
+    final causal =
+        causalPresentation ||
+        migrateFrom?.manifest.version == SpaceManifest.causalDeviceVersion;
+    if (causal && migrateFrom == null) return null;
     final unsignedManifest = SpaceManifest(
       groupId: gid,
       owner: sovereign.nodeId,
       genesisPubKey: Uint8List.fromList(sovereign.publicKey),
       name: kDeviceGroupName,
       createdAtMs: _now(),
-      version:
-          causalPresentation ||
-              migrateFrom?.manifest.version == SpaceManifest.causalDeviceVersion
+      version: causal
           ? SpaceManifest.causalDeviceVersion
           : SpaceManifest.sovereignDeviceVersion,
       kind: SpaceManifest.sovereignDeviceKind,
       signatureAlgorithm: sovereign.algorithm,
+      previousDeviceGroup: causal ? migrateFrom?.manifest.groupId : null,
       sovereignBundleHash: encryptedSovereign == null
           ? null
           : _sha256(encryptedSovereign),
@@ -22882,7 +22903,7 @@ class GroupService implements ArchiveGroups {
       initialName: bundle.manifest.name,
     ).state;
     if (!state.isMember(_signer.selfId)) return false;
-    await _publishDeviceGroup(bundle, state);
+    if (!await _publishDeviceGroup(bundle, state)) return false;
     changes.value++;
     // Ingest deliberately kept the snapshot inert before adoption. Replay its
     // validated state now that gid + sovereign genesis + membership are bound.
@@ -22900,20 +22921,45 @@ class GroupService implements ArchiveGroups {
     return true;
   }
 
-  Future<void> _publishDeviceGroup(GroupBundle bundle, GroupState state) =>
+  Future<bool> _publishDeviceGroup(GroupBundle bundle, GroupState state) =>
       _withDevicePublication(() => _publishDeviceGroupLocked(bundle, state));
 
   /// Only the holder of the device-publication queue may call this body.
-  Future<void> _publishDeviceGroupLocked(
+  Future<bool> _publishDeviceGroupLocked(
     GroupBundle bundle,
     GroupState state,
   ) async {
     if (_disposed) throw StateError('device group service disposed');
+    final manifest = bundle.manifest;
+    final causal = manifest.version == SpaceManifest.causalDeviceVersion;
+    final causalPointer = await _storage.getSetting(_causalDevicePointer);
+    if (causalPointer != null && (!causal || causalPointer.isEmpty)) {
+      return false;
+    }
+    final gid = manifest.groupId.hex;
+    if (causal) {
+      final active =
+          causalPointer ?? await _storage.getSetting(_legacyDevicePointer);
+      if (active != null && active.isNotEmpty && active != gid) {
+        if (manifest.previousDeviceGroup?.hex != active) return false;
+        final source = await load(NodeId.fromHex(active));
+        if (source == null ||
+            !source.manifest.isSovereignDevice ||
+            source.manifest.owner != manifest.owner ||
+            source.manifest.signatureAlgorithm != manifest.signatureAlgorithm ||
+            !_listEquals(
+              source.manifest.genesisPubKey,
+              manifest.genesisPubKey,
+            )) {
+          return false;
+        }
+      }
+    }
+    final pointer = causal ? _causalDevicePointer : _legacyDevicePointer;
     _invalidateDeviceMembersCache();
     _masterDeviceCachedAt = null;
     try {
       final encrypted = bundle.sovereignBundle;
-      final gid = bundle.manifest.groupId.hex;
       if (encrypted != null) {
         final writer = _storage;
         if (writer is! StoredFileSettingWriter) {
@@ -22927,14 +22973,15 @@ class GroupService implements ArchiveGroups {
             encrypted,
             name: 'sovereign-credential',
           ),
-          settingKey: 'devices.gid',
+          settingKey: pointer,
           settingValue: gid,
         );
       } else {
-        await _storage.putSetting('devices.gid', gid);
+        await _storage.putSetting(pointer, gid);
       }
       _deviceGidCache = gid;
       _publishDeviceMembersCache(bundle.manifest, state);
+      return true;
     } catch (_) {
       // A lost completion can follow a successful all-or-none commit. Drop
       // warm state and let readers discover the actual durable pair.
