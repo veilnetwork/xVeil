@@ -103,10 +103,10 @@ of records is not treated as a usable state by silently truncating history.
    invitation to the legacy registry or to a competing successor cannot
    replace the active pointer. Earlier clients that predate this mechanism
    can still write to their local copy of the old registry. Production
-   activation still needs the live settings bridge and recovery on startup.
+   activation still needs reconciliation of late writes from earlier clients.
    In the stand each writer can carry its sealed pending choices into v4.
    An owner-signed handoff maps the exact previous checkpoint to its copied
-   frontier in v4. Adoption and old-journal ingest retry that writer's choice
+   frontier in v4. Adoption, startup and old-journal ingest retry that writer's choice
    against the copied parents, so independent edits remain concurrent.
    The signed source sequence makes replay idempotent and orders late choices
    from the same writer. A newer direct choice in v4 supersedes older pending
@@ -125,6 +125,10 @@ of records is not treated as a usable state by silently truncating history.
    concurrent edits and then an observed conflict resolution. Reconcile
    incoming state through the existing
    allowlisted settings hub and retain local pending choices across interruption.
+   In a stand opted into v4, the settings bridge writes and applies both
+   presentation preferences through that path. It resumes the handoff on boot
+   before applying the first projection. Signed v4 values take precedence
+   over locally cached defaults and over calendar-ranked presentation events.
 4. Exercise ordinary concurrent edits, offline/reordered delivery, restart,
    migration, checkpoint, mixed client versions, and actual native transport
    with the clock matrix. Keep the existing v1 calendar/security gates active

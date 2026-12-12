@@ -758,7 +758,7 @@ class GroupService implements ArchiveGroups {
   final DateTime Function() _wallClock;
   final DelegationCalendarGuard _delegationCalendar;
 
-  @visibleForTesting
+  /// Stand opt-in for the v4 registry and its settings bridge.
   final bool debugCausalDeviceGroups;
 
   /// Row-byte budget for one device-history merge. The conservative default
@@ -23820,7 +23820,7 @@ class GroupService implements ArchiveGroups {
       final presentationSetting = _isLegacyPresentationSetting(event);
       if (start.manifest.version == SpaceManifest.causalDeviceVersion &&
           presentationSetting) {
-        results.add(false);
+        results.add(await _postCausalPresentationSetting(item, draft));
         continue;
       }
       if (item.presentation != null) {
@@ -24193,6 +24193,122 @@ class GroupService implements ArchiveGroups {
     return DevicePreferenceCausalFold.fold(key, revisions, groupId: groupId);
   }
 
+  /// The durable version boundary also holds if the selected journal cannot
+  /// currently be read. Avoid falling back to calendar-ranked settings.
+  Future<bool> usesCausalPresentationSettings() async =>
+      debugCausalDeviceGroups &&
+      !_disposed &&
+      await _storage.getSetting(_causalDevicePointer) != null;
+
+  Future<void> resumeCausalPresentationHandoff() async {
+    if (await usesCausalPresentationSettings()) {
+      await _replayDraftPreferenceHandoffs();
+    }
+  }
+
+  Future<
+    ({String groupId, Map<String, String> values, bool Function() isCurrent})?
+  >
+  causalPresentationSettings() async {
+    if (!await usesCausalPresentationSettings()) return null;
+    const firstKey = 'locale';
+    return _withCurrentDevicePreferenceState(firstKey, (
+      bundle,
+      _,
+      first,
+      admitted,
+      current,
+    ) {
+      if (bundle.manifest.version != SpaceManifest.causalDeviceVersion) {
+        return null;
+      }
+      final groupId = bundle.manifest.groupId.hex;
+      final values = <String, String>{};
+      for (final key in DevicePreferenceChange.presentationKeys) {
+        final state = key == firstKey
+            ? first
+            : _foldCausalPreference(key, groupId, admitted);
+        final winner = state.isComplete ? state.winner : null;
+        if (winner != null) values[key] = winner.change.value;
+      }
+      return (groupId: groupId, values: values, isCurrent: current);
+    });
+  }
+
+  Future<bool> _postCausalPresentationSetting(
+    _QueuedDevicePost item,
+    _DevicePostWorkingBundle draft,
+  ) async {
+    // The v4 checkpoint seeds both keys. A startup backfill may be stale
+    // or the prepared lineage may still be arriving.
+    if (item.presentation == _PresentationWrite.seed) return true;
+    final value = item.event.payload['v'];
+    if (item.presentation == null || value is! String) return false;
+    final bundle = draft.bundle;
+    final manifest = bundle.manifest;
+    final folded = foldControlLog(
+      owner: manifest.owner,
+      entries: bundle.control,
+      verify: (entry) => _validControlFor(manifest, entry),
+      initialName: manifest.name,
+    );
+    if (folded.rejected.isNotEmpty ||
+        folded.state.isDeleted ||
+        !folded.state.isMember(_signer.selfId)) {
+      return false;
+    }
+    final admitted = await _messagesOfBundle(
+      bundle,
+      applyLocalRetention: false,
+      controlState: folded.state,
+    );
+    final key = item.event.key;
+    final state = _foldCausalPreference(key, manifest.groupId.hex, admitted);
+    final parents = state.nextParents;
+    if (parents == null || state.winner == null) return false;
+    final sealed = _localPreferenceSeal(bundle, folded, state, admitted);
+    if (sealed == null &&
+        state.admittedCount >=
+            DevicePreferenceCausalFold.maxRecordsPerSetting) {
+      return false;
+    }
+    final DevicePreferenceChange change;
+    try {
+      change = DevicePreferenceChange(
+        key: key,
+        value: value,
+        parents: sealed == null ? parents : const [],
+        displayDateMs: _clockNowMs(),
+        afterCheckpoint: sealed?.proposal.receiptId,
+      );
+    } on FormatException {
+      return false;
+    }
+    return _postMessage(
+      manifest.groupId,
+      change.toBody(),
+      broadcast: false,
+      deviceBatch: draft,
+    );
+  }
+
+  DevicePreferenceCheckpointReceipts? _localPreferenceSeal(
+    GroupBundle bundle,
+    GroupFoldResult folded,
+    DevicePreferenceCausalState state,
+    List<GroupMessage> admitted,
+  ) {
+    final manifest = bundle.manifest;
+    final fresh = _preferenceCheckpointForState(manifest, folded, state);
+    if (fresh == null) return null;
+    final proof = _currentStoredPreferenceCheckpoint(manifest, fresh, admitted);
+    if (proof == null) return null;
+    final receipts = _checkpointReceipts(bundle, folded, proof, admitted);
+    return receipts.sealedMembers.contains(_signer.selfId.hex)
+        ? receipts
+        : null;
+  }
+
   /// Stand-only writer for the draft presentation vocabulary. The production
   /// preference bridge continues to use v1 until durable checkpoint and
   /// mixed-version activation are established. The same serialized signed
@@ -24213,30 +24329,17 @@ class GroupService implements ArchiveGroups {
             final parents = state.nextParents;
             if (parents == null) return false;
             final manifest = bundle.manifest;
-            final fresh = _preferenceCheckpointForState(
-              manifest,
+            final self = _signer.selfId.hex;
+            final sealed = _localPreferenceSeal(
+              bundle,
               folded,
               state,
+              admitted,
             );
-            final proof = fresh == null
-                ? null
-                : _currentStoredPreferenceCheckpoint(manifest, fresh, admitted);
-            final self = _signer.selfId.hex;
-            DevicePreferenceCheckpointProposal? sealedProof;
-            if (proof != null) {
-              final receipts = _checkpointReceipts(
-                bundle,
-                folded,
-                proof,
-                admitted,
-              );
-              if (receipts.sealedMembers.contains(self)) {
-                if (receipts.queuedEdits[self]?.change.value == value) {
-                  return current();
-                }
-                sealedProof = proof;
-              }
+            if (sealed?.queuedEdits[self]?.change.value == value) {
+              return current();
             }
+            final sealedProof = sealed?.proposal;
             if (sealedProof == null &&
                 state.admittedCount >=
                     DevicePreferenceCausalFold.maxRecordsPerSetting) {
@@ -25033,15 +25136,21 @@ class GroupService implements ArchiveGroups {
       controlState: folded.state,
     );
     if (!current()) return null;
-    final state = DevicePreferenceCausalFold.fold(
-      key,
-      messages
-          .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
-          .whereType<AdmittedDevicePreferenceRevision>(),
-      groupId: groupId.hex,
-    );
+    final state = _foldCausalPreference(key, groupId.hex, messages);
     return (bundle: bundle, folded: folded, state: state, admitted: messages);
   }
+
+  static DevicePreferenceCausalState _foldCausalPreference(
+    String key,
+    String groupId,
+    Iterable<GroupMessage> rows,
+  ) => DevicePreferenceCausalFold.fold(
+    key,
+    rows
+        .map(AdmittedDevicePreferenceRevision.fromAdmittedRow)
+        .whereType<AdmittedDevicePreferenceRevision>(),
+    groupId: groupId,
+  );
 
   /// Every validated device-sync row with its signed message author retained.
   /// Most LWW kinds need only [deviceSyncState]; cloud replica claims must also

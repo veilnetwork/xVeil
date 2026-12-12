@@ -192,6 +192,77 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
 
   hub.register(kSyncProfileAvatar, (v) => messaging.applySelfAvatar(v));
 
+  var presentationBridgeClosed = false;
+  final pendingPresentation = <String, int>{};
+  final appliedPresentation = <String, String>{};
+  String? appliedPresentationGroup;
+  var presentationReady = false;
+  var presentationDirty = false;
+  var refreshingPresentation = false;
+  void refreshCausalPresentation() {
+    if (presentationBridgeClosed || tasks.isClosed) return;
+    presentationDirty = true;
+    if (!presentationReady || refreshingPresentation) return;
+    refreshingPresentation = true;
+    tasks.start(() async {
+      try {
+        while (presentationDirty &&
+            !presentationBridgeClosed &&
+            !tasks.isClosed) {
+          presentationDirty = false;
+          final projection = await svc.causalPresentationSettings();
+          if (projection == null) continue;
+          if (projection.groupId != appliedPresentationGroup) {
+            appliedPresentationGroup = projection.groupId;
+            appliedPresentation.clear();
+          }
+          for (final entry in projection.values.entries) {
+            if (presentationBridgeClosed ||
+                tasks.isClosed ||
+                !projection.isCurrent()) {
+              break;
+            }
+            if (pendingPresentation.containsKey(entry.key) ||
+                appliedPresentation[entry.key] == entry.value) {
+              continue;
+            }
+            if (await hub.applyIncoming(entry.key, entry.value) &&
+                !pendingPresentation.containsKey(entry.key)) {
+              appliedPresentation[entry.key] = entry.value;
+            }
+          }
+        }
+      } catch (error) {
+        devLog(
+          () =>
+              'xVeil[settings]: causal projection failed (${error.runtimeType})',
+        );
+      } finally {
+        refreshingPresentation = false;
+        if (presentationDirty) refreshCausalPresentation();
+      }
+    });
+  }
+
+  if (svc.debugCausalDeviceGroups) {
+    svc.changes.addListener(refreshCausalPresentation);
+    ref.onDispose(() {
+      presentationBridgeClosed = true;
+      svc.changes.removeListener(refreshCausalPresentation);
+    });
+    tasks.start(() async {
+      try {
+        await svc.resumeCausalPresentationHandoff();
+      } catch (error) {
+        devLog(
+          () => 'xVeil[settings]: handoff resume failed (${error.runtimeType})',
+        );
+      }
+      presentationReady = true;
+      refreshCausalPresentation();
+    });
+  }
+
   // ── EMIT: local change → device-group event ───────────────────────────────
   // Monotonic emit stamps: two edits inside the same wall-clock millisecond
   // (e.g. a hook or a settings screen flipping two fields back-to-back) must
@@ -475,6 +546,24 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
   prefsPublisher.start();
   hub.onLocalSet = (key, value) {
     if (DevicePreferenceChange.presentationKeys.contains(key)) {
+      if (svc.debugCausalDeviceGroups) {
+        pendingPresentation[key] = (pendingPresentation[key] ?? 0) + 1;
+        appliedPresentation.remove(key);
+        tasks.start(() async {
+          try {
+            await svc.postPresentationSetting(key, value);
+          } finally {
+            final count = pendingPresentation[key]!;
+            if (count == 1) {
+              pendingPresentation.remove(key);
+            } else {
+              pendingPresentation[key] = count - 1;
+            }
+            refreshCausalPresentation();
+          }
+        });
+        return;
+      }
       tasks.start(() => svc.postPresentationSetting(key, value));
       return;
     }
@@ -1050,7 +1139,13 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
         gate.offer(e, () {
           final v = e.payload['v'];
           if (v is! String) return null;
-          return () => hub.applyIncoming(e.key, v);
+          return () async {
+            if (DevicePreferenceChange.presentationKeys.contains(e.key) &&
+                await svc.usesCausalPresentationSettings()) {
+              return;
+            }
+            if (!bridgeGone) await hub.applyIncoming(e.key, v);
+          };
         });
       case DeviceSyncKind.callLog:
         gate.offer(e, () {

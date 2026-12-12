@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' show Locale;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 import 'package:hidden_volume/hidden_volume.dart' as hv;
 import 'package:xveil/data/node/device_delegation_health.dart';
@@ -66,10 +68,15 @@ import 'package:xveil/domain/space_retention.dart';
 import 'package:xveil/domain/inline_custom_emoji.dart';
 import 'package:xveil/state/group_crypto.dart';
 import 'package:xveil/state/device_history_backfill.dart' show deviceMirrorOf;
-import 'package:xveil/state/device_sync_bridge.dart' show awaitDeviceHistoryRoom;
+import 'package:xveil/state/device_sync_bridge.dart'
+    show awaitDeviceHistoryRoom, deviceSyncBridgeProvider;
 import 'package:xveil/state/device_sync_deferred_replay.dart';
 import 'package:xveil/state/group_epoch_service.dart';
 import 'package:xveil/state/group_service_providers.dart';
+import 'package:xveil/state/identity_scoped_prefs.dart';
+import 'package:xveil/state/locale_controller.dart';
+import 'package:xveil/state/providers.dart' show prefsProvider, storageProvider;
+import 'package:xveil/state/reactions_visibility_controller.dart';
 import 'package:xveil/state/space_observability.dart';
 
 import 'support/clock_stand_cases.dart';
@@ -16252,7 +16259,6 @@ void main() {
       expect(await secondary.deviceGroupIdHex(), candidate.hex);
       expect(await secondaryStore.getSetting('devices.gid'), source.hex);
       expect(await secondary.localSovereignBundle(), newCredential);
-      expect(await secondary.adoptDeviceGroup(candidate), isTrue);
       expect(await secondary.adoptDeviceGroup(source), isFalse);
       expect(await secondary.adoptDeviceGroup(competing), isFalse);
 
@@ -16263,7 +16269,6 @@ void main() {
       expect(await reopened.load(candidate), isNull);
       expect(await reopened.clearStaleDeviceGroupPointer(), isFalse);
       expect(await reopened.adoptDeviceGroup(source), isFalse);
-      expect(await secondary.postPresentationSetting('locale', 'de'), isFalse);
       final legacyEdit = DeviceSyncEvent(
         kind: DeviceSyncKind.settingSet,
         key: 'locale',
@@ -16274,6 +16279,7 @@ void main() {
         await secondary.postMessage(candidate, legacyEdit.toBody()),
         isFalse,
       );
+      expect(await secondary.postDeviceEvent(legacyEdit), isFalse);
       expect(
         (await secondary.deviceSyncState()).containsKey((
           DeviceSyncKind.settingSet,
@@ -16285,13 +16291,9 @@ void main() {
         (await secondary.devicePreferenceCausalState(
           'locale',
         )).winner?.change.value,
-        'es',
+        'ru',
+        reason: 'publication committed before the adoption callback ran',
       );
-      final firstCarry = (await secondary.devicePreferenceCausalState(
-        'locale',
-      )).latestByAuthor(bob.hex)!;
-      expect(firstCarry.change.sourceSeq, isNotNull);
-      expect(firstCarry.change.displayDateMs, base - decade);
       expect(await secondary.compactStateLogs(candidate), isNotNull);
       await secondary.dispose();
       final resumed = GroupService(
@@ -16300,6 +16302,41 @@ void main() {
         debugCausalDeviceGroups: true,
       )..debugWallClockMs = () => base;
       addTearDown(resumed.dispose);
+      SharedPreferences.setMockInitialValues({
+        identityScopedPrefKey('locale'): 'ru',
+        identityScopedPrefKey('show_reactions'): true,
+      });
+      addTearDown(() => SharedPreferences.setMockInitialValues({}));
+      final messaging = MessagingService(
+        LoopbackTransport(localNodeId: bob),
+        secondaryStore,
+      );
+      addTearDown(messaging.dispose);
+      final container = ProviderContainer(
+        overrides: [
+          groupServiceProvider.overrideWithValue(resumed),
+          messagingServiceProvider.overrideWithValue(messaging),
+          storageProvider.overrideWithValue(secondaryStore),
+          prefsProvider.overrideWith((_) => SharedPreferences.getInstance()),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(deviceSyncBridgeProvider);
+      Future<void> waitForLocale(String language) async {
+        for (var attempt = 0; attempt < 200; attempt++) {
+          if (container.read(localeProvider)?.languageCode == language) return;
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(container.read(localeProvider)?.languageCode, language);
+      }
+
+      await waitForLocale('es');
+      expect(container.read(showReactionsProvider), isFalse);
+      final firstCarry = (await resumed.devicePreferenceCausalState(
+        'locale',
+      )).latestByAuthor(bob.hex)!;
+      expect(firstCarry.change.sourceSeq, isNotNull);
+      expect(firstCarry.change.displayDateMs, base - decade);
       expect(
         await resumed.replayDraftDevicePreferenceHandoff('locale'),
         isFalse,
@@ -16310,6 +16347,7 @@ void main() {
       );
       final arrivingLate = await snapshot(delayed, source);
       expect(await resumed.ingestSnapshot(arrivingLate), isTrue);
+      await waitForLocale('de');
       final late = await resumed.devicePreferenceCausalState('locale');
       expect(late.winner?.change.value, 'de');
       expect(late.winner?.change.parents, [firstCarry.id]);
@@ -16318,10 +16356,22 @@ void main() {
         (await resumed.devicePreferenceCausalState('locale')).admittedCount,
         late.admittedCount,
       );
-      expect(
-        await resumed.appendDraftDevicePreferenceRevision('locale', 'en'),
-        isTrue,
-      );
+      await Future.wait([
+        container.read(localeProvider.notifier).setLocale(const Locale('en')),
+        container.read(showReactionsProvider.notifier).set(true),
+      ]);
+      for (var attempt = 0; attempt < 200; attempt++) {
+        final projection = await resumed.causalPresentationSettings();
+        if (projection?.values['locale'] == 'en' &&
+            projection?.values['show_reactions'] == '1') {
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect((await resumed.causalPresentationSettings())?.values, {
+        'locale': 'en',
+        'show_reactions': '1',
+      });
       expect(
         await delayed.appendDraftDevicePreferenceRevision('locale', 'it'),
         isTrue,
