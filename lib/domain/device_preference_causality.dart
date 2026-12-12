@@ -8,6 +8,8 @@ import 'chat.dart' show isAcceptableWireSeq;
 import 'group.dart' show SpaceManifest;
 import 'group_message.dart';
 
+typedef LegacyPreferenceHead = ({int seq, String id});
+
 /// A versioned, calendar-independent payload for presentation preferences.
 /// The signed device journal is the authority for the row and its author.
 /// This codec does not implement membership or signature admission.
@@ -19,9 +21,13 @@ final class DevicePreferenceChange {
     required this.displayDateMs,
     this.afterCheckpoint,
     this.sourceSeq,
+    Map<String, LegacyPreferenceHead>? legacyHeads,
   }) : parents = List.unmodifiable(
          (parents.take(maxParents + 1).toList()..sort()),
-       ) {
+       ),
+       legacyHeads = legacyHeads == null
+           ? null
+           : Map.unmodifiable(legacyHeads) {
     if (!isValidValue(key, value) ||
         !isValidDisplayDate(displayDateMs) ||
         (afterCheckpoint != null &&
@@ -35,12 +41,26 @@ final class DevicePreferenceChange {
         this.parents.any((id) => !_hash.hasMatch(id))) {
       throw const FormatException('invalid preference revision');
     }
+    if (legacyHeads != null &&
+        (afterCheckpoint != null ||
+            sourceSeq != null ||
+            legacyHeads.entries.any(
+              (entry) =>
+                  !_hash.hasMatch(entry.key) ||
+                  !_hash.hasMatch(entry.value.id) ||
+                  !isAcceptableWireSeq(entry.value.seq),
+            ) ||
+            toBody().length > _maxBaselineBodyBytes)) {
+      throw const FormatException('invalid legacy preference baseline');
+    }
   }
 
   static const presentationKeys = {'show_reactions', 'locale'};
   static const int maxParents = 32;
   static const int maxBodyBytes = 4096;
+  static const _maxBaselineBodyBytes = 32768;
   static const _queuedPrefix = '{"v":2,"k":"preferenceQueued",';
+  static const _baselineKind = 'preferenceBaseline';
   static final _hash = RegExp(r'^[0-9a-f]{64}$');
   static final _locale = RegExp(r'^[a-z]{2,3}$');
 
@@ -61,22 +81,38 @@ final class DevicePreferenceChange {
   final int displayDateMs;
   final String? afterCheckpoint;
   final int? sourceSeq;
+  final Map<String, LegacyPreferenceHead>? legacyHeads;
 
-  String toBody() => jsonEncode({
-    'v': 2,
-    'k': afterCheckpoint == null ? 'preferenceRevision' : 'preferenceQueued',
-    'id': key,
-    'ts': displayDateMs,
-    'p': {
-      'value': value,
-      'parents': parents,
-      if (afterCheckpoint != null) 'after': afterCheckpoint,
-      if (sourceSeq != null) 'sourceSeq': sourceSeq,
-    },
-  });
+  String toBody() {
+    final heads = legacyHeads;
+    return jsonEncode({
+      'v': 2,
+      'k': heads != null
+          ? _baselineKind
+          : afterCheckpoint == null
+          ? 'preferenceRevision'
+          : 'preferenceQueued',
+      'id': key,
+      'ts': displayDateMs,
+      'p': {
+        'value': value,
+        'parents': parents,
+        if (afterCheckpoint != null) 'after': afterCheckpoint,
+        if (sourceSeq != null) 'sourceSeq': sourceSeq,
+        if (heads != null)
+          'legacy': {
+            for (final author in heads.keys.toList()..sort())
+              author: [heads[author]!.seq, heads[author]!.id],
+          },
+      },
+    });
+  }
 
   static DevicePreferenceChange? fromBody(String body) {
-    if (body.length > maxBodyBytes || utf8.encode(body).length > maxBodyBytes) {
+    final max = body.startsWith('{"v":2,"k":"$_baselineKind",')
+        ? _maxBaselineBodyBytes
+        : maxBodyBytes;
+    if (body.length > max || utf8.encode(body).length > max) {
       return null;
     }
     try {
@@ -86,7 +122,8 @@ final class DevicePreferenceChange {
           data['v'] is! int ||
           data['v'] != 2 ||
           (data['k'] != 'preferenceRevision' &&
-              data['k'] != 'preferenceQueued') ||
+              data['k'] != 'preferenceQueued' &&
+              data['k'] != _baselineKind) ||
           data['id'] is! String ||
           data['ts'] is! int ||
           data['p'] is! Map) {
@@ -98,8 +135,9 @@ final class DevicePreferenceChange {
       final queued = data['k'] == 'preferenceQueued';
       final checkpoint = payload['after'];
       final carried = payload.containsKey('sourceSeq');
+      final baseline = data['k'] == _baselineKind;
       final sourceSeq = payload['sourceSeq'];
-      if (payload.length != (queued || carried ? 3 : 2) ||
+      if (payload.length != (queued || carried || baseline ? 3 : 2) ||
           (queued && checkpoint is! String) ||
           (carried && sourceSeq is! int) ||
           value is! String ||
@@ -108,6 +146,26 @@ final class DevicePreferenceChange {
           parents.any((id) => id is! String)) {
         return null;
       }
+      Map<String, LegacyPreferenceHead>? heads;
+      if (baseline) {
+        final legacy = payload['legacy'];
+        if (legacy is! Map) return null;
+        heads = {};
+        for (final entry in legacy.entries) {
+          final head = entry.value;
+          if (entry.key is! String ||
+              head is! List ||
+              head.length != 2 ||
+              head[0] is! int ||
+              head[1] is! String) {
+            return null;
+          }
+          heads[entry.key as String] = (
+            seq: head[0] as int,
+            id: head[1] as String,
+          );
+        }
+      }
       final change = DevicePreferenceChange(
         key: data['id'] as String,
         value: value,
@@ -115,12 +173,18 @@ final class DevicePreferenceChange {
         displayDateMs: data['ts'] as int,
         afterCheckpoint: queued ? checkpoint as String : null,
         sourceSeq: carried ? sourceSeq as int : null,
+        legacyHeads: heads,
       );
-      return (!queued && !carried) || change.toBody() == body ? change : null;
+      return (!queued && !carried && !baseline) || change.toBody() == body
+          ? change
+          : null;
     } catch (_) {
       return null;
     }
   }
+
+  static bool isBaselineBody(String body) =>
+      body.startsWith('{"v":2,"k":"$_baselineKind",');
 
   static DevicePreferenceChange? queuedFromAdmittedRow(GroupMessage row) =>
       row.body.startsWith(_queuedPrefix) && isPlainDevicePreferenceRow(row)
@@ -194,11 +258,33 @@ final class DevicePreferenceCausalState {
 
   bool get isComplete => !overLimit && pendingCount == 0;
   int get admittedCount => _admittedOrder.length;
+  bool get hasLegacyBaseline =>
+      _admittedOrder.any((row) => row.change.legacyHeads != null);
 
-  AdmittedDevicePreferenceRevision? latestByAuthor(String author) {
+  Map<String, LegacyPreferenceHead>? get legacyBaseline {
+    final inherited = <String>{};
+    Map<String, LegacyPreferenceHead>? baseline;
+    for (final row in _admittedOrder.reversed) {
+      if (inherited.contains(row.id)) {
+        inherited.addAll(row.change.parents);
+      } else if (row.change.legacyHeads case final heads?) {
+        if (baseline != null) return null;
+        baseline = heads;
+        inherited.addAll(row.change.parents);
+      }
+    }
+    return baseline;
+  }
+
+  AdmittedDevicePreferenceRevision? latestByAuthor(
+    String author, {
+    bool includeLegacyBaselines = true,
+  }) {
     AdmittedDevicePreferenceRevision? latest;
     for (final row in _admittedOrder) {
-      if (row.author == author && (latest == null || row.seq > latest.seq)) {
+      if (row.author == author &&
+          (includeLegacyBaselines || row.change.legacyHeads == null) &&
+          (latest == null || row.seq > latest.seq)) {
         latest = row;
       }
     }

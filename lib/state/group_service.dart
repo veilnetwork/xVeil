@@ -22514,6 +22514,7 @@ class GroupService implements ArchiveGroups {
                     .whereType<AdmittedDevicePreferenceRevision>(),
                 groupId: manifest.groupId.hex,
               );
+        if (!_legacyBaselineIsCurrent(key, state, admitted)) return null;
         final fresh = _preferenceCheckpointForState(manifest, folded, state);
         if (fresh == null) return null;
         final proof = _currentStoredPreferenceCheckpoint(
@@ -22539,6 +22540,200 @@ class GroupService implements ArchiveGroups {
       );
       return current() ? prepared?.bundle.manifest.groupId : null;
     });
+  }
+
+  /// Establish both logical preferences for an existing v1 registry. The
+  /// initial value follows its visible legacy fold. Later legacy edits are
+  /// observed by signed author sequence, even if the old fold defers them.
+  @visibleForTesting
+  Future<bool> seedDraftCausalPresentation(
+    SovereignGroupSigner sovereign, {
+    required Map<String, String> localDefaults,
+  }) async {
+    if (!debugCausalDeviceGroups) return false;
+    try {
+      return await _withCurrentDevicePreferenceState('locale', (
+            bundle,
+            folded,
+            _,
+            admitted,
+            current,
+          ) async {
+            final manifest = bundle.manifest;
+            if (manifest.version != SpaceManifest.sovereignDeviceVersion ||
+                !_sovereignMatches(manifest, sovereign)) {
+              return false;
+            }
+            final now = _clockNowMs();
+            final changes = <DevicePreferenceChange>[];
+            for (final key in DevicePreferenceChange.presentationKeys) {
+              final state = _foldCausalPreference(
+                key,
+                manifest.groupId.hex,
+                admitted,
+              );
+              final parents = state.nextParents;
+              if (parents == null) return false;
+              final previous = state.winner?.change;
+              final prior = state.legacyBaseline;
+              if (previous != null && prior == null) return false;
+              final legacy = _legacyPreferenceHeads(key, admitted);
+              final heads = {
+                for (final entry in legacy.entries)
+                  entry.key: (
+                    seq: entry.value.seq,
+                    id: groupMessageHash(entry.value),
+                  ),
+              };
+              if (prior != null) {
+                for (final entry in prior.entries) {
+                  if (!folded.state.isMember(NodeId.fromHex(entry.key))) {
+                    continue;
+                  }
+                  final head = heads[entry.key];
+                  if (head == null ||
+                      head.seq < entry.value.seq ||
+                      (head.seq == entry.value.seq &&
+                          head.id != entry.value.id)) {
+                    return false;
+                  }
+                }
+                if (prior.length == heads.length &&
+                    heads.entries.every(
+                      (entry) => prior[entry.key] == entry.value,
+                    )) {
+                  continue;
+                }
+              }
+              if (state.admittedCount >=
+                  DevicePreferenceCausalFold.maxRecordsPerSetting) {
+                return false;
+              }
+              final visible = prior == null
+                  ? _visibleLegacyPreference(key, admitted, now)
+                  : null;
+              final edited =
+                  legacy.keys
+                      .where((author) => heads[author] != prior?[author])
+                      .toList()
+                    ..sort();
+              // Concurrent writers have independent sequence spaces. Use
+              // the same writer ordering as the logical register.
+              final latest = edited.isEmpty
+                  ? null
+                  : _legacyPresentationChoice(legacy[edited.last]!);
+              final value =
+                  visible?.payload['v'] as String? ??
+                  latest?.value ??
+                  previous?.value ??
+                  localDefaults[key];
+              if (value == null) return false;
+              changes.add(
+                DevicePreferenceChange(
+                  key: key,
+                  value: value,
+                  parents: parents,
+                  displayDateMs:
+                      (DevicePreferenceChange.isValidDisplayDate(
+                            visible?.tsMs ?? now,
+                          )
+                          ? visible?.tsMs
+                          : null) ??
+                      latest?.displayDateMs ??
+                      previous?.displayDateMs ??
+                      now,
+                  legacyHeads: heads,
+                ),
+              );
+            }
+            if (changes.isEmpty) return current();
+            final draft = _DevicePostWorkingBundle(bundle);
+            for (final change in changes) {
+              if (!current() ||
+                  !await _postMessage(
+                    manifest.groupId,
+                    change.toBody(),
+                    broadcast: false,
+                    deviceBatch: draft,
+                  )) {
+                return false;
+              }
+            }
+            if (!current()) return false;
+            final fresh = draft.bundle.messages
+                .skip(bundle.messages.length)
+                .toList();
+            await _saveWithPublicationReadback(
+              draft.bundle,
+              (committed) => fresh.every(
+                (expected) => committed.messages.any(
+                  (stored) =>
+                      stored.ref == expected.ref &&
+                      _messageHash(stored) == _messageHash(expected),
+                ),
+              ),
+            );
+            if (!current()) return false;
+            _broadcastPublication(manifest.groupId, messages: fresh);
+            return true;
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Map<String, GroupMessage> _legacyPreferenceHeads(
+    String key,
+    Iterable<GroupMessage> admitted,
+  ) {
+    final heads = <String, GroupMessage>{};
+    for (final row in admitted) {
+      if (_legacyPresentationChoice(row)?.key != key) continue;
+      final author = row.author.hex;
+      final previous = heads[author];
+      if (previous == null ||
+          row.seq > previous.seq ||
+          (row.seq == previous.seq &&
+              _messageHash(row).compareTo(_messageHash(previous)) > 0)) {
+        heads[author] = row;
+      }
+    }
+    return heads;
+  }
+
+  DeviceSyncEvent? _visibleLegacyPreference(
+    String key,
+    Iterable<GroupMessage> admitted,
+    int now,
+  ) {
+    DeviceSyncEvent? best;
+    for (final row in admitted) {
+      if (_legacyPresentationChoice(row)?.key != key) continue;
+      final event = DeviceSyncEvent.fromBody(row.body, requireV1: true)!;
+      if (deviceSyncEffectiveAt(event, now) &&
+          (best == null || isNewerDeviceSync(event, best))) {
+        best = event;
+      }
+    }
+    return best;
+  }
+
+  bool _legacyBaselineIsCurrent(
+    String key,
+    DevicePreferenceCausalState state,
+    Iterable<GroupMessage> admitted,
+  ) {
+    if (!state.hasLegacyBaseline) return true;
+    final prior = state.legacyBaseline;
+    if (prior == null) return false;
+    final heads = _legacyPreferenceHeads(key, admitted);
+    return prior.length == heads.length &&
+        heads.entries.every(
+          (entry) =>
+              prior[entry.key] ==
+              (seq: entry.value.seq, id: groupMessageHash(entry.value)),
+        );
   }
 
   /// Persist an inert candidate without consulting local owner readers or
@@ -24425,7 +24620,10 @@ class GroupService implements ArchiveGroups {
     Iterable<GroupMessage> admitted,
   ) {
     final self = _signer.selfId;
-    var latestSeq = state.latestByAuthor(self.hex)?.seq ?? -1;
+    var latestSeq = max(
+      state.latestByAuthor(self.hex, includeLegacyBaselines: false)?.seq ?? -1,
+      state.legacyBaseline?[self.hex]?.seq ?? -1,
+    );
     ({int seq, DevicePreferenceChange change})? latest;
     for (final row in admitted) {
       if (row.author != self || row.seq <= latestSeq) continue;
@@ -24571,7 +24769,10 @@ class GroupService implements ArchiveGroups {
               source.admitted,
               afterSeq: max(
                 sealSeq,
-                source.state.latestByAuthor(self)?.seq ?? -1,
+                source.state
+                        .latestByAuthor(self, includeLegacyBaselines: false)
+                        ?.seq ??
+                    -1,
               ),
             );
             final ({int seq, String value, int displayDateMs}) choice;
@@ -24665,14 +24866,19 @@ class GroupService implements ArchiveGroups {
               state,
             );
             final sourceId = pending.change.afterCheckpoint!;
-            if (fresh == null || fresh.receiptId == sourceId) return false;
+            final staleLegacy = !_legacyBaselineIsCurrent(key, state, admitted);
+            if (fresh == null ||
+                (fresh.receiptId == sourceId && !staleLegacy)) {
+              return false;
+            }
             final self = _signer.selfId.hex;
             final currentProof = _currentStoredPreferenceCheckpoint(
               manifest,
               fresh,
               admitted,
             );
-            if (currentProof != null &&
+            if (!staleLegacy &&
+                currentProof != null &&
                 _checkpointReceipts(
                   bundle,
                   folded,
@@ -24919,6 +25125,10 @@ class GroupService implements ArchiveGroups {
             admitted,
             current,
           ) async {
+            if (sealCausalDeviceGroup &&
+                !_legacyBaselineIsCurrent(key, state, admitted)) {
+              return false;
+            }
             final fresh = _preferenceCheckpointForState(
               bundle.manifest,
               folded,

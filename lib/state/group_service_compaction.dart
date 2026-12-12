@@ -328,10 +328,15 @@ class _LogCompaction {
       for (final m in input)
         if (_owner._validMessageFor(groupId, m) && isMember(m.author)) m,
     ];
-    // Keep the latest post-seal legacy choice per writer and setting so an
-    // older timestamp cannot erase a later edit before v4 imports it.
+    // Keep the signed sequence head per writer for preferences with a
+    // migration baseline. Without a baseline only post-seal edits need it.
     final handoffSeals = <(NodeId, String), int>{};
+    final baselineKeys = <String>{};
     for (final row in valid) {
+      if (DevicePreferenceChange.isBaselineBody(row.body)) {
+        final baseline = AdmittedDevicePreferenceRevision.fromAdmittedRow(row);
+        if (baseline != null) baselineKeys.add(baseline.change.key);
+      }
       if (!row.body.startsWith('{"v":2,"k":"preferenceCheckpointSeal",')) {
         continue;
       }
@@ -389,12 +394,20 @@ class _LogCompaction {
         unknown.add(m.ref);
         continue;
       }
-      if (handoffSeals.isNotEmpty &&
+      if ((baselineKeys.isNotEmpty || handoffSeals.isNotEmpty) &&
           GroupService._isLegacyPresentationSetting(event)) {
         final slot = (m.author, event.key);
-        final seal = handoffSeals[slot];
+        final seal = baselineKeys.contains(event.key) ? -1 : handoffSeals[slot];
+        final previous = handoffChoices[slot];
         if (seal != null &&
-            m.seq > (handoffChoices[slot]?.seq ?? seal) &&
+            m.seq > seal &&
+            (previous == null ||
+                m.seq > previous.seq ||
+                (m.seq == previous.seq &&
+                    _owner
+                            ._messageHash(m)
+                            .compareTo(_owner._messageHash(previous)) >
+                        0)) &&
             GroupService._legacyPresentationChoice(m) != null) {
           handoffChoices[slot] = m;
         }

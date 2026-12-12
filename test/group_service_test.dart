@@ -16123,23 +16123,47 @@ void main() {
       Future<String> snapshot(GroupService service, NodeId gid) async =>
           service.snapshotJson((await service.load(gid))!);
       expect(await primary.postPresentationSetting('locale', 'ru'), isTrue);
-      for (final (key, value) in [('locale', 'ru'), ('show_reactions', '0')]) {
+      const localDefaults = {'locale': '', 'show_reactions': '0'};
+      Future<void> seedAndSealPrimary({bool replayQueued = false}) async {
         expect(
-          await primary.appendDraftDevicePreferenceRevision(key, value),
-          isTrue,
-        );
-        expect(
-          await primary.appendDraftDevicePreferenceCheckpoint(key, sovereign),
-          isNotNull,
-        );
-        expect(
-          await primary.appendDraftDevicePreferenceCheckpointAck(
-            key,
-            sealCausalDeviceGroup: true,
+          await primary.seedDraftCausalPresentation(
+            sovereign,
+            localDefaults: localDefaults,
           ),
           isTrue,
         );
+        if (replayQueued) {
+          expect(
+            await primary.replayDraftDevicePreferenceChoice('locale'),
+            isTrue,
+          );
+        }
+        for (final key in DevicePreferenceChange.presentationKeys) {
+          expect(
+            await primary.appendDraftDevicePreferenceCheckpoint(key, sovereign),
+            isNotNull,
+          );
+          expect(
+            await primary.appendDraftDevicePreferenceCheckpointAck(
+              key,
+              sealCausalDeviceGroup: true,
+            ),
+            isTrue,
+          );
+        }
       }
+
+      await seedAndSealPrimary();
+      expect(
+        (await primary.devicePreferenceCausalState(
+          'locale',
+        )).winner?.change.value,
+        'ru',
+      );
+      expect(
+        await primary.appendDraftDevicePreferenceRevision('locale', 'fr'),
+        isTrue,
+      );
       final sourceSnapshot = await snapshot(primary, source);
       expect(await legacy.ingestSnapshot(sourceSnapshot), isTrue);
       expect(await legacy.adoptDeviceGroup(source), isTrue);
@@ -16156,9 +16180,9 @@ void main() {
         await secondary.postDeviceEvent(
           DeviceSyncEvent(
             kind: DeviceSyncKind.settingSet,
-            key: 'show_reactions',
-            tsMs: base + decade,
-            payload: const {'v': '1'},
+            key: 'locale',
+            tsMs: base - decade,
+            payload: const {'v': 'fr'},
           ),
         ),
         isTrue,
@@ -16181,6 +16205,31 @@ void main() {
       expect(receipts.allWritersSealed, isTrue);
       expect(receipts.allWritersSupportCausalDeviceGroup, isFalse);
       expect(await primary.prepareDraftCausalDeviceGroup(sovereign), isNull);
+      expect(
+        await secondary.appendDraftDevicePreferenceCheckpointAck(
+          'locale',
+          sealCausalDeviceGroup: true,
+        ),
+        isFalse,
+        reason: 'a legacy edit invalidates the signed migration baseline',
+      );
+      expect(
+        (await primary.deviceSyncState())[(DeviceSyncKind.settingSet, 'locale')]
+            ?.payload['v'],
+        'ru',
+      );
+      await seedAndSealPrimary(replayQueued: true);
+      final refreshed = await primary.devicePreferenceCausalState('locale');
+      expect(refreshed.winner?.change.value, 'fr');
+      await seedAndSealPrimary();
+      expect(
+        (await primary.devicePreferenceCausalState('locale')).admittedCount,
+        refreshed.admittedCount,
+      );
+      expect(
+        await secondary.ingestSnapshot(await snapshot(primary, source)),
+        isTrue,
+      );
       for (final key in DevicePreferenceChange.presentationKeys) {
         expect(
           await secondary.appendDraftDevicePreferenceCheckpointAck(
@@ -16302,7 +16351,7 @@ void main() {
         (await secondary.devicePreferenceCausalState(
           'locale',
         )).winner?.change.value,
-        'ru',
+        'fr',
         reason: 'publication committed before the adoption callback ran',
       );
       expect(await secondary.compactStateLogs(candidate), isNotNull);
@@ -16422,7 +16471,7 @@ void main() {
         'en',
       );
       expect(
-        await primary.appendDraftDevicePreferenceRevision('locale', 'fr'),
+        await primary.appendDraftDevicePreferenceRevision('locale', 'it'),
         isTrue,
       );
       expect(await primary.deviceGroupIdHex(), source.hex);
@@ -16431,7 +16480,7 @@ void main() {
         (await primary.devicePreferenceCausalState(
           'locale',
         )).winner?.change.value,
-        'fr',
+        'it',
         reason:
             'the minting writer can carry a choice after its copied baseline',
       );

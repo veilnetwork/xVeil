@@ -103,7 +103,16 @@ of records is not treated as a usable state by silently truncating history.
    invitation to the legacy registry or to a competing successor cannot
    replace the active pointer. Earlier clients that predate this mechanism
    can still write to their local copy of the old registry. Production
-   activation still needs a transition path for existing groups.
+   activation still needs a user-facing transition for existing groups.
+   The stand can seed the logical journal from the existing v1 values.
+   The initial choice follows the visible legacy fold. For a setting without
+   an effective v1 value the seed uses a known signed choice or the supplied
+   local default. Each baseline binds the latest v1 row per linked writer.
+   Writes during preparation invalidate compatibility seals and candidate
+   creation until the owner refreshes that baseline. Refresh uses the signed
+   author sequences, so a newly observed choice survives a calendar rollback.
+   Repeating a refresh with the same heads leaves the journal unchanged.
+   Automatically written baselines preserve queued user edits for replay.
    In the stand each writer can carry its sealed pending choices into v4.
    An owner-signed handoff maps the exact previous checkpoint to its copied
    frontier in v4. Adoption, startup and old-journal ingest retry that writer's choice
