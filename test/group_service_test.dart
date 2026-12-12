@@ -16525,6 +16525,121 @@ void main() {
   );
 
   test(
+    'repeat causal compaction requires reconciled seals and carries an offline edit',
+    () async {
+      final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
+      final decade = const Duration(days: 3650).inMilliseconds;
+      Future<GroupService> device(NodeId id, int clock) async {
+        final storage = FakeHvContainer().storage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        addTearDown(storage.close);
+        final group = GroupService(
+          storage,
+          _FakeSigner(id),
+          debugCausalDeviceGroups: true,
+        )..debugWallClockMs = () => clock;
+        addTearDown(group.dispose);
+        return group;
+      }
+
+      final first = await device(owner, base + decade);
+      final second = await device(bob, base - decade);
+      Future<void> share(GroupService from, GroupService to, NodeId gid) async {
+        final bundle = (await from.load(gid))!;
+        expect(await to.ingestSnapshot(from.snapshotJson(bundle)), isTrue);
+      }
+
+      Future<void> checkpoint(NodeId gid) async {
+        for (final key in DevicePreferenceChange.presentationKeys) {
+          expect(
+            await first.appendDraftDevicePreferenceCheckpoint(key, sovereign),
+            isNotNull,
+          );
+        }
+        await share(first, second, gid);
+      }
+
+      Future<void> seal(GroupService group) async {
+        for (final key in DevicePreferenceChange.presentationKeys) {
+          expect(
+            await group.appendDraftDevicePreferenceCheckpointAck(
+              key,
+              sealCausalDeviceGroup: true,
+            ),
+            isTrue,
+          );
+        }
+      }
+
+      expect(await first.linkDevice(bob, sovereign: sovereign), isTrue);
+      final old = NodeId.fromHex((await first.deviceGroupIdHex())!);
+      expect(
+        await first.seedDraftCausalPresentation(
+          sovereign,
+          localDefaults: {'locale': 'ru', 'show_reactions': '0'},
+        ),
+        isTrue,
+      );
+      await checkpoint(old);
+      expect(await second.adoptDeviceGroup(old), isTrue);
+      await seal(first);
+      await seal(second);
+      await share(second, first, old);
+      final causal = (await first.prepareDraftCausalDeviceGroup(sovereign))!;
+      await share(first, second, causal);
+      expect(await first.adoptDeviceGroup(causal), isTrue);
+      expect(await second.adoptDeviceGroup(causal), isTrue);
+      expect(await first.postPresentationSetting('locale', 'fr'), isTrue);
+      await checkpoint(causal);
+
+      final restored = await device(bob, base);
+      await share(first, restored, causal);
+      expect(await restored.adoptDeviceGroup(causal), isTrue);
+      expect(
+        await restored.appendDraftDevicePreferenceCheckpointAck(
+          'locale',
+          sealCausalDeviceGroup: true,
+        ),
+        isFalse,
+        reason: 'this device has not seen its signed predecessor journal',
+      );
+
+      for (final key in DevicePreferenceChange.presentationKeys) {
+        final proof = (await second.readDraftDevicePreferenceCheckpoint(key))!;
+        final oldSeal = DevicePreferenceCheckpointAck.forProposal(
+          proof,
+          sealsCausalDeviceGroup: true,
+        );
+        expect(await second.postMessage(causal, oldSeal.toBody()), isTrue);
+      }
+      await seal(first);
+      await share(second, first, causal);
+      expect(await first.prepareDraftCausalDeviceGroup(sovereign), isNull);
+      await seal(second);
+      await share(second, first, causal);
+      final next = (await first.prepareDraftCausalDeviceGroup(sovereign))!;
+      expect(await first.adoptDeviceGroup(next), isTrue);
+      expect(await second.deviceGroupIdHex(), causal.hex);
+      expect(await second.postPresentationSetting('locale', 'pt'), isTrue);
+
+      await share(first, second, next);
+      expect(await second.adoptDeviceGroup(next), isTrue);
+      final carried = await second.devicePreferenceCausalState('locale');
+      expect(carried.admittedCount, 2);
+      expect(carried.winner?.change.value, 'pt');
+      expect(carried.winner?.change.displayDateMs, base - decade);
+      expect(carried.winner?.change.sourceSeq, isNotNull);
+      expect(await second.replayDraftDevicePreferenceHandoff('locale'), isFalse);
+      await share(second, first, next);
+      expect((await first.causalPresentationSettings())?.values, {
+        'locale': 'pt',
+        'show_reactions': '0',
+      });
+      expect(await second.adoptDeviceGroup(causal), isFalse);
+    },
+  );
+
+  test(
     'checkpoint receipts require each linked device after durable convergence',
     () async {
       final firstStore = _ControlledGroupWriteStorage();

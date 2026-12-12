@@ -630,6 +630,7 @@ final class DevicePreferenceCheckpointAck {
     required this.checkpointId,
     required this.sealsWrites,
     required this.sealsCausalDeviceGroup,
+    this.reconciledPredecessor,
   });
 
   final String groupId;
@@ -638,11 +639,13 @@ final class DevicePreferenceCheckpointAck {
   final String checkpointId;
   final bool sealsWrites;
   final bool sealsCausalDeviceGroup;
+  final String? reconciledPredecessor;
 
   factory DevicePreferenceCheckpointAck.forProposal(
     DevicePreferenceCheckpointProposal proposal, {
     bool sealsWrites = false,
     bool sealsCausalDeviceGroup = false,
+    String? reconciledPredecessor,
   }) => DevicePreferenceCheckpointAck._(
     groupId: proposal.groupId,
     controlContext: proposal.controlContext,
@@ -650,6 +653,7 @@ final class DevicePreferenceCheckpointAck {
     checkpointId: proposal.receiptId,
     sealsWrites: sealsWrites || sealsCausalDeviceGroup,
     sealsCausalDeviceGroup: sealsCausalDeviceGroup,
+    reconciledPredecessor: reconciledPredecessor,
   );
 
   bool matches(DevicePreferenceCheckpointProposal proposal) =>
@@ -667,6 +671,7 @@ final class DevicePreferenceCheckpointAck {
       'context': controlContext,
       'checkpoint': checkpointId,
       if (sealsCausalDeviceGroup) 'next': SpaceManifest.causalDeviceVersion,
+      if (reconciledPredecessor != null) 'prev': reconciledPredecessor,
     },
   });
 
@@ -690,7 +695,14 @@ final class DevicePreferenceCheckpointAck {
       final context = payload['context'];
       final checkpoint = payload['checkpoint'];
       final causal = payload.containsKey('next');
-      if (payload.length != (causal ? 4 : 3) ||
+      final hasPredecessor = payload.containsKey('prev');
+      final predecessor = payload['prev'];
+      if (payload.length != 3 + (causal ? 1 : 0) + (hasPredecessor ? 1 : 0) ||
+          (hasPredecessor &&
+              (!causal ||
+                  predecessor is! String ||
+                  predecessor == group ||
+                  !DevicePreferenceChange._hash.hasMatch(predecessor))) ||
           (causal &&
               (data['k'] != 'preferenceCheckpointSeal' ||
                   payload['next'] is! int ||
@@ -710,6 +722,7 @@ final class DevicePreferenceCheckpointAck {
         key: data['id'] as String,
         sealsWrites: data['k'] == 'preferenceCheckpointSeal',
         sealsCausalDeviceGroup: causal,
+        reconciledPredecessor: predecessor as String?,
       );
       return ack.toBody() == body ? ack : null;
     } catch (_) {
@@ -748,6 +761,7 @@ final class DevicePreferenceCheckpointReceipts {
     required DevicePreferenceCheckpointProposal proposal,
     required Iterable<String> requiredMembers,
     required Iterable<GroupMessage> admitted,
+    String? reconciledPredecessor,
   }) {
     final required = requiredMembers.toSet();
     final acknowledged = <String>{};
@@ -760,13 +774,21 @@ final class DevicePreferenceCheckpointReceipts {
       proposal,
       sealsWrites: true,
     ).toBody();
-    final causalSeal = DevicePreferenceCheckpointAck.forProposal(
+    final oldCausalSeal = DevicePreferenceCheckpointAck.forProposal(
       proposal,
       sealsCausalDeviceGroup: true,
     ).toBody();
+    final causalSeal = reconciledPredecessor == null
+        ? oldCausalSeal
+        : DevicePreferenceCheckpointAck.forProposal(
+            proposal,
+            sealsCausalDeviceGroup: true,
+            reconciledPredecessor: reconciledPredecessor,
+          ).toBody();
     for (final row in admitted) {
       if (row.body != expected &&
           row.body != expectedSeal &&
+          row.body != oldCausalSeal &&
           row.body != causalSeal) {
         continue;
       }

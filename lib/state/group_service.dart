@@ -22483,8 +22483,8 @@ class GroupService implements ArchiveGroups {
     return gid;
   }
 
-  /// Prepare an inert candidate and bind the translated preference
-  /// frontiers so the writers can later replay their own queued choices.
+  /// Prepare an inert successor and bind its preference roots to the sealed
+  /// checkpoints so each writer can carry its own queued choices.
   @visibleForTesting
   Future<NodeId?> prepareDraftCausalDeviceGroup(
     SovereignGroupSigner sovereign,
@@ -22499,10 +22499,7 @@ class GroupService implements ArchiveGroups {
       current,
     ) async {
       final manifest = bundle.manifest;
-      if (manifest.version != SpaceManifest.sovereignDeviceVersion ||
-          !_sovereignMatches(manifest, sovereign)) {
-        return null;
-      }
+      if (!_sovereignMatches(manifest, sovereign)) return null;
       final checkpoints = <String, DevicePreferenceCheckpointProposal>{};
       for (final key in DevicePreferenceChange.presentationKeys) {
         final state = key == firstKey
@@ -24676,40 +24673,6 @@ class GroupService implements ArchiveGroups {
                     DevicePreferenceCausalFold.maxRecordsPerSetting) {
               return false;
             }
-            DevicePreferenceHandoff? handoff;
-            for (final row in admitted) {
-              final candidate = DevicePreferenceHandoff.fromAdmittedRow(row);
-              if (candidate == null ||
-                  candidate.sourceGroup != sourceId.hex ||
-                  candidate.key != key ||
-                  !_verifyDevicePreferenceSignature(
-                    manifest,
-                    candidate.canonicalBytes(),
-                    candidate.signature,
-                  )) {
-                continue;
-              }
-              if (handoff != null &&
-                  !_listEquals(
-                    handoff.canonicalBytes(),
-                    candidate.canonicalBytes(),
-                  )) {
-                return false;
-              }
-              handoff = candidate;
-            }
-            if (handoff == null ||
-                !state.containsAllRevisions(handoff.targetFrontier)) {
-              return false;
-            }
-            final self = _signer.selfId.hex;
-            final latest = state.latestByAuthor(self);
-            final lastSourceSeq = latest?.change.sourceSeq;
-            if (latest != null &&
-                lastSourceSeq == null &&
-                !state.isCopiedRevision(latest, handoff.targetFrontier)) {
-              return false;
-            }
             final fresh = _preferenceCheckpointForState(
               manifest,
               folded,
@@ -24718,6 +24681,7 @@ class GroupService implements ArchiveGroups {
             final activeProof = fresh == null
                 ? null
                 : _currentStoredPreferenceCheckpoint(manifest, fresh, admitted);
+            final self = _signer.selfId.hex;
             if (activeProof != null &&
                 _checkpointReceipts(
                   bundle,
@@ -24728,86 +24692,15 @@ class GroupService implements ArchiveGroups {
               return false;
             }
 
-            final source = await _readCurrentDevicePreferenceState(
-              sourceId,
+            final previous = await _previousPreferenceChoice(
+              bundle,
+              state,
+              admitted,
               key,
               current,
             );
-            if (source == null || !source.state.isComplete) return false;
-            final old = source.bundle.manifest;
-            if (old.owner != manifest.owner ||
-                old.signatureAlgorithm != manifest.signatureAlgorithm ||
-                !_listEquals(old.genesisPubKey, manifest.genesisPubKey)) {
-              return false;
-            }
-            final context = _preferenceControlContext(old, source.folded);
-            DevicePreferenceCheckpointProposal? checkpoint;
-            for (final row in source.admitted) {
-              final proof = DevicePreferenceCheckpointProposal.fromAdmittedRow(
-                row,
-              );
-              if (proof != null &&
-                  proof.key == key &&
-                  proof.controlContext == context &&
-                  proof.receiptId == handoff.checkpoint &&
-                  _verifyDevicePreferenceProposal(old, proof)) {
-                checkpoint = proof;
-                break;
-              }
-            }
-            if (checkpoint == null ||
-                !source.state.containsAllRevisions(checkpoint.frontier)) {
-              return false;
-            }
-            final receipts = _checkpointReceipts(
-              source.bundle,
-              source.folded,
-              checkpoint,
-              source.admitted,
-            );
-            final sealSeq = receipts.causalSealSequences[self];
-            if (sealSeq == null) return false;
-            final pending = _latestLocalQueuedPreference(
-              key,
-              source.state,
-              source.admitted,
-            );
-            final legacy = _latestLocalLegacyPreference(
-              key,
-              source.admitted,
-              afterSeq: max(
-                sealSeq,
-                source.state
-                        .latestByAuthor(self, includeLegacyBaselines: false)
-                        ?.seq ??
-                    -1,
-              ),
-            );
-            final ({int seq, String value, int displayDateMs}) choice;
-            if (legacy != null && (pending == null || legacy.seq > pending.seq)) {
-              choice = legacy;
-            } else {
-              if (pending == null ||
-                  pending.change.afterCheckpoint != handoff.checkpoint ||
-                  receipts.queuedEdits[self]?.seq != pending.seq) {
-                return false;
-              }
-              choice = (
-                seq: pending.seq,
-                value: pending.change.value,
-                displayDateMs: pending.change.displayDateMs,
-              );
-            }
-            if (choice.seq <= (lastSourceSeq ?? -1)) return false;
-            final change = DevicePreferenceChange(
-              key: key,
-              value: choice.value,
-              parents: lastSourceSeq == null
-                  ? handoff.targetFrontier
-                  : [latest!.id],
-              displayDateMs: choice.displayDateMs,
-              sourceSeq: choice.seq,
-            );
+            final change = previous?.change;
+            if (change == null) return false;
             final body = change.toBody();
             if (!current() || !await _postMessage(manifest.groupId, body)) {
               return false;
@@ -24825,6 +24718,135 @@ class GroupService implements ArchiveGroups {
     } catch (_) {
       return false;
     }
+  }
+
+  /// A missing result means the predecessor could not be reconciled. A
+  /// verified result with no change means this writer has no edit to carry.
+  Future<({DevicePreferenceChange? change})?> _previousPreferenceChoice(
+    GroupBundle bundle,
+    DevicePreferenceCausalState state,
+    List<GroupMessage> admitted,
+    String key,
+    bool Function() current,
+  ) async {
+    final manifest = bundle.manifest;
+    final sourceId = manifest.previousDeviceGroup;
+    if (sourceId == null || !state.isComplete || !current()) return null;
+    DevicePreferenceHandoff? handoff;
+    for (final row in admitted) {
+      final candidate = DevicePreferenceHandoff.fromAdmittedRow(row);
+      if (candidate == null ||
+          candidate.sourceGroup != sourceId.hex ||
+          candidate.key != key ||
+          !_verifyDevicePreferenceSignature(
+            manifest,
+            candidate.canonicalBytes(),
+            candidate.signature,
+          )) {
+        continue;
+      }
+      if (handoff != null &&
+          !_listEquals(
+            handoff.canonicalBytes(),
+            candidate.canonicalBytes(),
+          )) {
+        return null;
+      }
+      handoff = candidate;
+    }
+    if (handoff == null ||
+        !state.containsAllRevisions(handoff.targetFrontier)) {
+      return null;
+    }
+    final self = _signer.selfId.hex;
+    final latest = state.latestByAuthor(self);
+    final lastSourceSeq = latest?.change.sourceSeq;
+    if (latest != null &&
+        lastSourceSeq == null &&
+        !state.isCopiedRevision(latest, handoff.targetFrontier)) {
+      return (change: null);
+    }
+    final source = await _readCurrentDevicePreferenceState(
+      sourceId,
+      key,
+      current,
+    );
+    if (source == null || !source.state.isComplete) return null;
+    final old = source.bundle.manifest;
+    if (old.owner != manifest.owner ||
+        old.signatureAlgorithm != manifest.signatureAlgorithm ||
+        !_listEquals(old.genesisPubKey, manifest.genesisPubKey)) {
+      return null;
+    }
+    final context = _preferenceControlContext(old, source.folded);
+    DevicePreferenceCheckpointProposal? checkpoint;
+    for (final row in source.admitted) {
+      final proof = DevicePreferenceCheckpointProposal.fromAdmittedRow(
+        row,
+      );
+      if (proof != null &&
+          proof.key == key &&
+          proof.controlContext == context &&
+          proof.receiptId == handoff.checkpoint &&
+          _verifyDevicePreferenceProposal(old, proof)) {
+        checkpoint = proof;
+        break;
+      }
+    }
+    if (checkpoint == null ||
+        !source.state.containsAllRevisions(checkpoint.frontier)) {
+      return null;
+    }
+    final receipts = _checkpointReceipts(
+      source.bundle,
+      source.folded,
+      checkpoint,
+      source.admitted,
+    );
+    final sealSeq = receipts.causalSealSequences[self];
+    if (sealSeq == null) return null;
+    final pending = _latestLocalQueuedPreference(
+      key,
+      source.state,
+      source.admitted,
+    );
+    final legacy = _latestLocalLegacyPreference(
+      key,
+      source.admitted,
+      afterSeq: max(
+        sealSeq,
+        source.state
+                .latestByAuthor(self, includeLegacyBaselines: false)
+                ?.seq ??
+            -1,
+      ),
+    );
+    final ({int seq, String value, int displayDateMs}) choice;
+    if (legacy != null && (pending == null || legacy.seq > pending.seq)) {
+      choice = legacy;
+    } else {
+      if (pending == null) return (change: null);
+      if (pending.change.afterCheckpoint != handoff.checkpoint ||
+          receipts.queuedEdits[self]?.seq != pending.seq) {
+        return null;
+      }
+      choice = (
+        seq: pending.seq,
+        value: pending.change.value,
+        displayDateMs: pending.change.displayDateMs,
+      );
+    }
+    if (choice.seq <= (lastSourceSeq ?? -1)) return (change: null);
+    final change = DevicePreferenceChange(
+      key: key,
+      value: choice.value,
+      parents: lastSourceSeq == null
+          ? handoff.targetFrontier
+          : [latest!.id],
+      displayDateMs: choice.displayDateMs,
+      sourceSeq: choice.seq,
+    );
+    return (change: change);
   }
 
   ({int seq, String value, int displayDateMs})? _latestLocalLegacyPreference(
@@ -25091,6 +25113,7 @@ class GroupService implements ArchiveGroups {
         if (member.nodeId != bundle.manifest.owner) member.nodeId.hex,
     ],
     admitted: admitted,
+    reconciledPredecessor: bundle.manifest.previousDeviceGroup?.hex,
   );
 
   Future<DevicePreferenceCheckpointReceipts?>
@@ -25163,6 +25186,21 @@ class GroupService implements ArchiveGroups {
                 : (seals ? view.sealedMembers : view.acknowledgedMembers)
                       .contains(self);
             if (recorded(receipts)) return true;
+            if (sealCausalDeviceGroup &&
+                bundle.manifest.version == SpaceManifest.causalDeviceVersion) {
+              // The successor can receive queued writes from this registry.
+              // Resolve older choices before closing the earlier handoff.
+              final previous = await _previousPreferenceChoice(
+                bundle,
+                state,
+                admitted,
+                key,
+                current,
+              );
+              if (previous == null || previous.change != null || !current()) {
+                return false;
+              }
+            }
             if (seals) {
               final pending = _latestLocalQueuedPreference(
                 key,
@@ -25178,6 +25216,9 @@ class GroupService implements ArchiveGroups {
               proof,
               sealsWrites: sealWrites,
               sealsCausalDeviceGroup: sealCausalDeviceGroup,
+              reconciledPredecessor: sealCausalDeviceGroup
+                  ? bundle.manifest.previousDeviceGroup?.hex
+                  : null,
             );
             if (!await _postMessage(
                   bundle.manifest.groupId,

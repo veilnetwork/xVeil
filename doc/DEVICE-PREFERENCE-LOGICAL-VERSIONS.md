@@ -84,8 +84,14 @@ of records is not treated as a usable state by silently truncating history.
    had yet to see stay concurrent. A later choice by the same author
    supersedes the queued choice by signed sequence. An author must reconcile
    its pending choice before sealing a newer checkpoint.
-   Repeated rotations still need handling for late choices across more than
-   one predecessor, roster changes, and retention of retired proof journals.
+   A v4 registry can prepare a v4 successor through the same sealed cut. Its
+   compatibility receipt names the reconciled predecessor. The writer checks
+   that it has no outstanding choice from that predecessor before it signs.
+   An earlier-format receipt can freeze that writer but cannot approve a v4
+   rotation. During the cut a writer can still queue new choices in the
+   immediate predecessor, and adoption replays the latest signed choice.
+   Choices first discovered more than one generation later, roster changes,
+   and retention of retired proof journals still need explicit handling.
 2. The stand uses a separately signed device-manifest version (4) for causal
    preferences. A version 2 device registry can prepare a candidate only after
    every member has signed a seal naming version 4 for each exact current
@@ -179,3 +185,6 @@ target root with the selected value and original display date. It covers a
 choice already queued at preparation time, one delivered after switching and
 reopening the compacted target journal, duplicate delivery, and direct edits
 in the new registry.
+The repeat-rotation stand covers a restored device with a missing predecessor,
+earlier-format receipts, and an author returning with a choice made in the
+sealed registry after the next device already adopted its successor.
