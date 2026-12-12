@@ -3315,3 +3315,22 @@ and their scratch directories were checked after cleanup. The macOS
 live-listener test authenticated a peer after reapplying the node
 configuration with the original witnesses offline. The Android arm64
 probe cross-compiled. A handset run remains pending.
+
+### Linux publication-time witness service
+
+Veil CLI runs a foreground witness with a separate owner-only Ed25519
+key. The Linux service reads the kernel's synchronization status and
+maximum UTC error for every request. It signs only when the kernel
+reports normal synchronization and the rounded error is within the
+protocol limit. A clock alarm, absent synchronization or excessive
+uncertainty leaves the request unsigned. Requests are bound to the
+configured publication scope and accepted with bounded concurrency.
+
+On a Linux arm64 VM, the rebuilt CLI generated three keys, started
+three listeners and verified a fresh signed interval using their pins.
+`check-quorum` accepted two available witnesses and rejected one
+remaining witness and a different publication scope. The three test
+processes and their temporary key directory were removed. The test
+instances shared a VM clock. The service tests also simulate one
+witness losing synchronization and a third reporting a ten-year
+outlier. A deployment still needs distinct operators and UTC sources.
