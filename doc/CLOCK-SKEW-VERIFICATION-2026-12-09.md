@@ -2687,3 +2687,43 @@ the three owned relay PIDs exited. No actual host clock change, production
 deployment or release. Uncertain calendar ages after a different OS boot,
 remaining signed lifetime policies and inactive causal presentation
 settings are not solved by the capacity-order change.
+
+### Restore the original cold DHT age on the same OS boot
+
+RocksDB previously re-derived the local age of a persisted record from
+the calendar date every time the application restarted. A forward jump
+could discard a still-young cache entry; a rollback could reset its
+estimated age. A cold write now records the age already assigned to the
+entry, a sleep-inclusive uptime reading and a local boot digest. The
+metadata is committed with the original value, sequence and first-seen
+row. On a matching boot with non-regressing uptime, the restored age is
+the recorded age plus the elapsed time since the write, without consulting
+current calendar time. If boot continuity is absent, the old calendar
+fallback remains, floored by the age saved at the write. This does not
+estimate downtime after an OS reboot or correct an initial age inherited
+from an inaccurate legacy calendar estimate. An age that cannot be
+projected as a local Instant still falls back to the legacy backend path.
+
+The original eight-byte calendar first-seen row stays readable on older
+builds. The optional 44-byte extension is stored on the reverse row and
+retired with its value; overwrites through the legacy API do not inherit
+it. No new per-entry collection or larger RocksDB memory budget is needed.
+Restore streams the first-seen rows into the existing map, without
+materializing another vector of those rows or copying values merely to
+check their existence. Volatile snapshots also now use the original
+first-seen age of demoted entries, not the time when they moved into the
+cold tier. Signed expiry, admission, capacity and origin policy are
+unchanged.
+
+Veil `a71eade073aa57884751462c9dedb5432064d069`: all 241 DHT library
+tests passed with rocksdb-cold. The tests cover all 14 offset cases on
+reopen, native uptime on macOS, the wall fallback and saved-age floor
+without continuity, atomic read-only failure, legacy-row compatibility,
+age across promotion, and the original age at volatile snapshot/restore
+after a material delay before demotion.
+CLI and embedded FFI were rebuilt from this exact clean source and checked
+against the refreshed stand manifest before use. The isolated native text
+and call-signaling stand passed at all 14 injected application-calendar
+offsets in 67 seconds. Both embedded nodes shut down, and all three test
+relay PIDs exited. The OS clock was not changed; there was no production
+deployment or release.
