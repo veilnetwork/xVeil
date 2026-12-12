@@ -1426,6 +1426,24 @@ void main() {
       expect(decoded.callId, 'call-1');
       expect(decoded.media?.video, isTrue);
 
+      const origin = '102132435465768798a9bacb';
+      final ordered = signed.withOrder((
+        origin: origin,
+        sequence: 17,
+        signature: Uint8List(64),
+      ));
+      final delivered = ordered.deliveredIn(3);
+      expect(delivered.position, (generation: 3, sequence: 17));
+      final reread = GroupCallSignal.tryDecode(delivered.encode())!;
+      expect(reread.order?.sequence, 17);
+      expect(reread.deliveryGeneration, isNull);
+      expect(reread.canonicalBytes(), signed.canonicalBytes());
+      expect(
+        reread.orderingBytes(origin, 18),
+        isNot(reread.orderingBytes(origin, 17)),
+      );
+      expect(ordered.toJson()..remove('ord'), signed.toJson());
+
       final malformed = signed.toJson()..['n'] = 'short';
       expect(GroupCallSignal.tryDecode(malformed), isNull);
       final unknown = signed.toJson()..['k'] = 999;
@@ -2188,17 +2206,22 @@ void main() {
   );
 
   test(
-    'a repeated JOIN from a known participant invalidates its media channel',
+    'posture survives clock rollback, late frames and a publisher restart',
     () async {
       final ownerStorage = FakeHvContainer().storage();
       final bobStorage = FakeHvContainer().storage();
       await ownerStorage.open(password: 'pw', createIfMissing: true);
       await bobStorage.open(password: 'pw', createIfMissing: true);
+      final reference = DateTime.now();
+      var bobWall = reference.add(const Duration(days: 3650));
+      var holdHeartbeat = false;
+      String? heldHeartbeat;
       late GroupService ownerGroups;
       late GroupService bobGroups;
       ownerGroups = GroupService(
         ownerStorage,
         _Signer(owner),
+        now: () => reference,
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
@@ -2213,16 +2236,22 @@ void main() {
         target: bob,
         role: GroupRole.member,
       );
-      bobGroups = GroupService(
+      GroupService openBob() => GroupService(
         bobStorage,
         _Signer(bob),
+        now: () => bobWall,
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
         sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
+          if (holdHeartbeat && signal.type == GroupCallSignalType.heartbeat) {
+            heldHeartbeat = json;
+            return;
+          }
           if (peer == owner) await ownerGroups.ingestGroupCallFrame(bob, json);
         },
       );
+      bobGroups = openBob();
       expect(
         await bobGroups.ingestSnapshot(
           ownerGroups.snapshotJson(
@@ -2238,11 +2267,13 @@ void main() {
       final ownerCalls = GroupCallService(ownerGroups, media: ownerMedia)
         ..start();
       final bobCalls = GroupCallService(bobGroups, media: bobMedia)..start();
+      addTearDown(ownerGroups.dispose);
+      addTearDown(() => bobGroups.dispose());
       addTearDown(ownerCalls.dispose);
       addTearDown(bobCalls.dispose);
 
       expect(
-        await ownerCalls.startCall(groupId, const CallMedia(audio: true)),
+        await ownerCalls.startCall(groupId, const CallMedia(audio: true, video: true)),
         isTrue,
       );
       await pumpEventQueue();
@@ -2257,14 +2288,46 @@ void main() {
       );
       expect(ownerMedia.invalidated, isEmpty);
 
-      // Bob's app restarts and re-enters the room: the owner sees a JOIN for
-      // an already-known participant. The channel toward Bob's previous media
-      // session is dead — keeping it silently sends audio into the void
-      // (live stand, 2026-07-24), so it must be dropped for a fresh dial.
+      final callId = bobCalls.current!.callId;
+      Future<void> queueHeartbeat() async {
+        holdHeartbeat = true;
+        expect(await bobGroups.broadcastGroupCallSignal(
+          groupId,
+          callId: callId,
+          type: GroupCallSignalType.heartbeat,
+          media: const CallMedia(audio: true, video: true),
+        ), isNotNull);
+        holdHeartbeat = false;
+      }
+
+      await queueHeartbeat();
+      bobWall = reference.subtract(const Duration(days: 3650));
+      await bobCalls.setMicEnabled(false);
+      await bobCalls.setCameraEnabled(false);
+      await pumpEventQueue();
+      expect(ownerCalls.current?.participants[bob.hex]?.media.audio, isFalse);
+      expect(ownerCalls.current?.participants[bob.hex]?.media.video, isFalse);
+
+      final delayed = ownerGroups.groupCallIncoming.firstWhere(
+        (signal) => signal.type == GroupCallSignalType.heartbeat,
+      );
+      expect(await ownerGroups.ingestGroupCallFrame(bob, heldHeartbeat!), isFalse);
+      await delayed.timeout(const Duration(seconds: 5));
+      await pumpEventQueue();
+      expect(ownerCalls.current?.participants[bob.hex]?.media.audio, isFalse);
+      expect(ownerCalls.current?.participants[bob.hex]?.media.video, isFalse);
+
+      // The restarted publisher starts a new sequence even with a calendar
+      // date inside the legacy freshness window.
+      bobWall = reference;
+      await queueHeartbeat();
+      await bobCalls.dispose();
+      await bobGroups.dispose();
+      bobGroups = openBob();
       expect(
         await bobGroups.broadcastGroupCallSignal(
           groupId,
-          callId: bobCalls.current!.callId,
+          callId: callId,
           type: GroupCallSignalType.join,
           media: const CallMedia(audio: true),
         ),
@@ -2272,6 +2335,10 @@ void main() {
       );
       await pumpEventQueue();
       expect(ownerMedia.invalidated, [bob]);
+      expect(ownerCalls.current?.participants[bob.hex]?.media.video, isFalse);
+      expect(await ownerGroups.ingestGroupCallFrame(bob, heldHeartbeat!), isFalse);
+      await pumpEventQueue();
+      expect(ownerCalls.current?.participants[bob.hex]?.media.video, isFalse);
       // The following roster sync re-dials: media update ran after the join.
       expect(ownerMedia.updates, greaterThanOrEqualTo(2));
     },

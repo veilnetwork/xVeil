@@ -2799,3 +2799,28 @@ all 14 offsets. It uses isolated relays and the exact libraries recorded
 above, with a stub media controller and injected application clocks.
 This verifies signaling and group authorization. Credential validity and
 actual group media under differing OS clocks remain separate checks.
+
+### State ordering during an active group call
+
+Group-call presence, departure and capture updates now carry a signed
+publisher sequence. The ordinary signed calendar date remains available
+for display, the existing freshness path and older clients. A companion
+signature binds the publisher origin and sequence to the same event.
+The receiver compares sequences within one publisher and requires a live
+confirmation before adopting a replacement publisher for the same room
+member. Recent retired origins are retained for the call-frame lifetime
+in a bounded RAM index.
+
+The focused regression held an older authenticated microphone and camera
+update while the sender moved its calendar twenty years back. The newer
+posture remained in effect when the old packet finally arrived. The test
+then reopened the sender service, confirmed its new origin and refused a
+packet from the retired process. It also checks that the original signed
+bytes are identical for readers that omit the optional ordering proof.
+
+The native Veil stand passed all 14 offsets and exercised jumps of twenty
+years in both directions while a call was active. It verified microphone
+state updates and departure in the same room. The application calendar
+and elapsed clock are independent in this fixture. Media is represented
+by a signaling stub. The native OS clock and certificate validity were
+outside this run.

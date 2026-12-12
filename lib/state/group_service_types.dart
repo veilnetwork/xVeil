@@ -25,6 +25,13 @@ typedef _PreparedGroupCall = ({
   List<NodeId> recipients,
 });
 
+typedef _GroupCallPublisher = ({
+  String origin,
+  int generation,
+  Map<String, int>? retiredUntil,
+  int until,
+});
+
 /// A protected-channel revision prepared entirely in memory. The caller owns
 /// [transientKey] and must wipe it after the containing bundle is committed or
 /// abandoned; [bundle] keeps its own copy for deniable local persistence.

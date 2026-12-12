@@ -62,7 +62,7 @@ class ActiveGroupRoom {
     required this.lastAnnounceAt,
     // This timestamp is used only for local room expiry.
     required this.receivedElapsed,
-    required this.mediaUpdatedAtMs,
+    required this.mediaPosition,
   });
 
   final NodeId groupId;
@@ -74,14 +74,14 @@ class ActiveGroupRoom {
   final CallMedia media;
   final DateTime lastAnnounceAt;
   final DateTime receivedElapsed;
-  final int mediaUpdatedAtMs;
+  final GroupCallPosition mediaPosition;
 }
 
 typedef _RoomMember = (NodeId, NodeId?, String, NodeId);
 
 typedef _RoomMemberTimes = ({
-  int presenceMs,
-  int leaveMs,
+  GroupCallPosition? presence,
+  GroupCallPosition? leave,
   DateTime receivedAt,
 });
 
@@ -223,7 +223,7 @@ class GroupCallService {
   /// old behavior and it reads as harassment, not as an invitation.
   final Set<String> _ringSuppressedCallIds = <String>{};
 
-  // Signed timestamps order announcements and departures from one member.
+  // Signed positions order announcements and departures from one member.
   // Keep the record across packet reordering, even before a room is visible.
   static const _roomMemberHistoryLimit = 2048;
   final _roomMemberTimes = <_RoomMember, _RoomMemberTimes>{};
@@ -416,7 +416,6 @@ class GroupCallService {
           media: media,
           joinedAt: now,
           lastSeenAt: now,
-          mediaUpdatedAtMs: now.millisecondsSinceEpoch,
         ),
       },
     );
@@ -467,7 +466,6 @@ class GroupCallService {
             media: ringing.media,
             joinedAt: now,
             lastSeenAt: now,
-            mediaUpdatedAtMs: now.millisecondsSinceEpoch,
           );
     final joined = ringing.copyWith(
       membershipEpoch: admission.membershipEpoch,
@@ -570,7 +568,7 @@ class GroupCallService {
             media: room.media,
             joinedAt: at,
             lastSeenAt: _now(),
-            mediaUpdatedAtMs: room.mediaUpdatedAtMs,
+            mediaPosition: room.mediaPosition,
           ),
         },
       ),
@@ -756,7 +754,6 @@ class GroupCallService {
       participants[_groups.selfId.hex] = self.copyWith(
         media: media,
         lastSeenAt: now,
-        mediaUpdatedAtMs: now.millisecondsSinceEpoch,
       );
       call = call.copyWith(participants: participants);
       _set(call);
@@ -861,37 +858,42 @@ class GroupCallService {
     return null;
   }
 
-  bool _predatesMemberDeparture(GroupCallSignal signal) =>
-      signal.sentAtMs <=
-      (_memberTimes(_memberOf(signal), _elapsedNow())?.leaveMs ?? -1);
+  bool _predatesMemberDeparture(GroupCallSignal signal) {
+    final leave = _memberTimes(_memberOf(signal), _elapsedNow())?.leave;
+    return leave != null && signal.position.compareTo(leave) <= 0;
+  }
 
   bool _acceptMemberSignal(GroupCallSignal signal) {
     final now = _elapsedNow();
     final member = _memberOf(signal);
     final previous = _memberTimes(member, now);
-    final presenceMs = previous?.presenceMs ?? -1;
-    final leaveMs = previous?.leaveMs ?? -1;
+    final presence = previous?.presence;
+    final leave = previous?.leave;
     final leaving = signal.type == GroupCallSignalType.leave;
-    final stamp = signal.sentAtMs;
+    final stamp = signal.position;
     if (!leaving) {
-      if (stamp <= leaveMs) return false;
+      if (leave != null && stamp.compareTo(leave) <= 0) return false;
       if (signal.type != GroupCallSignalType.announce &&
           signal.type != GroupCallSignalType.join) {
         return true;
       }
     }
-    if (stamp > (leaving ? leaveMs : presenceMs)) {
+    final previousPosition = leaving ? leave : presence;
+    final advanced =
+        previousPosition == null || stamp.compareTo(previousPosition) > 0;
+    if (advanced) {
       _roomMemberTimes.remove(member);
       _roomMemberTimes[member] = (
-        presenceMs: leaving ? presenceMs : stamp,
-        leaveMs: leaving ? stamp : leaveMs,
+        presence: leaving ? presence : stamp,
+        leave: leaving ? stamp : leave,
         receivedAt: now,
       );
       while (_roomMemberTimes.length > _roomMemberHistoryLimit) {
         _roomMemberTimes.remove(_roomMemberTimes.keys.first);
       }
     }
-    return !leaving || (stamp > leaveMs && stamp >= presenceMs);
+    return !leaving ||
+        (advanced && (presence == null || stamp.compareTo(presence) >= 0));
   }
 
   void _onLeave(GroupCallSignal signal) {
@@ -939,7 +941,9 @@ class GroupCallService {
       final order = signal.callId.compareTo(selected.callId);
       if (!suppressed &&
           (order < 0 ||
-              (order == 0 && signal.sentAtMs >= selected.sentAtMs) ||
+              (order == 0 &&
+                  signal.author == selected.author &&
+                  signal.position.compareTo(selected.position) >= 0) ||
               _isEndedCall(selected.groupId, selected.callId) ||
               _predatesMemberDeparture(selected) ||
               _elapsedNow().difference(pending.receivedAt) >=
@@ -1034,7 +1038,7 @@ class GroupCallService {
             media: media,
             joinedAt: at,
             lastSeenAt: _now(),
-            mediaUpdatedAtMs: signal.sentAtMs,
+            mediaPosition: signal.position,
           ),
         },
       ),
@@ -1085,11 +1089,13 @@ class GroupCallService {
     final elapsed = _elapsedNow();
     _participantSeenElapsed[signal.author.hex] = elapsed;
     final incomingMedia = signal.media;
+    final previousMedia = existing?.mediaPosition;
     final applyMedia =
         incomingMedia != null &&
         (existing == null ||
             (foldExistingMedia &&
-                signal.sentAtMs >= existing.mediaUpdatedAtMs));
+                (previousMedia == null ||
+                    signal.position.compareTo(previousMedia) >= 0)));
     if (existing == null ||
         signal.type == GroupCallSignalType.join ||
         (applyMedia && incomingMedia.audio && !existing.media.audio)) {
@@ -1114,12 +1120,12 @@ class GroupCallService {
             media: incomingMedia ?? call.media,
             joinedAt: now,
             lastSeenAt: now,
-            mediaUpdatedAtMs: incomingMedia == null ? 0 : signal.sentAtMs,
+            mediaPosition: incomingMedia == null ? null : signal.position,
           )
         : existing.copyWith(
             media: applyMedia ? incomingMedia : null,
             lastSeenAt: now,
-            mediaUpdatedAtMs: applyMedia ? signal.sentAtMs : null,
+            mediaPosition: applyMedia ? signal.position : null,
           );
     _set(call.copyWith(participants: participants));
   }
@@ -1528,7 +1534,15 @@ class GroupCallService {
     final media = signal.media;
     if (media == null || media.isEmpty) return;
     _pruneRooms();
-    _knownRooms[_roomKey(signal.groupId, signal.channelId)] = ActiveGroupRoom(
+    final key = _roomKey(signal.groupId, signal.channelId);
+    final previous = _knownRooms[key];
+    if (previous != null &&
+        previous.callId == signal.callId &&
+        previous.initiator == signal.author &&
+        signal.position.compareTo(previous.mediaPosition) < 0) {
+      return;
+    }
+    _knownRooms[key] = ActiveGroupRoom(
       groupId: signal.groupId,
       channelId: signal.channelId,
       channelEpoch: signal.channelEpoch,
@@ -1538,7 +1552,7 @@ class GroupCallService {
       media: media,
       lastAnnounceAt: _now(),
       receivedElapsed: _elapsedNow(),
-      mediaUpdatedAtMs: signal.sentAtMs,
+      mediaPosition: signal.position,
     );
     roomsRevision.value++;
   }

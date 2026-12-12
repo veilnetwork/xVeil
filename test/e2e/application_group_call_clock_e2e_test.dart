@@ -2,6 +2,7 @@
 library;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/elapsed_clock.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/domain/group_call.dart';
@@ -54,10 +55,18 @@ void main() {
         what: 'C stores the signed roster and group epoch key',
       );
 
-      final aCalls = GroupCallService(a, media: _SignalingMedia(), now: aClock)
-        ..start();
-      final cCalls = GroupCallService(c, media: _SignalingMedia(), now: cClock)
-        ..start();
+      final aCalls = GroupCallService(
+        a,
+        media: _SignalingMedia(),
+        now: aClock,
+        elapsedNow: startElapsedClock(),
+      )..start();
+      final cCalls = GroupCallService(
+        c,
+        media: _SignalingMedia(),
+        now: cClock,
+        elapsedNow: startElapsedClock(),
+      )..start();
       addTearDown(aCalls.dispose);
       addTearDown(cCalls.dispose);
 
@@ -82,12 +91,39 @@ void main() {
                 callee.current?.status == GroupCallStatus.active,
             what: 'both participants join at offset $seconds',
           );
+          final crossesDecades =
+              identical(callee, cCalls) &&
+              seconds.abs() == const Duration(days: 3650).inSeconds;
+          if (crossesDecades) {
+            offset = Duration(seconds: -seconds);
+            for (final enabled in [false, true]) {
+              await cCalls.setMicEnabled(enabled);
+              await waitUntil(
+                () =>
+                    aCalls
+                        .current
+                        ?.participants[fleet.c.identityNodeId.hex]
+                        ?.media
+                        .audio ==
+                    enabled,
+                what: 'the active peer applies mic=$enabled after clock jump',
+              );
+              expect(aCalls.current?.callId, id);
+              expect(aCalls.current?.status, GroupCallStatus.active);
+            }
+          }
           await callee.leave();
           await waitUntil(
             () => caller.current?.participants.length == 1,
             what: 'the caller sees the peer leave at offset $seconds',
           );
           await caller.leave();
+          if (crossesDecades) {
+            E2eLog.line(
+              'GROUP_CALL_ACTIVE_CLOCK_JUMP_PASS from=$seconds to=${-seconds}',
+            );
+            offset = Duration(seconds: seconds);
+          }
         }
         E2eLog.line('GROUP_CALL_CLOCK_OFFSET_PASS seconds=$seconds');
       }

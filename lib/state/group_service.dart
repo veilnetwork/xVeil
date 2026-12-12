@@ -3896,6 +3896,13 @@ class GroupService implements ArchiveGroups {
   final _pendingGroupCallChecks =
       <String, ({GroupCallSignal signal, String token, int until})>{};
   static const _groupCallCheckTtlMs = 10000;
+  late final _groupCallOrderOrigin = _freshGroupCallNonce();
+  int _nextGroupCallOrder = 0;
+  int _nextReceivedGroupCallGeneration = 0;
+  final _groupCallPublishers = <
+    (NodeId, NodeId?, String, NodeId),
+    _GroupCallPublisher
+  >{};
 
   /// Serialize every read-modify-write of one group. Wire ingest and local UI
   /// actions share this gate, so a concurrently arriving delta cannot restore
@@ -4420,19 +4427,78 @@ class GroupService implements ArchiveGroups {
       return false;
     }
     _seenGroupCallSignals[replayId] = (at: now, confirmed: false);
-    _admitGroupCallSignal(pending.signal, originalId, now, confirmed: true);
-    return true;
+    return _admitGroupCallSignal(
+      pending.signal,
+      originalId,
+      now,
+      confirmed: true,
+    );
   }
 
-  void _admitGroupCallSignal(
+  static (NodeId, NodeId?, String, NodeId) _groupCallPublisherKey(
+    GroupCallSignal signal,
+  ) => (signal.groupId, signal.channelId, signal.callId, signal.author);
+
+  static bool _canReplaceGroupCallPublisher(
+    GroupCallSignal signal,
+    _GroupCallPublisher current,
+    int now,
+  ) {
+    if (signal.type != GroupCallSignalType.announce &&
+        signal.type != GroupCallSignalType.join) {
+      return false;
+    }
+    final retired = current.retiredUntil;
+    return retired == null ||
+        ((retired[signal.order!.origin] ?? 0) <= now &&
+            retired.values.where((until) => until > now).length < 8);
+  }
+
+  bool _admitGroupCallSignal(
     GroupCallSignal signal,
     String replayId,
     int now, {
     bool confirmed = false,
   }) {
     _pendingGroupCallChecks.remove(replayId);
+    final publisherKey = _groupCallPublisherKey(signal);
+    final previous = _groupCallPublishers[publisherKey];
+    final current = previous != null && previous.until > now ? previous : null;
+    final order = signal.order;
+    if (order == null && current != null) return false;
+    var delivered = signal;
+    if (order != null) {
+      final changed = current != null && current.origin != order.origin;
+      if (changed &&
+          (!confirmed || !_canReplaceGroupCallPublisher(signal, current, now))) {
+        return false;
+      }
+      final generation = current != null && !changed
+          ? current.generation
+          : ++_nextReceivedGroupCallGeneration;
+      final retiredUntil = changed
+          ? {
+              for (final entry in current.retiredUntil?.entries ??
+                  const <MapEntry<String, int>>[])
+                if (entry.value > now) entry.key: entry.value,
+              current.origin: now + const Duration(minutes: 2).inMilliseconds,
+            }
+          : current?.retiredUntil;
+      if (current == null && _groupCallPublishers.length >= 2048) {
+        _groupCallPublishers.removeWhere((_, value) => value.until <= now);
+        if (_groupCallPublishers.length >= 2048) return false;
+      }
+      _groupCallPublishers[publisherKey] = (
+        origin: order.origin,
+        generation: generation,
+        retiredUntil: retiredUntil,
+        until: now + const Duration(minutes: 3).inMilliseconds,
+      );
+      delivered = signal.deliveredIn(generation);
+    }
     _seenGroupCallSignals[replayId] = (at: now, confirmed: confirmed);
-    if (!_groupCallIncomingCtl.isClosed) _groupCallIncomingCtl.add(signal);
+    if (!_groupCallIncomingCtl.isClosed) _groupCallIncomingCtl.add(delivered);
+    return true;
   }
 
   /// Sign, epoch-encrypt and fan one ephemeral call-control event. Open rooms
@@ -4740,7 +4806,18 @@ class GroupService implements ArchiveGroups {
           : kSpaceVoiceSessionProtocolVersion,
     );
     if (!_validGroupCallShape(unsigned)) return null;
-    final signed = _signer.signCallSignal(unsigned);
+    var signed = _signer.signCallSignal(unsigned);
+    if (!type.isFreshnessControl) {
+      final sequence = ++_nextGroupCallOrder;
+      final origin = _groupCallOrderOrigin;
+      final proof = _signer.signDetached(signed.orderingBytes(origin, sequence));
+      if (!_listEquals(proof.publicKey, signed.authorPubKey)) return null;
+      signed = signed.withOrder((
+        origin: origin,
+        sequence: sequence,
+        signature: proof.signature,
+      ));
+    }
     if (!_validGroupCallShape(signed) || !_signer.verifyCallSignal(signed)) {
       return null;
     }
@@ -4944,6 +5021,26 @@ class GroupService implements ArchiveGroups {
         if (signal.type.isFreshnessControl) {
           return _handleGroupCallFreshness(signal, replayId, seenAt);
         }
+        final ordering = signal.order;
+        if (ordering != null &&
+            !_signer.verifyDetached(
+              signer: signal.author,
+              publicKey: signal.authorPubKey,
+              message: signal.orderingBytes(ordering.origin, ordering.sequence),
+              signature: ordering.signature,
+            )) {
+          return false;
+        }
+        final publisher = _groupCallPublishers[_groupCallPublisherKey(signal)];
+        var replacingPublisher = false;
+        if (publisher != null && publisher.until > seenAt) {
+          if (ordering == null) return false;
+          replacingPublisher = publisher.origin != ordering.origin;
+          if (replacingPublisher &&
+              !_canReplaceGroupCallPublisher(signal, publisher, seenAt)) {
+            return false;
+          }
+        }
         final nowMs = _clockNowMs();
         final ageMs = nowMs - signal.sentAtMs;
         if (ageMs < -const Duration(seconds: 30).inMilliseconds ||
@@ -4957,8 +5054,11 @@ class GroupService implements ArchiveGroups {
           _checkGroupCallFreshness(signal, replayId, seenAt);
           return false;
         }
-        _admitGroupCallSignal(signal, replayId, seenAt);
-        return true;
+        if (replacingPublisher) {
+          _checkGroupCallFreshness(signal, replayId, seenAt);
+          return false;
+        }
+        return _admitGroupCallSignal(signal, replayId, seenAt);
       } catch (_) {
         return false;
       } finally {
@@ -26908,6 +27008,7 @@ class GroupService implements ArchiveGroups {
     _notificationDeadlines.clear();
     _pendingGroupCallChecks.clear();
     _publishedGroupCallSignals.clear();
+    _groupCallPublishers.clear();
     _disposed = true;
     _spaceJoins.stopMaintenance();
     _spaceDeletionMaintenanceTimer?.cancel();

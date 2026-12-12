@@ -41,6 +41,19 @@ T _enumFromIndex<T>(List<T> values, Object? raw, T fallback) {
   return fallback;
 }
 
+typedef GroupCallOrder = ({String origin, int sequence, Uint8List signature});
+
+/// A receiver-assigned ordering for one member of a room. Generation zero
+/// represents a legacy peer whose only ordering evidence is its signed date.
+typedef GroupCallPosition = ({int generation, int sequence});
+
+extension GroupCallPositionCompare on GroupCallPosition {
+  int compareTo(GroupCallPosition other) {
+    final order = generation.compareTo(other.generation);
+    return order == 0 ? sequence.compareTo(other.sequence) : order;
+  }
+}
+
 /// A node-id-bound, signed group-call event before epoch encryption.
 ///
 /// [nonce] is a 96-bit lowercase hex event id. It makes two repeated events of
@@ -64,6 +77,8 @@ class GroupCallSignal {
     this.freshnessFor,
     this.freshnessToken,
     this.freshnessRecipient,
+    this.order,
+    this.deliveryGeneration,
     this.protocolVersion = kGroupCallProtocolVersion,
   });
 
@@ -88,6 +103,14 @@ class GroupCallSignal {
   final String? freshnessFor;
   final String? freshnessToken;
   final NodeId? freshnessRecipient;
+  final GroupCallOrder? order;
+
+  /// Local admission result. It never appears on the wire.
+  final int? deliveryGeneration;
+
+  GroupCallPosition get position => deliveryGeneration == null
+      ? (generation: 0, sequence: sentAtMs)
+      : (generation: deliveryGeneration!, sequence: order!.sequence);
 
   static final _noncePattern = RegExp(r'^[0-9a-f]{24}$');
 
@@ -124,7 +147,16 @@ class GroupCallSignal {
         : freshnessFor == null &&
               freshnessToken == null &&
               freshnessRecipient == null;
+    final signedOrder = order;
+    final orderValid =
+        signedOrder == null ||
+        (!type.isFreshnessControl &&
+            _noncePattern.hasMatch(signedOrder.origin) &&
+            signedOrder.sequence > 0 &&
+            signedOrder.sequence <= 0x1fffffffffffff &&
+            signedOrder.signature.length == 64);
     return scopeValid &&
+        orderValid &&
         controlValid &&
         membershipEpoch > 0 &&
         membershipEpoch <= 0xffffffff &&
@@ -161,34 +193,59 @@ class GroupCallSignal {
     ...utf8.encode(jsonEncode(_unsignedJson())),
   ]);
 
+  /// A companion signature keeps the original signature usable by old peers.
+  Uint8List orderingBytes(String origin, int sequence) => Uint8List.fromList([
+    ...utf8.encode('xveil.group-call.order.v1\u0000$origin:$sequence\u0000'),
+    ...canonicalBytes(),
+  ]);
+
   Map<String, dynamic> toJson() => {
     ..._unsignedJson(),
     'sig': base64Encode(signature),
     'pk': base64Encode(authorPubKey),
+    if (order case final value?)
+      'ord': [value.origin, value.sequence, base64Encode(value.signature)],
   };
 
   String encode() => jsonEncode(toJson());
 
   GroupCallSignal withSignature(Uint8List nextSignature, Uint8List publicKey) =>
-      GroupCallSignal(
-        groupId: groupId,
-        channelId: channelId,
-        channelEpoch: channelEpoch,
-        callId: callId,
-        author: author,
-        membershipEpoch: membershipEpoch,
-        type: type,
-        media: media,
-        reason: reason,
-        sentAtMs: sentAtMs,
-        nonce: nonce,
-        freshnessFor: freshnessFor,
-        freshnessToken: freshnessToken,
-        freshnessRecipient: freshnessRecipient,
-        protocolVersion: protocolVersion,
+      _copy(
         signature: Uint8List.fromList(nextSignature),
-        authorPubKey: Uint8List.fromList(publicKey),
+        publicKey: Uint8List.fromList(publicKey),
       );
+
+  GroupCallSignal withOrder(GroupCallOrder value) => _copy(order: value);
+
+  GroupCallSignal deliveredIn(int generation) =>
+      _copy(deliveryGeneration: generation);
+
+  GroupCallSignal _copy({
+    Uint8List? signature,
+    Uint8List? publicKey,
+    GroupCallOrder? order,
+    int? deliveryGeneration,
+  }) => GroupCallSignal(
+    groupId: groupId,
+    channelId: channelId,
+    channelEpoch: channelEpoch,
+    callId: callId,
+    author: author,
+    membershipEpoch: membershipEpoch,
+    type: type,
+    media: media,
+    reason: reason,
+    sentAtMs: sentAtMs,
+    nonce: nonce,
+    freshnessFor: freshnessFor,
+    freshnessToken: freshnessToken,
+    freshnessRecipient: freshnessRecipient,
+    order: order ?? this.order,
+    deliveryGeneration: deliveryGeneration ?? this.deliveryGeneration,
+    protocolVersion: protocolVersion,
+    signature: signature ?? this.signature,
+    authorPubKey: publicKey ?? authorPubKey,
+  );
 
   static GroupCallSignal? tryDecode(Object? encoded) {
     try {
@@ -196,6 +253,16 @@ class GroupCallSignal {
       if (value is! Map) return null;
       final json = value.cast<String, dynamic>();
       final mediaJson = json['m'];
+      GroupCallOrder? order;
+      if (json.containsKey('ord')) {
+        final raw = json['ord'];
+        if (raw is! List || raw.length != 3) return null;
+        order = (
+          origin: raw[0] as String,
+          sequence: raw[1] as int,
+          signature: base64Decode(raw[2] as String),
+        );
+      }
       final signal = GroupCallSignal(
         groupId: NodeId.fromHex(json['g'] as String),
         channelId: json['h'] is String
@@ -224,6 +291,7 @@ class GroupCallSignal {
         nonce: json['n'] as String,
         freshnessFor: json['fn'] as String?,
         freshnessToken: json['ft'] as String?,
+        order: order,
         freshnessRecipient: json['fr'] == null
             ? null
             : NodeId.fromHex(json['fr'] as String),
@@ -328,7 +396,7 @@ class GroupCallParticipant {
     required this.media,
     required this.joinedAt,
     required this.lastSeenAt,
-    this.mediaUpdatedAtMs = 0,
+    this.mediaPosition,
   });
 
   final NodeId nodeId;
@@ -336,24 +404,24 @@ class GroupCallParticipant {
   final DateTime joinedAt;
   final DateTime lastSeenAt;
 
-  /// Sender timestamp of the newest posture-bearing signal we folded.
+  /// Signed position of the newest posture-bearing signal we folded.
   ///
   /// Heartbeats and renegotiations may take different overlay paths. Keeping
   /// this separate from receive-time liveness prevents an older delayed frame
   /// from restoring a camera or microphone posture that the sender already
   /// changed.
-  final int mediaUpdatedAtMs;
+  final GroupCallPosition? mediaPosition;
 
   GroupCallParticipant copyWith({
     CallMedia? media,
     DateTime? lastSeenAt,
-    int? mediaUpdatedAtMs,
+    GroupCallPosition? mediaPosition,
   }) => GroupCallParticipant(
     nodeId: nodeId,
     media: media ?? this.media,
     joinedAt: joinedAt,
     lastSeenAt: lastSeenAt ?? this.lastSeenAt,
-    mediaUpdatedAtMs: mediaUpdatedAtMs ?? this.mediaUpdatedAtMs,
+    mediaPosition: mediaPosition ?? this.mediaPosition,
   );
 }
 
