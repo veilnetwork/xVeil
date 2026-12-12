@@ -678,19 +678,12 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
   /// this event travel the same log, so the next fold replay applies it once
   /// the message exists.
   Future<void> applyStatusEvent(DeviceSyncEvent event) => tasks.run(() async {
-    if (event.kind != DeviceSyncKind.msgStatus) return;
-    final peerHex = event.payload['peer'];
-    final raw = event.payload['st'];
-    if (peerHex is! String || raw is! String) return;
-    MessageStatus? status;
-    for (final s in MessageStatus.values) {
-      if (s.name == raw) status = s;
-    }
-    if (status == null) return; // newer vocabulary — skip, never guess
+    final status = deviceMessageStatus(event);
+    if (status == null) return;
     await messaging.applyMirroredMessageStatus(
-      peer: NodeId.fromHex(peerHex),
+      peer: NodeId.fromHex(status.peer),
       msgId: event.key,
-      status: status,
+      status: status.status,
     );
   });
 

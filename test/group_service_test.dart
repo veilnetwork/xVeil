@@ -20433,6 +20433,62 @@ void main() {
     expect(await service.addressableOwnDevices(), isEmpty);
   });
 
+  test(
+    'compaction keeps delivery evidence from both clock directions',
+    () async {
+      final wall = DateTime.utc(2026, 12, 12).millisecondsSinceEpoch;
+      final decade = const Duration(days: 3650).inMilliseconds;
+      final store = FakeHvContainer().storage();
+      await store.open(password: 'fixture', createIfMissing: true);
+      final service = GroupService(store, _FakeSigner(owner))
+        ..debugWallClockMs = () => wall;
+      addTearDown(() async {
+        await service.dispose();
+        await store.close();
+      });
+      expect(
+        await service.linkDevice(
+          bob,
+          sovereign: sovereign,
+          broadcastSnapshot: false,
+        ),
+        isTrue,
+      );
+      final gid = NodeId.fromHex((await service.deviceGroupIdHex())!);
+      final receipts = <DeviceSyncEvent>[];
+      for (final offset in [-decade, decade]) {
+        final key = 'message-$offset';
+        final receipt = DeviceSyncEvent(
+          kind: DeviceSyncKind.msgStatus,
+          key: key,
+          tsMs: wall + offset,
+          payload: {'peer': carol.hex, 'st': 'delivered'},
+        );
+        receipts.add(receipt);
+        expect(await service.postDeviceEvent(receipt), isTrue);
+        expect(
+          await service.postDeviceEvent(
+            DeviceSyncEvent(
+              kind: DeviceSyncKind.msgStatus,
+              key: key,
+              tsMs: wall,
+              payload: {'peer': carol.hex, 'st': 'failed'},
+            ),
+          ),
+          isTrue,
+        );
+      }
+
+      expect(await service.compactStateLogs(gid), isNotNull);
+      final state = await service.deviceSyncState();
+      final visible = (await service.messagesOf(gid)).map((row) => row.body);
+      for (final receipt in receipts) {
+        expect(visible, contains(receipt.toBody()));
+        expect(state[(receipt.kind, receipt.key)]?.toBody(), receipt.toBody());
+      }
+    },
+  );
+
   for (final view in ['state', 'records']) {
     test(
       'device protocol $view reads do not advance the future-event clock',

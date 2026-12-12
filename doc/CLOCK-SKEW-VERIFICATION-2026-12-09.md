@@ -3679,3 +3679,13 @@ confirmed that Hidden Volume v2.8.0's remote tag points to the exact
 pinned revision `580232b` and that all twelve published binaries match
 their released checksum manifest. The pinned Veil tree differs from
 published v0.11.63. No tag or production seed configuration changed.
+
+### Recover delivered status after a device restart
+
+The device journal gives a valid terminal delivery receipt precedence over
+retry progress or failure for the same message. A receipt can take effect
+with either calendar offset. It survives the journal's date-based eviction
+within the existing shared cap on per-message rows. The outgoing message
+keeps its original displayed date. A regression compacts and reads back
+receipts stamped ten years behind and ten years ahead while the journal also
+holds a retry failure for each message.

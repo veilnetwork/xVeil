@@ -8,7 +8,7 @@ import 'dart:convert';
 
 import '../core/ids.dart';
 import '../crypto/blake3.dart';
-import 'chat.dart' show isAcceptableWireSeq;
+import 'chat.dart' show MessageStatus, isAcceptableWireSeq;
 import 'device_preference_causality.dart'
     show DevicePreferenceChange, isPlainDevicePreferenceRow;
 import 'disappearing_messages.dart';
@@ -358,6 +358,32 @@ bool identityDocumentAnnouncementNeeded(
 /// must be bound to the device that actually signed the group message.
 typedef DeviceSyncRecord = ({DeviceSyncEvent event, NodeId author});
 
+final _deviceStatusPeerPattern = RegExp(
+  r'^[0-9a-f]{64}$',
+  caseSensitive: false,
+);
+
+({String peer, MessageStatus status})? deviceMessageStatus(
+  DeviceSyncEvent event,
+) {
+  if (event.kind != DeviceSyncKind.msgStatus || event.key.isEmpty) return null;
+  final peer = event.payload['peer'];
+  if (peer is! String || !_deviceStatusPeerPattern.hasMatch(peer)) return null;
+  final status = switch (event.payload['st']) {
+    'sending' => MessageStatus.sending,
+    'sent' => MessageStatus.sent,
+    'delivered' => MessageStatus.delivered,
+    'failed' => MessageStatus.failed,
+    _ => null,
+  };
+  return status == null ? null : (peer: peer, status: status);
+}
+
+bool isDeviceDeliveryReceipt(DeviceSyncEvent event) =>
+    event.kind == DeviceSyncKind.msgStatus &&
+    event.payload['st'] == 'delivered' &&
+    deviceMessageStatus(event) != null;
+
 /// Deterministic fold per (kind, key). For outgoing message positions,
 /// verified > legacy/unknown > explicitly provisional; within one rank, and
 /// call records prefer final evidence; edits use revision then content hash;
@@ -466,6 +492,18 @@ bool _newer(DeviceSyncEvent a, DeviceSyncEvent b) {
       if (quality != 0) return quality > 0;
     }
   }
+  if (a.kind == DeviceSyncKind.msgStatus && b.kind == a.kind) {
+    // The local message store already treats delivery as final. Preserve
+    // that evidence when compaction sees a retry stamped much later.
+    int rank(DeviceSyncEvent event) =>
+        switch (deviceMessageStatus(event)?.status) {
+          MessageStatus.delivered => 2,
+          null => 0,
+          _ => 1,
+        };
+    final order = rank(a).compareTo(rank(b));
+    if (order != 0) return order > 0;
+  }
   // A replay of a peer's own-message echo can have the same message time and
   // a lexically larger payload than the original device position. Keeping it
   // as LWW winner then deletes the authentic metadata during compaction.
@@ -544,8 +582,11 @@ const Duration kDeviceSyncClockSkew = Duration(minutes: 5);
 /// [DateTime.now]: every path that turns log rows into effective state has a
 /// clock already (the group service's `_now`, the applier's injected one), and
 /// a shared predicate is what keeps them from drifting into three rules.
+/// A linked device's delivery receipt has terminal meaning independent of
+/// its date, like a document announcement with admitted journal order.
 bool deviceSyncEffectiveAt(DeviceSyncEvent event, int nowMs) =>
     event.hasAdmittedDocumentPosition ||
+    isDeviceDeliveryReceipt(event) ||
     event.tsMs <= nowMs + kDeviceSyncClockSkew.inMilliseconds;
 
 /// The rules a LIVE applier needs, which a re-fold of the whole log gets for
@@ -555,7 +596,7 @@ bool deviceSyncEffectiveAt(DeviceSyncEvent event, int nowMs) =>
 /// * Newest-wins per (kind, key), ranked by exactly [isNewerDeviceSync]. A bare
 ///   timestamp compare disagrees with [foldDeviceSync] on same-millisecond
 ///   ties, so the live view and a later re-fold would drift apart.
-/// * Nothing takes effect before its own timestamp ([deviceSyncEffectiveAt]).
+/// * Calendar-ranked events wait for the bound in [deviceSyncEffectiveAt].
 /// * A slot moves only for events that were actually APPLIED. This is why
 ///   [offer] takes a plan rather than a decision: an applier that marks its
 ///   progress first and validates second lets a refused event leave a
