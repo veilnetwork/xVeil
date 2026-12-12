@@ -8,7 +8,10 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
-## [0.14.0] - 2026-12-13
+## [0.14.1] - 2026-12-13
+
+The 0.14.0 build stopped before publication. This release includes those
+changes and support for networks with one reachable storage node.
 
 ### Added
 
@@ -22,9 +25,19 @@ bumps may change behaviour a user notices.
   address to the witnesses. Anonymous profiles skip these direct queries.
 - Keep the last signed time sample across an app restart on the same
   system boot for up to ten minutes from the original measurement.
+- Sign storage grants separately for each connected node using that
+  node's signed time interval. A single connected node can store the
+  identity document and its signed mailbox and relay keys.
+- Set up a new identity with one authenticated time reply if the other
+  configured sources are unavailable. A wrong date can still cause other
+  devices to reject the certificate. Renewal, pairing and verification
+  retain their stronger evidence requirements.
 
 ### Fixed
 
+- Preserve the last confirmed mailbox key across restarts during a time
+  service outage. Keep in-flight mail readable across the first rotation
+  for the remaining overlap period.
 - Use elapsed time for call ringing, media recovery, delivery retries
   and stalled file transfers. Keep local dates for display.
 - Synchronize message edits, read positions, avatar changes and history

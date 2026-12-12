@@ -4000,3 +4000,28 @@ After the fix the peer retains both delegated key records. A new reader
 can resolve the ML-KEM key after the publisher exits. The reader and the
 storage peer use their own valid dates. This does not test provisioning a
 new portable identity with no authenticated time history.
+
+## Single-response provisioning and first rotation, 2026-12-13
+
+Veil 2a38a3b7 passed 3,568 library tests across session, identity, proto,
+DHT, dispatcher and node runtime with 19 ignored. The two TCP holder
+cases also passed with test difficulty. One new device received one
+authenticated time reply. Its only storage peer retained both child
+records after the publisher stopped. A cold reader resolved the mailbox
+key. After normal rotation and a second clock outage, the client retained
+the confirmed key and could still use the initial decryption seed during
+overlap. A corrupted initial marker was rejected.
+
+On macOS, 12 live tests passed using the native library built from this
+commit, including both signs of a ten-year skew. The vault bridge and
+identity material tests passed 25 cases. The single reply only dates a
+fresh master signature. It never authorizes adding a device or validating
+someone else's identity. A lone dishonest responder can still cause
+failure when another verifier checks the document against its own clock.
+
+The new macOS CLI and embedded library passed all 14 process cases in
+488 seconds using the three Linux witnesses. Both distinct identities
+and linked devices ran with opposing offsets of 120, 300, 1800, 3600,
+86400, 31536000 and 315360000 seconds. The call checks exercise signaling,
+not the media path. Test clients and witnesses exited. The additional
+feature build passed 482 identity and 480 FFI tests with 11 ignored.
