@@ -3119,3 +3119,31 @@ envelope transit. A direct frame arriving after inactivity may require a
 sender retry while the witnesses are queried. Relay transit expiry,
 ratchet restart ordering and capability stamps, and the calendar for
 mailbox key rotation still need independent handling.
+
+### Relay envelope lifetime and local delivery deadlines
+
+The legacy Forward wire timestamp is now stamped from the verified
+calendar when witnesses are configured. This covers ordinary IPC and
+family sends, directly addressed encrypted chunks, media fallback and
+the proxy frame wrapper. The receiver and intermediate relay check the
+envelope window against the same kind of verified interval before
+decoding payload bytes or reserving dedup state. A calendar mismatch
+drops the frame without a protocol strike. An overflowing lifetime
+remains malformed.
+
+The terminal passes the remaining wire lifetime to reassembly as a
+local elapsed budget. Reassembly, replay-record cleanup and acknowledged
+retry deadlines use a monotonic clock. A later system-date correction
+cannot advance or extend an already admitted retry or partial transfer.
+
+The IPC integration regression checks that outgoing relay envelopes
+carry the witness date with ten years of offset in either direction.
+The loopback relay test exercises both directions of every offset in the
+matrix. Expired and future envelopes leave the same content ID eligible
+for the valid envelope, which crosses an intermediate relay and opens
+with Signed provenance at the destination.
+
+The wire format is unchanged in this iteration. A legacy relay or node
+without configured witnesses still validates absolute timestamps with
+its local clock. A relative lifetime carried across hops, the timestamp
+of signed ratchet feedback, and key-rotation epochs remain separate work.
