@@ -156,12 +156,18 @@ void main() {
           EmbeddedNode.configFromPhrase(phrase, difficulty: 4, lib: lib),
         );
         await target.saveNodeConfig(targetConfig);
+        final originalPins = await witnesses();
         final original = (await RealVeilStack.ensureSovereignIdentity(
           source,
           stagingBase: root.path,
           identityPhrase: phrase,
-          publicationTimeConfig: await witnesses(),
+          publicationTimeConfig: originalPins,
         ))![kIdentityDocumentFile]!;
+        // A brief outage between initial provisioning and pairing. A
+        // different witness set cannot use the original network evidence.
+        await Future.wait(responders).timeout(const Duration(seconds: 5));
+        await Future.wait(servers.map((server) => server.close()));
+        servers.clear();
         Future<DeviceDelegation> delegate(String config) =>
             RealVeilStack.delegateDeviceIntoDocument(
               source,
@@ -176,7 +182,7 @@ void main() {
           DeviceDelegation.failed,
         );
         expect(await RealVeilStack.storedSovereignDocument(source), original);
-        expect(await delegate(await witnesses()), DeviceDelegation.delegated);
+        expect(await delegate(originalPins), DeviceDelegation.delegated);
         final delegated = (await RealVeilStack.storedSovereignDocument(
           source,
         ))!;
