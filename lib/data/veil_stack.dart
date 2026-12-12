@@ -1543,11 +1543,11 @@ String _mineConfigInIsolate() {
 
 /// Same isolate-entry contract as [_mineConfigInIsolate], but the identity is
 /// DERIVED from the onboarding master phrase (only the anti-sybil nonce is
-/// mined) — see EmbeddedNode.configFromPhrase.
-String _configFromPhraseInIsolate(String phrase) {
+/// mined). Construct the worker here so the closure captures only the phrase.
+Future<String> _configFromPhraseInWorker(String phrase) => Isolate.run(() {
   final lib = openEnvLib('VEIL_FFI_DYLIB') ?? processLibFor('veilclient_ffi');
   return EmbeddedNode.configFromPhrase(phrase, lib: lib);
-}
+});
 
 Future<void> _renewUsingPublicationTime({
   required String secret,
@@ -1938,7 +1938,7 @@ class RealVeilStack {
         // the test below on its first run.
         final masterCfg =
             (lib == null
-                    ? Isolate.run(() => _configFromPhraseInIsolate(phrase))
+                    ? _configFromPhraseInWorker(phrase)
                     : Future(
                         () => EmbeddedNode.configFromPhrase(phrase, lib: lib),
                       ))
@@ -1981,7 +1981,7 @@ class RealVeilStack {
         origin = 'mined';
       } else {
         identityToml = lib == null
-            ? await Isolate.run(() => _configFromPhraseInIsolate(phrase))
+            ? await _configFromPhraseInWorker(phrase)
             : EmbeddedNode.configFromPhrase(phrase, lib: lib);
         origin = 'phrase';
       }

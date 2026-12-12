@@ -3391,3 +3391,31 @@ tests also passed on the phone, including sealed checkpoint restoration
 using the real Android boot clock. The kernel UUID was readable on this
 phone, so the device run does not cover a sandbox with that access blocked.
 The isolated app and the native test process were removed after the run.
+
+### Restore witnessed time from an encrypted Android profile
+
+An isolated xVeil build on Blackview BV6600Pro (Android 11) created a
+hybrid identity in a fresh Hidden Volume profile and fetched an interval
+from three pinned Veil witnesses through private ADB forwards. The test
+entrypoint passed the interval from the embedded node to the app's
+certificate health check. The certificate remained current when the Dart
+calendar input was offset by ten years in either direction. The test kept
+the Android system clock in place.
+
+The app stopped the native node gracefully and found the sealed time
+record in the encrypted profile. With all three witnesses stopped and
+the forwards removed, a new Android process reopened the same profile
+and recovered the interval through the embedded node. Both calendar
+offsets passed again. The isolated package and its processes were removed.
+
+The first attempt exposed an isolate boundary error on first-run phrase
+derivation. The worker closure captured the open profile's asynchronous
+storage state. The fix constructs the isolate callback in a top-level
+function that receives only the phrase. The full Android run used that
+fix. Twelve macOS identity-origin and restored-device-key tests passed,
+including first-run provisioning through the worker with open storage.
+
+The Android run checked an already issued certificate. The xVeil hybrid
+onboarding and recovery-certificate import provision a device document
+through native entrypoints that still read the host calendar. These
+issuance paths require their own skew tests and witnessed signing time.

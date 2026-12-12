@@ -7,6 +7,8 @@ import 'package:xveil/data/identity/veil_identity.dart';
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/veil_stack.dart';
 
+import '../support/fake_hv_container.dart';
+
 /// The provenance contract of the deniable boot's config step (phrase epic
 /// P4): a FRESH provision records [kIdentityOriginSetting] ('phrase' or
 /// 'mined'), while a space with an existing config keeps its marker state
@@ -48,18 +50,25 @@ void main() {
   final hasDylib = dylib?.isNotEmpty ?? false;
   final skip = hasDylib ? false : 'set VEIL_FFI_DYLIB to libveilclient_ffi';
 
-  test('fresh provision from a phrase records origin=phrase', () async {
-    final lib = DynamicLibrary.open(dylib!);
-    final storage = _MemStorage();
-    final toml = await RealVeilStack.ensureNodeConfig(
-      storage,
-      identityPhrase: veilGeneratePhrase()!,
-      lib: lib,
-    );
-    expect(toml, isNotEmpty);
-    expect(storage.config, toml, reason: 'config persisted');
-    expect(storage.settings[kIdentityOriginSetting], 'phrase');
-  }, skip: skip);
+  test(
+    'fresh provision from a phrase works with open storage and a worker isolate',
+    () async {
+      final storage = FakeHvContainer().storage();
+      expect(
+        await storage.open(password: 'fixture', createIfMissing: true),
+        isTrue,
+      );
+      addTearDown(storage.close);
+      final toml = await RealVeilStack.ensureNodeConfig(
+        storage,
+        identityPhrase: veilGeneratePhrase()!,
+      );
+      expect(toml, isNotEmpty);
+      expect(await storage.loadNodeConfig(), toml, reason: 'config persisted');
+      expect(await storage.getSetting(kIdentityOriginSetting), 'phrase');
+    },
+    skip: skip,
+  );
 
   test('fresh provision without a phrase records origin=mined', () async {
     final lib = DynamicLibrary.open(dylib!);
