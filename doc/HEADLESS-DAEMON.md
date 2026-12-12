@@ -13,6 +13,12 @@ The bundle is self-contained under `build/headless/bundle/`: the executable is
 in `bin/`, native libraries in `lib/`. For development, `VEIL_FFI_DYLIB` and
 `XVEIL_HV_DYLIB` may override their locations.
 
+For signed certificate time, export `XVEIL_PUBLICATION_TIME` before
+building. Follow [the deployment checks](PUBLICATION-TIME-OPERATIONS.md)
+to verify the public keys and endpoints. The daemon embeds these values
+at build time. Setting the variable at startup cannot replace them.
+Anonymous sessions do not contact these endpoints directly.
+
 ## Provisioning
 
 Create the public, non-secret config and a protected API credential:

@@ -6,6 +6,9 @@ import select
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+
+import build_headless_cli
 
 from check_publication_time import parse_publication_time, probe
 
@@ -29,6 +32,42 @@ class WitnessConfigurationTest(unittest.TestCase):
             config["witnesses"][0]["address"] = bad
             with self.subTest(address=bad), self.assertRaises(SystemExit):
                 parse_publication_time(json.dumps(config))
+
+
+class HeadlessClockBuildTest(unittest.TestCase):
+    def test_isolated_build_embeds_only_validated_pins(self):
+        root = build_headless_cli.ROOT
+        source = Path('lib/data/node/publication_time_config.dart')
+        before = (root / source).read_bytes()
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name)
+            # Do not require Flutter package resolution for this unit test.
+            original = path / 'source'
+            (original / 'bin').mkdir(parents=True)
+            (original / source).parent.mkdir(parents=True)
+            (original / source).write_bytes(before)
+            for file in ['pubspec.yaml', 'pubspec.lock']:
+                (original / file).touch()
+            tool = original / '.dart_tool'
+            tool.mkdir()
+            (tool / 'package_graph.json').write_text('{}')
+            packages = [{'name': 'xveil', 'rootUri': '../'},
+                        {'name': 'veil_flutter', 'rootUri': '../third_party/veil/'}]
+            (tool / 'package_config.json').write_text(json.dumps({'packages': packages}))
+            work = path / 'copy'
+            build_headless_cli.stage(original, work, fixture())
+            self.assertEqual((original / source).read_bytes(), before)
+            self.assertIn(json.dumps(fixture(), separators=(',', ':')), (work / source).read_text())
+            staged = json.loads((work / '.dart_tool/package_config.json').read_text())['packages']
+            self.assertEqual(staged[0]['rootUri'], '../')
+            self.assertEqual(staged[1]['rootUri'], (original / 'third_party/veil').as_uri() + '/')
+
+    def test_invalid_pins_stop_before_compiling(self):
+        with patch.dict(os.environ, {'XVEIL_PUBLICATION_TIME': '{}'}), \
+                patch.object(subprocess, 'run') as run:
+            with self.assertRaises(SystemExit):
+                build_headless_cli.build(Path('unused'))
+            run.assert_not_called()
 
 
 CLI = os.environ.get("VEIL_LINUX_WITNESS_CLI")

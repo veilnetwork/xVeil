@@ -5,9 +5,7 @@ import '../../core/continuous_elapsed_clock.dart';
 import 'device_delegation_health.dart';
 import 'toml_string.dart';
 
-const configuredPublicationTime = String.fromEnvironment(
-  'XVEIL_PUBLICATION_TIME',
-);
+export 'publication_time_config.dart' show configuredPublicationTime;
 
 class PublicationTimeUnavailable implements Exception {
   const PublicationTimeUnavailable();

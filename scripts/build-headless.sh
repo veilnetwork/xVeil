@@ -6,7 +6,7 @@ OUT="${1:-$ROOT/build/headless}"
 
 "$ROOT/scripts/build-native.sh" --release --ffi-only
 mkdir -p "$OUT"
-(cd "$ROOT" && dart build cli --target=bin/xveil.dart --output="$OUT")
+python3 "$ROOT/scripts/build_headless_cli.py" "$OUT"
 
 case "$(uname -s)" in
   Darwin) EXT="dylib" ;;
@@ -20,6 +20,7 @@ cp "$ROOT/third_party/veil/target/release/libveilclient_ffi.$EXT" \
   "$OUT/bundle/lib/"
 cp "$ROOT/third_party/hidden-volume/target/release/libhidden_volume_ffi.$EXT" \
   "$OUT/bundle/lib/"
+cp "$ROOT/doc/PUBLICATION-TIME-OPERATIONS.md" "$OUT/bundle/"
 cp "$ROOT/doc/HEADLESS-DAEMON.md" "$OUT/bundle/README.md"
 
 # THE KEY THAT MAKES THE SEEDS DIALLABLE, beside the library built for them.

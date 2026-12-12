@@ -3898,7 +3898,12 @@ history across a restart. No system clock was changed.
 The ARM64 witness pair and outage tests passed. On x86-64 under QEMU a
 quorum CLI invocation exited with signal 11. Five further runs with two
 Tokio worker threads passed. The systemd smoke test passed on both
-architectures. Native x86-64 verification remains outstanding.
+architectures. The published x86-64 musl CLI subsequently passed ten consecutive
+runs on a native Linux x86-64 host in a temporary loopback-only network
+namespace. Each run checked all three pairs, replacement public keys,
+one offline witness and loss of quorum. The QEMU failure remains
+unexplained. The transient sandbox exited and the two existing network
+services remained active.
 
 The full Flutter run had 14,494 passes, 256 skips and two failures.
 After fixing the Android probe version and headless import, both passed
@@ -3906,3 +3911,13 @@ in an 87-test focused rerun including live certificate renewal. The
 headless CLI also built and printed its help. A shared VM clock cannot
 establish independent production time. Production endpoint validation
 and a build with verified public pins are still required.
+
+### Standalone client build
+
+A minimal AOT probe showed that VM-level `-D` values were absent in
+the executable from `dart build cli`. The daemon builder now supplies
+validated pins through an isolated source copy. Built and ran both CLI
+variants on macOS and checked that the exact public test configuration
+appeared only in the configured executable. The focused set passed 53
+Flutter tests, four Python checks including live ARM64 witness queries,
+and Flutter analysis.
