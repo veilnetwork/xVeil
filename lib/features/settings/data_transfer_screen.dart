@@ -343,6 +343,7 @@ class _DataTransferScreenState extends ConsumerState<DataTransferScreen> {
         ref.read(veilTransportProvider) is FailClosedTransport ||
         health == DeviceDelegationState.expired ||
         health == DeviceDelegationState.notYetValid ||
+        health == DeviceDelegationState.timeUnavailable ||
         health == DeviceDelegationState.unavailable;
     return DataExporter(
       storage: owner.storage,

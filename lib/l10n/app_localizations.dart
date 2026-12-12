@@ -12236,6 +12236,18 @@ abstract class AppL10n {
   /// **'Device credential cannot be checked'**
   String get deviceDelegationUnavailableHeadline;
 
+  /// No description provided for @deviceDelegationTimeUnavailableHeadline.
+  ///
+  /// In en, this message translates to:
+  /// **'Certificate time is not confirmed'**
+  String get deviceDelegationTimeUnavailableHeadline;
+
+  /// No description provided for @deviceDelegationTimeUnavailableDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Veil is waiting for a verified time interval to check the device certificate. It will retry automatically.'**
+  String get deviceDelegationTimeUnavailableDetail;
+
   /// No description provided for @deviceDelegationUnavailableDetail.
   ///
   /// In en, this message translates to:

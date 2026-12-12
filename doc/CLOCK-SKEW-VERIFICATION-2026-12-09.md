@@ -3334,3 +3334,19 @@ processes and their temporary key directory were removed. The test
 instances shared a VM clock. The service tests also simulate one
 witness losing synchronization and a third reporting a ten-year
 outlier. A deployment still needs distinct operators and UTC sources.
+
+### Show the live certificate verdict in xVeil
+
+For an identity configured with witnesses, xVeil checks the signed device
+document against the publication-time interval used by its running Veil
+node. The admin call returns the shared, projected interval and schedules
+a refresh when needed. Pending evidence and intervals crossing a validity
+boundary have a separate status in xVeil. The recovery dialog waits for
+confirmed expiry. Profiles without configured witnesses keep their local
+calendar path.
+
+The macOS Flutter test queried the rebuilt embedded node through the
+public FFI and received signed time about 35 seconds ahead of the host
+clock while the third witness reported a ten-year outlier. The Dart
+tests exercised both directions of the skew matrix and a login transition
+from pending evidence to confirmed expiry.

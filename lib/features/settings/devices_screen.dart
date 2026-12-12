@@ -795,9 +795,12 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
               }
               final expired = health == DeviceDelegationState.expired;
               final unavailable = health == DeviceDelegationState.unavailable;
+              final timeUnavailable =
+                  health == DeviceDelegationState.timeUnavailable;
               final notYetValid = health == DeviceDelegationState.notYetValid;
               final canRenew =
                   !unavailable &&
+                  !timeUnavailable &&
                   (!notYetValid ||
                       ref.watch(delegationPublicationTimeProvider) != null);
               final scheme = Theme.of(context).colorScheme;
@@ -821,6 +824,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                         ? l.deviceDelegationExpiredHeadline
                         : notYetValid
                         ? l.deviceDelegationNotYetValidHeadline
+                        : timeUnavailable
+                        ? l.deviceDelegationTimeUnavailableHeadline
                         : unavailable
                         ? l.deviceDelegationUnavailableHeadline
                         : l.devicesDelegationExpiringTitle,
@@ -831,6 +836,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                         ? l.deviceDelegationExpiredDetail
                         : notYetValid
                         ? l.deviceDelegationNotYetValidDetail
+                        : timeUnavailable
+                        ? l.deviceDelegationTimeUnavailableDetail
                         : unavailable
                         ? l.deviceDelegationUnavailableDetail
                         : l.devicesDelegationExpiringBody,

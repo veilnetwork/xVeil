@@ -63,6 +63,17 @@ void main() {
     );
   });
 
+  test('pending verified time is visible while offline and preserves live status', () {
+    expect(
+      reach(delegation: DeviceDelegationState.timeUnavailable),
+      NetworkReach.identityTimeUnavailable,
+    );
+    expect(
+      reach(delegation: DeviceDelegationState.timeUnavailable, peers: 1),
+      NetworkReach.reachable,
+    );
+  });
+
   test('a node still coming up has not failed to find anyone', () {
     // Every launch reports zero for its first seconds. A strip that appears
     // there and vanishes again teaches the eye to skip it.

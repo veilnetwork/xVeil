@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/boot_session_clock.dart';
 import '../core/delegation_calendar_guard.dart';
 import '../data/node/device_delegation_health.dart';
+import '../data/node/embedded_node.dart';
 import '../data/node/publication_time.dart';
 import 'app_controller.dart'
     show appControllerProvider, sessionWorkIdentityProvider;
@@ -54,10 +55,30 @@ DelegationCalendarGuard persistentDelegationCalendarGuard(
   bootClock: bootClock ?? discoverBootSessionClock,
 );
 
-/// Read only the admitted identity's live stack. Time itself can expire a
-/// delegation, so refresh while there is an authenticated observer, even
-/// when zero peer events arrive. No network requests or private data leave
-/// the stack.
+final _verifiedDelegationTimeProvider = FutureProvider.autoDispose
+    .family<VerifiedDelegationTime?, EmbeddedNode>((ref, node) async {
+      var active = true;
+      Timer? retry;
+      ref.onDispose(() {
+        active = false;
+        retry?.cancel();
+      });
+      VerifiedDelegationTime? interval;
+      try {
+        interval = await node.publicationTime();
+      } on Object {
+        // A stopped node or failed admin request has no calendar evidence.
+      }
+      if (active) {
+        retry = Timer(
+          Duration(seconds: interval == null ? 3 : 30),
+          ref.invalidateSelf,
+        );
+      }
+      return interval;
+    });
+
+/// Refresh the active identity's delegation even when no peer events arrive.
 final deviceDelegationHealthProvider =
     Provider.autoDispose<DeviceDelegationHealth>((ref) {
       if (ref.watch(sessionWorkIdentityProvider) == null) {
@@ -75,6 +96,15 @@ final deviceDelegationHealthProvider =
         return noDeviceDelegation;
       }
       if (stack.identityDir == null) return noDeviceDelegation;
+      if (ref.watch(delegationPublicationTimeProvider) != null) {
+        final node = stack.embeddedNode;
+        return stack.ownDeviceDelegationHealth(
+          requiresVerifiedTime: true,
+          verifiedTime: node == null
+              ? null
+              : ref.watch(_verifiedDelegationTimeProvider(node)).value,
+        );
+      }
       // Observe while the identity is in use, not just at renewal time.
       ref.read(delegationCalendarGuardProvider).continuous;
       final timer = Timer(const Duration(seconds: 30), ref.invalidateSelf);

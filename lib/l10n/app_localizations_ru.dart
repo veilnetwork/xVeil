@@ -7049,6 +7049,14 @@ class AppL10nRu extends AppL10n {
       'Не удалось проверить свидетельство устройства';
 
   @override
+  String get deviceDelegationTimeUnavailableHeadline =>
+      'Время для проверки сертификата не подтверждено';
+
+  @override
+  String get deviceDelegationTimeUnavailableDetail =>
+      'Veil ждёт подтверждённый интервал времени для проверки сертификата устройства. Проверка повторится автоматически.';
+
+  @override
   String get deviceDelegationUnavailableDetail =>
       'Не удалось прочитать или подтвердить свидетельство для этой личности и устройства. Это не означает, что узлы сети недоступны. Проверьте раздел «Мои устройства».';
 

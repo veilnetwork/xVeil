@@ -312,6 +312,11 @@ typedef _DelegateDeviceNative =
       IntPtr,
       Pointer<Pointer<Utf8>>,
     );
+typedef _PublicationTimeNative =
+    Int32 Function(Pointer<Void>, Pointer<Uint64>, Pointer<Uint64>);
+typedef _PublicationTimeDart =
+    int Function(Pointer<Void>, Pointer<Uint64>, Pointer<Uint64>);
+
 typedef _DelegateDeviceDart =
     int Function(
       Pointer<Uint8>,
@@ -3082,6 +3087,34 @@ class EmbeddedNode {
     } finally {
       calloc.free(errOut);
     }
+  }
+
+  /// Read the node's verified interval without issuing a second network query
+  /// from Dart. The node shares refreshes with its own admission checks.
+  Future<VerifiedDelegationTime?> publicationTime() async {
+    const symbol = 'veil_node_publication_time';
+    if (_stopped || !_dl.providesSymbol(symbol)) return null;
+    final node = _handle.address;
+    final address = _dl
+        .lookup<NativeFunction<_PublicationTimeNative>>(symbol)
+        .address;
+    return Isolate.run(() {
+      final read = Pointer<NativeFunction<_PublicationTimeNative>>.fromAddress(
+        address,
+      ).asFunction<_PublicationTimeDart>();
+      final earliest = calloc<Uint64>();
+      final latest = calloc<Uint64>();
+      try {
+        if (read(Pointer<Void>.fromAddress(node), earliest, latest) != 0 ||
+            earliest.value > latest.value) {
+          return null;
+        }
+        return (earliestUnix: earliest.value, latestUnix: latest.value);
+      } finally {
+        calloc.free(earliest);
+        calloc.free(latest);
+      }
+    });
   }
 
   bool get supportsMobileDiscoveryEconomy =>

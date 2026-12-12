@@ -54,6 +54,7 @@ enum NetworkReach {
 
   /// The local credential cannot be read or does not name this device.
   identityUnavailable,
+  identityTimeUnavailable,
   localIpcClosed,
 }
 
@@ -83,6 +84,9 @@ NetworkReach networkReach({
   }
   if (delegation == DeviceDelegationState.unavailable && peers == 0) {
     return NetworkReach.identityUnavailable;
+  }
+  if (delegation == DeviceDelegationState.timeUnavailable && peers == 0) {
+    return NetworkReach.identityTimeUnavailable;
   }
   // CONNECTED IS NOT REACHABLE. Having peers settles every question below —
   // the node is up, there is a route, somebody answered — and answers none
@@ -304,6 +308,12 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
         scheme.errorContainer,
         scheme.onErrorContainer,
         Icons.warning_amber_rounded,
+      ),
+      NetworkReach.identityTimeUnavailable => (
+        l.deviceDelegationTimeUnavailableHeadline,
+        scheme.surfaceContainerHighest,
+        scheme.onSurfaceVariant,
+        Icons.schedule,
       ),
       NetworkReach.noRoute => (
         l.reachNoRoute,

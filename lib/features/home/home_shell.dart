@@ -419,6 +419,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
     ref.listen(deviceDelegationHealthProvider, (previous, next) {
       if (next.state == DeviceDelegationState.expired ||
+          (next.state == DeviceDelegationState.notYetValid &&
+              ref.read(delegationPublicationTimeProvider) != null) ||
           next.state == DeviceDelegationState.expiring) {
         scheduleDelegationOffer();
       } else {

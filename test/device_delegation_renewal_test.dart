@@ -457,10 +457,12 @@ void main() {
     },
   );
 
-  testWidgets('unlock home automatically opens the expired credential prompt', (
+  testWidgets('unlock waits for confirmed expiry before opening recovery', (
     tester,
   ) async {
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({
+      'network.background_permission.offer_suppressed.v1': true,
+    });
     final storage = FakeHvContainer().storage();
     await storage.open(password: 'fixture', createIfMissing: true);
     final stack = RealVeilStack.overParts(
@@ -470,6 +472,10 @@ void main() {
       transport: LoopbackTransport(),
       myInvite: BootstrapInvite(publicKey: Uint8List(32), nonce: Uint8List(0)),
     );
+    final fixtureHealth = StateProvider<DeviceDelegationHealth>(
+      (_) => (state: DeviceDelegationState.timeUnavailable, validUntilUnix: 1),
+    );
+    late ProviderContainer container;
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -479,17 +485,29 @@ void main() {
           groupServiceProvider.overrideWithValue(null),
           appUpdateProvider.overrideWith(_NoUpdates.new),
           whisperModelControllerProvider.overrideWith(_NoSpeech.new),
-          deviceDelegationHealthProvider.overrideWithValue((
-            state: DeviceDelegationState.expired,
-            validUntilUnix: 1,
-          )),
+          deviceDelegationHealthProvider.overrideWith(
+            (ref) => ref.watch(fixtureHealth),
+          ),
         ],
-        child: const MaterialApp(
-          localizationsDelegates: AppL10n.localizationsDelegates,
-          supportedLocales: AppL10n.supportedLocales,
-          home: HomeShell(),
+        child: Consumer(
+          builder: (context, _, _) {
+            container = ProviderScope.containerOf(context);
+            return const MaterialApp(
+              localizationsDelegates: AppL10n.localizationsDelegates,
+              supportedLocales: AppL10n.supportedLocales,
+              home: HomeShell(),
+            );
+          },
         ),
       ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(find.byType(SovereignSecretDialog), findsNothing);
+    container.read(fixtureHealth.notifier).state = (
+      state: DeviceDelegationState.expired,
+      validUntilUnix: 1,
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));

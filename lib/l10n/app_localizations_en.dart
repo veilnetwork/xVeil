@@ -6993,6 +6993,14 @@ class AppL10nEn extends AppL10n {
       'Device credential cannot be checked';
 
   @override
+  String get deviceDelegationTimeUnavailableHeadline =>
+      'Certificate time is not confirmed';
+
+  @override
+  String get deviceDelegationTimeUnavailableDetail =>
+      'Veil is waiting for a verified time interval to check the device certificate. It will retry automatically.';
+
+  @override
   String get deviceDelegationUnavailableDetail =>
       'The device credential could not be read or verified for this identity and device. This does not establish that the network nodes are unreachable. Check My devices.';
 

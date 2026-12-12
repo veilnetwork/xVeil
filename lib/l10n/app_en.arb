@@ -2853,6 +2853,8 @@
   "deviceDelegationNotYetValidHeadline": "Device credential is not yet valid",
   "deviceDelegationNotYetValidDetail": "The signed device credential has not yet become valid according to this device’s clock. Check the date and time; enable automatic clock synchronization if available. Correct the clock before renewing the credential.",
   "deviceDelegationUnavailableHeadline": "Device credential cannot be checked",
+  "deviceDelegationTimeUnavailableHeadline": "Certificate time is not confirmed",
+  "deviceDelegationTimeUnavailableDetail": "Veil is waiting for a verified time interval to check the device certificate. It will retry automatically.",
   "deviceDelegationUnavailableDetail": "The device credential could not be read or verified for this identity and device. This does not establish that the network nodes are unreachable. Check My devices.",
   "identityMaterialUnavailableDetail": "The saved identity data could not be reconstructed. The node was not started, so it will not connect using a different identity address. Keep the local data and recover this identity from its saved archive or recovery certificate.",
   "deviceDelegationRecoveryUnavailable": "The recovery credential could not be read. Check the identity’s recovery data before trying to renew again.",

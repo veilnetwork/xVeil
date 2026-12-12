@@ -5,6 +5,7 @@ enum DeviceDelegationState {
   expiring,
   expired,
   notYetValid,
+  timeUnavailable,
   unavailable,
 }
 
@@ -19,6 +20,8 @@ typedef DeviceDelegationCalendarWindow = ({
   int notBeforeUnix,
   int validUntilUnix,
 });
+
+typedef VerifiedDelegationTime = ({int earliestUnix, int latestUnix});
 
 const noDeviceDelegation = (
   state: DeviceDelegationState.notApplicable,
@@ -56,6 +59,8 @@ DeviceDelegationHealth checkDeviceDelegation({
   required int nowUnix,
   bool Function()? verifyCurrentDocument,
   DeviceDelegationCalendarWindow Function()? readVerifiedWindow,
+  bool requiresVerifiedTime = false,
+  VerifiedDelegationTime? verifiedTime,
 }) {
   if (!hasSovereignMaterial) return noDeviceDelegation;
   final int until;
@@ -71,11 +76,30 @@ DeviceDelegationHealth checkDeviceDelegation({
           (window.notBeforeUnix < 0 || window.notBeforeUnix > until))) {
     return (state: DeviceDelegationState.unavailable, validUntilUnix: null);
   }
+  if (requiresVerifiedTime) {
+    if (window == null) {
+      return (state: DeviceDelegationState.unavailable, validUntilUnix: until);
+    }
+    final DeviceDelegationState state;
+    if (verifiedTime == null ||
+        verifiedTime.earliestUnix > verifiedTime.latestUnix) {
+      state = DeviceDelegationState.timeUnavailable;
+    } else if (verifiedTime.earliestUnix > until) {
+      state = DeviceDelegationState.expired;
+    } else if (verifiedTime.latestUnix < window.notBeforeUnix) {
+      state = DeviceDelegationState.notYetValid;
+    } else if (verifiedTime.earliestUnix < window.notBeforeUnix ||
+        verifiedTime.latestUnix > until) {
+      state = DeviceDelegationState.timeUnavailable;
+    } else {
+      state = until - verifiedTime.latestUnix <= deviceDelegationWarningSeconds
+          ? DeviceDelegationState.expiring
+          : DeviceDelegationState.current;
+    }
+    return (state: state, validUntilUnix: until);
+  }
   if (window != null && nowUnix < window.notBeforeUnix) {
-    return (
-      state: DeviceDelegationState.notYetValid,
-      validUntilUnix: until,
-    );
+    return (state: DeviceDelegationState.notYetValid, validUntilUnix: until);
   }
   if (until > nowUnix && verifyCurrentDocument != null) {
     try {

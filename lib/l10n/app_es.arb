@@ -2773,6 +2773,8 @@
   "deviceDelegationNotYetValidHeadline": "La credencial del dispositivo aún no es válida",
   "deviceDelegationNotYetValidDetail": "Según el reloj de este dispositivo, la credencial firmada aún no ha entrado en vigor. Compruebe la fecha y la hora; active la sincronización automática del reloj si está disponible. Corrija el reloj antes de renovar la credencial.",
   "deviceDelegationUnavailableHeadline": "No se puede comprobar la credencial del dispositivo",
+  "deviceDelegationTimeUnavailableHeadline": "No se ha confirmado la hora del certificado",
+  "deviceDelegationTimeUnavailableDetail": "Veil espera un intervalo de tiempo verificado para comprobar el certificado del dispositivo. Volverá a intentarlo automáticamente.",
   "deviceDelegationUnavailableDetail": "No se pudo leer ni verificar la credencial de esta identidad y dispositivo. Esto no demuestra que los nodos de la red sean inaccesibles. Revisa Mis dispositivos.",
   "identityMaterialUnavailableDetail": "No se pudieron reconstruir los datos guardados de la identidad. El nodo no se ha iniciado para evitar que se conecte con otra dirección. Conserva los datos locales y recupera la identidad desde su archivo guardado o certificado de recuperación.",
   "deviceDelegationRecoveryUnavailable": "No se pudieron leer los datos de recuperación de la identidad. Revísalos antes de intentar renovar la credencial.",

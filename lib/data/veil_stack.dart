@@ -2448,6 +2448,8 @@ class RealVeilStack {
   DeviceDelegationHealth ownDeviceDelegationHealth({
     DynamicLibrary? lib,
     int? nowUnix,
+    bool requiresVerifiedTime = false,
+    VerifiedDelegationTime? verifiedTime,
   }) {
     Uint8List? snapshot;
     Uint8List readLocalDocument() {
@@ -2486,6 +2488,8 @@ class RealVeilStack {
                 lib: lib,
               ),
       nowUnix: nowUnix ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      requiresVerifiedTime: requiresVerifiedTime,
+      verifiedTime: verifiedTime,
       verifyCurrentDocument: _deviceSigningPublicKey == null
           ? null
           : () => EmbeddedNode.identityDocumentAuthorizes(

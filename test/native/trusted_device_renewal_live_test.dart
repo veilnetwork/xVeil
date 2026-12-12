@@ -13,6 +13,7 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/core/log.dart';
 import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/data/node/embedded_node.dart';
+import 'package:xveil/data/node/publication_time.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -102,6 +103,37 @@ void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['XVEIL_HV_DYLIB'];
   final skip = dylib == null || hv == null;
+
+  test('embedded node supplies its verified publication interval to Dart', () async {
+    final root = await Directory.systemTemp.createTemp('delegation-time-');
+    addTearDown(() => root.delete(recursive: true));
+    final servers = <ServerSocket>[];
+    final responders = <Future<void>>[];
+    addTearDown(() => Future.wait(servers.map((server) => server.close())));
+    final lib = DynamicLibrary.open(dylib!);
+    expect(lib.providesSymbol('veil_node_publication_time'), isTrue);
+    final admin = '${root.path}/admin.sock';
+    final node = EmbeddedNode.startDeferred(admin, lib: lib);
+    addTearDown(node.stop);
+    final config = EmbeddedNode.composeConfig(
+      identityToml: EmbeddedNode.configFromPhrase(veil.generateMasterPhrase(), lib: lib),
+      listenTransport: 'quic://127.0.0.1:0',
+      ipcSocket: '${root.path}/ipc.sock',
+      adminSocket: admin,
+      useBundledSeeds: false,
+      meetingPoints: const [],
+      lib: lib,
+    );
+    expect(await node.publicationTime(), isNull);
+    final publicationTime = await _servePublicationTime(servers, responders, agreeing: true);
+    await node.applyConfigAsync(withPublicationTime(config, publicationTime));
+    await Future.wait(responders).timeout(const Duration(seconds: 5));
+    final interval = await node.publicationTime();
+    final wall = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    expect(interval, isNotNull);
+    expect(interval!.earliestUnix, greaterThan(wall + 20));
+    expect(interval.latestUnix, inInclusiveRange(interval.earliestUnix, wall + 45));
+  }, skip: dylib == null ? 'set VEIL_FFI_DYLIB' : false);
 
   for (final scenario in [
     'system calendar',

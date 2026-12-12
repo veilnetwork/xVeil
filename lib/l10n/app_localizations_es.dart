@@ -7078,6 +7078,14 @@ class AppL10nEs extends AppL10n {
       'No se puede comprobar la credencial del dispositivo';
 
   @override
+  String get deviceDelegationTimeUnavailableHeadline =>
+      'No se ha confirmado la hora del certificado';
+
+  @override
+  String get deviceDelegationTimeUnavailableDetail =>
+      'Veil espera un intervalo de tiempo verificado para comprobar el certificado del dispositivo. Volverá a intentarlo automáticamente.';
+
+  @override
   String get deviceDelegationUnavailableDetail =>
       'No se pudo leer ni verificar la credencial de esta identidad y dispositivo. Esto no demuestra que los nodos de la red sean inaccesibles. Revisa Mis dispositivos.';
 

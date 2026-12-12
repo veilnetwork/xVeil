@@ -194,6 +194,8 @@ class NetworkScreen extends ConsumerWidget {
     final peers = ref.watch(sessionCountProvider).asData?.value;
     final ipcFailures = ref.watch(localIpcFailuresProvider).asData?.value ?? const <LocalIpcLane, int?>{};
     final delegation = ref.watch(deviceDelegationHealthProvider).state;
+    final timeUnavailable =
+        delegation == DeviceDelegationState.timeUnavailable;
     final canRenewDelegation =
         delegation == DeviceDelegationState.expired ||
         (delegation == DeviceDelegationState.notYetValid &&
@@ -221,6 +223,7 @@ class NetworkScreen extends ConsumerWidget {
             ),
           if (delegation == DeviceDelegationState.expired ||
               delegation == DeviceDelegationState.notYetValid ||
+              timeUnavailable ||
               delegation == DeviceDelegationState.unavailable)
             Padding(
               padding: const EdgeInsets.all(16),
@@ -232,11 +235,15 @@ class NetworkScreen extends ConsumerWidget {
                       ? l.deviceDelegationExpiredHeadline
                       : delegation == DeviceDelegationState.notYetValid
                       ? l.deviceDelegationNotYetValidHeadline
+                      : timeUnavailable
+                      ? l.deviceDelegationTimeUnavailableHeadline
                       : l.deviceDelegationUnavailableHeadline),
                   subtitle: Text(delegation == DeviceDelegationState.expired
                       ? l.deviceDelegationExpiredDetail
                       : delegation == DeviceDelegationState.notYetValid
                       ? l.deviceDelegationNotYetValidDetail
+                      : timeUnavailable
+                      ? l.deviceDelegationTimeUnavailableDetail
                       : materialUnavailable
                       ? l.identityMaterialUnavailableDetail
                       : l.deviceDelegationUnavailableDetail),
