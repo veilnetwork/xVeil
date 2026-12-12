@@ -94,7 +94,9 @@ esac
 
 PUBLICATION_TIME_DEFINE=()
 if [[ -n "${XVEIL_PUBLICATION_TIME:-}" ]]; then
-  PUBLICATION_TIME_DEFINE=(--dart-define=XVEIL_PUBLICATION_TIME="$XVEIL_PUBLICATION_TIME")
+  # This script can also be run directly, outside builder.py.
+  pins=$(python3 -c 'import builder, json, os; print(json.dumps(builder.parse_publication_time(os.environ["XVEIL_PUBLICATION_TIME"]), separators=(",", ":")))')
+  PUBLICATION_TIME_DEFINE=(--dart-define=XVEIL_PUBLICATION_TIME="$pins")
 fi
 
 echo "==> flutter config ($CONFIG, version=$VERSION)"

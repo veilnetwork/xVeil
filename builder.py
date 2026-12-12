@@ -248,6 +248,12 @@ def _publication_time_define() -> list[str]:
     raw = os.environ.get("XVEIL_PUBLICATION_TIME", "").strip()
     if not raw:
         return []
+    config = parse_publication_time(raw)
+    return ["--dart-define=XVEIL_PUBLICATION_TIME=" + json.dumps(config, separators=(",", ":"))]
+
+
+def parse_publication_time(raw: str) -> dict:
+    """Validate the same pins for build plans and live checks."""
     hex32 = re.compile(r"[0-9a-fA-F]{64}").fullmatch
     try:
         config = json.loads(raw)
@@ -268,11 +274,15 @@ def _publication_time_define() -> list[str]:
             if endpoint is None:
                 raise ValueError
             host, port = endpoint.groups()
-            address = ipaddress.ip_address(host.strip("[]"))
+            address = ipaddress.ip_address(host[1:-1] if host.startswith("[") else host)
+            # Match IPv4 endpoints even if a second pin uses an IPv6 alias.
+            canonical = getattr(address, "ipv4_mapped", None) or address
+            if "%" in host or canonical.is_unspecified or canonical.is_multicast:
+                raise ValueError
             if (address.version == 6) != host.startswith("[") or not 1 <= int(port) <= 65535:
                 raise ValueError
             keys.add(key)
-            addresses.add((address, int(port)))
+            addresses.add((canonical, int(port)))
         if len(keys) != 3 or len(addresses) != 3:
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -280,7 +290,7 @@ def _publication_time_define() -> list[str]:
             "XVEIL_PUBLICATION_TIME requires a 32-byte hex scope and three "
             "distinct public keys and literal IP:port witness endpoints"
         ) from None
-    return ["--dart-define=XVEIL_PUBLICATION_TIME=" + json.dumps(config, separators=(",", ":"))]
+    return config
 
 
 def _pubspec_version() -> str:

@@ -1,0 +1,85 @@
+# Signed time for certificate publication and verification
+
+An issuer queries three pinned witnesses with a fresh challenge. At least
+two signed intervals must agree. A verifier obtains its own evidence for
+the same scope. The node holding a DHT replica may be one witness if its
+key was pinned independently. Moving the replica does not change the pins.
+
+## Before deployment
+
+Choose three independently administered Linux hosts and independent UTC
+sources. Inspect the active upstream on each host. Three keys managed by
+one operator still have a common point of compromise. A shared upstream
+can make all three witnesses wrong together. A signed answer authenticates
+the source, not the accuracy of its clock.
+
+Use a separate TCP endpoint per witness. Clients making direct queries
+expose their source address to the witness. Keep private routing policies
+in effect. Make a separate deployment plan for clients that prohibit
+direct connections.
+
+Generate one public scope for the deployment with `openssl rand -hex 32`.
+Keep it stable across updates. It is separate from network access keys.
+
+## On each host
+
+Use a verified Linux Veil CLI build with the publication-time subcommands.
+Keep the network daemon and its keys separate. As root, from the checkout
+with the service template, set `CLI` to the verified executable path,
+`SCOPE` to the shared hex value and `LISTEN` to this host's literal bind
+address and unused TCP port above 1024. Run the following on first install.
+
+```sh
+set -eu
+umask 077
+dir=/etc/veil-publication-time
+install -d -m 0700 "$dir"
+test ! -e "$dir/witness.key"
+install -D -m 0755 "$CLI" /usr/local/libexec/veil-publication-time
+"$CLI" publication-time check-clock
+"$CLI" publication-time init --key "$dir/witness.key"
+printf 'SCOPE=%s\nLISTEN=%s\n' "${SCOPE:?}" "${LISTEN:?}" > "$dir/service.env"
+install -m 0644 scripts/systemd/veil-publication-time.service /etc/systemd/system/
+systemd-analyze verify /etc/systemd/system/veil-publication-time.service
+systemctl daemon-reload
+systemctl enable --now veil-publication-time.service
+systemctl is-active veil-publication-time.service
+```
+
+Record only the public key printed by init. Verify its provenance with
+the operator. Preserve the private key on upgrades. The service uses a
+temporary copy under its private runtime directory. A running process
+may still decline to sign if the Linux clock exceeds the error budget.
+Check the service journal and run `publication-time check-clock` again
+if that happens.
+
+## Before releasing clients
+
+Create a JSON object with a 64-digit hex `scope` and a `witnesses` array
+of three objects. Each has a public `address` (IPv4:port or [IPv6]:port)
+and its 64-digit hex `public_key`. Use reachable endpoints instead of
+wildcard bind addresses. Never put signing keys in the build environment.
+
+From a Linux host outside the deployment, run the following with the
+same verified CLI and public configuration intended for the release.
+
+```sh
+export XVEIL_PUBLICATION_TIME="$(cat public-pins.json)"
+python3 scripts/check_publication_time.py --cli "$CLI"
+```
+
+Require a verified interval for the full set and each of the three
+pairs. The probe substitutes a local unused port for one address at a
+time. It leaves the services running. Check each failure before setting
+the GitHub Actions variable `XVEIL_PUBLICATION_TIME` to that exact JSON.
+Without this variable ordinary builds omit the pins. Verify a fresh
+client can issue a certificate and another can verify it.
+
+## Maintenance and rollback
+
+Service one host at a time. Check the other pair first. If an upgrade
+fails, restore the previous verified executable with the same key, scope
+and endpoint, restart that service and repeat the four probes. A fresh
+client cannot obtain authenticated time with fewer than two agreeing
+witnesses. Removing the build variable does not change installed clients.
+Keep the old quorum available during any planned key or endpoint migration.

@@ -3836,3 +3836,33 @@ be the node serving a later read. Use the same scoped witness protocol
 on both sides with independently refreshed evidence. A Linux seed can
 also run the witness service with a dedicated signing key. DHT placement
 does not by itself authorize a node to decide certificate validity.
+
+### Signed time across Linux, Android and Windows
+
+The Linux x86_64 CLI built from Veil b1d22435 ran three disposable
+witnesses with different keys in a Linux VM. The preflight queried the
+full set and all three pairs using the native verifier. Swapping two
+pinned keys failed verification. Two reachable services still worked
+after the first service stopped. One remaining service was insufficient.
+A temporary systemd unit also answered a challenge with its provisioned
+key and was removed. See [operations](PUBLICATION-TIME-OPERATIONS.md).
+
+Separate arm64 Android and x86_64 Windows probes linked the same
+veil-identity revision. On a BlackView, Windows 10 and Windows 11 each
+probe queried the witnesses, signed a short-lived standalone identity
+document, then requested a fresh interval for verification. The current
+document passed. Expired and future documents failed. An explicit local
+verification ten years ahead failed as a negative control. The probes
+used ADB reverse and SSH forwarding to the test services, without
+changing system clocks. The Windows 11 probe ran on Y:. The executable
+hashes were checked on the devices and the temporary probes and forwards
+were removed. These are native library checks, not full UI runs or tests
+of public endpoint reachability. All three signers shared a VM clock.
+
+The macOS native process matrix passed all 14 cases in 7 min 59 s with
+the disposable Linux signers. Opposite offsets were applied at cold boot
+for each magnitude of 2, 5 and 30 minutes, 1 hour, 1 day, 365 days and
+3650 days. Distinct identities exchanged text and delivery receipts,
+call signaling and a checksum-verified file. Linked devices synchronized
+prior history and new messages, including a restart while the original
+counterparty was offline. The call checks do not measure media quality.

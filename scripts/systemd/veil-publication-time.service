@@ -1,0 +1,36 @@
+[Unit]
+Description=Veil signed publication time
+After=network.target time-sync.target
+
+[Service]
+Type=exec
+EnvironmentFile=/etc/veil-publication-time/service.env
+LoadCredential=witness.key:/etc/veil-publication-time/witness.key
+# The CLI requires ownership and no group permission bits. A systemd
+# credential may be root-owned with an ACL for the dynamic service user.
+RuntimeDirectory=%N
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/bin/install -m 0400 %d/witness.key %t/%N/witness.key
+ExecStart=/usr/local/libexec/veil-publication-time publication-time serve --key %t/%N/witness.key --scope ${SCOPE} --listen ${LISTEN}
+Restart=on-failure
+RestartSec=10
+DynamicUser=yes
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+TasksMax=64
+MemoryMax=128M
+Environment=TOKIO_WORKER_THREADS=2
+
+[Install]
+WantedBy=multi-user.target

@@ -186,51 +186,53 @@ void main() {
     );
   }
 
-  test(
-    'linked devices synchronize under opposite native ten-year calendar offsets',
-    () async {
-      const magnitude = Duration(days: 3650);
-      final fleet = await _startSkewedFleet(gate, witnesses!, {
-        'A': magnitude,
-        'B': -magnitude,
-        'C': const Duration(hours: 1),
-      });
-      final a = fleet.a, b = fleet.b, c = fleet.c;
-      await base.introduceProcesses(a, c);
-      final ai = (await base.deviceInfo(a))['identity'] as String;
-      final ci = (await base.deviceInfo(c))['identity'] as String;
-      await a.checked(
-        '/send_message',
-        query: {'peer': ci, 'text': 'older-device-history'},
-      );
-      await base.hasBody(c, ai, 'older-device-history');
+  for (final seconds in clockStandMagnitudes) {
+    test(
+      'linked devices synchronize under opposite native calendar offsets ($seconds s)',
+      () async {
+        final magnitude = Duration(seconds: seconds);
+        final fleet = await _startSkewedFleet(gate, witnesses!, {
+          'A': magnitude,
+          'B': -magnitude,
+          'C': const Duration(hours: 1),
+        });
+        final a = fleet.a, b = fleet.b, c = fleet.c;
+        await base.introduceProcesses(a, c);
+        final ai = (await base.deviceInfo(a))['identity'] as String;
+        final ci = (await base.deviceInfo(c))['identity'] as String;
+        await a.checked(
+          '/send_message',
+          query: {'peer': ci, 'text': 'older-device-history'},
+        );
+        await base.hasBody(c, ai, 'older-device-history');
 
-      await base.linkProcesses(a, b);
-      await base.hasBody(b, ci, 'older-device-history');
-      await c.checked(
-        '/send_message',
-        query: {'peer': ai, 'text': 'both-devices-incoming'},
-      );
-      await base.hasBody(a, ci, 'both-devices-incoming');
-      await base.hasBody(b, ci, 'both-devices-incoming');
-      await b.checked(
-        '/send_message',
-        query: {'peer': ci, 'text': 'slow-device-outgoing'},
-      );
-      await base.hasBody(c, ai, 'slow-device-outgoing');
-      await base.hasBody(a, ci, 'slow-device-outgoing');
+        await base.linkProcesses(a, b);
+        await base.hasBody(b, ci, 'older-device-history');
+        await c.checked(
+          '/send_message',
+          query: {'peer': ai, 'text': 'both-devices-incoming'},
+        );
+        await base.hasBody(a, ci, 'both-devices-incoming');
+        await base.hasBody(b, ci, 'both-devices-incoming');
+        await b.checked(
+          '/send_message',
+          query: {'peer': ci, 'text': 'slow-device-outgoing'},
+        );
+        await base.hasBody(c, ai, 'slow-device-outgoing');
+        await base.hasBody(a, ci, 'slow-device-outgoing');
 
-      await b.stop();
-      await a.checked(
-        '/send_message',
-        query: {'peer': ci, 'text': 'fast-device-while-sibling-away'},
-      );
-      await base.hasBody(c, ai, 'fast-device-while-sibling-away');
-      await c.stop();
-      await b.start();
-      await base.hasBody(b, ci, 'fast-device-while-sibling-away');
-      E2eLog.line('NATIVE_CLOCK_LINKED_HISTORY_AND_RESTART_PASS');
-    },
-    skip: skip,
-  );
+        await b.stop();
+        await a.checked(
+          '/send_message',
+          query: {'peer': ci, 'text': 'fast-device-while-sibling-away'},
+        );
+        await base.hasBody(c, ai, 'fast-device-while-sibling-away');
+        await c.stop();
+        await b.start();
+        await base.hasBody(b, ci, 'fast-device-while-sibling-away');
+        E2eLog.line('NATIVE_CLOCK_LINKED_HISTORY_AND_RESTART_PASS');
+      },
+      skip: skip,
+    );
+  }
 }

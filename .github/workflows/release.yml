@@ -155,6 +155,7 @@ jobs:
           python3 -m unittest discover -s scripts -p test_aot_package_roots.py
           python3 -m unittest discover -s scripts -p test_aot_workspace.py
           python3 -m unittest discover -s scripts -p test_aot_build.py
+          python3 -m unittest discover -s scripts -p test_check_publication_time.py
           python3 -m unittest discover -s scripts -p test_veil_abi.py
           python3 -m unittest discover -s scripts -p test_release_candidate.py
 
