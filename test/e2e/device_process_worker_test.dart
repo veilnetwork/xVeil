@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -192,6 +193,21 @@ void main() {
             device!.messaging.isAnonymousIdentity,
             env['XVEIL_E2E_ANONYMOUS'] == '1',
           );
+          if (env['XVEIL_TEST_NATIVE_CLOCK_LIBRARY'] case final clock?) {
+            final nativeReadObserved = DynamicLibrary.open(clock)
+                .lookupFunction<Uint8 Function(), int Function()>(
+                  'xveil_test_veil_wall_observed',
+                );
+            final window = await device!.stack.embeddedNode!.publicationTime();
+            await File('${dir.path}/native-wall-proof.json').writeAsString(
+              jsonEncode({
+                'wallUnix': DateTime.now().millisecondsSinceEpoch ~/ 1000,
+                'veilWallObserved': nativeReadObserved() == 1,
+                'earliestUnix': window?.earliestUnix,
+                'latestUnix': window?.latestUnix,
+              }),
+            );
+          }
           await tester.pumpWidget(
             UncontrolledProviderScope(
               container: device!.container,

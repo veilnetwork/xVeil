@@ -10,17 +10,26 @@ import 'package:xveil/data/node/embedded_node.dart';
 import 'e2e_env.dart';
 import 'relay_cluster.dart';
 
+/// Inputs for deliberately skewing a Darwin worker's libc calendar reads.
+typedef NativeWallClockStand = ({
+  String library,
+  String witnessDefines,
+  Duration offset,
+});
+
 class ProcessDevice {
   ProcessDevice({
     required this.label,
     required this.dir,
     required this.peers,
     this.adjustableApplicationClock = false,
+    this.nativeWallClock,
   });
   final String label;
   final Directory dir;
   final List<BootstrapPeerCfg> peers;
   final bool adjustableApplicationClock;
+  final NativeWallClockStand? nativeWallClock;
   var _clockSequence = 0;
   Process? _process;
   Future<int>? _exit;
@@ -104,18 +113,25 @@ class ProcessDevice {
     _key = null;
     port = await freePort();
     _log = File(logPath).openWrite(mode: FileMode.append);
+    final clock = nativeWallClock;
+    final flutter = clock == null ? ['flutter'] : _flutterWithInheritedDylib();
     final process = await Process.start(
       'python3',
       [
         '-c',
-        'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])',
-        'flutter',
+        clock == null
+            ? 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])'
+            : 'import os,sys; os.setsid(); '
+              'os.environ["DYLD_INSERT_LIBRARIES"]=os.environ["XVEIL_TEST_NATIVE_CLOCK_LIBRARY"]; '
+              'os.execv(sys.argv[1], sys.argv[1:])',
+        ...flutter,
         'test',
         '--no-pub',
         if (Platform.environment['XVEIL_E2E_CPU_PROFILE'] == '1' ||
             Platform.environment['XVEIL_E2E_STORAGE_TIMELINE'] == label)
           '--enable-vmservice',
         '--dart-define=XVEIL_DEBUG_HOOK=true',
+        if (clock != null) '--dart-define-from-file=${clock.witnessDefines}',
         if (Platform.environment['XVEIL_E2E_DIAGNOSTICS'] == '1')
           '--dart-define=XVEIL_DIAGNOSTICS=true',
         if (Platform.environment['XVEIL_E2E_BULK_STREAM_TRACE'] == '1')
@@ -131,6 +147,10 @@ class ProcessDevice {
         'XVEIL_LOG_STDOUT': '1',
         'XVEIL_E2E_WORKER_HOOK_PORT': '$port',
         'XVEIL_E2E_WORKER_LABEL': label,
+        if (clock != null) ...{
+          'XVEIL_TEST_NATIVE_CLOCK_LIBRARY': clock.library,
+          'XVEIL_TEST_NATIVE_CLOCK_OFFSET': '${clock.offset.inSeconds}',
+        },
         if (adjustableApplicationClock)
           'XVEIL_E2E_WORKER_ADJUSTABLE_CLOCK': '1',
         'XVEIL_E2E_WORKER_DIR': dir.path,
@@ -166,6 +186,21 @@ class ProcessDevice {
       await stop();
       rethrow;
     }
+  }
+
+  List<String> _flutterWithInheritedDylib() {
+    // Darwin strips DYLD_* when executing the system shell/interpreter.
+    // Reuse the SDK of this test runner and execute its Dart snapshot directly.
+    var directory = File(Platform.resolvedExecutable).parent;
+    while (directory.parent.path != directory.path) {
+      final snapshot = File('${directory.path}/flutter_tools.snapshot');
+      final dart = File('${directory.path}/dart-sdk/bin/dart');
+      if (snapshot.existsSync() && dart.existsSync()) {
+        return [dart.path, snapshot.path];
+      }
+      directory = directory.parent;
+    }
+    throw StateError('Flutter SDK cache not found for the native wall-clock stand');
   }
 
   Future<Map<String, dynamic>> call(
@@ -273,6 +308,7 @@ class ProcessFleet {
     E2eGate gate, {
     List<String> labels = const ['A', 'B', 'C'],
     bool adjustableApplicationClock = false,
+    Map<String, NativeWallClockStand> nativeWallClocks = const {},
   }) async {
     final root = await e2eTempRoot('xveil-process-');
     final cluster = await RelayCluster.start(
@@ -288,6 +324,7 @@ class ProcessFleet {
           dir: Directory('${root.path}/$label'),
           peers: cluster.bootstrapPeers,
           adjustableApplicationClock: adjustableApplicationClock,
+          nativeWallClock: nativeWallClocks[label],
         );
         devices[label] = d;
         await d.start();

@@ -89,6 +89,8 @@ import '../state/cloud_capability_service.dart';
 import '../state/public_directory_providers.dart';
 import '../state/cloud_document_providers.dart';
 import '../state/cloud_document_replication_service.dart';
+import '../state/device_delegation_health.dart'
+    show delegationPublicationTimeProvider;
 import '../state/device_settings_sync.dart';
 import '../state/locale_controller.dart';
 import '../state/reactions_visibility_controller.dart';
@@ -2682,11 +2684,13 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
       // for nobody. The sibling's own document arrives with its invite
       // precisely so this can happen before anything is sent.
       final theirDoc = link.document;
+      final publicationTime = ref.read(delegationPublicationTimeProvider);
       if (theirDoc != null && theirDoc.isNotEmpty) {
         await adoptCeremonyDocument(
           svc.storage,
           document: theirDoc,
           stagingBase: Directory.systemTemp.path,
+          publicationTimeConfig: publicationTime,
         );
       }
       await stack.addContact(target);
@@ -2705,6 +2709,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           secret: phrase.trim(),
           devicePubkey: target.publicKey,
           stagingBase: Directory.systemTemp.path,
+          publicationTimeConfig: publicationTime,
         );
         if (!outcome.documentNamesDevice) {
           // FAIL CLOSED. A group membership added on top of a document that
@@ -2734,6 +2739,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
             secret: phrase.trim(),
             devicePubkey: entry.value,
             stagingBase: Directory.systemTemp.path,
+            publicationTimeConfig: publicationTime,
           );
         } on TombstonedDeviceException {
           // A revoked OLD member still listed by the group is its own
@@ -2803,6 +2809,7 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
           ref.read(storageProvider),
           document: theirDoc,
           stagingBase: Directory.systemTemp.path,
+          publicationTimeConfig: ref.read(delegationPublicationTimeProvider),
         );
         devLog(() => 'xVeil[link]: source document merged=$merged');
         if (merged && !restart) {

@@ -3640,3 +3640,42 @@ verify the configuration reaches the Flutter compiler as one argument.
 This does not provision witnesses. Real production endpoints and pins,
 and full acceptance across independently skewed device clocks, still
 need verification before release.
+
+### Cold boot with independent native calendar offsets
+
+The macOS process stand starts each device in its own Flutter worker.
+A test-only Darwin library offsets the realtime clock reads of that
+worker and its embedded Veil library. Each worker records the local
+calendar it saw, evidence that Veil read the offset clock, and the
+verified interval it fetched from three loopback witness services.
+The host, the relay island and the witnesses use their normal clocks.
+The elapsed clock is also unchanged. Kernel file timestamps and
+physical device clocks are outside this fixture.
+
+With opposite offsets of 2, 5 and 30 minutes, 1 hour, 1 day, 1 year
+and 10 years, separate identities established contact, delivered and
+acknowledged one message in each direction, rang audio and video calls,
+and transferred a file with matching bytes. An eighth case linked a
+device at minus ten years to an owner at plus ten years. Both received
+the same message; an outbound message from the linked writer appeared
+on the owner; after restarting, the linked device recovered a later
+message even with the external chat peer offline. The debug pairing
+hook now uses the same witness configuration as the ordinary UI when
+delegating or adopting a device document. The in-call media plane was
+outside these checks.
+
+To repeat the eight cases, use the normal native process stand
+environment and point `XVEIL_E2E_WITNESS_DEFINES` at a Flutter defines
+JSON file. Its `XVEIL_PUBLICATION_TIME` value is a JSON string containing
+the scope and the three private stand witness addresses and public
+keys. Run `TMPDIR=/private/tmp/ flutter test --no-pub
+test/e2e/native_wall_clock_process_e2e_test.dart`. The test compiles
+its interposer in an owned temporary directory.
+
+The repository used by the release workflow has no
+`XVEIL_PUBLICATION_TIME` variable. The stand's loopback services were
+removed and cannot supply production builds. Release checks also
+confirmed that Hidden Volume v2.8.0's remote tag points to the exact
+pinned revision `580232b` and that all twelve published binaries match
+their released checksum manifest. The pinned Veil tree differs from
+published v0.11.63. No tag or production seed configuration changed.
