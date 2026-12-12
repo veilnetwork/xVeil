@@ -70,10 +70,12 @@ import 'package:xveil/state/application_clock_provider.dart';
 import 'package:xveil/state/call_service.dart';
 import 'package:xveil/state/call_log.dart';
 import 'package:xveil/state/device_sync_bridge.dart';
+import 'package:xveil/state/group_call_service.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/messaging_core.dart';
 import 'package:xveil/state/messaging_providers.dart';
 import 'package:xveil/state/providers.dart';
+import 'package:xveil/state/veil_group_call_media.dart';
 
 import '../support/message_apply_census.dart';
 import '../support/history_archive_fixture.dart';
@@ -209,6 +211,7 @@ class E2eDevice {
     this.anonymous = false,
     this.wallClock,
     this.causalDeviceGroups = false,
+    this.groupCallEngineFactory,
   });
 
   /// 'A', 'B', 'C', 'D'.
@@ -233,6 +236,7 @@ class E2eDevice {
   final bool anonymous;
   final DateTime Function()? wallClock;
   final bool causalDeviceGroups;
+  final GroupAudioEngineFactory? groupCallEngineFactory;
 
   bool get rebootRequested =>
       (container.read(appControllerProvider.notifier) as _E2eAppController)
@@ -256,6 +260,7 @@ class E2eDevice {
     required List<BootstrapPeerCfg> bootstrapPeers,
     bool anonymous = false,
     DateTime Function()? wallClock,
+    GroupAudioEngineFactory? groupCallEngineFactory,
   }) async {
     if (!gate.enabled ||
         !ensureHiddenVolumeLoaded(dylibPath: gate.hiddenVolumeDylib) ||
@@ -274,6 +279,7 @@ class E2eDevice {
       dylibPath: gate.veilDylib!,
       anonymous: anonymous,
       wallClock: wallClock,
+      groupCallEngineFactory: groupCallEngineFactory,
     );
     await dir.create(recursive: true);
     try {
@@ -636,6 +642,8 @@ class E2eDevice {
               applicationWallClockProvider.overrideWithValue(wallClock),
             if (causalDeviceGroups)
               causalDeviceGroupsStandProvider.overrideWithValue(true),
+            if (groupCallEngineFactory case final factory?)
+              groupCallEngineFactoryProvider.overrideWithValue(factory),
             singleSpaceStorageProvider.overrideWithValue(storage),
             appControllerProvider.overrideWith(
               () => _E2eAppController(

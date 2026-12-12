@@ -216,13 +216,23 @@ bool supportsNativeGroupMedia(String operatingSystem) =>
     const {'macos', 'ios', 'android', 'linux'}.contains(operatingSystem);
 
 class NativeGroupAudioEngine implements GroupAudioEngine {
-  NativeGroupAudioEngine._(this._engine);
+  NativeGroupAudioEngine._(this._engine, {this._syntheticCamera = false});
 
   final VeilGroupMediaEngine _engine;
+  final bool _syntheticCamera;
 
   static NativeGroupAudioEngine? create(Uint8List localId) {
     final engine = VeilGroupMediaEngine.create(localId: localId);
     return engine == null ? null : NativeGroupAudioEngine._(engine);
+  }
+
+  /// The test-hook library feeds its moving image from `startVideo`.
+  @visibleForTesting
+  static NativeGroupAudioEngine? createWithSyntheticCamera(Uint8List localId) {
+    final engine = VeilGroupMediaEngine.create(localId: localId);
+    return engine == null
+        ? null
+        : NativeGroupAudioEngine._(engine, syntheticCamera: true);
   }
 
   @override
@@ -291,7 +301,7 @@ class NativeGroupAudioEngine implements GroupAudioEngine {
   bool stopVideo() => _engine.stopVideo();
 
   @override
-  bool startCamera() => _engine.startCamera();
+  bool startCamera() => _syntheticCamera || _engine.startCamera();
 
   @override
   bool stopCamera() => _engine.stopCamera();
@@ -459,6 +469,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
             },
         };
   DateTime? get debugNativeStatsAt => _latestNativeStatsAt;
+  int? get debugMediaEpoch => _engine == null ? null : _mediaEpoch;
   final Set<String> _expectedAudioPeers = {};
   final Map<String, ValueNotifier<VeilVideoFrame?>> _peerVideoFrames = {};
   final ValueNotifier<VeilVideoFrame?> localVideoFrame = ValueNotifier(null);

@@ -8760,9 +8760,17 @@ class _DebugSoakHookHostState extends ConsumerState<DebugSoakHookHost> {
                       'nativeStatsAtMs':
                           media.debugNativeStatsAt?.millisecondsSinceEpoch,
                       'nativeVideo': media.videoRunning,
+                      'mediaEpoch': media.debugMediaEpoch,
                       'peerChannels': media.connectedPeerCount,
                       'rxPeers': media.receivingPeerCount,
                       'videoPeers': media.renderingPeerCount,
+                      'videoRxElapsedMs': {
+                        for (final participant in call.participants.values)
+                          if (media.lastVideoRxAt(participant.nodeId)
+                              case final receivedAt?)
+                            participant.nodeId.hex:
+                                receivedAt.millisecondsSinceEpoch,
+                      },
                       'localVideo': media.localVideoReady,
                     }
                   : null,

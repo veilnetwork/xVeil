@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/data/transport/veil_mailbox.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/domain/group.dart';
@@ -135,6 +136,24 @@ class _Signer implements GroupSigner {
     required Uint8List message,
     required Uint8List signature,
   }) => false;
+}
+
+class _DeviceProofSigner extends _Signer {
+  _DeviceProofSigner(super.selfId, this.device);
+
+  final NodeId device;
+
+  @override
+  bool verifyDetached({
+    required NodeId signer,
+    required Uint8List publicKey,
+    required Uint8List message,
+    required Uint8List signature,
+  }) =>
+      signer == device &&
+      NodeId(blake3Hash(publicKey)) == device &&
+      signature.length == 64 &&
+      signature.every((byte) => byte == 13);
 }
 
 /// [GroupService] whose voice-channel admission can be switched off to model
@@ -333,6 +352,84 @@ void main() {
   final bob = _id(2);
   final carol = _id(3);
   final stranger = _id(9);
+
+  test(
+    'group call accepts a device proof only with both valid signatures',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'fixture', createIfMissing: true);
+      final key = _id(12).bytes;
+      final signer = _DeviceProofSigner(owner, NodeId(blake3Hash(key)));
+      var allowed = false;
+      final groups = GroupService(
+        storage,
+        signer,
+        groupCallDeviceProofAllowed: (identity, device) =>
+            allowed && identity == bob && device == signer.device,
+        epochService: GroupEpochService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+      );
+      addTearDown(() async {
+        await groups.dispose();
+        await storage.close();
+      });
+      final group = await groups.createGroup('Live device proof');
+      expect(
+        await groups.addControlOp(
+          group,
+          ControlOp.addMember,
+          target: bob,
+          role: GroupRole.member,
+        ),
+        isTrue,
+      );
+      final epoch = (await groups.stateOf(group))!.epoch;
+      final epochKey = (await groups.load(group))!.localEpochKeys[epoch]!;
+      final validSignature = Uint8List.fromList(List.filled(64, 13));
+      final invalidSignature = Uint8List(64);
+      final signed = GroupCallSignal(
+        groupId: group,
+        author: bob,
+        type: GroupCallSignalType.announce,
+        callId: 'live-device',
+        nonce: '102132435465768798a9bacb',
+        membershipEpoch: epoch,
+        media: const CallMedia(audio: true),
+        sentAtMs: DateTime.now().millisecondsSinceEpoch,
+        authorPubKey: key,
+        signature: validSignature,
+      );
+      Future<bool> ingest(Uint8List signature, Uint8List order) async {
+        final signal = signed.withSignature(signature, key).withOrder((
+          origin: '112132435465768798a9bacb',
+          sequence: 1,
+          signature: order,
+        ));
+        final payload = await encryptGroupCallPayload(
+          groupId: group,
+          membershipEpoch: epoch,
+          author: bob,
+          clearText: Uint8List.fromList(utf8.encode(signal.encode())),
+          epochKey: epochKey,
+        );
+        return groups.ingestGroupCallFrame(
+          bob,
+          GroupCallWireFrame(
+            groupId: group,
+            membershipEpoch: epoch,
+            payload: payload,
+          ).encode(),
+        );
+      }
+
+      expect(await ingest(validSignature, validSignature), isFalse);
+      allowed = true;
+      expect(await ingest(invalidSignature, validSignature), isFalse);
+      expect(await ingest(validSignature, invalidSignature), isFalse);
+      expect(await ingest(validSignature, validSignature), isTrue);
+    },
+  );
 
   test(
     'group call signals verify liveness across calendar offsets and corrections',

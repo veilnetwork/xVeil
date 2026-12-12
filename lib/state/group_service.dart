@@ -726,6 +726,7 @@ class GroupService implements ArchiveGroups {
     this.sendPublicFeedChunk,
     this.sendPublicMediaGrantRequest,
     this.sendGroupCallFrame,
+    this.groupCallDeviceProofAllowed,
     this.grantContentServe,
     this.grantPublicContentServe,
     this.startContentPull,
@@ -886,6 +887,7 @@ class GroupService implements ArchiveGroups {
 
   /// Ships a short-lived encrypted call-control frame to one current member.
   final GroupCallFrameSender? sendGroupCallFrame;
+  final bool Function(NodeId identity, NodeId device)? groupCallDeviceProofAllowed;
 
   /// Opens the serve gate for an authorized member (wire layer grant).
   final void Function(NodeId peer, String cid)? grantContentServe;
@@ -4285,6 +4287,25 @@ class GroupService implements ArchiveGroups {
     return signal.isStructurallyValid;
   }
 
+  NodeId? _verifiedGroupCallSigner(GroupCallSignal signal) {
+    if (_signer.verifyCallSignal(signal)) return signal.author;
+    final allows = groupCallDeviceProofAllowed;
+    // Keep an explicit group-document refusal authoritative. When the group
+    // cache is empty, the live node can already know the device from an
+    // authenticated session and its current signed authorization floor.
+    if (allows == null || identityDocumentFor(signal.author) != null) {
+      return null;
+    }
+    final device = NodeId(blake3Hash(signal.authorPubKey));
+    if (!allows(signal.author, device)) return null;
+    return _signer.verifyDetached(
+      signer: device,
+      publicKey: signal.authorPubKey,
+      message: signal.canonicalBytes(),
+      signature: signal.signature,
+    ) ? device : null;
+  }
+
   String _freshGroupCallNonce() {
     final random = Random.secure();
     return List<int>.generate(
@@ -4974,13 +4995,17 @@ class GroupService implements ArchiveGroups {
               channelId: signal.channelId,
             ) ||
             !_validGroupCallShape(signal) ||
-            !_signer.verifyCallSignal(signal) ||
             !SpaceAcl(state).allows(
               peer,
               SpacePermission.enterVoice,
               atMs: signal.sentAtMs,
               channelId: signal.channelId,
             )) {
+          return false;
+        }
+        final verifiedSigner = _verifiedGroupCallSigner(signal);
+        if (verifiedSigner == null) {
+          devLog(() => 'xVeil[group-call]: ${signal.type.name} signature refused');
           return false;
         }
         if (bundle.manifest.isSpace) {
@@ -5024,7 +5049,7 @@ class GroupService implements ArchiveGroups {
         final ordering = signal.order;
         if (ordering != null &&
             !_signer.verifyDetached(
-              signer: signal.author,
+              signer: verifiedSigner,
               publicKey: signal.authorPubKey,
               message: signal.orderingBytes(ordering.origin, ordering.sequence),
               signature: ordering.signature,

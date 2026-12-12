@@ -2824,3 +2824,25 @@ state updates and departure in the same room. The application calendar
 and elapsed clock are independent in this fixture. Media is represented
 by a signaling stub. The native OS clock and certificate validity were
 outside this run.
+
+### Group media across separate processes
+
+The two-process stand exposed a missing authorization path for group-call
+controls signed by a linked device. The native session had authenticated the
+device for a logical identity, but the receiver had yet to cache that person's
+document in the group layer. It refused the freshness challenge, so the callee
+never saw the invitation. When the group document is absent, verification now
+requires the exact signing device to be known from authenticated traffic and
+permitted by the native signed authorization floor. Both signatures and the
+existing room authorization checks still apply. An explicit refusal from the
+group document remains authoritative.
+
+Two macOS processes joined one call while the callee's application calendar
+was ten years ahead. The stand uses isolated relays and native media engines
+with synthetic audio and moving video, without using the camera or microphone.
+The receive counters, playout samples and decoded video advanced on both
+ends at all 14 offsets. Both processes kept their original media engines.
+The signed hangup stopped both receivers, reaching the remote side in about
+26 seconds in the recorded run. An earlier cold-route probe saw no media
+before its deadline. This covers live media through application clock
+corrections, with native OS clocks and credential validity held constant.

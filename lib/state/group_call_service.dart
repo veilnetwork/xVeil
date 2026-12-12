@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -1698,6 +1698,11 @@ class GroupCallService {
   }
 }
 
+@visibleForTesting
+final groupCallEngineFactoryProvider = Provider<GroupAudioEngineFactory>(
+  (ref) => NativeGroupAudioEngine.create,
+);
+
 final groupCallServiceProvider = Provider<GroupCallService?>((ref) {
   final groups = ref.watch(groupServiceProvider);
   if (groups == null) return null;
@@ -1714,6 +1719,7 @@ final groupCallServiceProvider = Provider<GroupCallService?>((ref) {
           VeilGroupCallMediaController.isSupportedPlatform
       ? VeilGroupCallMediaController(
           VeilGroupMediaChannelTransport(transport),
+          engineFactory: ref.watch(groupCallEngineFactoryProvider),
           elapsedNow: elapsedNow,
           audioProcessingReady: audioProcessing!.ready,
           roomMediaSecret: (call) => groups.groupCallMediaSecret(

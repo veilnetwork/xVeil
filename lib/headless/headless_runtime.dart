@@ -318,6 +318,7 @@ class HeadlessRuntime {
         storage,
         groupSigner,
         epochService: GroupEpochService(epochCrypto),
+        groupCallDeviceProofAllowed: messaging.deviceProofAllowed,
         ourCertVersion: 1,
         send: (peer, groupId, json) =>
             messaging!.sendGroupSnapshot(peer, groupId.hex, json),

@@ -227,6 +227,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
     notificationBootClock: discoverBootSessionClock,
     delegationCalendarGuard: ref.read(delegationCalendarGuardProvider),
     epochService: GroupEpochService(epochCrypto),
+    groupCallDeviceProofAllowed: messaging.deviceProofAllowed,
     ourCertVersion: 1,
     // sendGroupSnapshot fragments this bounded merge into ordinary durable
     // chunks; the receiver need not reload its journal for every few rows.

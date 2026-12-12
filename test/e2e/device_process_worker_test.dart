@@ -26,6 +26,7 @@ import 'package:xveil/state/data_import.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/device_sync_appliers.dart';
 import 'package:xveil/state/group_service.dart' show GroupService;
+import 'package:xveil/state/veil_group_call_media.dart';
 
 import 'device_fixture.dart';
 import 'e2e_env.dart';
@@ -142,7 +143,8 @@ void main() {
     'isolated device process worker',
     (tester) async {
       final gate = E2eGate.read();
-      if (env['XVEIL_E2E_SYNTHETIC_MEDIA'] == '1') {
+      final syntheticMedia = env['XVEIL_E2E_SYNTHETIC_MEDIA'] == '1';
+      if (syntheticMedia) {
         final engine = gate.mediaDylib;
         expect(engine, isNotNull);
         expect(
@@ -181,6 +183,9 @@ void main() {
             anonymous: env['XVEIL_E2E_ANONYMOUS'] == '1',
             wallClock: adjustableClock
                 ? () => DateTime.now().add(applicationClockOffset)
+                : null,
+            groupCallEngineFactory: syntheticMedia
+                ? NativeGroupAudioEngine.createWithSyntheticCamera
                 : null,
           );
           expect(
