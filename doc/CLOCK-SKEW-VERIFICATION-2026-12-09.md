@@ -3764,3 +3764,27 @@ recovery does not sweep a post appended after its original cut.
 The older linked-device clear format is still readable. Both linked devices
 need to understand the new batches to apply new clears. Clear requests sent
 to a separate identity still use the existing bounded watermark wire format.
+
+### Bound consent to a direct clear at receipt
+
+With the default ask policy, a new direct clear request records the next
+local message log position. Repeated delivery of the same pending request
+keeps the original position. Approval applies both this exclusive cut and
+the authorized sequence ceilings. Exact deletion records survive recovery
+without applying a calendar cutoff to future posts. A previously unseen
+post arriving after the question stays visible even if its sequence was
+reused. The position is local to the recipient and never crosses the wire.
+
+The two-identity native test in local_delete_recovery_e2e_test.dart
+introduces both peers, offsets their application clocks by ten years in
+opposite directions, delivers a clear and then another post, stops the
+sender, reverses the offsets and restarts the receiver before approval.
+Only the original post is deleted. Storage tests also exercise a failed
+deletion commit, duplicate delivery, and posts arriving during recovery.
+Requests stored by older versions without a cut and the automatic policy
+retain legacy handling for late posts.
+
+A separate regression reproduced the loss of a pre-epoch post in an
+untouched chat. Both prepared batch insertion and log replay now require
+an actual clear before comparing timestamps. An ordinary post and a
+batched post with negative timestamps survive reopening.

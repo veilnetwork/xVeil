@@ -406,6 +406,41 @@ void main() {
         );
       });
 
+      test('repeated request cannot erase later backdated messages', () async {
+        await setPolicy(ClearRequestPolicy.ask);
+        await askToClear();
+        final shown = (await mB.pendingClearRequests()).single;
+        expect(shown.beforeLogId, isNotNull);
+        Future<void> post(String id) async {
+          await sB.appendMessage(
+            Message(
+              id: id,
+              conversationId: theirs.hex,
+              direction: MessageDirection.incoming,
+              body: id,
+              timestamp: DateTime.now().subtract(const Duration(days: 3650)),
+              status: MessageStatus.delivered,
+              author: theirs.hex,
+              seq: 2,
+            ),
+          );
+        }
+
+        await post('while pending');
+        await askToClear();
+        expect(
+          (await mB.pendingClearRequests()).single.beforeLogId,
+          shown.beforeLogId,
+        );
+        expect(await mB.answerClearRequest(shown, accept: true), isTrue);
+        await post('after consent');
+        expect(await sB.isMessageDeleted(theirs.hex, 'm1'), isTrue);
+        expect(
+          (await sB.loadMessages(theirs.hex)).map((row) => row.id),
+          unorderedEquals(['while pending', 'after consent']),
+        );
+      });
+
       test('answering no keeps the messages and forgets the question',
           () async {
         await setPolicy(ClearRequestPolicy.ask);
@@ -693,6 +728,32 @@ void main() {
       ),
     );
 
+    test('a negative timestamp is not evidence of a clear', () async {
+      Message post(int seq) => Message(
+        id: 'm$seq',
+        conversationId: conv.hex,
+        direction: MessageDirection.incoming,
+        body: 'before the epoch',
+        timestamp: DateTime.fromMillisecondsSinceEpoch(-seq),
+        status: MessageStatus.delivered,
+        author: conv.hex,
+        seq: seq,
+      );
+
+      await s.appendMessage(post(1));
+      expect((await s.loadMessages(conv.hex)).single.id, 'm1');
+      final writes = await s.appendMissingMessageBatch([
+        post(2),
+      ], beforeCommit: () async {});
+      expect(writes, isNotNull);
+      await s.close();
+      expect(await s.open(password: 'p'), isTrue);
+      expect(
+        (await s.loadMessages(conv.hex)).map((row) => row.id),
+        unorderedEquals(['m1', 'm2']),
+      );
+    });
+
     test(
       'an interrupted local clear resumes at its original storage cut',
       () async {
@@ -715,6 +776,36 @@ void main() {
           (await s.pendingMessageDeletions()).map((row) => row.observedClear),
           everyElement(isTrue),
         );
+      },
+    );
+
+    test(
+      'recovery respects the approved cut despite a reused sequence',
+      () async {
+        await incoming(1, 'observed');
+        final cut = await s.captureClearBoundary();
+        await incoming(2, 'after receipt');
+        raw.refuseTombstone = true;
+        await expectLater(
+          s.applyRemoteClear(
+            conv,
+            conv.hex,
+            8,
+            {conv.hex: 7},
+            selfHex: selfHex,
+            beforeLogId: cut,
+          ),
+          throwsStateError,
+        );
+        await incoming(3, 'after interruption');
+        await s.close();
+        expect(await s.open(password: 'p'), isTrue);
+        expect(await s.deletedMessageIds(conv.hex), {'m1'});
+        expect(
+          (await s.loadMessages(conv.hex)).map((row) => row.id),
+          unorderedEquals(['m2', 'm3']),
+        );
+        expect(raw.rows.map((row) => row['b']), isNot(contains('observed')));
       },
     );
 

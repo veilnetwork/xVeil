@@ -672,6 +672,7 @@ class _MessagingConversationAdmin {
       final held = pending.where((held) => held.key == request.key).firstOrNull;
       if (held == null ||
           held.atMs != request.atMs ||
+          held.beforeLogId != request.beforeLogId ||
           held.seq != request.seq ||
           held.watermark.length != watermark.length ||
           watermark.entries.any((e) => held.watermark[e.key] != e.value)) {
@@ -687,6 +688,7 @@ class _MessagingConversationAdmin {
           held.requesterHex,
           held.seq,
           held.watermark,
+          beforeLogId: held.beforeLogId,
           selfHex: await _owner._selfHex(),
         );
       }

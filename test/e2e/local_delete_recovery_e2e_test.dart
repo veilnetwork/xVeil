@@ -19,6 +19,59 @@ import 'e2e_env.dart';
 
 void main() {
   final gate = E2eGate.read();
+  test('a direct clear keeps the receipt boundary across restart', () async {
+    const decade = Duration(days: 3650);
+    var offset = Duration.zero;
+    final fleet = await E2eFleet.start(
+      gate: gate,
+      labels: const ['A', 'B'],
+      wallClocks: {
+        'A': () => DateTime.now().add(offset),
+        'B': () => DateTime.now().subtract(offset),
+      },
+    );
+    addTearDown(fleet.dispose);
+    final a = fleet.a, b = fleet.b;
+    await fleet.introduce(a, b);
+    final peer = a.identityNodeId.hex;
+    offset = decade;
+    expect(await a.messaging.sendText(b.identityNodeId, 'before'), isTrue);
+    await waitUntil(
+      () async =>
+          (await b.storage.loadMessages(peer)).any((m) => m.body == 'before'),
+      what: 'the contact receives the original message',
+    );
+    final original = (await b.storage.loadMessages(
+      peer,
+    )).singleWhere((m) => m.body == 'before');
+    await a.messaging.clearConversation(b.identityNodeId);
+    await waitUntil(
+      () async => (await b.messaging.pendingClearRequests()).isNotEmpty,
+      what: 'the default policy prompts for confirmation',
+    );
+    final request = (await b.messaging.pendingClearRequests()).single;
+    expect(request.beforeLogId, isNotNull);
+    expect(await a.messaging.sendText(b.identityNodeId, 'later'), isTrue);
+    await waitUntil(
+      () async =>
+          (await b.storage.loadMessages(peer)).any((m) => m.body == 'later'),
+      what: 'new mail arrives before the decision',
+    );
+    await a.stop();
+    offset = -decade;
+    await b.restart();
+    final held = (await b.messaging.pendingClearRequests()).single;
+    expect(held.beforeLogId, request.beforeLogId);
+    expect(await b.messaging.answerClearRequest(held, accept: true), isTrue);
+    expect(await b.storage.isMessageDeleted(peer, original.id), isTrue);
+    expect(
+      (await b.storage.loadMessages(peer)).map((row) => row.body),
+      contains('later'),
+    );
+    expect(await b.messaging.pendingClearRequests(), isEmpty);
+    E2eLog.line('DIRECT_CLEAR_RECEIPT_CLOCK_PASS');
+  }, skip: gate.skip);
+
   test(
     'a cold sibling replays sealed message edits and deletions at a skewed clock',
     () async {

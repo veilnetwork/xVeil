@@ -848,6 +848,9 @@ abstract interface class Storage {
     Set<String> observedHeldIds = const {},
   });
 
+  /// Exclusive boundary for an incoming request awaiting local consent.
+  Future<int> captureClearBoundary();
+
   /// Apply a clear event received from [author] for [peer]'s conversation: record
   /// the [watermark], scrub + tombstone every local message at/below it (keep
   /// anything newer), and occupy the clear's own ([author], [seq]) slot so the
@@ -873,6 +876,7 @@ abstract interface class Storage {
     Map<String, int> watermark, {
     required String selfHex,
     int? ownClearAtMs,
+    int? beforeLogId,
     bool fromOwnDevice = false,
   });
 

@@ -4115,10 +4115,11 @@ class HiddenVolumeStorage
               final row = frozen[i],
                   key = _msgKey(frozen[i].conversationId, frozen[i].id);
               final clear = _clearedWatermark[row.conversationId]?[row.author];
+              final ownAt = _clearedAt[row.conversationId];
               if (_scanDeletedKeys.contains(key) ||
                   _scanDeletedLegacyIds.contains(row.id) ||
-                  row.timestamp.millisecondsSinceEpoch <=
-                      (_clearedAt[row.conversationId] ?? -1) ||
+                  (ownAt != null &&
+                      row.timestamp.millisecondsSinceEpoch <= ownAt) ||
                   (clear != null &&
                       row.seq! <= clear.seq &&
                       row.timestamp.millisecondsSinceEpoch <= clear.at)) {
@@ -5956,6 +5957,9 @@ class HiddenVolumeStorage
   );
 
   @override
+  Future<int> captureClearBoundary() => _nextLogId();
+
+  @override
   Future<void> applyRemoteClear(
     NodeId peer,
     String author,
@@ -5963,6 +5967,7 @@ class HiddenVolumeStorage
     Map<String, int> watermark, {
     required String selfHex,
     int? ownClearAtMs,
+    int? beforeLogId,
     bool fromOwnDevice = false,
   }) => _withMessageErasure(
     () => _metadataSerialized(_pendingRemoteClearKey, (_) async {
@@ -5974,6 +5979,7 @@ class HiddenVolumeStorage
         watermark,
         selfHex: selfHex,
         ownClearAtMs: ownClearAtMs,
+        beforeLogId: beforeLogId,
         fromOwnDevice: fromOwnDevice,
       );
     }),
@@ -6053,6 +6059,7 @@ class HiddenVolumeStorage
     Map<String, int> watermark, {
     required String selfHex,
     int? ownClearAtMs,
+    int? beforeLogId,
     bool fromOwnDevice = false,
   }) async {
     // Apply a clear received from [author]. Record the watermark, scrub +
@@ -6143,9 +6150,13 @@ class HiddenVolumeStorage
         : null;
     // Keep the approved bounds and the storage cut across interruption. A
     // later message reusing a sequence must survive recovery of this clear.
+    final next = await _nextLogId();
+    if (beforeLogId != null && (own || beforeLogId < 1 || beforeLogId > next)) {
+      throw StateError('Invalid local clear request boundary');
+    }
     final pending = _sk(
       jsonEncode({
-        'before': await _nextLogId(),
+        'before': beforeLogId ?? next,
         'event': {
           'k': EventKind.clear.index,
           'c': conv,
@@ -6154,6 +6165,7 @@ class HiddenVolumeStorage
           't': at,
           'ownAt': ?ownAt,
           'wm': bounded,
+          if (beforeLogId != null) 'consentedCut': true,
         },
       }),
     );
@@ -9555,7 +9567,9 @@ class HiddenVolumeStorage
       if (m['k'] == EventKind.clear.index) {
         // A local observed clear retains this slot for peer reconciliation.
         // Its exact tombstones are the only local suppression evidence.
-        if (m['observed'] == true) continue;
+        // A consented cut also owns only its scrubbed message ids. Replaying
+        // its watermark against later rows would widen the user's decision.
+        if (m['observed'] == true || m['consentedCut'] == true) continue;
         final c = m['c'] as String?;
         final wmRaw = m['wm'];
         if (c != null && wmRaw is Map) {
@@ -9574,7 +9588,8 @@ class HiddenVolumeStorage
           // bounding keeps working exactly as it did.
           final ownAtRaw = m['ownAt'];
           final ownAt = ownAtRaw is int ? ownAtRaw : null;
-          if (ownAt != null && ownAt > (_clearedAt[c] ?? 0)) {
+          final previous = _clearedAt[c];
+          if (ownAt != null && (previous == null || ownAt > previous)) {
             _clearedAt[c] = ownAt;
           }
           for (final key in _scanOrder.toList()) {
@@ -9677,7 +9692,8 @@ class HiddenVolumeStorage
       // arrives after it. Without this, emptying a conversation and then
       // receiving that mirror puts the message back on a screen the person had
       // just emptied.
-      if (pTs is int && pTs <= (_clearedAt[c] ?? -1)) {
+      final ownAt = _clearedAt[c];
+      if (ownAt != null && pTs is int && pTs <= ownAt) {
         final dk = _msgKey(c, id);
         _scanById.remove(dk);
         _scanOrder.remove(dk);

@@ -1062,6 +1062,7 @@ extension _MessagingInboundDispatch on MessagingService {
                   requesterHex: m.src.hex,
                   atMs: _now().millisecondsSinceEpoch,
                   seq: cseq,
+                  beforeLogId: await _storage.captureClearBoundary(),
                   watermark: wm,
                 ),
               );

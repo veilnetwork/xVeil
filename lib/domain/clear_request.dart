@@ -23,6 +23,7 @@ class PendingClearRequest {
     required this.seq,
     required this.watermark,
     this.groupKind,
+    this.beforeLogId,
   });
 
   /// The conversation this asks to empty — a peer's hex for a 1:1 chat.
@@ -35,6 +36,10 @@ class PendingClearRequest {
   /// the wire orders nothing we can trust, and this one only has to say how
   /// long a person has been sitting on an unanswered question.
   final int atMs;
+
+  /// Exclusive local storage boundary captured on receipt of a direct
+  /// request. It is never supplied by the sender or sent to another device.
+  final int? beforeLogId;
 
   /// The clear's own sequence in the requester's stream. Carried so applying
   /// later occupies the same slot it would have occupied on arrival — the
@@ -66,6 +71,7 @@ class PendingClearRequest {
     'q': seq,
     'wm': watermark,
     'gk': ?groupKind,
+    'before': ?beforeLogId,
   };
 
   /// Null for anything this build cannot act on. A request that cannot be
@@ -84,6 +90,11 @@ class PendingClearRequest {
     if (at is! int || seq is! int) return null;
     if (wm is! Map) return null;
     final kind = raw['gk'];
+    final before = raw['before'];
+    if (raw.containsKey('before') &&
+        (before is! int || before < 1 || kind != null)) {
+      return null;
+    }
     // An unknown kind is a request this build cannot carry out EXACTLY, and
     // the header says what happens to those: they are not shown at all.
     if (kind != null && kind != kGroupClearOwn && kind != kGroupClearAll) {
@@ -100,6 +111,7 @@ class PendingClearRequest {
       seq: seq,
       watermark: watermark,
       groupKind: kind as String?,
+      beforeLogId: before as int?,
     );
   }
 }
@@ -134,6 +146,20 @@ List<PendingClearRequest> foldPendingClearRequest(
   List<PendingClearRequest> existing,
   PendingClearRequest arriving,
 ) {
+  // Re-delivery while awaiting consent must not extend the original cut.
+  if (!arriving.isGroup) {
+    for (final held in existing) {
+      if (held.key == arriving.key &&
+          held.seq == arriving.seq &&
+          held.beforeLogId != null &&
+          held.watermark.length == arriving.watermark.length &&
+          held.watermark.entries.every(
+            (e) => arriving.watermark[e.key] == e.value,
+          )) {
+        return existing;
+      }
+    }
+  }
   final out = [
     arriving,
     for (final request in existing)

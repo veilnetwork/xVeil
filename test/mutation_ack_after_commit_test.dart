@@ -144,6 +144,7 @@ class _Storage extends HiddenVolumeStorage {
     Map<String, int> watermark, {
     required String selfHex,
     int? ownClearAtMs,
+    int? beforeLogId,
     bool fromOwnDevice = false,
   }) async {
     await before('clear');
@@ -154,6 +155,7 @@ class _Storage extends HiddenVolumeStorage {
       watermark,
       selfHex: selfHex,
       ownClearAtMs: ownClearAtMs,
+      beforeLogId: beforeLogId,
       fromOwnDevice: fromOwnDevice,
     );
   }
