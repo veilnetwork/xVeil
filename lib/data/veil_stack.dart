@@ -1549,6 +1549,26 @@ Future<String> _configFromPhraseInWorker(String phrase) => Isolate.run(() {
   return EmbeddedNode.configFromPhrase(phrase, lib: lib);
 });
 
+Future<void> _provisionUsingPublicationTime({
+  required Uint8List? credential,
+  required String secret,
+  required String staging,
+  required String instanceLabel,
+  required String nodeConfig,
+  required String configuration,
+}) => Isolate.run(() {
+  final lib = openEnvLib('VEIL_FFI_DYLIB') ?? processLibFor('veilclient_ffi');
+  EmbeddedNode.provisionIdentityAtPublicationTime(
+    credential: credential,
+    secret: secret,
+    veilDir: staging,
+    instanceLabel: instanceLabel,
+    nodeConfigToml: nodeConfig,
+    configuration: configuration,
+    lib: lib,
+  );
+});
+
 Future<void> _renewUsingPublicationTime({
   required String secret,
   required String staging,
@@ -2091,6 +2111,7 @@ class RealVeilStack {
     String? identityPhrase,
     DynamicLibrary? lib,
     String instanceLabel = 'xveil',
+    String? publicationTimeConfig,
     // Which identity the phrase names, and it is not derivable from the phrase.
     //
     // The Ed25519 half of a hybrid master comes from these same words, so one
@@ -2208,12 +2229,40 @@ class RealVeilStack {
             lib: lib,
           );
         }
-        if (credential != null && nodeToml == null) {
+        if ((credential != null || publicationTimeConfig != null) &&
+            nodeToml == null) {
           // The credential names an identity different from the transport
           // key. Without that device config we cannot provision it correctly.
           throw const IdentityMaterialUnavailable();
         }
-        if (credential != null && nodeToml != null) {
+        final certificate =
+            credential != null && isRecoveryCertificate(credential);
+        if (certificate && credential.length >= 38) {
+          // XVRC authenticates its promised node ID as part of the header.
+          promisedNodeId = Uint8List.fromList(credential.sublist(6, 38));
+        }
+        if (publicationTimeConfig != null && nodeToml != null) {
+          if (lib == null) {
+            await _provisionUsingPublicationTime(
+              credential: credential,
+              secret: identityPhrase,
+              staging: staging,
+              instanceLabel: instanceLabel,
+              nodeConfig: nodeToml,
+              configuration: publicationTimeConfig,
+            );
+          } else {
+            EmbeddedNode.provisionIdentityAtPublicationTime(
+              credential: credential,
+              secret: identityPhrase,
+              veilDir: staging,
+              instanceLabel: instanceLabel,
+              nodeConfigToml: nodeToml,
+              configuration: publicationTimeConfig,
+              lib: lib,
+            );
+          }
+        } else if (credential != null && nodeToml != null) {
           // WHICH SECRET OPENS IT is decided by the credential's own magic, not
           // by what the caller thinks it has. An XVSB is wrapped under the
           // phrase; an XVRC is re-wrapped under a high-entropy code of its own,
@@ -2222,13 +2271,7 @@ class RealVeilStack {
           // fails, and the boot then fell through to no sovereign document at
           // all, with the certificate sitting in the container. Measured
           // against the real library on 2026-09-12.
-          if (isRecoveryCertificate(credential)) {
-            // Bytes 6..38 of an XVRC are the node id, in the clear, bound into
-            // the AEAD's AAD. That is the whole promise of the file: THIS
-            // identity comes back, at THIS address.
-            if (credential.length >= 38) {
-              promisedNodeId = Uint8List.fromList(credential.sublist(6, 38));
-            }
+          if (certificate) {
             try {
               EmbeddedNode.provisionIdentityFromCertificate(
                 credential,
@@ -3327,6 +3370,9 @@ class RealVeilStack {
       identityPhrase: identityPhrase,
       lib: lib,
       restoringIdentity: restoringIdentity,
+      publicationTimeConfig: !anonymous && configuredPublicationTime.isNotEmpty
+          ? configuredPublicationTime
+          : null,
     );
 
     // 2. Ephemeral, identity-free runtime endpoints, in a directory this boot

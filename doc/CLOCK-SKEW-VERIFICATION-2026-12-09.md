@@ -3415,7 +3415,28 @@ function that receives only the phrase. The full Android run used that
 fix. Twelve macOS identity-origin and restored-device-key tests passed,
 including first-run provisioning through the worker with open storage.
 
-The Android run checked an already issued certificate. The xVeil hybrid
-onboarding and recovery-certificate import provision a device document
-through native entrypoints that still read the host calendar. These
-issuance paths require their own skew tests and witnessed signing time.
+That Android run checked an already issued certificate.
+
+### Issue the first device delegation using publication time
+
+For builds with pinned publication witnesses, xVeil uses their signed
+interval for a newly created hybrid identity, for recovery-certificate
+import, and for classic recovery from a phrase. The native worker uses
+the lower bound for issuance and the lifetime cap. It verifies the new
+document over the current interval before writing it. A missing quorum
+leaves the device document unwritten, so a retry can use the same local
+device key and recovery credential. Anonymous profiles and builds without
+pins keep their existing local issuance path.
+
+On macOS, live worker-isolate tests used an agreeing witness pair ten
+years ahead for hybrid and classic provisioning and ten years behind for
+recovery-certificate import. The third witness reported an outlying date.
+Each test first refused three disagreeing witnesses and then successfully
+retried, verifying the new validity window. Import also verified the
+original identity address. 104 Veil sovereign-flow tests passed.
+The 19-test Flutter run also passed, covering those three cases together
+with the existing renewal, checkpoint and local provisioning tests.
+
+This changes first issuance. Device linking, delegation merges and
+revocation have separate signing paths to check. The new issuance entry
+point has not yet been exercised in the Android or Windows app builds.

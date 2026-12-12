@@ -1099,6 +1099,103 @@ class EmbeddedNode {
     }
   }
 
+  /// Issue the initial delegation using pinned witnesses on a host worker.
+  /// A missing quorum cannot write a certificate with the host's calendar.
+  static void provisionIdentityAtPublicationTime({
+    required Uint8List? credential,
+    required String secret,
+    required String veilDir,
+    required String instanceLabel,
+    required String nodeConfigToml,
+    required String configuration,
+    DynamicLibrary? lib,
+  }) {
+    final dl = lib ?? _veilLib();
+    final provision = dl
+        .lookupFunction<
+          Int32 Function(
+            Pointer<Uint8>,
+            IntPtr,
+            Pointer<Uint8>,
+            IntPtr,
+            Pointer<Uint8>,
+            IntPtr,
+            Pointer<Uint8>,
+            IntPtr,
+            Pointer<Uint8>,
+            IntPtr,
+            Pointer<Uint8>,
+            IntPtr,
+            Pointer<Pointer<Utf8>>,
+          ),
+          int Function(
+            Pointer<Uint8>,
+            int,
+            Pointer<Uint8>,
+            int,
+            Pointer<Uint8>,
+            int,
+            Pointer<Uint8>,
+            int,
+            Pointer<Uint8>,
+            int,
+            Pointer<Uint8>,
+            int,
+            Pointer<Pointer<Utf8>>,
+          )
+        >('veil_provision_identity_at_publication_time_zeroize');
+    final freeStr = dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
+      'veil_free_string',
+    );
+    final credentialC = credential == null
+        ? nullptr
+        : calloc<Uint8>(credential.length);
+    final secretC = secret.toNativeUtf8();
+    final dirC = veilDir.toNativeUtf8();
+    final labelC = instanceLabel.toNativeUtf8();
+    final tomlC = nodeConfigToml.toNativeUtf8();
+    final configC = configuration.toNativeUtf8();
+    final errOut = calloc<Pointer<Utf8>>();
+    try {
+      if (credential != null) {
+        credentialC.asTypedList(credential.length).setAll(0, credential);
+      }
+      final rc = provision(
+        credentialC,
+        credential?.length ?? 0,
+        secretC.cast<Uint8>(),
+        secretC.length,
+        dirC.cast<Uint8>(),
+        dirC.length,
+        labelC.cast<Uint8>(),
+        labelC.length,
+        tomlC.cast<Uint8>(),
+        tomlC.length,
+        configC.cast<Uint8>(),
+        configC.length,
+        errOut,
+      );
+      if (rc != 0) {
+        final error = errOut.value;
+        final message = error == nullptr
+            ? 'unknown error'
+            : error.toDartString();
+        if (error != nullptr) freeStr(error);
+        throw StateError('publication-time provisioning failed: $message');
+      }
+    } finally {
+      wipeNativeSecret(secretC.cast<Uint8>(), secretC.length);
+      wipeNativeSecret(tomlC.cast<Uint8>(), tomlC.length);
+      if (credentialC != nullptr) calloc.free(credentialC);
+      calloc.free(secretC);
+      calloc.free(dirC);
+      calloc.free(labelC);
+      calloc.free(tomlC);
+      calloc.free(configC);
+      calloc.free(errOut);
+    }
+  }
+
   /// Admit a device to this identity: append its key to the signed document
   /// in [veilDir], under this identity's master.
   ///

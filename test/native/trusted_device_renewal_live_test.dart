@@ -12,6 +12,7 @@ import 'package:veil_flutter/veil_flutter.dart' as veil;
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/core/log.dart';
 import 'package:xveil/crypto/blake3.dart';
+import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/publication_time.dart';
 import 'package:xveil/data/node/publication_time_checkpoint.dart';
@@ -59,6 +60,7 @@ Future<String> _servePublicationTime(
   List<ServerSocket> servers,
   List<Future<void>> responders, {
   required bool agreeing,
+  int agreeingOffset = 35,
 }) async {
   final witnesses = <Map<String, String>>[];
   final scope = Uint8List.fromList(List.filled(32, 83));
@@ -73,7 +75,7 @@ Future<String> _servePublicationTime(
       'public_key': hexOfBytes(Uint8List.fromList(public)),
     });
     final reportedOffset = agreeing
-        ? (index == 2 ? 3650 * 86400 : 35)
+        ? (index == 2 ? agreeingOffset + 3650 * 86400 : agreeingOffset)
         : index * 86400;
     responders.add(() async {
       final socket = await server.first;
@@ -105,6 +107,85 @@ void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['XVEIL_HV_DYLIB'];
   final skip = dylib == null || hv == null;
+
+  for (final scenario in ['hybrid', 'certificate', 'classic']) {
+    test('initial $scenario delegation uses publication time', () async {
+      final root = await Directory.systemTemp.createTemp('issue-with-time-');
+      addTearDown(() => root.delete(recursive: true));
+      final servers = <ServerSocket>[];
+      final responders = <Future<void>>[];
+      addTearDown(() => Future.wait(servers.map((server) => server.close())));
+      final storage = FakeHvContainer().storage();
+      expect(
+        await storage.open(password: 'fixture', createIfMissing: true),
+        isTrue,
+      );
+      addTearDown(storage.close);
+      final lib = DynamicLibrary.open(dylib!);
+      final phrase = veil.generateMasterPhrase();
+      final nodeConfig = EmbeddedNode.configFromPhrase(
+        phrase,
+        difficulty: 4,
+        lib: lib,
+      );
+      await storage.saveNodeConfig(nodeConfig);
+
+      var secret = phrase;
+      Uint8List? certificate;
+      if (scenario == 'certificate') {
+        secret = veil.generateSovereignRecoveryCode();
+        certificate = veil.exportSovereignRecoveryCertificate(
+          veil.createHybrid512SovereignBundle(phrase),
+          phrase,
+          secret,
+        );
+        await storage.storeFile(kSovereignBundleSetting, certificate);
+      }
+      final unavailable = await _servePublicationTime(
+        servers,
+        responders,
+        agreeing: false,
+      );
+      Future<Map<String, Uint8List>?> provision(String configuration) =>
+          RealVeilStack.ensureSovereignIdentity(
+            storage,
+            stagingBase: root.path,
+            identityPhrase: secret,
+            restoringIdentity: scenario != 'hybrid',
+            publicationTimeConfig: configuration,
+          );
+      await expectLater(
+        provision(unavailable),
+        throwsA(isA<IdentityMaterialUnavailable>()),
+      );
+      expect(await readSovereignMaterial(storage), isNull);
+
+      final offset = (scenario == 'certificate' ? -3650 : 3650) * 86400;
+      final wall = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final available = await _servePublicationTime(
+        servers,
+        responders,
+        agreeing: true,
+        agreeingOffset: offset,
+      );
+      final files = (await provision(available))!;
+      await Future.wait(responders).timeout(const Duration(seconds: 5));
+      final credential = certificate;
+      if (credential != null) {
+        expect(
+          EmbeddedNode.identityDocumentNodeId(files[kIdentityDocumentFile]!),
+          credential.sublist(6, 38),
+        );
+      }
+      final material = await Directory('${root.path}/material').create();
+      await materialiseSovereignIdentity(material.path, files);
+      expect(
+        EmbeddedNode.delegationValidUntil(material.path, lib: lib),
+        closeTo(wall + offset + 30 * 86400, 5),
+      );
+      expect(await readSovereignMaterial(storage), isNotNull);
+    }, skip: dylib == null);
+  }
 
   test(
     'embedded node restores its verified publication time after a restart',
