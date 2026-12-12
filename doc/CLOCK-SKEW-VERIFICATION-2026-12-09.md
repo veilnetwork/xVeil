@@ -3373,3 +3373,21 @@ lease after closing all witness sockets. It recovered usable time through
 the public FFI. Windows 10 and 11 passed the sealed-file round trip using
 their real boot clocks, along with checks for an expired record, a changed
 boot or signing key and corrupted bytes. The Windows 11 probe used Y:.
+
+### Share Android boot evidence with embedded Veil
+
+During app startup, Android's boot-count and non-backed-up installation
+nonce can provide the same local-only boot digest to Dart and Veil.
+Veil prefers the kernel boot UUID when it is readable. Its embedded FFI
+accepts a nonzero application digest once per process and permits an
+identical retry. Elapsed time still comes from the native sleep-inclusive
+clock. The digest stays in the process and in locally keyed checkpoints.
+
+An isolated APK on Blackview BV6600Pro (Android 11) read the production
+Kotlin boot evidence and called the rebuilt FFI before and after a full
+process restart. Both runs reported the same boot and increasing uptime.
+The FFI refused a zero digest and a conflicting replacement. Two native
+tests also passed on the phone, including sealed checkpoint restoration
+using the real Android boot clock. The kernel UUID was readable on this
+phone, so the device run does not cover a sandbox with that access blocked.
+The isolated app and the native test process were removed after the run.

@@ -795,7 +795,11 @@ Future<BootstrapResult> _bootstrapOverrides({
   // Resolve optional local boot evidence before the message-write lanes are
   // exposed. In particular, Android's platform channel must not be awaited
   // in the first append and reorder it with a clear or edit.
-  await preloadHistoryRetentionBootClock(discoverBootSessionClock);
+  await preloadHistoryRetentionBootClock(() async {
+    final boot = await discoverBootSessionClock();
+    if (boot != null) EmbeddedNode.installAndroidBootMarker(boot.marker);
+    return boot;
+  });
 
   try {
     if (ensureHiddenVolumeLoaded()) {

@@ -3089,6 +3089,41 @@ class EmbeddedNode {
     }
   }
 
+  /// Share Android's existing local boot digest with the embedded node.
+  static void installAndroidBootMarker(String digest) {
+    if (!Platform.isAndroid || !RegExp(r'^[0-9a-f]{64}$').hasMatch(digest)) {
+      return;
+    }
+    try {
+      final lib = _veilLib();
+      const symbol = 'veil_install_android_boot_marker';
+      if (!lib.providesSymbol(symbol)) return;
+      final install = lib.lookupFunction<
+        Int32 Function(Pointer<Uint8>),
+        int Function(Pointer<Uint8>)
+      >(symbol);
+      final marker = calloc<Uint8>(16);
+      try {
+        final bytes = marker.asTypedList(16);
+        for (var index = 0; index < bytes.length; index++) {
+          bytes[index] = int.parse(
+            digest.substring(index * 2, index * 2 + 2),
+            radix: 16,
+          );
+        }
+        if (install(marker) != 0) {
+          devLog(() => 'xVeil[time]: embedded boot marker was refused');
+        }
+      } finally {
+        calloc.free(marker);
+      }
+    } on Object catch (error) {
+      devLog(
+        () => 'xVeil[time]: embedded boot marker unavailable (${error.runtimeType})',
+      );
+    }
+  }
+
   /// Read the node's verified interval without issuing a second network query
   /// from Dart. The node shares refreshes with its own admission checks.
   Future<VerifiedDelegationTime?> publicationTime() async {
