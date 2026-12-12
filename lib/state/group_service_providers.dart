@@ -9,8 +9,10 @@ import '../core/boot_session_clock.dart';
 import '../core/async_tasks.dart';
 import '../core/log.dart';
 import '../data/storage/message_batch_store.dart';
+import '../data/node/device_delegation_health.dart';
 import '../data/node/embedded_node.dart';
 import '../data/node/identity_config_fields.dart';
+import '../data/node/publication_time.dart';
 import '../data/storage/storage.dart';
 import '../data/node/space_discovery_transport.dart';
 import '../data/transport/bootstrap_invite.dart';
@@ -135,6 +137,18 @@ final groupSignerProvider = FutureProvider<GroupSigner?>((ref) async {
       identityToml: toml,
       selfId: selfId,
       selfPubKey: result.publicKey,
+      publicationTime: () {
+        if (configuredPublicationTime.isEmpty) return null;
+        if (!ref.mounted || ref.read(sessionWorkIdentityProvider) != selfId) {
+          return (interval: null);
+        }
+        final stack = ref.read(realStackProvider);
+        if (stack?.allowsDirectPublicationTime == false ||
+            ref.read(appControllerProvider.notifier).activeIsAnonymous) {
+          return null;
+        }
+        return (interval: stack?.embeddedNode?.publicationVerificationTime);
+      },
     );
   } catch (_) {
     return null;
@@ -169,18 +183,22 @@ Future<void> _warnIfDocumentDisownsThisDevice(
     final toml = await storage.loadNodeConfig();
     final fields = toml == null ? null : identityConfigFields(toml);
     if (fields == null) return;
-    if (EmbeddedNode.identityDocumentAuthorizes(
-      document: document,
-      nodeId: identity.bytes,
-      publicKey: fields.publicKey,
-    )) {
+    try {
+      EmbeddedNode.localDelegationCalendarWindow(
+        document: document,
+        nodeId: identity.bytes,
+        publicKey: fields.publicKey,
+        historicalAuthorship: true,
+      );
       return;
+    } on OwnDeviceRevocationDocumentUnavailable {
+      // The signed document could not establish this device's membership.
     }
     devLog(
       () =>
           'xVeil[identity]: this device signs with '
-          '${NodeId(fields.publicKey).short} but its document does not name '
-          'that key — everything it writes will be stored, hidden and unsent. '
+          '${NodeId(fields.publicKey).short} but its document cannot verify '
+          'that key. '
           'Restore this device again.',
     );
   } on Object catch (e) {

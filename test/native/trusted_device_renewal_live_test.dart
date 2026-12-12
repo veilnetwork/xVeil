@@ -21,12 +21,16 @@ import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/veil_stack.dart';
+import 'package:xveil/domain/group.dart';
+import 'package:xveil/domain/group_call.dart';
+import 'package:xveil/domain/group_message.dart';
 import 'package:xveil/domain/identity.dart';
 import 'package:xveil/features/settings/device_delegation_renewal.dart';
 import 'package:xveil/features/settings/sovereign_secret_dialog.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/device_delegation_health.dart';
+import 'package:xveil/state/group_crypto.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/providers.dart';
 import 'package:xveil/state/trusted_device_renewal.dart';
@@ -188,6 +192,91 @@ void main() {
             5,
           ),
         );
+        final author = NodeId(nodeId);
+        final group = NodeId(Uint8List(32));
+        Uint8List currentDocument = delegated;
+        addTearDown(
+          registerIdentityDocumentLookup(
+            (identity) => identity == author ? currentDocument : null,
+          ),
+        );
+        final wall = DateTime.now().millisecondsSinceEpoch;
+        final witnessed = (
+          earliestUnix: wall ~/ 1000 + offset - 2,
+          latestUnix: wall ~/ 1000 + offset + 26,
+        );
+        VerifiedDelegationTime? interval = witnessed;
+        final signer = NativeGroupSigner(
+          identityToml: targetConfig,
+          selfId: author,
+          selfPubKey: targetKey,
+          publicationTime: () => (interval: interval),
+        );
+        final wrongSenderClock = wall + 2 * offset * 1000;
+        final post = signer.signMessage(
+          GroupMessage(
+            groupId: group,
+            author: author,
+            seq: 1,
+            prevHash: '',
+            body: 'fixture',
+            policyVersion: 1,
+            createdAtMs: wrongSenderClock,
+            signature: Uint8List(0),
+          ),
+        );
+        final control = signer.signControl(
+          ControlEntry(
+            groupId: group,
+            author: author,
+            seq: 1,
+            prevHash: '',
+            op: ControlOp.addMember,
+            target: NodeId(targetId),
+            role: GroupRole.member,
+            policyVersion: 1,
+            createdAtMs: wrongSenderClock,
+            signature: Uint8List(0),
+          ),
+        );
+        final signal = signer.signCallSignal(
+          GroupCallSignal(
+            groupId: group,
+            callId: 'clock-stand',
+            author: author,
+            membershipEpoch: 1,
+            type: GroupCallSignalType.heartbeat,
+            sentAtMs: wrongSenderClock,
+            nonce: '000000000000000000000001',
+            signature: Uint8List(0),
+            authorPubKey: targetKey,
+          ),
+        );
+        expect(verifyGroupMessage(post), isFalse);
+        expect(signer.verifyMessage(post), isTrue);
+        expect(signer.verifyControlAt(control, wall ~/ 1000), isTrue);
+        expect(signer.verifyControlAt(control, -1), isTrue);
+        expect(signer.verifyCallSignal(signal), isTrue);
+        final checks = debugNativeVerifications;
+        interval = null;
+        expect(signer.verifyMessage(post), isFalse);
+        interval = (
+          earliestUnix: window.validUntilUnix - 1,
+          latestUnix: window.validUntilUnix + 1,
+        );
+        expect(signer.verifyMessage(post), isFalse);
+        expect(signer.verifyControlAt(control, wall ~/ 1000), isFalse);
+        expect(signer.verifyCallSignal(signal), isFalse);
+        interval = witnessed;
+        expect(signer.verifyMessage(post), isTrue);
+        expect(signer.verifyCallSignal(signal), isTrue);
+        expect(
+          debugNativeVerifications,
+          checks,
+          reason:
+              'time changes recompute the decision from cached signed bounds',
+        );
+
         Future<SovereignDocumentAdoption> adopt(
           Uint8List document,
           String config,
@@ -250,6 +339,18 @@ void main() {
           DocumentRevocation.tombstoned,
         );
         final revoked = (await RealVeilStack.storedSovereignDocument(source))!;
+        currentDocument = revoked;
+        expect(signer.verifyMessage(post), isFalse);
+        expect(signer.verifyCallSignal(signal), isFalse);
+        expect(
+          EmbeddedNode.identityDocumentDeviceRevoked(
+            document: revoked,
+            nodeId: nodeId,
+            deviceId: targetId,
+            localDocument: true,
+          ),
+          isTrue,
+        );
         expect(revoked, isNot(delegated));
         expect(
           () => EmbeddedNode.localDelegationCalendarWindow(
@@ -407,8 +508,13 @@ void main() {
       await Future.wait(responders).timeout(const Duration(seconds: 5));
       final interval = await node.publicationTime();
       expect(interval, isNotNull);
+      await node.startPublicationVerificationClock();
+      final window = node.publicationVerificationTime;
+      expect(window, isNotNull);
+      expect(window!.earliestUnix, lessThanOrEqualTo(interval!.latestUnix));
+      expect(window.latestUnix, greaterThanOrEqualTo(interval.latestUnix + 20));
       final wall = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      expect(interval!.earliestUnix, greaterThan(wall + 20));
+      expect(interval.earliestUnix, greaterThan(wall + 20));
       expect(
         interval.latestUnix,
         inInclusiveRange(interval.earliestUnix, wall + 45),

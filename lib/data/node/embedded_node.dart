@@ -375,6 +375,10 @@ typedef _PublicationTimeNative =
     Int32 Function(Pointer<Void>, Pointer<Uint64>, Pointer<Uint64>);
 typedef _PublicationTimeDart =
     int Function(Pointer<Void>, Pointer<Uint64>, Pointer<Uint64>);
+typedef _PublicationTimeWindowNative =
+    Int32 Function(Pointer<Void>, Uint64, Pointer<Uint64>, Pointer<Uint64>);
+typedef _PublicationTimeWindowDart =
+    int Function(Pointer<Void>, int, Pointer<Uint64>, Pointer<Uint64>);
 
 typedef _DelegateDeviceDart =
     int Function(
@@ -629,6 +633,7 @@ class EmbeddedNode {
   bool _stopped = false;
   bool _stopConfirmed = false;
   Future<bool>? _asyncStop;
+  PublicationVerificationClock? _publicationVerificationClock;
 
   /// Provision a fresh node identity IN-PROCESS (generate keypair + mine the
   /// PoW nonce) and return its config as TOML — **nothing is written to disk**.
@@ -3049,6 +3054,7 @@ class EmbeddedNode {
     required Uint8List document,
     required Uint8List nodeId,
     required Uint8List publicKey,
+    bool historicalAuthorship = false,
     DynamicLibrary? lib,
   }) {
     if (document.isEmpty || document.length > 16 * 1024 ||
@@ -3056,8 +3062,13 @@ class EmbeddedNode {
       throw OwnDeviceRevocationDocumentUnavailable();
     }
     final fn = (lib ?? _veilLib())
-        .lookupFunction<_LocalDelegationWindowNative, _LocalDelegationWindowDart>(
-          'veil_local_delegation_calendar_window',
+        .lookupFunction<
+          _LocalDelegationWindowNative,
+          _LocalDelegationWindowDart
+        >(
+          historicalAuthorship
+              ? 'veil_identity_authorship_window'
+              : 'veil_local_delegation_calendar_window',
         );
     final docPtr = calloc<Uint8>(document.length);
     final nidPtr = calloc<Uint8>(32);
@@ -3089,6 +3100,7 @@ class EmbeddedNode {
     required Uint8List document,
     required Uint8List nodeId,
     required Uint8List deviceId,
+    bool localDocument = false,
     DynamicLibrary? lib,
   }) {
     if (document.isEmpty || nodeId.length != 32 || deviceId.length != 32) {
@@ -3096,7 +3108,9 @@ class EmbeddedNode {
     }
     final fn = (lib ?? _veilLib())
         .lookupFunction<_DocAuthorizesNative, _DocAuthorizesDart>(
-          'veil_identity_document_device_revoked',
+          localDocument
+              ? 'veil_local_identity_document_device_revoked'
+              : 'veil_identity_document_device_revoked',
         );
     final doc = calloc<Uint8>(document.length);
     final identity = calloc<Uint8>(32), device = calloc<Uint8>(32);
@@ -3475,6 +3489,48 @@ class EmbeddedNode {
     });
   }
 
+  Future<void> startPublicationVerificationClock() async {
+    if (_stopped || _publicationVerificationClock != null) return;
+    final clock = _publicationVerificationClock = PublicationVerificationClock(
+      _readPublicationTimeWindow,
+    );
+    await clock.start();
+  }
+
+  VerifiedDelegationTime? get publicationVerificationTime =>
+      _publicationVerificationClock?.current;
+
+  Future<VerifiedDelegationTime?> _readPublicationTimeWindow(
+    Duration horizon,
+  ) async {
+    const symbol = 'veil_node_publication_time_window';
+    if (_stopped || !_dl.providesSymbol(symbol)) return null;
+    final node = _handle.address;
+    final address = _dl
+        .lookup<NativeFunction<_PublicationTimeWindowNative>>(symbol)
+        .address;
+    final millis = horizon.inMilliseconds;
+    return Isolate.run(() {
+      final read =
+          Pointer<NativeFunction<_PublicationTimeWindowNative>>.fromAddress(
+            address,
+          ).asFunction<_PublicationTimeWindowDart>();
+      final earliest = calloc<Uint64>();
+      final latest = calloc<Uint64>();
+      try {
+        if (read(Pointer<Void>.fromAddress(node), millis, earliest, latest) !=
+                0 ||
+            earliest.value > latest.value) {
+          return null;
+        }
+        return (earliestUnix: earliest.value, latestUnix: latest.value);
+      } finally {
+        calloc.free(earliest);
+        calloc.free(latest);
+      }
+    });
+  }
+
   bool get supportsMobileDiscoveryEconomy =>
       !_stopped && _dl.providesSymbol('veil_node_set_mobile_discovery_economy');
 
@@ -3526,6 +3582,7 @@ class EmbeddedNode {
   bool stop({Duration budget = const Duration(seconds: 10)}) {
     if (_stopped) return _stopConfirmed;
     _stopped = true;
+    _publicationVerificationClock?.close();
     return _stopConfirmed = _stopNative(_stopTarget(budget));
   }
 
@@ -3536,6 +3593,7 @@ class EmbeddedNode {
     if (pending != null) return pending;
     if (_stopped) return Future.value(_stopConfirmed);
     _stopped = true;
+    _publicationVerificationClock?.close();
     return _asyncStop = _stopOnWorker(budget);
   }
 

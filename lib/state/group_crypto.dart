@@ -15,6 +15,7 @@ import '../core/continuous_elapsed_clock.dart';
 import '../core/ids.dart';
 import '../crypto/blake3.dart';
 import '../crypto/verification_cache_digest.dart';
+import '../data/node/device_delegation_health.dart';
 import '../data/node/embedded_node.dart';
 import '../domain/group.dart';
 import '../domain/group_call.dart';
@@ -43,6 +44,10 @@ import '../domain/space_moderation.dart';
 /// then behaves exactly as it always did, which is the safe direction — it
 /// refuses signatures it cannot justify rather than accepting them.
 typedef IdentityDocumentLookup = Uint8List? Function(NodeId identity);
+
+/// A null answer selects existing deployments without publication witnesses.
+/// A non-null answer with pending evidence requires the witness path.
+typedef GroupPublicationTime = ({VerifiedDelegationTime? interval})? Function();
 
 IdentityDocumentLookup? _documentLookup;
 final Set<IdentityDocumentLookup> _registeredDocumentLookups = {};
@@ -115,6 +120,8 @@ bool _verifyAuthored({
   required Uint8List message,
   required Uint8List signature,
   int atUnixSecs = 0,
+  bool liveDevice = false,
+  GroupPublicationTime? publicationTime,
   DynamicLibrary? lib,
 }) {
   // Every caller here verifies Ed25519. Reject malformed shapes before a
@@ -129,6 +136,8 @@ bool _verifyAuthored({
       message: message,
       signature: signature,
       atUnixSecs: atUnixSecs,
+      liveDevice: liveDevice,
+      publicationTime: publicationTime,
       lib: lib,
     );
   } catch (_) {
@@ -142,46 +151,85 @@ bool _verifyAuthoredCached({
   required Uint8List message,
   required Uint8List signature,
   required int atUnixSecs,
+  required bool liveDevice,
+  required GroupPublicationTime? publicationTime,
   DynamicLibrary? lib,
 }) {
   // Bound by hash: the key IS the author, no document is involved, and the
   // native check alone decides — as before, when it was tried first.
   final hashBound = _sameBytes(blake3Hash(publicKey), author.bytes);
+  final clock = hashBound ? null : publicationTime?.call();
+  final interval = clock?.interval;
+  if (clock != null && interval == null) return false;
+  final witnessed = interval != null;
+  final checksLiveKey = liveDevice || atUnixSecs > 0;
   final document = hashBound ? null : _lookupIdentityDocument(author);
   final key = _verdictKey(
     author: author,
     publicKey: publicKey,
     message: message,
     signature: signature,
-    atUnixSecs: atUnixSecs,
+    atUnixSecs: witnessed ? 0 : atUnixSecs,
+    verificationMode: witnessed ? (checksLiveKey ? 2 : 1) : 0,
     document: document,
     lib: lib,
   );
-  final now = debugVerdictClock();
+  final now = witnessed ? null : debugVerdictClock();
   final elapsed = debugVerdictElapsedClock();
   final cached = _verdicts[key];
   if (cached != null && _verdictFresh(cached, now, elapsed)) {
-    return cached.ok;
+    return cached.accepts(interval);
   }
   // Retire a stale result before asking again; even a failed native call
   // must not leave that result available after another clock correction.
   _verdicts.remove(key);
-  final ok = _verifyAuthoredNatively(
-    author: author,
-    publicKey: publicKey,
-    message: message,
-    signature: signature,
-    atUnixSecs: atUnixSecs,
-    hashBound: hashBound,
-    document: document,
-    lib: lib,
-  );
+  final DeviceDelegationCalendarWindow? window;
+  final bool? ok;
+  if (witnessed) {
+    if (document == null || document.isEmpty) return false;
+    debugNativeVerifications++;
+    DeviceDelegationCalendarWindow? verified;
+    try {
+      verified = EmbeddedNode.localDelegationCalendarWindow(
+        document: document,
+        nodeId: author.bytes,
+        publicKey: publicKey,
+        historicalAuthorship: !checksLiveKey,
+        lib: lib,
+      );
+    } on OwnDeviceRevocationDocumentUnavailable {
+      // The signed bytes do not establish this key. Cache that verdict.
+    }
+    window = verified;
+    ok =
+        verified != null &&
+        EmbeddedNode.verifyMessage(
+          nodeId: blake3Hash(publicKey),
+          publicKey: publicKey,
+          message: message,
+          signature: signature,
+          lib: lib,
+        );
+  } else {
+    window = null;
+    ok = _verifyAuthoredNatively(
+      author: author,
+      publicKey: publicKey,
+      message: message,
+      signature: signature,
+      atUnixSecs: atUnixSecs,
+      hashBound: hashBound,
+      document: document,
+      lib: lib,
+    );
+  }
   // A throw is not a verdict: nothing is remembered, and the next read asks
   // the native side again.
   if (ok == null) return false;
-  _verdicts[key] = (ok: ok, wall: now, elapsed: elapsed);
+  final verdict = (ok: ok, wall: now, elapsed: elapsed, window: window);
+  _verdicts[key] = verdict;
   if (_verdicts.length > _maxVerdicts) _verdicts.remove(_verdicts.keys.first);
-  return ok;
+  return verdict.accepts(interval);
 }
 
 /// Verdicts of [_verifyAuthored], so a row is verified once, not per read.
@@ -200,19 +248,34 @@ bool _verifyAuthoredCached({
 /// Cache age is elapsed time, but a calendar discontinuity is an independent
 /// reason to ask the original native verifier again. In particular, a refusal
 /// cached under an incorrect calendar must not survive a clock correction.
-typedef _CachedVerdict = ({bool ok, DateTime wall, Duration elapsed});
+typedef _CachedVerdict = ({
+  bool ok,
+  DateTime? wall,
+  Duration elapsed,
+  DeviceDelegationCalendarWindow? window,
+});
+
+extension on _CachedVerdict {
+  bool accepts(VerifiedDelegationTime? interval) =>
+      ok &&
+      (interval == null ||
+          (window != null &&
+              window!.notBeforeUnix <= interval.earliestUnix &&
+              interval.latestUnix <= window!.validUntilUnix));
+}
+
 final Map<String, _CachedVerdict> _verdicts = {};
 
-bool _verdictFresh(_CachedVerdict cached, DateTime wall, Duration elapsed) {
+bool _verdictFresh(_CachedVerdict cached, DateTime? wall, Duration elapsed) {
   final age = elapsed - cached.elapsed;
-  final wallAge = wall.difference(cached.wall);
+  if (age.isNegative || age >= _verdictTtl) return false;
+  if (wall == null) return true;
+  final wallAge = wall.difference(cached.wall!);
   // Both clocks must still be within the original upper limit. No clock
   // change can make a cache entry last longer than the elapsed TTL or waive
   // the previous calendar TTL. A significant discrepancy revalidates even
   // before either limit.
-  return !age.isNegative &&
-      age < _verdictTtl &&
-      !wallAge.isNegative &&
+  return !wallAge.isNegative &&
       wallAge < _verdictTtl &&
       (wallAge - age).abs() <= const Duration(seconds: 1);
 }
@@ -243,6 +306,7 @@ String _verdictKey({
   required Uint8List message,
   required Uint8List signature,
   required int atUnixSecs,
+  required int verificationMode,
   required Uint8List? document,
   DynamicLibrary? lib,
 }) {
@@ -264,7 +328,7 @@ String _verdictKey({
       publicKey,
       signature,
       message,
-      Uint8List.fromList([document == null ? 0 : 1]),
+      Uint8List.fromList([document == null ? 0 : 1, verificationMode]),
       if (document != null) _documentHash(document),
     ]),
   );
@@ -357,6 +421,7 @@ bool verifyDetachedIdentity({
   required Uint8List publicKey,
   required Uint8List message,
   required Uint8List signature,
+  GroupPublicationTime? publicationTime,
   DynamicLibrary? lib,
 }) {
   return _verifyAuthored(
@@ -364,6 +429,7 @@ bool verifyDetachedIdentity({
     publicKey: publicKey,
     message: message,
     signature: signature,
+    publicationTime: publicationTime,
     lib: lib,
   );
 }
@@ -384,7 +450,11 @@ SpaceManifest signSpaceGenesisManifest({
 }
 
 /// Verify a Space genesis signature and bind its public key to its owner id.
-bool verifySpaceGenesisManifest(SpaceManifest manifest, {DynamicLibrary? lib}) {
+bool verifySpaceGenesisManifest(
+  SpaceManifest manifest, {
+  GroupPublicationTime? publicationTime,
+  DynamicLibrary? lib,
+}) {
   if (!manifest.isSpace ||
       manifest.genesisPubKey.length != 32 ||
       manifest.signature.length != 64) {
@@ -395,6 +465,7 @@ bool verifySpaceGenesisManifest(SpaceManifest manifest, {DynamicLibrary? lib}) {
     publicKey: manifest.genesisPubKey,
     message: manifest.canonicalBytes(),
     signature: manifest.signature,
+    publicationTime: publicationTime,
     lib: lib,
   );
 }
@@ -428,6 +499,8 @@ ControlEntry signControlEntry({
 bool verifyControlEntry(
   ControlEntry e, {
   int atUnixSecs = 0,
+  bool liveDevice = false,
+  GroupPublicationTime? publicationTime,
   DynamicLibrary? lib,
 }) {
   if (e.authorPubKey.length != 32 || e.signature.length != 64) return false;
@@ -437,6 +510,8 @@ bool verifyControlEntry(
     message: e.canonicalBytes(),
     signature: e.signature,
     atUnixSecs: atUnixSecs,
+    liveDevice: liveDevice,
+    publicationTime: publicationTime,
     lib: lib,
   );
 }
@@ -460,13 +535,18 @@ GroupMessage signGroupMessage({
 }
 
 /// Verify a group message: ed25519 over its canonical bytes, node-id-bound.
-bool verifyGroupMessage(GroupMessage m, {DynamicLibrary? lib}) {
+bool verifyGroupMessage(
+  GroupMessage m, {
+  GroupPublicationTime? publicationTime,
+  DynamicLibrary? lib,
+}) {
   if (m.authorPubKey.length != 32 || m.signature.length != 64) return false;
   return _verifyAuthored(
     author: m.author,
     publicKey: m.authorPubKey,
     message: m.canonicalBytes(),
     signature: m.signature,
+    publicationTime: publicationTime,
     lib: lib,
   );
 }
@@ -486,13 +566,18 @@ GroupReaction signGroupReaction({
 }
 
 /// Verify a group reaction: ed25519 over its canonical bytes, node-id-bound.
-bool verifyGroupReaction(GroupReaction r, {DynamicLibrary? lib}) {
+bool verifyGroupReaction(
+  GroupReaction r, {
+  GroupPublicationTime? publicationTime,
+  DynamicLibrary? lib,
+}) {
   if (r.authorPubKey.length != 32 || r.signature.length != 64) return false;
   return _verifyAuthored(
     author: r.author,
     publicKey: r.authorPubKey,
     message: r.canonicalBytes(),
     signature: r.signature,
+    publicationTime: publicationTime,
     lib: lib,
   );
 }
@@ -512,7 +597,11 @@ SpacePost signSpacePost({
 }
 
 /// Verify the publication signature and bind the public key to its author.
-bool verifySpacePost(SpacePost post, {DynamicLibrary? lib}) {
+bool verifySpacePost(
+  SpacePost post, {
+  GroupPublicationTime? publicationTime,
+  DynamicLibrary? lib,
+}) {
   if (!post.isStructurallyValid ||
       post.authorPubKey.length != 32 ||
       post.signature.length != 64) {
@@ -523,6 +612,7 @@ bool verifySpacePost(SpacePost post, {DynamicLibrary? lib}) {
     publicKey: post.authorPubKey,
     message: post.canonicalBytes(),
     signature: post.signature,
+    publicationTime: publicationTime,
     lib: lib,
   );
 }
@@ -543,13 +633,19 @@ GroupContentRequest signGroupContentRequest({
 
 /// Verify a content-fetch request: ed25519 over its canonical bytes, the
 /// requester's key node-id-bound like every other group signature.
-bool verifyGroupContentRequest(GroupContentRequest r, {DynamicLibrary? lib}) {
+bool verifyGroupContentRequest(
+  GroupContentRequest r, {
+  GroupPublicationTime? publicationTime,
+  DynamicLibrary? lib,
+}) {
   if (r.authorPubKey.length != 32 || r.signature.length != 64) return false;
   return _verifyAuthored(
     author: r.requester,
     publicKey: r.authorPubKey,
     message: r.canonicalBytes(),
     signature: r.signature,
+    liveDevice: true,
+    publicationTime: publicationTime,
     lib: lib,
   );
 }
@@ -569,6 +665,7 @@ SpaceModerationAppeal signSpaceModerationAppeal({
 
 bool verifySpaceModerationAppeal(
   SpaceModerationAppeal appeal, {
+  GroupPublicationTime? publicationTime,
   DynamicLibrary? lib,
 }) {
   if (!appeal.isStructurallyValid ||
@@ -581,6 +678,7 @@ bool verifySpaceModerationAppeal(
     publicKey: appeal.authorPubKey,
     message: appeal.canonicalBytes(),
     signature: appeal.signature,
+    publicationTime: publicationTime,
     lib: lib,
   );
 }
@@ -600,6 +698,7 @@ SpaceModerationAppealDecision signSpaceModerationAppealDecision({
 
 bool verifySpaceModerationAppealDecision(
   SpaceModerationAppealDecision decision, {
+  GroupPublicationTime? publicationTime,
   DynamicLibrary? lib,
 }) {
   if (!decision.isStructurallyValid ||
@@ -612,6 +711,7 @@ bool verifySpaceModerationAppealDecision(
     publicKey: decision.authorPubKey,
     message: decision.canonicalBytes(),
     signature: decision.signature,
+    publicationTime: publicationTime,
     lib: lib,
   );
 }
@@ -631,7 +731,11 @@ GroupCallSignal signGroupCallSignal({
 }
 
 /// Verify the signature and bind the author public key to its node id.
-bool verifyGroupCallSignal(GroupCallSignal signal, {DynamicLibrary? lib}) {
+bool verifyGroupCallSignal(
+  GroupCallSignal signal, {
+  GroupPublicationTime? publicationTime,
+  DynamicLibrary? lib,
+}) {
   if (signal.authorPubKey.length != 32 || signal.signature.length != 64) {
     return false;
   }
@@ -640,6 +744,8 @@ bool verifyGroupCallSignal(GroupCallSignal signal, {DynamicLibrary? lib}) {
     publicKey: signal.authorPubKey,
     message: signal.canonicalBytes(),
     signature: signal.signature,
+    liveDevice: true,
+    publicationTime: publicationTime,
     lib: lib,
   );
 }

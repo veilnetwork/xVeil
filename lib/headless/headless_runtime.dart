@@ -16,6 +16,7 @@ import '../core/cleanup_legs.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../data/node/embedded_node.dart';
+import '../data/node/publication_time.dart';
 import '../data/node/sovereign_identity_material.dart'
     show kSovereignBundleSetting;
 import '../data/node/node_controller.dart';
@@ -304,11 +305,17 @@ class HeadlessRuntime {
         Uint8List(0),
         lib: groupNative,
       );
+      final groupNode = stack.embeddedNode;
       final groupSigner = NativeGroupSigner(
         identityToml: identityToml,
         selfId: nodeId,
         selfPubKey: groupProbe.publicKey,
         lib: groupNative,
+        publicationTime:
+            configuredPublicationTime.isEmpty ||
+                !stack.allowsDirectPublicationTime
+            ? null
+            : () => (interval: groupNode?.publicationVerificationTime),
       );
       final epochCrypto = stack.transport is VeilFlutterTransport
           ? (stack.transport as VeilFlutterTransport).mailboxCrypto()

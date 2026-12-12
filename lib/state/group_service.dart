@@ -22469,6 +22469,7 @@ class GroupService implements ArchiveGroups {
             document: document,
             nodeId: identity.bytes,
             deviceId: device.bytes,
+            localDocument: true,
             lib: _signer is NativeGroupSigner ? _signer.lib : null,
           );
   }

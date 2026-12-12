@@ -131,10 +131,12 @@ class NativeGroupSigner implements GroupSigner {
     required this._selfId,
     required this._selfPubKey,
     this.lib,
+    this.publicationTime,
   });
 
   final String identityToml;
   final DynamicLibrary? lib;
+  final GroupPublicationTime? publicationTime;
   final NodeId _selfId;
   final Uint8List _selfPubKey;
 
@@ -210,31 +212,52 @@ class NativeGroupSigner implements GroupSigner {
     lib: lib,
   );
   @override
-  bool verifyControl(ControlEntry e) => verifyControlEntry(e, lib: lib);
+  bool verifyControl(ControlEntry e) =>
+      verifyControlEntry(e, publicationTime: publicationTime, lib: lib);
   @override
-  bool verifyControlAt(ControlEntry e, int atUnixSecs) =>
-      verifyControlEntry(e, atUnixSecs: atUnixSecs, lib: lib);
+  bool verifyControlAt(ControlEntry e, int atUnixSecs) => verifyControlEntry(
+    e,
+    atUnixSecs: atUnixSecs,
+    liveDevice: true,
+    publicationTime: publicationTime,
+    lib: lib,
+  );
   @override
-  bool verifyMessage(GroupMessage m) => verifyGroupMessage(m, lib: lib);
+  bool verifyMessage(GroupMessage m) =>
+      verifyGroupMessage(m, publicationTime: publicationTime, lib: lib);
   @override
-  bool verifyReaction(GroupReaction r) => verifyGroupReaction(r, lib: lib);
+  bool verifyReaction(GroupReaction r) =>
+      verifyGroupReaction(r, publicationTime: publicationTime, lib: lib);
   @override
-  bool verifyPost(SpacePost post) => verifySpacePost(post, lib: lib);
+  bool verifyPost(SpacePost post) =>
+      verifySpacePost(post, publicationTime: publicationTime, lib: lib);
   @override
   bool verifyContentRequest(GroupContentRequest r) =>
-      verifyGroupContentRequest(r, lib: lib);
+      verifyGroupContentRequest(r, publicationTime: publicationTime, lib: lib);
   @override
   bool verifyCallSignal(GroupCallSignal signal) =>
-      verifyGroupCallSignal(signal, lib: lib);
+      verifyGroupCallSignal(signal, publicationTime: publicationTime, lib: lib);
   @override
   bool verifyModerationAppeal(SpaceModerationAppeal appeal) =>
-      verifySpaceModerationAppeal(appeal, lib: lib);
+      verifySpaceModerationAppeal(
+        appeal,
+        publicationTime: publicationTime,
+        lib: lib,
+      );
   @override
   bool verifyModerationAppealDecision(SpaceModerationAppealDecision decision) =>
-      verifySpaceModerationAppealDecision(decision, lib: lib);
+      verifySpaceModerationAppealDecision(
+        decision,
+        publicationTime: publicationTime,
+        lib: lib,
+      );
   @override
   bool verifySpaceManifest(SpaceManifest manifest) =>
-      verifySpaceGenesisManifest(manifest, lib: lib);
+      verifySpaceGenesisManifest(
+        manifest,
+        publicationTime: publicationTime,
+        lib: lib,
+      );
   @override
   ({Uint8List signature, Uint8List publicKey}) signDetached(
     Uint8List message,
@@ -254,6 +277,7 @@ class NativeGroupSigner implements GroupSigner {
     publicKey: publicKey,
     message: message,
     signature: signature,
+    publicationTime: publicationTime,
     lib: lib,
   );
   @override

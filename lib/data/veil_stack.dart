@@ -4243,6 +4243,10 @@ class RealVeilStack {
     transport.identityAddress = documentAddress;
     devLog(() => 'xVeil[deniable]: connected + identity-only invite ready');
 
+    if (!anonymous && configuredPublicationTime.isNotEmpty) {
+      await embeddedNode?.startPublicationVerificationClock();
+    }
+
     final built = RealVeilStack._(
       controller: controller,
       transport: transport,

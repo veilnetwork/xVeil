@@ -3482,3 +3482,47 @@ itself succeeded and retained the appropriate key. Group authorship
 and device evidence callers that reach that FFI need a clock-independent
 verification path that preserves the distinction between historical
 authorship and authorization for new actions.
+
+### Verify delegated group authorship with authenticated time
+
+An xVeil build with pinned witnesses now uses the embedded Veil node's
+verified interval when checking delegated signatures. Historical checks
+require a key listed in the signed document and a current document signer.
+Live control, call and content-request checks also require the acting
+device's own delegation to cover the interval. Receive-time checks use the
+verified interval even if the host timestamp is before the Unix epoch.
+The original author timestamps remain in signed rows for display and the
+application's ordering logic.
+
+The embedded node can supply conservative bounds across a short horizon.
+xVeil charges time from before the local query using continuous uptime.
+The bound cannot extend the native witness sample or survive a host
+clock regression. The signature cache retains the signed validity bounds
+and rechecks the current interval on every hit without recomputing the
+signatures. Locally stored master-signed tombstones remain authoritative
+for denying a revoked device even after the document's own expiry.
+
+The macOS Flutter stand signed messages, control entries and call signals
+with the sender clock ten years on one side of witness time and the
+receiver clock ten years on the other. It exercised both directions.
+Pending evidence and expiry crossing refused delegated operations,
+and a signed revocation invalidated the same cached writer. A separate
+live embedded-node test obtained a bounded window through the production
+FFI. The core tests checked its deadline across the transition into
+holdover and the Flutter tests charged suspend and slow local queries
+to that deadline. The related Flutter regression run passed 630 tests,
+and the native publication-time and identity FFI suites passed 22 tests.
+
+An isolated arm64 xVeil build on Blackview BV6600Pro exercised both
+offsets with real Hidden Volume profiles and a running embedded node.
+A verifier under a different identity obtained its interval from the
+native node and accepted the delegated message, live control and call
+signatures. Revoking the signing key rejected the previous signatures
+through the same verifier. The system date stayed in place. The stand
+package, its processes, the loopback witnesses and ADB forwards were
+removed after the run.
+
+This verifies the signature path. Full delivery and device-link ceremonies
+with two independently skewed devices still need a stand run. In
+particular, the pairing flow and device-journal projection still have
+checks outside the delegation verifier.
