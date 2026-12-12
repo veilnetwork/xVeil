@@ -3066,3 +3066,28 @@ The calendar for derived ML-KEM key epochs and retired seed retention
 still needs to be corrected independently. Live frame authentication
 and other callers of the synchronous device proof policy have separate
 clock inputs.
+
+### Witness time for outbound application ratchets
+
+IPC sends use the node's calendar evidence when choosing a previously
+verified device and when admitting a recipient certificate to the
+ratchet. The final check follows any wait for the host's durable send
+floor and checks both effective certificate boundaries before consuming
+a chain step. Reliable sends can refresh expired evidence on demand.
+The time shared by local bookkeeping and encrypted send stamps is still
+the local date. An unavailable configured quorum cannot authorize the
+ratcheted send. The relay compatibility path also reads signed fallback
+keys through the verified resolver.
+
+The IPC integration regression exercises direct and relayed sends with
+witness calendars ten years on either side of the host. A recipient can
+open and authenticate those frames. Missing evidence, a window that has
+not started and a window that has ended are refused without writing a
+frame or advancing the existing chain.
+
+This test chooses the witness calendar at the resolver boundary. It
+does not exercise two machines with different receive clocks. The
+receive-side decision still has independent wall-clock inputs for
+certificate revalidation, prologue freshness and capability negotiation.
+Relay transit expiry and local key-rotation epochs also have separate
+calendar dependencies.
