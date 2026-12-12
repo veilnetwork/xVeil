@@ -2956,5 +2956,34 @@ but disagreeing responses left the prior certificate intact. The
 native OS clock was held constant.
 Veil `db046093dc86f390dc83e4bd74b14b0db454da4c` includes the revised
 ABI contract and a native check that malformed configuration clears
-the secret. The existing peer admission paths still derive their own
-calendar from the local system clock.
+the secret. At that stage, peer admission still used the local system
+clock.
+
+### Witness time in OVL1 admission
+
+Veil accepts the same scope and three pinned witnesses in the optional
+`[publication_time]` table with three `[[publication_time.witnesses]]`
+entries. xVeil passes its build-time `XVEIL_PUBLICATION_TIME` pins through
+on identity boot when direct witness connections are allowed. The
+deferred node applies them with the rest of the live configuration.
+
+For peers exchanging sovereign proofs, the verified lower endpoint
+is used for activation and the upper endpoint for expiry. A node
+that configured the witnesses refuses the proof when a fresh quorum
+is unavailable. It rechecks the proof on each newly admitted connection
+instead of letting a resumption ticket carry a previous decision.
+Concurrent handshakes share one in-memory sample and one refresh.
+Direct witness connections require a profile that permits them.
+
+The duplex OVL1 test admits real signed delegations across all fourteen
+injected calendar offsets with one witness reporting a ten-year error.
+It refuses an otherwise valid delegation when the verified interval
+straddles its expiry and refuses admission when all three reports
+disagree. A live TCP listener test applies the source through runtime
+configuration and exercises the resulting admission without changing
+the host's system clock.
+
+This source covers peer delegation checks inside OVL1. The native
+standalone issuer, DHT identity and mailbox resolvers, and private-network
+membership certificates still have separate calendar inputs. The witness
+endpoints and keys used here are local test fixtures.

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/boot_session_clock.dart';
 import '../core/delegation_calendar_guard.dart';
 import '../data/node/device_delegation_health.dart';
+import '../data/node/publication_time.dart';
 import 'app_controller.dart'
     show appControllerProvider, sessionWorkIdentityProvider;
 import 'providers.dart';
@@ -21,7 +22,7 @@ final delegationCalendarGuardProvider = Provider<DelegationCalendarGuard>(
 );
 
 final delegationPublicationTimeProvider = Provider<String?>((ref) {
-  const config = String.fromEnvironment('XVEIL_PUBLICATION_TIME');
+  const config = configuredPublicationTime;
   if (config.isEmpty || ref.watch(sessionWorkIdentityProvider) == null) {
     return null;
   }

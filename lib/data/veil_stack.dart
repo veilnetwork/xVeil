@@ -36,6 +36,7 @@ import 'node/embedded_node.dart';
 import 'node/identity_config_fields.dart';
 import 'node/node_controller.dart';
 import 'node/proxy_routing.dart';
+import 'node/publication_time.dart';
 import 'node/ratchet_ffi.dart'
     show
         FfiRatchetStateHandle,
@@ -3508,6 +3509,9 @@ class RealVeilStack {
     );
     if (rendezvous != null) {
       fullConfig = rendezvous.applyToToml(fullConfig);
+    }
+    if (!anonymous) {
+      fullConfig = withPublicationTime(fullConfig, configuredPublicationTime);
     }
     // THE ADDRESSES THIS DEVICE REACHED BEFORE.
     //
