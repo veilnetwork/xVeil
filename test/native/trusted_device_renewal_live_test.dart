@@ -1,6 +1,9 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart' as crypto;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/core/log.dart';
+import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
@@ -18,6 +22,7 @@ import 'package:xveil/features/settings/device_delegation_renewal.dart';
 import 'package:xveil/features/settings/sovereign_secret_dialog.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/app_controller.dart';
+import 'package:xveil/state/device_delegation_health.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/providers.dart';
 import 'package:xveil/state/trusted_device_renewal.dart';
@@ -47,13 +52,69 @@ class _FixtureApp extends AppController {
       AppState(AppPhase.ready, identity: Identity(nodeId: owner));
 }
 
+Future<String> _servePublicationTime(
+  List<ServerSocket> servers,
+  List<Future<void>> responders, {
+  required bool agreeing,
+}) async {
+  final witnesses = <Map<String, String>>[];
+  final scope = Uint8List.fromList(List.filled(32, 83));
+  final ed25519 = crypto.Ed25519();
+  for (var index = 0; index < 3; index++) {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    servers.add(server);
+    final key = await ed25519.newKeyPairFromSeed(List.filled(32, index + 1));
+    final public = (await key.extractPublicKey()).bytes;
+    witnesses.add({
+      'address': '127.0.0.1:${server.port}',
+      'public_key': hexOfBytes(Uint8List.fromList(public)),
+    });
+    final reportedOffset = agreeing
+        ? (index == 2 ? 3650 * 86400 : 35)
+        : index * 86400;
+    responders.add(() async {
+      final socket = await server.first;
+      try {
+        final request = await socket.expand((chunk) => chunk).take(64).toList();
+        expect(request.length, 64);
+        expect(request.sublist(0, 32), scope);
+        final unix = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+        final fields = ByteData(10)
+          ..setUint64(0, unix + reportedOffset)
+          ..setUint16(8, 1);
+        final clock = fields.buffer.asUint8List();
+        final digest = blake3DeriveKey(
+          'veil/identity/publication-time/v1',
+          Uint8List.fromList([...request, ...clock]),
+        );
+        final signature = await ed25519.sign(digest, keyPair: key);
+        socket.add([...public, ...clock, ...signature.bytes]);
+        await socket.flush();
+      } finally {
+        await socket.close();
+      }
+    }());
+  }
+  return jsonEncode({'scope': hexOfBytes(scope), 'witnesses': witnesses});
+}
+
 void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['XVEIL_HV_DYLIB'];
   final skip = dylib == null || hv == null;
 
+  for (final scenario in [
+    'system calendar',
+    'publication time',
+    'unavailable publication time',
+  ]) {
+    _testRenewal(scenario, dylib, skip: skip);
+  }
+}
+
+void _testRenewal(String scenario, String? dylib, {required bool skip}) {
   testWidgets(
-    'trusted certificate renewal runs against the real node without a secret dialog',
+    'trusted certificate renewal uses $scenario without a secret dialog',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       Directory? root;
@@ -63,6 +124,16 @@ void main() {
       late String binding;
       late _FixtureVault vault;
       late NodeId owner;
+      final servers = <ServerSocket>[];
+      final responders = <Future<void>>[];
+      String? publicationTime;
+      final verifiedTime = scenario == 'publication time';
+      final unavailableTime = scenario == 'unavailable publication time';
+      var wall = DateTime.now();
+      final guard = DelegationCalendarGuard(
+        wall: () => wall,
+        elapsed: () => Duration.zero,
+      );
 
       try {
         await tester.runAsync(() async {
@@ -153,6 +224,22 @@ void main() {
           );
           // Native certificate lifetimes are stamped in whole seconds.
           await Future<void>.delayed(const Duration(seconds: 2));
+          if (verifiedTime) {
+            publicationTime = await _servePublicationTime(
+              servers,
+              responders,
+              agreeing: true,
+            );
+            expect(guard.continuous, isTrue);
+            wall = wall.add(const Duration(days: 3650));
+            expect(guard.continuous, isFalse);
+          } else if (unavailableTime) {
+            publicationTime = await _servePublicationTime(
+              servers,
+              responders,
+              agreeing: false,
+            );
+          }
         });
         final live = stack!;
         final profile = storage!;
@@ -166,6 +253,10 @@ void main() {
               realStackProvider.overrideWith((_) => live),
               groupServiceProvider.overrideWithValue(null),
               trustedRenewalVaultProvider.overrideWithValue(vault),
+              delegationCalendarGuardProvider.overrideWithValue(guard),
+              delegationPublicationTimeProvider.overrideWithValue(
+                publicationTime,
+              ),
             ],
             child: MaterialApp(
               localizationsDelegates: AppL10n.localizationsDelegates,
@@ -191,13 +282,14 @@ void main() {
             pageRef,
             automaticOnly: true,
           ).timeout(const Duration(seconds: 30));
+          await Future.wait(responders).timeout(const Duration(seconds: 5));
         });
         await tester.pumpAndSettle();
         final l = AppL10n.of(pageContext);
         expect(find.byType(SovereignSecretDialog), findsNothing);
         expect(
           find.text(l.trustedDeviceRenewed),
-          findsOneWidget,
+          unavailableTime ? findsNothing : findsOneWidget,
           reason:
               'Visible renewal result: '
               '${tester.widgetList<Text>(find.descendant(of: find.byType(SnackBar), matching: find.byType(Text))).map((widget) => widget.data).toList()}; '
@@ -205,7 +297,12 @@ void main() {
         );
         await tester.runAsync(() async {
           final after = live.ownDeviceDelegationHealth();
-          expect(after.validUntilUnix, greaterThan(previousUntil));
+          expect(
+            after.validUntilUnix,
+            unavailableTime
+                ? previousUntil
+                : greaterThan(previousUntil + (verifiedTime ? 25 : 0)),
+          );
           expect(live.myInvite.nodeId, owner);
           expect(live.trustedRenewalBinding, binding);
           final bytes = await RealVeilStack.sovereignReceiveAddress(profile);
@@ -214,6 +311,9 @@ void main() {
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(() async {
+          for (final server in servers) {
+            await server.close();
+          }
           await stack?.dispose();
           await storage?.close();
           if (root != null) await root!.delete(recursive: true);

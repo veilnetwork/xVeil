@@ -175,8 +175,14 @@ Future<void> _offerRenewal(
   final l = AppL10n.of(context);
   final store = ref.read(trustedDeviceRenewalStoreProvider);
   final calendar = ref.read(delegationCalendarGuardProvider);
+  final publicationTime = ref.read(delegationPublicationTimeProvider);
+  bool timeSourceCurrent() =>
+      visible() &&
+      ref.read(delegationPublicationTimeProvider) == publicationTime &&
+      (publicationTime == null || !controller.activeIsAnonymous);
+  bool calendarAgrees() => publicationTime != null || calendar.continuous;
   final binding = stack.trustedRenewalBinding;
-  await calendar.ready;
+  if (publicationTime == null) await calendar.ready;
   if (!context.mounted || !visible()) return;
   void notice(String message) {
     if (visible()) {
@@ -191,12 +197,13 @@ Future<void> _offerRenewal(
     return;
   }
   if (!configureTrust &&
+      publicationTime == null &&
       stack.ownDeviceDelegationHealth().state ==
           DeviceDelegationState.notYetValid) {
     if (!automaticOnly) notice(l.deviceDelegationNotYetValidDetail);
     return;
   }
-  if (!configureTrust && !calendar.continuous) {
+  if (!configureTrust && !calendarAgrees()) {
     // A silent renewal must not commit a credential after a calendar jump.
     // This is not proof the clock is wrong (e.g. suspend on some platforms).
     if (automaticOnly) return;
@@ -293,12 +300,14 @@ Future<void> _offerRenewal(
   }) async {
     // The recovery dialog may have been open while the device clock was
     // corrected. Re-read the live local window before signing a new one.
-    if (!calendar.continuous) {
+    if (!timeSourceCurrent()) return DeviceRenewalOutcome.sessionEnded;
+    if (!calendarAgrees()) {
       if (!automaticOnly) notice(l.deviceDelegationClockChangedBody);
       return DeviceRenewalOutcome.sessionEnded;
     }
-    if (stack.ownDeviceDelegationHealth().state ==
-        DeviceDelegationState.notYetValid) {
+    if (publicationTime == null &&
+        stack.ownDeviceDelegationHealth().state ==
+            DeviceDelegationState.notYetValid) {
       if (!automaticOnly) notice(l.deviceDelegationNotYetValidDetail);
       return DeviceRenewalOutcome.sessionEnded;
     }
@@ -309,8 +318,11 @@ Future<void> _offerRenewal(
         secret: secret,
         stagingBase: Directory.systemTemp.path,
         credential: credential,
+        publicationTimeConfig: publicationTime,
         stillCurrent: () =>
-            visible() && calendar.continuous && (authorized?.call() ?? true),
+            timeSourceCurrent() &&
+            calendarAgrees() &&
+            (authorized?.call() ?? true),
       ),
       apply: () async {
         if (!await stack.refreshSovereignIdentity(storage)) return false;
@@ -322,7 +334,7 @@ Future<void> _offerRenewal(
         return true;
       },
     );
-    if (result == DeviceRenewalOutcome.failed && !calendar.continuous) {
+    if (result == DeviceRenewalOutcome.failed && !calendarAgrees()) {
       if (!automaticOnly) notice(l.deviceDelegationClockChangedBody);
       return DeviceRenewalOutcome.sessionEnded;
     }
@@ -443,7 +455,9 @@ Future<void> _offerRenewal(
     final health = ref.read(deviceDelegationHealthProvider).state;
     if (configureTrust &&
         health != DeviceDelegationState.expiring &&
-        health != DeviceDelegationState.expired) {
+        health != DeviceDelegationState.expired &&
+        !(publicationTime != null &&
+            health == DeviceDelegationState.notYetValid)) {
       return;
     }
   }

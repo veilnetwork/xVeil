@@ -827,13 +827,15 @@ class EmbeddedNode {
     required String secret,
     required String veilDir,
     Uint8List? credential,
+    String? publicationTimeConfig,
     DynamicLibrary? lib,
   }) {
     final dl = lib ?? _veilLib();
+    final symbol = publicationTimeConfig == null
+        ? 'veil_reissue_device_delegation_zeroize'
+        : 'veil_reissue_device_delegation_at_publication_time_zeroize';
     final fn = dl
-        .lookupFunction<_MasterDeviceCallNative, _MasterDeviceCallDart>(
-          'veil_reissue_device_delegation_zeroize',
-        );
+        .lookupFunction<_MasterDeviceCallNative, _MasterDeviceCallDart>(symbol);
     final freeStr = dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
       'veil_free_string',
     );
@@ -842,6 +844,7 @@ class EmbeddedNode {
         : calloc<Uint8>(credential.length);
     final secretC = secret.toNativeUtf8();
     final dirC = veilDir.toNativeUtf8();
+    final configC = publicationTimeConfig?.toNativeUtf8();
     final errOut = calloc<Pointer<Utf8>>();
     try {
       if (credC != nullptr) {
@@ -854,15 +857,15 @@ class EmbeddedNode {
         secretC.length,
         dirC.cast<Uint8>(),
         dirC.length,
-        nullptr, // this device's own key, read natively from disk
-        0,
+        configC?.cast<Uint8>() ?? nullptr,
+        configC?.length ?? 0,
         errOut,
       );
       if (rc != 0) {
         final err = errOut.value;
         final msg = err == nullptr ? 'unknown error' : err.toDartString();
         if (err != nullptr) freeStr(err);
-        throw StateError('veil_reissue_device_delegation failed: $msg');
+        throw StateError('$symbol failed: $msg');
       }
     } finally {
       // The native side wipes the secret once it reads it; an argument
@@ -870,6 +873,7 @@ class EmbeddedNode {
       wipeNativeSecret(secretC.cast<Uint8>(), secretC.length);
       calloc.free(secretC);
       if (credC != nullptr) calloc.free(credC);
+      if (configC != null) calloc.free(configC);
       calloc.free(dirC);
       calloc.free(errOut);
     }

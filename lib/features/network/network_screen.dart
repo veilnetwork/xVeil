@@ -194,6 +194,17 @@ class NetworkScreen extends ConsumerWidget {
     final peers = ref.watch(sessionCountProvider).asData?.value;
     final ipcFailures = ref.watch(localIpcFailuresProvider).asData?.value ?? const <LocalIpcLane, int?>{};
     final delegation = ref.watch(deviceDelegationHealthProvider).state;
+    final canRenewDelegation =
+        delegation == DeviceDelegationState.expired ||
+        (delegation == DeviceDelegationState.notYetValid &&
+            ref.watch(delegationPublicationTimeProvider) != null);
+    final VoidCallback? renewDelegation = canRenewDelegation
+        ? () => offerDeviceDelegationRenewal(
+            context,
+            ref,
+            expired: delegation == DeviceDelegationState.expired,
+          )
+        : null;
     final materialUnavailable =
         status.asData?.value.identityMaterialUnavailable == true;
     return Scaffold(
@@ -229,22 +240,20 @@ class NetworkScreen extends ConsumerWidget {
                       : materialUnavailable
                       ? l.identityMaterialUnavailableDetail
                       : l.deviceDelegationUnavailableDetail),
-                  trailing: delegation == DeviceDelegationState.expired
+                  trailing: renewDelegation != null
                       ? TextButton(
-                          onPressed: () => offerDeviceDelegationRenewal(
-                              context, ref, expired: true),
+                          onPressed: renewDelegation,
                           child: Text(l.devicesRenewNow),
                         )
                       : materialUnavailable ||
+                            delegation == DeviceDelegationState.notYetValid
+                      ? null
+                      : const Icon(Icons.chevron_right),
+                  onTap: renewDelegation ??
+                      (materialUnavailable ||
                               delegation == DeviceDelegationState.notYetValid
                           ? null
-                          : const Icon(Icons.chevron_right),
-                  onTap: delegation == DeviceDelegationState.expired
-                      ? () => offerDeviceDelegationRenewal(context, ref, expired: true)
-                      : materialUnavailable ||
-                              delegation == DeviceDelegationState.notYetValid
-                          ? null
-                          : () => context.push('/settings/devices'),
+                          : () => context.push('/settings/devices')),
                 ),
               ),
             )

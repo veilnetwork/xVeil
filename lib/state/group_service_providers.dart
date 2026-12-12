@@ -226,6 +226,8 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
         kDebugMode && ref.watch(causalDeviceGroupsStandProvider),
     notificationBootClock: discoverBootSessionClock,
     delegationCalendarGuard: ref.read(delegationCalendarGuardProvider),
+    ownDelegationPublicationTime: () =>
+        ref.mounted ? ref.read(delegationPublicationTimeProvider) : null,
     epochService: GroupEpochService(epochCrypto),
     groupCallDeviceProofAllowed: messaging.deviceProofAllowed,
     ourCertVersion: 1,

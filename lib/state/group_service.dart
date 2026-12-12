@@ -745,6 +745,7 @@ class GroupService implements ArchiveGroups {
     Duration Function()? notificationElapsed,
     Duration Function()? groupCallElapsed,
     DelegationCalendarGuard? delegationCalendarGuard,
+    this._ownDelegationPublicationTime,
   }) : assert(deviceSyncBatchBytes > 0),
        assert(deviceSyncBatchBytes <= chunkedDeviceSyncBatchBytes),
        _wallClock = now ?? DateTime.now,
@@ -760,6 +761,7 @@ class GroupService implements ArchiveGroups {
   final Storage _storage;
   final DateTime Function() _wallClock;
   final DelegationCalendarGuard _delegationCalendar;
+  final String? Function()? _ownDelegationPublicationTime;
 
   /// Stand opt-in for the v4 registry and its settings bridge.
   final bool debugCausalDeviceGroups;
@@ -22034,16 +22036,22 @@ class GroupService implements ArchiveGroups {
   /// actually asked for.
   Future<bool> renewOwnDelegationQuietly(String secret) async {
     if (_disposed || secret.isEmpty) return false;
-    await _delegationCalendar.ready;
-    if (_disposed || !_delegationCalendar.continuous) return false;
     try {
+      final publicationTime = _ownDelegationPublicationTime?.call();
+      if (publicationTime == null) await _delegationCalendar.ready;
+      bool current() =>
+          !_disposed &&
+          _ownDelegationPublicationTime?.call() == publicationTime &&
+          (publicationTime != null || _delegationCalendar.continuous);
+      if (!current()) return false;
       final credential = await localSovereignBundle();
       return await RealVeilStack.renewOwnDelegation(
         _storage,
         secret: secret,
         stagingBase: Directory.systemTemp.path,
         credential: credential,
-        stillCurrent: () => !_disposed && _delegationCalendar.continuous,
+        publicationTimeConfig: publicationTime,
+        stillCurrent: current,
       );
     } catch (_) {
       // Deliberately swallowed: this rides along with somebody else's

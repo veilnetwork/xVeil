@@ -2929,3 +2929,32 @@ Veil `b76d881098a6f37ef908c97ac648a2c88a950554` passed 474 identity tests
 and compiled through the CLI and embedded FFI. The native API requires
 explicit witnesses. The installed xVeil application and seed
 configuration continue to use their existing clock sources.
+
+### Witness time in xVeil recovery
+
+The staged renewal used by the recovery screen, the trusted-device
+flow and opportunistic renewal can call the witness-time FFI in a
+worker isolate. It rechecks the lifetime of the identity and the
+selected source after the worker returns, before committing the new
+document to storage. A failed witness quorum leaves the previous
+document in place. The build option applies to an ordinary identity
+whose live node and current settings both permit direct routing.
+
+The optional build-time define `XVEIL_PUBLICATION_TIME` holds JSON
+with a hex-encoded 32-byte `scope` and a list of three `witnesses`.
+Each entry holds a literal socket `address` and a hex-encoded 32-byte
+`public_key`. The scope identifies the configured time service.
+Deployments supply their own independent witnesses and pins. The
+default build continues to use local clock checks and offline renewal.
+
+On macOS, the real recovery UI reopened a trusted profile, fetched
+signed responses from three loopback endpoints, and saved and applied
+the renewed certificate without prompting for the secret. The UI
+calendar guard was deliberately offset by ten years. One endpoint
+reported an outlying date. In a separate run, three correctly signed
+but disagreeing responses left the prior certificate intact. The
+native OS clock was held constant.
+Veil `db046093dc86f390dc83e4bd74b14b0db454da4c` includes the revised
+ABI contract and a native check that malformed configuration clears
+the secret. The existing peer admission paths still derive their own
+calendar from the local system clock.

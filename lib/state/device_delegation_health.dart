@@ -6,7 +6,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/boot_session_clock.dart';
 import '../core/delegation_calendar_guard.dart';
 import '../data/node/device_delegation_health.dart';
-import 'app_controller.dart' show sessionWorkIdentityProvider;
+import 'app_controller.dart'
+    show appControllerProvider, sessionWorkIdentityProvider;
 import 'providers.dart';
 
 export '../core/delegation_calendar_guard.dart';
@@ -18,6 +19,19 @@ const delegationCalendarWitnessPreference = 'local.delegation-calendar.v1';
 final delegationCalendarGuardProvider = Provider<DelegationCalendarGuard>(
   (_) => DelegationCalendarGuard(),
 );
+
+final delegationPublicationTimeProvider = Provider<String?>((ref) {
+  const config = String.fromEnvironment('XVEIL_PUBLICATION_TIME');
+  if (config.isEmpty || ref.watch(sessionWorkIdentityProvider) == null) {
+    return null;
+  }
+  ref.watch(anonymityRevisionProvider);
+  final stack = ref.watch(realStackProvider);
+  return stack?.allowsDirectPublicationTime == true &&
+          !ref.read(appControllerProvider.notifier).activeIsAnonymous
+      ? config
+      : null;
+});
 
 /// Production startup calls this before any identity is selected or unlocked.
 /// The bound preference view cannot migrate a late write into another profile.
@@ -86,20 +100,30 @@ class DelegationRenewalSchedule<T> {
     required DeviceDelegationHealth health,
     required bool canPrompt,
     required Duration now,
+    bool canVerifyPublicationTime = false,
   }) {
     final expired = health.state == DeviceDelegationState.expired;
-    if (!expired && health.state != DeviceDelegationState.expiring) {
+    final needsRecovery =
+        expired ||
+        (canVerifyPublicationTime &&
+            health.state == DeviceDelegationState.notYetValid);
+    if (!needsRecovery && health.state != DeviceDelegationState.expiring) {
       return DelegationRenewalOffer.none;
     }
-    final prompt = (lease: lease, validUntil: health.validUntilUnix);
+    // With witness time the local status can remain wrong even after the
+    // saved certificate changes. Keep the retry budget for that session.
+    final validUntil = canVerifyPublicationTime && needsRecovery
+        ? null
+        : health.validUntilUnix;
+    final prompt = (lease: lease, validUntil: validUntil);
     final attempt = (
       lease: lease,
-      validUntil: health.validUntilUnix,
-      expired: expired,
+      validUntil: validUntil,
+      expired: needsRecovery,
     );
     // A user's manual opportunity is independent of a previous silent
     // attempt made while they were writing a message or in another dialog.
-    if (expired && canPrompt && _prompted != prompt) {
+    if (needsRecovery && canPrompt && _prompted != prompt) {
       _prompted = prompt;
       _attempted = attempt;
       _retryAt = now + retryInterval;

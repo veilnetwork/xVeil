@@ -130,7 +130,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     }
     final health = ref.read(deviceDelegationHealthProvider);
     final expired = health.state == DeviceDelegationState.expired;
-    if (!expired && health.state != DeviceDelegationState.expiring) {
+    final canVerifyPublicationTime =
+        ref.read(delegationPublicationTimeProvider) != null;
+    if (!expired &&
+        health.state != DeviceDelegationState.expiring &&
+        !(canVerifyPublicationTime &&
+            health.state == DeviceDelegationState.notYetValid)) {
       _stopDelegationRetry();
       return;
     }
@@ -143,6 +148,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       health: health,
       canPrompt: allowInteractive && ModalRoute.of(context)?.isCurrent == true,
       now: _delegationClock(),
+      canVerifyPublicationTime: canVerifyPublicationTime,
     );
     if (offer == DelegationRenewalOffer.none) return;
 

@@ -185,6 +185,20 @@ void main() {
     },
   );
 
+  test('publication time permits recovery with a quiet retry budget', () {
+    final schedule = DelegationRenewalSchedule<String>();
+    DelegationRenewalOffer choose(int until, int minute) => schedule.choose(
+      lease: 'active',
+      health: (state: DeviceDelegationState.notYetValid, validUntilUnix: until),
+      canPrompt: true,
+      canVerifyPublicationTime: true,
+      now: Duration(minutes: minute),
+    );
+    expect(choose(100, 0), DelegationRenewalOffer.interactive);
+    expect(choose(200, 1), DelegationRenewalOffer.none);
+    expect(choose(200, 30), DelegationRenewalOffer.automaticOnly);
+  });
+
   test(
     'durable renewal and live-node acknowledgement are different outcomes',
     () async {

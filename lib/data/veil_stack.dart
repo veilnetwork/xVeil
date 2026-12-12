@@ -1546,6 +1546,20 @@ String _configFromPhraseInIsolate(String phrase) {
   return EmbeddedNode.configFromPhrase(phrase, lib: lib);
 }
 
+Future<void> _renewUsingPublicationTime({
+  required String secret,
+  required String staging,
+  required String configuration,
+  Uint8List? credential,
+}) => Isolate.run(() {
+  EmbeddedNode.reissueOwnDelegation(
+    secret: secret,
+    veilDir: staging,
+    credential: credential,
+    publicationTimeConfig: configuration,
+  );
+});
+
 /// The composed real veil stack the app runs: a started node ([controller]), a
 /// connected overlay [transport], this device's shareable [myInvite], and
 /// contact redemption ([addContact]).
@@ -1685,6 +1699,7 @@ class RealVeilStack {
     this.listenPort = 0,
     this.lanListen = false,
     this.listenScheme = 'tcp',
+    this.allowsDirectPublicationTime = false,
     this.ratchetState,
     this.peerAuthorization,
     this.embeddedNode,
@@ -1734,6 +1749,7 @@ class RealVeilStack {
 
   final NodeController controller;
   final VeilTransport transport;
+  final bool allowsDirectPublicationTime;
 
   /// The seed set this boot registered, kept for [redialSeeds]. Empty on
   /// paths that never dialed (fakes, config-driven boots).
@@ -2711,9 +2727,8 @@ class RealVeilStack {
   ///
   /// Not a re-enrolment. The device keeps its key, its `device_id` and its
   /// address; the window and the master's certificate over it are all that
-  /// move. No other device has to be present and the network is not needed —
-  /// which is the point, because the device that needs this is the one that
-  /// has been away.
+  /// move. Local renewal works offline. A configured publication time source
+  /// is queried from a worker before signing.
   ///
   /// [credential] picks the master the same way the boot picks the identity:
   /// present means the hybrid one, opened with [secret]; null means the
@@ -2727,6 +2742,7 @@ class RealVeilStack {
     required String secret,
     required String stagingBase,
     Uint8List? credential,
+    String? publicationTimeConfig,
     DynamicLibrary? lib,
     bool Function()? stillCurrent,
   }) => runIdentityMaterialMutation(storage, () async {
@@ -2757,12 +2773,23 @@ class RealVeilStack {
     try {
       await materialiseSovereignIdentity(staging, stored);
       if (stillCurrent?.call() == false) return false;
-      EmbeddedNode.reissueOwnDelegation(
-        secret: secret,
-        veilDir: staging,
-        credential: credential,
-        lib: lib,
-      );
+      if (publicationTimeConfig != null && lib == null) {
+        await _renewUsingPublicationTime(
+          secret: secret,
+          staging: staging,
+          configuration: publicationTimeConfig,
+          credential: credential,
+        );
+      } else {
+        EmbeddedNode.reissueOwnDelegation(
+          secret: secret,
+          veilDir: staging,
+          credential: credential,
+          publicationTimeConfig: publicationTimeConfig,
+          lib: lib,
+        );
+      }
+      if (stillCurrent?.call() == false) return false;
       final amended = await collectSovereignIdentity(staging);
       if (missingSovereignIdentityFiles(amended).isNotEmpty) return false;
       final encoded = encodeSovereignIdentity(amended);
@@ -3818,6 +3845,7 @@ class RealVeilStack {
         listenPort: listenPort,
         lanListen: lanListen,
         listenScheme: listenScheme,
+        anonymous: anonymous,
         ratchetState: ratchetState,
         peerAuthorization: peerAuthorization,
         masterConfig: await storage.getSetting(kMasterConfigSetting),
@@ -3861,6 +3889,7 @@ class RealVeilStack {
     required int listenPort,
     required bool lanListen,
     required String listenScheme,
+    required bool anonymous,
     required RatchetStateHandle? ratchetState,
     required PeerAuthorizationPersistence? peerAuthorization,
     // Where the master's key and nonce live on a device that boots on a key of
@@ -3995,6 +4024,7 @@ class RealVeilStack {
       listenPort: listenPort,
       lanListen: lanListen,
       listenScheme: listenScheme,
+      allowsDirectPublicationTime: !anonymous,
       ratchetState: ratchetState,
       peerAuthorization: peerAuthorization,
       embeddedNode: embeddedNode,
