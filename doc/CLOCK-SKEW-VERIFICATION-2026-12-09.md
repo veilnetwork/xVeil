@@ -2865,3 +2865,37 @@ receipt send does not stop the next freshness control from being received.
 On the separate-process macOS stand, the final build maintained audio and
 video at all 14 offsets and both engines stopped on the signed hangup in
 2.527 seconds, with the callee's application calendar ten years ahead.
+
+### OVL1 identity proof bound to the session keys
+
+The sovereign handshake used a five-minute deadline set by the sender
+and an hour bucket derived from its calendar alongside the signed
+delegation window. The two calendars could therefore reject a fresh
+proof even while both peers considered the delegation valid.
+
+Two supporting peers now negotiate a proof bound to the directional
+hash of both fresh X25519 keys. The transcript confirmation authenticates
+the capability negotiation. The master signature, device key signature,
+identity bindings and the receiver's signed delegation date checks
+continue to apply. A peer with the previous capability set uses the
+legacy format and calendar checks.
+
+The native duplex stand exercised all fourteen offsets with the same
+two signed credentials. Devices authenticated and agreed on the session
+keys through a one-day offset in either direction. At one and ten years
+the earlier clock reported a future-dated delegation and the later clock
+reported an expired delegation. Interval checks therefore still require
+reliable calendar evidence at the receiver. The focused verifier tests
+also cover the delegation boundary, both ephemeral keys, direction and
+legacy proof handling. The system clocks were held constant while the
+native handshake inputs were varied.
+
+Veil `b5f6bc5d68d58d9cef00c58ab699efc1216ff356` passed 2,074
+identity, protocol and session tests, followed by a rerun of the
+expanded duplex matrix. The rebuilt embedded library exchanged
+ordinary messages and call signals in both directions across all
+14 application offsets with three isolated relays on the previous
+Veil revision `535f3760f58d8d096d6f43f54d0435e4769c66f6`.
+With the same rebuilt library and three rebuilt relays, native group
+audio and video advanced at all 14 offsets and both engines stopped
+on the signed hangup in 900 ms. All owned stand processes exited.
