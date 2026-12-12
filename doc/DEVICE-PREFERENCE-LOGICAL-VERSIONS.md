@@ -240,25 +240,29 @@ snapshot, and succeeds after receiving its original signed receipt.
 
 This receive path is exercised with the existing causal-settings opt-in.
 A production transition still needs to initiate the owner-authorized cut,
-collect receipts, and carry state across successive rotations and to devices
-that did not hold the signed predecessor.
+collect receipts, and carry state to devices without the signed predecessor
+or membership in the retiring journal.
 
 ### Changes made while devices switch journals
 
 A device that already adopted the successor still accepts ordinary sync
-events from its immediate signed predecessor. Both journals must have the
-same sovereign key and include the actual signing device. A removal in the
-successor prevents that device from writing through or receiving catch-up
-from the predecessor. Incoming rows keep their original signatures and are
-available to the live bridge and to readers after restart. The ordinary
-device pull also asks eligible siblings for rows missing from that
-predecessor. One-off history requests, identity announcements and the
+events along the signed predecessor chain. Every available link must have
+the same sovereign key. Writer, reader and catch-up target must remain in
+the physical-device roster across the intervening journals. A later
+re-admission never restores a device's previous journal access. Incoming
+rows keep their original signatures and are available to the live bridge
+and to readers after restart. The ordinary device pull checks each
+eligible predecessor once per pass. A missing link stops traversal of
+older journals. One-off history requests, identity announcements and the
 legacy presentation values keep their existing separate paths.
 
 The two-device Veil stand verifies a live change on the old journal with
 the writer's app clock ten years behind, recovery of a second change whose
-initial broadcast was suppressed, availability after restart, and refusal
-to serve the predecessor to a removed device. It then verifies logical
-presentation changes in both directions across the configured offsets.
+initial broadcast was suppressed, and logical presentation changes in
+both directions across the configured offsets. After a second rotation,
+it pulls a change absent from both successor journals, verifies its
+original device signature and availability
+after restart, and checks that removal followed by re-admission cannot
+recover either retired journal by request or receive it by broadcast.
 The ordinary event fold still has its existing calendar rules. This change
 does not make the entire legacy device event vocabulary causal.

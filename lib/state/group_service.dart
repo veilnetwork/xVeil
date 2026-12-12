@@ -690,8 +690,8 @@ enum _PresentationWrite { edit, seed }
 typedef _DevicePredecessorView = ({
   GroupBundle bundle,
   GroupFoldResult previous,
-  GroupFoldResult current,
-  NodeId? ownerDevice,
+  Set<NodeId> eligibleDevices,
+  NodeId ownerDevice,
   int publicationEpoch,
   int membershipEpoch,
 });
@@ -4053,56 +4053,94 @@ class GroupService implements ArchiveGroups {
       a.signatureAlgorithm == b.signatureAlgorithm &&
       _listEquals(a.genesisPubKey, b.genesisPubKey);
 
-  /// Resolve only the immediate signed predecessor of the active causal
-  /// journal. A stored, unrelated device group cannot provide inherited rows.
-  Future<_DevicePredecessorView?> _devicePredecessor(
+  /// Follow the signed ancestry of the selected journal. Each generation
+  /// narrows the physical-device roster. Re-adding a device cannot restore
+  /// permission to read or write through a journal before its removal.
+  Stream<_DevicePredecessorView> _devicePredecessors(
     GroupBundle active, {
     GroupBundle? offered,
-  }) async {
+    required int membershipEpoch,
+  }) async* {
     final manifest = active.manifest;
-    final previousId = manifest.previousDeviceGroup;
     if (!debugCausalDeviceGroups ||
         manifest.version != SpaceManifest.causalDeviceVersion ||
-        previousId == null ||
-        (offered != null && offered.manifest.groupId != previousId)) {
-      return null;
+        manifest.previousDeviceGroup == null ||
+        !_validManifest(manifest)) {
+      return;
     }
     final epoch = _devicePublicationEpoch;
-    final membershipEpoch = _deviceJournalMembershipEpoch;
-    final previous = offered ?? await load(previousId);
-    if (previous == null ||
-        !_sameDeviceJournalAuthority(manifest, previous.manifest) ||
-        !_validManifest(manifest) ||
-        !_validManifest(previous.manifest) ||
-        await deviceGroupIdHex() != manifest.groupId.hex ||
-        epoch != _devicePublicationEpoch ||
-        membershipEpoch != _deviceJournalMembershipEpoch ||
-        _disposed) {
-      return null;
-    }
+    bool current() =>
+        !_disposed &&
+        epoch == _devicePublicationEpoch &&
+        membershipEpoch == _deviceJournalMembershipEpoch;
+    if (await deviceGroupIdHex() != manifest.groupId.hex || !current()) return;
+    final me = _preferenceDeviceForKey(_signer.selfPubKey);
+    if (me == null) return;
+
     GroupFoldResult fold(GroupBundle bundle) => foldControlLog(
       owner: bundle.manifest.owner,
       entries: bundle.control,
       verify: (entry) => _validControlFor(bundle.manifest, entry),
       initialName: bundle.manifest.name,
     );
-    final old = fold(previous), current = fold(active);
-    if (old.rejected.isNotEmpty ||
-        current.rejected.isNotEmpty ||
-        old.state.isDeleted ||
-        current.state.isDeleted ||
-        !old.state.isMember(_localPreferenceWriter(old)) ||
-        !current.state.isMember(_localPreferenceWriter(current))) {
-      return null;
+    bool usable(GroupFoldResult folded) =>
+        folded.rejected.isEmpty &&
+        !folded.state.isDeleted &&
+        folded.state.isMember(_localPreferenceWriter(folded));
+    Set<NodeId> devices(GroupFoldResult folded, NodeId ownerDevice) => {
+      for (final member in folded.state.members.values)
+        member.nodeId == manifest.owner ? ownerDevice : member.nodeId,
+    };
+    void excludeRemovals(
+      Set<NodeId> allowed,
+      GroupFoldResult folded,
+      NodeId ownerDevice,
+    ) {
+      for (final entry in folded.accepted) {
+        if (entry.op == ControlOp.removeMember) {
+          allowed.remove(
+            entry.target == manifest.owner ? ownerDevice : entry.target,
+          );
+        }
+      }
     }
-    return (
-      bundle: previous,
-      previous: old,
-      current: current,
-      ownerDevice: manifest.ownerPreferenceDevice,
-      publicationEpoch: epoch,
-      membershipEpoch: membershipEpoch,
-    );
+
+    final live = fold(active);
+    if (!usable(live)) return;
+    var ownerDevice = manifest.ownerPreferenceDevice ?? manifest.owner;
+    var allowed = devices(live, ownerDevice);
+    excludeRemovals(allowed, live, ownerDevice);
+    final visited = {manifest.groupId};
+    var previousId = manifest.previousDeviceGroup;
+    while (current() && previousId != null && visited.add(previousId)) {
+      final matchesOffer = offered?.manifest.groupId == previousId;
+      final previous = matchesOffer ? offered! : await load(previousId);
+      if (!current() ||
+          previous == null ||
+          !_sameDeviceJournalAuthority(manifest, previous.manifest) ||
+          !_validManifest(previous.manifest)) {
+        return;
+      }
+      final old = fold(previous);
+      if (!usable(old)) return;
+      ownerDevice = previous.manifest.ownerPreferenceDevice ?? ownerDevice;
+      final eligible = allowed.intersection(devices(old, ownerDevice));
+      if (!eligible.contains(me)) return;
+      if (offered == null || matchesOffer) {
+        yield (
+          bundle: previous,
+          previous: old,
+          eligibleDevices: eligible,
+          ownerDevice: ownerDevice,
+          publicationEpoch: epoch,
+          membershipEpoch: membershipEpoch,
+        );
+        if (matchesOffer) return;
+      }
+      allowed = {...eligible};
+      excludeRemovals(allowed, old, ownerDevice);
+      previousId = previous.manifest.previousDeviceGroup;
+    }
   }
 
   Future<_DevicePredecessorView?> _activeDevicePredecessorFor(
@@ -4120,7 +4158,14 @@ class GroupService implements ArchiveGroups {
     if (active == null || membershipEpoch != _deviceJournalMembershipEpoch) {
       return null;
     }
-    return _devicePredecessor(active, offered: received);
+    await for (final view in _devicePredecessors(
+      active,
+      offered: received,
+      membershipEpoch: membershipEpoch,
+    )) {
+      return view;
+    }
+    return null;
   }
 
   bool _isCurrentDevicePredecessor(_DevicePredecessorView view) =>
@@ -4128,15 +4173,21 @@ class GroupService implements ArchiveGroups {
       view.publicationEpoch == _devicePublicationEpoch &&
       view.membershipEpoch == _deviceJournalMembershipEpoch;
 
-  bool _isPredecessorDevice(_DevicePredecessorView view, NodeId device) {
-    if (!_isCurrentDevicePredecessor(view)) return false;
-    final owner = view.bundle.manifest.owner;
-    final ownerDevice = view.ownerDevice ?? owner;
-    if (device == owner && device != ownerDevice) return false;
-    final writer = device == ownerDevice ? owner : device;
-    return view.previous.state.isMember(writer) &&
-        view.current.state.isMember(writer) &&
-        !_preferenceWriterWasRemoved(view.current, device, afterSeq: -1);
+  bool _isPredecessorDevice(_DevicePredecessorView view, NodeId device) =>
+      _isCurrentDevicePredecessor(view) &&
+      view.eligibleDevices.contains(device);
+
+  Future<bool Function(NodeId)?> _archivedDeviceBroadcastGuard(
+    GroupBundle bundle,
+  ) async {
+    final active = await _storage.getSetting(_causalDevicePointer);
+    if (active == null ||
+        active.isEmpty ||
+        active == bundle.manifest.groupId.hex) {
+      return null;
+    }
+    final previous = await _activeDevicePredecessorFor(bundle);
+    return (device) => previous != null && _isPredecessorDevice(previous, device);
   }
 
   DeviceSyncEvent? _retiredDeviceEvent(
@@ -4161,9 +4212,7 @@ class GroupService implements ArchiveGroups {
       row.authorPubKey,
     );
     final owner = view.bundle.manifest.owner;
-    if (writer == owner
-        ? device != (view.ownerDevice ?? owner)
-        : writer != device) {
+    if (writer == owner ? device != view.ownerDevice : writer != device) {
       return null;
     }
     return event;
@@ -18234,12 +18283,23 @@ class GroupService implements ArchiveGroups {
   final _groupSyncSends = <(NodeId, NodeId), Future<void>>{};
   Future<int>? _ownDevicePull;
 
-  Future<int> nudgeGroupSync(NodeId groupId, {bool onlyMyDevices = false}) {
+  Future<int> nudgeGroupSync(NodeId groupId, {bool onlyMyDevices = false}) =>
+      _scheduleGroupSync(groupId, onlyMyDevices: onlyMyDevices);
+
+  Future<int> _scheduleGroupSync(
+    NodeId groupId, {
+    bool onlyMyDevices = false,
+    _DevicePredecessorView? predecessor,
+  }) {
     final key = (groupId, onlyMyDevices);
     return _groupSyncFlights.putIfAbsent(key, () {
       late final Future<int> work;
-      work = _nudgeGroupSync(groupId, onlyMyDevices: onlyMyDevices)
-          .whenComplete(() {
+      work =
+          _nudgeGroupSync(
+            groupId,
+            onlyMyDevices: onlyMyDevices,
+            resolvedPredecessor: predecessor,
+          ).whenComplete(() {
             if (identical(_groupSyncFlights[key], work)) {
               _groupSyncFlights.remove(key);
             }
@@ -18251,6 +18311,7 @@ class GroupService implements ArchiveGroups {
   Future<int> _nudgeGroupSync(
     NodeId groupId, {
     required bool onlyMyDevices,
+    _DevicePredecessorView? resolvedPredecessor,
   }) async {
     final send = _send;
     if (send == null || _disposed) return 0;
@@ -18263,19 +18324,26 @@ class GroupService implements ArchiveGroups {
     }
     final GroupBundle? bundle;
     try {
-      bundle = await _syncGroupBundle(
-        groupId,
-        ('nudge', groupId, onlyMyDevices),
-        () async {
-          await nudgeGroupSync(groupId, onlyMyDevices: onlyMyDevices);
-        },
-      );
+      bundle =
+          resolvedPredecessor?.bundle ??
+          await _syncGroupBundle(
+            groupId,
+            ('nudge', groupId, onlyMyDevices),
+            () async {
+              await nudgeGroupSync(groupId, onlyMyDevices: onlyMyDevices);
+            },
+          );
     } on TimeoutException {
       return 0;
     }
     if (bundle == null || _disposed) return 0;
-    _DevicePredecessorView? predecessor;
-    if (debugCausalDeviceGroups && bundle.manifest.isSovereignDevice) {
+    var predecessor = resolvedPredecessor;
+    if (predecessor != null && !_isCurrentDevicePredecessor(predecessor)) {
+      return 0;
+    }
+    if (predecessor == null &&
+        debugCausalDeviceGroups &&
+        bundle.manifest.isSovereignDevice) {
       final active = await _storage.getSetting(_causalDevicePointer);
       if (active != null && active.isNotEmpty && active != groupId.hex) {
         predecessor = await _activeDevicePredecessorFor(bundle);
@@ -18407,8 +18475,19 @@ class GroupService implements ArchiveGroups {
       n += await nudgeGroupSync(id);
       if (debugCausalDeviceGroups &&
           await _storage.getSetting(_causalDevicePointer) == deviceGroupHex) {
-        final predecessor = (await load(id))?.manifest.previousDeviceGroup;
-        if (predecessor != null) n += await nudgeGroupSync(predecessor);
+        final membershipEpoch = _deviceJournalMembershipEpoch;
+        final active = await load(id);
+        if (active != null) {
+          await for (final predecessor in _devicePredecessors(
+            active,
+            membershipEpoch: membershipEpoch,
+          )) {
+            n += await _scheduleGroupSync(
+              predecessor.bundle.manifest.groupId,
+              predecessor: predecessor,
+            );
+          }
+        }
       }
     }
     if ((await _myOtherDevicesForGroups()).isEmpty) return n;
@@ -24111,13 +24190,16 @@ class GroupService implements ArchiveGroups {
         _deviceIncomingCtl.add(message);
       }
     }
-    final previous = await _devicePredecessor(bundle);
-    if (previous != null) {
-      final copied = {for (final row in currentMessages) row.body};
+    Set<String>? replayed;
+    await for (final previous in _devicePredecessors(
+      bundle,
+      membershipEpoch: _deviceJournalMembershipEpoch,
+    )) {
+      replayed ??= {for (final row in currentMessages) row.body};
       for (final row in await _retiredDeviceMessages(previous)) {
-        if (!copied.contains(row.body) &&
-            !_listEquals(row.authorPubKey, _signer.selfPubKey) &&
-            _retiredDeviceEvent(previous, row) != null) {
+        if (!_listEquals(row.authorPubKey, _signer.selfPubKey) &&
+            _retiredDeviceEvent(previous, row) != null &&
+            replayed.add(row.body)) {
           _deviceIncomingCtl.add(row);
         }
       }
@@ -25338,24 +25420,24 @@ class GroupService implements ArchiveGroups {
     final membershipEpoch = _deviceJournalMembershipEpoch;
     final b = await load(NodeId.fromHex(hex));
     if (b == null) return const {};
-    final previous = membershipEpoch == _deviceJournalMembershipEpoch
-        ? await _devicePredecessor(b)
-        : null;
     final current = await _deviceSyncStateOfBundle(b, onDeferred: onDeferred);
-    if (previous == null) return current;
-    final inherited = await _retiredDeviceMessages(previous);
     final nowMs = _clockNowMs();
-    for (final row in inherited) {
-      final event = _retiredDeviceEvent(previous, row);
-      if (event == null) continue;
-      if (deviceSyncEffectiveAt(event, nowMs)) {
-        final key = (event.kind, event.key);
-        final existing = current[key];
-        if (existing == null || isNewerDeviceSync(event, existing)) {
-          current[key] = event;
+    await for (final previous in _devicePredecessors(
+      b,
+      membershipEpoch: membershipEpoch,
+    )) {
+      for (final row in await _retiredDeviceMessages(previous)) {
+        final event = _retiredDeviceEvent(previous, row);
+        if (event == null) continue;
+        if (deviceSyncEffectiveAt(event, nowMs)) {
+          final key = (event.kind, event.key);
+          final existing = current[key];
+          if (existing == null || isNewerDeviceSync(event, existing)) {
+            current[key] = event;
+          }
+        } else {
+          onDeferred?.call(event.kind, event.tsMs);
         }
-      } else {
-        onDeferred?.call(event.kind, event.tsMs);
       }
     }
     return current;
@@ -26814,16 +26896,16 @@ class GroupService implements ArchiveGroups {
     final membershipEpoch = _deviceJournalMembershipEpoch;
     final bundle = await load(NodeId.fromHex(hex));
     if (bundle == null) return const [];
-    final previous = membershipEpoch == _deviceJournalMembershipEpoch
-        ? await _devicePredecessor(bundle)
-        : null;
     final messages = await _messagesOfBundle(
       bundle,
       applyLocalRetention: false,
     );
     final nowMs = _clockNowMs();
     final effective = <DeviceSyncRecord>[];
-    final seen = previous == null ? null : <(String, NodeId?)>{};
+    final seen =
+        debugCausalDeviceGroups && bundle.manifest.previousDeviceGroup != null
+        ? <(String, NodeId?)>{}
+        : null;
     void append(GroupMessage message, DeviceSyncEvent? event) {
       if (event == null) return;
       if (deviceSyncEffectiveAt(event, nowMs)) {
@@ -26841,7 +26923,10 @@ class GroupService implements ArchiveGroups {
     for (final message in messages) {
       append(message, DeviceSyncEvent.fromBody(message.body));
     }
-    if (previous != null) {
+    await for (final previous in _devicePredecessors(
+      bundle,
+      membershipEpoch: membershipEpoch,
+    )) {
       for (final row in await _retiredDeviceMessages(previous)) {
         append(row, _retiredDeviceEvent(previous, row));
       }
@@ -26932,6 +27017,10 @@ class GroupService implements ArchiveGroups {
     final send = sendOverride ?? _send;
     final b = await load(groupId);
     if (b == null) return 0;
+    final allowsArchivedRecipient =
+        debugCausalDeviceGroups && b.manifest.isSovereignDevice
+        ? await _archivedDeviceBroadcastGuard(b)
+        : null;
     final attempt = Stopwatch()..start();
     if (send == null) {
       if (b.manifest.isSpace) {
@@ -26977,6 +27066,7 @@ class GroupService implements ArchiveGroups {
               owner: b.manifest.owner,
             );
       for (final recipient in recipients) {
+        if (allowsArchivedRecipient?.call(recipient) == false) continue;
         final receipt = _beginSpaceReceipt(b, recipient);
         try {
           await send(
@@ -27110,6 +27200,10 @@ class GroupService implements ArchiveGroups {
     final send = sendOverride ?? _send;
     final b = await load(groupId);
     if (b == null) return 0;
+    final allowsArchivedRecipient =
+        debugCausalDeviceGroups && b.manifest.isSovereignDevice
+        ? await _archivedDeviceBroadcastGuard(b)
+        : null;
     final attempt = Stopwatch()..start();
     if (send == null) {
       if (b.manifest.isSpace) {
@@ -27241,7 +27335,10 @@ class GroupService implements ArchiveGroups {
     var n = 0;
     try {
       Future<void> sendTo(NodeId peer) async {
-        if (exclude.contains(peer)) return;
+        if (exclude.contains(peer) ||
+            allowsArchivedRecipient?.call(peer) == false) {
+          return;
+        }
         final audience = myDevices.contains(peer) ? _signer.selfId : peer;
         final epochEnvelopes = _epochEnvelopesFor(
           b,
@@ -27386,6 +27483,7 @@ class GroupService implements ArchiveGroups {
         }
       }
       for (final target in departed) {
+        if (allowsArchivedRecipient?.call(target) == false) continue;
         // Manifest + the signed control rows, and nothing else. No epoch
         // envelope, no message, reaction or post row, no overlay id — and no
         // delivery receipt either: a node that has just been removed is not a

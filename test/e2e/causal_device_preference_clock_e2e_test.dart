@@ -7,6 +7,7 @@ import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/domain/device_preference_causality.dart';
 import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/domain/group_message.dart';
+import 'package:xveil/state/group_service.dart';
 import 'package:xveil/state/reactions_visibility_controller.dart';
 
 import '../support/clock_stand_cases.dart';
@@ -57,24 +58,16 @@ void main() {
         what: 'the master receives both legacy locale choices',
       );
 
-      final sovereign = await a.openLocalSovereign(fleet.a.identity.phrase);
-      final NodeId candidate;
-      try {
-        expect(
-          await a.seedDraftCausalPresentation(
-            sovereign,
-            localDefaults: {'locale': '', 'show_reactions': '1'},
-          ),
-          isTrue,
-        );
-        expect(await a.compactStateLogs(legacy), isNotNull);
-        expect(await publishedLocales(), containsAll(['en', 'es']));
+      Future<void> sealHandoff(
+        NodeId source,
+        SovereignGroupSigner sovereign,
+      ) async {
         for (final key in DevicePreferenceChange.presentationKeys) {
           final proof = (await a.appendDraftDevicePreferenceCheckpoint(
             key,
             sovereign,
           ))!;
-          expect(await a.broadcast(legacy), greaterThan(0));
+          expect(await a.broadcast(source), greaterThan(0));
           await waitUntil(
             () async =>
                 (await b.readDraftDevicePreferenceCheckpoint(key))?.receiptId ==
@@ -84,7 +77,7 @@ void main() {
           final receipts = (await a.readDraftDevicePreferenceCheckpointReceipts(
             key,
           ))!;
-          final bundle = (await a.load(legacy))!;
+          final bundle = (await a.load(source))!;
           expect(
             receipts.requiredMembers,
             contains(a.selfId.hex),
@@ -107,7 +100,7 @@ void main() {
             isTrue,
           );
         }
-        expect(await b.broadcast(legacy), greaterThan(0));
+        expect(await b.broadcast(source), greaterThan(0));
         for (final key in DevicePreferenceChange.presentationKeys) {
           await waitUntil(
             () async =>
@@ -123,8 +116,8 @@ void main() {
               final two = await b.readDraftDevicePreferenceCheckpointReceipts(
                 key,
               );
-              final raw = (await a.load(legacy))!.messages;
-              final visible = await a.messagesOf(legacy);
+              final raw = (await a.load(source))!.messages;
+              final visible = await a.messagesOf(source);
               int seals(Iterable<GroupMessage> rows) => rows.where((row) {
                 final ack = DevicePreferenceCheckpointAck.fromAdmittedRow(row);
                 return ack?.key == key && ack?.sealsCausalDeviceGroup == true;
@@ -137,6 +130,21 @@ void main() {
             timeout: const Duration(seconds: 30),
           );
         }
+      }
+
+      final sovereign = await a.openLocalSovereign(fleet.a.identity.phrase);
+      final NodeId candidate;
+      try {
+        expect(
+          await a.seedDraftCausalPresentation(
+            sovereign,
+            localDefaults: {'locale': '', 'show_reactions': '1'},
+          ),
+          isTrue,
+        );
+        expect(await a.compactStateLogs(legacy), isNotNull);
+        expect(await publishedLocales(), containsAll(['en', 'es']));
+        await sealHandoff(legacy, sovereign);
         candidate = (await a.prepareDraftCausalDeviceGroup(sovereign))!;
         expect(
           (await a.load(candidate))!.manifest.ownerPreferenceDevice,
@@ -265,30 +273,112 @@ void main() {
         }
         E2eLog.line('CAUSAL_PREFERENCE_OFFSET_PASS seconds=$seconds');
       }
+      offset = Duration.zero;
+      final compactor = await a.openLocalSovereign(fleet.a.identity.phrase);
+      final NodeId next;
+      try {
+        await sealHandoff(candidate, compactor);
+        next = (await a.prepareDraftCausalDeviceGroup(compactor))!;
+      } finally {
+        compactor.close();
+      }
+      expect(await a.adoptDeviceGroup(next), isTrue);
+      expect(await a.broadcast(next, reseed: true), greaterThan(0));
+      await waitUntil(
+        () async => await b.deviceGroupIdHex() == next.hex,
+        what: 'B adopts the second signed successor',
+      );
+      final ancient = DeviceSyncEvent(
+        kind: DeviceSyncKind.msgPin,
+        key: fleet.a.deviceNodeId.hex,
+        tsMs: late.tsMs,
+        payload: {'v': '3'},
+      );
+      // Simulate an offline copy resuming with a signed edit to the oldest
+      // journal. The two newer snapshots cannot supply this row.
+      expect(
+        await b.postMessage(legacy, ancient.toBody(), broadcast: false),
+        isTrue,
+      );
+      expect((await a.deviceSyncState())[(ancient.kind, ancient.key)], isNull);
+      final recovered = a.deviceIncoming.firstWhere(
+        (row) => row.body == ancient.toBody(),
+      );
+      expect(await a.pullFromMyDevices(), greaterThan(0));
+      final original = await recovered.timeout(const Duration(seconds: 25));
+      expect(original.groupId, legacy);
+      expect(NodeId(blake3Hash(original.authorPubKey)), fleet.b.deviceNodeId);
+
       await fleet.a.restart();
-      expect(await fleet.a.groups!.deviceGroupIdHex(), candidate.hex);
+      expect(await fleet.a.groups!.deviceGroupIdHex(), next.hex);
       expect(
         (await fleet.a.groups!.deviceSyncState())[(late.kind, late.key)]
             ?.toBody(),
         late.toBody(),
       );
       final restarted = fleet.a.groups!;
+      expect(
+        (await restarted.deviceSyncState())[(ancient.kind, ancient.key)]
+            ?.toBody(),
+        ancient.toBody(),
+      );
+      final recipients = <NodeId>[];
+      Future<void> recordBroadcast(
+        NodeId recipient,
+        NodeId group,
+        String body,
+      ) async {
+        recipients.add(recipient);
+      }
+
+      expect(
+        await restarted.broadcast(legacy, sendOverride: recordBroadcast),
+        1,
+      );
+      expect(recipients, [fleet.b.deviceNodeId]);
+      recipients.clear();
       final owner = await restarted.openLocalSovereign(fleet.a.identity.phrase);
       try {
         expect(
           await restarted.revokeDevice(fleet.b.deviceNodeId, sovereign: owner),
           isTrue,
         );
+        expect(
+          await restarted.linkDevice(fleet.b.deviceNodeId, sovereign: owner),
+          isTrue,
+        );
       } finally {
         owner.close();
       }
+      for (final retired in [candidate, legacy]) {
+        expect(
+          await restarted.handleGroupSyncRequest(fleet.b.deviceNodeId, {
+            'sreq': 1,
+            'gid': retired.hex,
+            'dv': fleet.b.deviceNodeId.hex,
+          }),
+          isFalse,
+          reason:
+              'Linking the device again does not restore its previous access',
+        );
+        expect(
+          await restarted.broadcast(retired, sendOverride: recordBroadcast),
+          0,
+        );
+        expect(
+          await restarted.broadcastDelta(
+            retired,
+            messages: (await restarted.load(
+              retired,
+            ))!.messages.take(1).toList(),
+          ),
+          0,
+        );
+      }
+      expect(recipients, isEmpty);
       expect(
-        await restarted.handleGroupSyncRequest(fleet.b.deviceNodeId, {
-          'sreq': 1,
-          'gid': legacy.hex,
-          'dv': fleet.b.deviceNodeId.hex,
-        }),
-        isFalse,
+        (await restarted.deviceSyncState())[(ancient.kind, ancient.key)],
+        isNull,
       );
       E2eLog.line('CAUSAL_PREDECESSOR_LATE_ROW_PASS');
     },
