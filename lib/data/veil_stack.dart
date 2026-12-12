@@ -1583,6 +1583,91 @@ Future<void> _renewUsingPublicationTime({
   );
 });
 
+Future<bool> _mutateDeviceUsingPublicationTime({
+  required String secret,
+  required Uint8List? credential,
+  required String staging,
+  required Uint8List device,
+  required String configuration,
+  required bool revoke,
+}) => Isolate.run(() {
+  final lib = openEnvLib('VEIL_FFI_DYLIB') ?? processLibFor('veilclient_ffi');
+  if (revoke) {
+    return EmbeddedNode.revokeIdentityDevice(
+      secret: secret,
+      credential: credential,
+      veilDir: staging,
+      deviceId: device,
+      publicationTimeConfig: configuration,
+      lib: lib,
+    );
+  }
+  EmbeddedNode.delegateDevice(
+    secret: secret,
+    credential: credential,
+    veilDir: staging,
+    devicePubkey: device,
+    publicationTimeConfig: configuration,
+    lib: lib,
+  );
+  return true;
+});
+
+Future<void> _adoptUsingPublicationTime({
+  required String? identityToml,
+  required Uint8List? masterKey,
+  required bool allowAppend,
+  required String staging,
+  required Uint8List document,
+  required String configuration,
+  DynamicLibrary? lib,
+}) async {
+  if (lib != null) {
+    EmbeddedNode.adoptIdentityDocumentAtPublicationTime(
+      identityToml: identityToml,
+      masterKey: masterKey,
+      allowAppend: allowAppend,
+      veilDir: staging,
+      document: document,
+      configuration: configuration,
+      lib: lib,
+    );
+    return;
+  }
+  await _adoptOnWorker(
+    identityToml,
+    masterKey,
+    allowAppend,
+    staging,
+    document,
+    configuration,
+  );
+}
+
+Future<void> _adoptOnWorker(
+  String? identityToml,
+  Uint8List? masterKey,
+  bool allowAppend,
+  String staging,
+  Uint8List document,
+  String configuration,
+) => Isolate.run(() {
+  final lib = openEnvLib('VEIL_FFI_DYLIB') ?? processLibFor('veilclient_ffi');
+  try {
+    EmbeddedNode.adoptIdentityDocumentAtPublicationTime(
+      identityToml: identityToml,
+      masterKey: masterKey,
+      allowAppend: allowAppend,
+      veilDir: staging,
+      document: document,
+      configuration: configuration,
+      lib: lib,
+    );
+  } finally {
+    if (masterKey != null) wipeSecretBytes(masterKey);
+  }
+});
+
 /// The composed real veil stack the app runs: a started node ([controller]), a
 /// connected overlay [transport], this device's shareable [myInvite], and
 /// contact redemption ([addContact]).
@@ -1657,6 +1742,7 @@ Future<bool> adoptCeremonyDocument(
   Storage storage, {
   required Uint8List document,
   required String stagingBase,
+  String? publicationTimeConfig,
   Future<void> Function(
     String identityToml,
     String veilDir,
@@ -1674,6 +1760,7 @@ Future<bool> adoptCeremonyDocument(
     storage,
     document: document,
     stagingBase: stagingBase,
+    publicationTimeConfig: publicationTimeConfig,
     merge: merge,
     adoptNamed: adoptNamed,
   );
@@ -2684,6 +2771,7 @@ class RealVeilStack {
     required String secret,
     required Uint8List devicePubkey,
     required String stagingBase,
+    String? publicationTimeConfig,
     DynamicLibrary? lib,
   }) => runIdentityMaterialMutation(storage, () async {
     if (secret.isEmpty || devicePubkey.length != 32) {
@@ -2722,13 +2810,25 @@ class RealVeilStack {
     final staging = stagingDir.path;
     try {
       await materialiseSovereignIdentity(staging, stored);
-      EmbeddedNode.delegateDevice(
-        secret: secret,
-        credential: credential,
-        veilDir: staging,
-        devicePubkey: devicePubkey,
-        lib: lib,
-      );
+      if (publicationTimeConfig != null && lib == null) {
+        await _mutateDeviceUsingPublicationTime(
+          secret: secret,
+          credential: credential,
+          staging: staging,
+          device: devicePubkey,
+          configuration: publicationTimeConfig,
+          revoke: false,
+        );
+      } else {
+        EmbeddedNode.delegateDevice(
+          secret: secret,
+          credential: credential,
+          veilDir: staging,
+          devicePubkey: devicePubkey,
+          publicationTimeConfig: publicationTimeConfig,
+          lib: lib,
+        );
+      }
       final amended = await collectSovereignIdentity(staging);
       if (missingSovereignIdentityFiles(amended).isNotEmpty) {
         return DeviceDelegation.failed;
@@ -2893,6 +2993,7 @@ class RealVeilStack {
     required String secret,
     required Uint8List deviceId,
     required String stagingBase,
+    String? publicationTimeConfig,
     DynamicLibrary? lib,
   }) => runIdentityMaterialMutation(storage, () async {
     if (secret.isEmpty || deviceId.length != 32) {
@@ -2927,13 +3028,23 @@ class RealVeilStack {
     final staging = stagingDir.path;
     try {
       await materialiseSovereignIdentity(staging, stored);
-      final changed = EmbeddedNode.revokeIdentityDevice(
-        secret: secret,
-        credential: credential,
-        veilDir: staging,
-        deviceId: deviceId,
-        lib: lib,
-      );
+      final changed = publicationTimeConfig != null && lib == null
+          ? await _mutateDeviceUsingPublicationTime(
+              secret: secret,
+              credential: credential,
+              staging: staging,
+              device: deviceId,
+              configuration: publicationTimeConfig,
+              revoke: true,
+            )
+          : EmbeddedNode.revokeIdentityDevice(
+              secret: secret,
+              credential: credential,
+              veilDir: staging,
+              deviceId: deviceId,
+              publicationTimeConfig: publicationTimeConfig,
+              lib: lib,
+            );
       if (!changed) {
         // The native side answers false for exactly one reason: this device
         // id is already in the tombstone list. The key is dead, so this is a
@@ -3004,6 +3115,7 @@ class RealVeilStack {
     Storage storage, {
     required Uint8List document,
     required String stagingBase,
+    String? publicationTimeConfig,
     DynamicLibrary? lib,
     // The native call as an argument, so the merge policy is testable without
     // a dylib — same reason [ensureSovereignIdentity] takes its provisioner.
@@ -3055,6 +3167,16 @@ class RealVeilStack {
       try {
         if (adoptNamed != null) {
           await adoptNamed(identityToml, staging, document);
+        } else if (publicationTimeConfig != null) {
+          await _adoptUsingPublicationTime(
+            identityToml: identityToml,
+            masterKey: null,
+            allowAppend: false,
+            staging: staging,
+            document: document,
+            configuration: publicationTimeConfig,
+            lib: lib,
+          );
         } else {
           EmbeddedNode.adoptIdentityDocumentNamed(
             identityToml,
@@ -3080,6 +3202,8 @@ class RealVeilStack {
               'device — sovereign material created from nothing',
         );
         return SovereignDocumentAdoption.adopted;
+      } on PublicationTimeUnavailable {
+        rethrow;
       } on Object catch (e) {
         // The usual reason: the document does not name this device's key —
         // either the ceremony partner has not delegated us yet, or the
@@ -3142,6 +3266,21 @@ class RealVeilStack {
       await materialiseSovereignIdentity(staging, stored);
       if (merge != null) {
         await merge(identityToml ?? '', staging, document);
+      } else if (publicationTimeConfig != null) {
+        final master = masterRaw == null ? null : base64.decode(masterRaw);
+        try {
+          await _adoptUsingPublicationTime(
+            identityToml: identityToml,
+            masterKey: master,
+            allowAppend: true,
+            staging: staging,
+            document: document,
+            configuration: publicationTimeConfig,
+            lib: lib,
+          );
+        } finally {
+          if (master != null) wipeSecretBytes(master);
+        }
       } else {
         // ONE native call for both directions: append this device when the
         // incoming document does not name it, adopt when it does, and record
@@ -3214,6 +3353,8 @@ class RealVeilStack {
             'identity and added this one to it',
       );
       return SovereignDocumentAdoption.adopted;
+    } on PublicationTimeUnavailable {
+      rethrow;
     } on Object catch (e) {
       // A document from a DIFFERENT identity is refused natively, and that is
       // the common case here: it means the sender is not who the ceremony took

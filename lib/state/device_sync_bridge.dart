@@ -25,6 +25,7 @@ import 'dart:typed_data';
 import '../core/log.dart';
 import '../core/async_tasks.dart';
 import '../core/ids.dart';
+import '../data/node/publication_time.dart';
 import '../data/veil_stack.dart';
 import '../domain/call_log.dart';
 import '../domain/chat.dart'
@@ -45,6 +46,7 @@ import 'device_history_backfill.dart'
         prepareDeviceMirror,
         replayHistoryForAsk;
 import 'device_settings_sync.dart';
+import 'device_delegation_health.dart';
 import 'device_sync_appliers.dart';
 import 'device_sync_deferred_replay.dart';
 import 'providers.dart' show prefsProvider, realStackProvider, storageProvider;
@@ -1388,15 +1390,24 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
             // The merge is native and handles both directions: append this
             // device when the incoming document does not name it, adopt when
             // it does. It refuses a document of another identity outright.
-            final adoption = await RealVeilStack.adoptSovereignDocument(
-              svc.storage,
-              document: doc,
-              // Brief, and removed by the call itself. The same material
-              // already passes through the node's own working directory, and
-              // veil stages the node config — which carries the master key —
-              // in the platform temp directory on every deferred boot.
-              stagingBase: Directory.systemTemp.path,
-            );
+            if (tasks.isClosed ||
+                !identical(ref.read(groupServiceProvider), svc)) {
+              throw const DeviceSyncApplyDeferred();
+            }
+            final SovereignDocumentAdoption adoption;
+            try {
+              adoption = await RealVeilStack.adoptSovereignDocument(
+                svc.storage,
+                document: doc,
+                stagingBase: Directory.systemTemp.path,
+                publicationTimeConfig: ref.read(
+                  delegationPublicationTimeProvider,
+                ),
+              );
+            } on PublicationTimeUnavailable {
+              deferred.requestReplay();
+              throw const DeviceSyncApplyDeferred();
+            }
             if (adoption != SovereignDocumentAdoption.adopted &&
                 adoption != SovereignDocumentAdoption.alreadyHeld) {
               return;
@@ -1505,7 +1516,10 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
     final folded = await svc.deviceSyncState(onDeferred: deferred.noteTimestamp);
     if (bridgeGone) return;
     for (final e in folded.values) {
-      if (replaysClockDeferredDeviceState(e.kind)) handleEvent(e);
+      if (e.kind == DeviceSyncKind.identityDoc ||
+          replaysClockDeferredDeviceState(e.kind)) {
+        handleEvent(e);
+      }
     }
   });
   tasks.start(() async {

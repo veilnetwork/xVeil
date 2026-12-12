@@ -6,6 +6,8 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:veil_flutter/veil_flutter.dart'
+    show veilErrPublicationTimeUnavailable;
 
 import '../../core/log.dart';
 import '../../core/secret_wipe.dart';
@@ -15,6 +17,7 @@ import 'device_delegation_health.dart';
 import 'toml_string.dart';
 import 'veil_library.dart' show verifiedVeilLibrary;
 import 'proxy_routing.dart';
+import 'publication_time.dart';
 import 'veil_node.dart' show veilSocketProbe;
 
 /// The handle the embedded-node symbols resolve against. On Android they live
@@ -155,8 +158,36 @@ typedef _MasterDeviceCallNative =
       IntPtr,
       Pointer<Pointer<Utf8>>,
     );
+typedef _MasterDeviceCallWithTimeNative =
+    Int32 Function(
+      Pointer<Uint8>, // credential (may be nullptr)
+      IntPtr,
+      Pointer<Uint8>, // secret (wiped natively)
+      IntPtr,
+      Pointer<Uint8>, // veil_dir
+      IntPtr,
+      Pointer<Uint8>, // device_pubkey (nullptr = this device)
+      IntPtr,
+      Pointer<Uint8>,
+      IntPtr,
+      Pointer<Pointer<Utf8>>,
+    );
 typedef _MasterDeviceCallDart =
     int Function(
+      Pointer<Uint8>,
+      int,
+      Pointer<Uint8>,
+      int,
+      Pointer<Uint8>,
+      int,
+      Pointer<Uint8>,
+      int,
+      Pointer<Pointer<Utf8>>,
+    );
+typedef _MasterDeviceCallWithTimeDart =
+    int Function(
+      Pointer<Uint8>,
+      int,
       Pointer<Uint8>,
       int,
       Pointer<Uint8>,
@@ -184,6 +215,20 @@ typedef _RevokeDeviceNative =
       Pointer<Uint8>,
       Pointer<Pointer<Utf8>>,
     );
+typedef _RevokeDeviceWithTimeNative =
+    Int32 Function(
+      Pointer<Uint8>,
+      IntPtr,
+      Pointer<Uint8>,
+      IntPtr,
+      Pointer<Uint8>,
+      IntPtr,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      IntPtr,
+      Pointer<Pointer<Utf8>>,
+    );
 typedef _RevokeDeviceDart =
     int Function(
       Pointer<Uint8>,
@@ -194,6 +239,20 @@ typedef _RevokeDeviceDart =
       int,
       Pointer<Uint8>,
       Pointer<Uint8>,
+      Pointer<Pointer<Utf8>>,
+    );
+typedef _RevokeDeviceWithTimeDart =
+    int Function(
+      Pointer<Uint8>,
+      int,
+      Pointer<Uint8>,
+      int,
+      Pointer<Uint8>,
+      int,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      Pointer<Uint8>,
+      int,
       Pointer<Pointer<Utf8>>,
     );
 typedef _DelegationValidUntilNative =
@@ -1228,13 +1287,10 @@ class EmbeddedNode {
     required String veilDir,
     Uint8List? credential,
     Uint8List? devicePubkey,
+    String? publicationTimeConfig,
     DynamicLibrary? lib,
   }) {
     final dl = lib ?? _veilLib();
-    final delegateFn = dl
-        .lookupFunction<_MasterDeviceCallNative, _MasterDeviceCallDart>(
-          'veil_delegate_device_zeroize',
-        );
     final freeStr = dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
       'veil_free_string',
     );
@@ -1246,6 +1302,7 @@ class EmbeddedNode {
     final pkPtr = devicePubkey == null
         ? nullptr
         : calloc<Uint8>(devicePubkey.length);
+    final configC = publicationTimeConfig?.toNativeUtf8();
     final errOut = calloc<Pointer<Utf8>>();
     try {
       if (credC != nullptr) {
@@ -1257,7 +1314,44 @@ class EmbeddedNode {
             .asTypedList(devicePubkey.length)
             .setAll(0, devicePubkey);
       }
-      final rc = delegateFn(
+      final _MasterDeviceCallDart invoke;
+      if (configC == null) {
+        invoke = dl
+            .lookupFunction<_MasterDeviceCallNative, _MasterDeviceCallDart>(
+              'veil_delegate_device_zeroize',
+            );
+      } else {
+        final witnessed = dl
+            .lookupFunction<
+              _MasterDeviceCallWithTimeNative,
+              _MasterDeviceCallWithTimeDart
+            >('veil_delegate_device_at_publication_time_zeroize');
+        invoke =
+            (
+              credentialPtr,
+              credentialLen,
+              secretPtr,
+              secretLen,
+              dirPtr,
+              dirLen,
+              devicePtr,
+              deviceLen,
+              error,
+            ) => witnessed(
+              credentialPtr,
+              credentialLen,
+              secretPtr,
+              secretLen,
+              dirPtr,
+              dirLen,
+              devicePtr,
+              deviceLen,
+              configC.cast<Uint8>(),
+              configC.length,
+              error,
+            );
+      }
+      final rc = invoke(
         credC,
         credential?.length ?? 0,
         secretC.cast<Uint8>(),
@@ -1284,6 +1378,7 @@ class EmbeddedNode {
       if (credC != nullptr) calloc.free(credC);
       calloc.free(dirC);
       if (pkPtr != nullptr) calloc.free(pkPtr);
+      if (configC != null) calloc.free(configC);
       calloc.free(errOut);
     }
   }
@@ -1306,15 +1401,13 @@ class EmbeddedNode {
     required String veilDir,
     required Uint8List deviceId,
     Uint8List? credential,
+    String? publicationTimeConfig,
     DynamicLibrary? lib,
   }) {
     if (deviceId.length != 32) {
       throw ArgumentError('deviceId must be 32 bytes, got ${deviceId.length}');
     }
     final dl = lib ?? _veilLib();
-    final revokeFn = dl.lookupFunction<_RevokeDeviceNative, _RevokeDeviceDart>(
-      'veil_revoke_identity_device_zeroize',
-    );
     final freeStr = dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
       'veil_free_string',
     );
@@ -1325,13 +1418,50 @@ class EmbeddedNode {
     final dirC = veilDir.toNativeUtf8();
     final idPtr = calloc<Uint8>(32);
     final changedOut = calloc<Uint8>();
+    final configC = publicationTimeConfig?.toNativeUtf8();
     final errOut = calloc<Pointer<Utf8>>();
     try {
       if (credC != nullptr) {
         credC.asTypedList(credential!.length).setAll(0, credential);
       }
       idPtr.asTypedList(32).setAll(0, deviceId);
-      final rc = revokeFn(
+      final _RevokeDeviceDart invoke;
+      if (configC == null) {
+        invoke = dl.lookupFunction<_RevokeDeviceNative, _RevokeDeviceDart>(
+          'veil_revoke_identity_device_zeroize',
+        );
+      } else {
+        final witnessed = dl
+            .lookupFunction<
+              _RevokeDeviceWithTimeNative,
+              _RevokeDeviceWithTimeDart
+            >('veil_revoke_identity_device_at_publication_time_zeroize');
+        invoke =
+            (
+              credentialPtr,
+              credentialLen,
+              secretPtr,
+              secretLen,
+              dirPtr,
+              dirLen,
+              devicePtr,
+              changed,
+              error,
+            ) => witnessed(
+              credentialPtr,
+              credentialLen,
+              secretPtr,
+              secretLen,
+              dirPtr,
+              dirLen,
+              devicePtr,
+              changed,
+              configC.cast<Uint8>(),
+              configC.length,
+              error,
+            );
+      }
+      final rc = invoke(
         credC,
         credential?.length ?? 0,
         secretC.cast<Uint8>(),
@@ -1356,6 +1486,7 @@ class EmbeddedNode {
       calloc.free(dirC);
       calloc.free(idPtr);
       calloc.free(changedOut);
+      if (configC != null) calloc.free(configC);
       calloc.free(errOut);
     }
   }
@@ -1556,6 +1687,101 @@ class EmbeddedNode {
       calloc.free(dirC);
       calloc.free(docPtr);
       calloc.free(idxOut);
+      calloc.free(errOut);
+    }
+  }
+
+  /// Verify and merge a family document using one publication-time quorum.
+  static void adoptIdentityDocumentAtPublicationTime({
+    required String? identityToml,
+    required Uint8List? masterKey,
+    required bool allowAppend,
+    required String veilDir,
+    required Uint8List document,
+    required String configuration,
+    DynamicLibrary? lib,
+  }) {
+    if (masterKey != null && masterKey.length != 32) {
+      throw ArgumentError('master key must be 32 bytes');
+    }
+    final dl = lib ?? _veilLib();
+    final adopt = dl
+        .lookupFunction<
+          Int32 Function(
+            Pointer<Uint8>,
+            IntPtr,
+            Pointer<Uint8>,
+            Uint8,
+            Pointer<Uint8>,
+            IntPtr,
+            Pointer<Uint8>,
+            IntPtr,
+            Pointer<Uint8>,
+            IntPtr,
+            Pointer<Pointer<Utf8>>,
+          ),
+          int Function(
+            Pointer<Uint8>,
+            int,
+            Pointer<Uint8>,
+            int,
+            Pointer<Uint8>,
+            int,
+            Pointer<Uint8>,
+            int,
+            Pointer<Uint8>,
+            int,
+            Pointer<Pointer<Utf8>>,
+          )
+        >('veil_adopt_identity_document_at_publication_time_zeroize');
+    final freeStr = dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
+      'veil_free_string',
+    );
+    final toml = identityToml?.toNativeUtf8();
+    final master = masterKey == null ? nullptr : calloc<Uint8>(32);
+    final dir = veilDir.toNativeUtf8();
+    final bytes = calloc<Uint8>(document.isEmpty ? 1 : document.length);
+    final config = configuration.toNativeUtf8();
+    final errOut = calloc<Pointer<Utf8>>();
+    try {
+      if (masterKey != null) master.asTypedList(32).setAll(0, masterKey);
+      bytes.asTypedList(document.length).setAll(0, document);
+      final rc = adopt(
+        toml?.cast<Uint8>() ?? nullptr,
+        toml?.length ?? 0,
+        master,
+        allowAppend ? 1 : 0,
+        dir.cast<Uint8>(),
+        dir.length,
+        bytes,
+        document.length,
+        config.cast<Uint8>(),
+        config.length,
+        errOut,
+      );
+      if (rc != 0) {
+        final error = errOut.value;
+        final message = error == nullptr
+            ? 'unknown error'
+            : error.toDartString();
+        if (error != nullptr) freeStr(error);
+        if (rc == veilErrPublicationTimeUnavailable) {
+          throw const PublicationTimeUnavailable();
+        }
+        throw StateError('publication-time adoption failed: $message');
+      }
+    } finally {
+      if (toml != null) {
+        wipeNativeSecret(toml.cast<Uint8>(), toml.length);
+        calloc.free(toml);
+      }
+      if (master != nullptr) {
+        wipeNativeSecret(master, 32);
+        calloc.free(master);
+      }
+      calloc.free(dir);
+      calloc.free(bytes);
+      calloc.free(config);
       calloc.free(errOut);
     }
   }

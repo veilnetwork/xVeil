@@ -40,11 +40,19 @@ class DeviceSyncDeferredReplay {
   final void Function(Object error)? onError;
   Timer? _timer;
   int? _earliest;
+  bool _replayRequested = false;
   bool _running = false;
   bool _closed = false;
 
   void noteDeferred(DeviceSyncEvent event) =>
       noteTimestamp(event.kind, event.tsMs);
+
+  /// Retry a transient journal apply failure on the elapsed cadence.
+  void requestReplay() {
+    if (_closed) return;
+    _replayRequested = true;
+    _arm();
+  }
 
   void noteTimestamp(DeviceSyncKind kind, int timestamp) {
     if (_closed || !_tracksKind(kind)) return;
@@ -56,7 +64,12 @@ class DeviceSyncDeferredReplay {
   }
 
   void _arm() {
-    if (_closed || _running || _timer != null || _earliest == null) return;
+    if (_closed ||
+        _running ||
+        _timer != null ||
+        (_earliest == null && !_replayRequested)) {
+      return;
+    }
     _timer = Timer(pollInterval, () {
       _timer = null;
       unawaited(_tick());
@@ -65,21 +78,26 @@ class DeviceSyncDeferredReplay {
 
   Future<void> _tick() async {
     final due = _earliest;
-    if (_closed || due == null) return;
+    if (_closed) return;
     // Wall time is still the authority for eligibility. The elapsed timer
     // merely ensures a corrected wall clock is noticed promptly.
-    if (due > _now() + kDeviceSyncClockSkew.inMilliseconds) {
+    final clockDue =
+        due != null && due <= _now() + kDeviceSyncClockSkew.inMilliseconds;
+    final replayRequested = _replayRequested;
+    if (!clockDue && !replayRequested) {
       _arm();
       return;
     }
     _running = true;
-    _earliest = null;
+    if (clockDue) _earliest = null;
+    _replayRequested = false;
     try {
       await _reload();
     } catch (error) {
       if (!_closed) {
         final pending = _earliest;
-        if (pending == null || due < pending) _earliest = due;
+        if (clockDue && (pending == null || due < pending)) _earliest = due;
+        _replayRequested |= replayRequested;
         onError?.call(error);
       }
     } finally {
@@ -93,5 +111,6 @@ class DeviceSyncDeferredReplay {
     _timer?.cancel();
     _timer = null;
     _earliest = null;
+    _replayRequested = false;
   }
 }

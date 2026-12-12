@@ -31,6 +31,27 @@ void main() {
   final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
   const interval = Duration(seconds: 30);
 
+  test(
+    'witness outage retries journal replay without waiting for wall time',
+    () {
+      fakeAsync((clock) {
+        var reads = 0;
+        final replay = DeviceSyncDeferredReplay(
+          nowMs: () => base,
+          reload: () async => reads++,
+        );
+        replay.noteTimestamp(DeviceSyncKind.settingSet, base + 3650 * 86400000);
+        replay.requestReplay();
+        replay.requestReplay();
+        clock.elapse(interval);
+        expect(reads, 1);
+        clock.elapse(interval * 2);
+        expect(reads, 1);
+        replay.close();
+      });
+    },
+  );
+
   DeviceSyncEvent setting(int stamp) => DeviceSyncEvent(
     kind: DeviceSyncKind.settingSet,
     key: 'theme',

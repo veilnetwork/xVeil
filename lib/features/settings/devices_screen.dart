@@ -624,6 +624,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
         secret: words,
         deviceId: device.bytes,
         stagingBase: Directory.systemTemp.path,
+        publicationTimeConfig: ref.read(delegationPublicationTimeProvider),
       );
       keyStillCertified = !revocation.keyIsRetired;
       if (!keyStillCertified && isCurrent()) {
@@ -1547,7 +1548,7 @@ class _RecoveryImportSheetState extends State<_RecoveryImportSheet> {
   }
 }
 
-class _SourceLinkSheet extends StatefulWidget {
+class _SourceLinkSheet extends ConsumerStatefulWidget {
   const _SourceLinkSheet({
     required this.service,
     required this.stack,
@@ -1565,10 +1566,10 @@ class _SourceLinkSheet extends StatefulWidget {
   final BootstrapInvite? myDevice;
 
   @override
-  State<_SourceLinkSheet> createState() => _SourceLinkSheetState();
+  ConsumerState<_SourceLinkSheet> createState() => _SourceLinkSheetState();
 }
 
-class _SourceLinkSheetState extends State<_SourceLinkSheet> {
+class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
   final _phrase = TextEditingController();
   final _targetInvite = TextEditingController();
   String? _token;
@@ -1771,6 +1772,8 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
         credentialKind: widget.credentialKind,
       );
       _phrase.clear();
+      await widget.service.renewOwnDelegationQuietly(words);
+      if (!mounted || widget.service.isDisposed) return;
       // MERGE FIRST. Until this device's document names the one being linked,
       // the registry it publishes lists a single instance and everything sent
       // afterwards is sealed for nobody.
@@ -1783,6 +1786,7 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
           widget.service.storage,
           document: theirDoc,
           stagingBase: Directory.systemTemp.path,
+          publicationTimeConfig: ref.read(delegationPublicationTimeProvider),
         );
       }
       await widget.stack.addContact(target);
@@ -1801,6 +1805,7 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
         secret: words,
         devicePubkey: target.publicKey,
         stagingBase: Directory.systemTemp.path,
+        publicationTimeConfig: ref.read(delegationPublicationTimeProvider),
       );
       if (!targetDelegation.documentNamesDevice) {
         // FAIL CLOSED, before the group grows. A membership the document
@@ -1811,7 +1816,6 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
         throw const _DocumentNotAmended();
       }
       signer = await widget.service.openLocalSovereign(words);
-      await widget.service.renewOwnDelegationQuietly(words);
       // RETRO-delegation of members the group admitted before the document
       // learned to grow at link time — see the stand hook's twin for the
       // measurement that forced this.
@@ -1823,6 +1827,7 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
             secret: words,
             devicePubkey: entry.value,
             stagingBase: Directory.systemTemp.path,
+            publicationTimeConfig: ref.read(delegationPublicationTimeProvider),
           );
         } on _DocumentNotAmended {
           if (mounted) setState(() => _error = l.devicesDocumentNotAmended);
@@ -2109,7 +2114,7 @@ class _SourceLinkSheetState extends State<_SourceLinkSheet> {
   }
 }
 
-class _TargetLinkSheet extends StatefulWidget {
+class _TargetLinkSheet extends ConsumerStatefulWidget {
   const _TargetLinkSheet({
     required this.service,
     required this.stack,
@@ -2134,10 +2139,10 @@ class _TargetLinkSheet extends StatefulWidget {
   final Uint8List? myDocument;
 
   @override
-  State<_TargetLinkSheet> createState() => _TargetLinkSheetState();
+  ConsumerState<_TargetLinkSheet> createState() => _TargetLinkSheetState();
 }
 
-class _TargetLinkSheetState extends State<_TargetLinkSheet> {
+class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
   final _token = TextEditingController();
   Timer? _poll;
   DeviceLinkToken? _pending;
@@ -2367,6 +2372,7 @@ class _TargetLinkSheetState extends State<_TargetLinkSheet> {
           widget.service.storage,
           document: theirDoc,
           stagingBase: Directory.systemTemp.path,
+          publicationTimeConfig: ref.read(delegationPublicationTimeProvider),
         );
         // An existing identity must confirm the document even on a retry
         // that made no storage changes. A different identity loads it at boot.

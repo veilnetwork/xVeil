@@ -14,6 +14,7 @@ import 'package:xveil/core/log.dart';
 import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/data/node/embedded_node.dart';
+import 'package:xveil/data/node/identity_config_fields.dart';
 import 'package:xveil/data/node/publication_time.dart';
 import 'package:xveil/data/node/publication_time_checkpoint.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
@@ -107,6 +108,167 @@ void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['XVEIL_HV_DYLIB'];
   final skip = dylib == null || hv == null;
+
+  for (final offset in [-3650 * 86400, 3650 * 86400]) {
+    test(
+      'device document delegation, adoption and revocation at offset $offset',
+      () async {
+        final root = await Directory.systemTemp.createTemp(
+          'device-doc-witness-',
+        );
+        addTearDown(() => root.delete(recursive: true));
+        final servers = <ServerSocket>[];
+        final responders = <Future<void>>[];
+        addTearDown(() => Future.wait(servers.map((server) => server.close())));
+        Future<String> witnesses({bool agreeing = true}) =>
+            _servePublicationTime(
+              servers,
+              responders,
+              agreeing: agreeing,
+              agreeingOffset: offset,
+            );
+        final lib = DynamicLibrary.open(dylib!);
+        final source = FakeHvContainer().storage();
+        final target = FakeHvContainer().storage();
+        final phrase = veil.generateMasterPhrase();
+        final targetConfig = EmbeddedNode.configFromPhrase(
+          veil.generateMasterPhrase(),
+          difficulty: 4,
+          lib: lib,
+        );
+        final targetKey = identityConfigFields(targetConfig)!.publicKey;
+        final targetId = blake3Hash(targetKey);
+        expect(
+          await source.open(password: 'source', createIfMissing: true),
+          isTrue,
+        );
+        addTearDown(source.close);
+        expect(
+          await target.open(password: 'target', createIfMissing: true),
+          isTrue,
+        );
+        addTearDown(target.close);
+        await source.saveNodeConfig(
+          EmbeddedNode.configFromPhrase(phrase, difficulty: 4, lib: lib),
+        );
+        await target.saveNodeConfig(targetConfig);
+        final original = (await RealVeilStack.ensureSovereignIdentity(
+          source,
+          stagingBase: root.path,
+          identityPhrase: phrase,
+          publicationTimeConfig: await witnesses(),
+        ))![kIdentityDocumentFile]!;
+        Future<DeviceDelegation> delegate(String config) =>
+            RealVeilStack.delegateDeviceIntoDocument(
+              source,
+              stagingBase: root.path,
+              secret: phrase,
+              devicePubkey: targetKey,
+              publicationTimeConfig: config,
+            );
+        final nodeId = EmbeddedNode.identityDocumentNodeId(original);
+        expect(
+          await delegate(await witnesses(agreeing: false)),
+          DeviceDelegation.failed,
+        );
+        expect(await RealVeilStack.storedSovereignDocument(source), original);
+        expect(await delegate(await witnesses()), DeviceDelegation.delegated);
+        final delegated = (await RealVeilStack.storedSovereignDocument(
+          source,
+        ))!;
+        final window = EmbeddedNode.localDelegationCalendarWindow(
+          document: delegated,
+          nodeId: nodeId,
+          publicKey: targetKey,
+        );
+        expect(
+          window.validUntilUnix,
+          closeTo(
+            DateTime.now().millisecondsSinceEpoch ~/ 1000 + offset + 30 * 86400,
+            5,
+          ),
+        );
+        Future<SovereignDocumentAdoption> adopt(
+          Uint8List document,
+          String config,
+        ) => RealVeilStack.adoptSovereignDocument(
+          target,
+          stagingBase: root.path,
+          document: document,
+          publicationTimeConfig: config,
+        );
+        await expectLater(
+          adopt(delegated, await witnesses(agreeing: false)),
+          throwsA(isA<PublicationTimeUnavailable>()),
+        );
+        expect(await RealVeilStack.storedSovereignDocument(target), isNull);
+        expect(
+          await adopt(delegated, await witnesses()),
+          SovereignDocumentAdoption.adopted,
+        );
+        expect(await RealVeilStack.storedSovereignDocument(target), delegated);
+
+        Future<DocumentRevocation> revoke(Uint8List deviceId, String config) =>
+            RealVeilStack.revokeDeviceFromDocument(
+              source,
+              stagingBase: root.path,
+              secret: phrase,
+              deviceId: deviceId,
+              publicationTimeConfig: config,
+            );
+        final unrelatedDevice = blake3Hash(Uint8List(32));
+        expect(
+          await revoke(unrelatedDevice, await witnesses()),
+          DocumentRevocation.tombstoned,
+        );
+        final amended = (await RealVeilStack.storedSovereignDocument(source))!;
+        expect(
+          await adopt(amended, await witnesses()),
+          SovereignDocumentAdoption.adopted,
+        );
+        final merged = (await RealVeilStack.storedSovereignDocument(target))!;
+        expect(
+          EmbeddedNode.localDelegationCalendarWindow(
+            document: merged,
+            nodeId: nodeId,
+            publicKey: targetKey,
+          ).validUntilUnix,
+          greaterThanOrEqualTo(window.validUntilUnix),
+        );
+        expect(
+          await adopt(delegated, await witnesses()),
+          SovereignDocumentAdoption.alreadyHeld,
+        );
+        expect(await RealVeilStack.storedSovereignDocument(target), merged);
+        expect(
+          await revoke(targetId, await witnesses(agreeing: false)),
+          DocumentRevocation.failed,
+        );
+        expect(await RealVeilStack.storedSovereignDocument(source), amended);
+        expect(
+          await revoke(targetId, await witnesses()),
+          DocumentRevocation.tombstoned,
+        );
+        final revoked = (await RealVeilStack.storedSovereignDocument(source))!;
+        expect(revoked, isNot(delegated));
+        expect(
+          () => EmbeddedNode.localDelegationCalendarWindow(
+            document: revoked,
+            nodeId: nodeId,
+            publicKey: targetKey,
+          ),
+          throwsA(isA<OwnDeviceRevocationDocumentUnavailable>()),
+        );
+        await expectLater(
+          delegate(await witnesses()),
+          throwsA(isA<TombstonedDeviceException>()),
+        );
+        expect(await RealVeilStack.storedSovereignDocument(source), revoked);
+        await Future.wait(responders).timeout(const Duration(seconds: 5));
+      },
+      skip: dylib == null,
+    );
+  }
 
   for (final scenario in ['hybrid', 'certificate', 'classic']) {
     test('initial $scenario delegation uses publication time', () async {

@@ -3438,5 +3438,47 @@ The 19-test Flutter run also passed, covering those three cases together
 with the existing renewal, checkpoint and local provisioning tests.
 
 This changes first issuance. Device linking, delegation merges and
-revocation have separate signing paths to check. The new issuance entry
-point has not yet been exercised in the Android or Windows app builds.
+revocation use separate signing paths. At this stage the new issuance
+entry point had only been exercised on macOS.
+
+### Verify delegated device updates against publication time
+
+With configured witnesses, the link source certifies the joining key
+against the verified interval. The receiving device verifies an incoming
+document before adopting or merging it. Revocation verifies the signed
+result before persisting it. A mutation preserves the signed document
+revision when the lower bound of a later quorum is slightly earlier.
+Combining documents retains the latest signed revision and existing
+tombstones. The legacy entry points retain their local-calendar behavior.
+
+xVeil executes the witness queries off the UI isolate. A witness outage
+leaves the stored document untouched. The background applier rolls back
+its admission watermark and rereads the authenticated journal after an
+elapsed delay when publication time is unavailable. The retry retains no
+document body of its own.
+
+On macOS, the native Flutter stand exercised both ten-year offsets and
+checked hybrid issuance, delegation, named adoption, merging, and
+revocation. Three disagreeing witnesses left both profiles unchanged.
+The related Flutter suite passed 84 tests and the native sovereign-flow
+suite passed 104 tests. On Blackview BV6600Pro
+(Android 11), an isolated arm64 xVeil build used real Hidden Volume
+profiles, embedded Veil, and separate pinned loopback witness sets for
+the two offsets. Both runs passed first issuance, delegation, named
+adoption and revocation. Test keys used reduced routing proof-of-work
+to isolate the certificate operations. The handset's system clock stayed
+in place, and the test package, witness process and ADB forwards were
+removed afterwards.
+
+The QR pairing deadline and the surrounding device-journal announcement
+still have calendar checks outside the signed identity document. These
+checks need their own two-device skew cases before the full ceremony can
+be considered independent of device clocks.
+
+The legacy FFI authorship check `veil_identity_document_authorizes`
+also still reads the host calendar. It refused a valid merged document
+in both skew directions when called from the stand. The witnessed merge
+itself succeeded and retained the appropriate key. Group authorship
+and device evidence callers that reach that FFI need a clock-independent
+verification path that preserves the distinction between historical
+authorship and authorization for new actions.

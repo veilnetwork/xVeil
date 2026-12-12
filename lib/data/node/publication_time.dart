@@ -6,6 +6,10 @@ const configuredPublicationTime = String.fromEnvironment(
   'XVEIL_PUBLICATION_TIME',
 );
 
+class PublicationTimeUnavailable implements Exception {
+  const PublicationTimeUnavailable();
+}
+
 /// Pass the same deployment pins to native admission and device renewal.
 String withPublicationTime(String toml, String configuration) {
   if (configuration.isEmpty) return toml;
