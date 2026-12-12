@@ -8,6 +8,26 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-12
+
+### Added
+
+- Choose a network name and optional connection key for discovery.
+  Devices using the same settings can find a stable meeting point even
+  when their calendars disagree.
+- Support issuing, renewing and verifying device certificates using
+  signed time from two of three configured witnesses. This requires
+  a build with trusted witness keys and reachable services.
+
+### Fixed
+
+- Use elapsed time for call ringing, media recovery, delivery retries
+  and stalled file transfers. Keep local dates for display.
+- Synchronize message edits, read positions, avatar changes and history
+  across devices without treating a later wall clock as proof of freshness.
+- Recover from lost local transport subscriptions and report delivery
+  failures when the native message queue refuses an incoming message.
+
 ## [0.13.131] - 2026-12-07
 
 ### Added

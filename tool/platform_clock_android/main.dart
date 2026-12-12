@@ -80,6 +80,8 @@ Future<void> main() async {
   } catch (error) {
     status = 'FAIL $error';
   }
+  const version = String.fromEnvironment('XVEIL_VERSION', defaultValue: 'dev');
+  debugPrint('XVEIL_CLOCK_SOURCE_VERSION: $version');
   debugPrint('XVEIL_CLOCK_PLATFORM: $status');
   runApp(
     MaterialApp(

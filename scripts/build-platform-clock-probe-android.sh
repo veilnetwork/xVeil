@@ -4,6 +4,7 @@
 # a normal xVeil app/profile. The caller may install the printed APK on a stand.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="$(bash "$ROOT/scripts/pubspec-version.sh" "$ROOT")"
 if [[ "$(uname -s)" == Darwin ]]; then
   export TMPDIR=/private/tmp/
 fi
@@ -37,7 +38,8 @@ sed 's/package:xveil\/core/package:clockplatformprobe\/core/g' \
 (
   cd "$APP"
   flutter pub get --offline
-  flutter build apk --debug --target-platform android-arm64 --no-pub
+  flutter build apk --debug --target-platform android-arm64 --no-pub \
+    --dart-define=XVEIL_VERSION="$VERSION"
 )
 printf 'Probe APK (network.veil.qa.clockplatformprobe): %s\n' \
   "$APP/build/app/outputs/flutter-apk/app-debug.apk"

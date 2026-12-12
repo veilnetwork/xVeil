@@ -3883,3 +3883,26 @@ refresh, delegation proof, listener admission, renewal, mailbox key
 rotation, signed feedback, deferred promotion and refusal to publish a
 delegated key without a quorum. These local runs followed the 14-case
 process matrix above.
+
+### Veil v0.12.1 release check, 2026-12-12
+
+The dependency tag resolves to 13f22c47. Verified seven signed checksum
+lists against the published digests of 28 programs. Used the published
+ARM64 Linux musl CLI for three temporary witnesses on the same VM and
+the macOS CLI and embedded SDK built from that tag for the clients.
+All four cold-start process cases at opposite offsets of 120 seconds
+and 3650 days passed in 139 seconds. Distinct identities exchanged text,
+call signaling and a checksum-verified file. Linked devices synchronized
+history across a restart. No system clock was changed.
+
+The ARM64 witness pair and outage tests passed. On x86-64 under QEMU a
+quorum CLI invocation exited with signal 11. Five further runs with two
+Tokio worker threads passed. The systemd smoke test passed on both
+architectures. Native x86-64 verification remains outstanding.
+
+The full Flutter run had 14,494 passes, 256 skips and two failures.
+After fixing the Android probe version and headless import, both passed
+in an 87-test focused rerun including live certificate renewal. The
+headless CLI also built and printed its help. A shared VM clock cannot
+establish independent production time. Production endpoint validation
+and a build with verified public pins are still required.

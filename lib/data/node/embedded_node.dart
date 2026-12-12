@@ -6,7 +6,9 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
-import 'package:veil_flutter/veil_flutter.dart'
+// The public barrel pulls Flutter widgets into the headless daemon.
+// ignore: implementation_imports
+import 'package:veil_flutter/src/abi_contract.dart'
     show veilErrPublicationTimeUnavailable;
 
 import '../../core/log.dart';
