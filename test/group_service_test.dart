@@ -16529,13 +16529,17 @@ void main() {
     () async {
       final base = DateTime.utc(2026, 12, 9).millisecondsSinceEpoch;
       final decade = const Duration(days: 3650).inMilliseconds;
-      Future<GroupService> device(NodeId id, int clock) async {
+      Future<GroupService> device(
+        NodeId id,
+        int clock, {
+        GroupSigner? signer,
+      }) async {
         final storage = FakeHvContainer().storage();
         await storage.open(password: 'pw', createIfMissing: true);
         addTearDown(storage.close);
         final group = GroupService(
           storage,
-          _FakeSigner(id),
+          signer ?? _FakeSigner(id),
           debugCausalDeviceGroups: true,
         )..debugWallClockMs = () => clock;
         addTearDown(group.dispose);
@@ -16702,23 +16706,53 @@ void main() {
       expect(retained.winner?.change.displayDateMs, base - decade);
 
       await share(second, first, next);
+      final stale = await device(bob, base - decade);
+      await share(first, stale, next);
+      expect(await stale.adoptDeviceGroup(next), isTrue);
+      expect(await stale.postPresentationSetting('locale', 'es'), isTrue);
+      final unapproved = (await stale.devicePreferenceCausalState(
+        'locale',
+      )).winner!.id;
+      expect(await first.postPresentationSetting('locale', 'en'), isTrue);
       await checkpoint(next);
       await seal(second);
       expect(await second.postPresentationSetting('locale', 'ja'), isTrue);
       await share(second, first, next);
       expect(await first.revokeDevice(bob, sovereign: sovereign), isTrue);
+      final removal = (await first.load(next))!.control.last;
+      expect(removal.retiredPreferenceHashes, contains(retained.winner!.id));
+      expect(removal.retiredPreferenceHashes, isNot(contains(unapproved)));
+      await share(stale, first, next);
+      expect(
+        (await first.load(next))!.messages.map(groupMessageHash),
+        isNot(contains(unapproved)),
+      );
+      expect(await first.compactStateLogs(next), isNotNull);
+      expect(await first.postPresentationSetting('locale', 'fr'), isTrue);
+      final checked = _MessageCheckCountingSigner(carol);
+      checked.rejectedBodies.addAll(
+        (await first.load(
+          next,
+        ))!.messages.where((row) => row.author == bob).map((row) => row.body),
+      );
+      final newDevice = await device(carol, base + decade, signer: checked);
+      await share(first, newDevice, next);
+      expect(await newDevice.adoptDeviceGroup(next), isTrue);
+      expect(
+        (await newDevice.causalPresentationSettings())?.values['locale'],
+        'fr',
+      );
+
       expect(await first.linkDevice(bob, sovereign: sovereign), isTrue);
       await share(first, second, next);
       expect(await second.replayDraftDevicePreferenceChoice('locale'), isFalse);
       expect(
         (await second.causalPresentationSettings())?.values['locale'],
-        'de',
+        'fr',
       );
 
       await checkpoint(next);
-      final newDevice = await device(carol, base + decade);
       await share(first, newDevice, next);
-      expect(await newDevice.adoptDeviceGroup(next), isTrue);
       await seal(first);
       await seal(second);
       await seal(newDevice);

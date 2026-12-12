@@ -549,9 +549,15 @@ class _LogCompaction {
         for (final m in ownRows)
           if (!_owner._validMessageFor(groupId, m)) m,
       ];
+      final retired = _owner._retiredDevicePreferencesOf(b);
       messages = [
         ...compactDeviceMessages(groupId, ownRows, isMember: state.isMember),
         ...unverified,
+        for (final m in ownRows)
+          if (!state.isMember(m.author) &&
+              GroupService._isRetiredDevicePreference(m, groupId, retired) &&
+              _owner._validMessageFor(groupId, m))
+            m,
       ];
     } else {
       // Ordinary group messages are history and never compacted; the only

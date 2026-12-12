@@ -101,9 +101,15 @@ of records is not treated as a usable state by silently truncating history.
    are never directly compared. A newer decision by the same writer stops
    replay from older journals. The owner-signed handoff includes the original
    target roster's control head, allowing a device linked later to verify that
-   it owes no older choices without obtaining retired journals. Replacing
-   an ordinary preference ancestor written by a revoked device and eventual
-   retention of retired proof journals still need explicit handling.
+   it owes no older choices without obtaining retired journals.
+   On v4, a signed removal lists the exact already-admitted presentation
+   revisions of the departing writer that must survive as causal history.
+   The proof lists hashes and the journal retains the existing rows. It
+   grants no authority to that writer's queued choices or later rows.
+   Compaction and snapshot transfer retain the listed ancestors even when a
+   recipient can no longer resolve the old writer's signing delegation.
+   Ordinary edits from a prior membership delivered after re-admission and
+   eventual retention of retired proof journals need separate handling.
 2. The stand uses a separately signed device-manifest version (4) for causal
    preferences. A version 2 device registry can prepare a candidate only after
    every member has signed a seal naming version 4 for each exact current

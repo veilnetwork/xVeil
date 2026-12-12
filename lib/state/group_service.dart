@@ -4018,6 +4018,47 @@ class GroupService implements ArchiveGroups {
       manifest.version != SpaceManifest.causalDeviceVersion ||
       !_isLegacyPresentationSetting(DeviceSyncEvent.fromBody(body));
 
+  static Map<NodeId, Set<String>> _retiredDevicePreferences(
+    SpaceManifest manifest,
+    Iterable<ControlEntry> accepted,
+  ) {
+    if (manifest.version != SpaceManifest.causalDeviceVersion) return const {};
+    final retired = <NodeId, Set<String>>{};
+    for (final entry in accepted) {
+      final hashes = entry.retiredPreferenceHashes;
+      if (hashes == null) continue;
+      retired.putIfAbsent(entry.target!, () => <String>{}).addAll(hashes);
+    }
+    return retired;
+  }
+
+  static bool _isRetiredDevicePreference(
+    GroupMessage row,
+    NodeId groupId,
+    Map<NodeId, Set<String>> retired,
+  ) {
+    final hashes = retired[row.author];
+    if (hashes == null || row.groupId != groupId || row.isEncrypted) {
+      return false;
+    }
+    final revision = AdmittedDevicePreferenceRevision.fromAdmittedRow(row);
+    return revision != null && hashes.contains(revision.id);
+  }
+
+  Map<NodeId, Set<String>> _retiredDevicePreferencesOf(GroupBundle bundle) {
+    if (bundle.manifest.version != SpaceManifest.causalDeviceVersion ||
+        !bundle.control.any((entry) => entry.retiredPreferenceHashes != null)) {
+      return const {};
+    }
+    final folded = foldControlLog(
+      owner: bundle.manifest.owner,
+      entries: bundle.control,
+      verify: (entry) => _validControlFor(bundle.manifest, entry),
+      initialName: bundle.manifest.name,
+    );
+    return _retiredDevicePreferences(bundle.manifest, folded.accepted);
+  }
+
   bool _validSovereignBundle(
     SpaceManifest manifest,
     Uint8List? encryptedBundle,
@@ -4094,6 +4135,9 @@ class GroupService implements ArchiveGroups {
           (e.op != ControlOp.addMember || e.role == GroupRole.member) &&
           (e.op != ControlOp.removeMember || e.role == null);
       return (sovereignManifestValid ?? _validManifest(manifest)) &&
+          (e.retiredPreferenceHashes == null ||
+              (debugCausalDeviceGroups &&
+                  manifest.version == SpaceManifest.causalDeviceVersion)) &&
           e.groupId == manifest.groupId &&
           e.author == manifest.owner &&
           _listEquals(e.authorPubKey, manifest.genesisPubKey) &&
@@ -4107,7 +4151,8 @@ class GroupService implements ArchiveGroups {
             signature: e.signature,
           );
     }
-    return (e.groupId == null || e.groupId == manifest.groupId) &&
+    return e.retiredPreferenceHashes == null &&
+        (e.groupId == null || e.groupId == manifest.groupId) &&
         _signer.verifyControl(e);
   }
 
@@ -14320,8 +14365,9 @@ class GroupService implements ArchiveGroups {
   /// forgetting one branch would make the winner depend on arrival order.
   List<GroupMessage> _retainedMessageRows(
     SpaceManifest manifest,
-    Iterable<GroupMessage> input,
-  ) {
+    Iterable<GroupMessage> input, {
+    Map<NodeId, Set<String>> retiredPreferences = const {},
+  }) {
     final rows = <GroupMessage>[];
     // The hash commits to the author, sequence and signature as well as the
     // payload. Different values of this cheap signed-slot prefilter cannot be
@@ -14333,7 +14379,12 @@ class GroupService implements ArchiveGroups {
     var dropped = 0;
     GroupMessage? firstDropped;
     for (final message in input) {
-      if (!_validMessageFor(manifest.groupId, message)) {
+      if (!_validMessageFor(manifest.groupId, message) &&
+          !_isRetiredDevicePreference(
+            message,
+            manifest.groupId,
+            retiredPreferences,
+          )) {
         dropped++;
         firstDropped ??= message;
         continue;
@@ -16037,12 +16088,20 @@ class GroupService implements ArchiveGroups {
       initialName: b.manifest.name,
       initialDescription: b.manifest.description ?? '',
     ).state;
-    final retainedMessages = _retainedMessageRows(b.manifest, b.messages)
-        .where(
-          (message) =>
-              _messageWithinLifecycleBoundary(b.manifest, syncState, message),
-        )
-        .toList();
+    final retainedMessages =
+        _retainedMessageRows(
+              b.manifest,
+              b.messages,
+              retiredPreferences: _retiredDevicePreferencesOf(b),
+            )
+            .where(
+              (message) => _messageWithinLifecycleBoundary(
+                b.manifest,
+                syncState,
+                message,
+              ),
+            )
+            .toList();
     final acceptedMessages = _acceptedMessagesWithinLifecycle(b, syncState);
     final acceptedReactions = _acceptedReactionsWithinLifecycle(b, syncState);
     Map<String, int> vector(Iterable<(NodeId, int)> entries) {
@@ -16505,20 +16564,26 @@ class GroupService implements ArchiveGroups {
         ? await _materializedRetentionHistory(b, state)
         : null;
     final retireAtMs = _now();
-    final retainedMessages = _retainedMessageRows(b.manifest, b.messages)
-        .where(
-          (message) =>
-              _messageWithinLifecycleBoundary(b.manifest, state, message) &&
-              (retention == null ||
-                  !_retentionRetiresMessage(
-                    manifest: b.manifest,
-                    revisions: retention.revisions,
-                    hiddenThroughMs: retention.hiddenThroughMs,
-                    message: message,
-                    atMs: retireAtMs,
-                  )),
-        )
-        .toList();
+    final retiredPreferences = _retiredDevicePreferencesOf(b);
+    final retainedMessages =
+        _retainedMessageRows(
+              b.manifest,
+              b.messages,
+              retiredPreferences: retiredPreferences,
+            )
+            .where(
+              (message) =>
+                  _messageWithinLifecycleBoundary(b.manifest, state, message) &&
+                  (retention == null ||
+                      !_retentionRetiresMessage(
+                        manifest: b.manifest,
+                        revisions: retention.revisions,
+                        hiddenThroughMs: retention.hiddenThroughMs,
+                        message: message,
+                        atMs: retireAtMs,
+                      )),
+            )
+            .toList();
     final localMessageForks = _messageForks(b.manifest, retainedMessages);
     // -1, not 0: seqs start at 0, so "never seen this author" must sit BELOW
     // the first seq or seq-0 entries can never gap-fill (see [vector]).
@@ -16633,7 +16698,10 @@ class GroupService implements ArchiveGroups {
     }
 
     bool peerNeedsMessage(GroupMessage message) {
-      if (!_validMessageFor(gid, message)) return false;
+      if (!_validMessageFor(gid, message) &&
+          !_isRetiredDevicePreference(message, gid, retiredPreferences)) {
+        return false;
+      }
       final messageVector = messageVectorFor(message);
       final peerSeq = seen(messageVector, message.author);
       final scope = _messageChainScope(b.manifest, message);
@@ -17850,8 +17918,14 @@ class GroupService implements ArchiveGroups {
               ))[_shownChannelKey(channelId)] ??
               0
         : 0;
-    final out = <GroupMessage>[];
+    final retired = _retiredDevicePreferencesOf(b);
+    final out = <GroupMessage>[
+      if (retired.isNotEmpty && channelId == null && spacePostId == null)
+        for (final row in b.messages)
+          if (_isRetiredDevicePreference(row, groupId, retired)) row,
+    ];
     for (final m in _acceptedMessagesWithinLifecycle(b, state)) {
+      if (_isRetiredDevicePreference(m, groupId, retired)) continue;
       var mediaExpired = false;
       final isComment = m.spacePostId != null;
       if (spacePostId == null
@@ -19397,13 +19471,22 @@ class GroupService implements ArchiveGroups {
     bool ownDevice = false,
   }) {
     final encryptionEstablished = _encryptionEstablished(b.manifest, b.control);
-    final lifecycleState = foldControlLog(
+    final snapshotControl = foldControlLog(
       owner: b.manifest.owner,
       entries: b.control,
       verify: (entry) => _validControlFor(b.manifest, entry),
       initialName: b.manifest.name,
       initialDescription: b.manifest.description ?? '',
-    ).state;
+    );
+    final lifecycleState = snapshotControl.state;
+    final snapshotMessages = _retainedMessageRows(
+      b.manifest,
+      b.messages,
+      retiredPreferences: _retiredDevicePreferences(
+        b.manifest,
+        snapshotControl.accepted,
+      ),
+    );
     final distributesContent = recipient == null || ownDevice
         ? !lifecycleState.isDeleted
         : SpaceAcl(
@@ -19484,11 +19567,10 @@ class GroupService implements ArchiveGroups {
           )
           .map((e) => e.toJson())
           .toList(),
-      'g': _retainedMessageRows(b.manifest, b.messages)
+      'g': snapshotMessages
           .where(
             (message) =>
                 distributesContent &&
-                _validMessageFor(b.manifest.groupId, message) &&
                 !_retentionRetiresMessage(
                   manifest: b.manifest,
                   revisions: retentionRevisions,
@@ -20028,12 +20110,17 @@ class GroupService implements ArchiveGroups {
         control.add(e);
       }
     }
-    final mergedState = foldControlLog(
+    final mergedControl = foldControlLog(
       owner: man.owner,
       entries: control,
       verify: (e) => _validControlFor(man, e),
       initialName: man.name,
-    ).state;
+    );
+    final mergedState = mergedControl.state;
+    final retiredPreferences = _retiredDevicePreferences(
+      man,
+      mergedControl.accepted,
+    );
     final hasFeedAccess =
         man.isSpace &&
         SpaceAcl(mergedState).allows(_signer.selfId, SpacePermission.view);
@@ -20120,6 +20207,11 @@ class GroupService implements ArchiveGroups {
     var ingestInvalid = 0;
     String? ingestInvalidWhy;
     for (final m in inMsgs) {
+      final retainedPreference = _isRetiredDevicePreference(
+        m,
+        man.groupId,
+        retiredPreferences,
+      );
       // BELOW A CUT THIS DEVICE HOLDS: the row was deleted here on purpose.
       //
       // The fold already hides it ([_acceptedMessageChain] filters at the
@@ -20133,7 +20225,7 @@ class GroupService implements ArchiveGroups {
         _ingestArm('below-local-cut');
         continue;
       }
-      if (!_validMessageFor(manifest.groupId, m)) {
+      if (!retainedPreference && !_validMessageFor(manifest.groupId, m)) {
         // The OTHER silent validity drop (its twin in _retainedMessageRows
         // is already voiced): a linked device lost every sibling-signed row
         // right here, and nothing said which of the three conditions did it.
@@ -20258,7 +20350,8 @@ class GroupService implements ArchiveGroups {
             }
           }
         }
-      } else if (encryptionEstablished || !mergedState.isMember(m.author)) {
+      } else if (encryptionEstablished ||
+          (!retainedPreference && !mergedState.isMember(m.author))) {
         // Once a signed epoch descriptor exists, a clear v1 row is a
         // downgrade attempt. Historical local v1 rows remain readable but are
         // never newly imported into an encrypted group.
@@ -20293,7 +20386,8 @@ class GroupService implements ArchiveGroups {
         (stored) =>
             stored.seq == m.seq &&
             stored.author == m.author &&
-            _validMessageFor(manifest.groupId, stored) &&
+            (retainedPreference ||
+                _validMessageFor(manifest.groupId, stored)) &&
             _messageHash(stored) == incomingHash,
       )) {
         messages.add(m);
@@ -22881,8 +22975,7 @@ class GroupService implements ArchiveGroups {
         // and old frontier IDs. Re-signing the outer row cannot move that
         // proof to a new registry. Keep it only in the retired source.
       }
-      if (!hasCausal && preferenceHandoff != null) return null;
-      if (hasCausal) {
+      if (hasCausal || preferenceHandoff != null) {
         final admitted = await _messagesOfBundle(
           migrateFrom,
           applyLocalRetention: false,
@@ -23303,12 +23396,13 @@ class GroupService implements ArchiveGroups {
     ControlEntry? signed;
     final appended = await _serialized(gid, () async {
       final fresh = await load(gid) ?? bundle;
-      final state = foldControlLog(
+      final before = foldControlLog(
         owner: fresh.manifest.owner,
         entries: fresh.control,
         verify: (e) => _validControlFor(fresh.manifest, e),
         initialName: fresh.manifest.name,
-      ).state;
+      );
+      final state = before.state;
       if (op == ControlOp.addMember && state.isMember(device)) {
         devLog(
           () =>
@@ -23333,8 +23427,32 @@ class GroupService implements ArchiveGroups {
         sovereign.nodeId,
       );
       if (link.blocked) return false;
+      List<String>? retirement;
+      if (op == ControlOp.removeMember &&
+          fresh.manifest.version == SpaceManifest.causalDeviceVersion) {
+        final alreadyRetained = _retiredDevicePreferences(
+          fresh.manifest,
+          before.accepted,
+        )[device];
+        final admitted = await _messagesOfBundle(
+          fresh,
+          controlState: state,
+          applyLocalRetention: false,
+        );
+        final hashes = {
+          for (final row in admitted)
+            if (row.author == device)
+              if (AdmittedDevicePreferenceRevision.fromAdmittedRow(row)
+                  case final revision?)
+                if (alreadyRetained?.contains(revision.id) != true) revision.id,
+        };
+        if (hashes.isNotEmpty &&
+            hashes.length <= ControlEntry.maxRetiredPreferenceHashes) {
+          retirement = hashes.toList()..sort();
+        }
+      }
       final unsigned = ControlEntry(
-        version: 2,
+        version: retirement == null ? 2 : 23,
         groupId: gid,
         author: sovereign.nodeId,
         seq: link.seq,
@@ -23344,6 +23462,7 @@ class GroupService implements ArchiveGroups {
         target: device,
         role: op == ControlOp.addMember ? GroupRole.member : null,
         policyVersion: state.policyVersion,
+        retiredPreferenceHashes: retirement,
         createdAtMs: _now(),
         signature: Uint8List(0),
       );

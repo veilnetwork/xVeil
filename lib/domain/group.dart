@@ -552,8 +552,15 @@ class ControlEntry {
     this.recommendationPolicy,
     this.accessPolicy,
     this.authorityBoundary,
+    List<String>? retiredPreferenceHashes,
     Uint8List? authorPubKey,
-  }) : authorPubKey = authorPubKey ?? Uint8List(0);
+  }) : authorPubKey = authorPubKey ?? Uint8List(0),
+       retiredPreferenceHashes = retiredPreferenceHashes == null
+           ? null
+           : List.unmodifiable(retiredPreferenceHashes);
+
+  static const int maxRetiredPreferenceHashes = 8192;
+  static final _preferenceHash = RegExp(r'^[0-9a-f]{64}$');
 
   /// V1 is the deployed legacy row whose `prev` field was informational.
   /// V2 makes `(seq, prevHash)` a strict per-author signed hash chain. V3 adds
@@ -582,7 +589,8 @@ class ControlEntry {
   /// denials; applicable denials override positive and built-in non-owner
   /// grants without changing any V17/V18 canonical bytes. V20 lets a bounded
   /// manageRoles delegate author a transition-checked access snapshot. V21
-  /// carries one complete Space recommendation-policy revision.
+  /// carries one complete Space recommendation-policy revision. V23 binds a
+  /// device revocation to the exact presentation revisions already observed.
   final int version;
 
   /// Group binding for replay resistance. Legacy entries omit it and retain
@@ -613,6 +621,32 @@ class ControlEntry {
   final SpaceRecommendationPolicy? recommendationPolicy;
   final SpaceAccessPolicy? accessPolicy;
   final SpaceAuthorityBoundary? authorityBoundary;
+
+  /// Exact signed rows retained as causal history at a device revocation.
+  /// The enclosing owner-signed removal binds the author and registry.
+  final List<String>? retiredPreferenceHashes;
+
+  bool get _validRetirement {
+    final hashes = retiredPreferenceHashes;
+    if (version != 23) return hashes == null;
+    if (op != ControlOp.removeMember ||
+        groupId == null ||
+        target == null ||
+        hashes == null ||
+        hashes.isEmpty ||
+        hashes.length > maxRetiredPreferenceHashes) {
+      return false;
+    }
+    String? prior;
+    for (final hash in hashes) {
+      if (!_preferenceHash.hasMatch(hash) ||
+          (prior != null && prior.compareTo(hash) >= 0)) {
+        return false;
+      }
+      prior = hash;
+    }
+    return true;
+  }
 
   /// Optional scale-free recipient-envelope root for the epoch established by
   /// this control entry. Legacy entries omit it and keep identical bytes.
@@ -668,7 +702,9 @@ class ControlEntry {
           version == 19 ||
           version == 20 ||
           version == 21 ||
-          version == 22) &&
+          version == 22 ||
+          version == 23) &&
+      _validRetirement &&
       seq >= 0 &&
       policyVersion >= 0 &&
       createdAtMs >= 0 &&
@@ -1050,6 +1086,7 @@ class ControlEntry {
     recommendationPolicy: recommendationPolicy,
     accessPolicy: accessPolicy,
     authorityBoundary: authorityBoundary,
+    retiredPreferenceHashes: retiredPreferenceHashes,
     seen: seen,
     policyVersion: policyVersion,
     createdAtMs: createdAtMs,
@@ -1098,6 +1135,8 @@ class ControlEntry {
       if (accessPolicy != null) 'accessPolicy': accessPolicy!.toJson(),
       if (authorityBoundary != null)
         'authorityBoundary': authorityBoundary!.toJson(),
+      if (retiredPreferenceHashes != null)
+        'retiredPreferences': retiredPreferenceHashes,
       if (seen != null) 'seen': seen,
       'pv': policyVersion,
       'ts': createdAtMs,
@@ -1142,6 +1181,8 @@ class ControlEntry {
     if (accessPolicy != null) 'accessPolicy': accessPolicy!.toJson(),
     if (authorityBoundary != null)
       'authorityBoundary': authorityBoundary!.toJson(),
+    if (retiredPreferenceHashes != null)
+      'retiredPreferences': retiredPreferenceHashes,
     if (seen != null) 'seen': seen,
     'pv': policyVersion,
     'ts': createdAtMs,
@@ -1176,7 +1217,8 @@ class ControlEntry {
             version != 19 &&
             version != 20 &&
             version != 21 &&
-            version != 22) ||
+            version != 22 &&
+            version != 23) ||
         author is! String ||
         seq is! int ||
         prev is! String ||
@@ -1288,6 +1330,13 @@ class ControlEntry {
       if (j.containsKey('authorityBoundary') && authorityBoundary == null) {
         return null;
       }
+      final retired = j['retiredPreferences'];
+      if (j.containsKey('retiredPreferences') &&
+          (retired is! List ||
+              retired.length > maxRetiredPreferenceHashes ||
+              retired.any((hash) => hash is! String))) {
+        return null;
+      }
       final entry = ControlEntry(
         version: version,
         groupId: j['gid'] is String ? NodeId.fromHex(j['gid'] as String) : null,
@@ -1318,6 +1367,7 @@ class ControlEntry {
         recommendationPolicy: recommendationPolicy,
         accessPolicy: accessPolicy,
         authorityBoundary: authorityBoundary,
+        retiredPreferenceHashes: (retired as List?)?.cast<String>(),
         seen: j['seen'] is String ? j['seen'] as String : null,
         policyVersion: pv,
         createdAtMs: ts,
