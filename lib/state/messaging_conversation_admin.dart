@@ -409,12 +409,8 @@ class _MessagingConversationAdmin {
     // the conversation emptied and the contact intact, which is a deliberate
     // difference from this device and not an omission.
     //
-    // BEFORE the removal, so the clear row this appends does not land in a
-    // conversation that has just been tombstoned. Not for the watermark's sake:
-    // that comes from the conversation's SYNC high-water, which the removal
-    // leaves alone — checked by moving this call after the removal and watching
-    // the guard below pass, so the ordering is a tidiness rule and the tests do
-    // not pretend to prove more.
+    // Capture the observed ids and their publication obligations while the
+    // conversation still exists.
     await _tellMyDevicesToEmpty(peer);
     await _owner._contacts._withConsentWrite(peer, () async {
       final consent = _owner._realtimeControl;
@@ -444,34 +440,12 @@ class _MessagingConversationAdmin {
 
   /// Tell my own devices to empty this conversation, as a clear would.
   ///
-  /// Deliberately the clear event and not a delete of its own: emptying is
-  /// exactly the half of a delete that is safe to hand another device, the
-  /// applier for it is already written and measured, and the watermark is what
-  /// stops a mirror of a message from BEFORE the delete reappearing on a device
-  /// running minutes behind — which on a device group is the ordinary case.
-  ///
-  /// Best-effort by construction. A person asked for this chat to go, and a
-  /// device-group hiccup must not be what stands between them and that; the
-  /// refusal names itself so it is not read as success.
+  /// The deletion tombstones retain pending publication if the journal is
+  /// unavailable. Contact removal is local.
   Future<void> _tellMyDevicesToEmpty(NodeId peer) async {
-    try {
-      final selfHex = await _owner._selfHex();
-      if (peer.hex == selfHex) return;
-      final ev = await _owner._storage.emitClearConversation(peer, selfHex);
-      _owner._deviceMirror.onConversationCleared?.call(
-        peer,
-        ev.author,
-        ev.seq,
-        ev.watermark,
-        ev.atMs,
-      );
-    } catch (caught) {
-      devLog(
-        () =>
-            'xVeil[chat]: deleting ${peer.short} — my other devices were NOT '
-            'told to empty it: $caught',
-      );
-    }
+    final selfHex = await _owner._selfHex();
+    if (peer.hex == selfHex) return;
+    await _clearObservedConversation(peer, selfHex);
   }
 
   Future<void> _sendChatDeletedFarewell(NodeId peer) async {
@@ -604,30 +578,30 @@ class _MessagingConversationAdmin {
 
   /// Empty a conversation here, at the peer, and on my other devices.
   ///
-  /// The last of those was missing until 2026-09-21, which is not an oversight
-  /// so much as a sentence nobody came back to: the storage comment on
-  /// `emitClearConversation` says the watermark is what brings another device —
-  /// "the peer, or, once multi-device lands, the author's own" — to the same
-  /// emptied state, and the wire handler for a peer's clear says the same. The
-  /// epic landed; this call still spoke only to the peer, so a person who
-  /// cleared a chat found it whole on their other device.
+  /// The peer receives the existing wire watermark. Linked devices receive
+  /// the exact ids captured by the local clear.
   Future<void> clearConversation(NodeId peer) async {
     final selfHex = await _owner._selfHex();
-    final ev = await _owner._storage.emitClearConversation(peer, selfHex);
-    await _owner._contacts.discardHeld(peer);
+    final ev = await _clearObservedConversation(peer, selfHex);
     await _owner.sendDurable(
       peer,
       'clear:${peer.hex}:${ev.seq}',
       WireEnvelope.clear(jsonEncode(ev.watermark), seq: ev.seq),
     );
-    _owner._deviceMirror.onConversationCleared?.call(
-      peer,
-      ev.author,
-      ev.seq,
-      ev.watermark,
-      ev.atMs,
-    );
     _owner._signal();
+  }
+
+  Future<({String author, int seq, Map<String, int> watermark, int atMs})>
+  _clearObservedConversation(NodeId peer, String selfHex) async {
+    final held = await _owner._contacts.observedHeldIds(peer);
+    final event = await _owner._storage.emitClearConversation(
+      peer,
+      selfHex,
+      observedHeldIds: held,
+    );
+    unawaited(_owner.retryPendingMessageDeletions());
+    await _owner._contacts.discardObservedHeld(peer, held);
+    return event;
   }
 
   // ── Requests to empty a conversation, waiting for an answer ──────────────

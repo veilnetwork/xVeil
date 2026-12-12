@@ -43,15 +43,17 @@ class _MessagingMutations {
     run =
         _sequenceDeletion(() async {
           final publisher = _owner.onMessageDeleted;
+          final publishBatch = _owner.publishObservedMessageDeletions;
           final rows = await _owner._storage.pendingMessageDeletions(
             afterKey: _repairCursor,
-            includeMirrorOnly: publisher != null,
+            includeMirrorOnly: publisher != null || publishBatch != null,
           );
           if (rows.isEmpty) {
             _repairCursor = null;
             return 0;
           }
           var complete = 0;
+          final batches = <String, List<String>>{};
           for (final row in rows) {
             if (_owner._disposed || _deletionEffects.length >= 16) break;
             _repairCursor = pendingMessageDeletionKey(row);
@@ -59,6 +61,14 @@ class _MessagingMutations {
               row.conversationId,
               row.messageId,
             ))) {
+              continue;
+            }
+            if (publishBatch != null &&
+                row.observedClear &&
+                !row.peerPending &&
+                row.contentId == null &&
+                row.messageId.length <= deviceMessageDeletionBatchIdLimit) {
+              (batches[row.conversationId] ??= []).add(row.messageId);
               continue;
             }
             try {
@@ -70,6 +80,35 @@ class _MessagingMutations {
               }
             } catch (_) {
               /* the tombstone retains every unfinished effect */
+            }
+          }
+          if (publishBatch != null) {
+            for (final batch in batches.entries) {
+              if (_owner._disposed ||
+                  !identical(
+                    publishBatch,
+                    _owner.publishObservedMessageDeletions,
+                  )) {
+                break;
+              }
+              try {
+                await publishBatch(
+                  NodeId.fromHex(batch.key),
+                  batch.value,
+                ).timeout(const Duration(seconds: 2));
+                if (identical(
+                  publishBatch,
+                  _owner.publishObservedMessageDeletions,
+                )) {
+                  await _owner._storage.completeObservedMessagePublication(
+                    batch.key,
+                    batch.value,
+                  );
+                  complete += batch.value.length;
+                }
+              } catch (_) {
+                // The exact ids stay queued in the tombstones for retry.
+              }
             }
           }
           return complete;
@@ -270,6 +309,7 @@ class _MessagingMutations {
           conversationId: peer.hex,
           messageId: id,
           mirrorPending: true,
+          observedClear: false,
           peerPending: false,
           contentId: null,
         ), publisher: publisher)) {

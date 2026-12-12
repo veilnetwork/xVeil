@@ -3740,6 +3740,27 @@ The native Veil and Hidden Volume stand imports a sibling snapshot while the
 receiver is offline. The receiver starts ten years behind with both source
 devices offline. It restores edits made with the sender ten years ahead and
 ten years behind, preserves a deletion, and leaves an untouched message in
-place. Clearing a whole conversation still uses a legacy date cutoff in
-addition to sequence watermarks. Replacing that cutoff requires preserving
-messages outside the clearing device's observed history.
+place.
+
+### Clear the observed conversation on linked devices
+
+A local clear records a durable cut of the local store and queues the ids of
+the erased messages for the signed device journal. Linked devices receive
+bounded chunks keyed by conversation and exact ids. This lets separate clears
+accumulate across clock changes and prevents a clear from suppressing a new
+post just because its date or sequence looks older. A late copy of a named
+post is suppressed by the same durable tombstone as an ordinary deletion.
+Held messages are discarded by id as well.
+
+The native stand refuses the first journal publication, restarts the sender
+with its clock ten years ahead, and commits the queued erasures. It imports the
+signed snapshot with the receiver offline and starts that device ten years
+behind while the sender and chat peer are offline. A named post is removed,
+an unseen copy cannot be replayed, and a different id with a lower sequence
+and an earlier date is preserved. The same id in another conversation is
+also preserved. A storage test interrupts the local clear and checks that
+recovery does not sweep a post appended after its original cut.
+
+The older linked-device clear format is still readable. Both linked devices
+need to understand the new batches to apply new clears. Clear requests sent
+to a separate identity still use the existing bounded watermark wire format.

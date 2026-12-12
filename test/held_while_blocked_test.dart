@@ -302,6 +302,20 @@ void main() {
     expect(await storage.loadMessageById(peer.hex, 'after-clear'), isNotNull);
   });
 
+  test('an observed clear erases only named blocked messages', () async {
+    await arrive('observed', seq: 1);
+    await arrive('outside-clear', seq: 2, sentAtMs: 1000);
+
+    await m.applyObservedMessageDeletions(peer, {'observed', 'missing'});
+
+    expect(await m.heldWhileBlocked(peer), 1);
+    expect(await storage.isMessageDeleted(peer.hex, 'missing'), isTrue);
+    await m.unblockContact(peer);
+    expect(await m.releaseHeldWhileBlocked(peer), 1);
+    expect(await storage.loadMessageById(peer.hex, 'observed'), isNull);
+    expect(await storage.loadMessageById(peer.hex, 'outside-clear'), isNotNull);
+  });
+
   test('deleting a chat also forgets messages held while blocked', () async {
     await arrive('before-delete');
     await m.deleteConversation(peer);

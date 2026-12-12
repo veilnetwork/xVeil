@@ -6,6 +6,7 @@ typedef PendingMessageDeletion = ({
   String conversationId,
   String messageId,
   bool mirrorPending,
+  bool observedClear,
   bool peerPending,
   String? contentId,
 });

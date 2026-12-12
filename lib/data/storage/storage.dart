@@ -839,12 +839,14 @@ abstract interface class Storage {
   /// (author, seq, watermark) so the caller ships it on the wire. Only the
   /// watermark travels — no cleared id/text (no oracle).
   ///
-  /// [atMs] is WHEN the clear happened, and it travels with the event: the
-  /// other devices apply minutes later and must bound by that moment, never by
-  /// their own clock, or they would sweep away everything that arrived in
-  /// between — messages sent AFTER the clear.
+  /// Exact linked-device erasures, including [observedHeldIds], are saved
+  /// with the local tombstones. Only the watermark is sent to the contact.
   Future<({String author, int seq, Map<String, int> watermark, int atMs})>
-  emitClearConversation(NodeId peer, String selfHex);
+  emitClearConversation(
+    NodeId peer,
+    String selfHex, {
+    Set<String> observedHeldIds = const {},
+  });
 
   /// Apply a clear event received from [author] for [peer]'s conversation: record
   /// the [watermark], scrub + tombstone every local message at/below it (keep
@@ -873,6 +875,16 @@ abstract interface class Storage {
     int? ownClearAtMs,
     bool fromOwnDevice = false,
   });
+
+  /// Erase precisely the ids observed by an authenticated linked device.
+  /// Tombstones also cover copies that have yet to arrive.
+  Future<void> applyObservedMessageDeletions(NodeId peer, Set<String> ids);
+
+  /// Retire the linked-device publication obligation for an admitted batch.
+  Future<void> completeObservedMessagePublication(
+    String conversationId,
+    List<String> ids,
+  );
 
   /// FORENSICALLY erase this whole space — every namespace (identity, contacts,
   /// messages, file blobs) — then scrub orphaned chunks, so the deleted

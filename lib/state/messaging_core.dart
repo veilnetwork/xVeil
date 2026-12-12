@@ -675,6 +675,12 @@ class MessagingService {
   Future<int> retryPendingMessageDeletions() =>
       _mutations.retryPendingDeletions();
 
+  Future<void> Function(NodeId peer, List<String> ids)?
+  publishObservedMessageDeletions;
+
+  Future<void> applyObservedMessageDeletions(NodeId peer, Set<String> ids) =>
+      _deviceMirror.applyObservedDeletions(peer, ids);
+
   /// Erase a message because one of this identity's other devices erased it.
   Future<void> applyMirroredDelete({
     required NodeId peer,
@@ -717,29 +723,6 @@ class MessagingService {
     body: body,
     customEmoji: customEmoji,
   );
-
-  /// Receives a conversation cleared HERE, for projection to the other devices.
-  void Function(
-    NodeId peer,
-    String author,
-    int seq,
-    Map<String, int> wm,
-    int atMs,
-  )?
-  get onConversationCleared => _deviceMirror.onConversationCleared;
-
-  set onConversationCleared(
-    void Function(
-      NodeId peer,
-      String author,
-      int seq,
-      Map<String, int> wm,
-      int atMs,
-    )?
-    callback,
-  ) {
-    _deviceMirror.onConversationCleared = callback;
-  }
 
   /// Empty a conversation because one of this identity's other devices did.
   Future<void> applyMirroredClear({

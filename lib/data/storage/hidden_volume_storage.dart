@@ -5327,6 +5327,7 @@ class HiddenVolumeStorage
         conversationId: conversation,
         messageId: id,
         mirrorPending: tomb['dm'] == true,
+        observedClear: tomb['dm'] == true && tomb['db'] == true,
         peerPending: tomb['dp'] == true,
         contentId: content,
       ),
@@ -5388,7 +5389,11 @@ class HiddenVolumeStorage
     if (hit == null) return;
     final tomb = Map<String, dynamic>.from(hit.tomb);
     var changed = false;
-    for (final field in [if (mirror) 'dm', if (peer) 'dp', if (serving) 'dc']) {
+    for (final field in [
+      if (mirror) ...['dm', 'db'],
+      if (peer) 'dp',
+      if (serving) 'dc',
+    ]) {
       if (tomb.containsKey(field)) {
         tomb.remove(field);
         changed = true;
@@ -5521,13 +5526,25 @@ class HiddenVolumeStorage
     Map<String, int>? upTo,
     int? upToMs,
     int? beforeLogId,
+    Set<String>? onlyIds,
+    bool notifyDevices = false,
     required List<String> blobNamesOut,
   }) async {
     final ops = <KvLogOp>[];
     final cleared = <String>{};
     final deletingKeys = <String>{};
     final candidateBlobIds = <String>{};
-    for (final m in await loadMessages(peer.hex)) {
+    final candidates = onlyIds == null
+        ? await loadMessages(peer.hex)
+        : await _serialized(() async {
+            await _foldCritical();
+            return [
+              for (final id in onlyIds)
+                if (_scanById[_msgKey(peer.hex, id)] case final Message row)
+                  row,
+            ];
+          });
+    for (final m in candidates) {
       // Bounded clear (applyRemoteClear): a remote clear only erases up to the
       // high-water it captured — KEEP anything newer (seq > watermark) that the
       // receiver has since received. A null upTo clears everything (local clear).
@@ -5563,6 +5580,7 @@ class HiddenVolumeStorage
               'op': 'del',
               'id': m.id,
               'c': peer.hex,
+              if (notifyDevices) ...{'dm': true, 'db': true},
               if (hit.message.author != null) 'au': hit.message.author,
               if (hit.message.seq != null) 'sq': hit.message.seq,
             }),
@@ -5593,14 +5611,125 @@ class HiddenVolumeStorage
     // messages' for a bounded (remote) clear, so a kept newer message keeps its
     // edit history.
     related.addAll(
-      await _voidEditRowsOps(peer.hex, targets: upTo == null ? null : cleared),
+      await _voidEditRowsOps(
+        peer.hex,
+        targets: upTo == null && onlyIds == null && beforeLogId == null
+            ? null
+            : cleared,
+      ),
     );
     // A resumed remote clear finds unfinished work from surviving message
     // heads. Retire related data first if the backend has to split the commit.
-    return beforeLogId == null
+    return beforeLogId == null && onlyIds == null
         ? (ops..addAll(related))
         : (related..addAll(ops));
   }
+
+  @override
+  Future<void> applyObservedMessageDeletions(NodeId peer, Set<String> ids) =>
+      _withMessageErasure(
+        () => _metadataSerialized(_pendingRemoteClearKey, (_) async {
+          await _resumeRemoteClear();
+          await _eraseObservedMessages(peer, ids);
+        }),
+      );
+
+  Future<void> _eraseObservedMessages(
+    NodeId peer,
+    Set<String> ids, {
+    bool notifyDevices = false,
+  }) async {
+    final pending = await _serialized(() async {
+      await _foldCritical();
+      return {
+        for (final id in ids)
+          if (!_scanDeletedKeys.contains(_msgKey(peer.hex, id)) &&
+              !_scanDeletedLegacyIds.contains(id))
+            id,
+      };
+    });
+    if (pending.isEmpty) {
+      if (_deleteScrubRecoveryNeeded) await scrubDeleted();
+      return;
+    }
+    final blobs = <String>[];
+    final ops = await _tombstoneAllOps(
+      peer,
+      onlyIds: pending,
+      notifyDevices: notifyDevices,
+      blobNamesOut: blobs,
+    );
+    if (ops.isNotEmpty) {
+      try {
+        await _commitBatched(ops);
+      } finally {
+        await _invalidateScanCache();
+      }
+    }
+    final complete = await _storeUnseenDeletionBatch(
+      peer,
+      pending,
+      notifyDevices: notifyDevices,
+    );
+    await _scrubRewrittenMessages();
+    await _deleteBlobFiles(blobs);
+    if (!complete) throw StateError('A cleared post arrived during erasure');
+  }
+
+  Future<bool> _storeUnseenDeletionBatch(
+    NodeId peer,
+    Iterable<String> ids, {
+    bool notifyDevices = false,
+  }) => _serialized(() async {
+    await _foldCritical();
+    final unseen = <Uint8List>[];
+    var complete = true;
+    for (final id in ids) {
+      final key = _msgKey(peer.hex, id);
+      if (_scanDeletedKeys.contains(key) || _scanDeletedLegacyIds.contains(id)) {
+        continue;
+      }
+      if (_scanById.containsKey(key)) {
+        // A post raced the capture. A body-less tombstone alone would hide
+        // its plaintext. Leave the journal (or local intent) to retry it.
+        complete = false;
+        continue;
+      }
+      unseen.add(_sk(jsonEncode({
+        'op': 'del',
+        'c': peer.hex,
+        'id': id,
+        if (notifyDevices) ...{'dm': true, 'db': true},
+      })));
+    }
+    if (unseen.isNotEmpty) await _commitPositionedMessageBatch(unseen);
+    return complete;
+  });
+
+  @override
+  Future<void> completeObservedMessagePublication(
+    String conversationId,
+    List<String> ids,
+  ) => _serialized(() async {
+    await _foldCritical();
+    final ops = <AppendLogOp>[];
+    final updates = <(AppendLogOp, Map<String, dynamic>)>[];
+    for (final id in ids) {
+      final hit = _scanPendingDeletions[_msgKey(conversationId, id)];
+      if (hit == null || !hit.pending.mirrorPending) continue;
+      final tomb = Map<String, dynamic>.of(hit.tomb)
+        ..remove('dm')
+        ..remove('db');
+      final op = AppendLogOp(hit.namespace, hit.logId, _sk(jsonEncode(tomb)));
+      ops.add(op);
+      updates.add((op, tomb));
+    }
+    if (ops.isEmpty) return;
+    await _as.commit(ops);
+    for (final (op, tomb) in updates) {
+      _foldPendingDeletion(tomb, op.namespace, op.logId);
+    }
+  });
 
   @override
   Future<void> removeConversation(NodeId peer) => _trackLogWrite(
@@ -5790,66 +5919,41 @@ class HiddenVolumeStorage
 
   @override
   Future<({String author, int seq, Map<String, int> watermark, int atMs})>
-  emitClearConversation(NodeId peer, String selfHex) => _withConvSequence(
+  emitClearConversation(
+    NodeId peer,
+    String selfHex, {
+    Set<String> observedHeldIds = const {},
+  }) => _withConvSequence(
     peer.hex,
     selfHex,
-    () => _withMessageErasure(() => _emitClearConversation(peer, selfHex)),
+    () => _withMessageErasure(
+      () => _metadataSerialized(_pendingRemoteClearKey, (_) async {
+        await _resumeRemoteClear();
+        final conv = peer.hex;
+        final at = DateTime.now().millisecondsSinceEpoch;
+        final wm = (await conversationSync(conv)).highWater;
+        final seq = await _nextConvSeq(conv, selfHex);
+        final pending = _sk(jsonEncode({
+          'before': await _nextLogId(),
+          'event': {
+            'k': EventKind.clear.index,
+            'c': conv,
+            'au': selfHex,
+            'sq': seq,
+            't': at,
+            'wm': wm,
+            'observed': true,
+          },
+          if (observedHeldIds.isNotEmpty) 'held': observedHeldIds.toList(),
+        }));
+        await _as.commit([
+          PutOp(Ns.settings, _sk(_pendingRemoteClearKey), pending),
+        ]);
+        await _finishRemoteClear(pending);
+        return (author: selfHex, seq: seq, watermark: wm, atMs: at);
+      }),
+    ),
   );
-
-  Future<({String author, int seq, Map<String, int> watermark, int atMs})>
-  _emitClearConversation(NodeId peer, String selfHex) async {
-    // Clear locally AND record a propagatable + replayable clear EVENT: a
-    // per-author seq WATERMARK (= the current contiguous high-water) under
-    // [selfHex]'s next seq. The per-message scrub + tombstone still runs (forensic
-    // erasure + immediate local hide); the watermark is what brings ANOTHER device
-    // (the peer, or — once multi-device lands — the author's own) to the same
-    // emptied state on replay, and suppresses an in-flight message that belongs
-    // before the clear. Returns the event so the caller ships it on the wire.
-    final conv = peer.hex;
-    // The moment of THIS clear, which travels with it to the other devices —
-    // they apply minutes later and must bound by when it happened, not by when
-    // they got round to it.
-    final at = DateTime.now().millisecondsSinceEpoch;
-    final sync = await conversationSync(conv);
-    final wm = Map<String, int>.from(sync.highWater);
-    final blobNames = <String>[];
-    final tombstones = // all current (== <= wm)
-    await _tombstoneAllOps(
-      peer,
-      blobNamesOut: blobNames,
-    );
-    final seq = await _nextConvSeq(conv, selfHex);
-    await _commitAtNextMessageLogId(
-      (namespace, logId) => [
-        AppendLogOp(
-          namespace,
-          logId,
-          // ONLY the watermark travels/persists — never a cleared id or text.
-          _sk(
-            jsonEncode({
-              'k': EventKind.clear.index,
-              'c': conv,
-              'au': selfHex,
-              'sq': seq,
-              't': at,
-              // Ours by construction, and it matters even on the device that
-              // pressed the button: a sibling's mirror of a message from before
-              // this clear is still in flight and would otherwise land here
-              // afterwards.
-              'ownAt': at,
-              'wm': wm,
-            }),
-          ),
-        ),
-        PutOp(Ns.settings, _sk('conv_seq:$conv:$selfHex'), _sk('${seq + 1}')),
-      ],
-    );
-    if (tombstones.isNotEmpty) await _commitBatched(tombstones);
-    await _scrubRewrittenMessages();
-    await _deleteBlobFiles(blobNames);
-    await _patchCache(() {}); // refold → watermark + tombstones land
-    return (author: selfHex, seq: seq, watermark: wm, atMs: at);
-  }
 
   @override
   Future<void> applyRemoteClear(
@@ -5899,18 +6003,29 @@ class HiddenVolumeStorage
       throw const FormatException('Invalid pending remote clear');
     }
     final peer = NodeId.fromHex(event['c'] as String);
+    final observed = event['observed'] == true;
+    final notifyDevices = observed && event['au'] != peer.hex;
     final blobNames = <String>[];
     final ops = await _tombstoneAllOps(
       peer,
-      upTo: Map<String, int>.from(event['wm'] as Map),
-      upToMs: event['ownAt'] as int?,
+      upTo: observed ? null : Map<String, int>.from(event['wm'] as Map),
+      upToMs: observed ? null : event['ownAt'] as int?,
       beforeLogId: before,
+      notifyDevices: notifyDevices,
       blobNamesOut: blobNames,
     );
     try {
       if (ops.isNotEmpty) await _commitBatched(ops);
     } finally {
       await _invalidateScanCache();
+    }
+    final held = pending['held'];
+    if (observed && held is List) {
+      await _eraseObservedMessages(
+        peer,
+        held.cast<String>().toSet(),
+        notifyDevices: notifyDevices,
+      );
     }
     await scrubDeleted();
     await _deleteBlobFiles(blobNames);
@@ -5920,6 +6035,12 @@ class HiddenVolumeStorage
     await _commitAtNextMessageLogId(
       (namespace, logId) => [
         AppendLogOp(namespace, logId, payload),
+        if (observed)
+          PutOp(
+            Ns.settings,
+            _sk('conv_seq:${peer.hex}:${event['au']}'),
+            _sk('${(event['sq'] as int) + 1}'),
+          ),
         DeleteOp(Ns.settings, _sk(_pendingRemoteClearKey)),
       ],
     );
@@ -9432,6 +9553,9 @@ class HiddenVolumeStorage
       // folded LATER (out-of-order arrival after the clear) are caught by the
       // born-clear guard in the post arm below — together they converge.
       if (m['k'] == EventKind.clear.index) {
+        // A local observed clear retains this slot for peer reconciliation.
+        // Its exact tombstones are the only local suppression evidence.
+        if (m['observed'] == true) continue;
         final c = m['c'] as String?;
         final wmRaw = m['wm'];
         if (c != null && wmRaw is Map) {

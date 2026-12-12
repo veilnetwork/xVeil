@@ -68,19 +68,8 @@ enum DeviceSyncKind {
   /// than one row per keystroke of regret.
   msgEdit,
 
-  /// A whole conversation CLEARED, keyed by the peer hex.
-  ///
-  /// Not a list of [msgGone] events: a clear is a WATERMARK, and the watermark
-  /// is the half that a per-message erasure cannot do — it stops a message from
-  /// before the clear reappearing when it finally arrives, which on a device
-  /// group running minutes behind is the ordinary case, not the exotic one.
-  ///
-  /// Keyed by the conversation rather than by the clear, so clearing twice
-  /// keeps one row and the later clear subsumes the earlier.
-  ///
-  /// The storage comment on `emitClearConversation` and the wire handler for a
-  /// peer's clear both already said this belonged here "once multi-device
-  /// lands". It landed; this is the sentence being finished.
+  /// Legacy linked-device conversation clear with a calendar cutoff, keyed by
+  /// peer hex. New clears publish batches of exact message ids.
   convClear,
 
   /// A conversation read-watermark (peer + ts).
@@ -197,7 +186,11 @@ enum DeviceSyncKind {
   readPosition,
 
   /// A group read position scoped to one validated author chain.
-  groupReadPosition;
+  groupReadPosition,
+
+  /// Exact message ids erased together in one conversation on a linked device.
+  /// Different chunks and concurrent clears accumulate independently.
+  msgGoneBatch;
 
   static DeviceSyncKind? fromName(String? n) {
     for (final k in values) {
@@ -392,6 +385,50 @@ String? deviceMessageDeletionPeer(DeviceSyncEvent event) {
       : null;
 }
 
+const deviceMessageDeletionBatchLimit = 64;
+const deviceMessageDeletionBatchIdLimit = 512;
+
+String _deletionBatchKey(String peer, List<String> ids) =>
+    NodeId(blake3Hash(utf8.encode(jsonEncode([peer, ids])))).hex;
+
+DeviceSyncEvent messageDeletionBatch(String peer, List<String> ids, int atMs) {
+  final sorted = List<String>.of(ids)..sort();
+  return DeviceSyncEvent(
+    kind: DeviceSyncKind.msgGoneBatch,
+    key: _deletionBatchKey(peer, sorted),
+    tsMs: atMs,
+    payload: {'peer': peer, 'ids': sorted},
+  );
+}
+
+({String peer, Set<String> ids})? deviceMessageDeletionBatch(
+  DeviceSyncEvent event,
+) {
+  if (event.kind != DeviceSyncKind.msgGoneBatch) return null;
+  final peer = event.payload['peer'];
+  final ids = event.payload['ids'];
+  if (peer is! String ||
+      !_deviceMessagePeerPattern.hasMatch(peer) ||
+      peer != peer.toLowerCase() ||
+      ids is! List ||
+      ids.isEmpty ||
+      ids.length > deviceMessageDeletionBatchLimit) {
+    return null;
+  }
+  final ordered = <String>[];
+  for (final id in ids) {
+    if (id is! String ||
+        id.isEmpty ||
+        id.length > deviceMessageDeletionBatchIdLimit ||
+        (ordered.isNotEmpty && ordered.last.compareTo(id) >= 0)) {
+      return null;
+    }
+    ordered.add(id);
+  }
+  if (event.key != _deletionBatchKey(peer, ordered)) return null;
+  return (peer: peer, ids: ordered.toSet());
+}
+
 ({String peer, String body, int? revision})? deviceMessageEdit(
   DeviceSyncEvent event,
 ) {
@@ -497,6 +534,11 @@ bool _newer(DeviceSyncEvent a, DeviceSyncEvent b) {
   if (a.kind == DeviceSyncKind.msgGone && b.kind == a.kind) {
     final first = deviceMessageDeletionPeer(a);
     final second = deviceMessageDeletionPeer(b);
+    if ((first == null) != (second == null)) return first != null;
+  }
+  if (a.kind == DeviceSyncKind.msgGoneBatch && b.kind == a.kind) {
+    final first = deviceMessageDeletionBatch(a);
+    final second = deviceMessageDeletionBatch(b);
     if ((first == null) != (second == null)) return first != null;
   }
   if (a.kind == DeviceSyncKind.callLog && b.kind == a.kind) {
@@ -609,6 +651,7 @@ bool deviceSyncEffectiveAt(DeviceSyncEvent event, int nowMs) =>
     deviceReadPosition(event) != null ||
     deviceGroupReadPosition(event) != null ||
     deviceMessageDeletionPeer(event) != null ||
+    deviceMessageDeletionBatch(event) != null ||
     deviceMessageEdit(event)?.revision != null;
 
 /// The rules a LIVE applier needs, which a re-fold of the whole log gets for

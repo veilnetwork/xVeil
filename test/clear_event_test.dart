@@ -693,6 +693,31 @@ void main() {
       ),
     );
 
+    test(
+      'an interrupted local clear resumes at its original storage cut',
+      () async {
+        await incoming(1, 'visible at clear');
+        raw.refuseTombstone = true;
+        await expectLater(
+          s.emitClearConversation(conv, selfHex, observedHeldIds: {'held-id'}),
+          throwsStateError,
+        );
+        await incoming(2, 'came after clear');
+        await s.close();
+        expect(await s.open(password: 'p'), isTrue);
+        expect((await s.loadMessages(conv.hex)).map((row) => row.id), ['m2']);
+        expect(await s.deletedMessageIds(conv.hex), {'m1', 'held-id'});
+        expect(
+          raw.rows.map((row) => row['b']),
+          isNot(contains('visible at clear')),
+        );
+        expect(
+          (await s.pendingMessageDeletions()).map((row) => row.observedClear),
+          everyElement(isTrue),
+        );
+      },
+    );
+
     for (final reopen in [false, true]) {
       test(
         'interrupted peer clear finishes deleting the stored body (reopen=$reopen)',

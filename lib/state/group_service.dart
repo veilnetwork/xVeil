@@ -25260,6 +25260,7 @@ class GroupService implements ArchiveGroups {
             DeviceSyncKind.msgMirror ||
             DeviceSyncKind.msgStatus ||
             DeviceSyncKind.msgGone ||
+            DeviceSyncKind.msgGoneBatch ||
             DeviceSyncKind.msgEdit ||
             DeviceSyncKind.convClear ||
             DeviceSyncKind.readMark ||

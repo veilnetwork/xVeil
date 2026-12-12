@@ -1057,6 +1057,22 @@ class _MessagingContacts {
     _owner._signal();
   });
 
+  Future<Set<String>> observedHeldIds(NodeId peer) => _withHeldQueue(
+    peer,
+    () async => {for (final row in await _loadHeld(peer)) row.id},
+  );
+
+  Future<void> discardObservedHeld(NodeId peer, Set<String> ids) async {
+    if (ids.isEmpty) return;
+    await _withHeldQueue(peer, () async {
+      final held = await _loadHeld(peer);
+      final remaining = held.where((row) => !ids.contains(row.id)).toList();
+      if (remaining.length == held.length) return;
+      await _saveHeld(peer, remaining);
+      _owner._signal();
+    });
+  }
+
   /// A sibling's clear may arrive after newer blocked messages. Keep those
   /// received after the clear; old queue rows had no receipt time and cannot
   /// be shown safely once that history has been cleared.

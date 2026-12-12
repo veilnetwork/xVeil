@@ -537,31 +537,23 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
     });
   };
 
-  // The whole conversation emptied. One row per conversation, not per message:
-  // the watermark IS the event, and it is what a later-arriving mirror of a
-  // message from before the clear is measured against.
   // A GROUP clear request the person has to answer joins the same list as the
   // 1:1 ones, and the "yes" from that list comes back here — the messages it
   // is about live in this service, not in the conversation store.
   service.rememberClearRequest = messaging.rememberClearRequest;
   messaging.onGroupClearAccepted = service.applyPendingGroupClear;
 
-  messaging.onConversationCleared = (peer, author, seq, watermark, atMs) {
-    if (peer == service.selfId) return;
-    tasks.start(() async {
-      if (await service.isMyDevice(peer)) return;
-      await service.postDeviceEvent(
-        DeviceSyncEvent(
-          kind: DeviceSyncKind.convClear,
-          key: peer.hex,
-          // The clear's OWN moment, not the post's: the devices that apply it
-          // are minutes behind, and they bound what they erase by this.
-          tsMs: atMs,
-          payload: {'au': author, 'sq': seq, 'wm': watermark},
-        ),
-      );
-    });
-  };
+  messaging.publishObservedMessageDeletions = (peer, ids) => tasks.runRequired(
+    () async {
+      if (peer == service.selfId || await service.isMyDevice(peer)) return;
+      if (await service.deviceGroupIdHex() == null) return;
+      if (!await service.postDeviceEvent(
+        messageDeletionBatch(peer.hex, ids, wallClock().millisecondsSinceEpoch),
+      )) {
+        throw StateError('Could not persist the conversation erasures');
+      }
+    },
+  );
 
   // Multi-device mirror apply: idempotent, content bytes remain opt-in.
   //
@@ -692,6 +684,16 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
   /// A deletion is durable even when its post has never reached this device.
   /// Replaying an already known tombstone changes nothing.
   Future<void> applyGoneEvent(DeviceSyncEvent event) => tasks.run(() async {
+    final batch = deviceMessageDeletionBatch(event);
+    if (batch != null) {
+      if (batch.peer != service.selfId.hex) {
+        await messaging.applyObservedMessageDeletions(
+          NodeId.fromHex(batch.peer),
+          batch.ids,
+        );
+      }
+      return;
+    }
     final peerHex = deviceMessageDeletionPeer(event);
     if (peerHex == null || peerHex == service.selfId.hex) return;
     await messaging.applyMirroredDelete(
@@ -760,18 +762,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
     ref.read(deviceSyncAppliersProvider).register(applyMirrorEvent),
   );
 
-  final deviceMirror = service.deviceIncoming.listen((message) {
-    final event = DeviceSyncEvent.fromBody(message.body);
-    if (event == null) return;
-    unawaited(
-      applyMirrorEvent(event, attachmentThumb: message.attachment?.dataB64),
-    );
-    unawaited(applyStatusEvent(event));
-    unawaited(applyGoneEvent(event));
-    unawaited(applyEditEvent(event));
-    unawaited(applyClearEvent(event));
-  });
-  tasks.start(() async {
+  Future<void> replayDeviceMessages() async {
     final folded = await service.deviceSyncState();
     bool erased(DeviceSyncEvent event) {
       final gone = folded[(DeviceSyncKind.msgGone, event.key)];
@@ -811,9 +802,37 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
     for (final event in folded.values) {
       await applyClearEvent(event);
     }
+  }
+
+  Timer? replayRetry;
+  void retryDeviceMessages(Object error) {
+    if (tasks.isClosed || replayRetry != null) return;
+    devLog(() => 'xVeil[devices]: retrying journal projection: $error');
+    // The verified journal owns retries. Do not retain parsed clear batches
+    // or other payloads in a second queue while storage is unavailable.
+    replayRetry = Timer(const Duration(seconds: 5), () {
+      replayRetry = null;
+      unawaited(
+        tasks.run(replayDeviceMessages).catchError(retryDeviceMessages),
+      );
+    });
+  }
+
+  final deviceMirror = service.deviceIncoming.listen((message) {
+    final event = DeviceSyncEvent.fromBody(message.body);
+    if (event == null) return;
+    unawaited(
+      applyMirrorEvent(event, attachmentThumb: message.attachment?.dataB64),
+    );
+    unawaited(applyStatusEvent(event));
+    unawaited(applyGoneEvent(event).catchError(retryDeviceMessages));
+    unawaited(applyEditEvent(event));
+    unawaited(applyClearEvent(event));
   });
+  unawaited(tasks.run(replayDeviceMessages).catchError(retryDeviceMessages));
   final closeBindings = messaging.registerShutdownTask(() async {
     _detachGroupBindings(messaging, service);
+    replayRetry?.cancel();
     ownDevicePull.cancel();
     service.beginShutdown();
     final pending = tasks.close();
@@ -1038,7 +1057,7 @@ void _detachGroupBindings(MessagingService messaging, GroupService service) {
   messaging.onMessageStatusChanged = null;
   messaging.onMessageDeleted = null;
   messaging.onMessageEdited = null;
-  messaging.onConversationCleared = null;
+  messaging.publishObservedMessageDeletions = null;
   messaging.selfIdentityHex = null;
   messaging.myOtherDevices = null;
   messaging.onGroupClearAccepted = null;

@@ -134,6 +134,147 @@ void main() {
     skip: gate.skip,
   );
 
+  test('a linked clear survives restart and ignores opposite clocks', () async {
+    const decade = Duration(days: 3650);
+    var sourceOffset = Duration.zero, siblingOffset = Duration.zero;
+    final fleet = await E2eFleet.start(
+      gate: gate,
+      labels: const ['A', 'B', 'C'],
+      wallClocks: {
+        'A': () => DateTime.now().add(sourceOffset),
+        'B': () => DateTime.now().add(siblingOffset),
+      },
+    );
+    addTearDown(fleet.dispose);
+    final a = fleet.a, b = fleet.b, c = fleet.c;
+    await fleet.linkDevice(master: a, target: b);
+    await fleet.introduce(a, c);
+    final peer = c.identityNodeId;
+    final otherConversation = NodeId(Uint8List(32));
+    final siblingIdentity = b.identityNodeId;
+    final siblingDevice = b.deviceNodeId;
+    final sourceDevice = a.deviceNodeId;
+    final now = DateTime.now();
+    Message message(String id, NodeId conversation, DateTime date, int seq) =>
+        Message(
+          id: id,
+          conversationId: conversation.hex,
+          direction: MessageDirection.incoming,
+          body: 'clear fixture $id',
+          timestamp: date,
+          status: MessageStatus.delivered,
+          author: conversation.hex,
+          seq: seq,
+          readSequencePortable: true,
+        );
+    const old = 'clear-observed-post';
+    const unseen = 'clear-not-yet-mirrored';
+    const next = 'clear-arrived-during-outage';
+    await a.storage.appendMessage(message(old, peer, now, 4));
+    await a.storage.appendMessage(message(unseen, peer, now.add(decade), 5));
+    await b.storage.appendMessage(message(old, peer, now.add(decade), 4));
+    await b.storage.appendMessage(message(old, otherConversation, now, 4));
+    await b.stop();
+    await c.stop();
+    final visible = (await a.storage.loadMessages(
+      peer.hex,
+    )).map((row) => row.id).toSet();
+
+    sourceOffset = decade;
+    var failed = false;
+    a.messaging.publishObservedMessageDeletions = (_, _) async {
+      failed = true;
+      throw StateError('fixture own-device journal refusal');
+    };
+    await a.messaging.clearConversation(peer);
+    await a.messaging.retryPendingMessageDeletions();
+    expect(failed, isTrue);
+    expect(await a.storage.loadMessages(peer.hex), isEmpty);
+    expect(
+      (await a.storage.pendingMessageDeletions())
+          .where((row) => row.observedClear)
+          .map((row) => row.messageId),
+      unorderedEquals(visible),
+    );
+    await a.restart();
+    final sourceGroups = a.groups!;
+    final gid = NodeId.fromHex((await sourceGroups.deviceGroupIdHex())!);
+    await waitUntil(() async {
+      final events = await sourceGroups.deviceSyncState();
+      return events.values
+          .map(deviceMessageDeletionBatch)
+          .whereType<({String peer, Set<String> ids})>()
+          .any((batch) => batch.ids.containsAll([old, unseen]));
+    }, what: 'the source restart publishes the pending exact clear');
+    expect(await sourceGroups.compactStateLogs(gid), isNotNull);
+    final snapshot = sourceGroups.snapshotJson(
+      (await sourceGroups.load(gid))!,
+      ownDevice: true,
+      recipient: siblingDevice,
+    );
+    final saved = HiddenVolumeStorage.async(
+      workerSpaceOpener('${b.dir.path}/store.hv'),
+    );
+    expect(await saved.open(password: b.password), isTrue);
+    try {
+      // The recipient already holds a different ID at a lower sender sequence
+      // and an earlier calendar date when it eventually sees the clear.
+      await saved.appendMessage(message(next, peer, now.subtract(decade), 2));
+      final toml = (await saved.loadNodeConfig())!;
+      final identity = EmbeddedNode.signMessage(toml, Uint8List(0));
+      final groups = GroupService(
+        saved,
+        NativeGroupSigner(
+          identityToml: toml,
+          selfId: siblingIdentity,
+          selfPubKey: identity.publicKey,
+        ),
+      )..myDevice = siblingDevice;
+      try {
+        expect(
+          await groups.ingestSnapshot(
+            snapshot,
+            fromOwnDevice: true,
+            sender: sourceDevice,
+          ),
+          isTrue,
+        );
+        expect(await saved.isMessageDeleted(peer.hex, old), isFalse);
+      } finally {
+        await groups.dispose();
+      }
+    } finally {
+      await saved.close();
+    }
+    await a.stop();
+    siblingOffset = -decade;
+    await b.start();
+    await waitUntil(
+      () async =>
+          await b.storage.isMessageDeleted(peer.hex, old) &&
+          await b.storage.isMessageDeleted(peer.hex, unseen),
+      what: 'the sibling replays persisted clear without either source online',
+    );
+    expect((await b.storage.loadMessages(peer.hex)).map((row) => row.id), [
+      next,
+    ]);
+    expect(
+      await b.storage.loadMessageById(otherConversation.hex, old),
+      isNotNull,
+    );
+    expect(
+      await b.messaging.applyMirroredMessage(
+        peer: peer,
+        msgId: unseen,
+        direction: MessageDirection.incoming,
+        body: 'late mirror after clear',
+        tsMs: now.millisecondsSinceEpoch,
+      ),
+      isFalse,
+    );
+    E2eLog.line('COLD_OBSERVED_CLEAR_CLOCK_PASS');
+  }, skip: gate.skip);
+
   test('local unsend survives journal refusal and source restart', () async {
     final fleet = await E2eFleet.start(
       gate: gate,

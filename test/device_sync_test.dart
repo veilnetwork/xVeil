@@ -145,6 +145,26 @@ void main() {
     expect(state[(erased.kind, erased.key)], same(erased));
   });
 
+  test('clear batches accumulate only exact, conversation-scoped ids', () {
+    final peer = 'ca' * 32;
+    final future = const Duration(days: 3650).inMilliseconds;
+    final first = messageDeletionBatch(peer, ['z', 'a'], future);
+    final second = messageDeletionBatch(peer, ['b'], -future);
+    final bad = ev(DeviceSyncKind.msgGoneBatch, first.key, future + 1, {
+      'peer': peer,
+      'ids': ['a', 'other'],
+    });
+    expect(deviceSyncEffectiveAt(first, 0), isTrue);
+    expect(deviceSyncEffectiveAt(second, 0), isTrue);
+    expect(deviceSyncEffectiveAt(bad, 0), isFalse);
+    expect(deviceMessageDeletionBatch(first)?.ids, {'a', 'z'});
+    expect(messageDeletionBatch(peer, ['a', 'z'], -future).key, first.key);
+    expect(
+      foldDeviceSync([first, second, bad]).values,
+      unorderedEquals([first, second]),
+    );
+  });
+
   test('fold keeps the newest event per (kind, key), order-independent', () {
     final a1 = ev(DeviceSyncKind.readMark, 'peer-a', 10, {'wm': 10});
     final a2 = ev(DeviceSyncKind.readMark, 'peer-a', 20, {'wm': 20});

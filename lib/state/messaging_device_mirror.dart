@@ -352,18 +352,6 @@ class _MessagingDeviceMirror {
   )?
   onMessageEdited;
 
-  /// Fires when a whole conversation is cleared HERE. Carries the clear EVENT,
-  /// because a clear is not a list of erasures — it is a watermark, and the
-  /// watermark is what stops a message from before it reappearing afterwards.
-  void Function(
-    NodeId peer,
-    String author,
-    int seq,
-    Map<String, int> watermark,
-    int atMs,
-  )?
-  onConversationCleared;
-
   /// Lets the device bridge offer an additional authenticated content source.
   Future<void> Function(String contentId)? deviceContentPull;
 
@@ -447,6 +435,23 @@ class _MessagingDeviceMirror {
     } catch (e) {
       devLog(() => 'xVeil[devices]: mirrored delete of $msgId failed: $e');
     }
+  }
+
+  Future<void> applyObservedDeletions(NodeId peer, Set<String> ids) async {
+    if (_owner._disposed) return;
+    final binding = _owner.groupBindingsOwner;
+    await _serializeMirrors(
+      [for (final id in ids) (peer.hex, id)],
+      () => _erasureWrites.runRequired(() async {
+        if (_owner._disposed ||
+            !identical(binding, _owner.groupBindingsOwner)) {
+          throw const DeviceSyncApplyDeferred();
+        }
+        await _owner._storage.applyObservedMessageDeletions(peer, ids);
+        await _owner._contacts.discardObservedHeld(peer, ids);
+        _owner._signal();
+      }),
+    );
   }
 
   /// Replace a message's text because one of my other devices replaced it.
@@ -570,6 +575,29 @@ class _MessagingDeviceMirror {
   // (conversation, message) key. Failure releases the next retry too.
   final _mirrorApplyTails = <(String, String), Future<void>>{};
 
+  Future<T> _serializeMirrors<T>(
+    List<(String, String)> keys,
+    FutureOr<T> Function() work,
+  ) {
+    final waiting = {
+      for (final key in keys)
+        if (_mirrorApplyTails[key] case final Future<void> previous) previous,
+    };
+    final result = Future.wait(waiting).then((_) => work());
+    late final Future<void> settled;
+    settled = result.then<void>((_) {}, onError: (_) {}).whenComplete(() {
+      for (final key in keys) {
+        if (identical(_mirrorApplyTails[key], settled)) {
+          _mirrorApplyTails.remove(key);
+        }
+      }
+    });
+    for (final key in keys) {
+      _mirrorApplyTails[key] = settled;
+    }
+    return result;
+  }
+
   Future<bool> applyMessage({
     PreparedMessageAppender? appendPrepared,
     PreparedOrderingAdopter? adoptPrepared,
@@ -597,9 +625,7 @@ class _MessagingDeviceMirror {
     if (_owner._disposed) return Future<bool>.value(false);
     // Keep the admission's owner, not the one present after a queued write.
     final binding = _owner.groupBindingsOwner;
-    final key = (peer.hex, msgId);
-    final previous = _mirrorApplyTails[key] ?? Future<void>.value();
-    final result = previous.then<bool>((_) {
+    return _serializeMirrors<bool>([(peer.hex, msgId)], () {
       if (_owner._disposed || !identical(binding, _owner.groupBindingsOwner)) {
         return false;
       }
@@ -627,14 +653,6 @@ class _MessagingDeviceMirror {
         customEmoji: customEmoji,
       );
     });
-    late final Future<void> settled;
-    settled = result.then<void>((_) {}, onError: (_) {}).whenComplete(() {
-      if (identical(_mirrorApplyTails[key], settled)) {
-        _mirrorApplyTails.remove(key);
-      }
-    });
-    _mirrorApplyTails[key] = settled;
-    return result;
   }
 
   Future<bool> _applyMessage({
