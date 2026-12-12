@@ -16842,6 +16842,9 @@ void main() {
       );
       await checkpoint(old);
       expect(await second.adoptDeviceGroup(old), isTrue);
+      final beforeSeal = await device(bob, base - decade);
+      await share(first, beforeSeal, old);
+      expect(await beforeSeal.adoptDeviceGroup(old), isTrue);
       await seal(first);
       await seal(second);
       await share(second, first, old);
@@ -16849,9 +16852,25 @@ void main() {
       await share(first, oldCopy, old);
       expect(await oldCopy.adoptDeviceGroup(old), isTrue);
       final causal = (await first.prepareDraftCausalDeviceGroup(sovereign))!;
-      await share(first, second, causal);
+      final offered = first.snapshotJson((await first.load(causal))!);
+      expect(
+        await beforeSeal.receiveGroupFrame(owner, offered, fromStranger: true),
+        isFalse,
+        reason:
+            'receiving an owner-signed successor does not replace local consent',
+      );
+      expect(await beforeSeal.deviceGroupIdHex(), old.hex);
+      await share(first, beforeSeal, old);
+      expect(
+        await beforeSeal.receiveGroupFrame(owner, offered, fromStranger: true),
+        isTrue,
+        reason: 'retry can use the recovered receipts from the original device',
+      );
+      expect(await beforeSeal.deviceGroupIdHex(), causal.hex);
       expect(await first.adoptDeviceGroup(causal), isTrue);
-      expect(await second.adoptDeviceGroup(causal), isTrue);
+      expect(await second.receiveGroupFrame(owner, offered), isTrue);
+      expect(await second.deviceGroupIdHex(), causal.hex);
+      expect(await second.receiveGroupFrame(owner, offered), isTrue);
       expect(await first.postPresentationSetting('locale', 'fr'), isTrue);
       await checkpoint(causal);
 

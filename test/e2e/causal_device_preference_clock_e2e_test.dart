@@ -156,22 +156,11 @@ void main() {
       offset = Duration.zero;
 
       expect(await a.adoptDeviceGroup(candidate), isTrue);
-      final token = (await a.createDeviceLinkToken(
-        fleet.a.stack.myInvite,
-        sourceDevice: (await fleet.a.deviceLinkInvite()).nodeId,
-      ))!;
-      expect(
-        await b.prepareDeviceAdoption(
-          token,
-          myDevice: (await fleet.b.deviceLinkInvite()).nodeId,
-        ),
-        isTrue,
-      );
       expect(await a.broadcast(candidate, reseed: true), greaterThan(0));
       await waitUntil(
         () async => await b.deviceGroupIdHex() == candidate.hex,
         what:
-            'B adopts the authenticated v4 snapshot over the native transport',
+            'B adopts the signed successor that matches its own durable seals',
       );
       await waitUntil(() async {
         final winner = (await a.devicePreferenceCausalState('locale')).winner;

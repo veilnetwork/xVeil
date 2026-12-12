@@ -219,3 +219,26 @@ seal even when that writer has no archived source journal.
 After re-admission it retries a delayed ordinary edit from the old tenure,
 filters a local copy out of outgoing snapshots, and accepts a fresh edit by
 the same writer carrying its new signed grant.
+
+### Accept a successor on an already linked device
+
+A paired device can deliver a signed successor of the current journal over
+the existing group snapshot transport. The receiver checks the same
+sovereign key and signed membership cut, the authoritative source
+checkpoint and copied target frontier for each preference, and a durable
+compatibility seal signed by its own physical key. It checks both journals
+under their mutation locks before switching the active pointer. An
+incomplete snapshot stays inert and can be retried after its predecessor
+evidence arrives. First-time linking still uses the explicit ceremony.
+
+The native stand receives the successor without a second link token, then
+replays a queued locale edit with its display date. Both devices converge
+through the regular settings bridge at every tested offset, through
+opposing adjustments of up to ten years. The service regression also
+restores the receiver from before its seal, refuses the same signed
+snapshot, and succeeds after receiving its original signed receipt.
+
+This receive path is exercised with the existing causal-settings opt-in.
+A production transition still needs to initiate the owner-authorized cut,
+collect receipts, and safely carry other changes made in the predecessor
+while the devices are switching.

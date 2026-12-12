@@ -17604,6 +17604,8 @@ class GroupService implements ArchiveGroups {
     PendingSpaceInvite? acceptedInvite;
     SpaceJoinOutboxEntry? acceptedJoinRequest;
     final manifest = SpaceManifest.fromJson(decoded?['m']);
+    final successor = await _tryDevicePreferenceSuccessor(peer, json, manifest);
+    if (successor != null) return successor;
     if (manifest != null &&
         manifest.isSpace &&
         await load(manifest.groupId) == null) {
@@ -19229,17 +19231,31 @@ class GroupService implements ArchiveGroups {
     if (adoptedDelta != null) return adoptedDelta;
     bundleJson = await _restoreOmittedManifest(bundleJson);
     String? gidHex;
+    SpaceManifest? manifest;
     try {
       final d = jsonDecode(bundleJson);
       final m = d is Map ? d['m'] : null;
       final gid = m is Map ? m['gid'] : null;
-      if (gid is String && gid.isNotEmpty) gidHex = gid;
+      if (gid is String && gid.isNotEmpty) {
+        gidHex = gid;
+        if (debugCausalDeviceGroups &&
+            m is Map &&
+            m['v'] == SpaceManifest.causalDeviceVersion) {
+          manifest = SpaceManifest.fromJson(m);
+        }
+      }
     } catch (_) {
       /* malformed → drop below */
     }
     if (gidHex == null) return false;
     final pending = await _tryPendingDeviceSnapshot(peer, bundleJson);
     if (pending != null) return pending;
+    final successor = await _tryDevicePreferenceSuccessor(
+      peer,
+      bundleJson,
+      manifest,
+    );
+    if (successor != null) return successor;
     if (!await allowStrangerGroupSync(peer, gidHex)) {
       devLog(() => 'xVeil[groups]: stranger snapshot DENIED — drop');
       return false;
@@ -19275,6 +19291,33 @@ class GroupService implements ArchiveGroups {
   bool _isPendingSource(DeviceLinkToken pending, NodeId peer) =>
       peer == pending.source ||
       (pending.sourceDevice != null && peer == pending.sourceDevice);
+
+  /// A device that sealed a preference cut has already consented to a
+  /// successor of its existing journal. A paired snapshot can finish that
+  /// transition without creating a second link ceremony.
+  Future<bool?> _tryDevicePreferenceSuccessor(
+    NodeId peer,
+    String wire,
+    SpaceManifest? manifest,
+  ) async {
+    if (!debugCausalDeviceGroups ||
+        manifest?.version != SpaceManifest.causalDeviceVersion) {
+      return null;
+    }
+    final previous = manifest!.previousDeviceGroup;
+    if (previous == null || await deviceGroupIdHex() != previous.hex) {
+      return null;
+    }
+    if (!_validManifest(manifest) || !await isMyDeviceOrMaster(peer)) {
+      return false;
+    }
+    if (!await ingestSnapshot(wire, fromOwnDevice: true, sender: peer)) {
+      return false;
+    }
+    // Keep an incomplete bundle inert and let the existing delivery retry.
+    // A seal or predecessor snapshot may still be in flight.
+    return _queueDeviceAdoption(manifest.groupId, predecessor: previous);
+  }
 
   /// Returns null when [bundleJson] is unrelated to the pending ceremony,
   /// otherwise consumes it (true) or rejects it (false). Shared by contact and
@@ -23792,22 +23835,32 @@ class GroupService implements ArchiveGroups {
   /// explicit: a device group is NEVER auto-adopted from an inbound snapshot,
   /// or any contact could plant a marker-named group and start receiving this
   /// device's sync events.
-  Future<bool> adoptDeviceGroup(NodeId groupId) {
+  Future<bool> adoptDeviceGroup(NodeId groupId) =>
+      _queueDeviceAdoption(groupId);
+
+  Future<bool> _queueDeviceAdoption(NodeId groupId, {NodeId? predecessor}) {
     // Two different group locks must not race to replace one active pointer.
-    final result = _deviceAdoptionTail.then((_) => _adoptDeviceGroup(groupId));
+    final result = _deviceAdoptionTail.then(
+      (_) => _adoptDeviceGroup(groupId, predecessor: predecessor),
+    );
     _deviceAdoptionTail = result.then<void>((_) {}, onError: (_) {});
     return result;
   }
 
-  Future<bool> _adoptDeviceGroup(NodeId groupId) async {
+  Future<bool> _adoptDeviceGroup(NodeId groupId, {NodeId? predecessor}) async {
     if (_disposed) return false;
     // Ingest can save valid rows while the ceremony is still inert. Adopt
     // under that same gate so every such row is either replayed here or
     // streamed by a subsequent ingest, with no gap between the two.
-    final adopted = await _serialized(
+    Future<bool> activate() => _serialized(
       groupId,
-      () => _adoptDeviceGroupLocked(groupId),
+      () => _adoptDeviceGroupLocked(groupId, predecessor: predecessor),
     );
+    // Keep the predecessor cut and membership pinned until publication.
+    // Preparation takes the locks in this same order.
+    final adopted = predecessor == null
+        ? await activate()
+        : await _serialized(predecessor, activate);
     if (!adopted) return false;
     if (debugCausalDeviceGroups) await _replayDraftPreferenceHandoffs();
     try {
@@ -23832,20 +23885,28 @@ class GroupService implements ArchiveGroups {
     return true;
   }
 
-  Future<bool> _adoptDeviceGroupLocked(NodeId groupId) async {
+  Future<bool> _adoptDeviceGroupLocked(
+    NodeId groupId, {
+    NodeId? predecessor,
+  }) async {
     final bundle = await load(groupId);
     if (bundle == null ||
         !bundle.manifest.isSovereignDevice ||
         !_validManifest(bundle.manifest)) {
       return false;
     }
-    final state = foldControlLog(
+    final folded = foldControlLog(
       owner: bundle.manifest.owner,
       entries: bundle.control,
       verify: (e) => _validControlFor(bundle.manifest, e),
       initialName: bundle.manifest.name,
-    ).state;
+    );
+    final state = folded.state;
     if (!state.isMember(_signer.selfId)) return false;
+    if (predecessor != null &&
+        !await _hasLocalPreferenceUpgradeConsent(bundle, folded, predecessor)) {
+      return false;
+    }
     if (!await _publishDeviceGroup(bundle, state)) return false;
     changes.value++;
     // Ingest deliberately kept the snapshot inert before adoption. Replay its
@@ -23862,6 +23923,108 @@ class GroupService implements ArchiveGroups {
       }
     }
     return true;
+  }
+
+  /// Called with both journals held, predecessor first. Verify the signed cut
+  /// in the predecessor we actually use, and independently check the durable
+  /// receipt signed by this device. A sibling cannot consent on our behalf.
+  Future<bool> _hasLocalPreferenceUpgradeConsent(
+    GroupBundle target,
+    GroupFoldResult targetControl,
+    NodeId predecessor,
+  ) async {
+    final manifest = target.manifest;
+    if (manifest.previousDeviceGroup != predecessor ||
+        manifest.groupId == predecessor ||
+        targetControl.rejected.isNotEmpty ||
+        targetControl.state.isDeleted ||
+        await storedDeviceGroupId(_storage) != predecessor.hex) {
+      return false;
+    }
+    const firstKey = 'locale';
+    bool current() => !_disposed;
+    final source = await _readCurrentDevicePreferenceState(
+      predecessor,
+      firstKey,
+      current,
+    );
+    if (source == null) return false;
+    final old = source.bundle.manifest;
+    if (old.owner != manifest.owner ||
+        old.signatureAlgorithm != manifest.signatureAlgorithm ||
+        !_listEquals(old.genesisPubKey, manifest.genesisPubKey)) {
+      return false;
+    }
+    final sourceWriter = _localPreferenceWriter(source.folded);
+    if (_localPreferenceWriter(targetControl) != sourceWriter) return false;
+    final context = _preferenceControlContext(old, source.folded);
+    final targetRows = await _messagesOfBundle(
+      target,
+      applyLocalRetention: false,
+      controlState: targetControl.state,
+    );
+    for (final key in DevicePreferenceChange.presentationKeys) {
+      final handoff = _devicePreferenceHandoff(
+        manifest,
+        targetRows,
+        key,
+        predecessor,
+      );
+      if (handoff == null) return false;
+      final initial = handoff.targetControlHead == null
+          ? (targetControl.accepted.isEmpty ? targetControl : null)
+          : _preferenceControlAt(
+              manifest,
+              targetControl,
+              handoff.targetControlHead!,
+            );
+      final members = source.folded.state.members;
+      if (initial == null ||
+          initial.state.members.length != members.length ||
+          !members.keys.every(initial.state.members.containsKey)) {
+        return false;
+      }
+      final cut = _devicePreferenceCheckpointById(
+        old,
+        source.folded,
+        source.admitted,
+        key,
+        handoff.checkpoint,
+      );
+      if (cut == null || cut.proof.controlContext != context) return false;
+      final sourceState = key == firstKey
+          ? source.state
+          : _foldCausalPreference(
+              key,
+              predecessor.hex,
+              source.admitted,
+              source.folded,
+            );
+      final targetState = _foldCausalPreference(
+        key,
+        manifest.groupId.hex,
+        targetRows,
+        targetControl,
+      );
+      final seal = DevicePreferenceCheckpointAck.forProposal(
+        cut.proof,
+        sealsCausalDeviceGroup: true,
+        reconciledPredecessor: old.previousDeviceGroup?.hex,
+      ).toBody();
+      if (!sourceState.isComplete ||
+          !sourceState.containsAllRevisions(cut.proof.frontier) ||
+          !targetState.isComplete ||
+          !targetState.containsAllRevisions(handoff.targetFrontier) ||
+          !source.admitted.any(
+            (row) =>
+                row.body == seal &&
+                _listEquals(row.authorPubKey, _signer.selfPubKey) &&
+                isPlainDevicePreferenceRow(row),
+          )) {
+        return false;
+      }
+    }
+    return current();
   }
 
   Future<bool> _publishDeviceGroup(GroupBundle bundle, GroupState state) =>
