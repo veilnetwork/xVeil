@@ -3350,3 +3350,26 @@ public FFI and received signed time about 35 seconds ahead of the host
 clock while the third witness reported a ten-year outlier. The Dart
 tests exercised both directions of the skew matrix and a login transition
 from pending evidence to confirmed expiry.
+
+### Restore a witnessed sample after restarting xVeil
+
+Veil writes the original witnessed interval and its monotonic observation
+into a sealed local checkpoint. The seal binds the record to the device
+key, publication scope, pinned witnesses and OS boot. Reopening it keeps
+the original ten-minute deadline and drift allowance. A changed endpoint
+configuration, a corrupted record, an OS reboot or missing boot evidence
+requires a fresh quorum when there is no usable in-memory sample.
+
+xVeil copies the newest checkpoint from its temporary node directory to
+the active profile on graceful teardown. It restores that record before
+promoting the next embedded node. This adds at most one profile write per
+teardown. If the process is killed before saving the record, the next
+launch can use only a checkpoint already in the profile.
+
+On macOS, the rebuilt embedded node verified the interval with three
+loopback witnesses. The test stopped the node, reopened the profile
+through the test storage adapter and launched a new native node in a new
+lease after closing all witness sockets. It recovered usable time through
+the public FFI. Windows 10 and 11 passed the sealed-file round trip using
+their real boot clocks, along with checks for an expired record, a changed
+boot or signing key and corrupted bytes. The Windows 11 probe used Y:.

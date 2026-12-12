@@ -38,6 +38,7 @@ import 'node/mlkem_epoch_checkpoint.dart';
 import 'node/node_controller.dart';
 import 'node/proxy_routing.dart';
 import 'node/publication_time.dart';
+import 'node/publication_time_checkpoint.dart';
 import 'node/ratchet_ffi.dart'
     show
         FfiRatchetStateHandle,
@@ -1705,6 +1706,7 @@ class RealVeilStack {
     this.ratchetState,
     this.peerAuthorization,
     this._mlkemEpochCheckpoint,
+    this._publicationTimeCheckpoint,
     this.embeddedNode,
     this.identityDir,
     Uint8List? deviceSigningPublicKey,
@@ -1836,6 +1838,7 @@ class RealVeilStack {
   final RatchetStateHandle? ratchetState;
   final PeerAuthorizationPersistence? peerAuthorization;
   final MlKemEpochCheckpoint? _mlkemEpochCheckpoint;
+  final PublicationTimeCheckpoint? _publicationTimeCheckpoint;
 
   // The config-file dev path uses veil-cli + a config file for invite/join.
   final String? _cli;
@@ -3461,6 +3464,11 @@ class RealVeilStack {
     // can be handed to the running node — see [refreshSovereignIdentity].
     EmbeddedNode? embeddedNode;
     MlKemEpochCheckpoint? mlkemEpochCheckpoint;
+    final publicationTimeCheckpoint = sovereign != null &&
+            !anonymous &&
+            configuredPublicationTime.isNotEmpty
+        ? await PublicationTimeCheckpoint.restore(runtimeDir, storage)
+        : null;
 
     // This device's sovereign identity, laid out BEFORE the node starts: the
     // runtime reads `identity_document.bin` from its `veil_dir` exactly once,
@@ -3877,6 +3885,7 @@ class RealVeilStack {
         ratchetState: ratchetState,
         peerAuthorization: peerAuthorization,
         mlkemEpochCheckpoint: mlkemEpochCheckpoint,
+        publicationTimeCheckpoint: publicationTimeCheckpoint,
         masterConfig: await storage.getSetting(kMasterConfigSetting),
         sovereignDocument: sovereign?[kIdentityDocumentFile],
         lib: lib,
@@ -3922,6 +3931,7 @@ class RealVeilStack {
     required RatchetStateHandle? ratchetState,
     required PeerAuthorizationPersistence? peerAuthorization,
     required MlKemEpochCheckpoint? mlkemEpochCheckpoint,
+    required PublicationTimeCheckpoint? publicationTimeCheckpoint,
     // Where the master's key and nonce live on a device that boots on a key of
     // its own. Null on every identity that boots on the phrase's own key.
     required String? masterConfig,
@@ -4058,6 +4068,7 @@ class RealVeilStack {
       ratchetState: ratchetState,
       peerAuthorization: peerAuthorization,
       mlkemEpochCheckpoint: mlkemEpochCheckpoint,
+      publicationTimeCheckpoint: publicationTimeCheckpoint,
       embeddedNode: embeddedNode,
       identityDir: identityDir,
       deviceSigningPublicKey: veilInvite.publicKey,
@@ -4293,6 +4304,10 @@ class RealVeilStack {
       ('ratchet handle', () async => ratchetState?.close()),
       ('controller', controller.stop),
       ('mailbox epoch checkpoint', () async => _mlkemEpochCheckpoint?.close()),
+      (
+        'publication time checkpoint',
+        () async => _publicationTimeCheckpoint?.save(),
+      ),
       // Stop can unblock a running admin request. Keep the directory leased
       // until the last refresh has also settled.
       ('identity refresh', () async => await _identityDirectoryInUse),

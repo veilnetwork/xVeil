@@ -14,6 +14,7 @@ import 'package:xveil/core/log.dart';
 import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/publication_time.dart';
+import 'package:xveil/data/node/publication_time_checkpoint.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -29,6 +30,7 @@ import 'package:xveil/state/providers.dart';
 import 'package:xveil/state/trusted_device_renewal.dart';
 
 import '../e2e/e2e_env.dart' show freePort;
+import '../support/fake_hv_container.dart';
 
 /// The native node and profile storage are real. Only the platform keychain
 /// is represented by an isolated in-memory vault; a Flutter widget test has
@@ -104,36 +106,95 @@ void main() {
   final hv = Platform.environment['XVEIL_HV_DYLIB'];
   final skip = dylib == null || hv == null;
 
-  test('embedded node supplies its verified publication interval to Dart', () async {
-    final root = await Directory.systemTemp.createTemp('delegation-time-');
-    addTearDown(() => root.delete(recursive: true));
-    final servers = <ServerSocket>[];
-    final responders = <Future<void>>[];
-    addTearDown(() => Future.wait(servers.map((server) => server.close())));
-    final lib = DynamicLibrary.open(dylib!);
-    expect(lib.providesSymbol('veil_node_publication_time'), isTrue);
-    final admin = '${root.path}/admin.sock';
-    final node = EmbeddedNode.startDeferred(admin, lib: lib);
-    addTearDown(node.stop);
-    final config = EmbeddedNode.composeConfig(
-      identityToml: EmbeddedNode.configFromPhrase(veil.generateMasterPhrase(), lib: lib),
-      listenTransport: 'quic://127.0.0.1:0',
-      ipcSocket: '${root.path}/ipc.sock',
-      adminSocket: admin,
-      useBundledSeeds: false,
-      meetingPoints: const [],
-      lib: lib,
-    );
-    expect(await node.publicationTime(), isNull);
-    final publicationTime = await _servePublicationTime(servers, responders, agreeing: true);
-    await node.applyConfigAsync(withPublicationTime(config, publicationTime));
-    await Future.wait(responders).timeout(const Duration(seconds: 5));
-    final interval = await node.publicationTime();
-    final wall = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    expect(interval, isNotNull);
-    expect(interval!.earliestUnix, greaterThan(wall + 20));
-    expect(interval.latestUnix, inInclusiveRange(interval.earliestUnix, wall + 45));
-  }, skip: dylib == null ? 'set VEIL_FFI_DYLIB' : false);
+  test(
+    'embedded node restores its verified publication time after a restart',
+    () async {
+      final root = await Directory.systemTemp.createTemp('delegation-time-');
+      addTearDown(() => root.delete(recursive: true));
+      final servers = <ServerSocket>[];
+      final responders = <Future<void>>[];
+      addTearDown(() => Future.wait(servers.map((server) => server.close())));
+      final container = FakeHvContainer();
+      final storage = container.storage();
+      expect(
+        await storage.open(password: 'fixture', createIfMissing: true),
+        isTrue,
+      );
+      addTearDown(storage.close);
+      final lib = DynamicLibrary.open(dylib!);
+      expect(lib.providesSymbol('veil_node_publication_time'), isTrue);
+      final identity = EmbeddedNode.configFromPhrase(
+        veil.generateMasterPhrase(),
+        lib: lib,
+      );
+      final first = await Directory('${root.path}/a').create();
+      final second = await Directory('${root.path}/b').create();
+      final checkpoint = await PublicationTimeCheckpoint.restore(
+        first.path,
+        storage,
+      );
+      final publicationTime = await _servePublicationTime(
+        servers,
+        responders,
+        agreeing: true,
+      );
+
+      Future<EmbeddedNode> start(Directory dir) async {
+        final admin = '${dir.path}/admin.sock';
+        final node = EmbeddedNode.startDeferred(admin, lib: lib);
+        addTearDown(node.stop);
+        final config = EmbeddedNode.composeConfig(
+          identityToml: identity,
+          listenTransport: 'quic://127.0.0.1:0',
+          ipcSocket: '${dir.path}/ipc.sock',
+          adminSocket: admin,
+          useBundledSeeds: false,
+          meetingPoints: const [],
+          identityDir: dir.path,
+          lib: lib,
+        );
+        expect(await node.publicationTime(), isNull);
+        await node.applyConfigAsync(
+          withPublicationTime(config, publicationTime),
+        );
+        return node;
+      }
+
+      final node = await start(first);
+      await Future.wait(responders).timeout(const Duration(seconds: 5));
+      final interval = await node.publicationTime();
+      expect(interval, isNotNull);
+      final wall = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      expect(interval!.earliestUnix, greaterThan(wall + 20));
+      expect(
+        interval.latestUnix,
+        inInclusiveRange(interval.earliestUnix, wall + 45),
+      );
+      node.stop();
+      await checkpoint.save();
+      await storage.close();
+      await Future.wait(servers.map((server) => server.close()));
+      servers.clear();
+
+      final reopened = container.storage();
+      expect(
+        await reopened.open(password: 'fixture', createIfMissing: false),
+        isTrue,
+      );
+      addTearDown(reopened.close);
+      await PublicationTimeCheckpoint.restore(second.path, reopened);
+      expect(await File('${second.path}/publication-time-v1').length(), 76);
+      final restarted = await start(second);
+      final after = await restarted.publicationTime();
+      expect(after, isNotNull);
+      expect(
+        after!.earliestUnix,
+        inInclusiveRange(interval.earliestUnix, interval.latestUnix + 5),
+      );
+    },
+    skip: dylib == null ? 'set VEIL_FFI_DYLIB' : false,
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
 
   for (final scenario in [
     'system calendar',
