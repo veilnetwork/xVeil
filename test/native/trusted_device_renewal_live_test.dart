@@ -519,8 +519,10 @@ void main() {
         interval.latestUnix,
         inInclusiveRange(interval.earliestUnix, wall + 45),
       );
+      // Simulate process death: no final checkpoint flush before reopening.
+      await checkpoint.start();
+      addTearDown(checkpoint.close);
       node.stop();
-      await checkpoint.save();
       await storage.close();
       await Future.wait(servers.map((server) => server.close()));
       servers.clear();

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -44,7 +45,33 @@ final class PublicationTimeCheckpoint {
     return checkpoint;
   }
 
-  Future<void> save() async {
+  Timer? _timer;
+  Future<void>? _pending;
+  bool _closed = false;
+
+  /// Android can kill the process without running the stack's shutdown.
+  /// Mirror the first sample at startup, then follow native atomic updates.
+  /// Veil authenticates the sample and enforces its original age on restore.
+  Future<void> start() async {
+    if (_closed || _timer != null) return;
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (_pending == null) unawaited(_sync());
+    });
+    await _sync();
+  }
+
+  Future<void> _sync() =>
+      _pending = _save().whenComplete(() => _pending = null);
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    _timer?.cancel();
+    await _pending;
+    await _save();
+  }
+
+  Future<void> _save() async {
     try {
       if (await FileSystemEntity.type(_file.path, followLinks: false) !=
           FileSystemEntityType.file) {

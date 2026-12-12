@@ -3931,3 +3931,18 @@ monotonic build tick then restores a corrupted descriptor. Five repeat
 runs passed. IPC disconnect completed within the deadline in 100 repeat
 runs. The deferred startup check now follows both embedded wrappers.
 Workspace Clippy passed. The published tag and client pin remain unchanged.
+
+### Restart without a final profile flush
+
+The client now mirrors the native sealed time record to identity storage
+at startup and every 30 seconds while running. Unchanged bytes skip the
+profile write. A final flush drains any pending write first. An abrupt
+exit can still miss a new sample before the next poll. The native verifier
+retains its same-OS-boot check and ten-minute maximum age.
+
+The restart case opened a new runtime directory from the profile after
+disconnecting all three local witnesses, without a shutdown flush. The
+node restored its verified interval. This simulated loss of the flush,
+not an Android process kill. The delayed-write test covered overlapping
+polls and a newer sample at shutdown. All 36 focused tests passed with
+both native libraries loaded. Flutter analysis passed.

@@ -4266,6 +4266,7 @@ class RealVeilStack {
       registeredSeeds: seedsToRegister,
       joinEndpoint: transport.joinP2PEndpoint,
     );
+    await publicationTimeCheckpoint?.start();
     // FROM HERE the node has a session table worth writing down. Started on
     // the deniable path only: it is the one with a container to write into.
     if (rememberedScope != null) {
@@ -4497,7 +4498,7 @@ class RealVeilStack {
       ('mailbox epoch checkpoint', () async => _mlkemEpochCheckpoint?.close()),
       (
         'publication time checkpoint',
-        () async => _publicationTimeCheckpoint?.save(),
+        () async => _publicationTimeCheckpoint?.close(),
       ),
       // Stop can unblock a running admin request. Keep the directory leased
       // until the last refresh has also settled.
