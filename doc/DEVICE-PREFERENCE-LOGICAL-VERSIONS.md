@@ -78,10 +78,14 @@ of records is not treated as a usable state by silently truncating history.
    author sequence and requires that it follows that author's own seal.
    Transition readiness requires a seal from every linked writer.
    The author's draft writer can replay its latest sealed choice when
-   another edit supersedes the checkpoint under the same signed control
-   context. Replay verifies the original owner proof and the author's seal,
-   uses the original parents and preserves the display date. Edits the author
-   had yet to see stay concurrent. A later choice by the same author
+   another edit supersedes the checkpoint. In v4, a proof also names the
+   signed membership head. The reader can reconstruct the membership at the
+   cut. A writer authorized continuously since that cut can replay its choice
+   after a roster change. Removing a writer invalidates its queued choices
+   from that tenure, even if it is later added again. Replay verifies the
+   original owner proof and the author's seal, uses the original parents and
+   preserves the display date. Edits the author had yet to see stay concurrent.
+   A later choice by the same author
    supersedes the queued choice by signed sequence. An author must reconcile
    its pending choice before sealing a newer checkpoint.
    A v4 registry can prepare a v4 successor through the same sealed cut. Its
@@ -95,8 +99,11 @@ of records is not treated as a usable state by silently truncating history.
    writer receipt. A carried row names its original journal when the source
    is beyond the immediate predecessor, so sequences from different journals
    are never directly compared. A newer decision by the same writer stops
-   replay from older journals. Roster changes and eventual retention of the
-   retired proof journals still need explicit handling.
+   replay from older journals. The owner-signed handoff includes the original
+   target roster's control head, allowing a device linked later to verify that
+   it owes no older choices without obtaining retired journals. Replacing
+   an ordinary preference ancestor written by a revoked device and eventual
+   retention of retired proof journals still need explicit handling.
 2. The stand uses a separately signed device-manifest version (4) for causal
    preferences. A version 2 device registry can prepare a candidate only after
    every member has signed a seal naming version 4 for each exact current
@@ -196,3 +203,6 @@ sealed registry after the next device already adopted its successor.
 It also replays two choices signed in the original registry after two
 successions, keeps their original display dates, and verifies that the
 late copy cannot overwrite the writer's intervening choice in a newer journal.
+The same stand adds a member while a choice is queued, removes and re-adds
+the other writer, and verifies that a new cut needs the newly linked writer's
+seal even when that writer has no archived source journal.

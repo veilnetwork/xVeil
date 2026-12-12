@@ -16690,6 +16690,42 @@ void main() {
         (await second.causalPresentationSettings())?.values['locale'],
         'pt',
       );
+
+      await share(second, first, next);
+      await checkpoint(next);
+      await seal(second);
+      expect(await second.postPresentationSetting('locale', 'de'), isTrue);
+      expect(await first.linkDevice(carol, sovereign: sovereign), isTrue);
+      await share(first, second, next);
+      final retained = await second.devicePreferenceCausalState('locale');
+      expect(retained.winner?.change.value, 'de');
+      expect(retained.winner?.change.displayDateMs, base - decade);
+
+      await share(second, first, next);
+      await checkpoint(next);
+      await seal(second);
+      expect(await second.postPresentationSetting('locale', 'ja'), isTrue);
+      await share(second, first, next);
+      expect(await first.revokeDevice(bob, sovereign: sovereign), isTrue);
+      expect(await first.linkDevice(bob, sovereign: sovereign), isTrue);
+      await share(first, second, next);
+      expect(await second.replayDraftDevicePreferenceChoice('locale'), isFalse);
+      expect(
+        (await second.causalPresentationSettings())?.values['locale'],
+        'de',
+      );
+
+      await checkpoint(next);
+      final newDevice = await device(carol, base + decade);
+      await share(first, newDevice, next);
+      expect(await newDevice.adoptDeviceGroup(next), isTrue);
+      await seal(first);
+      await seal(second);
+      await seal(newDevice);
+      await share(second, first, next);
+      expect(await first.prepareDraftCausalDeviceGroup(sovereign), isNull);
+      await share(newDevice, first, next);
+      expect(await first.prepareDraftCausalDeviceGroup(sovereign), isNotNull);
     },
   );
 

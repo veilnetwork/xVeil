@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'chat.dart' show isAcceptableWireSeq;
 import 'group.dart' show SpaceManifest;
 import 'group_message.dart';
+import 'space_post.dart' show SpaceControlHead;
 
 typedef LegacyPreferenceHead = ({int seq, String id});
 
@@ -361,6 +362,7 @@ final class DevicePreferenceCheckpointProposal {
     required this.displayDateMs,
     required this.frontier,
     required Uint8List signature,
+    this.controlHead,
   }) : _signature = Uint8List.fromList(signature);
 
   final String groupId;
@@ -370,6 +372,7 @@ final class DevicePreferenceCheckpointProposal {
   final String value;
   final int displayDateMs;
   final List<String> frontier;
+  final SpaceControlHead? controlHead;
   final Uint8List _signature;
   Uint8List get signature => Uint8List.fromList(_signature);
 
@@ -377,6 +380,7 @@ final class DevicePreferenceCheckpointProposal {
     DevicePreferenceCausalState state, {
     required String groupId,
     required String controlContext,
+    SpaceControlHead? controlHead,
   }) {
     final winner = state.winner;
     final parents = state.nextParents;
@@ -395,6 +399,7 @@ final class DevicePreferenceCheckpointProposal {
       displayDateMs: winner.change.displayDateMs,
       frontier: List.unmodifiable(parents),
       signature: Uint8List(0),
+      controlHead: controlHead,
     );
   }
 
@@ -409,6 +414,7 @@ final class DevicePreferenceCheckpointProposal {
         value,
         displayDateMs,
         frontier,
+        if (controlHead != null) controlHead!.toJson(),
       ]),
     ),
   );
@@ -439,6 +445,7 @@ final class DevicePreferenceCheckpointProposal {
         'value': value,
         'frontier': frontier,
         'signature': base64Encode(_signature),
+        if (controlHead != null) 'controlHead': controlHead!.toJson(),
       },
     });
   }
@@ -468,7 +475,10 @@ final class DevicePreferenceCheckpointProposal {
       final value = payload['value'];
       final frontier = payload['frontier'];
       final signature = payload['signature'];
-      if (payload.length != 6 ||
+      final hasControlHead = payload.containsKey('controlHead');
+      final controlHead = SpaceControlHead.fromJson(payload['controlHead']);
+      if (payload.length != (hasControlHead ? 7 : 6) ||
+          (hasControlHead && controlHead == null) ||
           groupId is! String ||
           !DevicePreferenceChange._hash.hasMatch(groupId) ||
           controlContext is! String ||
@@ -502,6 +512,7 @@ final class DevicePreferenceCheckpointProposal {
         displayDateMs: displayDateMs,
         frontier: List.unmodifiable(frontier.cast<String>().toList()..sort()),
         signature: signatureBytes,
+        controlHead: controlHead,
       );
       // The same evidence has one stored spelling, including field ordering,
       // frontier ordering and base64. No aliasing via duplicate JSON keys.
@@ -531,6 +542,7 @@ final class DevicePreferenceCheckpointProposal {
         displayDateMs: displayDateMs,
         frontier: frontier,
         signature: signature,
+        controlHead: controlHead,
       );
 }
 
@@ -543,6 +555,7 @@ final class DevicePreferenceHandoff {
     required this.key,
     required this.checkpoint,
     required Iterable<String> targetFrontier,
+    this.targetControlHead,
     Uint8List? signature,
   }) : targetFrontier = List.unmodifiable(
          targetFrontier.take(DevicePreferenceChange.maxParents + 1).toList()
@@ -570,6 +583,7 @@ final class DevicePreferenceHandoff {
   final String key;
   final String checkpoint;
   final List<String> targetFrontier;
+  final SpaceControlHead? targetControlHead;
   final Uint8List _signature;
   Uint8List get signature => Uint8List.fromList(_signature);
 
@@ -579,6 +593,7 @@ final class DevicePreferenceHandoff {
     key,
     checkpoint,
     targetFrontier,
+    if (targetControlHead != null) targetControlHead!.toJson(),
   ];
 
   Uint8List canonicalBytes() => Uint8List.fromList(
@@ -598,6 +613,7 @@ final class DevicePreferenceHandoff {
         key: key,
         checkpoint: checkpoint,
         targetFrontier: targetFrontier,
+        targetControlHead: targetControlHead,
         signature: signature,
       );
 
@@ -612,14 +628,22 @@ final class DevicePreferenceHandoff {
     }
     try {
       final fields = (jsonDecode(body) as Map)['p'] as List;
-      if (fields.length != 6 || fields[1] != row.groupId.hex) return null;
+      if ((fields.length != 6 && fields.length != 7) ||
+          fields[1] != row.groupId.hex) {
+        return null;
+      }
+      final head = fields.length == 7
+          ? SpaceControlHead.fromJson(fields[5])
+          : null;
+      if (fields.length == 7 && head == null) return null;
       final handoff = DevicePreferenceHandoff(
         sourceGroup: fields[0] as String,
         targetGroup: fields[1] as String,
         key: fields[2] as String,
         checkpoint: fields[3] as String,
         targetFrontier: (fields[4] as List).cast<String>(),
-        signature: base64Decode(fields[5] as String),
+        targetControlHead: head,
+        signature: base64Decode(fields.last as String),
       );
       return handoff._signature.isNotEmpty && handoff.toBody() == body
           ? handoff
