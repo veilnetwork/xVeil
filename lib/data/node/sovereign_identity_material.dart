@@ -62,6 +62,7 @@ const kSovereignIdentityFiles = <String>[
   kDeviceIdentitySkFile,
   kInstanceIdFile,
   kDeviceSigKeyIdxFile,
+  'initial-mailbox-v1', // Local authorization bound to the initial document.
 ];
 
 /// Without these three the node cannot load a sovereign identity and falls

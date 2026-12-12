@@ -13,7 +13,12 @@ final class _Storage implements Storage {
   final releaseWrite = Completer<void>();
 
   @override
-  Future<String?> getSetting(String key) async => settings[key];
+  Future<String?> getSetting(String key) async {
+    if (unavailable) throw StateError('unavailable');
+    return settings[key];
+  }
+
+  bool unavailable = false;
 
   @override
   Future<void> putSetting(String key, String value) async {
@@ -27,10 +32,33 @@ final class _Storage implements Storage {
 }
 
 void main() {
-  for (final confirmed in [false, true]) {
+  test(
+    'an unreadable profile never grants first mailbox authorization',
+    () async {
+      final root = await Directory.systemTemp.createTemp('xveil-empty-');
+      addTearDown(() => root.delete(recursive: true));
+      final marker = File(p.join(root.path, 'mlkem-confirmed-v1-empty'));
+      await marker.create();
+      final storage = _Storage()..unavailable = true;
+      final bridge = await MlKemEpochCheckpoint.open(
+        root.path,
+        storage,
+        Uint8List(32),
+        confirmed: true,
+      );
+      await bridge.close();
+      expect(await marker.exists(), isFalse);
+    },
+  );
+
+  for (final (confirmed, initial) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
     final state = confirmed ? 'mlkem-confirmed-v1' : 'mlkem-epoch-v1';
     test(
-      '$state acknowledges storage first and restores into a new runtime lease',
+      '$state (initial=$initial) acknowledges storage first and restores into a new runtime lease',
       () async {
         final root = await Directory.systemTemp.createTemp('xveil-epoch-');
         addTearDown(() => root.delete(recursive: true));
@@ -40,7 +68,7 @@ void main() {
         final storage = _Storage();
         final deviceKey = Uint8List(32)..[0] = 77;
         final proposal = Uint8List(84)
-          ..setAll(0, [0x56, 0x4d, 0x45, 0x31])
+          ..setAll(0, [0x56, 0x4d, initial ? 0x49 : 0x45, 0x31])
           ..[11] = 10;
 
         final checkpoint = await MlKemEpochCheckpoint.open(
@@ -50,6 +78,8 @@ void main() {
           confirmed: confirmed,
         );
         addTearDown(checkpoint.close);
+        final empty = File(p.join(first.path, '$state-empty'));
+        expect(await empty.exists(), confirmed);
         try {
           await File(
             p.join(first.path, '$state-proposal'),
@@ -60,6 +90,7 @@ void main() {
           storage.releaseWrite.complete();
           await checkpoint.close();
           expect(await ack.readAsBytes(), proposal);
+          expect(await empty.exists(), isFalse);
         } finally {
           if (!storage.releaseWrite.isCompleted) {
             storage.releaseWrite.complete();

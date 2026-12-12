@@ -448,6 +448,7 @@ void main() {
             replies: replies,
           );
           final files = (await provision(available))!;
+          expect(files.containsKey('initial-mailbox-v1'), replies == 1);
           await Future.wait(responders).timeout(const Duration(seconds: 5));
           final credential = certificate;
           if (credential != null) {

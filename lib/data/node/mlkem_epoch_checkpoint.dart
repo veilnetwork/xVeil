@@ -48,6 +48,8 @@ final class MlKemEpochCheckpoint {
       state,
     );
     // A read error must not look like the first launch of this device.
+    final empty = File(p.join(dir, '$state-empty'));
+    if (confirmed && await empty.exists()) await empty.delete();
     await File(p.join(dir, '$state-host')).create();
     try {
       final saved = await storage.getSetting(checkpoint._key);
@@ -57,6 +59,9 @@ final class MlKemEpochCheckpoint {
         }
         await checkpoint._acknowledge(base64Decode(saved));
         checkpoint._saved = saved;
+      } else if (confirmed) {
+        // Only a successful empty read can authorize a first mailbox key.
+        await empty.create();
       }
     } on Object catch (error) {
       devLog(
@@ -131,11 +136,13 @@ final class MlKemEpochCheckpoint {
     }
   }
 
-  static bool _valid(Uint8List bytes) =>
+  bool _valid(Uint8List bytes) =>
       bytes.length == _recordSize &&
       bytes[0] == 0x56 &&
       bytes[1] == 0x4d &&
-      bytes[2] == 0x45 &&
+      // VMI1 marks the first confirmed rotation after single-node setup.
+      (bytes[2] == 0x45 ||
+          (_state == 'mlkem-confirmed-v1' && bytes[2] == 0x49)) &&
       bytes[3] == 0x31;
 
   Future<void> _acknowledge(Uint8List bytes) async {
@@ -145,6 +152,8 @@ final class MlKemEpochCheckpoint {
       final file = File(p.join(staging.path, _state));
       await file.writeAsBytes(bytes, flush: true);
       await file.rename(p.join(_dir, _state));
+      final empty = File(p.join(_dir, '$_state-empty'));
+      if (await empty.exists()) await empty.delete();
     } finally {
       await staging.delete(recursive: true);
     }
