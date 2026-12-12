@@ -3255,3 +3255,34 @@ legacy timestamps offset in both directions by 2 minutes, 1 hour,
 the source and relay links and exercises both ordinary operation and
 rekey. The same test with legacy ordered carriers checks the original
 wire layout and unchanged neutral scheduling.
+
+### Persisting the local mailbox epoch without witnesses
+
+The witnessless rotation uses an authenticated per-device epoch
+checkpoint. The first migration uses the legacy calendar epoch to
+preserve the existing derived key. Once that checkpoint is saved,
+later starts use the saved epoch. A matching boot marker carries
+elapsed time across app restarts, including system sleep. After an
+OS reboot the process resumes with the credited elapsed time in the
+checkpoint. It does not infer unavailable downtime from a wall date.
+Periodic progress checkpoints bound the amount of uncredited running
+time lost across a reboot. In xVeil the periodic interval is twelve
+hours to limit padded vault commits.
+
+For xVeil, the working identity directory is temporary. The host
+loads this device's checkpoint from its open identity storage, and
+acknowledges a proposed checkpoint only after the storage write
+completes. Veil publishes a newly selected epoch only after that
+acknowledgment is readable in its private directory. The checkpoint
+carries no decapsulation seed and a different device's or altered
+record fails native authentication. An unreadable protected record
+leaves the epoch pending.
+
+The native tests cover ±2 minutes, ±1 hour, ±1 day, ±1 year and
+±10 years on reopening, same-boot and reboot elapsed credit, the
+host acknowledgment boundary, and mail opened by a restarted node.
+The host test delays its storage write, verifies the acknowledgment
+gate, and restores the checkpoint under a new runtime lease. A
+first start with no checkpoint or trusted time still uses the
+existing calendar migration rule, and certificate expiry remains
+an absolute-time check.

@@ -34,6 +34,7 @@ import 'node/device_delegation_health.dart';
 import 'node/remembered_peers.dart';
 import 'node/embedded_node.dart';
 import 'node/identity_config_fields.dart';
+import 'node/mlkem_epoch_checkpoint.dart';
 import 'node/node_controller.dart';
 import 'node/proxy_routing.dart';
 import 'node/publication_time.dart';
@@ -1703,6 +1704,7 @@ class RealVeilStack {
     this.allowsDirectPublicationTime = false,
     this.ratchetState,
     this.peerAuthorization,
+    this._mlkemEpochCheckpoint,
     this.embeddedNode,
     this.identityDir,
     Uint8List? deviceSigningPublicKey,
@@ -1833,6 +1835,7 @@ class RealVeilStack {
   /// then racing its close on the send path.
   final RatchetStateHandle? ratchetState;
   final PeerAuthorizationPersistence? peerAuthorization;
+  final MlKemEpochCheckpoint? _mlkemEpochCheckpoint;
 
   // The config-file dev path uses veil-cli + a config file for invite/join.
   final String? _cli;
@@ -3336,6 +3339,7 @@ class RealVeilStack {
     // tree — and an idle instance does none (report12 X-M11).
     lease.startHeartbeat();
     EmbeddedNodeController? bootController;
+    MlKemEpochCheckpoint? bootEpochCheckpoint;
     try {
       return await _startDeniableIn(
         rollbackAnchor: rollbackAnchor,
@@ -3349,6 +3353,7 @@ class RealVeilStack {
         lib: lib,
         listenPort: listenPort,
         ownController: (controller) => bootController = controller,
+        ownEpochCheckpoint: (checkpoint) => bootEpochCheckpoint = checkpoint,
         lanListen: lanListen,
         anonymous: anonymous,
         lazyMining: lazyMining,
@@ -3365,6 +3370,9 @@ class RealVeilStack {
         serveDht: serveDht,
       );
     } catch (error, stack) {
+      await runCleanupLegs('veil-stack-boot', [
+        ('mailbox epoch checkpoint', () async => bootEpochCheckpoint?.close()),
+      ]);
       final controller = bootController;
       if (controller?.lastStopWasAbandoned == true) {
         devLog(
@@ -3413,6 +3421,7 @@ class RealVeilStack {
     required DynamicLibrary? lib,
     required int listenPort,
     required void Function(EmbeddedNodeController) ownController,
+    required void Function(MlKemEpochCheckpoint) ownEpochCheckpoint,
     required bool lanListen,
     required bool anonymous,
     required bool lazyMining,
@@ -3447,6 +3456,7 @@ class RealVeilStack {
     // Filled by the starter below. Kept so a document merged AFTER the boot
     // can be handed to the running node — see [refreshSovereignIdentity].
     EmbeddedNode? embeddedNode;
+    MlKemEpochCheckpoint? mlkemEpochCheckpoint;
 
     // This device's sovereign identity, laid out BEFORE the node starts: the
     // runtime reads `identity_document.bin` from its `veil_dir` exactly once,
@@ -3454,6 +3464,16 @@ class RealVeilStack {
     // is not there yet. Late is the same as absent.
     if (sovereign != null) {
       await materialiseSovereignIdentity(runtimeDir, sovereign);
+      final deviceKey = sovereign[kDeviceIdentitySkFile];
+      if (deviceKey != null &&
+          (anonymous || configuredPublicationTime.isEmpty)) {
+        mlkemEpochCheckpoint = await MlKemEpochCheckpoint.open(
+          runtimeDir,
+          storage,
+          deviceKey,
+        );
+        ownEpochCheckpoint(mlkemEpochCheckpoint);
+      }
       devLog(
         () =>
             'xVeil[deniable]: sovereign identity laid out '
@@ -3852,6 +3872,7 @@ class RealVeilStack {
         anonymous: anonymous,
         ratchetState: ratchetState,
         peerAuthorization: peerAuthorization,
+        mlkemEpochCheckpoint: mlkemEpochCheckpoint,
         masterConfig: await storage.getSetting(kMasterConfigSetting),
         sovereignDocument: sovereign?[kIdentityDocumentFile],
         lib: lib,
@@ -3896,6 +3917,7 @@ class RealVeilStack {
     required bool anonymous,
     required RatchetStateHandle? ratchetState,
     required PeerAuthorizationPersistence? peerAuthorization,
+    required MlKemEpochCheckpoint? mlkemEpochCheckpoint,
     // Where the master's key and nonce live on a device that boots on a key of
     // its own. Null on every identity that boots on the phrase's own key.
     required String? masterConfig,
@@ -4031,6 +4053,7 @@ class RealVeilStack {
       allowsDirectPublicationTime: !anonymous,
       ratchetState: ratchetState,
       peerAuthorization: peerAuthorization,
+      mlkemEpochCheckpoint: mlkemEpochCheckpoint,
       embeddedNode: embeddedNode,
       identityDir: identityDir,
       deviceSigningPublicKey: veilInvite.publicKey,
@@ -4265,6 +4288,7 @@ class RealVeilStack {
       // left open is one more reason the node's shutdown waits.
       ('ratchet handle', () async => ratchetState?.close()),
       ('controller', controller.stop),
+      ('mailbox epoch checkpoint', () async => _mlkemEpochCheckpoint?.close()),
       // Stop can unblock a running admin request. Keep the directory leased
       // until the last refresh has also settled.
       ('identity refresh', () async => await _identityDirectoryInUse),
