@@ -12,11 +12,10 @@ import '../storage/storage.dart';
 /// Bridges Veil's mailbox epoch checkpoint to the open identity's storage.
 /// The native runtime directory is private but is discarded when it stops.
 final class MlKemEpochCheckpoint {
-  MlKemEpochCheckpoint._(this._dir, this._storage, this._key);
+  MlKemEpochCheckpoint._(this._dir, this._storage, this._key, this._state);
 
-  static const _state = 'mlkem-epoch-v1';
-  static const _proposal = 'mlkem-epoch-v1-proposal';
-  static const _host = 'mlkem-epoch-v1-host';
+  final String _state;
+  String get _proposal => '$_state-proposal';
   static const _recordSize = 84;
 
   final String _dir;
@@ -32,8 +31,10 @@ final class MlKemEpochCheckpoint {
   static Future<MlKemEpochCheckpoint> open(
     String dir,
     Storage storage,
-    Uint8List deviceKey,
-  ) async {
+    Uint8List deviceKey, {
+    bool confirmed = false,
+  }) async {
+    final state = confirmed ? 'mlkem-confirmed-v1' : 'mlkem-epoch-v1';
     final digest = Hmac(
       sha256,
       deviceKey,
@@ -41,10 +42,13 @@ final class MlKemEpochCheckpoint {
     final checkpoint = MlKemEpochCheckpoint._(
       dir,
       storage,
-      'node.mlkem_epoch.v1.$digest',
+      confirmed
+          ? 'node.mlkem_confirmed.v1.$digest'
+          : 'node.mlkem_epoch.v1.$digest',
+      state,
     );
     // A read error must not look like the first launch of this device.
-    await File(p.join(dir, _host)).create();
+    await File(p.join(dir, '$state-host')).create();
     try {
       final saved = await storage.getSetting(checkpoint._key);
       if (saved != null) {
@@ -65,9 +69,9 @@ final class MlKemEpochCheckpoint {
     // without notification support and delayed events after suspension.
     try {
       checkpoint._watcher = Directory(dir).watch().listen((event) {
-        if (p.basename(event.path) == _proposal ||
+        if (p.basename(event.path) == checkpoint._proposal ||
             event is FileSystemMoveEvent &&
-                p.basename(event.destination ?? '') == _proposal) {
+                p.basename(event.destination ?? '') == checkpoint._proposal) {
           checkpoint._request();
         }
       }, onError: (Object _) {});

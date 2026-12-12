@@ -3664,12 +3664,12 @@ class RealVeilStack {
     if (sovereign != null) {
       await materialiseSovereignIdentity(runtimeDir, sovereign);
       final deviceKey = sovereign[kDeviceIdentitySkFile];
-      if (deviceKey != null &&
-          (anonymous || configuredPublicationTime.isEmpty)) {
+      if (deviceKey != null) {
         mlkemEpochCheckpoint = await MlKemEpochCheckpoint.open(
           runtimeDir,
           storage,
           deviceKey,
+          confirmed: publicationTimeCheckpoint != null,
         );
         ownEpochCheckpoint(mlkemEpochCheckpoint);
       }

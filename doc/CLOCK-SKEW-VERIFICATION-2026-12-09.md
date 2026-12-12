@@ -3984,3 +3984,19 @@ offset of opposite sign at 120, 300, 1800, 3600, 86400, 31536000 and
 signaling and file checksum verification for distinct identities, plus
 linked-device history and restart. This suite checks call signaling only.
 The witness processes and client fleet exited after the suite.
+
+## Per-holder publication and mailbox restart
+
+The macOS process suite with Veil 12f4010b and the separate confirmed
+mailbox checkpoint passed all 14 cases in 528 seconds with three Linux
+time witnesses. All 91 tracked processes exited. This run covers the
+normal authenticated time path. It preceded the transport-only fix.
+
+A separate TCP regression test in Veil starts an existing publisher
+without peers, removes its calendar sample, and restarts it with three
+disagreeing witnesses and exactly one storage peer. Before the handshake
+fix, the identity proof stopped the connection before the first probe.
+After the fix the peer retains both delegated key records. A new reader
+can resolve the ML-KEM key after the publisher exits. The reader and the
+storage peer use their own valid dates. This does not test provisioning a
+new portable identity with no authenticated time history.
