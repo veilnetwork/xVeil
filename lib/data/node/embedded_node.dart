@@ -678,6 +678,66 @@ class EmbeddedNode {
     }
   }
 
+  static String discoverPublicationRoutes(
+    String identity,
+    String configuration,
+    String psk,
+    int flags, {
+    DynamicLibrary? lib,
+  }) {
+    final dl = lib ?? _veilLib();
+    final discover = dl
+        .lookupFunction<
+          Pointer<Utf8> Function(
+            Pointer<Utf8>,
+            Size,
+            Pointer<Utf8>,
+            Size,
+            Pointer<Utf8>,
+            Size,
+            Uint32,
+          ),
+          Pointer<Utf8> Function(
+            Pointer<Utf8>,
+            int,
+            Pointer<Utf8>,
+            int,
+            Pointer<Utf8>,
+            int,
+            int,
+          )
+        >('veil_discover_publication_routes');
+    final freeStr = dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
+      'veil_free_string',
+    );
+    final toml = identity.toNativeUtf8();
+    final pins = configuration.toNativeUtf8();
+    final key = psk.toNativeUtf8();
+    try {
+      final result = discover(
+        toml,
+        toml.length,
+        pins,
+        pins.length,
+        key,
+        key.length,
+        flags,
+      );
+      if (result == nullptr) throw const PublicationTimeUnavailable();
+      try {
+        return result.toDartString();
+      } finally {
+        freeStr(result);
+      }
+    } finally {
+      wipeNativeSecret(toml.cast<Uint8>(), toml.length);
+      wipeNativeSecret(key.cast<Uint8>(), key.length);
+      malloc.free(key);
+      malloc.free(pins);
+      malloc.free(toml);
+    }
+  }
+
   /// Provision the node identity FROM A MASTER PHRASE (onboarding-phrase epic
   /// P2): phrase → master seed → the same Ed25519 derivation the sovereign
   /// restore uses, with only the anti-sybil nonce mined. Deterministic in the

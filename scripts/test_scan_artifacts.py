@@ -47,6 +47,21 @@ class ArtifactScanTest(unittest.TestCase):
             self.assertNotIn(CANARY, result.stdout + result.stderr)
             self.assertNotIn(endpoint, result.stdout + result.stderr)
 
+    def test_discovery_node_ids_are_scanned_without_printing_them(self):
+        config = dict(scope="01" * 32, witnesses=[
+            dict(node_id=f"{i:02x}" * 32, public_key=f"{i+3:02x}" * 32)
+            for i in range(1, 4)
+        ])
+        for pattern, expected in [(CANARY, 0), ("02" * 32, 1), ("04" * 32, 1)]:
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), '--time-config'],
+                env={**os.environ, 'PATTERNS': pattern,
+                     'XVEIL_PUBLICATION_TIME': json.dumps(config)},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, expected)
+            self.assertNotIn(pattern, result.stdout + result.stderr)
+
     def test_ascii_and_utf16_payloads_are_detected_without_context(self):
         for encoding in ['ascii', 'utf-16-le', 'utf-16-be']:
             with self.subTest(encoding=encoding), tempfile.TemporaryDirectory() as d:

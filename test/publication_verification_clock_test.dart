@@ -7,6 +7,39 @@ import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/data/node/publication_time.dart';
 
 void main() {
+  test('only authorized sources can resolve the per-device routes', () async {
+    final config = jsonEncode({
+      'scope': '01' * 32,
+      'witnesses': [
+        for (var i = 1; i <= 3; i++)
+          {'public_key': '0$i' * 32, 'node_id': '1$i' * 32},
+      ],
+    });
+    for (final direct in [true, false]) {
+      for (final entry in <List<String>?, int>{
+        null: 3,
+        []: 0,
+        ['local_network']: 0,
+        ['nostr']: 1,
+        ['dht_bit_torrent']: 2,
+      }.entries) {
+        int seen = 0;
+        final resolved = await publicationRoutesForBoot(
+          config,
+          direct: direct,
+          points: entry.key,
+          discover: (flags) async {
+            seen = flags;
+            throw const PublicationTimeUnavailable();
+          },
+        );
+        expect(seen, direct ? entry.value : 0);
+        expect(resolved, isNot(contains('node_id')));
+        expect(resolved, isNot(contains('address')));
+        expect('public_key'.allMatches(resolved), hasLength(3));
+      }
+    }
+  });
   test('a missing route keeps its pin without a placeholder address', () {
     for (final count in [0, 1, 2, 3]) {
       final config = jsonEncode({

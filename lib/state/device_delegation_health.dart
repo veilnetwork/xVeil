@@ -31,7 +31,7 @@ final delegationPublicationTimeProvider = Provider<String?>((ref) {
   final stack = ref.watch(realStackProvider);
   return stack?.allowsDirectPublicationTime == true &&
           !ref.read(appControllerProvider.notifier).activeIsAnonymous
-      ? config
+      ? stack!.publicationRoutes
       : null;
 });
 

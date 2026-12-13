@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check all signed witness pairs with Veil's real verifier on Linux.
 
-Set XVEIL_PUBLICATION_TIME exactly as for builder.py. Run with
+Set XVEIL_PUBLICATION_TIME to the operator configuration with explicit IP endpoints. Run with
 python3 scripts/check_publication_time.py --cli /path/to/veil-cli.
 The running services and their configuration are never modified.
 """
@@ -67,4 +67,6 @@ if __name__ == "__main__":
     parser.add_argument("--cli", default="veil-cli")
     args = parser.parse_args()
     pins = parse_publication_time(os.environ.get("XVEIL_PUBLICATION_TIME", ""))
+    if any("address" not in pin for pin in pins["witnesses"]):
+        parser.error("this operator probe needs explicit endpoints, not client discovery pins")
     sys.exit(check(args.cli, pins))

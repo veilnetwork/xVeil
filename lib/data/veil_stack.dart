@@ -1549,6 +1549,22 @@ Future<String> _configFromPhraseInWorker(String phrase) => Isolate.run(() {
   return EmbeddedNode.configFromPhrase(phrase, lib: lib);
 });
 
+Future<String> _discoverTimeRoutes(
+  String identity,
+  String configuration,
+  String psk,
+  int flags,
+) => Isolate.run(() {
+  final lib = openEnvLib('VEIL_FFI_DYLIB') ?? processLibFor('veilclient_ffi');
+  return EmbeddedNode.discoverPublicationRoutes(
+    identity,
+    configuration,
+    psk,
+    flags,
+    lib: lib,
+  );
+});
+
 Future<void> _provisionUsingPublicationTime({
   required Uint8List? credential,
   required String secret,
@@ -1810,6 +1826,7 @@ class RealVeilStack {
     this.lanListen = false,
     this.listenScheme = 'tcp',
     this.allowsDirectPublicationTime = false,
+    this.publicationRoutes = '',
     this.ratchetState,
     this.peerAuthorization,
     this._mlkemEpochCheckpoint,
@@ -1862,6 +1879,7 @@ class RealVeilStack {
   final NodeController controller;
   final VeilTransport transport;
   final bool allowsDirectPublicationTime;
+  final String publicationRoutes;
 
   /// The seed set this boot registered, kept for [redialSeeds]. Empty on
   /// paths that never dialed (fakes, config-driven boots).
@@ -3501,6 +3519,23 @@ class RealVeilStack {
           '[+${lap()}ms config]',
     );
 
+    final routes = await publicationRoutesForBoot(
+      anonymous ? '' : configuredPublicationTime,
+      direct:
+          seedsAllowed &&
+          rendezvous != null &&
+          rendezvous.effectiveName == 'production' &&
+          rendezvous.key.isEmpty &&
+          obfs4Psk != null &&
+          obfs4Psk.isNotEmpty,
+      points: points,
+      discover: (flags) => _discoverTimeRoutes(
+        identityToml,
+        configuredPublicationTime,
+        obfs4Psk!,
+        flags,
+      ),
+    );
     // The sovereign material rides alongside the config: provisioned once from
     // the phrase, stored in the container, laid out into the runtime directory
     // below. Null means "no master behind this identity" (a mined one) or "not
@@ -3511,9 +3546,7 @@ class RealVeilStack {
       identityPhrase: identityPhrase,
       lib: lib,
       restoringIdentity: restoringIdentity,
-      publicationTimeConfig: !anonymous && configuredPublicationTime.isNotEmpty
-          ? configuredPublicationTime
-          : null,
+      publicationTimeConfig: routes.isNotEmpty ? routes : null,
     );
 
     // 2. Ephemeral, identity-free runtime endpoints, in a directory this boot
@@ -3539,6 +3572,7 @@ class RealVeilStack {
         rollbackAnchor: rollbackAnchor,
         lease,
         identityToml: identityToml,
+        publicationRoutes: routes,
         sovereign: sovereign,
         storage: storage,
         storedRatchet: storedRatchet,
@@ -3607,6 +3641,7 @@ class RealVeilStack {
     /// See [startDeniable]. Null means this space is not anchored.
     required RollbackAnchorStore? rollbackAnchor,
     required String identityToml,
+    required String publicationRoutes,
     required Map<String, Uint8List>? sovereign,
     required Storage storage,
     required List<RatchetStateEntry> storedRatchet,
@@ -3651,9 +3686,8 @@ class RealVeilStack {
     // can be handed to the running node — see [refreshSovereignIdentity].
     EmbeddedNode? embeddedNode;
     MlKemEpochCheckpoint? mlkemEpochCheckpoint;
-    final publicationTimeCheckpoint = sovereign != null &&
-            !anonymous &&
-            configuredPublicationTime.isNotEmpty
+    final publicationTimeCheckpoint =
+        sovereign != null && !anonymous && publicationRoutes.isNotEmpty
         ? await PublicationTimeCheckpoint.restore(runtimeDir, storage)
         : null;
 
@@ -3730,7 +3764,7 @@ class RealVeilStack {
       fullConfig = rendezvous.applyToToml(fullConfig);
     }
     if (!anonymous) {
-      fullConfig = withPublicationTime(fullConfig, configuredPublicationTime);
+      fullConfig = withPublicationTime(fullConfig, publicationRoutes);
     }
     // THE ADDRESSES THIS DEVICE REACHED BEFORE.
     //
@@ -4073,6 +4107,7 @@ class RealVeilStack {
         peerAuthorization: peerAuthorization,
         mlkemEpochCheckpoint: mlkemEpochCheckpoint,
         publicationTimeCheckpoint: publicationTimeCheckpoint,
+        publicationRoutes: publicationRoutes,
         masterConfig: await storage.getSetting(kMasterConfigSetting),
         sovereignDocument: sovereign?[kIdentityDocumentFile],
         lib: lib,
@@ -4119,6 +4154,7 @@ class RealVeilStack {
     required PeerAuthorizationPersistence? peerAuthorization,
     required MlKemEpochCheckpoint? mlkemEpochCheckpoint,
     required PublicationTimeCheckpoint? publicationTimeCheckpoint,
+    required String publicationRoutes,
     // Where the master's key and nonce live on a device that boots on a key of
     // its own. Null on every identity that boots on the phrase's own key.
     required String? masterConfig,
@@ -4243,7 +4279,7 @@ class RealVeilStack {
     transport.identityAddress = documentAddress;
     devLog(() => 'xVeil[deniable]: connected + identity-only invite ready');
 
-    if (!anonymous && configuredPublicationTime.isNotEmpty) {
+    if (!anonymous && publicationRoutes.isNotEmpty) {
       await embeddedNode?.startPublicationVerificationClock();
     }
 
@@ -4256,6 +4292,7 @@ class RealVeilStack {
       lanListen: lanListen,
       listenScheme: listenScheme,
       allowsDirectPublicationTime: !anonymous,
+      publicationRoutes: publicationRoutes,
       ratchetState: ratchetState,
       peerAuthorization: peerAuthorization,
       mlkemEpochCheckpoint: mlkemEpochCheckpoint,

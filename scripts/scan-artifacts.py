@@ -125,7 +125,15 @@ def main() -> int:
         # Never echo endpoints, matching text, or the private patterns.
         try:
             config = json.loads(os.environ["XVEIL_PUBLICATION_TIME"])
-            endpoints = [entry["address"] for entry in config["witnesses"]]
+            entries = config["witnesses"]
+            route = "node_id" if entries and "node_id" in entries[0] else "address"
+            if route == "node_id" and any(
+                set(entry) != {"node_id", "public_key"}
+                or not re.fullmatch(r"[a-fA-F0-9]{64}", entry["node_id"])
+                for entry in entries
+            ):
+                raise ValueError
+            endpoints = [entry[route] for entry in entries]
             if len(endpoints) != 3 or not all(isinstance(e, str) and e for e in endpoints):
                 raise ValueError
         except (KeyError, TypeError, ValueError):

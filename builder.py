@@ -264,12 +264,20 @@ def parse_publication_time(raw: str) -> dict:
             raise ValueError
         keys = set()
         addresses = set()
+        route = "node_id" if "node_id" in witnesses[0] else "address"
         for witness in witnesses:
-            if set(witness) != {"address", "public_key"}:
+            if set(witness) != {route, "public_key"}:
                 raise ValueError
             key = witness["public_key"].lower()
             if not hex32(key) or key == "0" * 64:
                 raise ValueError
+            if route == "node_id":
+                node = witness["node_id"].lower()
+                if not hex32(node) or node == "0" * 64:
+                    raise ValueError
+                keys.add(key)
+                addresses.add(node)
+                continue
             endpoint = re.fullmatch(r"(\[[^\]]+\]|[^:]+):([0-9]{1,5})", witness["address"])
             if endpoint is None:
                 raise ValueError
@@ -288,7 +296,7 @@ def parse_publication_time(raw: str) -> dict:
     except (AttributeError, KeyError, TypeError, ValueError):
         raise SystemExit(
             "XVEIL_PUBLICATION_TIME requires a 32-byte hex scope and three "
-            "distinct public keys and literal IP:port witness endpoints"
+            "distinct public keys and either node IDs or literal IP:port witness endpoints"
         ) from None
     return config
 

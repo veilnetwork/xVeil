@@ -24,6 +24,20 @@ def fixture():
 
 
 class WitnessConfigurationTest(unittest.TestCase):
+    def test_dynamic_routes_have_unique_node_pins_and_no_addresses(self):
+        config = fixture()
+        for i, witness in enumerate(config["witnesses"]):
+            del witness["address"]
+            witness["node_id"] = f"{i+10:02x}" * 32
+        self.assertEqual(config, parse_publication_time(json.dumps(config)))
+        for bad in ["00" * 32, "0B" * 32, "wrong", "192.0.2.1:17996"]:
+            config["witnesses"][0]["node_id"] = bad
+            with self.assertRaises(SystemExit):
+                parse_publication_time(json.dumps(config))
+        config["witnesses"][0] = fixture()["witnesses"][0]
+        with self.assertRaises(SystemExit):
+            parse_publication_time(json.dumps(config))
+
     def test_invalid_destinations_do_not_ship(self):
         for bad in ["0.0.0.0:1", "[::]:2", "[fe80::1%eth0]:3", "224.0.0.1:4",
                     "[[::1]:5", "192.0.2.1]:6", "192.0.2.2:17996",
