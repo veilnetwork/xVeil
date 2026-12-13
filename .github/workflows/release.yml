@@ -41,7 +41,7 @@ name: release
 # the producer. An unchanged ABI is not evidence that a prebuilt carries the
 # current microphone or device-module fixes; rebuild and repin when it changes.
 #
-# Current pin: engine-2026.12.03.1, with the call recovery and video pacing fixes.
+# Current pin: engine-2026.12.13.1, with group video and audio recovery fixes.
 # All seven binaries must pass SHA, native-source digest, architecture and export
 # checks. The source digest uses POSIX case-sensitive ordering on every host.
 #
@@ -461,7 +461,7 @@ jobs:
           #
           # The three Android, two Linux and two Windows engines share one
           # release and the same verified Veil media source digest.
-          ENGINE_RELEASE: 'engine-2026.12.07.1'
+          ENGINE_RELEASE: 'engine-2026.12.13.1'
           # webrtc-linux run 31609030118 (12 August), the FIRST run whose
           # engine-android job ever finished. Every earlier run carried
           # libveil_media-linux-x64 and nothing else, so there was no android
@@ -746,7 +746,7 @@ jobs:
           # and windows pins. Same principle the `.9` note states above -- one
           # engine set from one veil pointer -- and this time the pointer also
           # carries the Opus settings for a lossy link (mono, inband FEC, DTX).
-          ENGINE_RELEASE: 'engine-2026.12.07.1'
+          ENGINE_RELEASE: 'engine-2026.12.13.1'
           # Kept as the fallback route and as the record of where this came
           # from. EXPIRES 2026-11-10; the release above does not.
           ENGINE_RUN: '31609030118'
@@ -1011,7 +1011,7 @@ jobs:
           # and windows pins. Same principle the `.9` note states above -- one
           # engine set from one veil pointer -- and this time the pointer also
           # carries the Opus settings for a lossy link (mono, inband FEC, DTX).
-          ENGINE_RELEASE: 'engine-2026.12.07.1'
+          ENGINE_RELEASE: 'engine-2026.12.13.1'
           # DEAD once ENGINE_RELEASE above is set — the branch below is never
           # taken. Kept as the record of where this engine used to come from:
           # webrtc-windows run 30665287484 (2026-07-31), whose artifact expires
