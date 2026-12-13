@@ -221,6 +221,18 @@ jobs:
           curl -fsSL --retry 3 --retry-delay 5 -o "$into/published-sdk.json" \
             "https://github.com/$VEIL_SDK_REPO/releases/download/$WEBRTC_SDK_TAG/veil-webrtc-sdk-${{ matrix.target }}.json"
           # See webrtc-linux.yml for why this is not `eval "$(fetch-sdk.sh …)"`.
+          # Some Git for Windows images no longer include Info-ZIP.
+          # Support the pinned fetcher's exact extraction command only.
+          if ! command -v unzip >/dev/null 2>&1; then
+            cat > "$into/unzip" <<'BASH'
+          #!/usr/bin/env bash
+          set -eu
+          [[ $# == 4 && $1 == -q && $3 == -d ]] || exit 2
+          exec python3 -m zipfile -e "$2" "$4"
+          BASH
+            chmod +x "$into/unzip"
+            export PATH="$into:$PATH"
+          fi
           bash "$into/fetch-sdk.sh" --target ${{ matrix.target }} \
             --expect-pin "$WEBRTC_PIN" --tag "$WEBRTC_SDK_TAG" --into "$into" \
             > "$into/sdk-env.sh"
