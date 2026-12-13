@@ -8,6 +8,15 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.14.4] - 2026-12-14
+
+### Fixed
+
+- Restore Android mailbox key publication after device certificate renewal.
+  This fixes a case where an invitation reached the recipient but its
+  confirmation stayed pending on the phone.
+- Update Veil to 0.12.5 for Android file locking and safer update handling.
+
 ## [0.14.3] - 2026-12-13
 
 ### Fixed
