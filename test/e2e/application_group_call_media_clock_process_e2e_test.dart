@@ -23,6 +23,10 @@ typedef _MediaSample = ({
   int? queueMs,
   int? pressureMs,
   int? arrivalExcessMs,
+  int? videoBytes,
+  int? keyframes,
+  int? decoded,
+  int? delivered,
 });
 
 void main() {
@@ -38,6 +42,7 @@ void main() {
   _MediaSample media(Map? call, String peer) {
     final plane = call?['mediaPlane'] as Map?;
     final stats = plane?['nativeStats'] as Map?;
+    final video = (stats?['video_receivers'] as Map?)?[peer] as Map?;
     final receiver = (stats?['audio_receivers'] as Map?)?[peer] as Map?;
     return (
       epoch: plane?['mediaEpoch'] as int?,
@@ -46,6 +51,10 @@ void main() {
       audioAgeMs: receiver?['audio_rx_native_age_ms'] as int?,
       lastFrameMs: (plane?['videoRxElapsedMs'] as Map?)?[peer] as int?,
       hardwareFree: stats?['camera_capturing'] == -1,
+      videoBytes: video?['bytes'] as int?,
+      keyframes: video?['keyframes'] as int?,
+      decoded: video?['decoded'] as int?,
+      delivered: video?['delivered'] as int?,
       sentFrames: stats?['video_tx_frames'] as int?,
       sendPaused: stats?['video_send_paused'] as int?,
       queueMs: receiver?['audio_delay_ms'] as int?,
