@@ -1,6 +1,7 @@
 """The publication gate must detect private data without publishing it."""
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -28,6 +29,23 @@ class ArtifactScanTest(unittest.TestCase):
         self.assertNotIn(CANARY, result.stdout + result.stderr)
         self.assertNotIn(str(directory), result.stdout + result.stderr)
         return result
+
+    def test_time_config_blocks_private_values_without_printing_them(self):
+        for endpoint, scope, expected in [
+            ('192.0.2.1:123', 'demo', 0),
+            ('192.0.2.1:123', CANARY, 1),
+            (CANARY + ':123', 'demo', 1),
+        ]:
+            config = dict(scope=scope, witnesses=[dict(address=endpoint)] * 3)
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), '--time-config'],
+                env={**os.environ, 'PATTERNS': CANARY,
+                     'XVEIL_PUBLICATION_TIME': json.dumps(config)},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, expected)
+            self.assertNotIn(CANARY, result.stdout + result.stderr)
+            self.assertNotIn(endpoint, result.stdout + result.stderr)
 
     def test_ascii_and_utf16_payloads_are_detected_without_context(self):
         for encoding in ['ascii', 'utf-16-le', 'utf-16-be']:

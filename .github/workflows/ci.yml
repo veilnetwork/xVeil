@@ -32,6 +32,21 @@ permissions:
   contents: read
 
 jobs:
+  time-config:
+    name: Time service configuration privacy
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.XVEIL_PUBLICATION_TIME != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Check time service configuration for private identifiers
+        env:
+          XVEIL_PUBLICATION_TIME: ${{ vars.XVEIL_PUBLICATION_TIME }}
+          PATTERNS: |
+            ${{ secrets.LEAK_PATTERNS }}
+            ${{ secrets.RELEASE_PRIVATE_PATTERNS }}
+        run: python3 scripts/scan-artifacts.py --time-config
+
   windows-audio-probe:
     name: Windows audio diagnostic helper
     runs-on: windows-latest

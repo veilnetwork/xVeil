@@ -135,6 +135,14 @@ jobs:
           from builder import parse_publication_time
           parse_publication_time(os.environ.get("XVEIL_PUBLICATION_TIME", ""))
           PY
+      - name: Check time service configuration for private identifiers
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          XVEIL_PUBLICATION_TIME: ${{ vars.XVEIL_PUBLICATION_TIME }}
+          PATTERNS: |
+            ${{ secrets.LEAK_PATTERNS }}
+            ${{ secrets.RELEASE_PRIVATE_PATTERNS }}
+        run: python3 scripts/scan-artifacts.py --time-config
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}

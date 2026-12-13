@@ -22,6 +22,7 @@ a public repository, which is exactly the failure it exists to prevent.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -118,6 +119,26 @@ def main() -> int:
         print("::error::LEAK_PATTERNS defines no literal patterns.")
         return 1
     print(f"patterns: {len(literals)} literal, {len(allow)} allowed")
+
+    if sys.argv[1:] == ["--time-config"]:
+        # Check the literal Dart define before uploading any packages.
+        # Never echo endpoints, matching text, or the private patterns.
+        try:
+            config = json.loads(os.environ["XVEIL_PUBLICATION_TIME"])
+            endpoints = [entry["address"] for entry in config["witnesses"]]
+            if len(endpoints) != 3 or not all(isinstance(e, str) and e for e in endpoints):
+                raise ValueError
+        except (KeyError, TypeError, ValueError):
+            print("::error::Missing or invalid witness configuration")
+            return 1
+        if any(hits(e.encode(), literals, allow) for e in endpoints):
+            print("::error::Time service endpoints conflict with artifact privacy rules")
+            return 1
+        if hits(json.dumps(config, separators=(",", ":")).encode(), literals, allow):
+            print("::error::Time configuration conflicts with artifact privacy rules")
+            return 1
+        print("Time configuration passed artifact privacy checks")
+        return 0
 
     root = sys.argv[1] if len(sys.argv) > 1 else "artifacts"
     leaks = 0
