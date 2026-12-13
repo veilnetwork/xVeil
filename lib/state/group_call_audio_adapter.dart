@@ -91,6 +91,9 @@ class GroupCallAudioAdapter {
   int _lossUs = 0, _peerRecoveryUs = 0, _healthy = 0, _expectedPeers = 0;
   int _peerConcealmentUs = 0;
   bool _supports60Ms = false;
+  DateTime? _lastOutgoingLossAt;
+  bool _isolatedLoss = false;
+  bool get isolatedLoss => _isolatedLoss;
   bool _needsSecondaryYield = false;
   bool get needsSecondaryYield => _needsSecondaryYield;
   bool _secondaryYieldTransient = false;
@@ -123,6 +126,7 @@ class GroupCallAudioAdapter {
     required bool receiving,
     bool secondaryYielded = true,
   }) {
+    _isolatedLoss = false;
     _needsSecondaryYield = false;
     _secondaryYieldTransient = false;
     final previousTime = _observedAt;
@@ -132,11 +136,13 @@ class GroupCallAudioAdapter {
       _changedAt = _pressureAt = now;
       _lastDownAt = now;
       _healthy = 0;
+      _lastOutgoingLossAt = null;
       _buffer.reset();
       _rttWindow.clear();
     }
     if (expectedPeers != _expectedPeers) {
       _expectedPeers = expectedPeers;
+      _lastOutgoingLossAt = null;
       _buffer.reset();
       _rttWindow.clear();
       _healthy = 0;
@@ -202,11 +208,24 @@ class GroupCallAudioAdapter {
     if (!sending || expectedPeers <= 0) {
       // Consume counters while muted, so unmute cannot replay old pressure.
       _healthy = 0;
+      _lastOutgoingLossAt = null;
       _buffer.reset();
       return;
     }
     final peerPressure =
         freshPeer && _buffer.observe(delay, sequence: sequence, sampledAt: now);
+    if (newLoss) {
+      // The first complete RTCP report can include packets sent before a
+      // late joiner's decoder was ready. Reduce to the floor, but require
+      // corroboration before stopping the shared encoder for everyone.
+      final previous = _lastOutgoingLossAt;
+      _isolatedLoss =
+          !newDrop &&
+          !peerPressure &&
+          (previous == null ||
+              now.difference(previous) > const Duration(seconds: 10));
+      _lastOutgoingLossAt = now;
+    }
     final pressure =
         newLoss ||
         newDrop ||

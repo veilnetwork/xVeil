@@ -320,6 +320,19 @@ void main() {
     expect(p.floor, isFalse);
   });
 
+  test('one late loss report cannot turn a startup floor into a pause', () {
+    final p = GroupCallSourcePriority()..acknowledgeFloor(at(0));
+    for (var n = 0; n <= 3; n++) {
+      poll(p, n, stats(packets: 20 + n));
+    }
+    p.requestYield(at(3), isolatedLoss: true);
+    expect(p.floor, isTrue);
+    expect(p.paused, isFalse);
+    poll(p, 4, stats(packets: 24));
+    p.requestYield(at(4));
+    expect(p.paused, isTrue);
+  });
+
   test('an already applied video floor is not requested a second time', () {
     final p = GroupCallSourcePriority()..acknowledgeFloor(at(0));
     poll(p, 0, stats(packets: 19));

@@ -200,32 +200,6 @@ void main() {
           );
         }, what: '${device.label} advertises a relay with a mailbox handler');
       }
-      await waitUntil(() async {
-        final log = await File(requester.logPath).readAsString();
-        return log.contains(
-          'anonymity.rendezvous_recipient.published_immediate',
-        );
-      }, what: 'the requester publishes its built-in live relay set');
-      final invite = (await answerer.checked('/device_invite'))['contactInvite'];
-      expect(invite, isA<String>());
-      final submission = await requester.checked(
-        '/contact_request',
-        body: jsonEncode({'invite': invite}),
-      );
-      expect(submission['submission'], isIn(['queued', 'deposited']));
-      await waitUntil(
-        () async =>
-            await base.contactStatus(answerer, requesterId) ==
-            'pendingIncoming',
-        what: 'the request reaches the answerer through the relay island',
-        timeout: const Duration(minutes: 3),
-      );
-      expect(
-        await base.contactStatus(requester, answererId),
-        'pendingOutgoing',
-      );
-      E2eLog.line('MAILBOX_CONTACT_REQUEST_RECEIVED');
-
       // Wait for DHT replication from an independent client. The answerer's
       // first deposit must find the signed mailbox ad after the requester
       // stops, without a last-known route seeded by this readiness check.
@@ -251,6 +225,29 @@ void main() {
       } finally {
         await client.close();
       }
+
+      final invite = (await answerer.checked(
+        '/device_invite',
+      ))['contactInvite'];
+      expect(invite, isA<String>());
+      final submission = await requester.checked(
+        '/contact_request',
+        body: jsonEncode({'invite': invite}),
+      );
+      expect(submission['submission'], isIn(['queued', 'deposited']));
+      await waitUntil(
+        () async =>
+            await base.contactStatus(answerer, requesterId) ==
+            'pendingIncoming',
+        what: 'the request reaches the answerer through the relay island',
+        timeout: const Duration(minutes: 3),
+      );
+      expect(
+        await base.contactStatus(requester, answererId),
+        'pendingOutgoing',
+      );
+      E2eLog.line('MAILBOX_CONTACT_REQUEST_RECEIVED');
+
       await requester.stop();
       expect(requester.lastExitCode, 0);
       final accepted = await answerer.checked(

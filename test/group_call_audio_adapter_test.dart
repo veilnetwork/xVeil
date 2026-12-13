@@ -43,6 +43,20 @@ GroupCallAudioAdapter start() {
 }
 
 void main() {
+  test('only fresh loss or local pressure corroborates a loss report', () {
+    final p = start();
+    observe(p, sample(1, loss: 100), 1);
+    expect(p.isolatedLoss, isTrue);
+    observe(p, sample(2, loss: 100), 10);
+    expect(p.isolatedLoss, isFalse);
+    observe(p, sample(3, loss: 200), 12);
+    expect(p.isolatedLoss, isTrue);
+    observe(p, sample(4, loss: 300), 14);
+    expect(p.isolatedLoss, isFalse);
+    observe(p, sample(5, loss: 400, drops: 1), 32);
+    expect(p.isolatedLoss, isFalse);
+  });
+
   test('each late group listener needs its own full reserve', () {
     final input = {
       ...sample(1, delay: 604),

@@ -137,11 +137,9 @@ abstract class GroupCallMediaController {
   DateTime? lastVideoRxAt(NodeId peer) => null;
   bool get videoSendingPaused => false;
 
-  /// Drop any cached media channel toward [peer] so the next roster sync
-  /// dials a fresh one. A JOIN signal from an already-known participant means
-  /// the peer (re)started its media session — its old rendezvous/circuit is
-  /// dead, and keeping the cached channel silently sends audio into the void
-  /// (live stand, 2026-07-24: restarted phone rejoined and heard nothing).
+  /// Repair the route toward [peer] or drop it so the next roster sync
+  /// dials a fresh one. A repeated JOIN may signal a restarted session
+  /// or a one-way outage while the reverse media stream is still live.
   Future<void> invalidatePeerChannel(NodeId peer) async {}
 }
 
@@ -200,7 +198,7 @@ class GroupCallService {
   Timer? _ringTimer;
   Timer? _heartbeatTimer;
   Timer? _reannounceTimer;
-  DateTime? _lastMediaRepairJoinAt;
+  final _audioRepairAt = <String, DateTime>{};
   final Map<String, DateTime> _audioExpectedSince = {};
   final _videoExpectedSince = <String, DateTime>{};
   final _videoRepairAt = <String, DateTime>{};
@@ -914,6 +912,7 @@ class GroupCallService {
     final participants = Map<String, GroupCallParticipant>.from(
       call.participants,
     )..remove(signal.author.hex);
+    _audioRepairAt.remove(signal.author.hex);
     _audioExpectedSince.remove(signal.author.hex);
     _videoExpectedSince.remove(signal.author.hex);
     _videoRepairAt.remove(signal.author.hex);
@@ -1202,13 +1201,17 @@ class GroupCallService {
   /// native no-route self-heal never fires (live stand, 2026-07-24: restarted
   /// pair, mac→phone audio flowed, phone→mac stayed at zero packets forever).
   /// Only the RECEIVER can see the silence, so it re-announces its own JOIN;
-  /// the repeat-join handler on every peer invalidates its channel toward us
-  /// and re-dials with a fresh rendezvous resolve.
+  /// the affected sender refreshes its route toward us and can fall back
+  /// to a fresh dial if the route remains broken.
   void _maybeRequestMediaRepair(GroupCall call) {
     final media = _media;
     if (media == null) return;
     final now = _elapsedNow();
-    var starved = false;
+    // A repair JOIN can reset the recipient's channel to us. Never send
+    // it to healthy participants. Repair at most one peer per heartbeat,
+    // preferring those we have not tried or tried least recently.
+    NodeId? target;
+    DateTime? oldest;
     for (final participant in call.participants.values) {
       if (participant.nodeId == _groups.selfId) continue;
       // A muted peer legitimately sends nothing.
@@ -1222,22 +1225,26 @@ class GroupCallService {
           ? media.lastAudioRxAt(participant.nodeId)
           : media.lastMediaRxAt(participant.nodeId);
       if (rxAt == null || now.difference(rxAt) > kGroupCallMediaRepairSilence) {
-        starved = true;
-        break;
+        final peer = participant.nodeId;
+        final last = _audioRepairAt[peer.hex];
+        if (last == null) {
+          target = peer;
+          break;
+        }
+        if (now.difference(last) >= kGroupCallMediaRepairMinInterval &&
+            (oldest == null || last.isBefore(oldest))) {
+          oldest = last;
+          target = peer;
+        }
       }
     }
-    if (!starved) return;
-    final last = _lastMediaRepairJoinAt;
-    if (last != null &&
-        now.difference(last) < kGroupCallMediaRepairMinInterval) {
-      return;
-    }
-    _lastMediaRepairJoinAt = now;
+    if (target == null) return;
+    _audioRepairAt[target.hex] = now;
     final attempt = _callAttemptEpoch;
     devLog(
       () =>
           'xVeil[group-call]: no audio from a live unmuted participant — '
-          're-announcing join so peers re-dial our channel',
+          'asking that peer to repair our channel',
     );
     unawaited(
       _groups.broadcastGroupCallSignal(
@@ -1245,6 +1252,7 @@ class GroupCallService {
         channelId: call.channelId,
         callId: call.callId,
         type: GroupCallSignalType.join,
+        target: target,
         media: _localMedia(call),
         canPublish: () => _stillCurrent(call, attempt) != null,
       ),
@@ -1332,6 +1340,7 @@ class GroupCallService {
           : seenAt;
       if (now.difference(aliveAt) > kGroupCallLivenessTimeout) {
         participants.remove(participant.nodeId.hex);
+        _audioRepairAt.remove(participant.nodeId.hex);
         _audioExpectedSince.remove(participant.nodeId.hex);
         _videoExpectedSince.remove(participant.nodeId.hex);
         _videoRepairAt.remove(participant.nodeId.hex);
@@ -1498,7 +1507,7 @@ class GroupCallService {
     _videoExpectedSince.clear();
     _videoRepairAt.clear();
     _incomingVideoRepairAt.clear();
-    _lastMediaRepairJoinAt = null;
+    _audioRepairAt.clear();
     if (roomOver) {
       // The room itself is finished (admin end / membership lost): bury the
       // call id and drop the banner.

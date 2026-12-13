@@ -285,6 +285,38 @@ void main() {
     }
   });
 
+  test('a live reverse stream survives the first outbound route repair', () async {
+    final self = _id(1), peer = _id(2);
+    final transport = _FakeTransport(self)..repairAccepted = true;
+    final engine = _FakeEngine();
+    var now = DateTime(2026, 12, 13);
+    final controller = VeilGroupCallMediaController(
+      transport,
+      now: () => now,
+      networkActivity: CallNetworkActivity(setActive: (_) async => false),
+      roomMediaSecret: _room(),
+      engineFactory: (_) => engine,
+      requestMicrophone: () async => true,
+      statsInterval: const Duration(milliseconds: 2),
+    );
+    addTearDown(controller.stop);
+    await controller.start(_call(self, [peer]));
+    engine.rx[peer.hex] = 4;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(controller.lastMediaRxAt(peer), isNotNull);
+    await controller.invalidatePeerChannel(peer);
+    expect(transport.repairs, hasLength(1));
+    expect(transport.closed, isEmpty);
+    expect(controller.lastMediaRxAt(peer), isNotNull);
+    await controller.invalidatePeerChannel(peer);
+    expect(transport.closed, isEmpty);
+    expect(transport.repairs, hasLength(1));
+    now = now.add(kGroupCallMediaRepairMinInterval);
+    await controller.invalidatePeerChannel(peer);
+    expect(transport.closed, transport.repairs);
+    expect(controller.lastMediaRxAt(peer), isNull);
+  });
+
   test('a paused UI subscriber cannot hold group-service disposal', () async {
     final groups = _CameraOutcomeGroups(_id(1));
     final calls = GroupCallService(groups)..start();
@@ -6306,6 +6338,15 @@ class _StartingGroupTransport extends _FakeTransport {
 
 class _FakeTransport implements GroupMediaChannelTransport {
   _FakeTransport(this.self);
+
+  bool repairAccepted = false;
+  final repairs = <int>[];
+
+  @override
+  bool repair(int channel) {
+    repairs.add(channel);
+    return repairAccepted;
+  }
 
   final NodeId self;
   final List<NodeId> opened = [];

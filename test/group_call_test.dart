@@ -1382,7 +1382,7 @@ void main() {
         await ownerStorage.open(password: 'pw', createIfMissing: true);
         await bobStorage.open(password: 'pw', createIfMissing: true);
         var now = DateTime.now();
-        final ownerSignals = <GroupCallSignal>[];
+        final repairTargets = <NodeId>[];
         late GroupService ownerGroups;
         late GroupService bobGroups;
         ownerGroups = GroupService(
@@ -1392,7 +1392,9 @@ void main() {
             LoopbackMailboxCrypto(senderForOpen: owner),
           ),
           sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
-            ownerSignals.add(signal);
+            if (signal.type == GroupCallSignalType.join) {
+              repairTargets.add(peer);
+            }
             if (peer == bob) await bobGroups.ingestGroupCallFrame(owner, json);
           },
         );
@@ -1401,6 +1403,13 @@ void main() {
           groupId,
           ControlOp.addMember,
           target: bob,
+          role: GroupRole.member,
+        );
+        // A member outside this call must never receive a repair JOIN.
+        await ownerGroups.addControlOp(
+          groupId,
+          ControlOp.addMember,
+          target: carol,
           role: GroupRole.member,
         );
         bobGroups = GroupService(
@@ -1450,9 +1459,7 @@ void main() {
         await pumpEventQueue();
         expect(await bobCalls.join(), isTrue);
         await pumpEventQueue();
-        int repairs() => ownerSignals
-            .where((s) => s.type == GroupCallSignalType.join)
-            .length;
+        int repairs() => repairTargets.length;
         Future<void> tick() async {
           await Future<void>.delayed(const Duration(milliseconds: 30));
           await pumpEventQueue();
@@ -1468,6 +1475,7 @@ void main() {
               'video ingress cannot keep a known silent audio stream healthy',
         );
         expect(ownerCalls.current?.participants, contains(bob.hex));
+        expect(repairTargets, supported ? [bob] : isEmpty);
         final initialRepairs = repairs();
         now = now.add(const Duration(seconds: 1));
         await tick();

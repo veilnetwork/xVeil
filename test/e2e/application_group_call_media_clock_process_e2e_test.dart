@@ -18,6 +18,11 @@ typedef _MediaSample = ({
   int? audioAgeMs,
   int? lastFrameMs,
   bool hardwareFree,
+  int? sentFrames,
+  int? sendPaused,
+  int? queueMs,
+  int? pressureMs,
+  int? arrivalExcessMs,
 });
 
 void main() {
@@ -27,6 +32,27 @@ void main() {
       Platform.isMacOS &&
       environment['XVEIL_E2E_SYNTHETIC_MEDIA'] == '1' &&
       environment['VEIL_MEDIA_TEST_VIDEO'] == '1';
+
+  Future<Map?> call(ProcessDevice device) async =>
+      (await device.checked('/group_call_state'))['call'] as Map?;
+  _MediaSample media(Map? call, String peer) {
+    final plane = call?['mediaPlane'] as Map?;
+    final stats = plane?['nativeStats'] as Map?;
+    final receiver = (stats?['audio_receivers'] as Map?)?[peer] as Map?;
+    return (
+      epoch: plane?['mediaEpoch'] as int?,
+      audioPackets: receiver?['audio_rx_pkts'] as int? ?? 0,
+      playoutSamples: receiver?['audio_output_emitted_samples'] as int? ?? 0,
+      audioAgeMs: receiver?['audio_rx_native_age_ms'] as int?,
+      lastFrameMs: (plane?['videoRxElapsedMs'] as Map?)?[peer] as int?,
+      hardwareFree: stats?['camera_capturing'] == -1,
+      sentFrames: stats?['video_tx_frames'] as int?,
+      sendPaused: stats?['video_send_paused'] as int?,
+      queueMs: receiver?['audio_delay_ms'] as int?,
+      pressureMs: receiver?['audio_pressure_delay_ms'] as int?,
+      arrivalExcessMs: receiver?['audio_rtp_arrival_excess_ms'] as int?,
+    );
+  }
 
   test(
     'native group audio and video survive active clock corrections',
@@ -63,23 +89,6 @@ void main() {
             state['members'] == 2 &&
             (state['localKeyEpochs'] as List).contains(state['epoch']);
       }, what: 'the callee holds the group epoch key');
-
-      Future<Map?> call(ProcessDevice device) async =>
-          (await device.checked('/group_call_state'))['call'] as Map?;
-      _MediaSample media(Map? call, String peer) {
-        final plane = call?['mediaPlane'] as Map?;
-        final stats = plane?['nativeStats'] as Map?;
-        final receiver = (stats?['audio_receivers'] as Map?)?[peer] as Map?;
-        return (
-          epoch: plane?['mediaEpoch'] as int?,
-          audioPackets: receiver?['audio_rx_pkts'] as int? ?? 0,
-          playoutSamples:
-              receiver?['audio_output_emitted_samples'] as int? ?? 0,
-          audioAgeMs: receiver?['audio_rx_native_age_ms'] as int?,
-          lastFrameMs: (plane?['videoRxElapsedMs'] as Map?)?[peer] as int?,
-          hardwareFree: stats?['camera_capturing'] == -1,
-        );
-      }
 
       await c.setApplicationClockOffset(const Duration(days: 3650));
       await call(c);
@@ -137,7 +146,8 @@ void main() {
           },
           what: what,
           describe: () => lastObservation,
-          timeout: const Duration(seconds: 35),
+          progressEvery: const Duration(seconds: 5),
+          timeout: Duration(seconds: initialA == null ? 35 : 12),
         );
       }
 
@@ -146,6 +156,16 @@ void main() {
       );
       initialA = media(await call(a), cId).epoch!;
       initialC = media(await call(c), aId).epoch!;
+      // Drift against the recent RTP arrival floor used to pause the whole
+      // room even with both clocks held steady. Exercise a full history window
+      // and require fresh frames in both directions before changing clocks.
+      final steady = Stopwatch()..start();
+      while (steady.elapsed < const Duration(seconds: 45)) {
+        beforeA = media(await call(a), cId);
+        beforeC = media(await call(c), aId);
+        await checkProgress('continuous group media before clock changes');
+      }
+      E2eLog.line('GROUP_CALL_STEADY_MEDIA_PASS');
       for (final seconds in clockStandOffsets) {
         await c.setApplicationClockOffset(Duration(seconds: seconds));
         beforeA = media(await call(a), cId);
@@ -176,6 +196,132 @@ void main() {
       E2eLog.line(
         'GROUP_CALL_MEDIA_HANGUP_PASS elapsedMs=${hangup.elapsedMilliseconds}',
       );
+    },
+    skip: gate.mediaSkip == false && synthetic
+        ? false
+        : 'requires the native synthetic media stand on macOS',
+  );
+  test(
+    'three participants keep all six audio and video paths moving',
+    () async {
+      final fleet = await ProcessFleet.start(gate, labels: ['A', 'B', 'C']);
+      addTearDown(fleet.dispose);
+      final a = fleet.a;
+      final c = fleet.c;
+      final aId = (await base.deviceInfo(a))['identity'] as String;
+      final cId = (await base.deviceInfo(c))['identity'] as String;
+      await base.introduceProcesses(a, c);
+      final group =
+          (await a.checked(
+                '/group_create',
+                query: {'name': 'Group media clock stand'},
+              ))['groupId']
+              as String;
+      await a.checked(
+        '/group_op',
+        query: {
+          'group': group,
+          'op': 'addMember',
+          'target': cId,
+          'role': 'member',
+        },
+      );
+      await waitUntil(() async {
+        final state = await c.call('/group_state', query: {'group': group});
+        return state['ok'] == true &&
+            state['members'] == 2 &&
+            (state['localKeyEpochs'] as List).contains(state['epoch']);
+      }, what: 'the callee holds the group epoch key');
+
+      final b = fleet.b;
+      final bId = (await base.deviceInfo(b))['identity'] as String;
+      await base.introduceProcesses(a, b);
+      await base.introduceProcesses(b, c);
+      await a.checked(
+        '/group_op',
+        query: {
+          'group': group,
+          'op': 'addMember',
+          'target': bId,
+          'role': 'member',
+        },
+      );
+      final people = {a: aId, b: bId, c: cId};
+      for (final d in people.keys) {
+        await waitUntil(() async {
+          final r = await d.call('/group_state', query: {'group': group});
+          return r['members'] == 3 &&
+              (r['localKeyEpochs'] as List).contains(r['epoch']);
+        }, what: 'membership');
+      }
+      await call(b);
+      await call(c);
+      await a.checked(
+        '/group_call_start',
+        query: {'group': group, 'media': 'video'},
+      );
+      for (final d in [b, c]) {
+        await waitUntil(
+          () async => (await call(d))?['status'] == 'ringing',
+          timeout: Duration(seconds: 20),
+          what: 'ring ${d.label}',
+        );
+        await d.checked('/group_call_join');
+      }
+      for (final d in people.keys) {
+        var last = '';
+        await waitUntil(
+          () async {
+            final r = await call(d);
+            final samples = [
+              for (final p in people.keys)
+                if (p != d) media(r, people[p]!),
+            ];
+            last = '${r?["status"]} $samples';
+            return (r?['participants'] as List?)?.length == 3 &&
+                samples.every(
+                  (x) =>
+                      x.hardwareFree &&
+                      x.audioPackets > 5 &&
+                      x.playoutSamples > 0 &&
+                      x.lastFrameMs != null,
+                );
+          },
+          what: 'three video ${d.label}',
+          describe: () => last,
+          timeout: Duration(seconds: 35),
+        );
+      }
+      final elapsed = Stopwatch()..start();
+      while (elapsed.elapsed < Duration(seconds: 55)) {
+        final before = {for (final d in people.keys) d: await call(d)};
+        var last = '';
+        await waitUntil(
+          () async {
+            for (final d in people.keys) {
+              final r = await call(d);
+              for (final p in people.keys) {
+                if (p != d) {
+                  final now = media(r, people[p]!);
+                  final prev = media(before[d], people[p]!);
+                  if ((now.lastFrameMs ?? 0) <= (prev.lastFrameMs ?? 0) ||
+                      now.playoutSamples <= prev.playoutSamples ||
+                      now.audioPackets <= prev.audioPackets) {
+                    last = '${p.label} to ${d.label}: $prev -> $now';
+                    return false;
+                  }
+                }
+              }
+            }
+            return true;
+          },
+          what: 'all six streams advance',
+          describe: () => last,
+          progressEvery: const Duration(seconds: 5),
+          timeout: Duration(seconds: 12),
+        );
+      }
+      await a.checked('/group_call_end');
     },
     skip: gate.mediaSkip == false && synthetic
         ? false

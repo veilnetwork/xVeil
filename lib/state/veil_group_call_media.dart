@@ -49,6 +49,9 @@ abstract interface class GroupMediaChannelTransport {
 
   void close(int channel);
 
+  /// Returns true for a queued or already pending native route refresh.
+  bool repair(int channel);
+
   /// Select only this endpoint's independent screen producer.
   int setScreenSharing(int channel, bool on);
 
@@ -85,6 +88,12 @@ class VeilGroupMediaChannelTransport implements GroupMediaChannelTransport {
 
   @override
   void close(int channel) => _transport.closeMediaChannel(channel);
+
+  @override
+  bool repair(int channel) {
+    final result = _transport.repairMediaChannel(channel);
+    return result == 0 || result == 1;
+  }
 
   @override
   Future<bool> reportLocalSourcePressure({
@@ -1292,7 +1301,10 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       // pressure still requires actual secondary yield before longer audio.
       if (audioAdapter.needsSecondaryYield &&
           !audioAdapter.secondaryYieldTransient) {
-        _sourcePriority.requestYield(now);
+        _sourcePriority.requestYield(
+          now,
+          isolatedLoss: audioAdapter.isolatedLoss,
+        );
       } else if (canRetryFloor) {
         _sourcePriority.retryFloor(now);
       }
@@ -1685,8 +1697,35 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   @override
   Future<void> invalidatePeerChannel(NodeId peer) => _locked(() async {
     final engine = _engine;
-    final cached = _peers.remove(peer.hex);
+    final cached = _peers[peer.hex];
     if (cached == null) return;
+    // A repair JOIN or a missing picture can arrive while the reverse
+    // stream is healthy. Closing the channel also destroys that decoder,
+    // causing a reciprocal repair. Try refreshing the outbound route once.
+    final now = _elapsedNow();
+    final received = _lastRxAt[peer.hex];
+    final previous = cached.lastRefresh;
+    // Audio and video watchdogs can report the same outage on adjacent
+    // heartbeats. Give a pending native refresh its own repair interval.
+    if (previous != null &&
+        now.difference(previous) < kGroupCallMediaRepairMinInterval) {
+      return;
+    }
+    if (received != null &&
+        now.difference(received) < kGroupCallMediaRepairSilence &&
+        (previous == null ||
+            now.difference(previous) > kGroupCallMediaRepairMinInterval * 2)) {
+      try {
+        if (_transport.repair(cached.channel)) {
+          cached.lastRefresh = now;
+          devLog(() => 'xVeil[group-call-media]: requested route refresh');
+          return;
+        }
+      } catch (_) {
+        // Unsupported or closed channels still require a fresh dial.
+      }
+    }
+    _peers.remove(peer.hex);
     _sourcePressure.reset();
     _sourcePressured = null;
     _lastRxPackets.remove(peer.hex);
@@ -1705,7 +1744,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     devLog(
       () =>
           'xVeil[group-call-media]: invalidated stale channel to '
-          '${peer.short} (peer rejoined)',
+          '${peer.short} (route reset)',
     );
   });
 
@@ -2409,7 +2448,9 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
 }
 
 class _GroupPeerChannel {
-  const _GroupPeerChannel(this.nodeId, this.channel);
+  _GroupPeerChannel(this.nodeId, this.channel);
+
+  DateTime? lastRefresh;
 
   final NodeId nodeId;
   final int channel;

@@ -94,6 +94,21 @@ class ProcessDevice {
   }
 
   Future<void> start() async {
+    if (!Platform.isMacOS) return _startWorker();
+    // Flutter rebuilds and signs the same native_assets/macos dylibs for
+    // every worker in this checkout. Only serialize the startup phase.
+    final lock = await File(
+      '.dart_tool/xveil-worker-start.lock',
+    ).open(mode: FileMode.append);
+    try {
+      await lock.lock(FileLock.blockingExclusive);
+      await _startWorker();
+    } finally {
+      await lock.close();
+    }
+  }
+
+  Future<void> _startWorker() async {
     lastExitCode = null;
     await dir.create(recursive: true);
     final stopMarker = File('${dir.path}/stop-worker');
@@ -167,13 +182,17 @@ class ProcessDevice {
     );
     _process = process;
     ownedPids.add(process.pid);
-    _exit = process.exitCode;
+    int? earlyExit;
+    _exit = process.exitCode.then((code) => earlyExit = code);
     _stdoutDone = process.stdout.transform(utf8.decoder).forEach(_log!.write);
     _stderrDone = process.stderr.transform(utf8.decoder).forEach(_log!.write);
     E2eLog.line('process $label started pid=${process.pid} api=$port');
     try {
       await waitUntil(
         () async {
+          // waitUntil retries thrown errors. Stop polling a dead process
+          // and surface its startup failure outside the retry loop.
+          if (earlyExit != null) return true;
           if (!await keyFile.exists()) return false;
           _key = (await keyFile.readAsString()).trim();
           return (await call('/health'))['ok'] == true;
@@ -182,6 +201,9 @@ class ProcessDevice {
         describe: tail,
         timeout: const Duration(minutes: 2),
       );
+      if (earlyExit != null) {
+        throw StateError('worker $label exited ($earlyExit): ${await tail()}');
+      }
     } catch (_) {
       await stop();
       rethrow;

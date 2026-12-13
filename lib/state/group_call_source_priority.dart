@@ -33,7 +33,11 @@ class GroupCallSourcePriority {
     'transient_only': _transientOnly,
   };
 
-  void requestYield(DateTime now, {bool transient = false}) {
+  void requestYield(
+    DateTime now, {
+    bool transient = false,
+    bool isolatedLoss = false,
+  }) {
     _healthy = _sparseLocalSamples = _sparsePeerSamples = 0;
     _settledFullSamples = 0;
     if (_stage == 0) {
@@ -45,6 +49,7 @@ class GroupCallSourcePriority {
     // shorten that hold, or escalate a sparse video trial into a long pause.
     if (!transient || _transientOnly) _pressureAt = now;
     if (!transient &&
+        !isolatedLoss &&
         _stage == 1 &&
         _floorAckAt != null &&
         !now.isBefore(_floorAckAt!) &&
