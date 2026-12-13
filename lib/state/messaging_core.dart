@@ -1865,8 +1865,7 @@ class MessagingService {
 
   void onAppResumed() => _mailboxDelivery.nudgeDrain();
 
-  /// Check for contact handshakes and legacy deposits after a reconnect or
-  /// during call-time endpoint recovery. The mailbox debounces requests.
+  /// Check for contact handshakes after reconnect. The mailbox debounces requests.
   void nudgeMailboxDrain() => _mailboxDelivery.nudgeDrain();
 
   /// Recover pre-upgrade mail without reviving a call after its live route or
@@ -1920,10 +1919,8 @@ class MessagingService {
     _started = true;
     _expiryLifecycle.request();
     _ownHistory.start();
-    // Contact handshakes can still have a mailbox copy. A new chat item
-    // also gives an older peer's nearby deposits an immediate chance to
-    // arrive. Receipts and synchronization run continuously in the
-    // background and carry no evidence that a relay has mail waiting.
+    // Only a live contact handshake warrants an extra mailbox lookup.
+    // The regular drain can still recover older clients' pending deposits.
     //
     // The handler is deliberately NOT awaited here — a stream listener cannot
     // apply back-pressure to a datagram transport anyway — so the frame goes
@@ -1936,14 +1933,7 @@ class MessagingService {
           m.payload.length <= inboundAdmission.maxKnownPeerBytes) {
         try {
           final envelope = WireEnvelope.decode(m.payload);
-          checkMailbox = switch (envelope.kind) {
-            WireKind.request ||
-            WireKind.accept ||
-            WireKind.message ||
-            WireKind.fileMeta ||
-            WireKind.contentManifest => true,
-            _ => false,
-          };
+          checkMailbox = _MessagingMailboxDelivery.isHandshake(envelope.kind);
           coalesceReplay =
               envelope.kind == WireKind.groupEntry ||
               envelope.kind == WireKind.groupEntryChunk ||

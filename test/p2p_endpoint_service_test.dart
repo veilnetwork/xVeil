@@ -102,7 +102,6 @@ class _Harness {
   final List<String> joined = [];
   Future<void> Function(String uri)? joinHandler;
   Future<bool> Function()? admissionHandler;
-  void Function()? onNudgeDrain;
   DateTime now = DateTime.utc(2026, 7, 18, 12);
   Duration wallCorrection = Duration.zero;
 
@@ -197,7 +196,6 @@ class _Harness {
         : null,
     now: () => now.add(wallCorrection),
     elapsedNow: () => now,
-    nudgeDrain: () => onNudgeDrain?.call(),
   )..start();
 }
 
@@ -2305,23 +2303,19 @@ void _messagingWarmTests() {
     });
 
     test(
-      'only call-time recovery nudges the legacy endpoint mailbox',
+      'call recovery shares fresh endpoints after an automatic warmup',
       () async {
         final h = _Harness()..messagingAllows = true;
-        var nudges = 0;
-        h.onNudgeDrain = () => nudges++;
         var admissionReads = 0;
         h.admissionHandler = () async => ++admissionReads > 2;
         final contact = _peer(1);
         await h.svc.warmForMessaging(contact);
         expect(h.messaging.sentEndpoints, hasLength(1));
-        expect(nudges, 0);
 
         h.admissionHandler = () async => false;
         await h.svc.ensureReady(contact, budget: Duration.zero);
         await pumpEventQueue(); // The advertisement no longer gates readiness.
         expect(h.messaging.sentEndpoints, hasLength(2));
-        expect(nudges, 1);
       },
     );
 

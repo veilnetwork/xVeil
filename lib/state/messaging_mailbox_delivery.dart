@@ -593,10 +593,12 @@ class _MessagingMailboxDelivery {
   static Uint8List _contentIdFor(String id) =>
       blake3DeriveKey('veil.mailbox.content_id.v1', utf8.encode(id));
 
+  static bool isHandshake(WireKind kind) =>
+      kind == WireKind.request || kind == WireKind.accept;
+
   static bool mailboxEligible(Uint8List wire) {
     try {
-      final kind = WireEnvelope.decode(wire).kind;
-      return kind == WireKind.request || kind == WireKind.accept;
+      return isHandshake(WireEnvelope.decode(wire).kind);
     } catch (_) {
       return false;
     }

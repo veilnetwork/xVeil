@@ -2006,7 +2006,7 @@ void main() {
   });
 
   test(
-    'a live chat message nudges the mailbox to drain older peer deposits',
+    'a live chat message does not poll the invitation mailbox',
     () async {
       final wire = WireEnvelope.message(
         'hello',
@@ -2023,8 +2023,8 @@ void main() {
       await pumpEventQueue();
       expect(
         sink.nudges,
-        greaterThanOrEqualTo(1),
-        reason: 'an authenticated live message nudges the drain',
+        0,
+        reason: 'chat traffic does not imply a pending invitation',
       );
 
       final before = sink.nudges;
@@ -2064,6 +2064,8 @@ void main() {
   test('live maintenance frames leave the mailbox idle', () async {
     await mA.acceptContact(b);
     for (final frame in [
+      const WireEnvelope(WireKind.fileMeta, '{}'),
+      const WireEnvelope(WireKind.contentManifest, '{}'),
       const WireEnvelope.ack('receipt'),
       const WireEnvelope.sync('{}'),
       const WireEnvelope.p2pEndpoints('{}'),

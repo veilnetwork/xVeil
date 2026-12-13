@@ -863,8 +863,7 @@ class _MessagingOutbox {
         !await _editExpiry.allow(peer.hex, frameId, wire, persisted: false)) {
       return;
     }
-    final mailboxEligible =
-        envelope.kind == WireKind.request || envelope.kind == WireKind.accept;
+    final mailboxEligible = _MessagingMailboxDelivery.isHandshake(envelope.kind);
     final consentEpoch = mailboxEligible || envelope.kind == WireKind.callSignal
         ? _owner._realtimeControl._consentEpoch(peer)
         : null;

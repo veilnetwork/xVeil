@@ -93,7 +93,6 @@ class P2PEndpointService {
     Future<List<NodeId>> Function()? ownDevices,
     Future<bool> Function(NodeId peer)? isOwnDevice,
     Future<NodeId> Function()? selfNode,
-    void Function()? nudgeDrain,
     this._listenTransports,
     this._attemptHolePunch,
     DateTime Function()? now,
@@ -107,8 +106,6 @@ class P2PEndpointService {
        _isOwnDevice = isOwnDevice ?? _notOwnDevice,
        // ignore: prefer_initializing_formals — public `selfNode:` → private field.
        _selfNode = selfNode,
-       // ignore: prefer_initializing_formals — public `nudgeDrain:` → private field.
-       _nudgeDrain = nudgeDrain,
        _automaticShares = nodeBoot == null ? {} : _sharesFor(nodeBoot),
        _now = now ?? DateTime.now,
        _elapsedNow = elapsedNow ?? _processElapsedNow;
@@ -150,8 +147,6 @@ class P2PEndpointService {
   /// shared identity key. Null falls back to the identity invite's id.
   final Future<NodeId> Function()? _selfNode;
 
-  /// Prompt a mailbox check for an older peer's reply during call recovery.
-  final void Function()? _nudgeDrain;
   final Future<void> Function(String uri) _joinEndpoint;
   final Future<({bool admitted, bool hasCert})> Function(Uint8List peer)
   _pnetStatus;
@@ -814,9 +809,6 @@ class P2PEndpointService {
     unawaited(share());
     // A known endpoint or an admitted session can make progress while the
     // advertisement is being persisted and sent to the peer.
-    // Keep the call-time check for replies deposited by older peers.
-    // Background endpoint exchanges use the live transport and its outbox.
-    if (!automatic) _nudgeDrain?.call();
 
     // Rung 2 — host/LAN dial: redeem the peer's shared endpoints (also
     // REGISTERS the peer with the daemon, a precondition for the punch) and
@@ -1657,7 +1649,6 @@ final p2pEndpointServiceProvider = Provider<P2PEndpointService?>((ref) {
     isOwnDevice: (peer) async =>
         await ref.read(groupServiceProvider)?.isMyDeviceOrMaster(peer) ?? false,
     selfNode: () => transport.nodeId(),
-    nudgeDrain: messaging.nudgeMailboxDrain,
     joinEndpoint: transport.joinP2PEndpoint,
     pnetStatus: transport.peerPnetStatus,
     myIdentity: () => stack.myInvite,

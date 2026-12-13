@@ -57,9 +57,7 @@ int idleDrainSkips(int streak, Duration interval) {
   return exponential.clamp(1, ceiling < 1 ? 1 : ceiling);
 }
 
-/// The deposit surface [MessagingService] uses for offline delivery — sealing a
-/// message for an offline [recipient] at their advertised relay. Extracted as an
-/// interface so the messaging layer can be tested without a live [VeilClient].
+/// Offline deposits for contact requests and their acceptance.
 abstract interface class MailboxSink {
   Future<void> stash({
     required NodeId recipient,
@@ -67,15 +65,10 @@ abstract interface class MailboxSink {
     required Uint8List contentId,
   });
 
-  /// Hint that a peer is live-reachable right now (an inbound frame just
-  /// arrived), so any mail it stashed should be drained promptly rather than on
-  /// the idle back-off. Best-effort + debounced; see [MailboxService.nudgeDrain].
+  /// Check for pending invitations on a live handshake or reconnect.
   void nudgeDrain();
 
-  /// Hint that a conversation is ACTIVE right now (the user just sent
-  /// something, or mail just arrived), so a reply is likely to land at the
-  /// relay within seconds — poll at the fast burst cadence for a bounded
-  /// window instead of the idle interval. See [MailboxService.noteActivity].
+  /// Poll briefly for acceptance after sending a contact request.
   void noteActivity();
 
   /// Suspend periodic/immediate FETCH work while latency-critical media owns
@@ -1013,16 +1006,9 @@ class MailboxService implements MailboxSink {
   /// prevents that copy from starving the remaining inbox.
   static const _verdictWindow = Duration(seconds: 3);
 
-  /// A peer is provably LIVE-reachable right now (we just received a frame from
-  /// it), so a message it stashed for us is likely already sitting at the relay
-  /// — drain NOW instead of waiting out the idle exponential back-off.
-  ///
-  /// This is the latency lever for the desktop→phone case where the live
-  /// rendezvous introduce is being dropped (`cookie_unknown`) but the sender's
-  /// other live frames (acks, sync beacons) still arrive: without it the stashed
-  /// message surfaces only on the next idle drain (~30 s on the stand); with it,
-  /// within the debounce window (~seconds). Cheap + self-limiting: one fetch
-  /// round, debounced, after any fetch that was already in flight.
+  /// A live handshake, resume or reconnect can reveal pending invitations.
+  /// Coalesce checks while a fetch is in progress. Ordinary chat, endpoint
+  /// sharing and call recovery do not request an extra poll.
   @override
   void nudgeDrain() {
     if (backgroundDrainPaused ||
@@ -1050,13 +1036,8 @@ class MailboxService implements MailboxSink {
     unawaited(_drainTick());
   }
 
-  /// The user just SENT something (message / file / request): a reply tends to
-  /// follow within seconds, but it almost always arrives as mailbox mail here
-  /// (the live introduce toward us may be down — that's the whole point), so
-  /// poll fast for [hotWindow]. No immediate drain: the reply physically can't
-  /// be at the relay yet; the first hot tick a few seconds out is the earliest
-  /// useful probe. Bounded battery cost: the window only exists around real
-  /// user actions and expires on silence.
+  /// Wait for a contact request to be accepted. The next hot tick checks
+  /// for the response, so sending the request needs no immediate fetch.
   @override
   void noteActivity() {
     if (backgroundDrainPaused ||

@@ -210,146 +210,204 @@ void main() {
         ? false
         : 'requires the native synthetic media stand on macOS',
   );
-  test(
-    'three participants keep all six audio and video paths moving',
-    () async {
-      final fleet = await ProcessFleet.start(gate, labels: ['A', 'B', 'C']);
-      addTearDown(fleet.dispose);
-      final a = fleet.a;
-      final c = fleet.c;
-      final aId = (await base.deviceInfo(a))['identity'] as String;
-      final cId = (await base.deviceInfo(c))['identity'] as String;
-      await base.introduceProcesses(a, c);
-      final group =
-          (await a.checked(
-                '/group_create',
-                query: {'name': 'Group media clock stand'},
-              ))['groupId']
-              as String;
-      await a.checked(
-        '/group_op',
-        query: {
-          'group': group,
-          'op': 'addMember',
-          'target': cId,
-          'role': 'member',
-        },
-      );
-      await waitUntil(() async {
-        final state = await c.call('/group_state', query: {'group': group});
-        return state['ok'] == true &&
-            state['members'] == 2 &&
-            (state['localKeyEpochs'] as List).contains(state['epoch']);
-      }, what: 'the callee holds the group epoch key');
+  Future<void> checkGroupMedia(int size) async {
+    final paths = size * (size - 1);
+    final fleet = await ProcessFleet.start(
+      gate,
+      labels: ['A', 'B', 'C', if (size == 4) 'D'],
+    );
+    addTearDown(fleet.dispose);
+    addTearDown(() async {
+      for (final relay in fleet.cluster.nodes) {
+        final lines = await File(relay.logPath).readAsLines();
+        final refused = lines
+            .where((line) => line.contains('PerLinkFull'))
+            .length;
+        E2eLog.line('GROUP_CALL_RELAY ${relay.label} PerLinkFull=$refused');
+      }
+    });
+    final a = fleet.a;
+    final c = fleet.c;
+    final aId = (await base.deviceInfo(a))['identity'] as String;
+    final cId = (await base.deviceInfo(c))['identity'] as String;
+    await base.introduceProcesses(a, c);
+    final group =
+        (await a.checked(
+              '/group_create',
+              query: {'name': 'Group media clock stand'},
+            ))['groupId']
+            as String;
+    await a.checked(
+      '/group_op',
+      query: {
+        'group': group,
+        'op': 'addMember',
+        'target': cId,
+        'role': 'member',
+      },
+    );
+    await waitUntil(() async {
+      final state = await c.call('/group_state', query: {'group': group});
+      return state['ok'] == true &&
+          state['members'] == 2 &&
+          (state['localKeyEpochs'] as List).contains(state['epoch']);
+    }, what: 'the callee holds the group epoch key');
 
-      final b = fleet.b;
-      final bId = (await base.deviceInfo(b))['identity'] as String;
-      await base.introduceProcesses(a, b);
-      await base.introduceProcesses(b, c);
+    final b = fleet.b;
+    final bId = (await base.deviceInfo(b))['identity'] as String;
+    await base.introduceProcesses(a, b);
+    await base.introduceProcesses(b, c);
+    await a.checked(
+      '/group_op',
+      query: {
+        'group': group,
+        'op': 'addMember',
+        'target': bId,
+        'role': 'member',
+      },
+    );
+    final people = {a: aId, b: bId, c: cId};
+    final fourth = fleet.devices['D'];
+    if (fourth != null) {
+      final id = (await base.deviceInfo(fourth))['identity'] as String;
+      for (final peer in people.keys) {
+        await base.introduceProcesses(peer, fourth);
+      }
       await a.checked(
         '/group_op',
         query: {
           'group': group,
           'op': 'addMember',
-          'target': bId,
+          'target': id,
           'role': 'member',
         },
       );
-      final people = {a: aId, b: bId, c: cId};
+      people[fourth] = id;
+    }
+    for (final d in people.keys) {
+      await waitUntil(() async {
+        final r = await d.call('/group_state', query: {'group': group});
+        return r['members'] == size &&
+            (r['localKeyEpochs'] as List).contains(r['epoch']);
+      }, what: 'membership');
+    }
+    // A busy inbox immediately before joining used to exhaust relay slots.
+    if (fourth != null) {
+      final bodies = {for (final d in people.keys) 'msg-${d.label}'};
+      for (final d in people.keys) {
+        await d.checked(
+          '/group_post',
+          query: {'group': group, 'text': 'msg-${d.label}'},
+        );
+      }
       for (final d in people.keys) {
         await waitUntil(() async {
-          final r = await d.call('/group_state', query: {'group': group});
-          return r['members'] == 3 &&
-              (r['localKeyEpochs'] as List).contains(r['epoch']);
-        }, what: 'membership');
+          final state = await d.checked(
+            '/group_state',
+            query: {'group': group},
+          );
+          return (state['bodies'] as List).toSet().containsAll(bodies);
+        }, what: 'all group messages at ${d.label}');
       }
-      await call(b);
-      await call(c);
-      await a.checked(
-        '/group_call_start',
-        query: {'group': group, 'media': 'video'},
-      );
-      for (final d in [b, c]) {
-        await waitUntil(
-          () async => (await call(d))?['status'] == 'ringing',
-          timeout: Duration(seconds: 20),
-          what: 'ring ${d.label}',
-        );
-        await d.checked('/group_call_join');
-      }
-      // A separate deadline per listener can hide a slow sixth direction.
-      // Poll all participants in the same round and record first delivery
-      // before waiting for sustained progress.
-      final startup = Stopwatch()..start();
-      final firstFrames = <String, int>{};
-      final pending = <String, String>{};
+      await call(fourth);
+    }
+    await call(b);
+    await call(c);
+    await a.checked(
+      '/group_call_start',
+      query: {'group': group, 'media': 'video'},
+    );
+    for (final d in [b, c, ?fourth]) {
       await waitUntil(
-        () async {
-          pending.clear();
-          for (final d in people.keys) {
-            final r = await call(d);
-            if ((r?['participants'] as List?)?.length != 3) {
-              pending[d.label] = 'incomplete roster';
+        () async => (await call(d))?['status'] == 'ringing',
+        timeout: Duration(seconds: 20),
+        what: 'ring ${d.label}',
+      );
+      await d.checked('/group_call_join');
+    }
+    // A separate deadline per listener can hide a slow direction.
+    // Poll all participants in the same round and record first delivery
+    // before waiting for sustained progress.
+    final startup = Stopwatch()..start();
+    final firstFrames = <String, int>{};
+    final pending = <String, String>{};
+    await waitUntil(
+      () async {
+        pending.clear();
+        for (final d in people.keys) {
+          final r = await call(d);
+          if ((r?['participants'] as List?)?.length != size) {
+            pending[d.label] = 'incomplete roster';
+          }
+          for (final p in people.keys) {
+            if (p == d) continue;
+            final path = '${p.label}->${d.label}';
+            final sample = media(r, people[p]!);
+            if (sample.lastFrameMs != null) {
+              firstFrames.putIfAbsent(path, () => startup.elapsedMilliseconds);
             }
-            for (final p in people.keys) {
-              if (p == d) continue;
-              final path = '${p.label}->${d.label}';
-              final sample = media(r, people[p]!);
-              if (sample.lastFrameMs != null) {
-                firstFrames.putIfAbsent(
-                  path,
-                  () => startup.elapsedMilliseconds,
-                );
-              }
-              if (!sample.hardwareFree ||
-                  sample.audioPackets <= 5 ||
-                  sample.playoutSamples == 0 ||
-                  sample.lastFrameMs == null) {
-                pending[path] = sample.toString();
-              }
+            if (!sample.hardwareFree ||
+                sample.audioPackets <= 5 ||
+                sample.playoutSamples == 0 ||
+                sample.lastFrameMs == null) {
+              pending[path] = sample.toString();
             }
           }
-          return pending.isEmpty;
-        },
-        what: 'all six group media paths start',
-        describe: () => 'firstFramesMs=$firstFrames pending=$pending',
-        progressEvery: const Duration(seconds: 5),
-        timeout: const Duration(seconds: 15),
-      );
-      E2eLog.line('GROUP_CALL_FIRST_FRAMES_MS $firstFrames');
-      final elapsed = Stopwatch()..start();
-      while (elapsed.elapsed < Duration(seconds: 55)) {
-        final before = {for (final d in people.keys) d: await call(d)};
-        var last = '';
-        await waitUntil(
-          () async {
-            for (final d in people.keys) {
-              final r = await call(d);
-              for (final p in people.keys) {
-                if (p != d) {
-                  final now = media(r, people[p]!);
-                  final prev = media(before[d], people[p]!);
-                  if ((now.lastFrameMs ?? 0) <= (prev.lastFrameMs ?? 0) ||
-                      now.playoutSamples <= prev.playoutSamples ||
-                      now.audioPackets <= prev.audioPackets) {
-                    last = '${p.label} to ${d.label}: $prev -> $now';
-                    return false;
-                  }
+        }
+        return pending.isEmpty;
+      },
+      what: 'all $paths group media paths start',
+      describe: () => 'firstFramesMs=$firstFrames pending=$pending',
+      progressEvery: const Duration(seconds: 5),
+      timeout: const Duration(seconds: 15),
+    );
+    E2eLog.line('GROUP_CALL_FIRST_FRAMES_MS $firstFrames');
+    final elapsed = Stopwatch()..start();
+    while (elapsed.elapsed < Duration(seconds: 55)) {
+      final before = {for (final d in people.keys) d: await call(d)};
+      var last = '';
+      await waitUntil(
+        () async {
+          for (final d in people.keys) {
+            final r = await call(d);
+            for (final p in people.keys) {
+              if (p != d) {
+                final now = media(r, people[p]!);
+                final prev = media(before[d], people[p]!);
+                if ((now.lastFrameMs ?? 0) <= (prev.lastFrameMs ?? 0) ||
+                    now.playoutSamples <= prev.playoutSamples ||
+                    now.audioPackets <= prev.audioPackets) {
+                  final source = media(await call(p), people[d]!);
+                  final priorSource = media(before[p], people[d]!);
+                  last =
+                      '${p.label} to ${d.label}: $prev -> $now '
+                      'sourceFrames=${priorSource.sentFrames}->${source.sentFrames} '
+                      'sourcePaused=${source.sendPaused}';
+                  return false;
                 }
               }
             }
-            return true;
-          },
-          what: 'all six streams advance',
-          describe: () => last,
-          progressEvery: const Duration(seconds: 5),
-          timeout: Duration(seconds: 12),
-        );
-      }
-      await a.checked('/group_call_end');
-    },
-    skip: gate.mediaSkip == false && synthetic
-        ? false
-        : 'requires the native synthetic media stand on macOS',
-  );
+          }
+          return true;
+        },
+        what: 'all $paths streams advance',
+        describe: () => last,
+        progressEvery: const Duration(seconds: 5),
+        timeout: Duration(seconds: 12),
+      );
+    }
+    await a.checked('/group_call_end');
+  }
+
+  for (final size in [3, 4]) {
+    test(
+      size == 3
+          ? 'three participants keep all six audio and video paths moving'
+          : 'four participants keep all twelve media paths moving after group chat',
+      () => checkGroupMedia(size),
+      skip: gate.mediaSkip == false && synthetic
+          ? false
+          : 'requires the native synthetic media stand on macOS',
+    );
+  }
 }
