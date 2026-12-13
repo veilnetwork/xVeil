@@ -1512,6 +1512,16 @@ class CallBitrateAdapter {
     final peerDamage = kDiagnosticReportEnabled
         ? stats['audio_peer_soft_loss_window_ms']
         : null;
+    // A different listener's stale report can disable room-wide duration
+    // accounting. Keep the growth hold, but do not reinterpret a measured
+    // short concealment as unmeasured repeated damage. Catch-up events,
+    // significant loss and recovery/growth gates keep their own checks.
+    final smallGroupRepair =
+        concealed &&
+        !(peerRecoveryObserved ?? peerRecovered) &&
+        stats['group_measured_concealment'] == 1 &&
+        stats['audio_peer_soft_loss_report_us'] == 0 &&
+        CallAudioSoftLoss.peerWindowBelowThreshold(stats);
     final outcome = onSample(
       sampledAt: sampledAt,
       sourceBudgetPressured: sourceBudgetPressured,
@@ -1625,7 +1635,8 @@ class CallBitrateAdapter {
       ),
       audioConcealmentObserved: concealed,
       audioReceiveConcealmentObserved: localConcealed,
-      audioSendSoftLossSignificant: softLoss.send,
+      audioSendSoftLossSignificant:
+          softLoss.send ?? (smallGroupRepair ? false : null),
       audioReceiveSoftLossSignificant: softLoss.receive,
       videoNetworkLossObserved: networkLoss.video,
       audioRecoveryObserved: peerRecoveryObserved ?? peerRecovered,

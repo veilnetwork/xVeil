@@ -200,6 +200,39 @@ void main() {
     expect(a.audioReserve, isTrue);
   });
 
+  test(
+    'a stale bystander cannot turn measured small repairs into an outage',
+    () {
+      for (final (measured, damage, pause) in [
+        (1, 10, false),
+        (0, 10, true),
+        (1, 600, true),
+      ]) {
+        final a = direct(level: 4);
+        for (var n = 1; n <= 4; n++) {
+          native(
+            a,
+            peerSequence: n,
+            stats: {
+              ...healthy(),
+              'audio_rx_pkts': n * 100,
+              'audio_peer_concealment_report_us': n * 1000000,
+              'audio_peer_soft_loss_duration_supported': 0,
+              'audio_peer_soft_loss_window_ms': damage,
+              'audio_peer_soft_loss_report_us': 0,
+              'group_measured_concealment': measured,
+            },
+          );
+        }
+        expect(
+          a.audioReserve,
+          pause,
+          reason: 'measured=$measured damage=$damage',
+        );
+      }
+    },
+  );
+
   test('acknowledged native pause preserves the usable video ceiling', () {
     final a = direct(level: 4);
     apply(a);

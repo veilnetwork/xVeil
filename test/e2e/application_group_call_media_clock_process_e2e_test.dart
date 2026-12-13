@@ -220,13 +220,16 @@ void main() {
     );
     addTearDown(fleet.dispose);
     addTearDown(() async {
+      var totalRefused = 0;
       for (final relay in fleet.cluster.nodes) {
         final lines = await File(relay.logPath).readAsLines();
         final refused = lines
             .where((line) => line.contains('PerLinkFull'))
             .length;
+        totalRefused += refused;
         E2eLog.line('GROUP_CALL_RELAY ${relay.label} PerLinkFull=$refused');
       }
+      expect(totalRefused, 0, reason: 'Group call exhausted relay link slots');
     });
     final a = fleet.a;
     final c = fleet.c;
@@ -364,41 +367,56 @@ void main() {
       timeout: const Duration(seconds: 15),
     );
     E2eLog.line('GROUP_CALL_FIRST_FRAMES_MS $firstFrames');
+    // Sample every direction even if one receiver is stuck. Starting a new
+    // deadline only after the slowest leg moves hides stalls across rounds.
     final elapsed = Stopwatch()..start();
-    while (elapsed.elapsed < Duration(seconds: 55)) {
-      final before = {for (final d in people.keys) d: await call(d)};
-      var last = '';
-      await waitUntil(
-        () async {
-          for (final d in people.keys) {
-            final r = await call(d);
-            for (final p in people.keys) {
-              if (p != d) {
-                final now = media(r, people[p]!);
-                final prev = media(before[d], people[p]!);
-                if ((now.lastFrameMs ?? 0) <= (prev.lastFrameMs ?? 0) ||
-                    now.playoutSamples <= prev.playoutSamples ||
-                    now.audioPackets <= prev.audioPackets) {
-                  final source = media(await call(p), people[d]!);
-                  final priorSource = media(before[p], people[d]!);
-                  last =
-                      '${p.label} to ${d.label}: $prev -> $now '
-                      'sourceFrames=${priorSource.sentFrames}->${source.sentFrames} '
-                      'sourcePaused=${source.sendPaused} '
-                      'pauseCauses=${source.pauseCauses}';
-                  return false;
-                }
-              }
+    final previous = <String, _MediaSample>{};
+    final changedAt = <String, int>{};
+    final longest = <String, int>{};
+    do {
+      final calls = {for (final d in people.keys) d: await call(d)};
+      final ms = elapsed.elapsedMilliseconds;
+      for (final d in people.keys) {
+        for (final p in people.keys) {
+          if (p == d) continue;
+          final path = '${p.label}->${d.label}';
+          final now = media(calls[d], people[p]!);
+          final prev = previous[path];
+          final metrics = {
+            'source':
+                (media(calls[p], people[d]!).sentFrames ?? 0) >
+                (previous['source $path']?.sentFrames ?? 0),
+            'ingress': (now.videoBytes ?? 0) > (prev?.videoBytes ?? 0),
+            'decode': (now.decoded ?? 0) > (prev?.decoded ?? 0),
+            'delivery': (now.delivered ?? 0) > (prev?.delivered ?? 0),
+            'video':
+                now.lastFrameMs != null &&
+                now.lastFrameMs! > (prev?.lastFrameMs ?? 0),
+            'playout': now.playoutSamples > (prev?.playoutSamples ?? 0),
+            'audio': now.audioPackets > (prev?.audioPackets ?? 0),
+          };
+          for (final entry in metrics.entries) {
+            final key = '$path ${entry.key}';
+            final gap = ms - (changedAt[key] ?? 0);
+            if (gap > (longest[entry.key] ?? 0)) longest[entry.key] = gap;
+            if (entry.value && gap > 3000) {
+              E2eLog.line('GROUP_CALL_SLOW $key gapMs=$gap');
             }
+            if (gap > 8000) {
+              fail(
+                '$key stalled for ${gap}ms $prev -> $now '
+                'source=${media(calls[p], people[d]!)}',
+              );
+            }
+            if (entry.value) changedAt[key] = ms;
           }
-          return true;
-        },
-        what: 'all $paths streams advance',
-        describe: () => last,
-        progressEvery: const Duration(seconds: 5),
-        timeout: Duration(seconds: 12),
-      );
-    }
+          previous['source $path'] = media(calls[p], people[d]!);
+          previous[path] = now;
+        }
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+    } while (elapsed.elapsed < const Duration(seconds: 55));
+    E2eLog.line('GROUP_CALL_MAX_OBSERVED_GAPS_MS $longest');
     await a.checked('/group_call_end');
   }
 
