@@ -35,6 +35,10 @@ const Duration kGroupCallLivenessTimeout = Duration(seconds: 20);
 /// re-dial us (stale-rendezvous media circuit repair).
 const Duration kGroupCallMediaRepairSilence = Duration(seconds: 10);
 
+/// Once pictures have arrived, a full missed heartbeat without another
+/// frame warrants a targeted repair. Cold starts retain their longer grace.
+const Duration kGroupCallVideoStall = kGroupCallHeartbeatInterval;
+
 /// Floor between two repair JOIN re-announces so a genuinely unreachable
 /// peer cannot make us spam the room.
 const Duration kGroupCallMediaRepairMinInterval = Duration(seconds: 15);
@@ -1277,9 +1281,13 @@ class GroupCallService {
       }
       final expected = _videoExpectedSince[peer.hex] ?? now;
       final video = media.lastVideoRxAt(peer);
-      final since = video != null && video.isAfter(expected) ? video : expected;
+      final started = video != null && !video.isBefore(expected);
+      final since = started ? video : expected;
+      final grace = started
+          ? kGroupCallVideoStall
+          : kGroupCallMediaRepairSilence * 2;
       final previous = _videoRepairAt[peer.hex];
-      if (now.difference(since) < kGroupCallMediaRepairSilence * 2 ||
+      if (now.difference(since) < grace ||
           (previous != null &&
               now.difference(previous) < kGroupCallMediaRepairMinInterval)) {
         continue;

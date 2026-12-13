@@ -1342,7 +1342,15 @@ void main() {
       }
 
       expect(ownerCalls.current?.participants[bob.hex]?.media.video, isTrue);
-      now = now.add(const Duration(seconds: 45));
+      now = now.add(const Duration(seconds: 6));
+      media.audioRx[bob.hex] = now;
+      await tick();
+      expect(repairs(), 0, reason: 'initial video still has startup grace');
+      media.videoRx[bob.hex] = now;
+      now = now.add(kGroupCallVideoStall - const Duration(seconds: 1));
+      await tick();
+      expect(repairs(), 0, reason: 'brief frame gap');
+      now = now.add(const Duration(seconds: 1));
       media.audioRx[bob.hex] = now;
       await tick();
       expect(repairs(), 1);
@@ -1366,8 +1374,8 @@ void main() {
       expect(bobMedia.invalidated, [owner]);
       expect(recoveryTargets, [bob, bob]);
 
-      media.videoRx[bob.hex] = now;
       now = now.add(kGroupCallMediaRepairMinInterval);
+      media.videoRx[bob.hex] = now;
       await tick();
       expect(repairs(), 2, reason: 'fresh video ends the retry');
     },
