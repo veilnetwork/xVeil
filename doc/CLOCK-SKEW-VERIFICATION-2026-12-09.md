@@ -4025,3 +4025,26 @@ and linked devices ran with opposing offsets of 120, 300, 1800, 3600,
 86400, 31536000 and 315360000 seconds. The call checks exercise signaling,
 not the media path. Test clients and witnesses exited. The additional
 feature build passed 482 identity and 480 FFI tests with 11 ignored.
+
+### 2026-12-13 — authenticated service discovery
+
+The previous package contained literal service endpoints and failed the
+artifact privacy gate. The new deployment configuration carries a scope
+and three transport ID / time verification key pairs. The preflight scans
+the routing IDs as well as the complete configuration. The separate
+operator verification tool still accepts explicit addresses.
+
+On macOS the native client received six production announcements, selected
+the three authenticated providers and passed a fresh time challenge. The
+read-only Nostr and Mainline paths each worked independently in a live
+probe. In a repeat run Mainline returned no candidates. An empty response
+is possible and cannot count as evidence. A subsequent address-free lookup
+via the Flutter FFI obtained all three expected routes and returned zero
+with both sources disabled. No public addresses are recorded here.
+
+The native renewal suite with omitted unavailable addresses passed 15
+cases. It covered hybrid, recovery and phrase-based initial signatures
+with one, two and three responders, opposed ten-year offsets, restart,
+renewal and refusal during loss of verification evidence. These runs
+simulate dates in signed responses. They do not prove availability of a
+particular network under TLS certificate errors or UDP filtering.

@@ -8,10 +8,10 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
-## [0.14.1] - 2026-12-13
+## [0.14.2] - 2026-12-13
 
-The 0.14.0 build stopped before publication. This release includes those
-changes and support for networks with one reachable storage node.
+The 0.14.0 and 0.14.1 builds stopped before publication. This release
+includes their changes.
 
 ### Added
 
@@ -23,6 +23,10 @@ changes and support for networks with one reachable storage node.
   a build with trusted witness keys and reachable services. The release
   includes three public keys. Direct queries reveal the connecting IP
   address to the witnesses. Anonymous profiles skip these direct queries.
+- Discover time service addresses through the public meeting points enabled
+  for this profile. Verify the Veil node identity before querying the
+  corresponding time key. Anonymous profiles, private rendezvous keys and
+  custom networks skip this production lookup.
 - Keep the last signed time sample across an app restart on the same
   system boot for up to ten minutes from the original measurement.
 - Sign storage grants separately for each connected node using that
