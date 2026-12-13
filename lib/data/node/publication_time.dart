@@ -89,12 +89,14 @@ String withPublicationTime(String toml, String configuration) {
     ..writeln('[publication_time]')
     ..writeln('scope = $scope');
   for (final witness in witnesses) {
-    final address = tomlBasicString(witness['address'] as String);
+    final address = witness['address'] as String?;
     final key = tomlBasicString(witness['public_key'] as String);
-    result
-      ..writeln('[[publication_time.witnesses]]')
-      ..writeln('address = $address')
-      ..writeln('public_key = $key');
+    // A pin remains part of the trust set when no route was discovered.
+    result.writeln('[[publication_time.witnesses]]');
+    if (address != null) {
+      result.writeln('address = ${tomlBasicString(address)}');
+    }
+    result.writeln('public_key = $key');
   }
   return result.toString();
 }

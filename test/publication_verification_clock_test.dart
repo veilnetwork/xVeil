@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,26 @@ import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/data/node/publication_time.dart';
 
 void main() {
+  test('a missing route keeps its pin without a placeholder address', () {
+    for (final count in [0, 1, 2, 3]) {
+      final config = jsonEncode({
+        'scope': '01' * 32,
+        'witnesses': [
+          for (var i = 1; i <= 3; i++)
+            {
+              'public_key': '0$i' * 32,
+              if (i <= count) 'address': '192.0.2.$i:17996',
+            },
+        ],
+      });
+      final toml = withPublicationTime('', config);
+      expect('[[publication_time.witnesses]]'.allMatches(toml), hasLength(3));
+      expect('public_key = '.allMatches(toml), hasLength(3));
+      expect('address = '.allMatches(toml), hasLength(count));
+      expect(toml, isNot(contains('null')));
+    }
+  });
+
   test('a stalled read and suspend are charged to the original window', () {
     fakeAsync((clock) {
       var uptime = const Duration(minutes: 5);
