@@ -355,8 +355,8 @@ class CallBitrateAdapter {
     ({num? localMs, num? peerMs})? audioDamageWindow,
   }) {
     _audioReserve = true;
-    if (!kDiagnosticReportEnabled) return;
     _pauseCauses = describe();
+    if (!kDiagnosticReportEnabled) return;
     diagnosticJournal.record(
       DiagnosticEvent.videoPauseDecision,
       values: {
@@ -952,6 +952,14 @@ class CallBitrateAdapter {
   bool get atFloor => _level == ladder.length - 1;
 
   bool get audioReserve => _audioReserve || _sourcePause;
+
+  // Process tests run without the diagnostic journal. Expose only current
+  // policy reasons, separately from the native pause acknowledgement.
+  List<String> get debugPauseCauses => [
+    if (_audioReserve)
+      for (final cause in _pauseCauses) cause.name,
+    if (_sourcePause) DiagnosticMetric.videoPauseSharedSourcePressure.name,
+  ];
 
   /// Begin with a one-frame/second trial when expected audio is not yet known
   /// to be healthy. Unknown feedback cannot earn a larger video budget.

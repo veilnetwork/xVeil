@@ -466,6 +466,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
           'local_source_feedback_queued': _sourceFeedbackQueued,
           'local_source_feedback_skipped': _sourceFeedbackSkipped,
           'local_source_priority': _sourcePriority.diagnostics,
+          'video_pause_causes': _bitrateAdapter?.debugPauseCauses,
           'call_network_activity_active': _networkActivity.heldBy(
             _networkActivityOwner,
           ),

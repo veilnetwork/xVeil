@@ -20,6 +20,7 @@ typedef _MediaSample = ({
   bool hardwareFree,
   int? sentFrames,
   int? sendPaused,
+  String? pauseCauses,
   int? queueMs,
   int? pressureMs,
   int? arrivalExcessMs,
@@ -57,6 +58,7 @@ void main() {
       delivered: video?['delivered'] as int?,
       sentFrames: stats?['video_tx_frames'] as int?,
       sendPaused: stats?['video_send_paused'] as int?,
+      pauseCauses: stats?['video_pause_causes']?.toString(),
       queueMs: receiver?['audio_delay_ms'] as int?,
       pressureMs: receiver?['audio_pressure_delay_ms'] as int?,
       arrivalExcessMs: receiver?['audio_rtp_arrival_excess_ms'] as int?,
@@ -382,7 +384,8 @@ void main() {
                   last =
                       '${p.label} to ${d.label}: $prev -> $now '
                       'sourceFrames=${priorSource.sentFrames}->${source.sentFrames} '
-                      'sourcePaused=${source.sendPaused}';
+                      'sourcePaused=${source.sendPaused} '
+                      'pauseCauses=${source.pauseCauses}';
                   return false;
                 }
               }

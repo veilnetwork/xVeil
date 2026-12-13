@@ -180,6 +180,7 @@ void main() {
     final floor = a.acknowledgedTarget;
     poor(a, 2);
     expect(a.audioReserve, isTrue);
+    expect(a.debugPauseCauses, contains('videoPauseTransmitLoss'));
     expect(a.applyPendingPause((_) => false), isFalse);
     // A library without a working pause still needs the sparse fallback.
     expect(a.target, (maxBitrateKbps: 1, maxFps: 0.02));
@@ -191,6 +192,7 @@ void main() {
     );
     good(a, CallBitrateAdapter.recoverAfter);
     expect(a.audioReserve, isFalse);
+    expect(a.debugPauseCauses, isEmpty);
     expect(
       a.applyPendingTarget((_) => throw StateError('unneeded retune')),
       isNull,
