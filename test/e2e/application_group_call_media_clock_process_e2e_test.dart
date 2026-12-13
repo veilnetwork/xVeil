@@ -277,30 +277,46 @@ void main() {
         );
         await d.checked('/group_call_join');
       }
-      for (final d in people.keys) {
-        var last = '';
-        await waitUntil(
-          () async {
+      // A separate deadline per listener can hide a slow sixth direction.
+      // Poll all participants in the same round and record first delivery
+      // before waiting for sustained progress.
+      final startup = Stopwatch()..start();
+      final firstFrames = <String, int>{};
+      final pending = <String, String>{};
+      await waitUntil(
+        () async {
+          pending.clear();
+          for (final d in people.keys) {
             final r = await call(d);
-            final samples = [
-              for (final p in people.keys)
-                if (p != d) media(r, people[p]!),
-            ];
-            last = '${r?["status"]} $samples';
-            return (r?['participants'] as List?)?.length == 3 &&
-                samples.every(
-                  (x) =>
-                      x.hardwareFree &&
-                      x.audioPackets > 5 &&
-                      x.playoutSamples > 0 &&
-                      x.lastFrameMs != null,
+            if ((r?['participants'] as List?)?.length != 3) {
+              pending[d.label] = 'incomplete roster';
+            }
+            for (final p in people.keys) {
+              if (p == d) continue;
+              final path = '${p.label}->${d.label}';
+              final sample = media(r, people[p]!);
+              if (sample.lastFrameMs != null) {
+                firstFrames.putIfAbsent(
+                  path,
+                  () => startup.elapsedMilliseconds,
                 );
-          },
-          what: 'three video ${d.label}',
-          describe: () => last,
-          timeout: Duration(seconds: 35),
-        );
-      }
+              }
+              if (!sample.hardwareFree ||
+                  sample.audioPackets <= 5 ||
+                  sample.playoutSamples == 0 ||
+                  sample.lastFrameMs == null) {
+                pending[path] = sample.toString();
+              }
+            }
+          }
+          return pending.isEmpty;
+        },
+        what: 'all six group media paths start',
+        describe: () => 'firstFramesMs=$firstFrames pending=$pending',
+        progressEvery: const Duration(seconds: 5),
+        timeout: const Duration(seconds: 15),
+      );
+      E2eLog.line('GROUP_CALL_FIRST_FRAMES_MS $firstFrames');
       final elapsed = Stopwatch()..start();
       while (elapsed.elapsed < Duration(seconds: 55)) {
         final before = {for (final d in people.keys) d: await call(d)};
