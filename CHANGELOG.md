@@ -8,6 +8,18 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-13
+
+### Fixed
+
+- Reduce video freezes in group calls. When a participant loses a packet,
+  xVeil can resend it to that participant and request a fresh keyframe sooner.
+- Keep the group camera running through brief audio repairs when another
+  participant's audio measurements are out of date.
+- Reduce relay connection failures when starting a group call after a busy
+  chat. Repair the affected media route without restarting healthy streams.
+- Limit offline mailbox delivery to contact invitations and confirmations.
+
 ## [0.14.2] - 2026-12-13
 
 The 0.14.0 and 0.14.1 builds stopped before publication. This release
