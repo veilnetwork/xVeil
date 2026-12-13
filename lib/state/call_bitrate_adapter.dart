@@ -1616,6 +1616,10 @@ class CallBitrateAdapter {
       audioNetworkLossObserved: networkLoss.audio,
       audioNetworkLossAge: audioLossAge,
       nativeRepeatedAudioLoss: repeatedAudioLoss,
+      firstGroupLoss:
+          stats['group_loss_predecessor_us'] == 0 &&
+          CallRtcpLoss.withinAudioDamageBudget(stats['group_loss_fraction']),
+      firstGroupConcealment: stats['group_first_concealment'] == 1,
       smallAudioNetworkLoss: CallRtcpLoss.isSmallAudioLoss(
         stats['audio_loss_report_fraction'],
       ),
@@ -1809,6 +1813,8 @@ class CallBitrateAdapter {
     Duration? audioNetworkLossAge,
     bool smallAudioNetworkLoss = false,
     bool? nativeRepeatedAudioLoss,
+    bool firstGroupLoss = false,
+    bool firstGroupConcealment = false,
     bool audioConcealmentObserved = false,
     bool audioReceiveConcealmentObserved = false,
     bool? audioSendSoftLossSignificant,
@@ -2864,8 +2870,20 @@ class CallBitrateAdapter {
         sendAudioExpected &&
         (anyAudioFeedbackAvailable ?? feedbackAvailable) &&
         (txLossPct >= 5 || txJitterMs >= 80 || rttMs >= severeRttMs);
+    // Independent first reports can arrive on successive polls while the
+    // room fills. Keep reducing quality, but do not count these as a run of
+    // failures that stops the shared camera. Other evidence still wins.
+    final initialGroupEvent =
+        (audioNetworkLossObserved || audioConcealmentObserved) &&
+        (!audioNetworkLossObserved || firstGroupLoss) &&
+        (!audioConcealmentObserved || firstGroupConcealment) &&
+        !newAudioDrops &&
+        !playoutInterrupted &&
+        !audioRecoveryObserved &&
+        !qualifiedReceiveLoss &&
+        audioSendSoftLossSignificant != true;
     final measuredAudioFailure =
-        significantAudioLoss ||
+        (significantAudioLoss && !initialGroupEvent) ||
         (usePlayout
             ? floorBufferFailure
             : receiveOutage || peerPlayoutOutage || sustainedNetworkFailure);

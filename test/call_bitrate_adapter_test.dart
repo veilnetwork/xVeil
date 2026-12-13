@@ -174,6 +174,32 @@ void main() {
     }
   }
 
+  test('first reports from separate listeners cannot stop group video', () {
+    final a = direct(level: 4);
+    apply(a);
+    void event({required bool first}) {
+      a.onSample(
+        sampledAt: nextTime(a),
+        rttMs: 80,
+        txJitterMs: 10,
+        txLossPct: 3,
+        txDrops: 0,
+        audioNetworkLossObserved: true,
+        firstGroupLoss: first,
+        audioConcealmentObserved: true,
+        firstGroupConcealment: first,
+      );
+    }
+
+    for (var i = 0; i < 3; i++) {
+      event(first: true);
+      expect(a.audioReserve, isFalse);
+    }
+    event(first: false);
+    event(first: false);
+    expect(a.audioReserve, isTrue);
+  });
+
   test('acknowledged native pause preserves the usable video ceiling', () {
     final a = direct(level: 4);
     apply(a);

@@ -57,6 +57,26 @@ void main() {
     expect(p.isolatedLoss, isFalse);
   });
 
+  test('independent listener losses cannot pause the shared camera', () {
+    final p = start();
+    void report(int second, int previous, {int drops = 0}) {
+      observe(p, {
+        ...sample(second, loss: second * 1000000, drops: drops),
+        'group_loss_predecessor_us': previous * 1000000,
+      }, second);
+    }
+
+    report(1, 0);
+    report(6, 0);
+    expect(p.isolatedLoss, isTrue);
+    report(11, 1);
+    expect(p.isolatedLoss, isFalse);
+    report(14, 2);
+    expect(p.isolatedLoss, isTrue);
+    report(15, 0, drops: 1);
+    expect(p.isolatedLoss, isFalse);
+  });
+
   test('each late group listener needs its own full reserve', () {
     final input = {
       ...sample(1, delay: 604),

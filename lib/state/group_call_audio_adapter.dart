@@ -219,11 +219,21 @@ class GroupCallAudioAdapter {
       // late joiner's decoder was ready. Reduce to the floor, but require
       // corroboration before stopping the shared encoder for everyone.
       final previous = _lastOutgoingLossAt;
+      // The room maximum can advance when a different listener reports
+      // its first loss. Compare native timestamps only with each other.
+      // Older engines lack this witness and keep the original time gate.
+      final predecessor = counter(stats['group_loss_predecessor_us']);
+      const repeatWindow = Duration(seconds: 10);
+      final independent =
+          predecessor != null &&
+          (predecessor == 0 ||
+              loss - predecessor > repeatWindow.inMicroseconds);
       _isolatedLoss =
           !newDrop &&
           !peerPressure &&
           (previous == null ||
-              now.difference(previous) > const Duration(seconds: 10));
+              independent ||
+              now.difference(previous) > repeatWindow);
       _lastOutgoingLossAt = now;
     }
     final pressure =
