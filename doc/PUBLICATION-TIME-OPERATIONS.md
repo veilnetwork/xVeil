@@ -4,10 +4,22 @@
 
 An authenticated session with a selected replica holder carries a challenge
 for that holder, publisher and document digest. Each holder receives its own
-signed storage grant. One live holder is sufficient. The client subtracts
-the holder's start from its end and requires the protocol duration of one
-hour. The absolute date never sets the client clock or another holder's
-validity window.
+signed storage grant. One live holder is sufficient. The protocol limits each
+grant to one hour.
+
+For a signed holder sample H taken between local send S and receipt R,
+a certificate bound to that holder with dates [A, B) has a conservative
+local window [R + (A − H), S + (B − H)). With S = R = 1000 and H = 4000,
+[3500, 4500) becomes [500, 1500). This example illustrates the conversion
+with a shorter interval than a production grant. A delayed response can
+only narrow the window. A reversed or empty window is rejected.
+
+Keep one acknowledged grant per current holder in memory. Measure its age
+with the suspend-inclusive monotonic clock. A later authenticated sample
+must match the holder, publisher, document digest and session, and the old
+grant must still be valid under both projections. Only a fresh signed grant
+and matching acknowledgment can replace it. The holder's calendar never
+sets the client clock or another holder's validity window.
 
 Before sending the grant, the client checks the document and delegated keys
 against its own local interval covering the four-second exchange. It measures
