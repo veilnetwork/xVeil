@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xVeil · Карта интерфейса</title>
+<style>
+:root{color-scheme:light;--bg:#f1f4f9;--paper:#fff;--well:#edf2fa;--ink:#17243c;--hint:#536581;--edge:#dce4ef;--accent:#324fe1;--tint:#e9edff;--good:#087868;--goodBg:#daf7ef;--shadow:0 6px 18px #31496f08}
+@media(prefers-color-scheme:dark){:root:not([data-light]){color-scheme:dark}}
+:root[data-dark]{color-scheme:dark;--bg:#101521;--paper:#192132;--well:#232f43;--ink:#ecf0fa;--hint:#aec0da;--edge:#303c52;--accent:#a3b6ff;--tint:#263766;--good:#79e3cb;--goodBg:#153d39;--shadow:none}
+*{box-sizing:border-box;scrollbar-color:var(--edge) transparent;scrollbar-width:thin}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+button,input,textarea,select{font:inherit;color:inherit;min-width:0}
+button,a,summary,select{cursor:pointer}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+button,.button,select{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--edge);background:var(--paper);border-radius:11px;padding:8px 12px;color:var(--ink);min-height:39px;font-weight:550}
+button:hover,.button:hover{background:var(--well);text-decoration:none}
+:focus-visible{outline:3px solid var(--accent);outline-offset:1px}
+button:disabled{opacity:.42;cursor:default}
+[hidden]{display:none!important}
+h1,h2,h3,p{margin:0}
+header,.flex,.spread,.links,.actions,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,.spread,footer{justify-content:space-between}
+header{background:var(--paper);padding:13px 22px;border-bottom:1px solid var(--edge)}
+.brand{font-size:21px;font-weight:720;letter-spacing:-.7px;display:flex;align-items:center;gap:10px}
+.brand svg{height:34px;width:32px}
+.brand small{font-size:14px;font-weight:500;letter-spacing:0;border-left:1px solid var(--edge);padding-left:12px}
+small,.sub,.note,footer{color:var(--hint);font-size:13px}
+.layout{display:grid;grid-template-columns:280px 1fr;max-width:1800px;margin:auto}
+aside{padding:18px 14px;display:flex;flex-direction:column;gap:10px;height:calc(100dvh - 68px);position:sticky;top:0;background:var(--paper);border-right:1px solid var(--edge);min-height:320px}
+aside .spread{padding:0 4px}
+progress{width:100%;height:7px;accent-color:var(--accent);border:0;border-radius:8px;overflow:hidden}
+progress::-webkit-progress-bar{background:var(--well)}
+progress::-webkit-progress-value{background:var(--accent)}
+input,textarea{width:100%;padding:11px;background:var(--well);border-radius:10px;border:1px solid var(--edge)}
+aside select{width:100%;font-size:13px}
+#tree{overflow:auto;min-height:0;padding:4px}
+#tree summary{font-weight:620;padding:12px 0;font-size:13px}
+#tree summary small{float:right;font-weight:450}
+#tree details{border-bottom:1px solid var(--edge)}
+#tree button{width:100%;text-align:left;justify-content:flex-start;border:0;padding:8px;font-size:13px;font-weight:450;color:var(--hint)}
+#tree button span{width:18px;flex:none;color:var(--good);text-align:center}
+#tree [aria-current=true]{background:var(--tint);color:var(--accent);font-weight:650}
+main{padding:24px clamp(14px,2.1vw,36px);min-width:0}
+h1{font-size:clamp(23px,2.3vw,34px);line-height:1.15;letter-spacing:-.8px;margin:6px 0}
+#crumb{color:var(--accent);font-weight:600}
+#links{margin:10px 0 16px}
+#links a{font-size:13px;font-weight:580}
+.tools{margin:18px 0 14px}
+#cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}
+article{min-width:0;border:1px solid var(--edge);background:var(--paper);border-radius:19px;padding:14px;display:flex;flex-direction:column;gap:11px;box-shadow:var(--shadow)}
+article.selected{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+article h2{font-size:16px;letter-spacing:-.3px;display:flex;gap:9px;align-items:center}
+.num{color:var(--accent);background:var(--tint);border-radius:8px;min-width:30px;text-align:center;padding:5px;font:650 13px ui-monospace,monospace}
+.base .num{background:var(--goodBg);color:var(--good)}
+article .note{flex:1}
+.actions{flex-wrap:nowrap;gap:6px}
+.actions button:first-child{flex:1}
+.actions button:last-child{font-size:17px;width:42px}
+button[aria-pressed=true],.primary{color:white;background:#3556df;border-color:#3556df}
+.mock{position:relative;display:flex;flex-direction:column;align-items:stretch;gap:9px;border-radius:14px;padding:13px;background:var(--well);font-size:12px;min-height:245px;overflow-wrap:anywhere;isolation:isolate}
+.mock *{min-width:0}
+.mock .toolbar{display:flex;align-items:center;gap:7px;font-size:13px;letter-spacing:-.2px;font-weight:640}
+.toolbar span:last-child{margin-left:auto}
+.mock .stack,.tiles,.split,.center,.box{display:grid;gap:6px}
+.mock .cell,.box,.composer,.slot{background:var(--paper);border-radius:9px;padding:8px 10px;line-height:1.35}
+.cell{display:flex;align-items:center;gap:7px}
+.cell:after{content:'›';margin-left:auto;color:var(--hint)}
+.cell i,.person,.dot{display:inline-grid;flex:none;place-items:center;width:22px;height:22px;background:var(--tint);color:var(--accent);border-radius:50%;font-weight:650;font-style:normal}
+.cell:nth-child(even) i{background:var(--goodBg);color:var(--good)}
+.mock .major,.mock .field{display:block;border-radius:10px;background:#375ce2;color:white;text-align:center;font-weight:600;padding:10px}
+.mock .field{color:var(--hint);background:var(--paper);font-weight:400;text-align:left}
+.base .major{background:#83d7ca;color:#093e38}
+.base .stack{background:var(--paper);gap:0;border-radius:10px}
+.base .cell{border-radius:0;background:transparent;min-height:34px;border-bottom:1px solid var(--well)}
+.base .cell:last-child{border:0}
+.mock .bottom{margin-top:auto;color:var(--accent);display:flex;justify-content:space-evenly;gap:5px;flex-wrap:wrap}
+.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+.tiles .cell{flex-direction:column;text-align:center;justify-content:center}
+.tiles .cell:after{display:none}
+.focus .hero{margin:auto 0;display:grid;gap:12px;place-items:center;font-size:17px;letter-spacing:-.4px;text-align:center}
+.hero .person{width:45px;height:45px;font-size:20px}
+.context .box{border-left:3px solid var(--good);background:var(--goodBg);color:var(--good);padding:12px}
+.split{grid-template-columns:2fr 3fr;flex:1}
+.split>.stack{align-content:start}
+.split .cell{padding:7px}
+.split .cell:after{display:none}
+.split>.box{align-content:center;text-align:center}
+.split .person{margin:auto}
+.mock .land{height:76px;border-radius:10px;display:grid;place-items:center;background:linear-gradient(150deg,transparent 58%,#416872 59% 69%,#173b57 70%),linear-gradient(30deg,#297b92 32%,transparent 33%),linear-gradient(#ffbd9b,#fff1bf);color:white;font-size:22px}
+.mock .bubble{align-self:flex-start;border-radius:12px 12px 12px 3px;padding:9px;background:var(--paper);max-width:90%}
+.mock .out{align-self:flex-end;background:var(--tint);border-radius:12px 12px 3px 12px}
+.mock .toolbar .signal{color:var(--good);font-size:11px}
+.mock .rail{width:32px;background:var(--paper);display:grid;border-radius:10px;place-items:center}
+.mock .mark{width:48px;height:50px;margin:0 auto}
+.login{gap:9px;justify-content:center;text-align:center}
+.login .flex{justify-content:center;gap:12px}
+.login .person{width:30px;height:30px}
+.login .bottom{margin-top:0}
+.login .sub{font-size:11px}
+.mock .photo{width:100%;max-height:210px;object-fit:contain}
+#cards.compare{grid-template-columns:repeat(2,minmax(0,1fr))}
+.compare .mock{font-size:15px;min-height:365px;padding:22px;gap:14px}
+.compare .cell{padding:12px}
+.compare .mock .toolbar{font-size:17px}
+#detail{background:var(--paper);padding:16px;margin-top:18px;border-radius:14px;border:1px solid var(--edge)}
+#detail p{margin:10px 0}
+#detail summary,.noteTitle{font-weight:600}
+#detail a{overflow-wrap:anywhere}
+.tags{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.tags span{padding:5px 9px;border-radius:8px;background:var(--well);font-size:13px}
+#comment{margin-top:10px;resize:vertical;min-height:70px}
+footer{padding:18px 0}
+#notice{color:var(--good);font-size:13px}
+#mobile{display:none}
+dialog{background:var(--paper);color:var(--ink);max-height:85dvh;width:min(560px,96vw);padding:22px;border:1px solid var(--edge);border-radius:20px}
+dialog::backdrop{background:#080e1d88;backdrop-filter:blur(4px)}
+dialog p{margin:12px 0}
+dialog li{margin-bottom:8px}
+@media(max-width:1180px){.layout{grid-template-columns:232px 1fr}#cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:890px){.layout{display:block}aside{display:none;height:auto;max-height:70dvh;min-height:0;position:static}aside.shown{display:flex}#mobile{display:inline-flex}header{padding:10px 14px}.brand small{display:none}main{padding-top:12px}}
+@media(max-width:610px){#cards,#cards.compare{grid-template-columns:1fr}header{gap:6px}.brand{font-size:18px}.brand svg{width:25px}header button,header .button{padding:6px 8px;font-size:12px}header .flex{gap:5px}.tools{margin-top:10px}#cards .mock{min-height:0;font-size:14px}.login{min-height:265px!important}.focus .hero{padding-block:14px}.compare .mock{padding:12px}#compare{max-width:100%}#notice{width:100%}.spread{gap:6px}}
+</style></head>
+<body>
+<header><div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>xVeil<small>Карта интерфейса</small></div>
+<div class="flex"><button id="mobile">Экраны</button><button id="theme" aria-label="Сменить тему">◐</button><button id="review">Решения</button><button id="export" class="primary">Экспорт</button></div></header>
+<div class="layout">
+<aside><input type="search" id="search" aria-label="Поиск по экранам" placeholder="Поиск по экранам…">
+<div class="spread"><b id="total"></b><small id="count"></small></div><progress id="progress"></progress>
+<select id="filter" aria-label="Показать"><option value="all">Все экраны</option><option value="todo">Без решения</option><option value="done">Выбранные</option><option value="same">Оставить как есть</option><option value="new">Новые функции</option></select>
+<nav id="tree" aria-label="Карта интерфейса"></nav></aside>
+<main>
+<div class="spread"><div><div id="crumb"></div><h1 id="name"></h1></div><div class="flex"><button id="prev" aria-label="Предыдущий экран">←</button><button id="next" aria-label="Следующий экран">→</button></div></div>
+<div class="links" id="links"></div>
+<div class="spread tools"><select id="compare" aria-label="Сравнить варианты"><option value="0">Сейчас и 5 вариантов</option></select><button id="reset">Снять выбор</button></div>
+<section id="cards" aria-label="Варианты интерфейса"></section>
+<div id="detail"><details><summary>Что сохраняем и откуда взят пример</summary><div id="source"></div></details>
+<p class="noteTitle"><label for="comment">Что доработать</label></p><textarea id="comment" placeholder="Например, взять вариант 2, а поиск оставить из первого" maxlength="4000"></textarea><div id="notice" role="status"></div></div>
+<footer><span>Схемы по коду xVeil · Данные вымышлены</span><button id="todo">Далее без решения →</button></footer>
+</main></div>
+<dialog id="dialog"><div class="spread"><h2>Ваши решения</h2><button id="close">Закрыть</button></div><div id="summary"></div>
+<p>Выбор и заметки хранятся в этом браузере. Экспортируйте файл для передачи или сохранения копии.</p>
+<div class="flex"><button id="save">Скачать JSON</button><button id="load">Импортировать JSON</button></div>
+<input type="file" id="file" accept=".json" hidden><div id="import"></div></dialog>
+<svg width="0" height="0" style="position:absolute;width:0;height:0" aria-hidden="true">
+<defs>
+ <linearGradient id="veil" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#9638ff"/><stop offset=".45" stop-color="#465dfc"/><stop offset="1" stop-color="#00d9ee"/></linearGradient>
+ <symbol id="mark" viewBox="0 0 72 78">
+ <g stroke="url(#veil)" stroke-width="2.8" fill="none" stroke-linejoin="round"><path d="M36 5 66 22V56L36 73 6 56V22Z"/><path stroke-width="1.5" stroke-dasharray="3 3" d="M36 5V73M6 22 66 56M6 56 66 22"/></g>
+ <path fill="url(#veil)" d="M6 22Q35 65 66 22Q54 41 66 56Q36 35 6 56Q18 40 6 22"/>
+ <path fill="none" stroke="#fff" opacity=".65" d="M7 25Q36 68 65 25"/>
+ <g fill="#04c5e0"><circle cx="36" cy="5" r="4.5"/><circle cx="66" cy="22" r="4.5"/><circle cx="66" cy="56" r="4.5"/></g>
+ <g fill="#7150ff"><circle cx="6" cy="22" r="4.5"/><circle cx="6" cy="56" r="4.5"/><circle cx="36" cy="73" r="4.5"/></g>
+ </symbol>
+</defs>
+</svg>
+
+<script src="screens.js"></script>
+<script>
+'use strict';
+const $=q=>document.querySelector(q);
+const escapeText=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const key='xveil.interface.review.1', store=new Map();
+const ids=new Map(screens.map(x=>[x.id,x]));
+const color=matchMedia('(prefers-color-scheme: dark)');
+function setTheme(dark){document.documentElement.toggleAttribute('data-dark',dark);document.documentElement.toggleAttribute('data-light',!dark)}
+setTheme(color.matches);$('#theme').onclick=()=>setTheme(!document.documentElement.hasAttribute('data-dark'));
+const makeRow=(text,k)=>`<div class="cell"><i>${text.slice(0,1)}</i>${text}</div>`;
+const list=(items,cls='stack')=>`<div class="${cls}">${items.map(makeRow).join('')}</div>`;
+const major=t=>`<div class="major">${t}</div>`;
+const bottom=items=>`<div class="bottom">${items.map(t=>`<span>${t}</span>`).join('')}</div>`;
+function login(i){
+ const top=i===0?'▢':'<svg class="mark"><use href="#mark"/></svg>';
+ const label=['Разблокировать xVeil','Добро пожаловать','Выберите личность','xVeil','Войти в xVeil','Кто входит?'][i];
+ const pick=i===3?'':i===2?'<div class="flex"><span class="person">Л</span><span class="person">Р</span><span class="person">+</span></div>':`<div class="slot">${i===0?'Скрытое пространство':'Личная'}　⌄</div>`;
+ return `<div class="mock login">${i===4?'<div class="spread"><span>⚠</span><span>•••</span></div>':''}${top}<b>${label}</b>${pick}
+ ${i!==5?'<div class="field">Введите пароль</div>':''}${major(i===5?'Продолжить →':i===0||i===3?'Разблокировать':'Войти')}
+ ${i===5?'':bottom(['Биометрия','Графический ключ'])}${i===0?'<small>Начать заново · Удалить все данные</small>':''}</div>`
+}
+
+const shot=x=>'../../docs/screenshots/'+x.shot+'.png';
+function mock(x,i){
+ if(x.login)return login(i);
+ const title=`<div class="toolbar">‹　${x.name}<span>•••</span></div>`;
+ const box=(content,cls='')=>`<div class="mock ${cls}">${title}${content}</div>`;
+ const a=x.items, [first,...rest]=a, idea=x.ideas[i-1];
+ if(!i&&x.new)return box('<div class="box">'+x.now+'</div>');
+ if(!i&&x.shot)return box(`<a href="${shot(x)}" target="_blank"><img class="photo" src="${shot(x)}" alt="Открыть снимок экрана"></a>`);
+ const media='<div class="land">▶</div>';
+ const person=t=>'<span class="person">'+t.slice(0,1)+'</span>';
+ const split=(a,b)=>'<div class="split">'+list(a)+'<div class="box">'+b+'</div></div>';
+ const alert=t=>'<div class="box">'+t+'</div>';
+ const search='<div class="field">⌕　Поиск</div>';
+ if(x.shot==='conversation'){
+  const messages='<div class="bubble">Привет! Как дорога?</div><div class="bubble out">Уже дома　✓✓</div>';
+  const items=[null,messages,person('Я')+messages+bottom(['2 ответа →']),messages+bottom(['♡','↩','•••']),alert('Отправитель　Личная ⌄')+messages,split(['Ясень','Клуб'],messages)];
+  return box('<b>Ясень　 ↗</b>'+items[i]+'<div class="composer" style="margin-top:auto">＋　Сообщение　　　 ↑</div>','context');
+ }
+ if(x.shot==='chats'){
+  const chats=a.slice(0,2);
+  return box(search+[null,alert('Ясень　　　 09:42')+alert('Клуб путешествий　⑤'),list(chats),alert('Ясень　⌄<br>Привет! Как дорога?')+list(chats.slice(1)),alert('Непрочитанные · 5')+list(chats.reverse()),split(chats,'Привет!<br>Как дорога?')][i]+bottom(['＋ Добавить контакт']),'context');
+ }
+ if(x.id==='space_feed_screen'){
+  const post=media+'<b>Клуб путешествий · 2 мин</b>';
+  return box([post+bottom(a),post+bottom(['♡ 12','Ответить']),'<div class="tiles">'+media.repeat(4)+'</div>',post+'Сегодня на перевале было тихо.',alert('Упоминания　Только меня ⌄')+post,split(['Все','Клуб','Друзья'],post)][i],'context');
+ }
+ const field=t=>'<div class="field">'+t+'</div>';
+ if(x.id==='invite_exchange_sheet'||x.id==='add_peer_sheet'){
+  const qr='<svg width="16" height="16" style="float:right" viewBox="0 0 16 16" stroke="currentColor" fill="none" aria-label="Сканировать QR"><path d="M1 1h5v5H1zM10 1h5v5h-5zM1 10h5v5H1zM10 9v3h5v3h-5"/></svg>';
+  const peer=x.id==='add_peer_sheet', input=field(qr+first),act=major(peer?'Добавить узел':'Добавить контакт');
+  return box([bottom(peer?['Узел']:['Поделиться','Добавить'])+input+act,input+act,input+list(['Вставить',peer?'Из файла':'По имени'],'tiles')+act,input+act+bottom(['Другие способы ⌄']),input+alert(peer?'Адрес проверен':'Найден контакт · Ясень')+act,split([peer?'Узел':'От кого','Проверка'],input+act)][i],'context');
+ }
+ if(x.id==='call_overlay'){
+  const buttons=bottom(['✕ Отклонить','✓ Принять']);
+  return box([person('Я')+'Ясень', '<b>Ясень</b>', '<div class="hero">'+person('Я')+'Ясень</div>', 'Вызов · экран заблокирован',alert('Для личности «Работа»')+'Ясень',split(['Звук','Сообщение'],'Ясень')][i]+buttons,'focus');
+ }
+ if(x.id==='cancelable_download_progress'){
+  const bar='<progress max="100" value="62" aria-label="Загружено 62%"></progress>';
+  return box(['Фото · 62%'+bar,'Фото　62%　×',list(['Фото · 62%','Запись · 38%'])+bar,'Фото · 62%　⌄'+bar+alert('1,5 МБ/с'),alert('Нет прогресса · повторить')+bar,split(['Фото','Запись'],'62%'+bar+major('Повторить'))][i]+bottom(['Отменить']),'context');
+ }
+ if(x.id==='chat_actions-2'){
+  const warn='При прямом соединении собеседник увидит ваш IP.';
+  const modes=['◉ Как в настройках','○ Разрешить','○ Запретить'];
+  return box([list(a),field('Как в настройках　⌄'),list(modes),field('Запретить　⌄')+alert('Что увидит собеседник?'),alert('Отключено для всех чатов')+field('Изменить для Ясеня'),split(['Для всех','Ясень'],field('Запретить ⌄'))][i]+warn+bottom(['‹ Настройки чата']));
+ }
+ if(['reactors_sheet','space_post_reactions'].includes(x.id)){
+  const emojis=['👍','❤️','🔥','👏','🙂','🎉'];
+  return box([list(a),bottom(emojis.slice(0,4)),field('Поиск эмодзи')+bottom(emojis)+bottom(['Недавние','Все']),alert('👍　3　⌄')+list(['Ясень','Клён','Вы']),alert('Ваша реакция　🔥　×')+bottom(emojis),split(emojis.slice(0,3),'Ясень<br>Клён')][i],'context');
+ }
+ if(x.id==='chat_screen-7'){
+  const date=field('Завтра　09:00　⌄');
+  return box([null,date,list(['Сегодня вечером','Завтра','Выбрать дату']),date+bottom(['Часовой пояс ⌄']),alert('Сообщение уйдёт через 8 ч')+date,split(['Дата','Время'],date)][i]+major('Запланировать')+bottom(['Отмена']),'context');
+ }
+ if(x.id==='chats_screen-2'&&i){
+  const folders=['✓ Друзья','✓ Поездка','○ Работа'];
+  return box([null,bottom(['Все','Друзья','Поездка']),list(['Друзья · 8','Поездка · 4'],'tiles'),bottom(['Друзья','Другие　⌄']),alert('Недавняя · Поездка'),split(folders,'Ясень')][i]+(i===5?'':alert('Ясень · включить в папки')+list(folders)),'context');
+ }
+ if(x.id==='space_feed_screen-3'){
+  return box([null,field('◉ Только меня　⌄'),list(['✓ Личные','✓ @all','○ По роли']),alert('Роли　⌄')+list(['✓ Автор','○ Модератор']),alert('2 новых обращения')+bottom(['Меня','@all','Роли']),split(a.slice(0,3),'Клуб · 2 мин<br>@all Привет!')][i]+bottom(['Все упоминания']),'context');
+ }
+ if(x.id==='peers_screen'&&i){
+  const nodes=['● Клён','● Сосна','● Ясень'];
+  return box([null,list(nodes),list(['Личная · 2','Работа · 1'],'tiles'),alert('Клён　⌄<br>Подключён · 82 мс')+list(nodes.slice(1)),alert('○ Берёза · нет связи')+list(nodes),split(nodes,'Клён<br>82 мс<br>Управление')][i]+bottom(['＋ Добавить узел','Поделиться']),'context');
+ }
+ if(x.id==='settings_screen'&&i){
+  return box([null,search+list(a.slice(0,2)),list(a.slice(0,4),'tiles'),list(['Профиль','Чаты','Оформление']),alert('Недавно · Оформление')+list(['Профиль','Сеть']),split(['Основные','Оформление','Сеть'],'Тема　⌄<br>Системная')][i]+bottom(['Расширенные　›']),'context');
+ }
+ if(x.id==='theme_picker_screen'&&i){
+  const swatch=c=>'<div class="box" style="background:'+c+';color:white">Привет!　✓</div>';
+  const sample=swatch('#3755d5');
+  return box([null,list(['Системная','Светлая','Тёмная']),'<div class="tiles">'+sample+swatch('#344058')+swatch('#13786a')+swatch('#151515')+'</div>',sample+bottom(['Настроить тему　›']),alert('Мои темы · Море')+swatch('#13786a'),split(['Светлая','Тёмная'],sample+major('Применить'))][i]+bottom(['＋ Создать','Импорт','Поделиться']),'context');
+ }
+ let sample='';
+ if(x.id.startsWith('theme_picker'))sample='<div class="flex">'+['#3b55dc','#9881ef','#27b7ab','#192239'].map(c=>'<i class="dot" style="background:'+c+'"></i>').join('')+'</div>';
+ if(x.id==='peers_screen'||x.id==='network_screen')sample='<span style="color:var(--good)">●　В сети · 3 узла</span>';
+ if(x.id.startsWith('call_overlay'))sample=x.id.endsWith('-3')?media:person('Я')+'Ясень';
+ if(x.id==='settings_screen'&&i===1)sample=search;
+ if(!i)return box(sample+list(a));
+ if(i===1)return box(sample+major(first)+list(rest.slice(0,2))+bottom(rest.slice(2)));
+ if(i===2)return box(sample+list(a.slice(0,4),'tiles')+bottom(a.slice(4)));
+ if(i===3)return box(sample+'<div class="hero">'+person(first)+first+'</div>'+bottom([rest[0],'Ещё　⌄']),'focus');
+ if(i===4)return box(sample+alert('<b>'+idea+'</b>'+first)+list(rest.slice(0,2))+bottom(rest.slice(2)),'context');
+ return box(sample+split(rest.slice(0,3),person(first)+'<b>'+first+'</b>'+major('Открыть'))+bottom(rest.slice(3)));
+}
+const label=(x,i)=>i?x.ideas[i-1]:x.new?'Не добавлять':'Оставить как есть';
+function checked(rows){
+ if(!Array.isArray(rows))throw Error();
+ const result=new Map();
+ for(const {id,value,comment} of rows){
+  if(!ids.has(id)||result.has(id)||!(value===null||Number.isInteger(value)&&value>=0&&value<=5)||typeof comment!=='string'||comment.length>4000)throw Error();
+  result.set(id,{value,comment});
+ }
+ return result;
+}
+const entries=()=>Array.from(store,([id,v])=>({id,...v}));
+try{for(const [id,v] of checked(JSON.parse(localStorage.getItem(key)||'[]')))store.set(id,v)}catch{$('#notice').textContent='Локальные данные недоступны. Сохраните выбор в JSON.'}
+let current=ids.get(location.hash.slice(1))||screens[0];
+const value=x=>store.get(x.id)?.value??null;
+function save(n){
+ const comment=$('#comment').value;
+ if(n===null&&!comment)store.delete(current.id);
+ else store.set(current.id,{value:n,comment});
+ try{localStorage.setItem(key,JSON.stringify(entries()));$('#notice').textContent='Сохранено в браузере'}
+ catch{$('#notice').textContent='Сохраните выбор через экспорт JSON'}
+ tree();
+}
+function tree(reveal=false){
+ const term=$('#search').value.toLowerCase().trim(), filter=$('#filter').value;
+ const visible=screens.filter(x=>{
+  const n=value(x);
+  return ({all:true,todo:n===null,done:n!==null,same:n===0,new:x.new})[filter]&&[x.name,x.now,...x.items,...x.ideas,groups[x.g],x.id,...x.routes].join(' ').toLowerCase().includes(term);
+ });
+ const done=screens.filter(x=>value(x)!==null).length;
+ $('#total').textContent='Выбрано '+done+' из '+screens.length;
+ $('#progress').max=screens.length;$('#progress').value=done;
+ $('#count').textContent='В списке '+visible.length;
+ $('#todo').disabled=done===screens.length;
+ const root=$('#tree'), opened=new Set([...root.querySelectorAll('details[open]')].map(e=>+e.dataset.group));
+ root.innerHTML=groups.map((name,g)=>{
+  const rows=visible.filter(x=>x.g===g);
+  return !rows.length?'':`<details data-group="${g}" ${term||current.g===g||opened.has(g)?'open':''}><summary>${name} <small>${rows.length}</small></summary>${rows.map(x=>`<button data-id="${x.id}" aria-current="${x===current}"><span>${value(x)===null?x.new?'+':'':value(x)||'✓'}</span>${x.name}</button>`).join('')}</details>`;
+ }).join('')||'Ничего не найдено';
+ const el=root.querySelector('[aria-current=true]');
+ if(reveal&&el)root.scrollTop+=el.getBoundingClientRect().top-root.getBoundingClientRect().top-root.clientHeight/3;
+}
+function cards(){
+ const x=current,c=+$('#compare').value;
+ $('#reset').disabled=value(x)===null;
+ $('#cards').classList.toggle('compare',!!c);
+ $('#cards').innerHTML=(c?[0,c]:[0,1,2,3,4,5]).map(i=>{
+  const active=value(x)===i;
+  const more=x.login?`<a href="login.html#${i}" target="_blank">Попробовать ↗</a>`:'';
+  return `<article class="${i?'':'base'} ${active?'selected':''}">
+   <h2><span class="num">${i||'Сейчас'}</span>${i?label(x,i):x.new?'Нет функции':x.shot?'Снимок':'Схема'}</h2>
+   ${mock(x,i)}
+   <div class="note">${i?'':x.now} ${more}</div>
+   <div class="actions"><button aria-pressed="${active}" data-pick="${i}">${active?'✓ Выбрано':i?'Выбрать №'+i:label(x,0)}</button>
+   ${i||c?`<button data-zoom="${c?0:i}" aria-label="${c?'Все варианты':'Сравнить с текущим'}">${c?'⊞':'⤢'}</button>`:''}</div></article>`;
+ }).join('');
+}
+function draw(){
+ const x=current,k=screens.indexOf(x);
+ $('#crumb').textContent=groups[x.g]+'　·　'+(k+1)+' / '+screens.length;
+ $('#name').textContent=x.name;
+ $('#prev').disabled=!k;$('#next').disabled=k===screens.length-1;
+ $('#links').innerHTML=(x.login?'<a href="login.html">Попробовать вход ↗</a>':'')+'<a href="workspace.html">Макет приложения ↗</a><small>Эскизы · '+(x.new?'Новая функция':'Сравните с текущей версией')+'</small>';
+ $('#source').innerHTML=`<p>${x.now}</p><div class="tags">${x.items.map(t=>'<span>'+t+'</span>').join('')}</div><a href="../../${x.file}">${x.file}</a><p>${x.routes.join(' · ')}</p>`;
+ $('#comment').value=store.get(x.id)?.comment||'';
+ $('#compare').options.length=1;
+ x.ideas.forEach((s,i)=>$('#compare').add(new Option('Сейчас и №'+(i+1)+' · '+s,i+1)));
+ $('#compare').value='0';tree(true);cards();
+}
+function go(x){
+ $('aside').classList.remove('shown');
+ location.hash=x.id;
+ window.scrollTo(0,0);
+}
+window.onhashchange=()=>{current=ids.get(location.hash.slice(1))||screens[0];$('#notice').textContent='';draw()};
+$('#tree').onclick=e=>{const b=e.target.closest('button');if(b)go(ids.get(b.dataset.id))};
+$('#search').oninput=()=>tree();$('#filter').onchange=()=>tree();
+$('#mobile').onclick=()=>{$('aside').classList.toggle('shown');tree(true)};
+$('#prev').onclick=()=>go(screens[screens.indexOf(current)-1]);
+$('#next').onclick=()=>go(screens[screens.indexOf(current)+1]);
+$('#todo').onclick=()=>{const k=screens.indexOf(current)+1;go([...screens.slice(k),...screens.slice(0,k)].find(x=>value(x)===null))};
+$('#reset').onclick=()=>{save(null);cards()};
+$('#compare').onchange=cards;
+$('#cards').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;
+ if(b.hasAttribute('data-pick'))save(+b.dataset.pick);
+ else $('#compare').value=b.dataset.zoom;
+ cards();
+ if(b.hasAttribute('data-zoom'))$('#compare').scrollIntoView({block:'start'});
+ else $('#cards [aria-pressed=true]').focus({preventScroll:true});
+};
+$('#comment').oninput=()=>save(value(current));
+$('#review').onclick=()=>{
+ $('#summary').innerHTML=store.size?'<ol>'+entries().map(({id,value,comment})=>`<li><a href="#${id}">${ids.get(id).name}</a> — ${value===null?'Без решения':label(ids.get(id),value)}<br>${escapeText(comment)}</li>`).join('')+'</ol>':'Пока нет решений';
+ $('#dialog').showModal();
+};
+$('#summary').onclick=e=>{if(e.target.closest('a'))$('#dialog').close()};
+$('#close').onclick=()=>$('#dialog').close();
+$('#export').onclick=$('#save').onclick=()=>{
+ const decisions=entries().map(v=>({...v,name:ids.get(v.id).name,choice:v.value===null?null:label(ids.get(v.id),v.value)}));
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({schema:key,decisions},null,2)],{type:'application/json'}));
+ a.download='xveil-review.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+};
+$('#load').onclick=()=>$('#file').click();
+$('#file').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ try{
+  if(file.size>8000000)throw Error();
+  const data=JSON.parse(await file.text());
+  if(data.schema!==key)throw Error();
+  const rows=checked(data.decisions);
+  if(store.size&&!confirm('Заменить текущие решения данными из файла?'))return;
+  store.clear();for(const [id,v] of rows)store.set(id,v);
+  draw();save(value(current));$('#dialog').close();
+ }catch{$('#import').textContent='Не удалось прочитать файл решений xVeil.'}
+ finally{e.target.value=''}
+};
+draw();
+</script></body></html>

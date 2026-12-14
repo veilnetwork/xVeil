@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>xVeil · Макеты входа</title>
+<style>
+:root{color-scheme:light;--bg:#edf1f7;--paper:#fff;--well:#f3f6fb;--text:#14213a;--sub:#566580;--line:#dbe2ef;--blue:#254fde;--selected:#fff;--shadow:0 12px 34px #233f6b0a,0 1px 3px #1426500a}
+:root[data-tone=dark]{color-scheme:dark;--bg:#0c111b;--paper:#151e2f;--well:#1d293f;--text:#edf4ff;--sub:#adbbd2;--line:#2c3951;--blue:#9ab7ff;--selected:#2c3b55;--shadow:0 10px 24px #0002}
+*{box-sizing:border-box;scrollbar-color:var(--line) transparent;scrollbar-width:thin}
+body{margin:0;color:var(--text);background:var(--bg);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+button,input,select{font:inherit;color:inherit;min-width:0}
+button,select{cursor:pointer}
+button{border:none;background:none;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0 10px;min-height:42px;border-radius:12px;font-weight:550}
+button:hover{background:var(--well)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+svg{width:21px;height:21px;flex:none;display:block}
+[hidden]{display:none!important}
+h1,h2,h3,p{margin:0}
+main{width:min(1552px,96%);margin:auto;padding:20px 10px 28px}
+header,.bar,.row,.top,.choice,.controls{display:flex;align-items:center;gap:10px}
+header,.bar,.top,.choice{justify-content:space-between}
+header{padding-bottom:18px;border-bottom:1px solid var(--line)}
+header strong{font-size:21px;letter-spacing:-.7px}
+header .mark{width:34px;height:36px}
+header small{border-left:1px solid var(--line);padding-left:14px;margin-left:4px;color:var(--sub)}
+select,.controls button{border:1px solid var(--line);border-radius:11px;background:var(--paper);min-height:40px;padding:0 12px;font-size:14px}
+.bar{margin:24px 0 16px;flex-wrap:wrap}
+h1{font-size:clamp(24px,2.4vw,34px);letter-spacing:-1px}
+.segment{display:flex;gap:3px;padding:4px;background:color-mix(in srgb,var(--sub) 10%,transparent);border-radius:14px}
+.segment button{font-size:14px;min-height:36px;color:var(--sub)}
+.segment [aria-pressed=true]{color:var(--text);background:var(--selected);box-shadow:0 1px 4px #0f24451c}
+.segment svg{width:17px}
+#gallery{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(12px,1.35vw,22px)}
+article{min-width:0;display:flex;flex-direction:column;gap:12px;--h:221}
+article:nth-child(2){--h:253}
+article:nth-child(3){--h:180}
+article:nth-child(4){--h:211}
+.top{gap:4px;font-size:16px;letter-spacing:-.35px;padding-left:4px}
+.top span{color:var(--sub);font:500 13px ui-monospace,monospace;margin-right:6px;letter-spacing:0}
+.top button,.square{width:40px;padding:0;flex:none;color:var(--sub)}
+.top button:hover{background:var(--paper)}
+.top svg{width:18px}
+.screen{position:relative;background:var(--paper);border:1px solid var(--line);border-radius:26px;box-shadow:var(--shadow);overflow:hidden;isolation:isolate;display:grid;place-items:center;min-height:clamp(540px,66dvh,680px);padding:56px clamp(14px,1.55vw,28px) 30px}
+.screen:before{content:"";position:absolute;inset:0;z-index:-2;background:radial-gradient(ellipse 85% 50% at 50% 0%,hsla(var(--h),95%,65%,.18),transparent),radial-gradient(ellipse 65% 32% at 90% 8%,#31dded18,transparent)}
+.orbit{width:100%;height:220px;position:absolute;inset:0 0 auto;z-index:-1;color:hsl(var(--h),78%,61%);opacity:.28;pointer-events:none}
+.corner{position:absolute;left:12px;right:12px;top:10px;display:flex;justify-content:space-between;align-items:center}
+.corner .warn{color:#af6600}
+[data-tone=dark] .corner .warn{color:#ffd05c}
+.form{display:flex;flex-direction:column;align-items:center;width:100%;max-width:350px;text-align:center;min-width:0}
+.mark{width:68px;height:74px;filter:drop-shadow(0 8px 14px #4e69ff30)}
+h2{font-size:clamp(21px,1.65vw,26px);letter-spacing:-.8px;line-height:1.2;margin:16px 0 26px}
+.field,.identity,.primary,.option{border-radius:14px;width:100%;min-height:50px}
+.field,.identity,.option{display:flex;align-items:center;background:var(--well);border:1px solid var(--line);padding:0 12px;gap:8px;text-align:left}
+.field{margin-bottom:12px;color:var(--sub);padding-right:4px}
+.field input{flex:1;background:none;border:0;outline:none;color:var(--text);height:46px;width:100%;font-size:16px}
+.field input::placeholder{font-size:14px;color:var(--sub)}
+.field:focus-within{box-shadow:0 0 0 2px var(--blue)}
+.identity{justify-content:flex-start;margin-bottom:12px}
+.identity svg,.option svg:last-child{margin-left:auto}
+.primary{color:white;background:#325eea;box-shadow:0 5px 14px #2750ce26;font-weight:650}
+.primary:hover{background:#244acf}
+.quick{display:grid;grid-template-columns:1fr 1fr;width:100%;margin:16px 0 12px}
+.quick button{font-size:13px;flex-direction:column;gap:6px;min-height:68px;color:var(--blue);padding:5px 0}
+.quick svg{width:26px;height:26px}
+.quick button+button{border-left:1px solid var(--line);border-radius:0 12px 12px 0}
+.link{color:var(--sub);font-size:14px;font-weight:500}
+.avatars{display:flex;justify-content:center;gap:6px;margin:-8px 0 16px;width:100%}
+.avatars button{flex-direction:column;flex:1;padding:6px 0;font-size:13px;min-height:78px}
+.avatar{display:grid;place-items:center;width:44px;height:44px;border-radius:50%;font-weight:600;font-size:18px;color:white;background:linear-gradient(140deg,#16b5c5,#3451d5)}
+.avatar.b{background:linear-gradient(140deg,#fa9367,#b43868)}
+.avatar.h,.avatar.plus{background:var(--well);color:var(--sub);border:1px solid var(--line)}
+[aria-pressed=true] .avatar{box-shadow:0 0 0 3px var(--paper),0 0 0 5px var(--blue)}
+.identity .avatar,.option .avatar{width:30px;height:30px;font-size:14px}
+.adaptive .identity{width:auto;min-height:44px;border-radius:25px;margin:-10px 0 20px;align-self:center}
+.private .mark{width:88px;height:94px}
+.private h2{font-size:30px}
+.caption{color:var(--sub);font-size:14px;padding:0 5px;max-width:46ch}
+.note{display:flex;align-items:center;gap:9px;color:var(--sub);margin-top:24px;font-size:14px}
+.note svg{width:18px}
+#variants{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+#variants button[aria-pressed=true]{color:var(--blue);background:var(--paper)}
+#gallery.single{display:block}
+.single article{margin:auto}
+.single .top{display:none}
+.single .screen{min-height:clamp(580px,70dvh,820px)}
+.single .orbit{height:44%}
+.phone article{max-width:390px}
+.phone .screen{border-radius:32px}
+.single .caption{text-align:center;margin:auto}
+dialog{background:var(--paper);color:var(--text);border:1px solid var(--line);border-radius:24px;width:min(420px,95vw);padding:20px;max-height:92dvh;box-shadow:var(--shadow)}
+dialog::backdrop{background:#070e2180;backdrop-filter:blur(5px)}
+dialog h3{font-size:20px;letter-spacing:-.4px}
+dialog p{color:var(--sub);font-size:14px}
+#sheet{display:grid;gap:10px;margin-top:12px}
+.option{background:var(--paper);justify-content:flex-start}
+.option[aria-pressed=true]{color:var(--blue);border-color:var(--blue)}
+#sheet .option span:first-child{flex:none}
+.option svg{width:19px}
+#sheet label{display:grid;gap:6px}
+#sheet select{width:100%}
+.error{color:#bd3449;font-size:14px;margin-bottom:10px}
+[data-tone=dark] .error{color:#ffa3a9}
+#pattern{touch-action:none;width:min(260px,100%);height:auto;margin:auto;display:block;cursor:pointer}
+#pattern circle{fill:var(--well);stroke:var(--sub);stroke-width:1}
+#pattern .on{fill:var(--blue);stroke:var(--blue)}
+#pattern polyline{stroke:var(--blue);stroke-width:4;fill:none}
+#finger{padding:24px;flex-direction:column;color:var(--blue);background:var(--well)}
+#finger svg{width:72px;height:72px}
+@media(max-width:1190px){#gallery:not(.single){grid-template-columns:repeat(2,minmax(0,1fr))}main{max-width:930px}}
+@media(max-width:670px){
+ main{width:100%;padding:12px}
+ header small{display:none}
+ header{padding-bottom:12px}
+ .controls{gap:5px}
+ .controls button,.controls select{font-size:13px;padding:0 8px}
+ .controls svg{display:none}
+ .bar{margin:12px 0;gap:10px}
+ .segment{width:100%}
+ .segment button{flex:1;font-size:12px;padding:0 4px;gap:4px}
+ #gallery:not(.single){grid-template-columns:minmax(0,1fr);gap:24px}
+ #variants{display:grid;grid-template-columns:1fr 1fr}
+ #variants button{font-size:13px}
+ .screen{padding-inline:18px}
+ .single .screen{min-height:540px}
+ .note{font-size:13px}
+}
+.current:before{display:none}
+.current .form>svg{width:50px;height:50px;color:#38ada2}
+.current .form>small{align-self:flex-start;color:var(--sub)}
+.current .primary{background:#80d2c8;color:#102624;box-shadow:none}
+.current h2{font-size:21px;font-weight:500;letter-spacing:0}
+#variants:not([hidden]){display:flex}
+#variants button{flex:1 1 auto}
+[data-card="0"]{--h:218}
+[data-card="1"]{--h:260}
+[data-card="2"]{--h:180}
+[data-card="3"]{--h:212}
+[data-card="4"]{--h:287}
+@media(min-width:671px) and (max-width:980px){#gallery:not(.single){grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(min-width:981px){#gallery:not(.single){grid-template-columns:repeat(3,minmax(0,1fr))}main{max-width:1320px}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;width:0;height:0" aria-hidden="true">
+<defs>
+ <linearGradient id="veil" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#9638ff"/><stop offset=".45" stop-color="#465dfc"/><stop offset="1" stop-color="#00d9ee"/></linearGradient>
+ <symbol id="mark" viewBox="0 0 72 78">
+ <g stroke="url(#veil)" stroke-width="2.8" fill="none" stroke-linejoin="round"><path d="M36 5 66 22V56L36 73 6 56V22Z"/><path stroke-width="1.5" stroke-dasharray="3 3" d="M36 5V73M6 22 66 56M6 56 66 22"/></g>
+ <path fill="url(#veil)" d="M6 22Q35 65 66 22Q54 41 66 56Q36 35 6 56Q18 40 6 22"/>
+ <path fill="none" stroke="#fff" opacity=".65" d="M7 25Q36 68 65 25"/>
+ <g fill="#04c5e0"><circle cx="36" cy="5" r="4.5"/><circle cx="66" cy="22" r="4.5"/><circle cx="66" cy="56" r="4.5"/></g>
+ <g fill="#7150ff"><circle cx="6" cy="22" r="4.5"/><circle cx="6" cy="56" r="4.5"/><circle cx="36" cy="73" r="4.5"/></g>
+ </symbol>
+</defs>
+</svg>
+<main>
+<header><div class="row"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg><strong>xVeil</strong><small>Макеты входа</small></div>
+<div class="controls"><select id="theme" aria-label="Оформление"><option value="auto">Системная</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select><button id="options">Сценарии</button></div></header>
+<div class="bar"><h1>Вход в xVeil</h1><nav class="segment" id="modes" aria-label="Режим просмотра"></nav></div>
+<nav id="variants" hidden aria-label="Вариант входа"></nav>
+<div id="gallery"></div>
+<p class="note">Только для демонстрации. Пароль для проверки — 1234. Не вводите настоящие данные.</p>
+</main>
+<dialog id="modal" aria-labelledby="heading"><div class="row" style="justify-content:space-between"><h3 id="heading"></h3><button class="square" id="close" aria-label="Закрыть"></button></div><div id="sheet"></div></dialog>
+<script>
+'use strict';
+const $=q=>document.querySelector(q);
+const shapes={
+ down:'m6 9 6 6 6-6',close:'M6 6l12 12M6 18 18 6',open:'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
+ next:'M4 12h16m-6-6 6 6-6 6',dots:'M12 5h.1M12 12h.1M12 19h.1',
+ eye:'M2 12Q12 -4 22 12Q12 28 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+ hide:'M3 3l18 18M9 5Q17 4 22 12l-3 4M15 19Q7 21 2 12l3-4',
+ finger:'M6 8a7 7 0 0 1 13 3c0 3 0 6 2 8M3 13v-2a9 9 0 0 1 17-6M6 12q0 5-2 7M9 16q1-3 1-5a3 3 0 0 1 6 0q0 6 2 10M13 11q0 6-2 11M7 21l1-2M3 8l1-2',
+ pattern:'M5 5h.1M12 5h.1M19 5h.1M5 12h.1M12 12h.1M19 12h.1M5 19h.1M12 19h.1M19 19h.1',
+ plus:'M5 12h14M12 5v14',lock:'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3',
+ warn:'M12 3 1 21h22ZM12 10v4m0 3h.1',check:'M5 12l4 4L20 5',
+ phone:'M6 2h12v20H6ZM11 19h2',desktop:'M2 4h20v13H2ZM12 17v4M8 21h8',grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+ options:'M3 7h3m4 0h11M3 17h11m4 0h3M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0'
+};
+function icon(k){return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${['pattern','dots'].includes(k)?3.6:1.85}" stroke-linecap="round" stroke-linejoin="round"><path d="${shapes[k]}"/></svg>`}
+const names=['Минималистичный','Выбор личности','Приватный','Адаптивный','Пошаговый','Сейчас'];
+const captions=['Одна форма с выбором личности в списке.','Переключение между знакомыми аватарами.','Без имён, аватаров и подсказок о профилях.','Состав формы зависит от настроек входа.','Сначала выбор личности, затем подтверждение входа.','Реконструкция формы входа по коду xVeil.'];
+const identities={a:'Личная',b:'Рабочая',h:'Скрытое пространство'};
+const modes={grid:'Сравнить',phone:'Телефон',desktop:'Компьютер'};
+const prefs={scope:'many',auto:false,risk:true,expired:false};
+const chosen=['a','a','h','a','a','h'];
+let mode='grid',idx=3;
+const order=[5,0,1,2,3,4];
+const dlg=$('#modal'),sheet=$('#sheet');
+const media=matchMedia('(prefers-color-scheme: dark)');
+function tone(){document.documentElement.dataset.tone=$('#theme').value==='auto'?(media.matches?'dark':'light'):$('#theme').value}
+media.addEventListener('change',tone);$('#theme').onchange=tone;tone();
+$('#options').insertAdjacentHTML('afterbegin',icon('options'));
+$('#close').innerHTML=icon('close');
+$('.note').insertAdjacentHTML('afterbegin',icon('lock'));
+const privateMode=i=>i===2||i===3&&prefs.scope==='private';
+function avatar(id){return `<span class="avatar ${id}">${id==='h'?icon('lock'):id==='plus'?icon('plus'):identities[id][0]}</span>`}
+function card(i){
+ if(i===5)return currentCard();
+ const hidden=privateMode(i),id=chosen[i],adaptive=i===3;
+ let selector='';
+ if(i===1){
+   selector=`<div class="avatars">${['a','b','plus'].map(k=>`<button data-act="avatar" data-id="${k}" aria-pressed="${id===k}">${avatar(k)}${identities[k]||'Ещё'}</button>`).join('')}</div>`;
+ }else if(!hidden&&(!adaptive||prefs.scope==='many')){
+   selector=`<button class="identity" data-act="identity">${avatar(id)}${identities[id]}${icon('down')}</button>`;
+ }
+ if(i===4&&step)selector=`<button class="link" data-act="back">← ${identities[id]}</button>`;
+ const heading=i===4?(step?'Подтвердите вход':'Кто входит?'):hidden?'xVeil':i===0?'Добро пожаловать':i===1?'Выберите личность':'Войти в xVeil';
+ return `<div class="top"><b><span>${i===5?'00':'0'+(i+1)}</span>${names[i]}</b><button data-act="expand" aria-label="Открыть · ${names[i]}">${icon('open')}</button></div>
+ <section class="screen ${hidden?'private':adaptive?'adaptive':''}" aria-label="${names[i]}">
+ <svg class="orbit" aria-hidden="true" viewBox="0 0 360 200" preserveAspectRatio="none" fill="none" stroke="currentColor" stroke-width=".8">
+ <path d="M-50 24Q160 198 420 0M-50 150Q240 -22 425 95M-20 100Q120 -48 410 120"/>
+ <g fill="currentColor"><circle cx="62" cy="45" r="3"/><circle cx="310" cy="63" r="3"/><circle cx="282" cy="87" r="2"/></g></svg>
+ <div class="corner"><span>${adaptive&&!hidden&&prefs.risk?`<button class="square warn" data-act="risk" aria-label="Принятые предупреждения">${icon('warn')}</button>`:''}</span>
+ <button class="square" data-act="more" aria-label="Меню входа">${icon('dots')}</button></div>
+ <div class="form"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg><h2>${heading}</h2>
+ ${selector}
+ ${i===4&&!step?`<button class="primary" data-act="step">Продолжить ${icon('next')}</button>`:`
+ <div class="field">${icon('lock')}<input type="password" aria-label="Демонстрационный пароль" maxlength="24" autocomplete="off" placeholder="Введите пароль"><button class="square" data-act="eye" aria-label="Показать пароль">${icon('eye')}</button></div>
+ <p hidden role="alert" class="error"></p>
+ <button class="primary" data-act="enter">${hidden?'Разблокировать':'Войти'} ${icon('next')}</button>
+ <div class="quick"><button data-act="bio">${icon('finger')}Биометрия</button><button data-act="pattern">${icon('pattern')}Графический ключ</button></div>`}
+ <button class="link" data-act="${i===0||hidden?'more':'recover'}">${i===0||hidden?'Другие способы входа':'Восстановить доступ'}</button>
+ </div></section><p class="caption">${captions[i]}</p>`;
+}
+function currentCard(){
+ const name=chosen[5]==='h'?identities.h:'Зашифрованная · '+(chosen[5]==='a'?'6a90c2e1':'9e4311fa');
+ return `<div class="top"><b><span>00</span>Сейчас</b><button data-act="expand" aria-label="Открыть текущий вид">${icon('open')}</button></div>
+ <section class="screen current" aria-label="Текущий вид"><div class="form">
+ ${icon('lock')}<h2>Разблокировать xVeil</h2>
+ <small>Выберите личность</small>
+ <button class="identity" data-act="identity">${name}${icon('down')}</button>
+ <div class="field"><input type="password" maxlength="24" autocomplete="off" placeholder="Введите пароль" aria-label="Демонстрационный пароль"></div><p class="error" hidden role="alert"></p>
+ <button class="primary" data-act="enter">Разблокировать</button>
+ <button class="link" data-act="bio">${icon('finger')} Биометрия / Windows Hello</button>
+ <button class="link" data-act="pattern">Графический ключ ${icon('down')}</button>
+ <button class="link" data-act="demo">Начать заново</button>
+ <button class="link error" data-act="demo">Удалить все данные</button></div></section><p class="caption">${captions[5]}</p>`;
+}
+function render(){
+ $('#modes').innerHTML=Object.entries(modes).map(([v,n])=>`<button aria-pressed="${mode===v}" data-mode="${v}">${icon(v)}${n}</button>`).join('');
+ $('#variants').hidden=mode==='grid';
+ $('#variants').innerHTML=order.map(i=>`<button data-index="${i}" aria-pressed="${idx===i}">${i===5?'Сейчас':(i+1)+'. '+names[i]}</button>`).join('');
+ $('#gallery').className=mode==='grid'?'':'single '+mode;
+ $('#gallery').innerHTML=order.map(i=>`<article data-card="${i}" ${mode==='grid'||idx===i?'':'hidden'}>${mode==='grid'||idx===i?card(i):''}</article>`).join('');
+}
+
+function popup(title,body){
+ $('#heading').textContent=title;sheet.innerHTML=body;
+ if(!dlg.open)dlg.showModal();
+ dlg.scrollTop=0;$('#close').focus({preventScroll:true});
+}
+function btn(act,label,v=''){return `<button class="option" data-act="${act}" data-id="${v}">${label}${icon('next')}</button>`}
+function choose(next=false){
+ const ids=idx===3&&prefs.scope==='one'?['a']:['a','b','h'];
+ popup('Выберите личность',ids.map(id=>btn(next?'next':'pick',avatar(id)+identities[id],id)).join('')+btn('more','Другие способы входа'));
+}
+function success(){
+ if(prefs.expired&&idx===3){
+   popup('Нужно продлить сертификат','<p>Доступ к локальным данным сохранён. Чтобы подключиться к сети, продлите сертификат устройства.</p>'+btn('renew','Продлить сертификат')+btn('done','Открыть без сети'));return;
+ }
+ done();
+}
+function done(){
+ popup('Вход выполнен','<p>Демонстрация завершена. Реальные данные и ключи не использовались.</p><button class="primary" data-act="reset">Вернуться к входу</button>');
+}
+function pattern(){
+ popup('Графический ключ',`<p>Для проверки соедините три точки в верхнем ряду слева направо, затем нижние две справа по вертикали. Можно нажать клавиши 1, 2, 3, 6, 9.</p>
+ <svg id="pattern" viewBox="0 0 240 240" aria-label="Девять точек" tabindex="0"><polyline/>${Array.from({length:9},(_,i)=>`<circle cx="${40+i%3*80}" cy="${40+Math.floor(i/3)*80}" r="12"/>`).join('')}</svg>
+ <p class="error" role="alert"></p><div class="row"><button id="clear">Очистить</button><button class="primary" id="verify">Открыть</button></div>`);
+ const grid=$('#pattern'),dots=[...grid.querySelectorAll('circle')];let path=[];
+ function update(i){
+   if(i>=0&&!path.includes(i))path.push(i);
+   dots.forEach((c,j)=>c.classList.toggle('on',path.includes(j)));
+   grid.querySelector('polyline').setAttribute('points',path.map(k=>[40+k%3*80,40+Math.floor(k/3)*80].join(',')).join(' '));
+ }
+ function point(e){
+   const b=grid.getBoundingClientRect(),x=(e.clientX-b.left)*240/b.width,y=(e.clientY-b.top)*240/b.height;
+   update(dots.findIndex((c,j)=>Math.hypot(x-40-j%3*80,y-40-Math.floor(j/3)*80)<29));
+ }
+ grid.onpointerdown=e=>{grid.setPointerCapture(e.pointerId);point(e)};
+ grid.onpointermove=e=>{if(grid.hasPointerCapture(e.pointerId))point(e)};
+ $('#clear').onclick=()=>{path=[];update(-1);sheet.querySelector('.error').textContent=''};
+ $('#verify').onclick=()=>{
+    if(path.join('')==='01258')success();
+    else{ $('#clear').click();sheet.querySelector('.error').textContent='Повторите графический ключ' }
+ };
+ grid.onkeydown=e=>{if(/^[1-9]$/.test(e.key))update(+e.key-1);if(e.key==='Enter')$('#verify').click()};
+ grid.focus();
+}
+function openCard(i,layout){
+ idx=i;mode=layout;step=false;render();
+ if(prefs.auto&&mode!=='grid'&&idx===3)bio();
+}
+function bio(){
+ popup('Биометрия',`<p>Имитация системного окна. Датчик устройства не используется.</p><button id="finger" data-act="success">${icon('finger')}Подтвердить отпечаток</button><button data-act="cancel">Ввести пароль</button>`);
+}
+function options(){
+ popup('Сценарии',`<p>Состояния адаптивного варианта № 4</p><label>Профили<select id="scope"><option value="one">Одна личность</option><option value="many">Несколько личностей</option><option value="private">Приватный вход</option></select></label>
+ ${[['risk','Есть принятые предупреждения'],['expired','Сертификат истёк'],['auto','Автозапрос биометрии при открытии']].map(([key,title])=>`<label class="choice" style="display:flex">${title}<input type="checkbox" id="${key}" ${prefs[key]?'checked':''}></label>`).join('')}
+ <button class="primary" data-act="apply">Открыть вариант 4</button>`);
+ $('#scope').value=prefs.scope;
+}
+$('#close').onclick=()=>dlg.close();
+$('#options').onclick=options;
+document.addEventListener('keydown',e=>{
+ if(e.target.matches('.field input')&&e.key==='Enter')e.target.closest('.form').querySelector('[data-act=enter]').click();
+});
+document.addEventListener('click',e=>{
+ const b=e.target.closest('button');if(!b)return;
+ const {mode:m,index:i,act,id}=b.dataset;
+ if(m)return openCard(idx,m);
+ if(i!=null)return openCard(+i,mode);
+ if(!act)return;
+ const article=b.closest('article');
+ if(article)idx=+article.dataset.card;
+ const active=$('[data-card="'+idx+'"]'),input=active.querySelector('input');
+ const refresh=()=>{dlg.close();active.innerHTML=card(idx)};
+ switch(act){
+ case 'expand':openCard(idx,'phone');break;
+ case 'eye':{
+   const show=input.type==='password';input.type=show?'text':'password';
+   b.setAttribute('aria-label',show?'Скрыть пароль':'Показать пароль');b.innerHTML=icon(show?'hide':'eye');break;
+ }
+ case 'enter':{
+   const ok=input.value==='1234';input.value='';
+   const err=active.querySelector('.error');err.hidden=ok;
+   if(ok)success();else{err.textContent='Не удалось войти. Пароль для макета — 1234.';input.focus()}break;
+ }
+ case 'apply':
+   prefs.scope=$('#scope').value;
+   for(const k of ['risk','expired','auto'])prefs[k]=$('#'+k).checked;
+   chosen[3]='a';dlg.close();openCard(3,mode==='grid'?'phone':mode);break;
+ case 'risk':popup('Принятые предупреждения','<p>В примере разрешена работа с папкой, которую могут изменять другие пользователи устройства.</p>');break;
+ case 'pattern':pattern();break;
+ case 'identity':choose();break;
+ case 'avatar':if(id==='plus')choose();else{chosen[idx]=id;refresh()}break;
+ case 'next':case 'pick':chosen[idx]=id;refresh();active.querySelector('input')?.focus();break;
+ case 'bio':bio();break;
+ case 'success':success();break;
+ case 'cancel':dlg.close();input?.focus();break;
+ case 'reset':resetStep();refresh();break;
+ case 'done':done();break;
+ case 'renew':popup('Продление сертификата','<p>Для продления потребуется ключ восстановления. Макет не запрашивает ключи.</p>'+btn('done','Завершить демонстрацию'));break;
+ case 'recover':popup('Восстановить доступ',btn('demo','Сертификат восстановления')+btn('demo','Архив личности')+btn('demo','Связать с устройством'));break;
+ case 'more':popup('Другие способы входа',btn('demo','Создать личность')+btn('recover','Восстановить доступ')+btn('demo','Подключить устройство')+btn('demo','Язык и оформление')+btn('demo','Диагностика'));break;
+ case 'demo':popup(b.textContent,'<p>Это переход к отдельному сценарию. Данные не изменены.</p>'+btn('reset','Назад к входу'));break;
+ case 'step':step=true;refresh();active.querySelector('input').focus();break;
+ case 'back':resetStep();refresh();break;
+ }
+});
+function resetStep(){step=false}
+let step=false;
+const initial=Number(location.hash.slice(1));
+if(location.hash&&Number.isInteger(initial)&&initial>=0&&initial<=5){mode='phone';idx=initial===0?5:initial-1}
+render();
+</script>
+</body></html>
