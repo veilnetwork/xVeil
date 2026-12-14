@@ -1,3 +1,8 @@
+// Full-difficulty nonce searches have variable cost on shared runners.
+// Keep a finite budget for this native suite, including the worker isolate.
+@Timeout(Duration(minutes: 3))
+library;
+
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';

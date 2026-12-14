@@ -77,10 +77,12 @@ fi
 # not a native-only file but it IS part of what the gate hides.
 flutter test \
   test/native/veil_bip39_live_test.dart \
-  test/native/identity_origin_live_test.dart \
   test/native/cloud_document_crypto_live_test.dart \
   test/group_service_test.dart \
   "$@"
+
+# Production-difficulty nonce searches should not compete with group crypto.
+flutter test --no-pub --concurrency=1 test/native/identity_origin_live_test.dart "$@"
 
 # Actual all-online boot/ratchet/traffic across the three storage backends,
 # plus all master-protection/hosting combinations. Keep nodes serial and opt
