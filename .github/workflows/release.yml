@@ -121,12 +121,17 @@ jobs:
   checks:
     name: analyze + tests
     if: github.event_name != 'workflow_dispatch' || inputs.run_checks
-    timeout-minutes: 90
+    timeout-minutes: 215
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
+      - name: Verify the pinned Veil release before building xVeil
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/verify-veil-release.py --wait
       - name: Require signed time configuration for stable tags
         if: startsWith(github.ref, 'refs/tags/')
         run: |

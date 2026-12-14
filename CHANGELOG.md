@@ -8,6 +8,15 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.14.8] - 2026-12-14
+
+### Fixed
+
+- Recover one-way conversations after a key rotation or a restart.
+- Confirm a new encrypted session when device clocks disagree, both
+  directly and through a relay. Update both devices for this recovery path.
+- Update Veil to 0.12.9.
+
 ## [0.14.7] - 2026-12-14
 
 ### Fixed
