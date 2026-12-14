@@ -3439,7 +3439,7 @@
   "clearRequestsGroupOwnConfirmTitle": "Стереть сообщения этого участника в группе?",
   "clearRequestsGroupAllConfirmTitle": "Стереть сообщения этой группы?",
   "quickUnlockTitle": "Быстрая разблокировка",
-  "protectedScreenCaptureTitle": "Разрешить снимки и запись защищённых экранов",
+  "protectedScreenCaptureTitle": "Запретить снимки и запись защищённых экранов",
   "protectedScreenCaptureWarning": "Это действует на весь профиль приложения. Коды восстановления, вводимые пароли и другие секреты могут попасть на снимок, в запись или в демонстрацию экрана.",
   "protectedScreenCaptureAllow": "Разрешить захват экрана",
   "protectedScreenCaptureSaveFailed": "Не удалось сохранить настройку захвата экрана. Попробуйте ещё раз.",

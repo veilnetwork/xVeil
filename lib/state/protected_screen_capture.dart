@@ -13,7 +13,10 @@ class ProtectedScreenCapturePreference extends AsyncNotifier<bool> {
   @override
   Future<bool> build() async {
     final prefs = await ref.watch(prefsProvider.future);
-    return prefs.get(protectedScreenCaptureKey) == true;
+    // Only an unset preference defaults to allowing capture. Keep explicit
+    // choices across upgrades and fail closed for malformed values.
+    final value = prefs.get(protectedScreenCaptureKey);
+    return value == null || value == true;
   }
 
   Future<bool> set(bool allowed) async {

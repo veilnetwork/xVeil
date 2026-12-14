@@ -8958,7 +8958,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get protectedScreenCaptureTitle =>
-      'Permitir capturas y grabaciones de pantallas protegidas';
+      'Bloquear capturas y grabaciones de pantallas protegidas';
 
   @override
   String get protectedScreenCaptureWarning =>

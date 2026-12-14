@@ -3980,7 +3980,7 @@
   "clearRequestsGroupOwnConfirmTitle": "Erase this member's messages in the group?",
   "clearRequestsGroupAllConfirmTitle": "Erase this group's messages?",
   "quickUnlockTitle": "Quick unlock",
-  "protectedScreenCaptureTitle": "Allow screenshots and recordings on protected screens",
+  "protectedScreenCaptureTitle": "Block screenshots and recordings on protected screens",
   "protectedScreenCaptureWarning": "This applies to the whole app profile. Recovery codes, passwords as you enter them, and other sensitive information could appear in screenshots, recordings, or screen sharing.",
   "protectedScreenCaptureAllow": "Allow capture",
   "protectedScreenCaptureSaveFailed": "Could not save the screen capture setting. Try again.",

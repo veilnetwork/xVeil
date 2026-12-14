@@ -8927,7 +8927,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get protectedScreenCaptureTitle =>
-      'Разрешить снимки и запись защищённых экранов';
+      'Запретить снимки и запись защищённых экранов';
 
   @override
   String get protectedScreenCaptureWarning =>

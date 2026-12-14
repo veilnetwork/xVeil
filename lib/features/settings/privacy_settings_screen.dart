@@ -545,8 +545,8 @@ class _ProtectedScreenCaptureSwitchState
     return SwitchListTile(
       secondary: const Icon(Icons.screenshot_outlined),
       title: Text(l.protectedScreenCaptureTitle),
-      value: allowed ?? false,
-      onChanged: _busy || allowed == null ? null : _change,
+      value: allowed != true,
+      onChanged: _busy || allowed == null ? null : (block) => _change(!block),
     );
   }
 }

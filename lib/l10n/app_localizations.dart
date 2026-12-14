@@ -15291,7 +15291,7 @@ abstract class AppL10n {
   /// No description provided for @protectedScreenCaptureTitle.
   ///
   /// In en, this message translates to:
-  /// **'Allow screenshots and recordings on protected screens'**
+  /// **'Block screenshots and recordings on protected screens'**
   String get protectedScreenCaptureTitle;
 
   /// No description provided for @protectedScreenCaptureWarning.

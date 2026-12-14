@@ -1316,7 +1316,7 @@ void main() {
   });
 
   group('the setting in Settings -> Privacy', () {
-    testWidgets('screen capture requires confirmation and survives restart', (
+    testWidgets('capture defaults on and explicit choices survive restart', (
       tester,
     ) async {
       final storage = HiddenVolumeStorage(_memory());
@@ -1347,18 +1347,28 @@ void main() {
         context,
       ).read(prefsProvider.future);
 
+      expect(prefs.getBool(protectedScreenCaptureKey), isNull);
+      await tester.tap(row);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(row).value, isTrue);
+      expect(prefs.getBool(protectedScreenCaptureKey), isFalse);
+      final blocked = ProviderContainer();
+      addTearDown(blocked.dispose);
+      expect(await blocked.read(protectedScreenCaptureProvider.future), isFalse);
+
       await tester.tap(row);
       await tester.pumpAndSettle();
       expect(find.text(l.protectedScreenCaptureWarning), findsOneWidget);
       await tester.tap(find.text(l.actionCancel));
       await tester.pumpAndSettle();
-      expect(prefs.getBool(protectedScreenCaptureKey), isNull);
+      expect(prefs.getBool(protectedScreenCaptureKey), isFalse);
 
       await tester.tap(row);
       await tester.pumpAndSettle();
       await tester.tap(find.text(l.protectedScreenCaptureAllow));
       await tester.pumpAndSettle();
       expect(prefs.getBool(protectedScreenCaptureKey), isTrue);
+      expect(tester.widget<SwitchListTile>(row).value, isFalse);
       final restarted = ProviderContainer();
       addTearDown(restarted.dispose);
       expect(

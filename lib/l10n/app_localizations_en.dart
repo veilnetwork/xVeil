@@ -8850,7 +8850,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get protectedScreenCaptureTitle =>
-      'Allow screenshots and recordings on protected screens';
+      'Block screenshots and recordings on protected screens';
 
   @override
   String get protectedScreenCaptureWarning =>
