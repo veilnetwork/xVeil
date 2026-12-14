@@ -1,4 +1,28 @@
-# Signed time for certificate publication and verification
+# Certificate validity and replica leases
+
+## xVeil app and headless daemon
+
+An authenticated session with a selected replica holder carries a challenge
+for that holder, publisher and document digest. Each holder receives its own
+signed storage grant. One live holder is sufficient. The client subtracts
+the holder's start from its end and requires the protocol duration of one
+hour. The absolute date never sets the client clock or another holder's
+validity window.
+
+Before sending the grant, the client checks the document and delegated keys
+against its own local interval covering the four-second exchange. It measures
+the deadline with a sleep-inclusive monotonic clock. The holder checks its
+own single-use challenge and independently validates the portable credentials.
+A bad local calendar can still affect that verifier's first assessment of a
+pre-existing credential. A storage grant cannot establish UTC or renew an
+expired device certificate.
+
+## Explicit standalone verifier and older builds
+
+The following operations apply to standalone installations configured with
+a shared verifier and older clients. The release workflow still validates
+legacy pins. Supplying them at build time no longer enables witness queries
+during ordinary app or daemon startup.
 
 An issuer queries three pinned witnesses with a fresh challenge. At least
 two signed intervals must agree. A verifier obtains its own evidence for

@@ -16,7 +16,6 @@ import '../core/cleanup_legs.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../data/node/embedded_node.dart';
-import '../data/node/publication_time.dart';
 import '../data/node/sovereign_identity_material.dart'
     show kSovereignBundleSetting;
 import '../data/node/node_controller.dart';
@@ -311,9 +310,7 @@ class HeadlessRuntime {
         selfId: nodeId,
         selfPubKey: groupProbe.publicKey,
         lib: groupNative,
-        publicationTime:
-            configuredPublicationTime.isEmpty ||
-                !stack.allowsDirectPublicationTime
+        publicationTime: !stack.allowsDirectPublicationTime
             ? null
             : () => (interval: groupNode?.publicationVerificationTime),
       );
@@ -324,9 +321,7 @@ class HeadlessRuntime {
       groups = GroupService(
         storage,
         groupSigner,
-        deviceAdoptionVerifiedTime:
-            configuredPublicationTime.isEmpty ||
-                !stack.allowsDirectPublicationTime
+        deviceAdoptionVerifiedTime: !stack.allowsDirectPublicationTime
             ? null
             : () => groupNode?.publicationVerificationTime,
         epochService: GroupEpochService(epochCrypto),

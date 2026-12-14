@@ -12,7 +12,6 @@ import '../data/storage/message_batch_store.dart';
 import '../data/node/device_delegation_health.dart';
 import '../data/node/embedded_node.dart';
 import '../data/node/identity_config_fields.dart';
-import '../data/node/publication_time.dart';
 import '../data/storage/storage.dart';
 import '../data/node/space_discovery_transport.dart';
 import '../data/transport/bootstrap_invite.dart';
@@ -138,7 +137,6 @@ final groupSignerProvider = FutureProvider<GroupSigner?>((ref) async {
       selfId: selfId,
       selfPubKey: result.publicKey,
       publicationTime: () {
-        if (configuredPublicationTime.isEmpty) return null;
         if (!ref.mounted || ref.read(sessionWorkIdentityProvider) != selfId) {
           return (interval: null);
         }

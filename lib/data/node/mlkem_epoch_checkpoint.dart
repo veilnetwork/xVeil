@@ -33,7 +33,9 @@ final class MlKemEpochCheckpoint {
     Storage storage,
     Uint8List deviceKey, {
     bool confirmed = false,
+    bool holderScoped = false,
   }) async {
+    assert(!confirmed || !holderScoped);
     final state = confirmed ? 'mlkem-confirmed-v1' : 'mlkem-epoch-v1';
     final digest = Hmac(
       sha256,
@@ -42,7 +44,9 @@ final class MlKemEpochCheckpoint {
     final checkpoint = MlKemEpochCheckpoint._(
       dir,
       storage,
-      confirmed
+      holderScoped
+          ? 'node.mlkem_holder.v1.$digest'
+          : confirmed
           ? 'node.mlkem_confirmed.v1.$digest'
           : 'node.mlkem_epoch.v1.$digest',
       state,
@@ -52,7 +56,28 @@ final class MlKemEpochCheckpoint {
     if (confirmed && await empty.exists()) await empty.delete();
     await File(p.join(dir, '$state-host')).create();
     try {
-      final saved = await storage.getSetting(checkpoint._key);
+      var saved = await storage.getSetting(checkpoint._key);
+      if (holderScoped && saved == null) {
+        // A confirmed epoch uses a distinct MAC. Only Veil may authenticate
+        // and re-seal it, and only the durable proposal enables the new key.
+        final prior = await storage.getSetting(
+          'node.mlkem_confirmed.v1.$digest',
+        );
+        if (prior != null) {
+          if (prior.length != _recordSize ~/ 3 * 4) {
+            throw const FormatException('invalid prior mailbox epoch size');
+          }
+          final bytes = base64Decode(prior);
+          if (!checkpoint._valid(bytes)) {
+            throw const FormatException('invalid prior epoch');
+          }
+          await File(
+            p.join(dir, 'mlkem-confirmed-v1-import'),
+          ).writeAsBytes(bytes, flush: true);
+        } else {
+          saved = await storage.getSetting('node.mlkem_epoch.v1.$digest');
+        }
+      }
       if (saved != null) {
         if (saved.length != _recordSize ~/ 3 * 4) {
           throw const FormatException('invalid mailbox epoch size');
@@ -141,8 +166,7 @@ final class MlKemEpochCheckpoint {
       bytes[0] == 0x56 &&
       bytes[1] == 0x4d &&
       // VMI1 marks the first confirmed rotation after single-node setup.
-      (bytes[2] == 0x45 ||
-          (_state == 'mlkem-confirmed-v1' && bytes[2] == 0x49)) &&
+      (bytes[2] == 0x45 || bytes[2] == 0x49) &&
       bytes[3] == 0x31;
 
   Future<void> _acknowledge(Uint8List bytes) async {

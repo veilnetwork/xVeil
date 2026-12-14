@@ -13,11 +13,10 @@ The bundle is self-contained under `build/headless/bundle/`: the executable is
 in `bin/`, native libraries in `lib/`. For development, `VEIL_FFI_DYLIB` and
 `XVEIL_HV_DYLIB` may override their locations.
 
-For signed certificate time, export `XVEIL_PUBLICATION_TIME` before
-building. Follow [the deployment checks](PUBLICATION-TIME-OPERATIONS.md)
-to verify the public keys and endpoints. The daemon embeds these values
-at build time. Setting the variable at startup cannot replace them.
-Anonymous sessions do not contact these endpoints directly.
+The daemon starts with the same per-holder storage leases as the GUI.
+It can use one replica without waiting for any external clock service.
+Legacy build pins in `XVEIL_PUBLICATION_TIME` do not enable a shared
+verifier. See [time and storage leases](PUBLICATION-TIME-OPERATIONS.md).
 
 ## Provisioning
 

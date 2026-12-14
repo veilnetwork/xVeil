@@ -77,34 +77,21 @@ class PublicationVerificationClock {
   }
 }
 
-/// Keep the verifier configured even when no public discovery is permitted.
-/// Missing routes never authorize a fallback to the local calendar.
-Future<String> publicationRoutesForBoot(
-  String configuration, {
-  required bool direct,
-  required List<String>? points,
-  required Future<String> Function(int flags) discover,
-}) async {
-  if (configuration.isEmpty) return '';
-  final pins = jsonDecode(configuration) as Map<String, dynamic>;
+/// At boot there are no authenticated placement targets yet. Legacy pins
+/// cannot stand in for them. An explicitly managed standalone verifier must
+/// supply its own endpoints and never discover unrelated peers.
+String publicationRoutesForBoot({
+  required bool anonymous,
+  String operatorRoutes = '',
+}) {
+  if (anonymous || operatorRoutes.isEmpty) return '';
+  final pins = jsonDecode(operatorRoutes) as Map<String, dynamic>;
   final entries = pins['witnesses'] as List<dynamic>;
-  if (!entries.any((e) => e['node_id'] != null)) return configuration;
-  final flags =
-      (points == null || points.contains('nostr') ? 1 : 0) |
-      (points == null || points.contains('dht_bit_torrent') ? 2 : 0);
-  if (direct && flags != 0) {
-    try {
-      return await discover(flags);
-    } on PublicationTimeUnavailable {
-      // Restore existing local data even when route discovery cannot start.
-    }
+  if (entries.isEmpty ||
+      entries.any((e) => e['address'] == null || e['node_id'] != null)) {
+    throw const FormatException('explicit verifier endpoints required');
   }
-  return jsonEncode({
-    'scope': pins['scope'],
-    'witnesses': [
-      for (final e in entries) {'public_key': e['public_key']},
-    ],
-  });
+  return operatorRoutes;
 }
 
 /// Pass the same deployment pins to native admission and device renewal.

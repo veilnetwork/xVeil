@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:xveil/data/node/mlkem_epoch_checkpoint.dart';
@@ -32,6 +34,60 @@ final class _Storage implements Storage {
 }
 
 void main() {
+  test(
+    'holder mode passes the confirmed epoch to native authentication once',
+    () async {
+      final root = await Directory.systemTemp.createTemp('holder-epoch-');
+      addTearDown(() => root.delete(recursive: true));
+      final key = Uint8List(32);
+      final digest = Hmac(
+        sha256,
+        key,
+      ).convert(utf8.encode('xVeil/mailbox epoch storage/v1'));
+      final prior = Uint8List(84)..setAll(0, ascii.encode('VMI1'));
+      final local = Uint8List.fromList(prior)..[83] = 9;
+      final storage = _Storage();
+      storage.settings['node.mlkem_confirmed.v1.$digest'] = base64Encode(prior);
+      storage.settings['node.mlkem_epoch.v1.$digest'] = base64Encode(local);
+      final bridge = await MlKemEpochCheckpoint.open(
+        root.path,
+        storage,
+        key,
+        holderScoped: true,
+      );
+      addTearDown(bridge.close);
+      expect(
+        await File(
+          p.join(root.path, 'mlkem-confirmed-v1-import'),
+        ).readAsBytes(),
+        prior,
+      );
+      final ack = File(p.join(root.path, 'mlkem-epoch-v1'));
+      expect(await ack.exists(), isFalse);
+      storage.releaseWrite.complete();
+      await File('${ack.path}-proposal').writeAsBytes(local);
+      await storage.writing.future.timeout(const Duration(seconds: 4));
+      await bridge.close();
+      expect(await ack.readAsBytes(), local);
+      final next = await Directory(p.join(root.path, 'next')).create();
+      final restored = await MlKemEpochCheckpoint.open(
+        next.path,
+        storage,
+        key,
+        holderScoped: true,
+      );
+      await restored.close();
+      expect(
+        await File(p.join(next.path, 'mlkem-epoch-v1')).readAsBytes(),
+        local,
+      );
+      expect(
+        await File(p.join(next.path, 'mlkem-confirmed-v1-import')).exists(),
+        isFalse,
+      );
+    },
+  );
+
   test(
     'an unreadable profile never grants first mailbox authorization',
     () async {

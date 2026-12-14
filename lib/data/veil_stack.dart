@@ -1549,22 +1549,6 @@ Future<String> _configFromPhraseInWorker(String phrase) => Isolate.run(() {
   return EmbeddedNode.configFromPhrase(phrase, lib: lib);
 });
 
-Future<String> _discoverTimeRoutes(
-  String identity,
-  String configuration,
-  String psk,
-  int flags,
-) => Isolate.run(() {
-  final lib = openEnvLib('VEIL_FFI_DYLIB') ?? processLibFor('veilclient_ffi');
-  return EmbeddedNode.discoverPublicationRoutes(
-    identity,
-    configuration,
-    psk,
-    flags,
-    lib: lib,
-  );
-});
-
 Future<void> _provisionUsingPublicationTime({
   required Uint8List? credential,
   required String secret,
@@ -3428,6 +3412,9 @@ class RealVeilStack {
     // set, which is the natural behaviour for headless callers.
     List<BootstrapPeerCfg>? runtimeBootstrapPeers,
     List<String> udpReflectors = const [],
+    // Only explicit standalone deployments can opt into a shared verifier.
+    // Normal app and daemon boots use Veil's per-holder leases.
+    String operatorPublicationTime = '',
     String? obfs4Psk,
     ProxyRouting proxy = ProxyRouting.disabled,
     // Test/headless multi-node runs may host several embedded nodes in one
@@ -3519,22 +3506,11 @@ class RealVeilStack {
           '[+${lap()}ms config]',
     );
 
-    final routes = await publicationRoutesForBoot(
-      anonymous ? '' : configuredPublicationTime,
-      direct:
-          seedsAllowed &&
-          rendezvous != null &&
-          rendezvous.effectiveName == 'production' &&
-          rendezvous.key.isEmpty &&
-          obfs4Psk != null &&
-          obfs4Psk.isNotEmpty,
-      points: points,
-      discover: (flags) => _discoverTimeRoutes(
-        identityToml,
-        configuredPublicationTime,
-        obfs4Psk!,
-        flags,
-      ),
+    // Storage time belongs to a single authenticated replica grant. Never
+    // resolve build-time witness pins here, even when discovery is enabled.
+    final routes = publicationRoutesForBoot(
+      anonymous: anonymous,
+      operatorRoutes: operatorPublicationTime,
     );
     // The sovereign material rides alongside the config: provisioned once from
     // the phrase, stored in the container, laid out into the runtime directory
@@ -3704,6 +3680,7 @@ class RealVeilStack {
           storage,
           deviceKey,
           confirmed: publicationTimeCheckpoint != null,
+          holderScoped: publicationTimeCheckpoint == null,
         );
         ownEpochCheckpoint(mlkemEpochCheckpoint);
       }
@@ -4291,7 +4268,7 @@ class RealVeilStack {
       listenPort: listenPort,
       lanListen: lanListen,
       listenScheme: listenScheme,
-      allowsDirectPublicationTime: !anonymous,
+      allowsDirectPublicationTime: !anonymous && publicationRoutes.isNotEmpty,
       publicationRoutes: publicationRoutes,
       ratchetState: ratchetState,
       peerAuthorization: peerAuthorization,

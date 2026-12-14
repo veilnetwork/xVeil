@@ -48,6 +48,10 @@ void main() {
         meetingPoints: const [],
       );
       addTearDown(stack.dispose);
+      // Also run with legacy XVEIL_PUBLICATION_TIME pins embedded. No
+      // external clock is needed to open or check this device credential.
+      expect(stack.allowsDirectPublicationTime, isFalse);
+      expect(stack.publicationRoutes, isEmpty);
       final transport = stack.transport as VeilFlutterTransport;
       expect(await transport.peerFacingNodeId(), stack.myInvite.nodeId);
       expect(transport.identityAddress, stack.receiveIdentityAddress);
