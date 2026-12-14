@@ -120,6 +120,19 @@ void main() {
     expect(tester.widget<SwitchListTile>(tile).value, isFalse);
   }, variant: TargetPlatformVariant({TargetPlatform.android}));
 
+  testWidgets('a local calendar warning preserves live holder status', (tester) async {
+    await tester.pumpWidget(_host(
+      const NodeStatus(phase: NodePhase.connected, peerCount: 1),
+      sessions: 1,
+      delegation: DeviceDelegationState.expired,
+    ));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(NetworkScreen)));
+    expect(find.text(l.deviceDelegationExpiredHeadline), findsOneWidget);
+    expect(find.text(l.networkStatusConnected), findsOneWidget);
+    expect(find.text(l.networkPeers(1)), findsOneWidget);
+  });
+
   testWidgets('shows Connected + peer count when connected', (tester) async {
     await tester.pumpWidget(_host(
         const NodeStatus(phase: NodePhase.connected, peerCount: 3),

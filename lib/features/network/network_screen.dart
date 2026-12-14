@@ -196,6 +196,11 @@ class NetworkScreen extends ConsumerWidget {
     final delegation = ref.watch(deviceDelegationHealthProvider).state;
     final timeUnavailable =
         delegation == DeviceDelegationState.timeUnavailable;
+    final showDelegationWarning =
+        delegation == DeviceDelegationState.expired ||
+        delegation == DeviceDelegationState.notYetValid ||
+        timeUnavailable ||
+        delegation == DeviceDelegationState.unavailable;
     final canRenewDelegation =
         delegation == DeviceDelegationState.expired ||
         (delegation == DeviceDelegationState.notYetValid &&
@@ -221,10 +226,7 @@ class NetworkScreen extends ConsumerWidget {
               padding: const EdgeInsets.all(16),
               child: _LocalIpcFailureCard(failures: ipcFailures),
             ),
-          if (delegation == DeviceDelegationState.expired ||
-              delegation == DeviceDelegationState.notYetValid ||
-              timeUnavailable ||
-              delegation == DeviceDelegationState.unavailable)
+          if (showDelegationWarning)
             Padding(
               padding: const EdgeInsets.all(16),
               child: Card(
@@ -263,18 +265,18 @@ class NetworkScreen extends ConsumerWidget {
                           : () => context.push('/settings/devices')),
                 ),
               ),
-            )
-          else
-          status.when(
-            loading: () =>
-                const _StatusCard(phase: NodePhase.starting),
-            error: (e, _) => _StatusCard(
-              phase: NodePhase.error,
-              message: shownCause(e, kind: 'node'),
             ),
-            data: (s) =>
-                _StatusCard(phase: s.phase, peers: peers, message: s.message),
-          ),
+          if (!showDelegationWarning || (peers ?? 0) > 0)
+            status.when(
+              loading: () =>
+                  const _StatusCard(phase: NodePhase.starting),
+              error: (e, _) => _StatusCard(
+                phase: NodePhase.error,
+                message: shownCause(e, kind: 'node'),
+              ),
+              data: (s) =>
+                  _StatusCard(phase: s.phase, peers: peers, message: s.message),
+            ),
           if (status.asData?.value.phase == NodePhase.error &&
               ref.watch(nodeRuntimeFailureProvider) != null)
             Padding(

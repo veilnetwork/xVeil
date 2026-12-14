@@ -7048,7 +7048,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get deviceDelegationExpiredHeadline =>
-      'La credencial del dispositivo ha caducado';
+      'La credencial ha caducado según el reloj del dispositivo';
 
   @override
   String get deviceDelegationExpiredDetail =>
@@ -7056,11 +7056,11 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get deviceDelegationClockChangedTitle =>
-      'El reloj del dispositivo cambió';
+      'Comprueba la fecha y la hora';
 
   @override
   String get deviceDelegationClockChangedBody =>
-      'El reloj del calendario cambió considerablemente durante esta sesión. Compruebe la fecha y hora mostradas antes de renovar la credencial. La renovación automática se ha pausado hasta que corrija el reloj o confirme esta lectura.';
+      'El reloj podía estar mal al iniciar la aplicación. Comprueba la fecha y la hora antes de renovar. Si son incorrectas, cancela la renovación, ajusta el reloj y reinicia xVeil.';
 
   @override
   String get deviceDelegationClockConfirm => 'Confirmar fecha y hora';

@@ -6964,18 +6964,19 @@ class AppL10nEn extends AppL10n {
   String get devicesRosterUnavailable => 'The device list could not be loaded.';
 
   @override
-  String get deviceDelegationExpiredHeadline => 'Device credential expired';
+  String get deviceDelegationExpiredHeadline =>
+      'Device credential expired according to the local clock';
 
   @override
   String get deviceDelegationExpiredDetail =>
       'According to this device’s clock, the identity membership credential has expired. Check the date and time first. If they are correct, reachable network nodes will reject an expired credential. Enter the identity recovery secret to renew it. The app unlock password is not this secret.';
 
   @override
-  String get deviceDelegationClockChangedTitle => 'Device clock changed';
+  String get deviceDelegationClockChangedTitle => 'Check the date and time';
 
   @override
   String get deviceDelegationClockChangedBody =>
-      'The calendar clock changed substantially during this session. Check the displayed date and time before renewing the credential. Automatic renewal is paused until the clock is corrected or you confirm this reading.';
+      'The clock may already have been wrong at startup. Check the reading before renewing. If it is incorrect, cancel renewal, correct the clock and restart xVeil.';
 
   @override
   String get deviceDelegationClockConfirm => 'Confirm date and time';

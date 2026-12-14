@@ -196,16 +196,18 @@ Future<void> _offerRenewal(
     notice(l.trustedDeviceSetupFailed);
     return;
   }
-  if (!configureTrust &&
-      publicationTime == null &&
-      stack.ownDeviceDelegationHealth().state ==
-          DeviceDelegationState.notYetValid) {
+  final localHealth = publicationTime == null && !configureTrust
+      ? stack.ownDeviceDelegationHealth().state
+      : null;
+  if (localHealth == DeviceDelegationState.notYetValid) {
     if (!automaticOnly) notice(l.deviceDelegationNotYetValidDetail);
     return;
   }
-  if (!configureTrust && !calendarAgrees()) {
-    // A silent renewal must not commit a credential after a calendar jump.
-    // This is not proof the clock is wrong (e.g. suspend on some platforms).
+  // Continuity since launch cannot prove an already expired local reading.
+  // A holder ACK is scoped to storage and cannot authorize a new delegation.
+  // Ordinary early renewal of an active trusted device remains automatic.
+  if (!configureTrust &&
+      (!calendarAgrees() || localHealth == DeviceDelegationState.expired)) {
     if (automaticOnly) return;
     final shown = calendar.read();
     final localizations = MaterialLocalizations.of(context);

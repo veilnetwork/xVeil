@@ -12191,7 +12191,7 @@ abstract class AppL10n {
   /// No description provided for @deviceDelegationExpiredHeadline.
   ///
   /// In en, this message translates to:
-  /// **'Device credential expired'**
+  /// **'Device credential expired according to the local clock'**
   String get deviceDelegationExpiredHeadline;
 
   /// No description provided for @deviceDelegationExpiredDetail.
@@ -12203,13 +12203,13 @@ abstract class AppL10n {
   /// No description provided for @deviceDelegationClockChangedTitle.
   ///
   /// In en, this message translates to:
-  /// **'Device clock changed'**
+  /// **'Check the date and time'**
   String get deviceDelegationClockChangedTitle;
 
   /// No description provided for @deviceDelegationClockChangedBody.
   ///
   /// In en, this message translates to:
-  /// **'The calendar clock changed substantially during this session. Check the displayed date and time before renewing the credential. Automatic renewal is paused until the clock is corrected or you confirm this reading.'**
+  /// **'The clock may already have been wrong at startup. Check the reading before renewing. If it is incorrect, cancel renewal, correct the clock and restart xVeil.'**
   String get deviceDelegationClockChangedBody;
 
   /// No description provided for @deviceDelegationClockConfirm.
