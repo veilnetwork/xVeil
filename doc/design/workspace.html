@@ -74,7 +74,34 @@ button,input,select,textarea{font:inherit;color:inherit}
 .rail .nav{padding-inline:9px;min-height:max(42px,var(--tap))}
 .rail .nav svg{width:26px;height:26px}
 .rail .nav[aria-current=true] svg{stroke-width:2.1}
-.rail{overflow-y:auto}
+.rail{overflow:hidden}
+.rail .brand,.rail .nav{flex:none}
+.rail .extra{display:none}
+.rail.collapsed :is(.brand,.nav),.device:has(.info-panel) .rail :is(.brand,.nav){
+ justify-content:center;padding-inline:0;gap:0
+}
+@media(max-width:1050px){
+ .device .rail :is(.brand,.nav){justify-content:center;padding-inline:0;gap:0}
+ .device .rail [data-act=rail]{display:none}
+}
+.device:has(.info-panel) .rail [data-act=rail]{display:none}
+@media(max-height:650px){
+ .rail .nav:is([data-v=cloud],[data-v=music],[data-v=video],[data-v=fav]){display:none}
+ .rail .nav.extra{display:flex}
+}
+@media(max-height:530px){
+ .rail [data-act=rail]{display:none}
+ .device .rail .brand{padding-block:2px 6px}
+ .device .set-nav .nav{min-height:40px}
+}
+:root{color-scheme:light;--thumb:color-mix(in srgb,var(--muted) 42%,transparent)}
+:root:is([data-theme=dark],[data-theme=amoled]){color-scheme:dark;--accent-ink:#081224}
+*{scrollbar-color:var(--thumb) transparent;scrollbar-width:thin}
+::-webkit-scrollbar{width:7px;height:7px;background:transparent}
+::-webkit-scrollbar-thumb{background:var(--thumb);border-radius:8px}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+.rail .cnt{color:var(--accent-ink)}
+
 .nav .cnt{margin-left:auto;font-size:var(--fs-sm);background:var(--accent);color:#fff;border-radius:20px;padding:1px 7px}
 .rail.collapsed .cnt{display:none}
 .rail-foot{margin-top:auto;display:flex;flex-direction:column;gap:4px}
@@ -370,6 +397,45 @@ dialog h2,.page h2,.info-head h2{margin:8px 0;font-size:19px}
 .search svg{width:20px;height:20px;flex:none;color:var(--muted)}
 .menu{max-height:calc(100dvh - 16px);overflow:auto}
 .composer[inert]{opacity:.5}
+
+/* Настройки и редактор */
+.preferences{padding:14px;display:grid;gap:12px;min-width:0}
+.preferences>*{min-width:0}
+.preferences h3,.preferences p{margin:0;padding:0;border:0}
+.preferences small,.preferences p{color:var(--muted)}
+.preferences label{display:grid;gap:6px}
+.preferences .inp{width:100%;max-width:none;min-height:42px}
+.preferences textarea{resize:vertical;border-radius:10px;padding:10px;background:var(--surface-2);border:1px solid var(--line)}
+.preferences [role=alert]{color:var(--err)}
+.preferences [role=alert]:empty{display:none}
+.palette{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,112px),1fr));gap:8px}
+.palette button,.owners button{border:1px solid var(--line);border-radius:12px;padding:8px;background:var(--surface);overflow-wrap:anywhere;min-height:42px}
+.palette button[aria-pressed=true],.owners button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+.swatch{background:var(--sample);display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:8px;margin-bottom:6px}
+.swatch i{width:60%;height:12px;border-radius:8px;background:var(--reply)}
+.swatch i+i{align-self:flex-end;background:var(--paint)}
+.owners{display:flex;flex-wrap:wrap;gap:6px}
+.owners button{flex:1;min-width:82px}
+.owners small{display:block;font-size:12px}
+.device .adv .set-row{flex-wrap:wrap}
+.device .adv .set-row .txt{min-width:min(150px,100%)}
+.device .adv .set-row .inp{max-width:min(100%,190px)}
+.device .set-row .txt{overflow-wrap:anywhere}
+.device .card .preferences h3{margin:0}
+
+.peer-list{padding:0 10px 8px}
+.peer-list .choice{padding:8px;gap:8px}
+.peer-list .choice span{display:grid;gap:3px}
+.peer-list .choice:after{content:'›';color:var(--muted)}
+.preferences code{overflow-wrap:anywhere;color:var(--muted)}
+.preferences .btn{min-height:40px}
+.preferences .danger{color:var(--err)}
+.net-summary{border-radius:12px;background:var(--surface-2);padding:14px}
+.net-summary strong{display:block;font-size:17px}
+.net-summary strong:before{content:'';display:inline-block;width:9px;height:9px;background:var(--ok);border-radius:50%;margin-right:8px}
+.net-summary.off strong:before{background:var(--err)}
+@media(max-width:850px){.device:not(.phone) .set-nav{width:184px}}
+
 </style>
 </head>
 <body>
@@ -505,9 +571,10 @@ function jump(id,message){
 }
 function showInfo(id,tab){if(!inScope(thread(id)))return;S.infoTab=tab; jump(id); S.info=true;render()}
 function scope(mode,ids=[]){
+ const stay=S.view==='settings';
  S.filter=mode;S.subset=ids;S.q='';S.type='all';S.info=false;S.pane='list';S.openToken++;
  if(!inScope(thread(S.sel)))S.sel=null;
- go('chats')
+ if(stay)render();else go('chats')
 }
 document.addEventListener('keydown',e=>{
  if($('#popup').open&&['ArrowDown','ArrowUp'].includes(e.key)){
@@ -537,7 +604,7 @@ function threadMenu(t,e){
 }
 function identityMenu(){
  if(S.count===1)return goSetting('profile','');
- modal('Личности',`<p>Отметьте, какие чаты показывать вместе. Для отдельного пространства нажмите «Изолировать».</p>${IDENTITIES.slice(0,S.count).map(i=>`<label class="choice">${srcTag(i.id)}<small>${i.online?'В сети':'Не в сети'}</small><input type="checkbox" name="owner" value="${i.id}" ${inScope({idn:i.id})?'checked':''}></label>`).join('')}
+ modal('Личности',`<p>Отметьте, какие чаты показывать вместе. Для отдельного пространства нажмите «Изолировать».</p>${IDENTITIES.slice(0,S.count).map(i=>`<label class="choice">${srcTag(i.id)}<small>${activeCount(i.id)?'В сети':'Не в сети'}</small><input type="checkbox" name="owner" value="${i.id}" ${inScope({idn:i.id})?'checked':''}></label>`).join('')}
  <div class="buttons"><button class="btn" data-act="filter" data-v="all">Все</button><button class="btn" data-act="solo">Изолировать</button><button class="btn primary" data-act="apply">Применить</button></div><small id="warn"></small>`)
 }
 function startChat(contact){
@@ -560,7 +627,8 @@ function rail(){
  const link=([k,l])=>`<button class="nav" data-act="view" data-v="${k}" aria-current="${S.view===k}" title="${l}" aria-label="${l}">${railIcon(k)}<span class="lbl">${l}</span>${k==='chats'&&unreadTotal()?`<span class="cnt">${unreadTotal()}</span>`:''}</button>`;
  return `<nav class="rail ${S.railCollapsed?'collapsed':''}" aria-label="Разделы">${brand()}
  <button class="nav" data-act="find" aria-label="Общий поиск" title="Поиск · Ctrl/⌘ K">${railIcon('find')}<span class="lbl">Поиск</span></button>
- ${NAV.map(link).join('')}<div class="rail-foot"><button class="nav" data-act="rail" aria-label="Изменить ширину панели">${railIcon('rail')}<span class="lbl">Свернуть</span></button>
+ ${NAV.map(link).join('')}
+ <button class="nav extra" data-act="more" aria-label="Ещё" aria-haspopup="menu" aria-current="${NAV.slice(3).some(([v])=>v===S.view)}">${railIcon('more')}<span class="lbl">Ещё</span></button><div class="rail-foot"><button class="nav" data-act="rail" aria-label="${S.railCollapsed?'Развернуть панель':'Свернуть панель'}" title="${S.railCollapsed?'Развернуть':'Свернуть'}">${railIcon('rail')}<span class="lbl">Свернуть</span></button>
  ${link(['settings','Настройки'])}</div></nav>`
 }
 function bottom(){
@@ -607,11 +675,12 @@ function searchHits(query){
   if(has('Новый чат','начать чат написать создать сообщение new chat start'))
     hit('Действие','Новый чат','Начать переписку от текущей личности',()=>startChat());
 
+  if(has(networkWords))hit('Настройка','Сеть и узлы','Состояние сети и управление узлами',()=>goSetting('net',''));
   SET.forEach(s=>{if(has(s.t,s.n,s.k,s.s))hit('Настройка',s.t,s.n,()=>goSetting(s.s,s.t));});
   ADV.forEach(g=>g.items.forEach(it=>{
     if(has(it[0],it[1],it[2],g.g))hit('Настройка',it[0],'Расширенные · '+g.g+' · '+it[1],()=>goSetting('adv',it[0]));
   }));
-  SECS.forEach(s=>{if(has(s[1]))hit('Настройка',s[1],'Раздел настроек',()=>goSetting(s[0],''));});
+  SECS.forEach(s=>{if(s[0]!=='net'&&has(s[1]))hit('Настройка',s[1],'Раздел настроек',()=>goSetting(s[0],''));});
 
   if(has('Сменить тему','тема оформление сменить тему сменить оформление theme dark light')){
     hit('Действие','Сменить тему','Оформление приложения',()=>goSetting('look','Тема'));
@@ -774,51 +843,64 @@ const SET=[
  {s:'privacy',t:'Подтверждать новые контакты',n:'Запрос перед добавлением в список',k:'контакты подтверждение contacts confirm contactos',type:'sw',v:true},
  {s:'chats',t:'Плотность списков',n:'Плотный или просторный вид чатов и диалога',k:'плотность chats density densidad',type:'sel',v:'Просторно',o:['Плотно','Просторно'],rec:true},
  {s:'chats',t:'Отправка по Enter',n:'Иначе Enter переносит строку',k:'enter отправка send enviar',type:'sw',v:true},
- {s:'look',t:'Тема',n:'Светлая, тёмная, системная, AMOLED',k:'тема оформление theme tema apariencia',type:'sel',v:'Светлая',o:['Светлая','Тёмная','AMOLED','Системная']},
+ {s:'look',t:'Темы',n:'Выбрать или создать тему',k:'тема оформление цвет акцент фон theme tema apariencia',type:'themes'},
  {s:'look',t:'Анимации',n:'150–250 мс; отключаются системной настройкой',k:'анимации motion animaciones',type:'sw',v:true},
  {s:'data',t:'Автозагрузка медиа',n:'Только в Wi-Fi, лимит 20 МБ',k:'данные медиа автозагрузка data media datos',type:'sel',v:'Wi-Fi',o:['Выкл','Wi-Fi','Всегда'],rec:true},
  {s:'data',t:'Хранить историю локально',n:'История не копируется между личностями',k:'история данные storage historial',type:'sw',v:true,d:'Объединение показывает только представление. Ключи, базы и черновики остаются раздельными.'},
  {s:'net',t:'Экономить трафик',n:'Сжимать медиа и не грузить превью',k:'трафик economy trafico ahorro',type:'sw',v:false},
- {s:'privacy',t:'Запретить снимки и запись защищённых экранов',n:'На Android защищает экраны с паролями и кодами восстановления.',k:'скриншот снимок захват экрана screenshot capture',type:'sw',v:false}
+ {s:'privacy',t:'Запретить снимки и запись защищённых экранов',n:'На Android защищает экраны с паролями и кодами восстановления.',k:'скриншот снимок захват экрана screenshot capture',type:'sw',v:false},
+ {s:'profile',t:'Рабочее пространство',n:'Какие личности показывать вместе',k:'объединить изоляция профили workspace',type:'workspace'}
 ];
 const ADV=[
- {g:'Поиск и сети',items:[['Поиск DHT','Распределённый поиск узлов и контактов','dht поиск distributed busqueda','sw',true,'Больше запросов — выше расход трафика и заметность в сети.'],['Поиск Nostr','Реле для профилей и объявлений','nostr реле relay retransmisor','sw',false,'Отключение снижает охват, но уменьшает утечку метаданных.'],['Имя и ключ сети','Идентификатор закрытой сети','network key clave red','inp','veil-main','Не публикуйте ключ: он даёт доступ к поиску вашей сети.'],['Ручные узлы','3 узла закреплены вручную','nodes узлы nodos','inp','узел-1, узел-2, узел-3','']]},
+ {g:'Поиск и сети',items:[['Поиск DHT','Распределённый поиск узлов и контактов','dht поиск distributed busqueda','sw',true,'Больше запросов — выше расход трафика и заметность в сети.'],['Поиск Nostr','Реле для профилей и объявлений','nostr реле relay retransmisor','sw',false,'Отключение снижает охват, но уменьшает утечку метаданных.'],['Поиск в локальной сети','Искать устройства в этой сети','lan сеть','sw',true,''],['Имя сети','Общее имя для поиска узлов','network red','inp','veil-main',''],['Ключ сети','Оставьте пустым для общей сети','network key clave red','inp','','Используйте только вымышленный ключ в макете.']]},
  {g:'Маршрутизация',items:[['Маршруты','Порядок обхода: прямой, узел, резерв','routes маршруты rutas','sel','Автоматически',''],['VPN','Системный туннель','vpn вирпн','sw',false,'Включение может разорвать текущие сессии.'],['SOCKS5','Локальный прокси','socks прокси proxy','inp','127.0.0.1:9050','Прокси видит адреса узлов, но не содержимое сообщений.'],['P2P','Прямые соединения между узлами','p2p пиринг','sw',true,'Отключение ухудшает доставку в офлайне.']]},
  {g:'Обслуживание и доступ',items:[['Обслуживание сети','Узел помогает пересылать чужой трафик','relay обслуживание сети','sw',false,'Расход трафика и энергии выше; приватность собеседников не меняется.'],['Доказательство работы','Сложность 18 бит','pow работа сложность','sel','Средняя',''],['API','Локальный интерфейс для интеграций','api интерфейс','sw',false,'Открывает доступ приложениям на этом устройстве.'],['Сертификаты','Срок действия до 12.03.2027','certificates сертификаты certificados','btn','Проверить',''],['Уплотнение','Сжатие журнала событий группы','compaction уплотнение сжатие','sw',true,''],['Диагностика','Журнал без идентификаторов личностей','diagnostics диагностика diagnostico','btn','Открыть','']]}
 ];
-const SECS=[['profile','Профиль'],['notif','Уведомления'],['privacy','Приватность'],['chats','Чаты'],['look','Оформление'],['data','Данные'],['net','Подключение'],['adv','Расширенные'],['help','Помощь']];
+const SECS=[['profile','Профиль'],['notif','Уведомления'],['privacy','Приватность'],['chats','Чаты'],['look','Оформление'],['data','Данные'],['net','Сеть и узлы'],['adv','Расширенные'],['help','Помощь']];
 function matchQ(k,q){return !q||k.toLowerCase().includes(q.toLowerCase());}
 function setRow(it,idx){
+  if(it.type==='workspace'){
+    const names=IDENTITIES.filter(x=>inScope({idn:x.id})).map(x=>x.name).join(', ');
+    return `<div class="set-row"><div class="txt"><b>Рабочее пространство</b><small>${S.filter==='isolated'?'Изолирована · ':''}${names}</small></div>${S.count>1?'<button class="btn" data-act="pick">Настроить</button>':''}</div>`;
+  }
+  if(it.type==='themes')return themePicker();
   const ctrl=it.type==='sw'?`<span class="sw-wrap"><button class="sw" role="switch" aria-checked="${it.v}" data-act="sw" data-i="${idx}" aria-label="${esc(it.t)}"></button></span>`
    :it.type==='sel'?`<select class="inp" data-act="sel" data-i="${idx}" aria-label="${esc(it.t)}">${it.o.map(o=>`<option ${o===it.v?'selected':''}>${esc(o)}</option>`).join('')}</select>`
    :it.type==='inp'?`<input class="inp" value="${esc(it.v)}" data-act="inp" data-i="${idx}" aria-label="${esc(it.t)}">`
    :`<button class="btn" data-act="devices">${esc(it.v)}</button>`;
   return `<div class="set-row"><div class="txt"><b>${esc(it.t)}${it.rec?'<span class="rec">рекомендуется</span>':''}</b><small>${esc(it.n)}</small>${it.d?`<button class="more" data-act="details" data-i="${idx}" aria-expanded="${!!it.open}">Подробнее</button>${it.open?`<div class="details">${esc(it.d)}</div>`:''}`:''}</div>${ctrl}</div>`;
 }
-function advBlock(groups,openAll){
-  return `<section class="card"><h3>Расширенные функции</h3>
+// Each identity has independent settings in the simulated workspace.
+const settingsByOwner=new Map();
+function advanced(){
+ const id=networkOwner();
+ if(!settingsByOwner.has(id))settingsByOwner.set(id,JSON.parse(JSON.stringify(ADV)));
+ return settingsByOwner.get(id);
+}
+function advBlock(groups,openAll,showOwner=true){
+  return `<section class="card"><h3>Расширенные настройки</h3>${showOwner?'<div class="preferences">'+ownerSelector()+'</div>':''}
    ${groups.map(g=>`<details class="adv" ${openAll?'open':''}><summary>${esc(g.g)}<span class="pill" style="margin-left:auto">${g.items.length}</span></summary>
      ${g.items.map(it=>`<div class="set-row"><div class="txt"><b>${esc(it[0])}</b><small>${esc(it[1])}</small>${it[5]?`<div class="details" style="padding:6px 0 0">${esc(it[5])}</div>`:''}</div>
        ${it[3]==='sw'?`<span class="sw-wrap"><button class="sw" role="switch" aria-checked="${it[4]}" data-act="advsw" aria-label="${esc(it[0])}"></button></span>`
-        :it[3]==='sel'?`<select class="inp" aria-label="${esc(it[0])}"><option>${esc(it[4])}</option><option>Выкл</option></select>`
-        :it[3]==='inp'?`<input class="inp" value="${esc(it[4])}" aria-label="${esc(it[0])}">`
+        :it[3]==='sel'?`<select class="inp" aria-label="${esc(it[0])}">${(it[0]==='Маршруты'?['Автоматически','Выкл']:['Низкая','Средняя','Высокая','Выкл']).map(v=>`<option ${it[4]===v?'selected':''}>${v}</option>`).join('')}</select>`
+        :it[3]==='inp'?`<input class="inp" type="${it[0]==='Ключ сети'?'password':'text'}" autocomplete="off" value="${esc(it[4])}" aria-label="${esc(it[0])}">`
         :`<button class="btn" data-act="inspect" data-v="${esc(it[0])}">${esc(it[4])}</button>`}</div>`).join('')}</details>`).join('')}</section>`;
 }
 function settingsView(){
   const q=S.setQ.trim();
   const found=SET.map((it,i)=>({it,i})).filter(x=>matchQ(x.it.t+' '+x.it.n+' '+x.it.k,q));
-  const advFound=ADV.map(g=>({g:g.g,items:g.items.filter(it=>matchQ(it[0]+' '+it[1]+' '+it[2],q))})).filter(g=>g.items.length);
+  const advFound=advanced().map(g=>({g:g.g,items:g.items.filter(it=>matchQ(it[0]+' '+it[1]+' '+it[2],q))})).filter(g=>g.items.length);
   const secOf=k=>(SECS.find(s=>s[0]===k)||[null,''])[1];
   const groups={};found.forEach(x=>{(groups[x.it.s]=groups[x.it.s]||[]).push(x);});
-  const status=IDENTITIES.slice(0,S.count).filter(i=>inScope({idn:i.id})).map(i=>`<span class="pill ${i.online?'ok':'bad'}">${i.name} · ${i.online?'в сети':'нет соединения'}</span>`).join('');
   let cards='';
   if(q){
     cards=Object.keys(groups).map(k=>`<section class="card"><h3>${esc(secOf(k))}</h3>${groups[k].map(x=>setRow(x.it,x.i)).join('')}</section>`).join('');
-    if(advFound.length)cards+=advBlock(advFound,true);
+    if(matchQ(networkWords,q))cards=networkView()+cards;
+    if(advFound.length)cards+=advBlock(advFound,true,!matchQ(networkWords,q));
     if(!cards)cards=emptyBox('Ничего не найдено','Попробуйте другое слово, например «тема».');
-  }else if(S.setSec==='adv'){cards=advBlock(ADV,false);}
+  }else if(S.setSec==='adv'){cards='<button class="choice" data-act="setsec" data-v="net">Сеть и узлы ›</button>'+advBlock(advanced(),false);}
   else if(S.setSec==='help'){cards=`<section class="card"><h3>Помощь</h3><div class="set-row"><div class="txt"><b>Как работает объединение</b><small>Общий список — только представление. Ключи, базы, черновики и сессии раздельны.</small></div></div><div class="set-row"><div class="txt"><b>Проверка доставки</b><small>Число узлов не означает доставку. Статус берётся из подтверждения получателя.</small></div></div></section>`;}
-  else if(S.setSec==='net'){cards=`<section class="card"><h3>Подключение</h3><div class="status-line">${status}</div>${(groups.net||[]).map(x=>setRow(x.it,x.i)).join('')}${inScope({idn:'c'})&&!idn('c').online?'<button class="btn primary" data-act="renew">Восстановить подключение</button>':''}</section>`;}
+  else if(S.setSec==='net')cards=networkView()+'<section class="card">'+(groups.net||[]).map(x=>setRow(x.it,x.i)).join('')+'</section>'+advBlock(advanced(),false,false);
   else{cards=`<section class="card"><h3>${esc(secOf(S.setSec))}</h3>${(groups[S.setSec]||[]).map(x=>setRow(x.it,x.i)).join('')}</section>`;}
   const index=isPhone()&&!S.setSec&&!q;
   if(index)cards=`<nav class="card categories" aria-label="Разделы настроек">${SECS.map(([k,l])=>`<button class="nav" data-act="setsec" data-v="${k}">${l}<span aria-hidden="true">›</span></button>`).join('')}</nav>`;
@@ -838,10 +920,17 @@ function render(){
   const phone=$('#device').classList.contains('phone');
   const prev=$('#msgs'),distance=prev?prev.scrollHeight-prev.scrollTop-prev.clientHeight:0;
   const scroll=$('.list-col .scroll')?.scrollTop||0;
+  const expanded=[...document.querySelectorAll('.adv[open] summary')].map(e=>e.firstChild.textContent);
   const settings=$('.set-body'),position=settings?.dataset.section===S.setSec&&!S.setQ?settings.scrollTop:0;
-  const control=active?.closest('.set-row [data-act],.msg-menu,.row-menu,.tab,.row');
+  const control=active?.closest('.set-row [data-act],.msg-menu,.row-menu,.tab,.row,.owners button,.palette button,[data-act=peers]');
   app.innerHTML=html;
   if($('.set-body')){$('.set-body').dataset.section=S.setSec;$('.set-body').scrollTop=position}
+  if($('.set-body')&&settings?.dataset.section===S.setSec&&!S.setQ){
+    for(const summary of document.querySelectorAll('.adv summary')){
+      if(expanded.includes(summary.firstChild.textContent))summary.parentElement.open=true;
+    }
+    $('.set-body').scrollTop=position;
+  }
   if(control){
     const attrs=['act','id','i','v'].filter(k=>control.dataset[k]!=null).map(k=>`[data-${k}="${control.dataset[k]}"]`).join('');
     app.querySelector(attrs)?.focus({preventScroll:true});
@@ -942,9 +1031,19 @@ document.addEventListener('click',e=>{
   closeMenu();
   const popup=$('#popup'),t=thread(S.sel);
   if(S.locked&&a!=='unlock')return;
+  if(a==='example'){fillExample();return}
   if(popup.open&&b.closest('dialog')&&!['apply','solo'].includes(a))popup.close();
   switch(a){
     case 'dismiss':break;
+    case 'theme':setTheme(v);break;
+    case 'design':editTheme(v);break;
+    case 'deleteTheme':removeTheme(v);break;
+    case 'peers':S.peersOpen=!S.peersOpen;render();break;
+    case 'netOwner':netOwner=v;render();break;
+    case 'addPeer':addPeer();break;
+    case 'peer':peerDetails(id);break;
+    case 'togglePeer':changePeer(id,false);break;
+    case 'removePeer':changePeer(id,true);break;
     case 'find':findAll();break;
     case 'hit':hits[i]?.run();break;
     case 'newchat':startChat();break;
@@ -997,13 +1096,13 @@ document.addEventListener('click',e=>{
     }
     case 'react':{const t=thread(S.sel),x=t&&t.msgs.find(z=>String(z.id)===id);if(x){x.react=x.react?'':'👍 1';render();}break;}
     case 'sw':{const it=SET[i];it.v=!it.v;render();toast(it.t+': '+(it.v?'включено':'выключено')+' · сохранено');break;}
-    case 'advsw':{const on=b.getAttribute('aria-checked')!=='true';const it=ADV.flatMap(g=>g.items).find(x=>x[0]===b.getAttribute('aria-label'));if(it)it[4]=on;b.setAttribute('aria-checked',String(on));toast('Сохранено: '+(on?'включено':'выключено'));break;}
+    case 'advsw':{const on=b.getAttribute('aria-checked')!=='true';const it=advanced().flatMap(g=>g.items).find(x=>x[0]===b.getAttribute('aria-label'));if(it)it[4]=on;b.setAttribute('aria-checked',String(on));toast('Сохранено: '+(on?'включено':'выключено'));break;}
     case 'details':{const it=SET[i];it.open=!it.open;render();break;}
     case 'pick':identityMenu();break;
     case 'isopick':menu(IDENTITIES.slice(0,S.count).map(x=>({act:'isoset',v:x.id,label:x.name,icon:'🔒'})),e);break;
     case 'isoset':S.iso=v;scope('isolated');break;
     case 'threadmenu':threadMenu(id?thread(id):t,e);break;
-    case 'more':menu([...NAV.slice(3),['feed','Лента'],['settings','Настройки']].map(([k,l])=>({act:'view',v:k,label:l})),e);break;
+    case 'more':menu((isPhone()?[...NAV.slice(3),['feed','Лента'],['settings','Настройки']]:NAV.slice(3)).map(([k,l])=>({act:'view',v:k,label:l})),e);break;
     case 'unlock':S.locked=false;render();break;
     case 'inspect':modal(v,v==='Диагностика'?'<p>Локальный макет · Сеть не используется</p><p>Диалогов в выбранном пространстве — '+scoped().length+'</p>':'<p>Пример сертификата устройства действителен до 12 марта 2027 г.</p>');break;
   }
@@ -1019,12 +1118,12 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',e=>{
   const el=e.target;
  if(el.closest('.adv')&&el.classList.contains('inp')){
- const field=ADV.flatMap(g=>g.items).find(x=>x[0]===el.getAttribute('aria-label'));if(field)field[4]=el.value;return;
+ const field=advanced().flatMap(g=>g.items).find(x=>x[0]===el.getAttribute('aria-label'));if(field)field[4]=el.value;return;
  }
  const b=e.target.closest('[data-act=sel]');if(!b)return;
   const it=SET[b.dataset.i];it.v=b.value;toast('Сохранено: '+b.value);
   if(it.t==='Плотность списков')setDensity(b.value==='Плотно'?'compact':'cozy');
-  if(it.t==='Тема')setTheme({'Светлая':'light','Тёмная':'dark','AMOLED':'amoled','Системная':'system'}[b.value]);
+
 });
 document.addEventListener('keydown',e=>{
   const el=document.activeElement,inField=/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
@@ -1063,7 +1162,164 @@ document.addEventListener('keydown',e=>{
 });
 function seg(id,fn){const root=$('#'+id);root.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;[...root.children].forEach(x=>x.setAttribute('aria-pressed',String(x===b)));fn(b.dataset.v);});}
 function setDensity(v){SET[6].v=v==='compact'?'Плотно':'Просторно';document.documentElement.dataset.density=v;[...$('#segDensity').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v===v)));render();}
-function setTheme(v){SET[8].v={light:'Светлая',dark:'Тёмная',amoled:'AMOLED',system:'Системная'}[v];const eff=v==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):v;document.documentElement.dataset.theme=eff;[...$('#segTheme').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v===v)));render();}
+const systemDark=matchMedia('(prefers-color-scheme: dark)');
+const themeKey='xveil.prototype.appearance.v1';
+const builtins=[
+ {id:'system',name:'Системная'}, {id:'light',name:'Светлая'},
+ {id:'dark',name:'Тёмная'}, {id:'amoled',name:'AMOLED'}
+];
+let currentTheme='system',designs=[];
+try{
+ const prefs=JSON.parse(localStorage.getItem(themeKey));
+ if(Array.isArray(prefs?.designs)){
+   designs=prefs.designs.filter(x=>x&&/^own-\d+$/.test(x.id)&&typeof x.name==='string'&&
+     ['dark','light','amoled'].includes(x.base)&&/^#[0-9a-f]{6}$/i.test(x.color));
+   if([...builtins,...designs].some(x=>x.id===prefs.id))currentTheme=prefs.id;
+ }
+}catch{}
+function baseOf(t){return t.base||(t.id==='system'?(systemDark.matches?'dark':'light'):t.id)}
+function applyTheme(){
+ const root=document.documentElement;
+ const own=designs.find(t=>t.id===currentTheme);
+ const base=baseOf(own||{id:currentTheme});
+ root.dataset.theme=base;
+ for(const key of ['accent','focus','accent-ink','bubble-out'])root.style.removeProperty('--'+key);
+ if(own){
+   const dark=base!=='light';
+   const accent=`color-mix(in srgb,${own.color} 70%,${dark?'white':'black'})`;
+   root.style.setProperty('--accent',accent);
+   root.style.setProperty('--focus',accent);
+   root.style.setProperty('--accent-ink',dark?'#06080b':'#fff');
+   root.style.setProperty('--bubble-out',`color-mix(in srgb,${own.color} ${dark?28:15}%,var(--surface))`);
+ }
+ for(const b of $('#segTheme').children)b.setAttribute('aria-pressed',String(b.dataset.v===currentTheme));
+}
+function setTheme(id){
+ currentTheme=id;applyTheme();render();
+ try{localStorage.setItem(themeKey,JSON.stringify({id,designs}))}
+ catch{toast('Браузер разрешает сохранить тему только до закрытия страницы',true)}
+}
+function swatch(t){
+ const base=baseOf(t),dark=base!=='light';
+ return `<span aria-hidden="true" class="swatch" style="--sample:${dark?(base==='dark'?'#161d26':'#000'):'#edf2fa'};--reply:${dark?'#425165':'#fff'};--paint:${t.color||(dark?'#6d9bff':'#3b6ef5')}"><i></i><i></i></span>`;
+}
+function themePicker(){
+ const active=designs.find(x=>x.id===currentTheme);
+ const list=items=>`<div class="palette">${items.map(t=>`<button data-act="theme" data-v="${t.id}" aria-pressed="${currentTheme===t.id}">${swatch(t)}${currentTheme===t.id?'✓ ':''}${esc(t.name)}</button>`).join('')}</div>`;
+ return `<div class="preferences"><div class="buttons"><b>Темы</b><button class="btn" data-act="design">＋ Создать тему</button></div>${list(builtins)}
+ ${designs.length?'<b>Мои темы</b>'+list(designs):''}
+ <div class="buttons">${active?`<button class="btn" data-act="design" data-v="${active.id}">Изменить</button><button class="btn danger" data-act="deleteTheme" data-v="${active.id}">Удалить</button>`:''}</div></div>`;
+}
+function editTheme(id){
+ const item=designs.find(x=>x.id===id);
+ modal(id?'Изменить тему':'Новая тема',`<form id="designer" class="preferences">
+ <label>Название<input class="inp" name="title" required maxlength="32" autofocus value="${esc(item?.name||'')}"></label>
+ <label>Основа<select class="inp" name="base">${builtins.slice(1).map(t=>`<option value="${t.id}">${t.name}</option>`).join('')}</select></label>
+ <label>Цвет акцента<input class="inp" name="color" type="color" value="${item?.color||'#3976ef'}"></label>
+ <div id="preview"></div><small>Тема сохранится в этом браузере.</small><div role="alert"></div>
+ <button class="btn primary">Сохранить и применить</button></form>`);
+ const form=$('#designer'),f=form.elements;
+ f.base.value=item?.base||document.documentElement.dataset.theme;
+ form.oninput=()=>$('#preview').innerHTML=swatch({base:f.base.value,color:f.color.value});
+ form.oninput();
+ form.onsubmit=e=>{
+   e.preventDefault();
+   const name=f.title.value.trim();
+   if(!name||[...builtins,...designs].some(t=>t.id!==id&&t.name.toLowerCase()===name.toLowerCase())){
+     form.querySelector('[role=alert]').textContent='Введите уникальное название темы';return;
+   }
+   const next={id:id||'own-'+Date.now(),name,base:f.base.value,color:f.color.value};
+   if(item)Object.assign(item,next);else designs.push(next);
+   $('#popup').close();setTheme(next.id);
+ };
+}
+function removeTheme(id){
+ const item=designs.find(t=>t.id===id);if(!item)return;
+ modal('Удалить тему «'+item.name+'»?',`<div class="buttons"><button class="btn" data-act="dismiss">Отмена</button><button class="btn" id="confirmDelete">Удалить</button></div>`);
+ $('#confirmDelete').onclick=()=>{designs=designs.filter(t=>t!==item);$('#popup').close();setTheme('system')};
+}
+
+
+const networkWords='Сеть и узлы сеть подключение статус состояние сети оверлей добавить узел управление узлами пир peers nodes bootstrap';
+const peerLists=new Map();
+let netOwner=null,peerSeq=0;
+function networkOwner(){
+ const ids=activeIds().filter(id=>inScope({idn:id}));
+ return ids.includes(netOwner)?netOwner:ids.includes(thread(S.sel)?.idn)?thread(S.sel).idn:ids[0];
+}
+function peers(id){
+ if(!peerLists.has(id)){
+   const size={a:5,b:3,c:2}[id];
+   peerLists.set(id,Array.from({length:size},(_,i)=>({
+     id:String(++peerSeq),label:'Узел '+(i+1),address:'192.0.2.'+(i+1)+':9000',
+     transport:i%2?'TCP':'QUIC',source:'Автопоиск',enabled:true,inbound:i%2===1
+   })));
+ }
+ return peerLists.get(id);
+}
+function activeCount(id){return idn(id).online?peers(id).filter(x=>x.enabled).length:0}
+function ownerSelector(){
+ const id=networkOwner(),ids=activeIds().filter(x=>inScope({idn:x}));
+ if(ids.length===1)return srcTag(id);
+ return `<div class="owners" role="group" aria-label="Личность">${ids.map(x=>`<button data-act="netOwner" data-v="${x}" aria-pressed="${x===id}">${idn(x).name}<small>${activeCount(x)?'В сети · '+activeCount(x):'Не в сети'}</small></button>`).join('')}</div>`;
+}
+function networkView(){
+ const id=networkOwner(),owner=idn(id),all=peers(id);
+ const active=activeCount(id);
+ return `<section class="card">
+ <div class="preferences"><b>Сеть и узлы</b>
+ ${ownerSelector()}
+ <div class="net-summary ${active?'':'off'}"><strong>${active?'В сети':'Нет подключения'}</strong>
+ ${!owner.online?'Сессия истекла. Обновите доступ.':active?'Активные узлы · '+active+' из '+all.length:'Включите или добавьте узел.'}</div>
+ ${!owner.online?'<button class="btn" data-act="renew">Обновить доступ</button>':''}
+ <div class="buttons"><button class="btn" data-act="peers" aria-expanded="${!!S.peersOpen}">${S.peersOpen?'Скрыть узлы':'Управление узлами'}</button>
+ <button class="btn" data-act="addPeer">＋ Добавить узел</button></div></div>
+ ${S.peersOpen?`<div class="peer-list">${all.map(x=>`<button class="choice" data-act="peer" data-id="${x.id}"><span><b>${esc(x.label)}</b><small>${x.transport} · ${x.source} · ${!x.enabled?'Отключён':owner.online?'Активен':'Нет связи'}</small></span></button>`).join('')||'<p>Список пуст</p>'}</div>`:''}
+ </section>`;
+}
+function peerDetails(key){
+ const id=networkOwner(),x=peers(id).find(p=>p.id===key);if(!x)return;
+ modal(x.label,`<div class="preferences"><b>${idn(id).name} · ${x.source}</b>
+ <code>${esc(x.address)}</code><p>${x.transport} · ${x.inbound?'Входящее':'Исходящее'} соединение</p>
+ <p>${!x.enabled?'Узел отключён':idn(id).online?'Активен сейчас':'Нет связи с узлом'}</p>
+ <div class="buttons"><button class="btn" data-act="togglePeer" data-id="${key}">${x.enabled?'Отключить':'Включить'}</button>
+ ${x.source==='Вручную'?`<button class="btn danger" data-act="removePeer" data-id="${key}">Удалить</button>`:''}</div></div>`);
+}
+function changePeer(key,remove){
+ const list=peers(networkOwner()),x=list.find(p=>p.id===key);if(!x)return;
+ if(remove){
+   modal('Удалить узел «'+x.label+'»?',`<div class="buttons"><button class="btn" data-act="dismiss">Отмена</button><button class="btn danger" id="confirmDelete">Удалить</button></div>`);
+   $('#confirmDelete').onclick=()=>{list.splice(list.indexOf(x),1);$('#popup').close();render()};
+ }else{x.enabled=!x.enabled;render()}
+}
+function fillExample(){
+ $('#invite').value='veil:bootstrap?pk='+btoa('x'.repeat(32))+'&t=tcp://203.0.113.12:9000&a=ed25519&nc=AAAAAA==';
+}
+function addPeer(){
+ const id=networkOwner(),list=peers(id);
+ modal('Добавить узел',`<form class="preferences" id="peerForm"><b>Личность · ${idn(id).name}</b>
+ <p>Макет не подключается к сети. Используйте пример вместо реальной ссылки.</p>
+ <button type="button" class="btn" data-act="example">Вставить пример</button>
+ <label>Ссылка на узел<textarea id="invite" required rows="3" placeholder="veil:bootstrap?…" maxlength="4096"></textarea></label>
+ <label>Название (необязательно)<input class="inp" id="peerName" maxlength="40"></label>
+ <div role="alert"></div><button class="btn primary">Добавить</button></form>`);
+ $('#peerForm').onsubmit=e=>{
+   e.preventDefault();
+   const warn=$('#peerForm [role=alert]');
+   try{
+     const raw=$('#invite').value.trim(),url=new URL(raw),params=url.searchParams;
+     if(!raw.startsWith('veil:bootstrap?')||!params.get('pk')||!params.get('nc'))throw Error();
+     const transport=params.get('t')||atob((params.get('t64')||'').replaceAll('-','+').replaceAll('_','/'));
+     const target=new URL(transport);
+     if(!target.hostname||!target.port||!['tcp:','udp:','quic:'].includes(target.protocol))throw Error();
+     if(list.some(x=>x.address===target.host)){warn.textContent='Такой адрес уже есть в списке';return}
+     list.unshift({id:String(++peerSeq),address:target.host,label:$('#peerName').value.trim()||target.host,
+       source:'Вручную',transport:target.protocol.slice(0,-1).toUpperCase(),enabled:true,inbound:false});
+   }catch{warn.textContent='Нужна ссылка veil:bootstrap с адресом узла. Попробуйте пример.';return}
+   S.peersOpen=true;$('#popup').close();render();toast('Узел добавлен в макет');
+ };
+}
+
 seg('segDensity',v=>setDensity(v));
 function setDevice(v){$('#device').classList.toggle('phone',v==='phone');[...$('#segDevice').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v===v)));if(v==='desktop'&&!S.setSec)S.setSec='profile';
  S.info=false;S.pane='list';render();}
@@ -1089,10 +1345,11 @@ document.addEventListener('click',e=>{
     setTimeout(()=>openThread(target.id),120);
     setTimeout(()=>{S.locked=false;S.openToken++;render();toast('Устаревший переход отменён при блокировке',true);},900);return;
   }
-  if(k==='reset'){S.type='all';S.failNext=false;idn('c').online=true;S.openToken++;S.info=false;S.view='chats';S.threads=baseThreads();S.sim='normal';S.filter='all';S.q='';S.sel='t1';S.pane='list';S.locked=false;render();toast('Макетные данные восстановлены');return;}
+  if(k==='reset'){peerLists.clear();settingsByOwner.clear();netOwner=null;S.peersOpen=false;S.type='all';S.failNext=false;idn('c').online=true;S.openToken++;S.info=false;S.view='chats';S.threads=baseThreads();S.sim='normal';S.filter='all';S.q='';S.sel='t1';S.pane='list';S.locked=false;render();toast('Макетные данные восстановлены');return;}
   idn('c').online=k!=='error';S.sim=k;render();
 });
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if($('#segTheme').querySelector('[data-v=system]').getAttribute('aria-pressed')==='true')setTheme('system');});
+systemDark.addEventListener('change',()=>{if(currentTheme==='system')applyTheme()});
+applyTheme();
 /* Узкий экран: телефонный режим включается сам; переключатель остаётся ручным. */
 matchMedia('(max-width:700px)').addEventListener('change',e=>setDevice(e.matches?'phone':'desktop'));
 if(matchMedia('(max-width:700px)').matches){$('.panel').open=false;$('#device').classList.add('phone');[...$('#segDevice').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v==='phone')));}
