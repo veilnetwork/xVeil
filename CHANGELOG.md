@@ -8,6 +8,20 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.14.6] - 2026-12-14
+
+### Fixed
+
+- An existing device can publish its signed identity document and mailbox
+  keys through one storage node after starting with an incorrect date.
+  Each node checks its own placement independently.
+- Keep live connections visible in network settings when the local clock
+  suggests that a device credential has expired. Check the displayed date
+  before renewing a credential that already appears expired at startup.
+- Prevent a transport-only connection from inheriting identity permissions
+  cached during a previous session.
+- Update Veil to 0.12.7.
+
 ## [0.14.5] - 2026-12-14
 
 ### Fixed
