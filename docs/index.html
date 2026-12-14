@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xVeil · Децентрализованный мессенджер</title>
+<meta name="description" content="Общайтесь, звоните и делитесь файлами через сеть Veil. Скачать xVeil для Android, Windows и Linux.">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="./index.html"><img src="icon.png" alt="" width="42" height="42">xVeil</a>
+  <nav aria-label="Ресурсы">
+    <a href="./install.html">Установка</a>
+    <a href="https://github.com/veilnetwork/xVeil">GitHub ↗</a>
+  </nav>
+</header>
+<main>
+  <section>
+    <p class="label">Децентрализованный мессенджер</p>
+    <h1>Связь через<br>сеть <em>Veil.</em></h1>
+    <p class="lead">Обменяйтесь приглашениями, чтобы начать разговор. Пишите друзьям, звоните с видео и делитесь файлами напрямую или через реле.</p>
+    <a class="download" href="https://github.com/veilnetwork/xVeil/releases/latest">Скачать xVeil <span aria-hidden="true">↓</span></a>
+    <p class="platforms">Android · Windows · Linux</p>
+    <p class="apple">macOS и iOS · <a href="https://github.com/veilnetwork/xVeil/blob/main/BUILDING.md#русский">Сборка из исходников</a></p>
+  </section>
+  <figure>
+    <div class="orbit"><img id="screen" src="screenshots/conversation.png" width="780" height="1520" alt="Переписка с Майей"></div>
+    <figcaption hidden>
+      <button data-shot="chats" data-alt="Список чатов" aria-pressed="false">Чаты</button>
+      <button data-shot="conversation" data-alt="Переписка с Майей" aria-pressed="true">Диалог</button>
+      <button data-shot="cloud" data-alt="Папки и файлы личного облака" aria-pressed="false">Облако</button>
+    </figcaption>
+  </figure>
+</main>
+<footer><span>xVeil</span><a href="https://github.com/veilnetwork/xVeil/blob/main/doc/SECURITY-NOTES.md" lang="en">Security notes ↗</a></footer>
+<script>
+const controls = document.querySelector('figcaption');
+const screenImage = document.querySelector('#screen');
+controls.hidden = false;
+for (const button of controls.children) {
+  button.onclick = () => {
+    screenImage.src = 'screenshots/' + button.dataset.shot + '.png';
+    screenImage.alt = button.dataset.alt;
+    for (const other of controls.children) other.setAttribute('aria-pressed', String(other === button));
+  };
+}
+</script>
+</body>
+</html>

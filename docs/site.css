@@ -1,0 +1,78 @@
+* { box-sizing: border-box }
+body {
+  margin: auto;
+  width: min(1120px, 90%);
+  background: #091311;
+  color: #f0faf7;
+  font: 16px/1.5 system-ui, sans-serif;
+  --mint: #88ded0;
+}
+header, nav, .brand, footer, main { display: flex; align-items: center }
+header, footer, main { justify-content: space-between }
+header { padding: 24px 0; border-bottom: 1px solid #25312f }
+a { color: inherit; text-underline-offset: 4px }
+nav, footer { gap: 2rem; color: #bdcfca }
+nav a, .brand, .download { text-decoration: none }
+nav a:hover, footer a:hover, .apple a:hover { color: var(--mint) }
+.brand { gap: 10px; font-size: 24px; font-weight: 650; letter-spacing: -.04em }
+main { min-height: calc(100svh - 166px); padding: 44px 0; gap: 32px }
+section { max-width: 550px }
+.label { color: var(--mint); font-weight: 550 }
+h1 { margin: 24px 0; font-size: clamp(54px, 7vw, 98px); line-height: 1; letter-spacing: -.04em }
+em { color: var(--mint); font-style: normal }
+.lead { color: #becfc9; max-width: 490px; font-size: clamp(18px, 1.5vw, 21px) }
+.download { display: inline-flex; gap: 28px; align-items: center; margin-top: 16px; padding: 13px 26px; border-radius: 30px; background: var(--mint); color: #042621; font-weight: 650; font-size: 18px }
+.download:hover { background: #abf5e8 }
+.platforms, .apple, footer { font-size: 14px; color: #afc5be }
+.apple { margin-top: 26px }
+figure { margin: 0; width: 43%; display: grid; justify-items: center; gap: 24px }
+.orbit { position: relative; isolation: isolate; display: grid; place-items: center; width: 100% }
+.orbit::before, .orbit::after { content: ""; position: absolute; z-index: -1; width: 98%; aspect-ratio: 1; border-radius: 50%; border: 1px solid #31534d }
+.orbit::before { background: radial-gradient(#316359, #102421 72%); box-shadow: 0 0 80px #26645835 }
+.orbit::after { width: 82% }
+#screen { display: block; width: min(80%, clamp(248px, 32vh, 336px)); height: auto; border: 5px solid #202f2c; border-radius: 30px; box-shadow: 0 0 0 1px #53716c, 0 20px 46px #0006 }
+figcaption { border: 1px solid #344843; padding: 4px; border-radius: 30px }
+button { font: inherit; font-size: 14px; color: #c5d6d1; background: none; border: none; padding: 8px 14px; border-radius: 24px; cursor: pointer }
+button[aria-pressed=true], button:hover { color: var(--mint); background: #1d3833 }
+footer { border-top: 1px solid #25312f; padding: 24px 0 }
+@media (max-width: 800px) {
+  nav { gap: 14px; font-size: 14px }
+  header { padding: 16px 0 }
+  section, figure { max-width: 100%; min-width: 0 }
+  main { flex-direction: column; align-items: center; gap: 36px }
+  figure { width: min(100%, 440px) }
+  .label { font-size: 14px; margin: 0 }
+  .brand { font-size: 21px; gap: 6px }
+  .brand img { width: 34px; height: 34px }
+  button { padding: 8px 10px }
+}
+.brand { mix-blend-mode: screen }
+.brand img {
+  clip-path: polygon(45% 7%, 55% 7%, 88% 26%, 88% 74%, 55% 93%, 45% 93%, 12% 74%, 12% 26%);
+  filter: contrast(1.18) brightness(1.3) saturate(.82) drop-shadow(0 0 5px #5fe0e234);
+  transform: scale(1.15);
+}
+
+[aria-current="page"], .install a:not(.download) { color: var(--mint) }
+.install { align-items: flex-start; gap: 6%; padding: 60px 0 }
+.install section { max-width: 680px; flex: 1; min-width: 0 }
+.install h1 { font-size: clamp(38px, 5vw, 72px); line-height: 1.1 }
+.install .lead { margin-bottom: 32px }
+.install details { border-top: 1px solid #344843 }
+.install summary { cursor: pointer; font-size: 22px; font-weight: 600; padding: 20px 0; list-style: none }
+.install summary::-webkit-details-marker { display: none }
+.install summary::after { content: "+"; float: right; color: var(--mint) }
+.install details[open] summary::after { content: "−" }
+.install details p, .install ol { margin: 0 0 20px; color: #c4d2cf; line-height: 1.6 }
+.install .options { display: flex; flex-wrap: wrap; gap: 8px 18px }
+.install .download { margin: 0 0 20px; font-size: 16px }
+.install pre { white-space: pre-wrap; overflow-wrap: anywhere }
+.install aside { width: 32%; padding: 28px; border-radius: 24px; background: #102421; margin-top: 48px }
+.install h2 { margin: 0 0 16px }
+.install ol { padding-left: 1.4em }
+.install li { padding-left: 6px; margin-bottom: 14px }
+.install li::marker { color: var(--mint) }
+@media (max-width: 800px) {
+  .install { gap: 32px; padding: 32px 0 }
+  .install aside, .install section { width: 100%; max-width: none; margin: 0 }
+}
