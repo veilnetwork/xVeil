@@ -667,7 +667,6 @@ function callOptions(t){
  modal(t.group?'Групповой звонок':'Позвонить',`<div class="preferences">
  ${chatContext(t)}
  ${Object.entries(callModes).map(([v,label])=>`<button class="choice" data-act="demoCall" data-id="${t.id}" data-v="${v}">${label}</button>`).join('')}
- ${t.group?'':chatAction(t,'p2p','Связь P2P · '+directState(t))}
  <small>Демо без доступа к камере, микрофону и экрану.</small></div>`);
 }
 function muteOptions(t){
@@ -687,8 +686,9 @@ function muteOptions(t){
 function communication(t){
  if(!inScope(t))return;
  const control=(key,label,values)=>`<label>${label}<select name="${key}" class="inp">${options(values,t[key])}</select></label>`;
- modal('Настройки общения',`<div class="preferences">${chatContext(t)}
+ modal('Настройки чата',`<div class="preferences">${chatContext(t)}
  ${t.group?'':chatAction(t,'p2p','Связь P2P · '+directState(t))}
+ ${t.group?'':chatAction(t,'sharecontact','Поделиться контактом')}
  <form id="chatPrefs">
  <label>Имя в списке чатов<input class="inp" name="alias" maxlength="48" value="${esc(t.alias||'')}" placeholder="${esc(CONTACTS[t.c].n)}"></label>
  <label>Папка<input class="inp" list="folders" name="folder" value="${esc(t.folder||'')}" maxlength="24" placeholder="Выбрать или создать">
@@ -734,9 +734,7 @@ function confirmChat(t,action){
 function threadMenu(t,e){
  if(!inScope(t))return;
  const items=[
-   ...(!t.group?[{act:'p2p',label:'Связь P2P · '+directState(t)}]:[]),
-   {act:'communication',label:'Настройки общения'},
-   ...(!t.group?[{act:'sharecontact',label:'Поделиться контактом'}]:[]),
+   {act:'communication',label:'Настройки чата'},
    {act:'pin',label:t.pinned?'Открепить':'Закрепить'},
    {act:'mute',label:t.muted?'Включить уведомления'+(t.muteLabel?' · '+t.muteLabel:''):'Отключить уведомления'},
    ...(t.unread?[{act:'markread',label:'Отметить прочитанным'}]:[]),
@@ -988,8 +986,8 @@ function infoPanel(t){
 <header class="info-head"><h2>Информация</h2><button data-act="closeinfo" aria-label="Закрыть">×</button></header>
 <div class="info-user">${ava(t.c)}<div><div class="info-name">${esc(titleOf(t))}</div>${srcTag(t.idn)}</div></div>
 <div class="info-actions">
-${t.group?'':chatAction(t,'p2p','Связь P2P · '+directState(t))+chatAction(t,'sharecontact','Поделиться контактом')}
-${chatAction(t,'communication','Настройки общения')}
+${t.group?'':chatAction(t,'sharecontact','Поделиться контактом')}
+${chatAction(t,'communication','Настройки чата')}
 <button data-act="mute">${t.muted?'Включить уведомления'+(t.muteLabel?' · '+t.muteLabel:''):'Отключить уведомления'}</button><button data-act="pin">${t.pinned?'Открепить чат':'Закрепить чат'}</button></div>
 <nav class="info-tabs">${tabs.map(([v,l])=>`<button data-act="infotab" data-v="${v}"${v===tab?' class="active" aria-selected="true"':''}>${l}</button>`).join('')}</nav>
 <div class="info-body">${body}</div><details><summary>Конфиденциальность</summary><p>Переписка и черновики принадлежат личности «${esc(idn(t.idn).name)}». Выбор другой личности открывает отдельный диалог.</p></details>
@@ -1108,7 +1106,7 @@ function matchQ(k,q){return !q||k.toLowerCase().includes(q.toLowerCase());}
 function setRow(it,idx){
   if(it.type==='policy')return `<div class="preferences">
  <label>Политика P2P<select id="policy" class="inp">${Object.entries(policies).map(([v,l])=>`<option value="${v}" ${policy===v?'selected':''}>${l}</option>`).join('')}</select></label>
- <small>Для всего устройства. Разрешение для отдельного контакта меняется в меню чата. При прямой связи собеседник может узнать ваш IP-адрес.</small>
+ <small>Для всего устройства. Разрешение для отдельного контакта меняется в настройках чата. При прямой связи собеседник может узнать ваш IP-адрес.</small>
  <details><summary>Настроить для контактов</summary>${scoped().filter(t=>!t.group).map(t=>chatAction(t,'p2p',esc(titleOf(t))+' · '+idn(t.idn).name+' · '+directState(t))).join('')}</details></div>`;
   if(it.type==='workspace'){
     const names=IDENTITIES.filter(x=>inScope({idn:x.id})).map(x=>x.name).join(', ');
