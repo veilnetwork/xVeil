@@ -436,6 +436,36 @@ dialog h2,.page h2,.info-head h2{margin:8px 0;font-size:19px}
 .net-summary.off strong:before{background:var(--err)}
 @media(max-width:850px){.device:not(.phone) .set-nav{width:184px}}
 
+
+.exchange{padding:10px 0 0}
+.exchange .owners button,.exchange label{font-weight:600}
+.exchange [role=status]:empty{display:none}
+.exchange form:not([hidden]),#shareMine:not([hidden]),#chatPrefs,#chatPrefs details[open]{display:grid;gap:12px;min-width:0}
+.invite-qr{width:min(190px,100%);background:white;justify-self:center;border-radius:10px}
+.invite-link{display:flex;flex-wrap:wrap;gap:6px}
+.invite-link input{flex:1 1 180px;min-width:0}
+.invite-link button{flex:auto}
+.menu{max-width:min(310px,calc(100vw - 16px))}
+.menu button{padding-block:8px;white-space:normal;text-align:left}
+.preferences .choice{text-align:left;overflow-wrap:anywhere}
+.preferences summary{cursor:pointer;padding:8px 0}
+.preferences label{min-width:0}
+.preferences button:disabled{opacity:.55}
+.composer[hidden]{display:none}
+.device .folder{margin:8px 12px;max-width:none;min-width:0}
+[data-act=newchat] svg{width:24px;height:24px;color:var(--accent)}
+
+dialog:has(.exchange,.preferences){max-height:94dvh}
+dialog .head-row h2{flex:1;overflow-wrap:anywhere}
+dialog .preferences b{overflow-wrap:anywhere}
+dialog .preferences [aria-pressed=true]:not(.owners button){color:var(--accent);background:var(--surface-2)}
+@media(max-height:650px){
+ dialog:has(.exchange,.preferences){padding:12px}
+ .exchange,.exchange form:not([hidden]),#shareMine:not([hidden]){gap:7px}
+ .invite-qr{width:clamp(128px,27dvh,176px)}
+ .exchange .invite-link input{flex-basis:110px}
+ .preferences .choice{min-height:44px}
+}
 </style>
 </head>
 <body>
@@ -534,7 +564,7 @@ const thread=id=>S.threads.find(t=>t.id===id);
 function toast(text,bad){const el=document.createElement('div');el.className='toast'+(bad?' bad':'');el.textContent=text;$('#toasts').appendChild(el);setTimeout(()=>el.remove(),2600);}
 function ava(c){const k=CONTACTS[c];return `<div class="ava" style="--tone:${k.t}" aria-hidden="true">${k.n[0]}<i class="pres ${c==='lipa'||c==='vyaz'?'off':''}"></i></div>`;}
 function srcTag(id){const i=idn(id);return `<span class="src"><i class="ava sm" style="--tone:${i.tone}">${i.short}</i><span>${esc(i.name)}</span></span>`;}
-function lastMsg(t){return t.msgs[t.msgs.length-1];}
+function lastMsg(t){return t.msgs.at(-1)||{text:t.pending?'Запрос отправлен':'Нет сообщений',time:''}}
 function seqOf(t){return t.order||({t1:6,t2:5,t3:4,t4:7,t5:3,t6:2,t7:1})[t.id]||0;}
 Object.assign(S,{subset:[],info:false,infoTab:'media',fresh:true});
 function inScope(t){
@@ -543,15 +573,16 @@ function inScope(t){
 function scoped(){return S.threads.filter(inScope)}
 function visible(){
  const q=S.q.trim().toLowerCase();
- return scoped().filter(t=>!!t.archive===(S.type==='archive')&&
+ const folder=folderNames().includes(S.folder)?S.folder:'';
+ return scoped().filter(t=>(!folder||t.folder===folder)&&!!t.archive===(S.type==='archive')&&
  (S.type!=='groups'||t.group)&&(S.type!=='personal'||!t.group)&&(S.type!=='unread'||t.unread)&&
- (!q||[CONTACTS[t.c].n,idn(t.idn).name,...t.msgs.map(x=>x.text)].some(x=>x.toLowerCase().includes(q))))
+ (!q||[titleOf(t),idn(t.idn).name,...t.msgs.map(x=>x.text)].some(x=>x.toLowerCase().includes(q))))
  .sort((a,b)=>Number(b.pinned)-Number(a.pinned)||seqOf(b)-seqOf(a));
 }
 const NAV=[['chats','Чаты'],['calls','Звонки'],['groups','Сообщества'],['cloud','Облако'],['video','Видео'],['music','Музыка'],['fav','Избранное']];
 function unreadTotal(){return scoped().reduce((s,t)=>s+(t.muted?0:t.unread),0)}
 function assets(t){
- if(!inScope(t))return [];
+ if(!inScope(t)||t.cleared)return [];
  if(t.id==='t1')return [{type:'media',title:'Закат у озера'},{type:'media',title:'Северный перевал'},{type:'files',title:'Маршрут.pdf'},{type:'links',title:'xVeil',url:'https://veilnetwork.github.io/'}];
  if(t.id==='t5')return [{type:'files',title:'Список дел.txt'}];
  if(t.group)return [{type:'media',title:'Озеро на рассвете'},{type:'files',title:'Макет.png'}];
@@ -566,13 +597,13 @@ function go(view){
 function goSetting(key,q){S.setSec=key;S.setQ=q;go('settings')}
 function jump(id,message){
  if(!inScope(thread(id)))return;
- S.view='chats';S.info=false;S.q='';S.type=thread(id).archive?'archive':'all';if(S.sim!=='error')S.sim='normal';openThread(id);
+ S.view='chats';S.info=false;S.folder='';S.q='';S.type=thread(id).archive?'archive':'all';if(S.sim!=='error')S.sim='normal';openThread(id);
  if(message!=null){const node=document.getElementById('msg-'+message);if(node){node.scrollIntoView({block:'center'});node.classList.add('found')}}
 }
 function showInfo(id,tab){if(!inScope(thread(id)))return;S.infoTab=tab; jump(id); S.info=true;render()}
 function scope(mode,ids=[]){
  const stay=S.view==='settings';
- S.filter=mode;S.subset=ids;S.q='';S.type='all';S.info=false;S.pane='list';S.openToken++;
+ S.folder='';S.filter=mode;S.subset=ids;S.q='';S.type='all';S.info=false;S.pane='list';S.openToken++;
  if(!inScope(thread(S.sel)))S.sel=null;
  if(stay)render();else go('chats')
 }
@@ -595,26 +626,230 @@ document.addEventListener('touchend',e=>{
 function modal(title,body){
  closeMenu();const d=$('#popup');d.innerHTML=`<div class="head-row"><h2>${esc(title)}</h2><button class="icon-btn" data-act="dismiss" aria-label="Закрыть">×</button></div>${body}`;
  d.setAttribute('aria-label',title);
+ d.scrollTop=0;
  if(!d.open)d.showModal();
- else d.querySelector('button')?.focus();
+ else d.querySelector('button')?.focus({preventScroll:true});
+}
+function titleOf(t){return t.alias||CONTACTS[t.c].n}
+const policies={contacts:'Разрешить контактам',all:'Разрешить всем',selected:'Только выбранным',denied:'Запретить'};
+let policy='contacts';
+const anonymous=new Set();
+function directState(t){
+ if(anonymous.has(t.idn))return 'Анонимный режим';
+ if(t.blocked)return 'Контакт заблокирован';
+ if(t.pending)return 'Ожидает подтверждения';
+ if(t.p2p==='deny')return 'Запрещена';
+ if(t.p2p==='allow')return 'Разрешена';
+ return ['contacts','all'].includes(policy)?'Разрешена по умолчанию':'Запрещена по умолчанию';
+}
+function chatAction(t,act,label){
+ return `<button type="button" class="choice" data-act="${act}" data-id="${t.id}">${label}</button>`;
+}
+function chatContext(t){
+ return `<b>${esc(titleOf(t))} · ${idn(t.idn).name}</b>`;
+}
+function chooseP2P(t){
+ if(!inScope(t)||t.group)return;
+ const disabled=anonymous.has(t.idn)||t.blocked||t.pending;
+ modal('Связь P2P',`<div class="preferences">
+ ${chatContext(t)}<strong>${directState(t)}</strong>
+ <p>Прямое соединение возможно, если его разрешили обе стороны и позволяет сеть. Собеседник может узнать ваш IP-адрес.</p>
+ ${anonymous.has(t.idn)?'<p>Прямое соединение отключено для анонимной личности.</p>':''}
+ <div>${[['inherit','Следовать общей политике'],['allow','Разрешить'],['deny','Запретить']].map(([key,label])=>`<button class="choice" data-act="p2pset" data-id="${t.id}" data-v="${key}" aria-pressed="${(t.p2p||'inherit')===key}" ${disabled?'disabled':''}>${label}${(t.p2p||'inherit')===key?' ✓':''}</button>`).join('')}</div>
+ <button class="btn" data-act="policy">Общая политика · ${policies[policy]}</button></div>`);
+}
+function options(items,value){
+ return items.map(x=>`<option ${value===x?'selected':''}>${esc(x)}</option>`).join('');
+}
+const callModes={audio:'Аудиозвонок',video:'Видеозвонок',screen:'Демонстрация экрана'};
+function callOptions(t){
+ if(!inScope(t)||t.blocked||t.pending)return;
+ modal(t.group?'Групповой звонок':'Позвонить',`<div class="preferences">
+ ${chatContext(t)}
+ ${Object.entries(callModes).map(([v,label])=>`<button class="choice" data-act="demoCall" data-id="${t.id}" data-v="${v}">${label}</button>`).join('')}
+ ${t.group?'':chatAction(t,'p2p','Связь P2P · '+directState(t))}
+ <small>Демо без доступа к камере, микрофону и экрану.</small></div>`);
+}
+function muteOptions(t){
+ if(t.muted){t.muted=false;render();return}
+ modal('Отключить уведомления',`<form id="muteForm" class="preferences">${chatContext(t)}
+ <label>На какой срок<select class="inp" name="duration">
+ ${options(['30 минут','1 час','8 часов','3 дня','Неделю','30 дней','Бессрочно','Другой срок'],'8 часов')}</select></label>
+ <input hidden name="hours" class="inp" type="number" placeholder="Часов" aria-label="Часов" min="1" max="8760">
+ <button class="btn primary">Отключить</button></form>`);
+ const form=$('#muteForm'),{duration,hours}=form.elements;
+ duration.onchange=()=>{hours.hidden=duration.value!=='Другой срок';hours.required=!hours.hidden;hours.disabled=hours.hidden};
+ form.onsubmit=e=>{
+   e.preventDefault();t.muted=true;t.muteLabel=hours.hidden?duration.value:hours.value+' ч';
+   $('#popup').close();render();
+ };
+}
+function communication(t){
+ if(!inScope(t))return;
+ const control=(key,label,values)=>`<label>${label}<select name="${key}" class="inp">${options(values,t[key])}</select></label>`;
+ modal('Настройки общения',`<div class="preferences">${chatContext(t)}
+ ${t.group?'':chatAction(t,'p2p','Связь P2P · '+directState(t))}
+ <form id="chatPrefs">
+ <label>Имя в списке чатов<input class="inp" name="alias" maxlength="48" value="${esc(t.alias||'')}" placeholder="${esc(CONTACTS[t.c].n)}"></label>
+ <label>Папка<input class="inp" list="folders" name="folder" value="${esc(t.folder||'')}" maxlength="24" placeholder="Выбрать или создать">
+ <datalist id="folders">${folderNames().map(x=>`<option value="${esc(x)}"></option>`).join('')}</datalist></label>
+ ${control('retention','Автоудаление у меня',['Выключено','Через сутки','Через неделю','Через месяц'])}
+ ${t.group?'':`<details><summary>Приватность переписки</summary>
+ ${control('disappear','Исчезающие сообщения',['Выключено','Через час','Через сутки','Через неделю'])}
+ <small>Исчезающие сообщения удаляются у обоих участников.</small>
+ ${control('hide','Скрывать после прочтения',['Выключено','Через 10 секунд','Через минуту'])}
+ <small>Скрытие не удаляет сообщение. Отсчёт начинается отдельно на каждом устройстве.</small>
+ ${control('revoke','Разрешить собеседнику удалять сообщения у меня',['Нет','Да'])}
+ ${control('clear','Кто может очистить этот чат у меня',['Спрашивать каждый раз','Никто','Любой участник','Только администратор'])}
+ </details>`}
+ <button class="btn primary">Сохранить</button></form>
+ <details><summary>Управление перепиской</summary>
+ ${t.group?'':chatAction(t,'block',t.blocked?'Разблокировать':'Заблокировать')}
+ ${chatAction(t,'clearChat','Очистить историю')+chatAction(t,'deleteChat','Удалить переписку')}
+ </details></div>`);
+ $('#chatPrefs').onsubmit=e=>{
+   e.preventDefault();
+   for(const [key,value] of new FormData(e.target))t[key]=value.trim();
+   if(!folderNames().includes(S.folder))S.folder='';
+   $('#popup').close();render();toast('Настройки чата сохранены');
+ };
+}
+function folderNames(){return [...new Set(scoped().map(x=>x.folder).filter(Boolean))]}
+function confirmChat(t,action){
+ if(!inScope(t))return;
+ const label={clearChat:'Очистить историю',deleteChat:'Удалить переписку',block:t.blocked?'Разблокировать':'Заблокировать'}[action];
+ modal(label+'?',`<div class="preferences">${chatContext(t)}<p>Изменения затронут только этот чат в макете.</p>
+ <div class="buttons"><button class="btn" data-act="dismiss">Отмена</button><button class="btn danger" id="confirmChat">${label}</button></div></div>`);
+ $('#confirmChat').onclick=()=>{
+   if(action==='block')t.blocked=!t.blocked;
+   else if(action==='clearChat'){t.msgs=[];t.unread=0;t.cleared=true}
+   else{
+     S.threads=S.threads.filter(x=>x!==t);
+     if(!folderNames().includes(S.folder))S.folder='';
+     if(S.sel===t.id){S.sel=null;S.info=false;S.pane='list'}
+   }
+   $('#popup').close();render();
+ };
 }
 function threadMenu(t,e){
  if(!inScope(t))return;
- menu([{act:'pin',label:t.pinned?'Открепить':'Закрепить'},{act:'mute',label:t.muted?'Включить уведомления':'Отключить уведомления'},{act:'archive',label:t.archive?'Вернуть из архива':'В архив'}].map(x=>({...x,id:t.id})),e)
+ const items=[
+   ...(!t.group?[{act:'p2p',label:'Связь P2P · '+directState(t)}]:[]),
+   {act:'communication',label:'Настройки общения'},
+   ...(!t.group?[{act:'sharecontact',label:'Поделиться контактом'}]:[]),
+   {act:'pin',label:t.pinned?'Открепить':'Закрепить'},
+   {act:'mute',label:t.muted?'Включить уведомления'+(t.muteLabel?' · '+t.muteLabel:''):'Отключить уведомления'},
+   ...(t.unread?[{act:'markread',label:'Отметить прочитанным'}]:[]),
+   {act:'archive',label:t.archive?'Вернуть из архива':'В архив'}
+ ];
+ menu(items.map(item=>({...item,id:t.id})),e);
 }
+
 function identityMenu(){
  if(S.count===1)return goSetting('profile','');
  modal('Личности',`<p>Отметьте, какие чаты показывать вместе. Для отдельного пространства нажмите «Изолировать».</p>${IDENTITIES.slice(0,S.count).map(i=>`<label class="choice">${srcTag(i.id)}<small>${activeCount(i.id)?'В сети':'Не в сети'}</small><input type="checkbox" name="owner" value="${i.id}" ${inScope({idn:i.id})?'checked':''}></label>`).join('')}
  <div class="buttons"><button class="btn" data-act="filter" data-v="all">Все</button><button class="btn" data-act="solo">Изолировать</button><button class="btn primary" data-act="apply">Применить</button></div><small id="warn"></small>`)
 }
+// Offline sample invites are deliberately separate from real bootstrap URIs.
+const demoScheme='xveil-demo:contact/';
+const ownNames={a:'work',b:'personal',c:'project'};
+// Version 3 QR matrices for the three demo links, one base-36 integer per row.
+const qrRows={
+  "work": "8ua6wv.4jjha9.6ge0yl.6h0rq5.6gsxul.4iwwn5.8tz2pr.15ssg.6crayz.g4flj.80shr2.4lxw1v.4eqadg.74n7m1.6ru6jf.31xwhv.2c4jgy.bdgna.4xt2qw.14v0gs.49lnng.137rt.8u6gk6.4jdgr6.6gixh0.6hboou.6h0krl.4in35m.8u4782",
+  "personal": "8tnngf.4ijwap.6hgk0t.6hamhp.6h1ysd.4jiwqp.8tz2pr.orgg.6lejr0.252k8n.75ya20.7nbrrs.nkjyc.2zc3jz.3v0rb4.2ngpfn.8jmyas.8m0eal.61bz8o.4lsvxm.4jlvjr.161p5.8tap8w.4jeae1.6h87p3.6hgemg.6hediy.4if0e2.8uc2lg",
+  "project": "8u9wu7.4itttt.6gp1el.6hgr4t.6ha8v1.4jfz9d.8tz2pr.wqgw.4ulud5.7y30qh.4y7tl.4q5d7t.2hg8zu.64zr75.ser75.3xhq5u.5smoiy.4lbmxf.1d74nt.qmyfv.8pdkvt.p1qv.8u8l75.4ihgd6.6h7mrd.6gsz2e.6g8rd7.4irh6z.8u00q2"
+};
+function invitationQR(name){
+ const rows=qrRows[name].split('.');
+ const pixels=rows.map((row,y)=>parseInt(row,36).toString(2).padStart(29,'0').split('').map((bit,x)=>
+   bit==='1'?`M${x} ${y}h1v1h-1z`:'').join('')).join('');
+ return `<svg class="invite-qr" role="img" aria-label="QR-код приглашения" viewBox="-4 -4 37 37" shape-rendering="crispEdges"><path fill="#101620" d="${pixels}"/></svg>`;
+}
+function contactLink(name){
+ return `<div class="invite-link"><input class="inp" aria-label="Ссылка на контакт" readonly value="${esc(demoScheme+name)}">
+ <button class="btn" type="button" data-act="copycontact">Скопировать</button></div><small role="status"></small>`;
+}
+async function copyContact(button){
+ const input=button.parentElement.querySelector('input'),status=button.parentElement.nextElementSibling;
+ try{
+   await navigator.clipboard.writeText(input.value);
+   status.textContent='Ссылка скопирована';
+ }catch{
+   input.focus();input.select();status.textContent='Ссылка выделена. Скопируйте её вручную.';
+ }
+}
+function shareContact(t){
+ if(!inScope(t)||t.group)return;
+ modal('Поделиться контактом',`<div class="preferences">
+ <b>${esc(CONTACTS[t.c].n)} · ${idn(t.idn).name}</b>
+ <p>Передавайте ссылку с согласия собеседника. Переписка останется у вас.</p>
+ ${contactLink(t.c)}<small>Ссылка работает только в макете.</small></div>`);
+}
+function exchange(mode='add'){
+ const owners=IDENTITIES.filter(i=>inScope({idn:i.id}));
+ const selected=owners.find(i=>thread(S.sel)?.idn===i.id)||owners[0];
+ if(!selected)return;
+ modal('Контакты',`<div class="preferences exchange">
+ <div class="owners" role="group" aria-label="Обмен контактами">
+ <button type="button" data-mode="add">Добавить</button>
+ <button type="button" data-mode="share">Поделиться</button></div>
+ ${owners.length>1?`<label>Моя личность<select id="inviteOwner" class="inp">${owners.map(i=>`<option value="${i.id}" ${selected===i?'selected':''}>${i.name}</option>`).join('')}</select></label>`:srcTag(selected.id)}
+ <form id="addContact">
+ <label>@имя или ссылка собеседника<input class="inp" name="address" placeholder="@sever" maxlength="160" required autocomplete="off"></label>
+ <div class="buttons"><button type="button" class="more" id="sampleContact">Вставить пример</button><button type="button" class="more" id="scanContact">Сканировать QR</button></div>
+ <small>Демо без сети. Используйте вымышленное имя или ссылку из макета.</small>
+ <div role="alert"></div><button class="btn primary">Добавить контакт</button>
+ </form>
+ <div id="shareMine"></div>
+ <button class="btn" data-act="contacts">Открыть существующий чат</button>
+ </div>`);
+ const form=$('#addContact'),address=form.elements.address,warn=form.querySelector('[role=alert]');
+ const owner=()=>$('#inviteOwner')?.value||selected.id;
+ const draw=()=>{
+   const id=owner(),name=ownNames[id];
+   for(const tab of document.querySelectorAll('.exchange [data-mode]'))tab.setAttribute('aria-pressed',String(tab.dataset.mode===mode));
+   form.hidden=mode!=='add';warn.textContent='';
+   $('#shareMine').hidden=mode!=='share';
+   $('#shareMine').innerHTML=mode!=='share'?'':`<b>Мой контакт · ${idn(id).name}</b>
+    ${invitationQR(name)}${contactLink(name)}
+    <small>QR-код и ссылка работают только в макете.</small>
+    <details><summary>Детали личности</summary><p>@${name} · ${activeCount(id)?'В сети':'Не в сети'}</p><small>В макете нет настоящих ключей.</small></details>`;
+ };
+ for(const tab of document.querySelectorAll('.exchange [data-mode]'))tab.onclick=()=>{mode=tab.dataset.mode;draw()};
+ if($('#inviteOwner'))$('#inviteOwner').onchange=draw;
+ draw();
+ $('#sampleContact').onclick=()=>{address.value='@sever';warn.textContent='';address.focus()};
+ $('#scanContact').onclick=()=>{
+   address.value=demoScheme+'sever';warn.textContent='Пример сканирования. Камера не используется.';address.focus();
+ };
+ address.oninput=()=>warn.textContent='';
+ form.onsubmit=e=>{
+   e.preventDefault();
+   const raw=address.value.trim(),id=owner();
+   const name=(raw.startsWith('@')?raw.slice(1):raw.startsWith(demoScheme)?raw.slice(demoScheme.length):'').toLowerCase();
+   if(!/^[a-zа-яё0-9_][a-zа-яё0-9_-]{0,39}$/.test(name)){
+     warn.textContent='Введите @имя или вставьте ссылку из макета.';return;
+   }
+   if(name===ownNames[id]){warn.textContent='Это ваша ссылка. Нужна ссылка собеседника.';return}
+   if(!inScope({idn:id}))return;
+   const existing=scoped().find(t=>t.idn===id&&t.c===name&&!t.group);
+   if(existing){$('#popup').close();jump(existing.id);toast('Этот контакт уже есть. Чат открыт.');return}
+   if(!Object.hasOwn(CONTACTS,name))CONTACTS[name]={n:'@'+name,t:'#357c94'};
+   const tid='demo'+(++seq);
+   S.threads.push({id:tid,c:name,idn:id,draft:'',unread:0,order:seq,pending:true,msgs:[]});
+   $('#popup').close();jump(tid);
+ };
+}
+
+
 function startChat(contact){
  const ts=scoped().filter(t=>!t.group&&(!contact||t.c===contact));
- modal(contact?'От чьего имени написать?':'Контакты',ts.map(t=>`<button class="choice" data-act="jump" data-id="${t.id}">${ava(t.c)}<strong>${esc(CONTACTS[t.c].n)}</strong>${srcTag(t.idn)}</button>`).join(''));
+ modal(contact?'От чьего имени написать?':'Контакты',ts.map(t=>`<button class="choice" data-act="jump" data-id="${t.id}">${ava(t.c)}<strong>${esc(titleOf(t))}</strong>${srcTag(t.idn)}</button>`).join(''));
 }
 let hits=[];
 function results(){
  const q=$('#finder').value.trim();
- hits=q?searchHits(q):[{kind:'Действие',label:'Новый чат',detail:'Выбрать контакт и отправителя',run:()=>startChat()},...scoped().map(t=>({kind:'Чат',label:esc(CONTACTS[t.c].n),detail:esc(idn(t.idn).name),run:()=>jump(t.id)}))];
+ hits=q?searchHits(q):[{kind:'Действие',label:'Новый чат',detail:'Выбрать контакт и отправителя',run:()=>startChat()},...scoped().map(t=>({kind:'Чат',label:esc(titleOf(t)),detail:esc(idn(t.idn).name),run:()=>jump(t.id)}))];
  $('#hits').innerHTML=hits.map((h,k)=>`<button class="choice" data-act="hit" data-i="${k}"><small>${h.kind}</small><span><b>${h.label}</b><small>${h.detail}</small></span></button>`).join('')||'<p>Совпадений нет</p>';
 }
 function findAll(){
@@ -637,11 +872,11 @@ function bottom(){
 function sectionView(){
  const ts=scoped(),key=S.view;
  const title=key==='feed'?'Моя лента':NAV.find(n=>n[0]===key)?.[1];
- const item=(t,text,action='jump',extra='')=>`<button class="choice" data-act="${action}" data-id="${t.id}" ${extra}>${ava(t.c)}<span><b>${esc(CONTACTS[t.c].n)}</b><small>${esc(text)}</small></span>${srcTag(t.idn)}</button>`;
+ const item=(t,text,action='jump',extra='')=>`<button class="choice" data-act="${action}" data-id="${t.id}" ${extra}>${ava(t.c)}<span><b>${esc(titleOf(t))}</b><small>${esc(text)}</small></span>${srcTag(t.idn)}</button>`;
  let body='';
  for(const t of ts){
  if(key==='groups'&&t.group)body+=item(t,lastMsg(t).text);
- if(key==='calls'&&t.id==='t1')body+=item(t,'Входящий · 09:00 · 3 мин');
+ if(key==='calls'&&(t.lastCall||t.id==='t1'))body+=item(t,t.lastCall?'Демо · '+t.lastCall:'Входящий · 09:00 · 3 мин',t.blocked?'jump':'call');
  if(key==='fav')for(const x of t.msgs.filter(x=>x.saved))body+=item(t,x.text,'savedjump',`data-v="${x.id}"`);
  if(key==='cloud')for(const a of assets(t).filter(a=>a.type==='files'))body+=item(t,a.title,'files');
  if(key==='feed'&&(t.group||t.id==='t1'))body+=`<article class="card"><small>${esc(idn(t.idn).name)} · ${t.group?'Сообщество':'Подписка'}</small><h2>${t.group?'Клуб путешествий':'Северный маршрут'}</h2><div class="scene ${t.group?'dusk':''}"></div><p>${t.group?'Выбираем место для следующей встречи.':'Собрали фотографии и карту путешествия в одном месте.'}</p>${item(t,'Открыть обсуждение')}</article>`;
@@ -657,7 +892,7 @@ function searchHits(query){
   const cut=(s,n)=>{n=n||64;s=String(s||'');return s.length>n?s.slice(0,n-1)+'…':s;};
   const hit=(kind,label,detail,run)=>out.push({kind,label:esc(label),detail:esc(detail),run});
   const ts=S.threads.filter(t=>inScope(t));
-  const nameOf=t=>CONTACTS[t.c]?CONTACTS[t.c].n:(t.title||'Диалог');
+  const nameOf=t=>CONTACTS[t.c]?titleOf(t):(t.title||'Диалог');
   const idnOf=t=>{const i=idn(t.idn);return i?i.name:'—';};
 
   const ACTS=[
@@ -672,6 +907,8 @@ function searchHits(query){
     ['fav','Избранное','избранное закладки сохранённое fav favorites']
   ];
   ACTS.forEach(a=>{if(has(a[1],a[2]))hit('Действие',a[1],'Перейти в раздел',()=>go(a[0]));});
+  if(has('Добавить контакт','приглашение сканировать qr @имя'))hit('Действие','Добавить контакт','По @имени или ссылке',()=>exchange());
+  if(has('Поделиться контактом','мой qr ссылка приглашение'))hit('Действие','Поделиться контактом','Мой QR-код и ссылка',()=>exchange('share'));
   if(has('Новый чат','начать чат написать создать сообщение new chat start'))
     hit('Действие','Новый чат','Начать переписку от текущей личности',()=>startChat());
 
@@ -691,9 +928,9 @@ function searchHits(query){
     const c=CONTACTS[t.c];if(!c||t.group)return;
     const key=t.c+'|'+t.idn;
     if(seen[key])return;
-    if(!has(c.n,t.c))return;
+    if(!has(titleOf(t),t.c))return;
     seen[key]=1;
-    hit('Контакт',c.n,'Личность: '+idnOf(t),()=>jump(t.id));
+    hit('Контакт',titleOf(t),'Личность: '+idnOf(t),()=>jump(t.id));
   });
 
   ts.forEach(t=>{
@@ -749,13 +986,17 @@ function infoPanel(t){
   }
   return `<aside class="info-panel">
 <header class="info-head"><h2>Информация</h2><button data-act="closeinfo" aria-label="Закрыть">×</button></header>
-<div class="info-user">${ava(t.c)}<div><div class="info-name">${esc(CONTACTS[t.c].n)}</div>${srcTag(t.idn)}</div></div>
-<div class="info-actions"><button data-act="mute">${t.muted?'Включить уведомления':'Отключить уведомления'}</button><button data-act="pin">${t.pinned?'Открепить чат':'Закрепить чат'}</button></div>
+<div class="info-user">${ava(t.c)}<div><div class="info-name">${esc(titleOf(t))}</div>${srcTag(t.idn)}</div></div>
+<div class="info-actions">
+${t.group?'':chatAction(t,'p2p','Связь P2P · '+directState(t))+chatAction(t,'sharecontact','Поделиться контактом')}
+${chatAction(t,'communication','Настройки общения')}
+<button data-act="mute">${t.muted?'Включить уведомления'+(t.muteLabel?' · '+t.muteLabel:''):'Отключить уведомления'}</button><button data-act="pin">${t.pinned?'Открепить чат':'Закрепить чат'}</button></div>
 <nav class="info-tabs">${tabs.map(([v,l])=>`<button data-act="infotab" data-v="${v}"${v===tab?' class="active" aria-selected="true"':''}>${l}</button>`).join('')}</nav>
 <div class="info-body">${body}</div><details><summary>Конфиденциальность</summary><p>Переписка и черновики принадлежат личности «${esc(idn(t.idn).name)}». Выбор другой личности открывает отдельный диалог.</p></details>
 </aside>`;
 }
 const railPaths={
+ addContact:'M15 20v-1a6 6 0 0 0-12 0v1M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM19 7v6m-3-3h6',
  find:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6',
  music:'M9 17V6l12-3v12M9 10l12-3M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0Zm12-3a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
  video:'M3 5h18v14H3ZM10 9l5 3-5 3Z',
@@ -791,22 +1032,23 @@ function listView(){
     return `<li><button class="row ${t.unread?'unread':''}" data-act="open" data-id="${t.id}" aria-current="${S.sel===t.id}">
       ${ava(t.c)}${lm.album?'<span class="scene mini"></span>':''}
       <span class="row-main">
-        <span class="row-top"><span class="row-name">${esc(c.n)}</span><span class="row-time">${esc(lm.time)}</span></span>
+        <span class="row-top"><span class="row-name">${esc(titleOf(t))}</span><span class="row-time">${esc(lm.time)}</span></span>
         <span class="row-prev">${t.draft?`<span class="draft">Черновик: ${esc(t.draft)}</span>`:(lm.out?'Вы: ':'')+esc(lm.text)}</span>
         <span class="row-meta">${S.count>1?srcTag(t.idn):''}${t.muted?'<span class="pin">🔕</span>':''}${t.pinned?'<span class="pin">📌</span>':''}</span>
       </span>
       <span class="row-end">${t.unread?`<span class="badge ${t.muted?'mute':''}">${t.unread}</span>`:`<span class="row-time">${lm.out?(({error:'⚠',sending:'◷',sent:'✓',delivered:'✓✓',read:'✓✓'}[lm.state]||'')):''}</span>`}</span>
-    </button><button class="row-menu" data-act="threadmenu" data-id="${t.id}" aria-haspopup="menu" aria-label="Действия · ${esc(c.n)} · ${esc(idn(t.idn).name)}">⋯</button></li>`;}).join('')}</ul>`;
+    </button><button class="row-menu" data-act="threadmenu" data-id="${t.id}" aria-haspopup="menu" aria-label="Действия · ${esc(titleOf(t))} · ${esc(idn(t.idn).name)}">⋯</button></li>`;}).join('')}</ul>`;
   const err=S.sim==='error'&&inScope({idn:'c'})?`<div class="banner error"><span aria-hidden="true">⚠</span><span class="grow"><b>Сессия «Проект» истекла.</b> Обновите доступ для отправки сообщений.</span><button class="btn" data-act="retry">Обновить</button></div>`:'';
   const iso=S.filter==='isolated'?`<div class="banner info"><span aria-hidden="true">🔒</span><span class="grow">Показаны только чаты и результаты поиска этой личности.</span><button class="btn" data-act="isopick">Сменить</button></div>`:'';
   return `<section class="col list-col" aria-label="Список чатов">
     <header class="head">
-      <div class="head-row">${brand()}<h2>Чаты</h2>${scopeSelector()}<button class="icon-btn" data-act="find" aria-label="Общий поиск">${railIcon('find')}</button><button class="icon-btn" data-act="newchat" aria-label="Новый чат" title="Контакты">＋</button></div>
+      <div class="head-row">${brand()}<h2>Чаты</h2>${scopeSelector()}<button class="icon-btn" data-act="find" aria-label="Общий поиск">${railIcon('find')}</button><button class="icon-btn" data-act="newchat" aria-label="Добавить контакт или поделиться" title="Добавить контакт или поделиться">${railIcon('addContact')}</button></div>
       <label class="search">${railIcon('find')}<input id="q" type="search" placeholder="Найти в чатах" value="${esc(S.q)}" aria-label="Поиск"></label>
 
     </header>
     <div class="tabs" role="tablist">${[['all','Все'],['personal','Личные'],['groups','Группы'],['unread','Непрочитанные']].map(([k,l])=>`<button class="tab" role="tab" tabindex="${S.type===k||S.type==='archive'&&k==='all'?0:-1}" data-act="type" data-v="${k}" aria-selected="${S.type===k}">${l}</button>`).join('')}</div>
     ${scoped().some(t=>t.archive)||S.type==='archive'?`<button class="archive" data-act="type" data-v="${S.type==='archive'?'all':'archive'}">${S.type==='archive'?'← К чатам':'Архив · '+scoped().filter(t=>t.archive).length}</button>`:''}
+    ${folderNames().length?`<select class="inp folder" id="folder" aria-label="Папка чатов"><option value="">Все папки</option>${options(folderNames(),S.folder)}</select>`:''}
     ${err}${iso}<div class="scroll">${body}</div></section>`;
 }
 function threadView(){
@@ -816,9 +1058,11 @@ function threadView(){
   const c=CONTACTS[t.c],i=idn(t.idn);
   const canSwitch=!t.group&&scoped().some(x=>x.c===t.c&&x.id!==t.id);
   const banner=(t.idn==='c'&&S.sim==='error')?`<div class="banner error"><span aria-hidden="true">⚠</span><span class="grow">Сертификат сессии истёк. Отправка недоступна.</span><button class="btn" data-act="renew">Обновить доступ</button></div>`:'';
-  const msgs=`<div class="msgs" id="msgs"><div class="day">${["Вчера","Пн"].includes(t.msgs[0].time)?t.msgs[0].time:"Сегодня"}</div>${t.msgs.map((x,k)=>`
+  const msgs=!t.msgs.length?`<div class="msgs" id="msgs"><div class="empty">
+ ${t.pending?'Запрос отправлен. Ожидаем ответа.<button class="btn" data-act="accepted">Имитировать принятие</button><button class="btn" data-act="cancelRequest">Отменить запрос</button>':'Нет сообщений'}
+ </div></div>`:`<div class="msgs" id="msgs"><div class="day">${["Вчера","Пн"].includes(t.msgs[0].time)?t.msgs[0].time:"Сегодня"}</div>${t.msgs.map((x,k)=>`
      <div id="msg-${x.id}" class="msg ${k&&t.msgs[k-1].out===x.out?'joined':''} ${x.out?'out':''} ${x.state==='error'?'err':''}">
-       <div class="msg-src">${x.out?'':`<i class="ava sm" style="--tone:${c.t}">${c.n[0]}</i>`}<span>${x.out?(S.count>1?esc(i.name):'Вы'):esc(c.n)}</span></div>
+       <div class="msg-src">${x.out?'':`<i class="ava sm" style="--tone:${c.t}">${c.n[0]}</i>`}<span>${x.out?(S.count>1?esc(i.name):'Вы'):esc(titleOf(t))}</span></div>
        <div class="bub">${x.album?'<div class="album"><button aria-label="Закат у озера" class="scene" data-act="asset" data-i="0"></button><button aria-label="Северный перевал" class="scene dusk" data-act="asset" data-i="1"></button></div>':''}${x.quote?`<div class="quote">${esc(x.quote)}</div>`:''}${esc(x.text)}</div>
        ${x.react?`<button class="react" data-act="react" data-id="${x.id}">${esc(x.react)}</button>`:''}
        <div class="msg-meta"><span>${esc(x.time)}</span>${x.out?`<span class="status ${x.state==='error'?'st-err':x.state==='read'?'st-read':''}">${ST[x.state]}${x.state==='read'||x.state==='delivered'?' ✓✓':x.state==='error'?' ⚠':''}</span>`:''}${x.state==='error'?`<button class="more" data-act="resend" data-id="${x.id}">Повторить</button>`:''}${x.saved?'<span aria-label="В избранном">★</span>':''}<button class="msg-menu" data-act="msgmenu" aria-label="Действия с сообщением" aria-haspopup="menu" data-id="${x.id}">⋯</button></div>
@@ -826,11 +1070,13 @@ function threadView(){
   return `<section class="col thread-col" aria-label="Диалог">
     <header class="thread-head">
       <button class="icon-btn" data-act="back" aria-label="Назад">←</button>${ava(t.c)}
-      <button class="who" data-act="info" aria-label="Информация о диалоге"><b>${esc(c.n)} <span aria-hidden="true">›</span></b><small>${S.count>1?'Отправитель · '+esc(i.name):'Открыть профиль'}</small></button>
+      <button class="who" data-act="info" aria-label="Информация о диалоге"><b>${esc(titleOf(t))} <span aria-hidden="true">›</span></b><small>${S.count>1?'Отправитель · '+esc(i.name):'Открыть профиль'}</small></button>
 
+      ${t.blocked||t.pending?'':`<button class="icon-btn" aria-label="Позвонить" title="Позвонить" data-act="call" data-id="${t.id}">${railIcon('calls')}</button>`}
       <button class="icon-btn" data-act="threadmenu" aria-label="Действия с диалогом">⋯</button>
     </header>${banner}${msgs}
-    <div class="composer" ${banner?'inert':''}>
+    ${t.blocked?chatAction(t,'block','Разблокировать контакт'):''}
+    <div class="composer" ${t.blocked||t.pending?'hidden':''} ${banner?'inert':''}>
       <div class="compose-row">${S.count>1?`<button class="ava" style="--tone:${i.tone}" title="${canSwitch?'Сменить отправителя':i.name}"  aria-label="Отправитель · ${i.name}" data-act="sender" ${canSwitch?'aria-haspopup="dialog"':'disabled'}>${i.short}</button>`:''}<textarea id="input" rows="1" placeholder="Сообщение…" aria-label="Текст сообщения">${esc(t.draft||'')}</textarea><button class="send" data-act="send" aria-label="Отправить">➤</button></div>
     </div></section>`;
 }
@@ -849,16 +1095,21 @@ const SET=[
  {s:'data',t:'Хранить историю локально',n:'История не копируется между личностями',k:'история данные storage historial',type:'sw',v:true,d:'Объединение показывает только представление. Ключи, базы и черновики остаются раздельными.'},
  {s:'net',t:'Экономить трафик',n:'Сжимать медиа и не грузить превью',k:'трафик economy trafico ahorro',type:'sw',v:false},
  {s:'privacy',t:'Запретить снимки и запись защищённых экранов',n:'На Android защищает экраны с паролями и кодами восстановления.',k:'скриншот снимок захват экрана screenshot capture',type:'sw',v:false},
- {s:'profile',t:'Рабочее пространство',n:'Какие личности показывать вместе',k:'объединить изоляция профили workspace',type:'workspace'}
+ {s:'profile',t:'Рабочее пространство',n:'Какие личности показывать вместе',k:'объединить изоляция профили workspace',type:'workspace'},
+ {s:'privacy',t:'Политика P2P',n:'Прямые соединения на этом устройстве',k:'p2p связь напрямую реле',type:'policy'}
 ];
 const ADV=[
  {g:'Поиск и сети',items:[['Поиск DHT','Распределённый поиск узлов и контактов','dht поиск distributed busqueda','sw',true,'Больше запросов — выше расход трафика и заметность в сети.'],['Поиск Nostr','Реле для профилей и объявлений','nostr реле relay retransmisor','sw',false,'Отключение снижает охват, но уменьшает утечку метаданных.'],['Поиск в локальной сети','Искать устройства в этой сети','lan сеть','sw',true,''],['Имя сети','Общее имя для поиска узлов','network red','inp','veil-main',''],['Ключ сети','Оставьте пустым для общей сети','network key clave red','inp','','Используйте только вымышленный ключ в макете.']]},
- {g:'Маршрутизация',items:[['Маршруты','Порядок обхода: прямой, узел, резерв','routes маршруты rutas','sel','Автоматически',''],['VPN','Системный туннель','vpn вирпн','sw',false,'Включение может разорвать текущие сессии.'],['SOCKS5','Локальный прокси','socks прокси proxy','inp','127.0.0.1:9050','Прокси видит адреса узлов, но не содержимое сообщений.'],['P2P','Прямые соединения между узлами','p2p пиринг','sw',true,'Отключение ухудшает доставку в офлайне.']]},
+ {g:'Маршрутизация',items:[['Маршруты','Порядок обхода: прямой, узел, резерв','routes маршруты rutas','sel','Автоматически',''],['VPN','Системный туннель','vpn вирпн','sw',false,'Включение может разорвать текущие сессии.'],['SOCKS5','Локальный прокси','socks прокси proxy','inp','127.0.0.1:9050','Прокси видит адреса узлов, но не содержимое сообщений.'],['Анонимная маршрутизация','Отключает P2P для этой личности','onion анонимность','anonymous',false,'']]},
  {g:'Обслуживание и доступ',items:[['Обслуживание сети','Узел помогает пересылать чужой трафик','relay обслуживание сети','sw',false,'Расход трафика и энергии выше; приватность собеседников не меняется.'],['Доказательство работы','Сложность 18 бит','pow работа сложность','sel','Средняя',''],['API','Локальный интерфейс для интеграций','api интерфейс','sw',false,'Открывает доступ приложениям на этом устройстве.'],['Сертификаты','Срок действия до 12.03.2027','certificates сертификаты certificados','btn','Проверить',''],['Уплотнение','Сжатие журнала событий группы','compaction уплотнение сжатие','sw',true,''],['Диагностика','Журнал без идентификаторов личностей','diagnostics диагностика diagnostico','btn','Открыть','']]}
 ];
 const SECS=[['profile','Профиль'],['notif','Уведомления'],['privacy','Приватность'],['chats','Чаты'],['look','Оформление'],['data','Данные'],['net','Сеть и узлы'],['adv','Расширенные'],['help','Помощь']];
 function matchQ(k,q){return !q||k.toLowerCase().includes(q.toLowerCase());}
 function setRow(it,idx){
+  if(it.type==='policy')return `<div class="preferences">
+ <label>Политика P2P<select id="policy" class="inp">${Object.entries(policies).map(([v,l])=>`<option value="${v}" ${policy===v?'selected':''}>${l}</option>`).join('')}</select></label>
+ <small>Для всего устройства. Разрешение для отдельного контакта меняется в меню чата. При прямой связи собеседник может узнать ваш IP-адрес.</small>
+ <details><summary>Настроить для контактов</summary>${scoped().filter(t=>!t.group).map(t=>chatAction(t,'p2p',esc(titleOf(t))+' · '+idn(t.idn).name+' · '+directState(t))).join('')}</details></div>`;
   if(it.type==='workspace'){
     const names=IDENTITIES.filter(x=>inScope({idn:x.id})).map(x=>x.name).join(', ');
     return `<div class="set-row"><div class="txt"><b>Рабочее пространство</b><small>${S.filter==='isolated'?'Изолирована · ':''}${names}</small></div>${S.count>1?'<button class="btn" data-act="pick">Настроить</button>':''}</div>`;
@@ -881,7 +1132,8 @@ function advBlock(groups,openAll,showOwner=true){
   return `<section class="card"><h3>Расширенные настройки</h3>${showOwner?'<div class="preferences">'+ownerSelector()+'</div>':''}
    ${groups.map(g=>`<details class="adv" ${openAll?'open':''}><summary>${esc(g.g)}<span class="pill" style="margin-left:auto">${g.items.length}</span></summary>
      ${g.items.map(it=>`<div class="set-row"><div class="txt"><b>${esc(it[0])}</b><small>${esc(it[1])}</small>${it[5]?`<div class="details" style="padding:6px 0 0">${esc(it[5])}</div>`:''}</div>
-       ${it[3]==='sw'?`<span class="sw-wrap"><button class="sw" role="switch" aria-checked="${it[4]}" data-act="advsw" aria-label="${esc(it[0])}"></button></span>`
+       ${it[3]==='anonymous'?`<button class="sw" role="switch" aria-label="Анонимная маршрутизация" aria-checked="${anonymous.has(networkOwner())}" data-act="anonymous"></button>`
+        :it[3]==='sw'?`<span class="sw-wrap"><button class="sw" role="switch" aria-checked="${it[4]}" data-act="advsw" aria-label="${esc(it[0])}"></button></span>`
         :it[3]==='sel'?`<select class="inp" aria-label="${esc(it[0])}">${(it[0]==='Маршруты'?['Автоматически','Выкл']:['Низкая','Средняя','Высокая','Выкл']).map(v=>`<option ${it[4]===v?'selected':''}>${v}</option>`).join('')}</select>`
         :it[3]==='inp'?`<input class="inp" type="${it[0]==='Ключ сети'?'password':'text'}" autocomplete="off" value="${esc(it[4])}" aria-label="${esc(it[0])}">`
         :`<button class="btn" data-act="inspect" data-v="${esc(it[0])}">${esc(it[4])}</button>`}</div>`).join('')}</details>`).join('')}</section>`;
@@ -973,7 +1225,7 @@ function updateStatus(t,msg,state){
   if(mark&&lastMsg(t)===msg)mark.textContent=state==='sent'?'✓':'✓✓';
 }
 function sendMessage(){
-  const t=thread(S.sel);if(!inScope(t)||S.sim==='loading'||(S.sim==='error'&&t.idn==='c'))return;
+  const t=thread(S.sel);if(!inScope(t)||t.pending||t.blocked||S.sim==='loading'||(S.sim==='error'&&t.idn==='c'))return;
   const inp=$('#input'),text=(inp?inp.value:'').trim();
   if(!text){toast('Введите текст');return;}
   const ownerId=t.idn;
@@ -1031,6 +1283,7 @@ document.addEventListener('click',e=>{
   closeMenu();
   const popup=$('#popup'),t=thread(S.sel);
   if(S.locked&&a!=='unlock')return;
+  if(a==='copycontact'){copyContact(b);return}
   if(a==='example'){fillExample();return}
   if(popup.open&&b.closest('dialog')&&!['apply','solo'].includes(a))popup.close();
   switch(a){
@@ -1046,7 +1299,25 @@ document.addEventListener('click',e=>{
     case 'removePeer':changePeer(id,true);break;
     case 'find':findAll();break;
     case 'hit':hits[i]?.run();break;
-    case 'newchat':startChat();break;
+    case 'newchat':exchange();break;
+    case 'contacts':startChat();break;
+    case 'sharecontact':shareContact(thread(id));break;
+    case 'communication':communication(thread(id));break;
+    case 'markread':thread(id).unread=0;render();break;
+    case 'block':case 'clearChat':case 'deleteChat':confirmChat(thread(id),a);break;
+    case 'p2p':chooseP2P(thread(id));break;
+    case 'p2pset':{
+      const target=thread(id);if(!inScope(target)||target.group||target.pending||target.blocked||anonymous.has(target.idn))break;
+      target.p2p=v;render();toast('Связь P2P · '+directState(target));break;
+    }
+    case 'policy':goSetting('privacy','P2P');break;
+    case 'anonymous':{
+      const who=networkOwner();
+      if(anonymous.has(who))anonymous.delete(who);else anonymous.add(who);
+      render();break;
+    }
+    case 'accepted':t.pending=false;render();$('#input')?.focus();break;
+    case 'cancelRequest':S.threads=S.threads.filter(x=>x!==t);S.sel=null;S.pane='list';S.info=false;render();break;
     case 'jump':jump(id);break;
     case 'sender':if(!t.group&&scoped().some(x=>x.c===t.c&&x.id!==t.id))startChat(t.c);else toast('Отправитель этого чата · '+idn(t.idn).name);break;
     case 'solo':modal('Изолировать личность',IDENTITIES.slice(0,S.count).map(x=>`<button class="choice" data-act="isoset" data-v="${x.id}">${srcTag(x.id)}</button>`).join(''));break;
@@ -1063,7 +1334,15 @@ document.addEventListener('click',e=>{
       const file=assets(t)[i];if(!file)break;
       modal(file.title,file.type==='media'?`<div class="scene ${i==='1'?'dusk':''}"></div>`:file.url?`<a href="${esc(file.url)}" target="_blank" rel="noopener noreferrer">${esc(file.url)}</a>`:'<p>Пример вложения. В макете нет содержимого файла.</p>');break;
     }
-    case 'pin':case 'mute':case 'archive':{
+    case 'call':callOptions(thread(id));break;
+    case 'demoCall':{
+      const target=thread(id);if(!inScope(target)||target.blocked||target.pending)break;
+      target.lastCall=callModes[v];
+      modal(target.lastCall,`<div class="preferences">${chatContext(target)}<p>Демонстрация звонка. Данные не передаются.</p><button class="btn danger" data-act="dismiss">Завершить</button></div>`);
+      break;
+    }
+    case 'mute':muteOptions(id?thread(id):t);break;
+    case 'pin':case 'archive':{
       const target=id?thread(id):t;if(!inScope(target))break;
       const field={pin:'pinned',mute:'muted',archive:'archive'}[a];
       target[field]=!target[field];
@@ -1117,6 +1396,8 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',e=>{
   const el=e.target;
+ if(el.id==='folder'){S.folder=el.value;render();return}
+ if(el.id==='policy'){policy=el.value;render();return}
  if(el.closest('.adv')&&el.classList.contains('inp')){
  const field=advanced().flatMap(g=>g.items).find(x=>x[0]===el.getAttribute('aria-label'));if(field)field[4]=el.value;return;
  }
@@ -1332,7 +1613,8 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('[data-sim]');if(!b||S.locked)return;
   closeMenu();const k=b.dataset.sim;
   if(k==='incoming'){
-    const t=scoped().find(x=>x.idn==='b'&&x.c==='jasen')||scoped()[0];
+    const available=scoped().filter(x=>!x.pending&&!x.blocked);
+    const t=available.find(x=>x.idn==='b'&&x.c==='jasen')||available[0];
     if(!t)return;
     t.msgs.push(m(false,'Новое сообщение в личный канал.','сейчас'));t.unread++;t.order=++seq;
     if(S.view==='chats'&&S.sel===t.id&&(!isPhone()||S.pane==='thread'))t.unread=0;
@@ -1345,7 +1627,7 @@ document.addEventListener('click',e=>{
     setTimeout(()=>openThread(target.id),120);
     setTimeout(()=>{S.locked=false;S.openToken++;render();toast('Устаревший переход отменён при блокировке',true);},900);return;
   }
-  if(k==='reset'){peerLists.clear();settingsByOwner.clear();netOwner=null;S.peersOpen=false;S.type='all';S.failNext=false;idn('c').online=true;S.openToken++;S.info=false;S.view='chats';S.threads=baseThreads();S.sim='normal';S.filter='all';S.q='';S.sel='t1';S.pane='list';S.locked=false;render();toast('Макетные данные восстановлены');return;}
+  if(k==='reset'){anonymous.clear();policy='contacts';S.folder='';peerLists.clear();settingsByOwner.clear();netOwner=null;S.peersOpen=false;S.type='all';S.failNext=false;idn('c').online=true;S.openToken++;S.info=false;S.view='chats';S.threads=baseThreads();S.sim='normal';S.filter='all';S.q='';S.sel='t1';S.pane='list';S.locked=false;render();toast('Макетные данные восстановлены');return;}
   idn('c').online=k!=='error';S.sim=k;render();
 });
 systemDark.addEventListener('change',()=>{if(currentTheme==='system')applyTheme()});
