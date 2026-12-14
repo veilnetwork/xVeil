@@ -2622,7 +2622,10 @@ class RealVeilStack {
                 publicKey: _deviceSigningPublicKey,
                 lib: lib,
               ),
-      nowUnix: nowUnix ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      nowUnix: nowUnix ??
+          (_disposing || identityDir == null || _deviceSigningPublicKey == null
+              ? DateTime.now().millisecondsSinceEpoch ~/ 1000
+              : EmbeddedNode.localCertificateUnix(lib: lib)),
       requiresVerifiedTime: requiresVerifiedTime,
       verifiedTime: verifiedTime,
       verifyCurrentDocument: _deviceSigningPublicKey == null

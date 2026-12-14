@@ -3110,6 +3110,11 @@ class EmbeddedNode {
     }
   }
 
+  static int localCertificateUnix({DynamicLibrary? lib}) =>
+      (lib ?? _veilLib()).lookupFunction<Uint64 Function(), int Function()>(
+        'veil_local_certificate_unix',
+      )();
+
   /// Diagnostic calendar metadata from the verified local document. This
   /// never replaces the native authorization check used for live operations.
   static DeviceDelegationCalendarWindow localDelegationCalendarWindow({
