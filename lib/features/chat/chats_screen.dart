@@ -21,8 +21,11 @@ import '../../l10n/app_localizations.dart';
 import '../../state/app_controller.dart';
 import '../../state/messaging.dart';
 import '../../state/nickname_peers.dart';
+import '../../state/unified_inbox.dart';
+import '../../state/screen_lock_controller.dart';
 import 'chat_actions.dart';
 import 'chat_search.dart';
+import 'unified_inbox_open.dart';
 import 'message_markdown.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/folder_panel_controller.dart';
@@ -291,6 +294,20 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
                     ref.watch(groupListProvider).value ?? const [],
                     scheme,
                   )
+                : (ref.watch(unifiedInboxEnabledProvider) && folder == null)
+                // Several unlocked identities in all-online mode: one list, each
+                // row tagged with its owner. A selected folder is an
+                // active-identity, peer-based concept, so it keeps the existing
+                // single-identity list rather than being applied across owners.
+                ? ref.watch(screenLockProvider.select((s) => s.locked))
+                      ? const SizedBox.shrink()
+                      : _UnifiedInboxBody(
+                          key: ObjectKey(ref.watch(sessionProvider)),
+                          l: l,
+                          groups:
+                              ref.watch(groupListProvider).value ?? const [],
+                          onStart: () => showAddContactSheet(context, ref),
+                        )
                 : convos.when(
                     loading: () =>
                         const Center(child: CircularProgressIndicator()),
@@ -709,7 +726,8 @@ class HomeNavigationDrawer extends ConsumerWidget {
                 l.settingsLockNow,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
-              onTap: () => ref.read(appControllerProvider.notifier).lockFromUi(),
+              onTap: () =>
+                  ref.read(appControllerProvider.notifier).lockFromUi(),
             ),
           ],
         ),
@@ -929,9 +947,203 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
+/// The owning identity's name on a unified row. Without it two rows for the
+/// same peer are indistinguishable, and the user cannot tell which of their
+/// identities a conversation belongs to.
+class _IdentityTag extends StatelessWidget {
+  const _IdentityTag({required this.label});
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: scheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 11, color: scheme.onSecondaryContainer),
+      ),
+    );
+  }
+}
+
+/// All / per-identity filter, with unread counts so a buried identity's waiting
+/// messages are visible without selecting it.
+class _UnifiedFilterBar extends ConsumerWidget {
+  const _UnifiedFilterBar({
+    required this.labels,
+    required this.selected,
+    required this.unread,
+    required this.totalUnread,
+  });
+
+  final List<String> labels;
+  final String? selected;
+  final Map<String, int> unread;
+  final int totalUnread;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = AppL10n.of(context);
+    void select(String? label) =>
+        ref.read(unifiedInboxFilterProvider.notifier).state = label;
+    Widget chip(String? value, String text, int count) => Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        key: ValueKey(('inbox-filter', value)),
+        label: Text(count > 0 ? '$text · $count' : text),
+        selected: selected == value,
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.padded,
+        onSelected: (_) => select(value),
+      ),
+    );
+    return SizedBox(
+      height: 56,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        children: [
+          chip(null, l.chatsFolderAll, totalUnread),
+          for (final label in labels) chip(label, label, unread[label] ?? 0),
+        ],
+      ),
+    );
+  }
+}
+
+/// One recency-ordered inbox across every unlocked identity.
+class _UnifiedInboxBody extends ConsumerWidget {
+  const _UnifiedInboxBody({
+    super.key,
+    required this.l,
+    required this.groups,
+    required this.onStart,
+  });
+
+  final AppL10n l;
+  final List<GroupListEntry> groups;
+  final VoidCallback onStart;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final labels = ref.watch(unifiedInboxIdentitiesProvider);
+    final active = ref.watch(activeIdentityProvider);
+    var filter = ref.watch(unifiedInboxFilterProvider);
+    // An identity that left the session must not keep the list filtered to
+    // nothing.
+    if (filter != null && !labels.contains(filter)) filter = null;
+    return ref
+        .watch(unifiedInboxProvider)
+        .when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (e, st) =>
+              AsyncErrorView(error: e, stack: st, where: 'unified-chats'),
+          data: (all) {
+            if (all.isEmpty && groups.isEmpty) {
+              return _EmptyState(l: l, onStart: onStart);
+            }
+            final entries = filterUnifiedInbox(all, filter);
+            // Group chats are served by the ACTIVE identity's group service and
+            // keep routing to it, so they only appear while it is in scope.
+            final scopedGroups = (filter == null || filter == active)
+                ? groups
+                : const <GroupListEntry>[];
+            final live = entries
+                .where((e) => !e.archived)
+                .toList(growable: false);
+            final archived = entries
+                .where((e) => e.archived)
+                .toList(growable: false);
+            Widget row(UnifiedInboxEntry e) => _ConversationTile(
+              key: ValueKey('unified-row-${e.key}'),
+              conversation: e.conversation,
+              identityLabel: e.identityLabel,
+              savedSelf: e.savedSelf,
+              onOpen: () => openUnifiedInboxEntry(context, ref, e),
+            );
+            // Keep only indices until a row enters the viewport.
+            final rows =
+                <({int time, bool pinned, int index, bool group})>[
+                  for (final (i, e) in live.indexed)
+                    (
+                      time: e.sortMs,
+                      pinned: e.conversation.peer.pinned,
+                      index: i,
+                      group: false,
+                    ),
+                  for (final (i, g) in scopedGroups.indexed)
+                    (time: g.lastTs, pinned: false, index: i, group: true),
+                ]..sort((a, b) {
+                  if (a.pinned != b.pinned) return a.pinned ? -1 : 1;
+                  if (a.time != b.time) return b.time.compareTo(a.time);
+                  if (a.group != b.group) return a.group ? 1 : -1;
+                  return a.index.compareTo(b.index);
+                });
+            return Column(
+              children: [
+                _UnifiedFilterBar(
+                  labels: labels,
+                  selected: filter,
+                  unread: unifiedInboxUnreadByLabel(all),
+                  totalUnread: unifiedInboxUnread(all),
+                ),
+                Expanded(
+                  child: (rows.isEmpty && archived.isEmpty)
+                      ? Center(child: Text(l.chatsFolderEmpty))
+                      : ListView.separated(
+                          itemCount: rows.length + (archived.isEmpty ? 0 : 1),
+                          separatorBuilder: (_, _) =>
+                              const Divider(height: 1, indent: 72),
+                          itemBuilder: (_, index) {
+                            if (index == rows.length) {
+                              return ExpansionTile(
+                                leading: const Icon(Icons.archive_outlined),
+                                title: Text(
+                                  '${l.chatsArchiveSection} (${archived.length})',
+                                ),
+                                children: [for (final e in archived) row(e)],
+                              );
+                            }
+                            final r = rows[index];
+                            return r.group
+                                ? GroupTile(entry: scopedGroups[r.index])
+                                : row(live[r.index]);
+                          },
+                        ),
+                ),
+              ],
+            );
+          },
+        );
+  }
+}
+
 class _ConversationTile extends ConsumerWidget {
-  const _ConversationTile({required this.conversation});
+  const _ConversationTile({
+    super.key,
+    required this.conversation,
+    this.identityLabel,
+    this.savedSelf,
+    this.onOpen,
+  });
   final Conversation conversation;
+
+  /// Non-null for a unified-inbox row: the identity that OWNS this chat, which
+  /// is usually not the active one. Null keeps the exact single-identity row.
+  final String? identityLabel;
+
+  /// The owning identity's Saved Messages address (unified rows only).
+  final NodeId? savedSelf;
+
+  /// Owner-verified open (unified rows only).
+  final VoidCallback? onOpen;
 
   /// Long-press (touch) / right-click (desktop) → the SHARED conversation
   /// management sheet (rename / pin / mute / auto-delete / block / clear /
@@ -950,11 +1162,23 @@ class _ConversationTile extends ConsumerWidget {
         ? null
         : parseSpaceRecommendationMessage(last.body);
     final status = conversation.peer.status;
-    final self = ref
-        .watch(savedMessagesPeerProvider(ref.watch(messagingServiceProvider)))
-        .value;
+    final self = identityLabel != null
+        ? savedSelf
+        : ref
+              .watch(
+                savedMessagesPeerProvider(ref.watch(messagingServiceProvider)),
+              )
+              .value;
     final isSaved = conversation.peer.nodeId == self;
+    // The management sheet writes through the ACTIVE identity's storage, so it
+    // must not be offered for another identity's row.
+    final ownsRow =
+        identityLabel == null ||
+        identityLabel == ref.watch(activeIdentityProvider);
     final label = isSaved ? l.savedMessages : conversation.peer.label;
+    final fallback = isSaved
+        ? const Icon(Icons.bookmark_outline, size: 20)
+        : Text(label.isEmpty ? '?' : label.characters.first.toUpperCase());
     final notificationMode = conversation.peer.notificationModeAt(
       DateTime.now(),
     );
@@ -981,7 +1205,7 @@ class _ConversationTile extends ConsumerWidget {
           };
 
     return GestureDetector(
-      onSecondaryTap: () => _showActions(context, ref),
+      onSecondaryTap: ownsRow ? () => _showActions(context, ref) : null,
       // The actions for a conversation are behind a long press and a
       // right-click, with nothing on screen saying so — and a screen reader
       // announced the row as a plain tap target, so for its users the actions
@@ -989,14 +1213,16 @@ class _ConversationTile extends ConsumerWidget {
       // TalkBack read out for that gesture; the string for it was written and
       // never attached.
       child: Semantics(
-        onLongPressHint: AppL10n.of(context).chatMoreActions,
+        onLongPressHint: ownsRow ? AppL10n.of(context).chatMoreActions : null,
         child: ListTile(
-          leading: IdentityAvatar(
-            peerHex: isSaved ? '' : conversation.peer.nodeId.hex,
-            fallback: isSaved
-                ? const Icon(Icons.bookmark_outline, size: 20)
-                : Text(label.characters.first.toUpperCase()),
-          ),
+          // IdentityAvatar asks the active service to refresh the peer photo.
+          // A foreign conversation must never initiate that request.
+          leading: ownsRow
+              ? IdentityAvatar(
+                  peerHex: isSaved ? '' : conversation.peer.nodeId.hex,
+                  fallback: fallback,
+                )
+              : CircleAvatar(radius: 24, child: fallback),
           title: Row(
             children: [
               if (conversation.peer.pinned)
@@ -1009,6 +1235,13 @@ class _ConversationTile extends ConsumerWidget {
                   ),
                 ),
               Flexible(child: Text(label, overflow: TextOverflow.ellipsis)),
+              if (identityLabel != null)
+                Flexible(
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: _IdentityTag(label: identityLabel!),
+                  ),
+                ),
               if (notificationMode != NotificationMuteMode.all)
                 Padding(
                   padding: const EdgeInsets.only(left: 4),
@@ -1065,8 +1298,10 @@ class _ConversationTile extends ConsumerWidget {
                         ),
                       )
                     : null),
-          onTap: () => context.push('/chat/${conversation.peer.nodeId.hex}'),
-          onLongPress: () => _showActions(context, ref),
+          onTap:
+              onOpen ??
+              () => context.push('/chat/${conversation.peer.nodeId.hex}'),
+          onLongPress: ownsRow ? () => _showActions(context, ref) : null,
         ),
       ),
     );

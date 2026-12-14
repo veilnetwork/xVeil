@@ -4567,6 +4567,25 @@ class AppL10nEs extends AppL10n {
   String get settingsAbout => 'Acerca de';
 
   @override
+  String chatSenderIdentity(String name) {
+    return 'Envías como · $name';
+  }
+
+  @override
+  String get settingsConnectionTitle => 'Conexión';
+
+  @override
+  String get settingsConnectionHint =>
+      'Estado de la red, búsqueda de nodos y rutas';
+
+  @override
+  String get settingsAdvanced => 'Avanzado';
+
+  @override
+  String get settingsAdvancedHint =>
+      'Detalles de la compilación y el informe para el soporte';
+
+  @override
   String get updateSectionTitle => 'Actualizaciones';
 
   @override

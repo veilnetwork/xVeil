@@ -296,8 +296,6 @@ class NetworkScreen extends ConsumerWidget {
           // is any way into. It is also the control the onboarding step promises
           // is here.
           const SharedSeedsSwitch(),
-          const RendezvousSettingsTile(),
-          const ServeDhtSwitch(),
           if (defaultTargetPlatform == TargetPlatform.android)
             const _MobileDiscoveryEconomySwitch(),
           const Divider(),
@@ -360,6 +358,7 @@ class NetworkScreen extends ConsumerWidget {
               );
             },
           ),
+          _advanced(l),
           // Lua extensions are not implemented. The row was a chevron that led
           // to a "coming later" snackbar, which reads as a feature that exists
           // and is merely switched off. The strings stay in the ARB files so
@@ -368,6 +367,23 @@ class NetworkScreen extends ConsumerWidget {
       ),
     );
   }
+
+  /// The technical tail: this network's name/key and whether the device serves
+  /// the DHT. Both are decided once and then left alone, and neither carries a
+  /// warning of its own — the credential, refusal and "no way in" cards above
+  /// stay outside, so collapsing hides clutter without hiding state. The
+  /// subtitle names what is inside using the rows' own strings, so it is
+  /// translated wherever they are.
+  Widget _advanced(AppL10n l) => ExpansionTile(
+    // Inside a ListView: a page-storage key keeps the open state when the row
+    // scrolls out of view and is built again.
+    key: const PageStorageKey<String>('network-advanced'),
+    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+    leading: const Icon(Icons.tune),
+    title: Text(l.settingsAdvanced),
+    subtitle: Text('${l.rendezvousTitle} · ${l.dhtServeTitle}'),
+    children: const [RendezvousSettingsTile(), ServeDhtSwitch()],
+  );
 }
 
 class _MobileDiscoveryEconomySwitch extends ConsumerStatefulWidget {

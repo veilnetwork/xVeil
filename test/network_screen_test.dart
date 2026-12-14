@@ -7,6 +7,7 @@ import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/features/network/network_screen.dart';
 import 'package:xveil/features/network/peers_screen.dart';
+import 'package:xveil/features/network/rendezvous_settings_tile.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/network_reconnect.dart';
 import 'package:xveil/state/providers.dart';
@@ -213,4 +214,51 @@ void main() {
     // merely switched off — so it is gone until there is something behind it.
     expect(find.byIcon(Icons.extension_outlined), findsNothing);
   });
+
+  testWidgets(
+    'technical options sit collapsed under Advanced, the rest stays out',
+    (tester) async {
+      await tester.pumpWidget(
+        _host(
+          const NodeStatus(phase: NodePhase.connected, peerCount: 1),
+          sessions: 1,
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l = AppL10n.of(tester.element(find.byType(NetworkScreen)));
+      final list = find.byType(Scrollable).first;
+
+      // The everyday control is still on the screen itself, not behind the tile.
+      await tester.scrollUntilVisible(
+        find.byType(SharedSeedsSwitch),
+        200,
+        scrollable: list,
+      );
+      expect(find.byType(SharedSeedsSwitch), findsOneWidget);
+
+      final advanced = find.byKey(
+        const PageStorageKey<String>('network-advanced'),
+      );
+      await tester.scrollUntilVisible(advanced, 200, scrollable: list);
+      expect(find.text(l.settingsAdvanced), findsOneWidget);
+      // The header says what is inside, in the same words the rows use.
+      expect(
+        find.text('${l.rendezvousTitle} · ${l.dhtServeTitle}'),
+        findsOneWidget,
+      );
+      expect(find.byType(RendezvousSettingsTile), findsNothing);
+      expect(find.byType(ServeDhtSwitch), findsNothing);
+
+      await tester.tap(find.text(l.settingsAdvanced));
+      await tester.pumpAndSettle();
+      expect(find.byType(RendezvousSettingsTile), findsOneWidget);
+      expect(find.byType(ServeDhtSwitch), findsOneWidget);
+
+      // And it closes again — the rows are hidden, not merely moved.
+      await tester.tap(find.text(l.settingsAdvanced));
+      await tester.pumpAndSettle();
+      expect(find.byType(RendezvousSettingsTile), findsNothing);
+      expect(find.byType(ServeDhtSwitch), findsNothing);
+    },
+  );
 }

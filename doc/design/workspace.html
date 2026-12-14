@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="ru" data-density="cozy" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>xVeil · единое пространство — визуальный прототип (этап 2)</title>
+<style>
+/* Единые токены: сетка, типографика, плотность, темы. Внешних ресурсов нет. */
+:root{
+  --scale:1; --r:12px; --dur:180ms; --ease:cubic-bezier(.2,.7,.3,1);
+  --font:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --accent:#3b6ef5; --accent-ink:#fff; --ok:#12a150; --warn:#b26a00; --err:#d13438;
+  --bg:#eef1f6; --surface:#fff; --surface-2:#f6f8fb; --line:#dde3ec; --ink:#16202e;
+  --muted:#5a6879; --muted-2:#8593a5; --focus:#1a56db; --shadow:0 1px 2px rgba(16,24,40,.06),0 8px 24px rgba(16,24,40,.08);
+  --bubble-in:#f1f4f9; --bubble-out:#dfe8ff;
+}
+:root[data-theme=dark]{
+  --bg:#0f141b; --surface:#161d26; --surface-2:#1c2531; --line:#2a3543; --ink:#e7edf5;
+  --muted:#9fb0c3; --muted-2:#7b8b9e; --accent:#6d9bff; --focus:#9dbcff;
+  --bubble-in:#212b38; --bubble-out:#26406e; --shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px rgba(0,0,0,.35);
+}
+:root[data-theme=amoled]{
+  --bg:#000; --surface:#000; --surface-2:#0b0f14; --line:#1e2733; --ink:#eef3fa;
+  --muted:#a3b3c6; --muted-2:#7e8ea1; --accent:#7aa2ff; --focus:#a9c4ff;
+  --bubble-in:#0d131a; --bubble-out:#152a4d; --shadow:none;
+}
+:root[data-density=cozy]{--row:74px;--pad:16px;--gap:12px;--fs:15px;--fs-sm:13px;--avatar:44px;--tap:44px;--thread-gap:12px}
+:root[data-density=compact]{--row:52px;--pad:10px;--gap:7px;--fs:14px;--fs-sm:12px;--avatar:32px;--tap:44px;--thread-gap:5px}
+:root[data-motion=off] *{transition:none!important;animation:none!important}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);font-size:14px;line-height:1.45;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:6px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* Стенд прототипа */
+.stand{max-width:1280px;margin:0 auto;padding:18px 18px 40px}
+.stand h1{font-size:19px;margin:0 0 2px}
+.stand .sub{color:var(--muted);font-size:13px;margin:0 0 14px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:12px;box-shadow:var(--shadow);margin-bottom:14px}
+.controls{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}
+.ctl{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;max-width:100%}
+.ctl>span{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.seg{display:inline-flex;flex-wrap:wrap;max-width:100%;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:2px;gap:2px}
+.seg button{min-height:32px;padding:0 10px;border:0;background:transparent;border-radius:8px;cursor:pointer;color:var(--muted);transition:background var(--dur) var(--ease),color var(--dur) var(--ease)}
+.seg button[aria-pressed=true]{background:var(--accent);color:var(--accent-ink)}
+.btn{min-height:34px;padding:0 12px;border-radius:9px;border:1px solid var(--line);background:var(--surface-2);cursor:pointer;transition:transform var(--dur) var(--ease),background var(--dur) var(--ease)}
+.btn:hover{background:var(--line)}
+.btn:active{transform:scale(.97)}
+.btn.primary{background:var(--accent);border-color:transparent;color:var(--accent-ink)}
+.btn.ghost{background:transparent}
+.btn.danger{color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,var(--line))}
+.hint{font-size:12px;color:var(--muted-2);margin-top:8px}
+
+/* Рамка устройства */
+.stage{display:flex;justify-content:center}
+.device{background:var(--surface);border:1px solid var(--line);border-radius:16px;overflow:hidden;box-shadow:var(--shadow);width:100%;max-width:1180px;height:720px;display:flex;flex-direction:column;font-size:calc(var(--fs) * var(--scale))}
+.device.phone{width:min(390px,100%);height:780px;border-radius:34px;border-width:8px;border-color:#0b0f14;--tap:48px}
+.app{flex:1;display:flex;min-height:0}
+
+/* Панель навигации (компьютер) */
+.rail{width:212px;flex:none;background:var(--surface-2);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:10px 8px;gap:2px;transition:width var(--dur) var(--ease)}
+.rail.collapsed{width:64px}
+.brand{display:flex;align-items:center;gap:10px;padding:8px 8px 12px}
+.logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(135deg,var(--accent),#9b6bff);flex:none;display:grid;place-items:center;color:#fff;font-weight:800}
+.brand b{font-size:calc(var(--fs) * var(--scale));white-space:nowrap}
+.rail.collapsed .lbl{display:none}
+.nav{display:flex;align-items:center;gap:10px;min-height:var(--tap);padding:0 10px;border:0;background:transparent;border-radius:10px;cursor:pointer;color:var(--muted);width:100%;text-align:left;transition:background var(--dur) var(--ease)}
+.nav:hover{background:var(--line)}
+.nav[aria-current=true]{background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent);font-weight:640}
+.nav .ico{width:22px;text-align:center;flex:none}
+.nav .cnt{margin-left:auto;font-size:var(--fs-sm);background:var(--accent);color:#fff;border-radius:20px;padding:1px 7px}
+.rail.collapsed .cnt{display:none}
+.rail-foot{margin-top:auto;display:flex;flex-direction:column;gap:4px}
+
+/* Колонки */
+.col{display:flex;flex-direction:column;min-width:0;min-height:0}
+.list-col{width:360px;flex:none;border-right:1px solid var(--line)}
+.thread-col{flex:1;background:var(--surface)}
+.head{padding:var(--pad);border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:var(--gap);background:var(--surface)}
+.head-row{display:flex;align-items:center;gap:8px}
+.head h2{margin:0;font-size:calc(var(--fs) * 1.15 * var(--scale));flex:1;min-width:0}
+.search{flex:1;min-height:var(--tap);display:flex;align-items:center;gap:8px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:0 10px}
+.search input{flex:1;border:0;background:transparent;outline:0;min-width:0}
+.chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{min-height:32px;padding:0 10px;border-radius:20px;border:1px solid var(--line);background:var(--surface-2);color:var(--muted);cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;transition:background var(--dur) var(--ease)}
+.chip[aria-pressed=true]{background:var(--accent);border-color:transparent;color:var(--accent-ink)}
+.chip .dot{width:8px;height:8px;border-radius:50%;background:var(--tone,var(--accent))}
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);padding:0 var(--pad);overflow-x:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tab{min-height:var(--tap);border:0;background:transparent;color:var(--muted);cursor:pointer;padding:0 10px;border-bottom:2px solid transparent;flex:none;white-space:nowrap}
+.tab[aria-selected=true]{color:var(--accent);border-bottom-color:var(--accent);font-weight:640}
+
+/* Список чатов */
+.scroll{flex:1;overflow-y:auto;overscroll-behavior:contain}
+.rows{list-style:none;margin:0;padding:6px}
+.row{display:flex;align-items:center;gap:var(--gap);width:100%;min-height:var(--row);padding:var(--pad);border:0;background:transparent;border-radius:10px;cursor:pointer;text-align:left;transition:background var(--dur) var(--ease)}
+.row:hover{background:var(--surface-2)}
+.row[aria-selected=true]{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.ava{width:var(--avatar);height:var(--avatar);border-radius:calc(var(--r) - 2px);flex:none;display:grid;place-items:center;color:#fff;font-weight:700;font-size:calc(var(--fs) * .92 * var(--scale));background:var(--tone,var(--accent));position:relative}
+.ava.sm{width:22px;height:22px;font-size:11px;border-radius:7px}
+.ava .pres{position:absolute;right:-2px;bottom:-2px;width:11px;height:11px;border-radius:50%;border:2px solid var(--surface);background:var(--ok)}
+.ava .pres.off{background:var(--muted-2)}
+.row-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.row-top{display:flex;align-items:baseline;gap:8px}
+.row-name{font-weight:640;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.row-time{font-size:var(--fs-sm);color:var(--muted-2);flex:none}
+.row-prev{font-size:var(--fs-sm);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row-prev .draft{color:var(--warn)}
+.row-meta{display:flex;align-items:center;gap:6px;margin-top:2px}
+.src{display:inline-flex;align-items:center;gap:5px;font-size:var(--fs-sm);color:var(--muted);background:var(--surface-2);border:1px solid var(--line);border-radius:20px;padding:1px 8px 1px 3px;max-width:100%}
+.src span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{min-width:20px;height:20px;border-radius:20px;background:var(--accent);color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;padding:0 6px;flex:none}
+.badge.mute{background:var(--muted-2)}
+.row-end{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex:none}
+.pin{color:var(--muted-2);font-size:12px}
+
+/* Диалог */
+.thread-head{display:flex;align-items:center;gap:var(--gap);padding:var(--pad);border-bottom:1px solid var(--line);min-height:64px}
+.thread-head .who{flex:1;min-width:0}
+.thread-head .who b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.thread-head .who small{color:var(--muted);font-size:var(--fs-sm);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.icon-btn{width:var(--tap);height:var(--tap);min-width:var(--tap);border-radius:10px;border:1px solid transparent;background:transparent;cursor:pointer;display:grid;place-items:center;color:var(--muted);transition:background var(--dur) var(--ease)}
+.icon-btn:hover{background:var(--surface-2);border-color:var(--line)}
+.msgs{flex:1;overflow-y:auto;padding:var(--pad);display:flex;flex-direction:column;gap:var(--thread-gap);background:var(--surface-2)}
+.day{align-self:center;font-size:var(--fs-sm);color:var(--muted);background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:2px 12px}
+.msg{max-width:min(74%,620px);display:flex;flex-direction:column;gap:4px}
+.msg.out{align-self:flex-end;align-items:flex-end}
+.msg .bub{background:var(--bubble-in);border:1px solid var(--line);border-radius:14px;padding:calc(var(--pad) * .7) var(--pad)}
+.msg.out .bub{background:var(--bubble-out);border-color:color-mix(in srgb,var(--accent) 25%,var(--line))}
+.msg.err .bub{border-color:var(--err);background:color-mix(in srgb,var(--err) 10%,var(--surface))}
+.msg-src{display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--muted)}
+.msg-meta{display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--muted-2)}
+.msg-meta .st-err{color:var(--err)}
+.msg-meta .st-read{color:var(--accent)}
+.quote{border-left:3px solid var(--accent);padding-left:8px;margin-bottom:6px;font-size:var(--fs-sm);color:var(--muted)}
+.react{display:inline-flex;gap:4px;font-size:var(--fs-sm);background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:1px 8px;cursor:pointer}
+.composer{border-top:1px solid var(--line);padding:var(--pad);display:flex;flex-direction:column;gap:8px;background:var(--surface)}
+.sender-bar{display:flex;align-items:center;gap:8px;font-size:var(--fs-sm);color:var(--muted);flex-wrap:wrap}
+.sender-bar b{color:var(--ink)}
+.compose-row{display:flex;align-items:flex-end;gap:8px}
+.compose-row textarea{flex:1;min-height:var(--tap);max-height:140px;resize:none;border:1px solid var(--line);background:var(--surface-2);border-radius:12px;padding:11px 12px;outline:0}
+.compose-row textarea:focus{border-color:var(--accent)}
+.send{width:var(--tap);height:var(--tap);border-radius:12px;border:0;background:var(--accent);color:#fff;cursor:pointer;font-size:17px;transition:transform var(--dur) var(--ease)}
+.send:active{transform:scale(.94)}
+
+/* Состояния */
+.banner{display:flex;gap:10px;align-items:flex-start;padding:10px var(--pad);border-bottom:1px solid var(--line);font-size:var(--fs-sm)}
+.banner.error{background:color-mix(in srgb,var(--err) 12%,var(--surface));color:var(--err)}
+.banner.warn{background:color-mix(in srgb,var(--warn) 14%,var(--surface));color:var(--warn)}
+.banner.info{background:color-mix(in srgb,var(--accent) 10%,var(--surface));color:var(--accent)}
+.banner .grow{flex:1}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:32px;color:var(--muted)}
+.empty h3{margin:0;color:var(--ink);font-size:calc(var(--fs) * 1.05 * var(--scale))}
+.sk{padding:6px}
+.sk-row{display:flex;gap:var(--gap);align-items:center;padding:var(--pad);min-height:var(--row)}
+.sk-box{background:linear-gradient(90deg,var(--surface-2) 25%,var(--line) 37%,var(--surface-2) 63%);background-size:400% 100%;animation:sh 1.4s ease infinite;border-radius:8px}
+@keyframes sh{0%{background-position:100% 0}100%{background-position:0 0}}
+
+/* Настройки */
+.settings{flex:1;display:flex;min-height:0;min-width:0}
+.set-nav{width:230px;flex:none;border-right:1px solid var(--line);padding:8px;overflow-y:auto;background:var(--surface-2)}
+.set-body{flex:1;overflow-y:auto;padding:var(--pad);display:flex;flex-direction:column;gap:var(--gap)}
+.card{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);overflow:hidden}
+.card>h3{margin:0;padding:12px var(--pad);font-size:calc(var(--fs) * var(--scale));border-bottom:1px solid var(--line);background:var(--surface-2);display:flex;align-items:center;gap:8px}
+.set-row{display:flex;align-items:center;gap:var(--gap);padding:12px var(--pad);border-bottom:1px solid var(--line);min-height:var(--tap)}
+.set-row:last-child{border-bottom:0}
+.set-row .txt{flex:1;min-width:0}
+.set-row .txt b{font-weight:600;display:block}
+.set-row .txt small{color:var(--muted);font-size:var(--fs-sm);display:block}
+.rec{font-size:11px;color:var(--ok);border:1px solid color-mix(in srgb,var(--ok) 40%,var(--line));border-radius:20px;padding:0 7px;margin-left:6px;white-space:nowrap}
+.more{border:0;background:transparent;color:var(--accent);cursor:pointer;font-size:var(--fs-sm);padding:4px 0;min-height:32px}
+.details{padding:0 var(--pad) 12px;font-size:var(--fs-sm);color:var(--muted)}
+.sw{width:50px;height:30px;border-radius:20px;border:1px solid var(--line);background:var(--surface-2);position:relative;cursor:pointer;flex:none;transition:background var(--dur) var(--ease)}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--muted-2);transition:transform var(--dur) var(--ease),background var(--dur) var(--ease)}
+.sw[aria-checked=true]{background:var(--accent);border-color:transparent}
+.sw[aria-checked=true]::after{transform:translateX(20px);background:#fff}
+.sw-wrap{min-width:var(--tap);min-height:var(--tap);display:grid;place-items:center}
+select.inp,input.inp{min-height:36px;border-radius:9px;border:1px solid var(--line);background:var(--surface-2);padding:0 8px;max-width:190px}
+.adv summary{cursor:pointer;padding:12px var(--pad);display:flex;align-items:center;gap:8px;min-height:var(--tap);font-weight:640;background:var(--surface-2)}
+.adv summary::-webkit-details-marker{display:none}
+.adv summary::before{content:"▸";color:var(--muted);transition:transform var(--dur) var(--ease)}
+.adv[open] summary::before{transform:rotate(90deg)}
+.status-line{display:flex;flex-wrap:wrap;gap:8px;padding:10px var(--pad);font-size:var(--fs-sm);color:var(--muted);border-bottom:1px solid var(--line)}
+.pill{border:1px solid var(--line);border-radius:20px;padding:2px 10px;background:var(--surface-2)}
+.pill.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,var(--line))}
+.pill.bad{color:var(--err);border-color:color-mix(in srgb,var(--err) 40%,var(--line))}
+
+/* Телефон */
+.device.phone .rail{display:none}
+.device.phone .settings{flex-direction:column}
+.device.phone .set-nav{display:flex;width:auto;min-width:0;flex:none;gap:4px;padding:6px 8px;border-right:0;border-bottom:1px solid var(--line);overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.device.phone .set-nav::-webkit-scrollbar{display:none}
+.device.phone .set-nav .nav{width:auto;flex:none;white-space:nowrap;padding:0 10px}
+.device.phone .thread-head{padding:10px 8px;gap:6px}
+.device.phone .list-col{width:100%;border-right:0}
+.device.phone .thread-col{position:absolute;inset:0;background:var(--surface);z-index:5;display:none}
+.device.phone .app{position:relative}
+.device.phone[data-pane=thread] .thread-col{display:flex}
+.device.phone[data-pane=thread] .bottom{display:none}
+.device.phone .msg{max-width:86%}
+.bottom{display:none;border-top:1px solid var(--line);background:var(--surface);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+.device.phone .bottom{display:flex}
+.bottom button{flex:1;min-height:var(--tap);border:0;background:transparent;color:var(--muted);border-radius:10px;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px}
+.bottom button[aria-current=true]{color:var(--accent)}
+.bottom .ico{font-size:18px;line-height:1}
+
+/* Меню, всплывающее окно, уведомления */
+.menu{position:fixed;z-index:60;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);padding:6px;min-width:220px}
+.menu button{display:flex;width:100%;align-items:center;gap:10px;min-height:var(--tap);padding:0 10px;border:0;background:transparent;border-radius:8px;cursor:pointer;text-align:left}
+.menu button:hover{background:var(--surface-2)}
+.toasts{position:fixed;left:50%;transform:translateX(-50%);bottom:22px;z-index:80;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
+.toast{background:var(--ink);color:var(--surface);border-radius:10px;padding:9px 14px;font-size:13px;box-shadow:var(--shadow);animation:pop var(--dur) var(--ease)}
+.toast.bad{background:var(--err);color:#fff}
+@keyframes pop{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.lock{position:absolute;inset:0;z-index:40;background:color-mix(in srgb,var(--surface) 92%,transparent);display:grid;place-items:center;text-align:center;padding:24px;backdrop-filter:blur(3px)}
+.legend{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;font-size:12px;color:var(--muted)}
+@media (max-width:900px){.stand{padding:12px}.device:not(.phone){height:640px}.list-col{width:300px}.rail{width:64px}.rail .lbl,.rail .cnt{display:none}}
+@media (max-width:700px){.device:not(.phone) .app{overflow-x:auto}.device:not(.phone) .thread-col{min-width:300px}.device:not(.phone) .settings{min-width:520px}}
+@media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+.panel summary{cursor:pointer;font-size:14px;font-weight:600}
+.panel[open] summary{margin-bottom:12px}
+@media(max-width:700px){.stand .sub{display:none}.panel{margin-top:10px}.device.phone{height:clamp(460px,calc(100dvh - 130px),780px)}}
+</style>
+</head>
+<body>
+<main class="stand">
+  <h1>xVeil · единое пространство</h1>
+  <p class="sub">Интерактивный макет с вымышленными данными. Работает без сети.</p>
+
+  <details class="panel" open><summary>Настроить макет и проверить сценарии</summary>
+    <div class="controls">
+      <div class="ctl"><span>Плотность</span><div class="seg" id="segDensity" role="group" aria-label="Плотность">
+        <button data-v="compact" aria-pressed="false">Плотно</button><button data-v="cozy" aria-pressed="true">Просторно</button></div></div>
+      <div class="ctl"><span>Экран</span><div class="seg" id="segDevice" role="group" aria-label="Экран">
+        <button data-v="desktop" aria-pressed="true">Компьютер</button><button data-v="phone" aria-pressed="false">Телефон</button></div></div>
+      <div class="ctl"><span>Тема</span><div class="seg" id="segTheme" role="group" aria-label="Тема">
+        <button data-v="light" aria-pressed="true">Светлая</button><button data-v="dark" aria-pressed="false">Тёмная</button><button data-v="amoled" aria-pressed="false">AMOLED</button><button data-v="system" aria-pressed="false">Системная</button></div></div>
+      <div class="ctl"><span>Текст</span><div class="seg" id="segScale" role="group" aria-label="Масштаб текста">
+        <button data-v="0.9" aria-pressed="false">A−</button><button data-v="1" aria-pressed="true">A</button><button data-v="1.2" aria-pressed="false">A+</button></div></div>
+      <div class="ctl"><span>Личностей</span><div class="seg" id="segCount" role="group" aria-label="Число личностей">
+        <button data-v="1" aria-pressed="false">1</button><button data-v="2" aria-pressed="false">2</button><button data-v="3" aria-pressed="true">3</button></div></div>
+      <div class="ctl"><span>Анимации</span><div class="seg" id="segMotion" role="group" aria-label="Анимации">
+        <button data-v="on" aria-pressed="true">Вкл</button><button data-v="off" aria-pressed="false">Выкл</button></div></div>
+    </div>
+    <div class="controls" style="margin-top:10px">
+      <div class="ctl"><span>Состояние</span>
+        <button class="btn" data-sim="loading">Загрузка</button>
+        <button class="btn" data-sim="error">Ошибка сети</button>
+        <button class="btn" data-sim="empty">Пустой список</button>
+        <button class="btn" data-sim="normal">Обычное</button></div>
+      <div class="ctl"><span>Сценарии</span>
+        <button class="btn" data-sim="incoming">Входящее сообщение</button>
+        <button class="btn" data-sim="failsend">Сбой отправки</button>
+        <button class="btn" data-sim="race">Блокировка при переходе</button>
+        <button class="btn" data-sim="reset">Сбросить</button></div>
+    </div>
+    <p class="hint">Клавиатура: ↑/↓ — строки, Enter — открыть, Esc — назад, «/» — поиск, Ctrl/⌘+K — выбор личности, правый клик по строке — контекстное меню.</p>
+  </details>
+
+  <div class="stage">
+    <div class="device" id="device" data-pane="list">
+      <div class="app" id="app"></div>
+      <nav class="bottom" id="bottom" aria-label="Основная навигация"></nav>
+    </div>
+  </div>
+
+  <div class="legend" id="legend"></div>
+</main>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<script>
+'use strict';
+/* Обезличенные макетные данные: позывные, без персональных данных. */
+const IDENTITIES=[
+ {id:'a',name:'Рабочая',short:'Р',tone:'#3b6ef5',online:true},
+ {id:'b',name:'Личная',short:'Л',tone:'#12a150',online:true},
+ {id:'c',name:'Проект',short:'П',tone:'#9b6bff',online:false}
+];
+const CONTACTS={jasen:{n:'Ясень',t:'#e07a3f'},kedr:{n:'Кедр',t:'#2f9e8f'},olha:{n:'Ольха',t:'#c2477e'},klen:{n:'Клён',t:'#6b7bd6'},lipa:{n:'Липа',t:'#8a8f98'},vyaz:{n:'Вяз',t:'#b58900'}};
+let seq=100;
+function m(out,text,time,state,extra){return Object.assign({id:++seq,out,text,time,state:state||'read'},extra||{});}
+function baseThreads(){return [
+ {id:'t1',idn:'a',c:'jasen',unread:2,pinned:true,muted:false,draft:'',msgs:[
+   m(false,'Проверка связи по рабочему каналу. Приём устойчивый.','09:12'),
+   m(true,'Принято. Отчёт по узлам приложу вечером.','09:15','read'),
+   m(false,'Добавил два резервных маршрута в описание.','09:41'),
+   m(false,'Нужно подтвердить окно обслуживания.','09:42')]},
+ {id:'t2',idn:'b',c:'jasen',unread:1,pinned:false,muted:false,draft:'Черновик: ответить позже',msgs:[
+   m(false,'Личный канал: напоминание про совместную поездку.','08:30'),
+   m(true,'Помню, отвечу вечером.','08:44','delivered'),
+   m(false,'Хорошо, жду.','08:45')]},
+ {id:'t3',idn:'a',c:'kedr',unread:0,pinned:false,muted:false,draft:'',msgs:[
+   m(false,'Сертификат обновлён, срок действия продлён.','Вчера'),
+   m(true,'Спасибо. Проверю подпись на своей стороне.','Вчера','read',{react:'👍 1'})]},
+ {id:'t4',idn:'c',c:'olha',unread:5,pinned:false,muted:true,draft:'',msgs:[
+   m(false,'Обсуждение макета: нужен плотный вариант списка.','Вчера'),
+   m(true,'Сделаю переключатель плотности.','Вчера','sent'),
+   m(false,'Покажи состояния загрузки и ошибки.','10:02'),
+   m(false,'И пустой список.','10:02'),
+   m(false,'Ещё источник у каждого сообщения.','10:03'),
+   m(false,'И отдельный черновик на личность.','10:03'),
+   m(false,'Спасибо!','10:04')]},
+ {id:'t5',idn:'b',c:'klen',unread:0,pinned:false,muted:false,draft:'Черновик: список дел',msgs:[
+   m(true,'Список передам файлом.','Пн','read'),
+   m(false,'Получил, файл открылся.','Пн')]},
+ {id:'t6',idn:'c',c:'lipa',unread:0,pinned:false,muted:false,draft:'',msgs:[
+   m(false,'Сессия истекла, требуется повторный вход.','Пн')]},
+ {id:'t7',idn:'a',c:'vyaz',unread:0,pinned:false,muted:false,draft:'',msgs:[
+   m(true,'Проверка доставки без сети.','Пн','error')]}
+];}
+const ST={queue:'В очереди',sending:'Отправляется',sent:'Отправлено',delivered:'Доставлено',read:'Прочитано',error:'Ошибка отправки'};
+const S={view:'chats',filter:'all',iso:'a',sel:'t1',q:'',type:'all',threads:baseThreads(),count:3,sim:'normal',locked:false,railCollapsed:false,setSec:'profile',setQ:'',pane:'list',failNext:false,openToken:0};
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const idn=id=>IDENTITIES.find(i=>i.id===id);
+const activeIds=()=>IDENTITIES.slice(0,S.count).map(i=>i.id);
+const owner=id=>activeIds().includes(id);
+const thread=id=>S.threads.find(t=>t.id===id);
+function toast(text,bad){const el=document.createElement('div');el.className='toast'+(bad?' bad':'');el.textContent=text;$('#toasts').appendChild(el);setTimeout(()=>el.remove(),2600);}
+function ava(c){const k=CONTACTS[c];return `<div class="ava" style="--tone:${k.t}" aria-hidden="true">${k.n[0]}<i class="pres ${c==='lipa'||c==='vyaz'?'off':''}"></i></div>`;}
+function srcTag(id){const i=idn(id);return `<span class="src"><i class="ava sm" style="--tone:${i.tone}">${i.short}</i><span>${esc(i.name)}</span></span>`;}
+function lastMsg(t){return t.msgs[t.msgs.length-1];}
+function seqOf(t){return t.order||t.msgs.length+Number(t.id.slice(1));}
+function visible(){
+  let list=S.threads.filter(t=>owner(t.idn));
+  if(S.filter==='isolated')list=list.filter(t=>t.idn===S.iso);
+  else if(S.filter!=='all')list=list.filter(t=>t.idn===S.filter);
+  if(S.type==='unread')list=list.filter(t=>t.unread>0);
+  if(S.type==='groups')list=list.filter(t=>t.idn==='c');
+  if(S.q){const q=S.q.toLowerCase();list=list.filter(t=>CONTACTS[t.c].n.toLowerCase().includes(q)||idn(t.idn).name.toLowerCase().includes(q)||t.msgs.some(x=>x.text.toLowerCase().includes(q)));}
+  return list.sort((a,b)=>(b.pinned?1:0)-(a.pinned?1:0)||seqOf(b)-seqOf(a));
+}
+const NAV=[['chats','Чаты','💬'],['calls','Звонки','📞'],['groups','Сообщества','👥'],['contacts','Контакты','📇'],['feed','Лента','📰'],['cloud','Облако','☁️'],['fav','Избранное','⭐'],['devices','Устройства','🖥️'],['settings','Настройки','⚙️']];
+function unreadTotal(){return S.threads.filter(t=>owner(t.idn)).reduce((s,t)=>s+t.unread,0);}
+function rail(){
+  return `<nav class="rail ${S.railCollapsed?'collapsed':''}" aria-label="Разделы">
+   <div class="brand"><div class="logo">xV</div><b class="lbl">xVeil</b></div>
+   ${NAV.map(([k,label,ico])=>`<button class="nav" data-act="view" data-v="${k}" aria-current="${S.view===k}"><span class="ico" aria-hidden="true">${ico}</span><span class="lbl">${label}</span>${k==='chats'&&unreadTotal()?`<span class="cnt">${unreadTotal()}</span>`:''}</button>`).join('')}
+   <div class="rail-foot"><button class="nav" data-act="rail"><span class="ico" aria-hidden="true">↔</span><span class="lbl">Свернуть панель</span></button></div></nav>`;
+}
+function bottom(){
+  return [['chats','Чаты','💬'],['calls','Звонки','📞'],['groups','Сообщества','👥'],['more','Ещё','⋯']].map(([k,l,i])=>`<button data-act="${k==='more'?'more':'view'}" data-v="${k}" aria-current="${S.view===k}"><span class="ico" aria-hidden="true">${i}</span>${l}</button>`).join('');
+}
+function chips(){
+  if(S.count===1)return `<p class="hint" style="margin:0">Одна личность: управление объединением скрыто.</p><div class="chips"><button class="chip" data-act="filter" data-v="all" aria-pressed="${S.filter!=='isolated'}">Все</button><button class="chip" data-act="filter" data-v="isolated" aria-pressed="${S.filter==='isolated'}">Изолированно</button></div>`;
+  const list=[['all','Все',null]].concat(IDENTITIES.slice(0,S.count).map(i=>[i.id,i.name,i.tone])).concat([['isolated','Изолированно',null]]);
+  return `<div class="chips" role="group" aria-label="Фильтр по личности">${list.map(([v,l,t])=>`<button class="chip" data-act="filter" data-v="${v}" aria-pressed="${S.filter===v}" ${t?`style="--tone:${t}"`:''}>${t?'<i class="dot"></i>':''}${esc(l)}</button>`).join('')}</div>`;
+}
+function skeleton(){return `<div class="sk" aria-hidden="true">${Array.from({length:6},()=>`<div class="sk-row"><div class="sk-box" style="width:var(--avatar);height:var(--avatar);border-radius:12px"></div><div style="flex:1"><div class="sk-box" style="height:12px;width:55%;margin-bottom:8px"></div><div class="sk-box" style="height:10px;width:80%"></div></div></div>`).join('')}</div>`;}
+function emptyBox(title,text,btn){return `<div class="empty"><div style="font-size:34px" aria-hidden="true">🗂️</div><h3>${title}</h3><p style="margin:0;max-width:320px">${text}</p>${btn||''}</div>`;}
+function listView(){
+  const list=visible();
+  let body;
+  if(S.sim==='loading')body=skeleton();
+  else if(S.sim==='empty'||!list.length)body=emptyBox('Пока пусто','Нет чатов, подходящих фильтру. Подключите личность к пространству или сбросьте фильтр.','<button class="btn primary" data-act="filter" data-v="all">Показать все</button>');
+  else body=`<ul class="rows" role="listbox" aria-label="Чаты">${list.map(t=>{
+    const lm=lastMsg(t),c=CONTACTS[t.c];
+    return `<li><button class="row" role="option" data-act="open" data-id="${t.id}" aria-selected="${S.sel===t.id}">
+      ${ava(t.c)}
+      <span class="row-main">
+        <span class="row-top"><span class="row-name">${esc(c.n)}</span><span class="row-time">${esc(lm.time)}</span></span>
+        <span class="row-prev">${t.draft?`<span class="draft">${esc(t.draft)}</span>`:(lm.out?'Вы: ':'')+esc(lm.text)}</span>
+        <span class="row-meta">${srcTag(t.idn)}${t.muted?'<span class="pin">🔕</span>':''}${t.pinned?'<span class="pin">📌</span>':''}</span>
+      </span>
+      <span class="row-end">${t.unread?`<span class="badge ${t.muted?'mute':''}">${t.unread}</span>`:`<span class="row-time">${lm.out?(lm.state==='error'?'⚠':'✓✓'):''}</span>`}</span>
+    </button></li>`;}).join('')}</ul>`;
+  const err=S.sim==='error'?`<div class="banner error"><span aria-hidden="true">⚠</span><span class="grow"><b>Нет соединения у личности «Проект».</b> Остальные личности работают. Сообщения в очереди будут отправлены повторно.</span><button class="btn" data-act="retry">Повторить</button></div>`:'';
+  const iso=S.filter==='isolated'?`<div class="banner info"><span aria-hidden="true">🔒</span><span class="grow">Изолированная работа: показана только личность «${esc(idn(S.iso).name)}». Объединение и общий поиск отключены.</span><button class="btn" data-act="isopick">Сменить</button></div>`:'';
+  return `<section class="col list-col" aria-label="Список чатов">
+    <header class="head">
+      <div class="head-row"><h2>Чаты</h2><button class="icon-btn" data-act="pick" aria-label="Выбор личности">👤</button><button class="icon-btn" data-act="view" data-v="settings" aria-label="Настройки">⚙️</button></div>
+      <label class="search"><span aria-hidden="true">🔍</span><input id="q" type="search" placeholder="Поиск по чатам и сообщениям" value="${esc(S.q)}" aria-label="Поиск"></label>
+      ${chips()}
+    </header>
+    <div class="tabs" role="tablist"><button class="tab" role="tab" data-act="type" data-v="all" aria-selected="${S.type==='all'}">Все</button><button class="tab" role="tab" data-act="type" data-v="unread" aria-selected="${S.type==='unread'}">Непрочитанные</button><button class="tab" role="tab" data-act="type" data-v="groups" aria-selected="${S.type==='groups'}">Сообщества</button></div>
+    ${err}${iso}<div class="scroll">${body}</div></section>`;
+}
+function threadView(){
+  const t=thread(S.sel);
+  if(!t||!owner(t.idn)||S.sim==='empty')return `<section class="col thread-col">${emptyBox('Диалог не выбран','Выберите строку слева. У одного собеседника могут быть отдельные диалоги разных личностей.')}</section>`;
+  const c=CONTACTS[t.c],i=idn(t.idn);
+  const banner=(t.idn==='c'&&S.sim==='error')?`<div class="banner error"><span aria-hidden="true">⚠</span><span class="grow">Сертификат сессии истёк. Отправка недоступна.</span><button class="btn" data-act="renew">Обновить доступ</button></div>`:'';
+  const msgs=S.sim==='loading'?`<div class="sk" style="flex:1">${Array.from({length:5},(_,k)=>`<div class="sk-box" style="height:44px;width:${50+k*7}%;margin:10px 0;${k%2?'margin-left:auto':''}"></div>`).join('')}</div>`
+   :`<div class="msgs" id="msgs"><div class="day">Сегодня</div>${t.msgs.map(x=>`
+     <div class="msg ${x.out?'out':''} ${x.state==='error'?'err':''}">
+       <div class="msg-src">${x.out?srcTag(t.idn):`<i class="ava sm" style="--tone:${c.t}">${c.n[0]}</i>`}<span>${x.out?'Отправитель: '+esc(i.name):esc(c.n)}</span></div>
+       <div class="bub">${x.quote?`<div class="quote">${esc(x.quote)}</div>`:''}${esc(x.text)}</div>
+       ${x.react?`<button class="react" data-act="react" data-id="${x.id}">${esc(x.react)}</button>`:''}
+       <div class="msg-meta"><span>${esc(x.time)}</span>${x.out?`<span class="${x.state==='error'?'st-err':x.state==='read'?'st-read':''}">${ST[x.state]}${x.state==='read'||x.state==='delivered'?' ✓✓':x.state==='error'?' ⚠':''}</span>`:''}${x.state==='error'?`<button class="more" data-act="resend" data-id="${x.id}">Повторить</button>`:''}<button class="more" data-act="quote" data-id="${x.id}">Цитировать</button></div>
+     </div>`).join('')}</div>`;
+  return `<section class="col thread-col" aria-label="Диалог">
+    <header class="thread-head">
+      <button class="icon-btn" data-act="back" aria-label="Назад">←</button>${ava(t.c)}
+      <div class="who"><b>${esc(c.n)}</b><small>Личность: ${esc(i.name)} · ${i.online?'в сети':'не в сети'} · отдельная сессия</small></div>
+      <button class="icon-btn" data-act="stub" aria-label="Позвонить">📞</button>
+      <button class="icon-btn" data-act="threadmenu" aria-label="Действия с диалогом">⋯</button>
+    </header>${banner}${msgs}
+    <div class="composer">
+      <div class="sender-bar">Отправитель: <i class="ava sm" style="--tone:${i.tone}">${i.short}</i> <b>${esc(i.name)}</b> · ответ сохраняет исходную личность <button class="more" data-act="pick">Сменить отправителя явно</button></div>
+      <div class="compose-row"><textarea id="input" rows="1" placeholder="Сообщение…" aria-label="Текст сообщения">${esc(t.draft||'')}</textarea><button class="send" data-act="send" aria-label="Отправить">➤</button></div>
+    </div></section>`;
+}
+function stubView(k){const n=(NAV.find(x=>x[0]===k)||[null,'Раздел'])[1];return `<section class="col thread-col">${emptyBox(n,'Экран вне этапа 2. В прототипе показаны чаты, диалог, выбор личности и настройки.','<button class="btn primary" data-act="view" data-v="chats">Вернуться к чатам</button>')}</section>`;}
+const SET=[
+ {s:'profile',t:'Имя профиля',n:'Видно собеседникам выбранной личности',k:'имя профиль name profile nombre perfil',type:'inp',v:'Позывной «Ясень-1»'},
+ {s:'profile',t:'Личности и устройства',n:'3 личности · 2 устройства · отдельные ключи и базы',k:'личности устройства identity devices identidad dispositivos',type:'btn',v:'Открыть'},
+ {s:'notif',t:'Уведомления',n:'Звук и всплывающие окна для каждой личности отдельно',k:'уведомления notifications notificaciones',type:'sw',v:true,rec:true},
+ {s:'notif',t:'Скрывать текст в уведомлении',n:'Показывать только «Новое сообщение»',k:'приватность уведомлений скрыть hide preview ocultar',type:'sw',v:true,d:'Рекомендуется на общем устройстве: иначе текст сообщения виден на заблокированном экране.'},
+ {s:'privacy',t:'Показывать время последнего входа',n:'Отдельно для каждой личности',k:'приватность онлайн last seen privacidad en linea',type:'sw',v:false,rec:true},
+ {s:'privacy',t:'Подтверждать новые контакты',n:'Запрос перед добавлением в список',k:'контакты подтверждение contacts confirm contactos',type:'sw',v:true},
+ {s:'chats',t:'Плотность списков',n:'Плотный или просторный вид чатов и диалога',k:'плотность chats density densidad',type:'sel',v:'Просторно',o:['Плотно','Просторно'],rec:true},
+ {s:'chats',t:'Отправка по Enter',n:'Иначе Enter переносит строку',k:'enter отправка send enviar',type:'sw',v:false},
+ {s:'look',t:'Тема',n:'Светлая, тёмная, системная, AMOLED',k:'тема оформление theme tema apariencia',type:'sel',v:'Светлая',o:['Светлая','Тёмная','AMOLED','Системная']},
+ {s:'look',t:'Анимации',n:'150–250 мс; отключаются системной настройкой',k:'анимации motion animaciones',type:'sw',v:true},
+ {s:'data',t:'Автозагрузка медиа',n:'Только в Wi-Fi, лимит 20 МБ',k:'данные медиа автозагрузка data media datos',type:'sel',v:'Wi-Fi',o:['Выкл','Wi-Fi','Всегда'],rec:true},
+ {s:'data',t:'Хранить историю локально',n:'История не копируется между личностями',k:'история данные storage historial',type:'sw',v:true,d:'Объединение показывает только представление. Ключи, базы и черновики остаются раздельными.'},
+ {s:'net',t:'Экономить трафик',n:'Сжимать медиа и не грузить превью',k:'трафик economy trafico ahorro',type:'sw',v:false}
+];
+const ADV=[
+ {g:'Поиск и сети',items:[['Поиск DHT','Распределённый поиск узлов и контактов','dht поиск distributed busqueda','sw',true,'Больше запросов — выше расход трафика и заметность в сети.'],['Поиск Nostr','Реле для профилей и объявлений','nostr реле relay retransmisor','sw',false,'Отключение снижает охват, но уменьшает утечку метаданных.'],['Имя и ключ сети','Идентификатор закрытой сети','network key clave red','inp','veil-main','Не публикуйте ключ: он даёт доступ к поиску вашей сети.'],['Ручные узлы','3 узла закреплены вручную','nodes узлы nodos','inp','узел-1, узел-2, узел-3','']]},
+ {g:'Маршрутизация',items:[['Маршруты','Порядок обхода: прямой, узел, резерв','routes маршруты rutas','sel','Автоматически',''],['VPN','Системный туннель','vpn вирпн','sw',false,'Включение может разорвать текущие сессии.'],['SOCKS5','Локальный прокси','socks прокси proxy','inp','127.0.0.1:9050','Прокси видит адреса узлов, но не содержимое сообщений.'],['P2P','Прямые соединения между узлами','p2p пиринг','sw',true,'Отключение ухудшает доставку в офлайне.']]},
+ {g:'Обслуживание и доступ',items:[['Обслуживание сети','Узел помогает пересылать чужой трафик','relay обслуживание сети','sw',false,'Расход трафика и энергии выше; приватность собеседников не меняется.'],['Доказательство работы','Сложность 18 бит','pow работа сложность','sel','Средняя',''],['API','Локальный интерфейс для интеграций','api интерфейс','sw',false,'Открывает доступ приложениям на этом устройстве.'],['Сертификаты','Срок действия до 12.03.2027','certificates сертификаты certificados','btn','Проверить',''],['Уплотнение','Сжатие журнала событий группы','compaction уплотнение сжатие','sw',true,''],['Диагностика','Журнал без идентификаторов личностей','diagnostics диагностика diagnostico','btn','Открыть','']]}
+];
+const SECS=[['profile','Профиль'],['notif','Уведомления'],['privacy','Приватность'],['chats','Чаты'],['look','Оформление'],['data','Данные'],['net','Подключение'],['adv','Расширенные'],['help','Помощь']];
+function matchQ(k,q){return !q||k.toLowerCase().includes(q.toLowerCase());}
+function setRow(it,idx){
+  const ctrl=it.type==='sw'?`<span class="sw-wrap"><button class="sw" role="switch" aria-checked="${it.v}" data-act="sw" data-i="${idx}" aria-label="${esc(it.t)}"></button></span>`
+   :it.type==='sel'?`<select class="inp" data-act="sel" data-i="${idx}" aria-label="${esc(it.t)}">${it.o.map(o=>`<option ${o===it.v?'selected':''}>${esc(o)}</option>`).join('')}</select>`
+   :it.type==='inp'?`<input class="inp" value="${esc(it.v)}" data-act="inp" data-i="${idx}" aria-label="${esc(it.t)}">`
+   :`<button class="btn" data-act="stub">${esc(it.v)}</button>`;
+  return `<div class="set-row"><div class="txt"><b>${esc(it.t)}${it.rec?'<span class="rec">рекомендуется</span>':''}</b><small>${esc(it.n)}</small>${it.d?`<button class="more" data-act="details" data-i="${idx}" aria-expanded="${!!it.open}">Подробнее</button>${it.open?`<div class="details">${esc(it.d)}</div>`:''}`:''}</div>${ctrl}</div>`;
+}
+function advBlock(groups,openAll){
+  return `<section class="card"><h3>Расширенные функции</h3>
+   <div class="status-line"><span class="pill ok">2 личности в сети</span><span class="pill bad">1 без соединения</span><span class="pill">Очередь: 1</span><span class="pill">Ограничение: экономия трафика</span></div>
+   ${groups.map(g=>`<details class="adv" ${openAll?'open':''}><summary>${esc(g.g)}<span class="pill" style="margin-left:auto">${g.items.length}</span></summary>
+     ${g.items.map(it=>`<div class="set-row"><div class="txt"><b>${esc(it[0])}</b><small>${esc(it[1])}</small>${it[5]?`<div class="details" style="padding:6px 0 0">${esc(it[5])}</div>`:''}</div>
+       ${it[3]==='sw'?`<span class="sw-wrap"><button class="sw" role="switch" aria-checked="${it[4]}" data-act="advsw" aria-label="${esc(it[0])}"></button></span>`
+        :it[3]==='sel'?`<select class="inp" aria-label="${esc(it[0])}"><option>${esc(it[4])}</option><option>Выкл</option></select>`
+        :it[3]==='inp'?`<input class="inp" value="${esc(it[4])}" aria-label="${esc(it[0])}">`
+        :`<button class="btn" data-act="stub">${esc(it[4])}</button>`}</div>`).join('')}</details>`).join('')}</section>`;
+}
+function settingsView(){
+  const q=S.setQ.trim();
+  const found=SET.map((it,i)=>({it,i})).filter(x=>matchQ(x.it.t+' '+x.it.n+' '+x.it.k,q));
+  const advFound=ADV.map(g=>({g:g.g,items:g.items.filter(it=>matchQ(it[0]+' '+it[1]+' '+it[2],q))})).filter(g=>g.items.length);
+  const secOf=k=>(SECS.find(s=>s[0]===k)||[null,''])[1];
+  const groups={};found.forEach(x=>{(groups[x.it.s]=groups[x.it.s]||[]).push(x);});
+  let cards='';
+  if(q){
+    cards=Object.keys(groups).map(k=>`<section class="card"><h3>${esc(secOf(k))}</h3>${groups[k].map(x=>setRow(x.it,x.i)).join('')}</section>`).join('');
+    if(advFound.length)cards+=advBlock(advFound,true);
+    if(!cards)cards=emptyBox('Ничего не найдено','Поиск понимает русские, английские и испанские синонимы: «тема», «theme», «tema».');
+  }else if(S.setSec==='adv'){cards=advBlock(ADV,false);}
+  else if(S.setSec==='help'){cards=`<section class="card"><h3>Помощь</h3><div class="set-row"><div class="txt"><b>Как работает объединение</b><small>Общий список — только представление. Ключи, базы, черновики и сессии раздельны.</small></div></div><div class="set-row"><div class="txt"><b>Проверка доставки</b><small>Число узлов не означает доставку. Статус берётся из подтверждения получателя.</small></div></div></section>`;}
+  else if(S.setSec==='net'){cards=`<section class="card"><h3>Подключение</h3><div class="status-line"><span class="pill ok">Рабочая · в сети</span><span class="pill ok">Личная · в сети</span><span class="pill bad">Проект · нет соединения</span><span class="pill">Ограничение: экономия трафика</span></div>${(groups.net||[]).map(x=>setRow(x.it,x.i)).join('')}<div class="set-row"><div class="txt"><b>Ошибка: сертификат сессии истёк</b><small>Исправление доступно без раскрытия технических параметров.</small></div><button class="btn primary" data-act="renew">Обновить доступ</button></div></section>`;}
+  else{cards=`<section class="card"><h3>${esc(secOf(S.setSec))}</h3>${(groups[S.setSec]||[]).map(x=>setRow(x.it,x.i)).join('')}</section>`;}
+  return `<section class="settings" aria-label="Настройки">
+    <nav class="set-nav" aria-label="Разделы настроек">${SECS.map(([k,l])=>`<button class="nav" data-act="setsec" data-v="${k}" aria-current="${S.setSec===k&&!q}"><span class="ico" aria-hidden="true">•</span><span>${l}</span></button>`).join('')}</nav>
+    <div class="col" style="flex:1"><header class="head"><div class="head-row"><button class="icon-btn" data-act="view" data-v="chats" aria-label="Назад">←</button><h2>Настройки</h2></div>
+      <label class="search"><span aria-hidden="true">🔍</span><input id="setq" type="search" value="${esc(S.setQ)}" placeholder="Поиск: тема, theme, tema…" aria-label="Поиск по настройкам"></label></header>
+      <div class="set-body">${cards}</div></div></section>`;
+}
+function render(){
+  const app=$('#app'),active=document.activeElement,aid=active&&active.id,pos=active&&active.selectionStart;
+  let html;
+  if(S.view==='settings')html=settingsView();
+  else if(S.view==='chats')html=rail()+listView()+threadView();
+  else html=rail()+stubView(S.view);
+  if(S.locked)html+=`<div class="lock"><div><div style="font-size:32px" aria-hidden="true">🔒</div><h3>Приложение заблокировано</h3><p style="color:var(--muted);max-width:320px">Данные скрыты, подписки отменены. Незавершённые переходы не будут выполнены.</p><button class="btn primary" data-act="unlock">Разблокировать</button></div></div>`;
+  app.innerHTML=html;
+  $('#bottom').innerHTML=bottom();
+  $('#device').dataset.pane=S.pane;
+  const msgs=$('#msgs');if(msgs)msgs.scrollTop=msgs.scrollHeight;
+  if(aid){const el=document.getElementById(aid);if(el){el.focus();try{if(pos!=null&&el.setSelectionRange)el.setSelectionRange(pos,pos);}catch(err){}}}
+  legend();
+}
+function legend(){
+  const d=document.documentElement.dataset,f=S.filter;
+  const fname=f==='all'?'все личности':f==='isolated'?'изолированно · '+idn(S.iso).name:(idn(f)?idn(f).name:f);
+  $('#legend').innerHTML=[`Плотность: ${d.density==='compact'?'плотная, строка 52 px':'просторная, строка 74 px'}`,`Цель касания: ${$('#device').classList.contains('phone')?'48 dp':'44 pt'}`,`Строк в списке: ${visible().length}`,`Непрочитанных всего: ${unreadTotal()}`,`Фильтр: ${fname}`,`Отдельные черновики: ${S.threads.filter(t=>t.draft).length}`].map(x=>`<span class="pill">${esc(x)}</span>`).join('');
+}
+function openThread(tid){
+  const t=thread(tid);if(!t)return;
+  const token=++S.openToken,ownerId=t.idn,prev=S.sel,prevPane=S.pane;
+  S.sel=tid;S.pane='thread';t.unread=0;render();
+  setTimeout(()=>{
+    if(token!==S.openToken||S.locked||!owner(ownerId)||S.sel!==tid){
+      if(S.sel===tid){S.sel=prev;S.pane=prevPane;render();}
+      toast('Переход отменён: владелец недоступен',true);
+    }
+  },260);
+}
+function sendMessage(){
+  const t=thread(S.sel);if(!t)return;
+  const inp=$('#input'),text=(inp?inp.value:'').trim();
+  if(!text){toast('Введите текст');return;}
+  const ownerId=t.idn,token=S.openToken;
+  t.draft='';
+  const msg=m(true,text,new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}),'sending');
+  t.msgs.push(msg);t.order=++seq;render();
+  const inp2=$('#input');if(inp2)inp2.focus();
+  const fail=S.failNext||(S.sim==='error'&&ownerId==='c');S.failNext=false;
+  setTimeout(()=>{
+    if(token!==S.openToken||S.locked||!owner(ownerId)){msg.state='error';render();toast('Отправка отменена: личность недоступна',true);return;}
+    if(fail){msg.state='error';render();toast('Не отправлено. Повторите из диалога.',true);return;}
+    msg.state='sent';render();
+    setTimeout(()=>{if(!owner(ownerId))return;msg.state='delivered';render();
+      setTimeout(()=>{if(!owner(ownerId))return;msg.state='read';render();},700);},600);
+  },500);
+}
+function closeMenu(){const el=$('#menu');if(el)el.remove();}
+function menu(items,x,y){
+  closeMenu();
+  const el=document.createElement('div');el.className='menu';el.id='menu';el.setAttribute('role','menu');
+  el.innerHTML=items.map(it=>`<button role="menuitem" data-act="${it.act}" data-v="${esc(it.v||'')}" data-id="${esc(it.id||'')}">${it.icon?`<span aria-hidden="true">${it.icon}</span>`:''}${esc(it.label)}</button>`).join('');
+  document.body.appendChild(el);
+  const r=el.getBoundingClientRect();
+  el.style.left=Math.max(8,Math.min(x,innerWidth-r.width-8))+'px';
+  el.style.top=Math.max(8,Math.min(y,innerHeight-r.height-8))+'px';
+  el.querySelector('button').focus();
+}
+function identityMenu(x,y){
+  menu([{act:'filter',v:'all',label:'Все личности (только просмотр)',icon:'🗂️'}]
+   .concat(IDENTITIES.slice(0,S.count).map(i=>({act:'filter',v:i.id,label:'Личность: '+i.name,icon:'👤'})))
+   .concat([{act:'filter',v:'isolated',label:'Изолированная работа',icon:'🔒'}]),x,y);
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-act]');
+  if(!b){if(!e.target.closest('#menu'))closeMenu();return;}
+  const a=b.dataset.act,v=b.dataset.v,i=b.dataset.i,id=b.dataset.id;
+  if(a!=='pick'&&a!=='threadmenu'&&a!=='isopick'&&a!=='more')closeMenu();
+  switch(a){
+    case 'view':S.view=v;S.pane='list';render();break;
+    case 'setsec':S.setSec=v;S.setQ='';render();break;
+    case 'rail':S.railCollapsed=!S.railCollapsed;render();break;
+    case 'filter':S.filter=v;if(v==='isolated'&&S.count===1)S.iso=activeIds()[0];S.pane='list';render();toast('Фильтр изменён. Отправитель фильтром не переключается.');break;
+    case 'type':S.type=v;render();break;
+    case 'open':openThread(id);break;
+    case 'back':S.pane='list';render();break;
+    case 'send':sendMessage();break;
+    case 'retry':S.sim='normal';render();toast('Повторное подключение запущено');break;
+    case 'renew':S.sim='normal';render();toast('Доступ обновлён, сессия восстановлена');break;
+    case 'resend':{const t=thread(S.sel),x=t&&t.msgs.find(z=>String(z.id)===id);if(x){x.state='sending';render();setTimeout(()=>{x.state='delivered';render();},700);}break;}
+    case 'quote':{const t=thread(S.sel),x=t&&t.msgs.find(z=>String(z.id)===id),inp=$('#input');if(x&&inp){inp.value='> '+x.text+'\n'+inp.value;t.draft=inp.value;inp.focus();toast('Цитата добавлена в черновик этой личности');}break;}
+    case 'react':{const t=thread(S.sel),x=t&&t.msgs.find(z=>String(z.id)===id);if(x){x.react=x.react?'':'👍 1';render();}break;}
+    case 'sw':{const it=SET[i];it.v=!it.v;render();toast(it.t+': '+(it.v?'включено':'выключено')+' · сохранено');break;}
+    case 'advsw':{const on=b.getAttribute('aria-checked')!=='true';b.setAttribute('aria-checked',String(on));toast('Сохранено: '+(on?'включено':'выключено'));break;}
+    case 'details':{const it=SET[i];it.open=!it.open;render();break;}
+    case 'pick':identityMenu(e.clientX||120,e.clientY||120);break;
+    case 'isopick':menu(IDENTITIES.slice(0,S.count).map(x=>({act:'isoset',v:x.id,label:x.name,icon:'🔒'})),e.clientX,e.clientY);break;
+    case 'isoset':S.iso=v;S.filter='isolated';render();break;
+    case 'threadmenu':menu([{act:'stub',label:'Закрепить диалог',icon:'📌'},{act:'stub',label:'Отключить уведомления',icon:'🔕'},{act:'stub',label:'Перейти по дате',icon:'📅'},{act:'stub',label:'Совместное чтение (явная команда)',icon:'🔗'}],e.clientX-200,e.clientY);break;
+    case 'more':menu([['contacts','Контакты'],['feed','Лента'],['cloud','Облако'],['video','Видео'],['music','Музыка'],['fav','Избранное'],['devices','Устройства'],['settings','Настройки']].map(([k,l])=>({act:'view',v:k,label:l})),e.clientX-180,e.clientY-320);break;
+    case 'unlock':S.locked=false;render();break;
+    case 'stub':toast('Вне объёма этапа 2: макетное действие');break;
+  }
+});
+document.addEventListener('contextmenu',e=>{const r=e.target.closest('.row');if(!r)return;e.preventDefault();menu([{act:'open',id:r.dataset.id,label:'Открыть',icon:'↗'},{act:'stub',label:'Закрепить',icon:'📌'},{act:'stub',label:'В архив',icon:'🗄️'},{act:'stub',label:'Отключить уведомления',icon:'🔕'}],e.clientX,e.clientY);});
+document.addEventListener('input',e=>{
+  if(e.target.id==='q'){S.q=e.target.value;render();}
+  else if(e.target.id==='setq'){S.setQ=e.target.value;render();}
+  else if(e.target.id==='input'){const t=thread(S.sel);if(t)t.draft=e.target.value;}
+});
+document.addEventListener('change',e=>{
+  const b=e.target.closest('[data-act=sel]');if(!b)return;
+  const it=SET[b.dataset.i];it.v=b.value;toast('Сохранено: '+b.value);
+  if(it.t==='Плотность списков')setDensity(b.value==='Плотно'?'compact':'cozy');
+  if(it.t==='Тема')setTheme({'Светлая':'light','Тёмная':'dark','AMOLED':'amoled','Системная':'system'}[b.value]);
+});
+document.addEventListener('keydown',e=>{
+  const el=document.activeElement,inField=/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();identityMenu(innerWidth/2-120,180);return;}
+  if(e.key==='Escape'){if($('#menu')){closeMenu();return;}if(S.pane==='thread'){S.pane='list';render();}return;}
+  if(e.key==='/'&&!inField){e.preventDefault();const q=$('#q')||$('#setq');if(q)q.focus();return;}
+  if(e.key==='Enter'&&el.id==='input'&&!e.shiftKey){e.preventDefault();sendMessage();return;}
+  if(!inField&&(e.key==='ArrowDown'||e.key==='ArrowUp')){
+    const list=visible();if(!list.length)return;e.preventDefault();
+    let k=list.findIndex(t=>t.id===S.sel);k=Math.max(0,Math.min(list.length-1,k+(e.key==='ArrowDown'?1:-1)));
+    S.sel=list[k].id;render();
+    const row=document.querySelector('.row[data-id="'+S.sel+'"]');if(row){row.focus();row.scrollIntoView({block:'nearest'});}
+  }
+});
+function seg(id,fn){const root=$('#'+id);root.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;[...root.children].forEach(x=>x.setAttribute('aria-pressed',String(x===b)));fn(b.dataset.v);});}
+function setDensity(v){document.documentElement.dataset.density=v;[...$('#segDensity').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v===v)));render();}
+function setTheme(v){const eff=v==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):v;document.documentElement.dataset.theme=eff;[...$('#segTheme').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v===v)));render();}
+seg('segDensity',v=>setDensity(v));
+function setDevice(v){$('#device').classList.toggle('phone',v==='phone');[...$('#segDevice').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v===v)));S.pane='list';render();}
+seg('segDevice',v=>setDevice(v));
+seg('segTheme',v=>setTheme(v));
+seg('segScale',v=>{document.documentElement.style.setProperty('--scale',v);render();});
+seg('segCount',v=>{S.count=Number(v);if(S.filter!=='all'&&S.filter!=='isolated'&&!owner(S.filter))S.filter='all';if(!owner(S.iso))S.iso=activeIds()[0];const t=thread(S.sel);if(!t||!owner(t.idn)){S.sel=null;S.pane='list';}render();toast('Личностей в пространстве: '+S.count);});
+seg('segMotion',v=>{document.documentElement.dataset.motion=v;});
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-sim]');if(!b)return;const k=b.dataset.sim;
+  if(k==='incoming'){
+    const t=S.threads.find(x=>x.idn==='b'&&x.c==='jasen');
+    t.msgs.push(m(false,'Новое сообщение в личный канал.','сейчас'));t.unread++;t.order=++seq;
+    if(S.sel===t.id&&S.pane==='thread')t.unread=0;
+    render();toast('Входящее изменило только строку своей личности');return;
+  }
+  if(k==='failsend'){S.failNext=true;toast('Следующая отправка завершится ошибкой');return;}
+  if(k==='race'){
+    const target=S.threads.find(x=>x.idn==='c');
+    S.locked=true;render();
+    setTimeout(()=>openThread(target.id),120);
+    setTimeout(()=>{S.locked=false;S.openToken++;render();toast('Устаревший переход отменён при блокировке',true);},900);return;
+  }
+  if(k==='reset'){S.threads=baseThreads();S.sim='normal';S.filter='all';S.q='';S.sel='t1';S.pane='list';S.locked=false;render();toast('Макетные данные восстановлены');return;}
+  S.sim=k;render();
+});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if($('#segTheme').querySelector('[data-v=system]').getAttribute('aria-pressed')==='true')setTheme('system');});
+/* Узкий экран: телефонный режим включается сам; переключатель остаётся ручным. */
+if(matchMedia('(max-width:700px)').matches){$('.panel').open=false;$('#device').classList.add('phone');[...$('#segDevice').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v==='phone')));}
+render();
+</script>
+</body>
+</html>

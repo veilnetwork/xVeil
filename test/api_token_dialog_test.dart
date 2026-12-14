@@ -48,6 +48,15 @@ Future<AppL10n> _openAddTokenDialog(WidgetTester tester, Locale locale) async {
   await tester.pumpAndSettle();
   final l = AppL10n.of(tester.element(find.byType(PrivacySettingsScreen)));
 
+  // The API section lives inside the collapsed Advanced tile while the API is
+  // off, so the switch is not in the tree at all until that tile is opened.
+  final advanced = find.byKey(const ValueKey('privacy-api-advanced'));
+  await tester.scrollUntilVisible(advanced, 200);
+  await tester.ensureVisible(advanced);
+  await tester.pumpAndSettle();
+  await tester.tap(advanced);
+  await tester.pumpAndSettle();
+
   // The token list only exists once the API is on, and the settings screen is
   // longer than the test viewport — scroll to each control before touching it.
   //
@@ -57,10 +66,7 @@ Future<AppL10n> _openAddTokenDialog(WidgetTester tester, Locale locale) async {
   // English and missed in Spanish, where the longer title wraps and moves the
   // centre: a test that passes in one language and not another, for a reason
   // that has nothing to do with the language.
-  final apiSwitch = find.ancestor(
-    of: find.text(l.settingsApiTitle),
-    matching: find.byType(SwitchListTile),
-  );
+  final apiSwitch = find.byKey(const ValueKey('privacy-api-switch'));
   await tester.scrollUntilVisible(apiSwitch, 200);
   await tester.ensureVisible(apiSwitch);
   await tester.pumpAndSettle();

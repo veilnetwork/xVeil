@@ -7892,6 +7892,36 @@ abstract class AppL10n {
   /// **'About'**
   String get settingsAbout;
 
+  /// No description provided for @chatSenderIdentity.
+  ///
+  /// In en, this message translates to:
+  /// **'Sending as · {name}'**
+  String chatSenderIdentity(String name);
+
+  /// No description provided for @settingsConnectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection'**
+  String get settingsConnectionTitle;
+
+  /// No description provided for @settingsConnectionHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Network status, peer discovery and routing'**
+  String get settingsConnectionHint;
+
+  /// No description provided for @settingsAdvanced.
+  ///
+  /// In en, this message translates to:
+  /// **'Advanced'**
+  String get settingsAdvanced;
+
+  /// No description provided for @settingsAdvancedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Build details and the report for support'**
+  String get settingsAdvancedHint;
+
   /// No description provided for @updateSectionTitle.
   ///
   /// In en, this message translates to:

@@ -4565,6 +4565,23 @@ class AppL10nRu extends AppL10n {
   String get settingsAbout => 'О приложении';
 
   @override
+  String chatSenderIdentity(String name) {
+    return 'Отправитель · $name';
+  }
+
+  @override
+  String get settingsConnectionTitle => 'Подключение';
+
+  @override
+  String get settingsConnectionHint => 'Состояние сети, поиск узлов и маршруты';
+
+  @override
+  String get settingsAdvanced => 'Дополнительно';
+
+  @override
+  String get settingsAdvancedHint => 'Сведения о сборке и отчёт для поддержки';
+
+  @override
   String get updateSectionTitle => 'Обновления';
 
   @override

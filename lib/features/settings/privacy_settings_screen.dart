@@ -237,90 +237,90 @@ class PrivacySettingsScreen extends ConsumerWidget {
     );
   }
 
+  /// OFF, the automation API is a developer affordance on a screen about
+  /// privacy, so it waits inside the collapsed Advanced tile instead of sitting
+  /// in the reader's path. ON, the section stands open on its own: a listening
+  /// socket and the credentials that reach it are state, and a collapse is for
+  /// clutter, never for state.
   Widget _apiSection(BuildContext context, WidgetRef ref, AppL10n l) {
     final cfg = ref.watch(apiServerControllerProvider);
     final ctrl = ref.read(apiServerControllerProvider.notifier);
+    const toggle = _ApiSwitch();
+    if (!cfg.enabled) {
+      return ExpansionTile(
+        key: const ValueKey('privacy-api-advanced'),
+        leading: const Icon(Icons.tune),
+        title: Text(l.settingsAdvanced),
+        subtitle: Text(l.settingsApiHint),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        children: const [toggle],
+      );
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        SwitchListTile(
-          secondary: const Icon(Icons.api_outlined),
-          title: Text(l.settingsApiTitle),
-          subtitle: Text(
-            cfg.enabled ? '127.0.0.1:$kApiPort' : l.settingsApiHint,
-          ),
-          value: cfg.enabled,
-          onChanged: (v) async {
-            if (v) {
-              await ctrl.enable();
-            } else {
-              await ctrl.disable();
-            }
-          },
-        ),
-        if (cfg.enabled) ...[
-          for (final t in cfg.tokens)
-            ListTile(
-              leading: Icon(
-                t.readOnly ? Icons.visibility_outlined : Icons.key_outlined,
-              ),
-              title: Text(t.name),
-              subtitle: Text(
-                '${t.token.substring(0, 8)}…'
-                '${t.readOnly ? ' · ${l.settingsApiReadOnly}' : ''}'
-                '${t.fileRoots.isEmpty ? '' : ' · 📁${t.fileRoots.length}'}',
-                style: const TextStyle(fontFamily: 'monospace'),
-              ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Read-only tokens cannot POST at all, so there is no local
-                  // file send for them to be granted.
-                  if (!t.readOnly)
-                    IconButton(
-                      icon: const Icon(Icons.folder_outlined),
-                      tooltip: l.settingsApiFileFolders,
-                      onPressed: () => _editFileRoots(context, ref, l, t.id),
-                    ),
+        toggle,
+        for (final t in cfg.tokens)
+          ListTile(
+            leading: Icon(
+              t.readOnly ? Icons.visibility_outlined : Icons.key_outlined,
+            ),
+            title: Text(t.name),
+            subtitle: Text(
+              '${t.token.substring(0, 8)}…'
+              '${t.readOnly ? ' · ${l.settingsApiReadOnly}' : ''}'
+              '${t.fileRoots.isEmpty ? '' : ' · 📁${t.fileRoots.length}'}',
+              style: const TextStyle(fontFamily: 'monospace'),
+            ),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                // Read-only tokens cannot POST at all, so there is no local
+                // file send for them to be granted.
+                if (!t.readOnly)
                   IconButton(
-                    icon: const Icon(Icons.copy_outlined),
-                    tooltip: l.settingsApiCopyToken,
-                    onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: t.token));
-                      // A write-capable credential on the system-wide
-                      // clipboard (audit report10 X-07). Taken back off after
-                      // a bounded window, and the window is stated here rather
-                      // than applied silently — something else copied inside
-                      // it is lost, and that cost is only fair if the person
-                      // knows about it before it starts.
-                      unawaited(clearClipboardLater());
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              l.settingsApiTokenCopiedClears(
-                                kClipboardSecretLifetime.inSeconds,
-                              ),
+                    icon: const Icon(Icons.folder_outlined),
+                    tooltip: l.settingsApiFileFolders,
+                    onPressed: () => _editFileRoots(context, ref, l, t.id),
+                  ),
+                IconButton(
+                  icon: const Icon(Icons.copy_outlined),
+                  tooltip: l.settingsApiCopyToken,
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: t.token));
+                    // A write-capable credential on the system-wide
+                    // clipboard (audit report10 X-07). Taken back off after
+                    // a bounded window, and the window is stated here rather
+                    // than applied silently — something else copied inside
+                    // it is lost, and that cost is only fair if the person
+                    // knows about it before it starts.
+                    unawaited(clearClipboardLater());
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            l.settingsApiTokenCopiedClears(
+                              kClipboardSecretLifetime.inSeconds,
                             ),
                           ),
-                        );
-                      }
-                    },
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.delete_outline),
-                    tooltip: l.settingsApiRevoke,
-                    onPressed: () => ctrl.revokeToken(t.id),
-                  ),
-                ],
-              ),
+                        ),
+                      );
+                    }
+                  },
+                ),
+                IconButton(
+                  icon: const Icon(Icons.delete_outline),
+                  tooltip: l.settingsApiRevoke,
+                  onPressed: () => ctrl.revokeToken(t.id),
+                ),
+              ],
             ),
-          ListTile(
-            leading: const Icon(Icons.add),
-            title: Text(l.settingsApiAddToken),
-            onTap: () => _addToken(context, ref, l),
           ),
-        ],
+        ListTile(
+          leading: const Icon(Icons.add),
+          title: Text(l.settingsApiAddToken),
+          onTap: () => _addToken(context, ref, l),
+        ),
       ],
     );
   }
@@ -329,11 +329,14 @@ class PrivacySettingsScreen extends ConsumerWidget {
     // The dialog returns BOTH answers, so the caller never reaches back into a
     // controller the dialog owns. Reading `nameCtrl.text` after the await was
     // the reason the controller had to outlive the dialog in the first place.
+    // Taken BEFORE the dialog, checked before the write: a token minted for
+    // the identity that was asked must not land in another one's list.
+    final lease = ref.leaseIdentity();
     final result = await showDialog<({String name, bool readOnly})>(
       context: context,
       builder: (ctx) => _AddTokenDialog(l: l),
     );
-    if (result == null) return;
+    if (result == null || !context.mounted || !ref.holdsIdentity(lease)) return;
     await ref
         .read(apiServerControllerProvider.notifier)
         .addToken(result.name, readOnly: result.readOnly);
@@ -349,6 +352,9 @@ class PrivacySettingsScreen extends ConsumerWidget {
     String tokenId,
   ) async {
     final ctrl = ref.read(apiServerControllerProvider.notifier);
+    // The folder picker is a second await inside the dialog, and the identity
+    // can change while either is open. See IdentityGuard.
+    final lease = ref.leaseIdentity();
     await showDialog<void>(
       context: context,
       builder: (ctx) => Consumer(
@@ -399,6 +405,7 @@ class PrivacySettingsScreen extends ConsumerWidget {
                   final picked =
                       await (pickDirectory ?? FilePicker.getDirectoryPath)();
                   if (picked == null || picked.isEmpty) return;
+                  if (!ctx.mounted || !ref.holdsIdentity(lease)) return;
                   if (token.fileRoots.contains(picked)) return;
                   await ctrl.setTokenFileRoots(tokenId, [
                     ...token.fileRoots,
@@ -415,6 +422,61 @@ class PrivacySettingsScreen extends ConsumerWidget {
           );
         },
       ),
+    );
+  }
+}
+
+/// The API on/off switch.
+///
+/// It owns the one thing the inline tile could not: the fact that a change is
+/// already in flight. Binding (or closing) the socket is an await, and a second
+/// tap inside it started a second enable/disable pair against the first one's
+/// result. The value is read at tap time rather than captured at build time, so
+/// a rebuild during the await cannot make the next tap mean the opposite.
+class _ApiSwitch extends ConsumerStatefulWidget {
+  const _ApiSwitch();
+
+  @override
+  ConsumerState<_ApiSwitch> createState() => _ApiSwitchState();
+}
+
+class _ApiSwitchState extends ConsumerState<_ApiSwitch> {
+  bool _busy = false;
+
+  Future<void> _change() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final ctrl = ref.read(apiServerControllerProvider.notifier);
+      // The controller checks its own owner across these awaits; nothing here
+      // writes on its behalf afterwards.
+      if (ref.read(apiServerControllerProvider).enabled) {
+        await ctrl.disable();
+      } else {
+        await ctrl.enable();
+      }
+    } finally {
+      // The tile moves out of the Advanced collapse when the API comes on, so
+      // this State can be gone by the time the socket is up.
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    final cfg = ref.watch(apiServerControllerProvider);
+    final ctrl = ref.read(apiServerControllerProvider.notifier);
+    // The port actually bound, not the one asked for: a status line that names
+    // a socket nobody is listening on is worse than no status line.
+    final port = ctrl.boundPort ?? kApiPort;
+    return SwitchListTile(
+      key: const ValueKey('privacy-api-switch'),
+      secondary: const Icon(Icons.api_outlined),
+      title: Text(l.settingsApiTitle),
+      subtitle: Text(cfg.enabled ? '127.0.0.1:$port' : l.settingsApiHint),
+      value: cfg.enabled,
+      onChanged: _busy ? null : (_) => _change(),
     );
   }
 }

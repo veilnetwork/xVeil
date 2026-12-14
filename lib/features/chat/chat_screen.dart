@@ -59,6 +59,7 @@ import '../../state/group_service_providers.dart';
 import '../../state/nickname_peers.dart';
 import '../../state/notifications.dart';
 import '../../state/providers.dart';
+import '../../state/screen_lock_controller.dart';
 import '../../state/reactions_visibility_controller.dart';
 import '../../state/model_message.dart';
 import '../../state/sticker_message.dart';
@@ -2879,6 +2880,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           : null,
       body: Column(
         children: [
+          ChatSenderIdentity(storage: _storage),
           if (_pinned != null) _pinnedBanner(l),
           Expanded(
             child: messages.when(
@@ -3440,6 +3442,55 @@ class _QuoteBlock extends StatelessWidget {
         style: Theme.of(context).textTheme.bodySmall?.copyWith(
           color: scheme.onSurfaceVariant,
           fontStyle: quoted == null ? FontStyle.italic : null,
+        ),
+      ),
+    );
+  }
+}
+
+/// Keep the sender outside the toolbar so call actions never squeeze it out.
+class ChatSenderIdentity extends ConsumerWidget {
+  const ChatSenderIdentity({super.key, required this.storage});
+
+  final Storage storage;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final session = ref.watch(sessionProvider);
+    if (session == null || session.labels.length < 2) {
+      return const SizedBox.shrink();
+    }
+    final label = ref.watch(activeIdentityProvider);
+    if (label == null ||
+        label.isEmpty ||
+        !identical(session.storageFor(label), storage) ||
+        !storage.isOpen ||
+        ref.watch(screenLockProvider.select((s) => s.locked))) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    return Tooltip(
+      message: label,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              Icons.person_outline,
+              size: 16,
+              color: theme.colorScheme.primary,
+            ),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                AppL10n.of(context).chatSenderIdentity(label),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium,
+              ),
+            ),
+          ],
         ),
       ),
     );
