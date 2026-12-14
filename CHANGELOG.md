@@ -8,7 +8,7 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
-## [0.14.6] - 2026-12-14
+## [0.14.7] - 2026-12-14
 
 ### Fixed
 
@@ -20,7 +20,11 @@ bumps may change behaviour a user notices.
   before renewing a credential that already appears expired at startup.
 - Prevent a transport-only connection from inheriting identity permissions
   cached during a previous session.
-- Update Veil to 0.12.7.
+- Update Veil to 0.12.8.
+
+## [0.14.6] - 2026-12-14 (unpublished)
+
+The locked filesystem fixture prevented packaging. The fixes shipped in 0.14.7.
 
 ## [0.14.5] - 2026-12-14
 
