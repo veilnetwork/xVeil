@@ -88,11 +88,6 @@ button,input,select,textarea{font:inherit;color:inherit}
 .head h2{margin:0;font-size:calc(var(--fs) * 1.15 * var(--scale));flex:1;min-width:0}
 .search{flex:1;min-height:var(--tap);display:flex;align-items:center;gap:8px;background:var(--surface-2);border:1px solid var(--line);border-radius:10px;padding:0 10px}
 .search input{flex:1;border:0;background:transparent;outline:0;min-width:0}
-.chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
-.chips::-webkit-scrollbar{display:none}
-.chip{min-height:32px;padding:0 10px;border-radius:20px;border:1px solid var(--line);background:var(--surface-2);color:var(--muted);cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;transition:background var(--dur) var(--ease)}
-.chip[aria-pressed=true]{background:var(--accent);border-color:transparent;color:var(--accent-ink)}
-.chip .dot{width:8px;height:8px;border-radius:50%;background:var(--tone,var(--accent))}
 .tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);padding:0 var(--pad);overflow-x:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
 .tab{min-height:var(--tap);border:0;background:transparent;color:var(--muted);cursor:pointer;padding:0 10px;border-bottom:2px solid transparent;flex:none;white-space:nowrap}
@@ -103,7 +98,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 .rows{list-style:none;margin:0;padding:6px}
 .row{display:flex;align-items:center;gap:var(--gap);width:100%;min-height:var(--row);padding:var(--pad);border:0;background:transparent;border-radius:10px;cursor:pointer;text-align:left;transition:background var(--dur) var(--ease)}
 .row:hover{background:var(--surface-2)}
-.row[aria-selected=true]{background:color-mix(in srgb,var(--accent) 14%,transparent)}
+.row[aria-current=true]{background:color-mix(in srgb,var(--accent) 14%,transparent)}
 .ava{width:var(--avatar);height:var(--avatar);border-radius:calc(var(--r) - 2px);flex:none;display:grid;place-items:center;color:#fff;font-weight:700;font-size:calc(var(--fs) * .92 * var(--scale));background:var(--tone,var(--accent));position:relative}
 .ava.sm{width:22px;height:22px;font-size:11px;border-radius:7px}
 .ava .pres{position:absolute;right:-2px;bottom:-2px;width:11px;height:11px;border-radius:50%;border:2px solid var(--surface);background:var(--ok)}
@@ -221,7 +216,6 @@ select.inp,input.inp{min-height:36px;border-radius:9px;border:1px solid var(--li
 .toast.bad{background:var(--err);color:#fff}
 @keyframes pop{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 .lock{position:absolute;inset:0;z-index:40;background:color-mix(in srgb,var(--surface) 92%,transparent);display:grid;place-items:center;text-align:center;padding:24px;backdrop-filter:blur(3px)}
-.legend{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;font-size:12px;color:var(--muted)}
 @media (max-width:900px){.stand{padding:12px}.device:not(.phone){height:640px}.list-col{width:300px}.rail{width:64px}.rail .lbl,.rail .cnt{display:none}}
 @media (max-width:700px){.device:not(.phone) .app{overflow-x:auto}.device:not(.phone) .thread-col{min-width:300px}.device:not(.phone) .settings{min-width:520px}}
 @media (prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;transition-duration:.01ms!important}}
@@ -338,14 +332,51 @@ dialog h2,.page h2,.info-head h2{margin:8px 0;font-size:19px}
 .device .set-row .txt small{line-height:1.4;margin-top:3px}
 .device .set-row .inp{min-width:0}
 .device .msg-meta .more[aria-pressed=true]{color:var(--warn)}
+/* Keep the prototype controls outside the app. */
+.stand{max-width:1216px;padding:0 18px 12px}
+.stand h1{float:left;line-height:48px;font-size:14px;color:var(--muted);margin:0}
+.stand .panel{border:0;background:none;margin:0;padding:0;box-shadow:none}
+.panel summary{text-align:right;line-height:48px;color:var(--accent)}
+.panel[open]{padding-bottom:16px}
+.stage{clear:both}
+.device:not(.phone){height:calc(100dvh - 60px);min-height:400px}
+.device.phone{height:min(844px,calc(100dvh - 60px))}
+@media(max-width:700px){
+ .stand{padding:0}
+ .stand h1{padding-left:10px}
+ .stand .panel{padding-inline:10px}
+ .device.phone{width:100%;height:calc(100dvh - 48px);border:0;border-radius:0}
+}
+.device.phone .set-nav,.device:not(.phone) .list-col [data-act=find]{display:none}
+.categories .nav{width:100%;justify-content:space-between;min-height:52px;color:var(--text)}
+.categories .nav span{color:var(--muted);font-size:22px}
+.scope,.row-menu,.msg-menu{background:transparent;color:var(--muted);border:0;cursor:pointer;border-radius:10px}
+.scope{color:var(--accent);font-weight:600;font-size:13px;min-height:40px;padding:0 6px}
+.scope:hover,.row-menu:hover,.msg-menu:hover{background:var(--surface-2);color:var(--accent)}
+.rows li{position:relative}
+.row-menu,.msg-menu{font-size:20px;line-height:1;width:40px;height:36px}
+.row-menu{position:absolute;bottom:0;right:2px}
+.device .row-end{align-self:flex-start;margin-top:3px}
+.row-top{gap:4px}
+.device .row-meta{padding-right:22px}
+.msg-meta{min-height:32px;color:var(--muted)}
+.msg-menu{height:32px}
+.device.phone .msg-menu{height:40px;width:44px}
+.device.phone .scope{padding-inline:2px}
+.device.phone .list-col .head-row{gap:3px}
+.device .tabs{justify-content:space-between}
+.device .tab{flex:1}
+.device .archive{text-align:left}
+.search svg{width:20px;height:20px;flex:none;color:var(--muted)}
+.menu{max-height:calc(100dvh - 16px);overflow:auto}
+.composer[inert]{opacity:.5}
 </style>
 </head>
 <body>
 <main class="stand">
-  <h1>xVeil · единое пространство</h1>
-  <p class="sub">Интерактивный макет с вымышленными данными. Работает без сети.</p>
-
-  <details class="panel" open><summary>Настроить макет и проверить сценарии</summary>
+  <h1>xVeil · Макет</h1>
+  <details class="panel"><summary>Настроить макет</summary>
+    <p>Данные вымышлены. Макет работает без сети.</p>
     <div class="controls">
       <div class="ctl"><span>Плотность</span><div class="seg" id="segDensity" role="group" aria-label="Плотность">
         <button data-v="compact" aria-pressed="false">Плотно</button><button data-v="cozy" aria-pressed="true">Просторно</button></div></div>
@@ -382,7 +413,7 @@ dialog h2,.page h2,.info-head h2{margin:8px 0;font-size:19px}
     </div>
   </div>
 
-  <div class="legend" id="legend"></div>
+
 </main>
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <dialog id="popup" aria-label="Быстрые действия"></dialog>
@@ -392,7 +423,7 @@ dialog h2,.page h2,.info-head h2{margin:8px 0;font-size:19px}
 const IDENTITIES=[
  {id:'a',name:'Рабочая',short:'Р',tone:'#3b6ef5',online:true},
  {id:'b',name:'Личная',short:'Л',tone:'#12a150',online:true},
- {id:'c',name:'Проект',short:'П',tone:'#9b6bff',online:false}
+ {id:'c',name:'Проект',short:'П',tone:'#9b6bff',online:true}
 ];
 const CONTACTS={club:{n:'Клуб путешествий',t:'#9877c6'},jasen:{n:'Ясень',t:'#e07a3f'},kedr:{n:'Кедр',t:'#2f9e8f'},olha:{n:'Ольха',t:'#c2477e'},klen:{n:'Клён',t:'#6b7bd6'},lipa:{n:'Липа',t:'#8a8f98'},vyaz:{n:'Вяз',t:'#b58900'}};
 let seq=100;
@@ -403,7 +434,7 @@ function baseThreads(){return [
    m(true,'Да! На рассвете там будет красиво.','09:15','read'),
    m(false,'Вот что сняли в прошлый раз.','09:41'),
    m(false,'Выходим в субботу в семь?','09:42',null,{album:true,saved:true})]},
- {id:'t2',idn:'b',c:'jasen',unread:1,pinned:false,muted:false,draft:'Черновик: ответить позже',msgs:[
+ {id:'t2',idn:'b',c:'jasen',unread:1,pinned:false,muted:false,draft:'ответить позже',msgs:[
    m(false,'Личный канал: напоминание про совместную поездку.','08:30'),
    m(true,'Помню, отвечу вечером.','08:44','delivered'),
    m(false,'Хорошо, жду.','08:45')]},
@@ -418,7 +449,7 @@ function baseThreads(){return [
    m(false,'Ещё источник у каждого сообщения.','10:03'),
    m(false,'И отдельный черновик на личность.','10:03'),
    m(false,'Спасибо!','10:04')]},
- {id:'t5',idn:'b',c:'klen',unread:0,pinned:false,muted:false,draft:'Черновик: список дел',msgs:[
+ {id:'t5',idn:'b',c:'klen',unread:0,pinned:false,muted:false,draft:'список дел',msgs:[
    m(true,'Список передам файлом.','Пн','read'),
    m(false,'Получил, файл открылся.','Пн')]},
  {id:'t6',idn:'c',c:'lipa',unread:0,pinned:false,muted:false,draft:'',msgs:[
@@ -460,6 +491,7 @@ function assets(t){
  if(t.group)return [{type:'media',title:'Озеро на рассвете'},{type:'files',title:'Макет.png'}];
  return [];
 }
+const isPhone=()=>$('#device').classList.contains('phone');
 function go(view){
  S.view=view;S.info=false;S.pane='list';S.openToken++;
  if(view==='feed')S.fresh=false;
@@ -468,7 +500,7 @@ function go(view){
 function goSetting(key,q){S.setSec=key;S.setQ=q;go('settings')}
 function jump(id,message){
  if(!inScope(thread(id)))return;
- S.view='chats';S.info=false;S.q='';S.type=thread(id).archive?'archive':'all';S.sim='normal';openThread(id);
+ S.view='chats';S.info=false;S.q='';S.type=thread(id).archive?'archive':'all';if(S.sim!=='error')S.sim='normal';openThread(id);
  if(message!=null){const node=document.getElementById('msg-'+message);if(node){node.scrollIntoView({block:'center'});node.classList.add('found')}}
 }
 function showInfo(id,tab){if(!inScope(thread(id)))return;S.infoTab=tab; jump(id); S.info=true;render()}
@@ -478,10 +510,10 @@ function scope(mode,ids=[]){
  go('chats')
 }
 document.addEventListener('keydown',e=>{
- if(e.key!=='Escape'&&$('#popup').open&&e.key.startsWith('Arrow')){
+ if($('#popup').open&&['ArrowDown','ArrowUp'].includes(e.key)){
    const rows=[...document.querySelectorAll('#hits button')];
    if(rows.length){e.preventDefault();const n=rows.indexOf(document.activeElement);
-   rows[(n+(e.key==='ArrowDown'?1:-1)+rows.length)%rows.length].focus();}
+   rows[n<0?(e.key==='ArrowDown'?0:rows.length-1):(n+(e.key==='ArrowDown'?1:-1)+rows.length)%rows.length].focus();}
  }
 });
 let swipe;
@@ -491,20 +523,22 @@ document.addEventListener('touchstart',e=>{
 document.addEventListener('touchend',e=>{
  if(!swipe)return;
  const [id,x,y]=swipe,p=e.changedTouches[0];swipe=null;
- if(p.clientX-x>60&&Math.abs(p.clientY-y)<32)document.querySelector('#msg-'+id+' [data-act=quote]')?.click();
+ if(p.clientX-x>60&&Math.abs(p.clientY-y)<32)quote(id);
 });
 function modal(title,body){
  closeMenu();const d=$('#popup');d.innerHTML=`<div class="head-row"><h2>${esc(title)}</h2><button class="icon-btn" data-act="dismiss" aria-label="Закрыть">×</button></div>${body}`;
+ d.setAttribute('aria-label',title);
  if(!d.open)d.showModal();
+ else d.querySelector('button')?.focus();
 }
 function threadMenu(t,e){
  if(!inScope(t))return;
- menu([{act:'pin',label:t.pinned?'Открепить':'Закрепить'},{act:'mute',label:t.muted?'Включить уведомления':'Отключить уведомления'},{act:'archive',label:t.archive?'Вернуть из архива':'В архив'}].map(x=>({...x,id:t.id})),e.clientX-120,e.clientY)
+ menu([{act:'pin',label:t.pinned?'Открепить':'Закрепить'},{act:'mute',label:t.muted?'Включить уведомления':'Отключить уведомления'},{act:'archive',label:t.archive?'Вернуть из архива':'В архив'}].map(x=>({...x,id:t.id})),e)
 }
 function identityMenu(){
  if(S.count===1)return goSetting('profile','');
- modal('Личности',`<p>Выберите, какие чаты показывать вместе</p>${IDENTITIES.slice(0,S.count).map(i=>`<label class="choice">${srcTag(i.id)}<small>${i.online?'В сети':'Не в сети'}</small><input type="checkbox" name="owner" value="${i.id}" ${inScope({idn:i.id})?'checked':''}></label>`).join('')}
- <div class="buttons"><button class="btn" data-act="filter" data-v="all">Все</button><button class="btn" data-act="solo">Изолировать одну</button><button class="btn primary" data-act="apply">Применить</button></div><small id="warn"></small>`)
+ modal('Личности',`<p>Отметьте, какие чаты показывать вместе. Для отдельного пространства нажмите «Изолировать».</p>${IDENTITIES.slice(0,S.count).map(i=>`<label class="choice">${srcTag(i.id)}<small>${i.online?'В сети':'Не в сети'}</small><input type="checkbox" name="owner" value="${i.id}" ${inScope({idn:i.id})?'checked':''}></label>`).join('')}
+ <div class="buttons"><button class="btn" data-act="filter" data-v="all">Все</button><button class="btn" data-act="solo">Изолировать</button><button class="btn primary" data-act="apply">Применить</button></div><small id="warn"></small>`)
 }
 function startChat(contact){
  const ts=scoped().filter(t=>!t.group&&(!contact||t.c===contact));
@@ -522,16 +556,12 @@ function findAll(){
  results();$('#finder').focus()
 }
 function brand(){return `<button class="brand" data-act="view" data-v="feed" title="Моя лента" aria-label="Моя лента"><span class="logo">xV${S.fresh?'<i></i>':''}</span><b class="lbl">xVeil</b></button>`}
-function ownerButton(){
- const i=idn(S.filter==='isolated'?S.iso:S.filter)||idn(thread(S.sel)?.idn)||idn(scoped()[0]?.idn)||IDENTITIES[0];
- return `<button class="nav owner" data-act="pick" aria-label="Выбор личности"><span class="ava" style="--tone:${i.tone}">${i.short}</span><span class="lbl">${S.count===1?'Профиль':'Личности'}</span></button>`
-}
 function rail(){
  const link=([k,l])=>`<button class="nav" data-act="view" data-v="${k}" aria-current="${S.view===k}" title="${l}" aria-label="${l}">${railIcon(k)}<span class="lbl">${l}</span>${k==='chats'&&unreadTotal()?`<span class="cnt">${unreadTotal()}</span>`:''}</button>`;
  return `<nav class="rail ${S.railCollapsed?'collapsed':''}" aria-label="Разделы">${brand()}
  <button class="nav" data-act="find" aria-label="Общий поиск" title="Поиск · Ctrl/⌘ K">${railIcon('find')}<span class="lbl">Поиск</span></button>
  ${NAV.map(link).join('')}<div class="rail-foot"><button class="nav" data-act="rail" aria-label="Изменить ширину панели">${railIcon('rail')}<span class="lbl">Свернуть</span></button>
- ${link(['settings','Настройки'])}${ownerButton()}</div></nav>`
+ ${link(['settings','Настройки'])}</div></nav>`
 }
 function bottom(){
  return [...NAV.slice(0,3),['more','Ещё']].map(([k,l])=>`<button data-act="${k==='more'?'more':'view'}" data-v="${k}" aria-current="${S.view===k}">${railIcon(k)}${l}</button>`).join('')
@@ -584,7 +614,6 @@ function searchHits(query){
   SECS.forEach(s=>{if(has(s[1]))hit('Настройка',s[1],'Раздел настроек',()=>goSetting(s[0],''));});
 
   if(has('Сменить тему','тема оформление сменить тему сменить оформление theme dark light')){
-    const th=SET.find(s=>/theme|тем|оформл/i.test([s.k,s.s,s.t,s.n].map(x=>String(x==null?'':x)).join(' ')));
     hit('Действие','Сменить тему','Оформление приложения',()=>goSetting('look','Тема'));
   }
 
@@ -600,10 +629,10 @@ function searchHits(query){
 
   ts.forEach(t=>{
     const l=lastMsg(t);
-    if(has(nameOf(t),idnOf(t),'диалог чат'))
+    if(!has(nameOf(t))&&has(idnOf(t),'диалог чат'))
       hit('Диалог',nameOf(t),idnOf(t)+' · '+cut(l?l.text:'Нет сообщений'),()=>jump(t.id));
     if(t.draft&&has(t.draft))
-      hit('Черновик',nameOf(t),cut(t.draft),()=>jump(t.id));
+      hit('Черновик',nameOf(t),idnOf(t)+' · '+cut(t.draft),()=>jump(t.id));
   });
 
   let mc=0;
@@ -676,10 +705,10 @@ const railPaths={
 function railIcon(key){
  return `<span class="ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${railPaths[key]}"/></svg></span>`;
 }
-function chips(){
-  if(S.count===1)return '';
-  const list=[['all','Все',null]].concat(IDENTITIES.slice(0,S.count).map(i=>[i.id,i.name,i.tone]));
-  return `<div class="chips" role="group" aria-label="Фильтр по личности">${list.map(([v,l,t])=>`<button class="chip" data-act="filter" data-v="${v}" aria-pressed="${S.filter===v||(S.filter==='multi'&&S.subset.includes(v))}" ${t?`style="--tone:${t}"`:''}>${t?'<i class="dot"></i>':''}${esc(l)}</button>`).join('')}</div>`;
+function scopeSelector(){
+ if(S.count===1)return '';
+ const name=S.filter==='all'?'Все личности':S.filter==='multi'?'Личности · '+S.subset.length:idn(S.filter==='isolated'?S.iso:S.filter).name;
+ return `<button class="scope" data-act="pick" aria-haspopup="dialog">${esc(name)} ▾</button>`;
 }
 function skeleton(){return `<div class="sk" aria-hidden="true">${Array.from({length:6},()=>`<div class="sk-row"><div class="sk-box" style="width:var(--avatar);height:var(--avatar);border-radius:12px"></div><div style="flex:1"><div class="sk-box" style="height:12px;width:55%;margin-bottom:8px"></div><div class="sk-box" style="height:10px;width:80%"></div></div></div>`).join('')}</div>`;}
 function emptyBox(title,text,btn){return `<div class="empty"><div style="font-size:34px" aria-hidden="true">🗂️</div><h3>${title}</h3><p style="margin:0;max-width:320px">${text}</p>${btn||''}</div>`;}
@@ -688,51 +717,52 @@ function listView(){
   let body;
   if(S.sim==='loading')body=skeleton();
   else if(S.sim==='empty'||!list.length)body=emptyBox('Пока пусто','Нет чатов, подходящих фильтру. Подключите личность к пространству или сбросьте фильтр.','<button class="btn primary" data-act="clearfilters">Сбросить фильтр</button>');
-  else body=`<ul class="rows" role="listbox" aria-label="Чаты">${list.map(t=>{
+  else body=`<ul class="rows" aria-label="Чаты">${list.map(t=>{
     const lm=lastMsg(t),c=CONTACTS[t.c];
-    return `<li><button class="row ${t.unread?'unread':''}" role="option" data-act="open" data-id="${t.id}" aria-selected="${S.sel===t.id}">
+    return `<li><button class="row ${t.unread?'unread':''}" data-act="open" data-id="${t.id}" aria-current="${S.sel===t.id}">
       ${ava(t.c)}${lm.album?'<span class="scene mini"></span>':''}
       <span class="row-main">
         <span class="row-top"><span class="row-name">${esc(c.n)}</span><span class="row-time">${esc(lm.time)}</span></span>
-        <span class="row-prev">${t.draft?`<span class="draft">${esc(t.draft)}</span>`:(lm.out?'Вы: ':'')+esc(lm.text)}</span>
+        <span class="row-prev">${t.draft?`<span class="draft">Черновик: ${esc(t.draft)}</span>`:(lm.out?'Вы: ':'')+esc(lm.text)}</span>
         <span class="row-meta">${S.count>1?srcTag(t.idn):''}${t.muted?'<span class="pin">🔕</span>':''}${t.pinned?'<span class="pin">📌</span>':''}</span>
       </span>
-      <span class="row-end">${t.unread?`<span class="badge ${t.muted?'mute':''}">${t.unread}</span>`:`<span class="row-time">${lm.out?(lm.state==='error'?'⚠':'✓✓'):''}</span>`}</span>
-    </button></li>`;}).join('')}</ul>`;
-  const err=S.sim==='error'&&inScope({idn:'c'})?`<div class="banner error"><span aria-hidden="true">⚠</span><span class="grow"><b>Нет соединения у личности «Проект».</b> Остальные личности работают. Сообщения в очереди будут отправлены повторно.</span><button class="btn" data-act="retry">Повторить</button></div>`:'';
-  const iso=S.filter==='isolated'?`<div class="banner info"><span aria-hidden="true">🔒</span><span class="grow">Изолированная работа: показана только личность «${esc(idn(S.iso).name)}». Объединение и общий поиск отключены.</span><button class="btn" data-act="isopick">Сменить</button></div>`:'';
+      <span class="row-end">${t.unread?`<span class="badge ${t.muted?'mute':''}">${t.unread}</span>`:`<span class="row-time">${lm.out?(({error:'⚠',sending:'◷',sent:'✓',delivered:'✓✓',read:'✓✓'}[lm.state]||'')):''}</span>`}</span>
+    </button><button class="row-menu" data-act="threadmenu" data-id="${t.id}" aria-haspopup="menu" aria-label="Действия · ${esc(c.n)} · ${esc(idn(t.idn).name)}">⋯</button></li>`;}).join('')}</ul>`;
+  const err=S.sim==='error'&&inScope({idn:'c'})?`<div class="banner error"><span aria-hidden="true">⚠</span><span class="grow"><b>Сессия «Проект» истекла.</b> Обновите доступ для отправки сообщений.</span><button class="btn" data-act="retry">Обновить</button></div>`:'';
+  const iso=S.filter==='isolated'?`<div class="banner info"><span aria-hidden="true">🔒</span><span class="grow">Показаны только чаты и результаты поиска этой личности.</span><button class="btn" data-act="isopick">Сменить</button></div>`:'';
   return `<section class="col list-col" aria-label="Список чатов">
     <header class="head">
-      <div class="head-row">${brand()}<h2>Чаты</h2>${S.count>1?ownerButton():''}<button class="icon-btn" data-act="find" aria-label="Общий поиск">${railIcon('find')}</button><button class="icon-btn" data-act="newchat" aria-label="Новый чат" title="Контакты">＋</button></div>
-      <label class="search"><span aria-hidden="true">🔍</span><input id="q" type="search" placeholder="Поиск по чатам и сообщениям" value="${esc(S.q)}" aria-label="Поиск"></label>
-      ${chips()}
+      <div class="head-row">${brand()}<h2>Чаты</h2>${scopeSelector()}<button class="icon-btn" data-act="find" aria-label="Общий поиск">${railIcon('find')}</button><button class="icon-btn" data-act="newchat" aria-label="Новый чат" title="Контакты">＋</button></div>
+      <label class="search">${railIcon('find')}<input id="q" type="search" placeholder="Найти в чатах" value="${esc(S.q)}" aria-label="Поиск"></label>
+
     </header>
-    <div class="tabs" role="tablist">${[['all','Все'],['personal','Личные'],['groups','Группы'],['unread','Непрочитанные']].map(([k,l])=>`<button class="tab" role="tab" data-act="type" data-v="${k}" aria-selected="${S.type===k}">${l}</button>`).join('')}</div>
+    <div class="tabs" role="tablist">${[['all','Все'],['personal','Личные'],['groups','Группы'],['unread','Непрочитанные']].map(([k,l])=>`<button class="tab" role="tab" tabindex="${S.type===k||S.type==='archive'&&k==='all'?0:-1}" data-act="type" data-v="${k}" aria-selected="${S.type===k}">${l}</button>`).join('')}</div>
     ${scoped().some(t=>t.archive)||S.type==='archive'?`<button class="archive" data-act="type" data-v="${S.type==='archive'?'all':'archive'}">${S.type==='archive'?'← К чатам':'Архив · '+scoped().filter(t=>t.archive).length}</button>`:''}
     ${err}${iso}<div class="scroll">${body}</div></section>`;
 }
 function threadView(){
   const t=thread(S.sel);
-  if(!inScope(t)||S.sim==='empty')return `<section class="col thread-col">${emptyBox('Диалог не выбран','Выберите строку слева. У одного собеседника могут быть отдельные диалоги разных личностей.')}</section>`;
+  if(S.sim==='loading')return '<section class="col thread-col" aria-label="Загрузка">'+skeleton()+'</section>';
+  if(!inScope(t)||S.sim==='empty')return `<section class="col thread-col">${emptyBox('Диалог не выбран','Выберите чат в списке слева.')}</section>`;
   const c=CONTACTS[t.c],i=idn(t.idn);
+  const canSwitch=!t.group&&scoped().some(x=>x.c===t.c&&x.id!==t.id);
   const banner=(t.idn==='c'&&S.sim==='error')?`<div class="banner error"><span aria-hidden="true">⚠</span><span class="grow">Сертификат сессии истёк. Отправка недоступна.</span><button class="btn" data-act="renew">Обновить доступ</button></div>`:'';
-  const msgs=S.sim==='loading'?`<div class="sk" style="flex:1">${Array.from({length:5},(_,k)=>`<div class="sk-box" style="height:44px;width:${50+k*7}%;margin:10px 0;${k%2?'margin-left:auto':''}"></div>`).join('')}</div>`
-   :`<div class="msgs" id="msgs"><div class="day">${["Вчера","Пн"].includes(t.msgs[0].time)?t.msgs[0].time:"Сегодня"}</div>${t.msgs.map((x,k)=>`
+  const msgs=`<div class="msgs" id="msgs"><div class="day">${["Вчера","Пн"].includes(t.msgs[0].time)?t.msgs[0].time:"Сегодня"}</div>${t.msgs.map((x,k)=>`
      <div id="msg-${x.id}" class="msg ${k&&t.msgs[k-1].out===x.out?'joined':''} ${x.out?'out':''} ${x.state==='error'?'err':''}">
        <div class="msg-src">${x.out?'':`<i class="ava sm" style="--tone:${c.t}">${c.n[0]}</i>`}<span>${x.out?(S.count>1?esc(i.name):'Вы'):esc(c.n)}</span></div>
        <div class="bub">${x.album?'<div class="album"><button aria-label="Закат у озера" class="scene" data-act="asset" data-i="0"></button><button aria-label="Северный перевал" class="scene dusk" data-act="asset" data-i="1"></button></div>':''}${x.quote?`<div class="quote">${esc(x.quote)}</div>`:''}${esc(x.text)}</div>
        ${x.react?`<button class="react" data-act="react" data-id="${x.id}">${esc(x.react)}</button>`:''}
-       <div class="msg-meta"><span>${esc(x.time)}</span>${x.out?`<span class="${x.state==='error'?'st-err':x.state==='read'?'st-read':''}">${ST[x.state]}${x.state==='read'||x.state==='delivered'?' ✓✓':x.state==='error'?' ⚠':''}</span>`:''}${x.state==='error'?`<button class="more" data-act="resend" data-id="${x.id}">Повторить</button>`:''}<button class="more" data-act="save" aria-label="В избранное" aria-pressed="${!!x.saved}" data-id="${x.id}">${x.saved?'★':'☆'}</button><button class="more" data-act="react" aria-label="Реакция" data-id="${x.id}">♡</button><button class="more" data-act="quote" data-id="${x.id}" aria-label="Цитировать" title="Цитировать">↩</button></div>
+       <div class="msg-meta"><span>${esc(x.time)}</span>${x.out?`<span class="status ${x.state==='error'?'st-err':x.state==='read'?'st-read':''}">${ST[x.state]}${x.state==='read'||x.state==='delivered'?' ✓✓':x.state==='error'?' ⚠':''}</span>`:''}${x.state==='error'?`<button class="more" data-act="resend" data-id="${x.id}">Повторить</button>`:''}${x.saved?'<span aria-label="В избранном">★</span>':''}<button class="msg-menu" data-act="msgmenu" aria-label="Действия с сообщением" aria-haspopup="menu" data-id="${x.id}">⋯</button></div>
      </div>`).join('')}</div>`;
   return `<section class="col thread-col" aria-label="Диалог">
     <header class="thread-head">
       <button class="icon-btn" data-act="back" aria-label="Назад">←</button>${ava(t.c)}
-      <button class="who" data-act="info" aria-label="Информация о диалоге"><b>${esc(c.n)}</b><small>${S.count>1?'Отправитель · '+esc(i.name):'Открыть профиль'}</small></button>
+      <button class="who" data-act="info" aria-label="Информация о диалоге"><b>${esc(c.n)} <span aria-hidden="true">›</span></b><small>${S.count>1?'Отправитель · '+esc(i.name):'Открыть профиль'}</small></button>
 
       <button class="icon-btn" data-act="threadmenu" aria-label="Действия с диалогом">⋯</button>
     </header>${banner}${msgs}
-    <div class="composer">
-      <div class="compose-row">${S.count>1?`<button class="ava" style="--tone:${i.tone}" title="Отправитель · ${i.name}" aria-label="Отправитель · ${i.name}" data-act="sender">${i.short}</button>`:''}<textarea id="input" rows="1" placeholder="Сообщение…" aria-label="Текст сообщения">${esc(t.draft||'')}</textarea><button class="send" data-act="send" aria-label="Отправить">➤</button></div>
+    <div class="composer" ${banner?'inert':''}>
+      <div class="compose-row">${S.count>1?`<button class="ava" style="--tone:${i.tone}" title="${canSwitch?'Сменить отправителя':i.name}"  aria-label="Отправитель · ${i.name}" data-act="sender" ${canSwitch?'aria-haspopup="dialog"':'disabled'}>${i.short}</button>`:''}<textarea id="input" rows="1" placeholder="Сообщение…" aria-label="Текст сообщения">${esc(t.draft||'')}</textarea><button class="send" data-act="send" aria-label="Отправить">➤</button></div>
     </div></section>`;
 }
 const SET=[
@@ -748,7 +778,8 @@ const SET=[
  {s:'look',t:'Анимации',n:'150–250 мс; отключаются системной настройкой',k:'анимации motion animaciones',type:'sw',v:true},
  {s:'data',t:'Автозагрузка медиа',n:'Только в Wi-Fi, лимит 20 МБ',k:'данные медиа автозагрузка data media datos',type:'sel',v:'Wi-Fi',o:['Выкл','Wi-Fi','Всегда'],rec:true},
  {s:'data',t:'Хранить историю локально',n:'История не копируется между личностями',k:'история данные storage historial',type:'sw',v:true,d:'Объединение показывает только представление. Ключи, базы и черновики остаются раздельными.'},
- {s:'net',t:'Экономить трафик',n:'Сжимать медиа и не грузить превью',k:'трафик economy trafico ahorro',type:'sw',v:false}
+ {s:'net',t:'Экономить трафик',n:'Сжимать медиа и не грузить превью',k:'трафик economy trafico ahorro',type:'sw',v:false},
+ {s:'privacy',t:'Запретить снимки и запись защищённых экранов',n:'На Android защищает экраны с паролями и кодами восстановления.',k:'скриншот снимок захват экрана screenshot capture',type:'sw',v:false}
 ];
 const ADV=[
  {g:'Поиск и сети',items:[['Поиск DHT','Распределённый поиск узлов и контактов','dht поиск distributed busqueda','sw',true,'Больше запросов — выше расход трафика и заметность в сети.'],['Поиск Nostr','Реле для профилей и объявлений','nostr реле relay retransmisor','sw',false,'Отключение снижает охват, но уменьшает утечку метаданных.'],['Имя и ключ сети','Идентификатор закрытой сети','network key clave red','inp','veil-main','Не публикуйте ключ: он даёт доступ к поиску вашей сети.'],['Ручные узлы','3 узла закреплены вручную','nodes узлы nodos','inp','узел-1, узел-2, узел-3','']]},
@@ -784,15 +815,17 @@ function settingsView(){
   if(q){
     cards=Object.keys(groups).map(k=>`<section class="card"><h3>${esc(secOf(k))}</h3>${groups[k].map(x=>setRow(x.it,x.i)).join('')}</section>`).join('');
     if(advFound.length)cards+=advBlock(advFound,true);
-    if(!cards)cards=emptyBox('Ничего не найдено','Поиск понимает русские, английские и испанские синонимы: «тема», «theme», «tema».');
+    if(!cards)cards=emptyBox('Ничего не найдено','Попробуйте другое слово, например «тема».');
   }else if(S.setSec==='adv'){cards=advBlock(ADV,false);}
   else if(S.setSec==='help'){cards=`<section class="card"><h3>Помощь</h3><div class="set-row"><div class="txt"><b>Как работает объединение</b><small>Общий список — только представление. Ключи, базы, черновики и сессии раздельны.</small></div></div><div class="set-row"><div class="txt"><b>Проверка доставки</b><small>Число узлов не означает доставку. Статус берётся из подтверждения получателя.</small></div></div></section>`;}
   else if(S.setSec==='net'){cards=`<section class="card"><h3>Подключение</h3><div class="status-line">${status}</div>${(groups.net||[]).map(x=>setRow(x.it,x.i)).join('')}${inScope({idn:'c'})&&!idn('c').online?'<button class="btn primary" data-act="renew">Восстановить подключение</button>':''}</section>`;}
   else{cards=`<section class="card"><h3>${esc(secOf(S.setSec))}</h3>${(groups[S.setSec]||[]).map(x=>setRow(x.it,x.i)).join('')}</section>`;}
+  const index=isPhone()&&!S.setSec&&!q;
+  if(index)cards=`<nav class="card categories" aria-label="Разделы настроек">${SECS.map(([k,l])=>`<button class="nav" data-act="setsec" data-v="${k}">${l}<span aria-hidden="true">›</span></button>`).join('')}</nav>`;
   return `<section class="settings" aria-label="Настройки">
     <nav class="set-nav" aria-label="Разделы настроек">${SECS.map(([k,l])=>`<button class="nav" data-act="setsec" data-v="${k}" aria-current="${S.setSec===k&&!q}"><span class="ico" aria-hidden="true">•</span><span>${l}</span></button>`).join('')}</nav>
-    <div class="col" style="flex:1"><header class="head"><div class="head-row"><button class="icon-btn" data-act="view" data-v="chats" aria-label="Назад">←</button><h2>Настройки</h2></div>
-      <label class="search"><span aria-hidden="true">🔍</span><input id="setq" type="search" value="${esc(S.setQ)}" placeholder="Поиск: тема, theme, tema…" aria-label="Поиск по настройкам"></label></header>
+    <div class="col" style="flex:1"><header class="head"><div class="head-row"><button class="icon-btn" data-act="${isPhone()&&!index?'setback':'view'}" data-v="chats" aria-label="Назад">←</button><h2>Настройки</h2></div>
+      <label class="search">${railIcon('find')}<input id="setq" type="search" value="${esc(S.setQ)}" placeholder="Найти настройку" aria-label="Поиск по настройкам"></label></header>
       <div class="set-body">${cards}</div></div></section>`;
 }
 function render(){
@@ -805,12 +838,19 @@ function render(){
   const phone=$('#device').classList.contains('phone');
   const prev=$('#msgs'),distance=prev?prev.scrollHeight-prev.scrollTop-prev.clientHeight:0;
   const scroll=$('.list-col .scroll')?.scrollTop||0;
+  const settings=$('.set-body'),position=settings?.dataset.section===S.setSec&&!S.setQ?settings.scrollTop:0;
+  const control=active?.closest('.set-row [data-act],.msg-menu,.row-menu,.tab,.row');
   app.innerHTML=html;
+  if($('.set-body')){$('.set-body').dataset.section=S.setSec;$('.set-body').scrollTop=position}
+  if(control){
+    const attrs=['act','id','i','v'].filter(k=>control.dataset[k]!=null).map(k=>`[data-${k}="${control.dataset[k]}"]`).join('');
+    app.querySelector(attrs)?.focus({preventScroll:true});
+  }
   if($('.list-col .scroll'))$('.list-col .scroll').scrollTop=scroll;
   if(phone&&S.pane==='thread'&&$('.list-col'))$('.list-col').inert=true;
   if($('.info-panel')&&(phone||innerWidth<=1180)){
     $('.thread-col').inert=true;
-    if(phone)$('[data-act=closeinfo]').focus({preventScroll:true});
+    if(!active?.closest('.info-panel'))$('[data-act=closeinfo]').focus({preventScroll:true});
   }
 
   $('#bottom').innerHTML=S.locked?'':bottom();
@@ -819,14 +859,7 @@ function render(){
     msgs.dataset.thread=S.sel;
     msgs.scrollTop=msgs.scrollHeight-(prev?.dataset.thread===S.sel&&distance>30?distance:0);
   }
-  if(aid){const el=document.getElementById(aid);if(el){el.focus();try{if(pos!=null&&el.setSelectionRange)el.setSelectionRange(pos,pos);}catch(err){}}}
-  legend();
-}
-function legend(){
-  if(S.locked){$('#legend').replaceChildren();return}
-  const d=document.documentElement.dataset,f=S.filter;
-  const fname=f==='multi'?S.subset.map(x=>idn(x).name).join(', '):f==='all'?'все личности':f==='isolated'?'изолированно · '+idn(S.iso).name:(idn(f)?idn(f).name:f);
-  $('#legend').innerHTML=[`Плотность · ${d.density==='compact'?'плотная':'просторная'}`,`Строк в списке: ${visible().length}`,`Непрочитанных всего: ${unreadTotal()}`,`Фильтр: ${fname}`,`Отдельные черновики: ${scoped().filter(t=>t.draft).length}`].map(x=>`<span class="pill">${esc(x)}</span>`).join('');
+  if(aid&&!$('#popup').open){const el=document.getElementById(aid);if(el){el.focus();try{if(pos!=null&&el.setSelectionRange)el.setSelectionRange(pos,pos);}catch(err){}}}
 }
 function openThread(tid){
   const t=thread(tid);if(!inScope(t))return;
@@ -839,8 +872,19 @@ function openThread(tid){
     }
   },260);
 }
+function updateStatus(t,msg,state){
+  msg.state=state;
+  if(S.view!=='chats'||!inScope(t))return;
+  const status=document.querySelector('#msg-'+msg.id+' .status');
+  if(status){
+    status.textContent=ST[state]+(['delivered','read'].includes(state)?' ✓✓':'');
+    status.classList.toggle('st-read',state==='read');
+  }
+  const mark=document.querySelector(`.row[data-id="${t.id}"] .row-end .row-time`);
+  if(mark&&lastMsg(t)===msg)mark.textContent=state==='sent'?'✓':'✓✓';
+}
 function sendMessage(){
-  const t=thread(S.sel);if(!inScope(t))return;
+  const t=thread(S.sel);if(!inScope(t)||S.sim==='loading'||(S.sim==='error'&&t.idn==='c'))return;
   const inp=$('#input'),text=(inp?inp.value:'').trim();
   if(!text){toast('Введите текст');return;}
   const ownerId=t.idn;
@@ -850,29 +894,52 @@ function sendMessage(){
   const inp2=$('#input');if(inp2)inp2.focus();if($('#msgs'))$('#msgs').scrollTop=$('#msgs').scrollHeight;
   const fail=S.failNext||(S.sim==='error'&&ownerId==='c');S.failNext=false;
   setTimeout(()=>{
+    if(!S.threads.includes(t))return;
     if(S.locked||!owner(ownerId)){msg.state='error';render();toast('Отправка отменена: личность недоступна',true);return;}
-    if(fail){msg.state='error';render();toast('Не отправлено. Повторите из диалога.',true);return;}
-    msg.state='sent';render();
-    setTimeout(()=>{if(!owner(ownerId))return;msg.state='delivered';render();
-      setTimeout(()=>{if(!owner(ownerId))return;msg.state='read';render();},700);},600);
+    if(fail){msg.state='error';render();if(inScope(t))toast('Не отправлено. Повторите из диалога.',true);return;}
+    updateStatus(t,msg,'sent');
+    setTimeout(()=>{if(!S.threads.includes(t))return;updateStatus(t,msg,'delivered');
+      setTimeout(()=>{if(!S.threads.includes(t))return;updateStatus(t,msg,'read');},700);},600);
   },500);
 }
-function closeMenu(){const el=$('#menu');if(el)el.remove();}
-function menu(items,x,y){
+function quote(id){
+ const t=thread(S.sel),msg=t?.msgs.find(x=>String(x.id)===id),input=$('#input');
+ if(!msg||!input||input.disabled)return;
+ input.value='> '+msg.text+'\n'+input.value;t.draft=input.value;input.focus();
+}
+let anchor;
+function closeMenu(){
+ const el=$('#menu');if(!el)return;
+ el.remove();anchor?.setAttribute('aria-expanded','false');
+ if(el.contains(document.activeElement)||document.activeElement===document.body)anchor?.focus({preventScroll:true});
+ anchor=null;
+}
+function menu(items,event){
   closeMenu();
+  anchor=event.target.closest('button');
+  anchor.setAttribute('aria-expanded','true');
+  const box=anchor.getBoundingClientRect(),pointer=event.type==='contextmenu'&&event.clientX;
+  const x=pointer?event.clientX:box.left,y=pointer?event.clientY:box.bottom;
   const el=document.createElement('div');el.className='menu';el.id='menu';el.setAttribute('role','menu');
   el.innerHTML=items.map(it=>`<button role="menuitem" data-act="${it.act}" data-v="${esc(it.v||'')}" data-id="${esc(it.id||'')}">${it.icon?`<span aria-hidden="true">${it.icon}</span>`:''}${esc(it.label)}</button>`).join('');
   document.body.appendChild(el);
   const r=el.getBoundingClientRect();
   el.style.left=Math.max(8,Math.min(x,innerWidth-r.width-8))+'px';
-  el.style.top=Math.max(8,Math.min(y,innerHeight-r.height-8))+'px';
+  el.style.top=Math.max(8,Math.min(y+r.height>innerHeight&&box.top>r.height?box.top-r.height:y,innerHeight-r.height-8))+'px';
   el.querySelector('button').focus();
 }
 document.addEventListener('click',e=>{
   const b=e.target.closest('[data-act]');
-  if(!b){if(!e.target.closest('#menu'))closeMenu();return;}
+  if(!b){
+    if(!e.target.closest('#menu'))closeMenu();
+    if(e.target===$('#popup')){
+      const rect=e.target.getBoundingClientRect();
+      if(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom)e.target.close();
+    }
+    return;
+  }
   const a=b.dataset.act,v=b.dataset.v,i=b.dataset.i,id=b.dataset.id;
-  if(a!=='pick'&&a!=='threadmenu'&&a!=='isopick'&&a!=='more')closeMenu();
+  closeMenu();
   const popup=$('#popup'),t=thread(S.sel);
   if(S.locked&&a!=='unlock')return;
   if(popup.open&&b.closest('dialog')&&!['apply','solo'].includes(a))popup.close();
@@ -890,7 +957,7 @@ document.addEventListener('click',e=>{
       popup.close();scope(ids.length===S.count?'all':ids.length===1?ids[0]:'multi',ids);break;
     }
     case 'info':S.info=!S.info;S.infoTab='media';render();break;
-    case 'closeinfo':S.info=false;render();break;
+    case 'closeinfo':S.info=false;render();$('.who')?.focus();break;
     case 'infotab':S.infoTab=v;render();break;
     case 'files':showInfo(id,'files');break;
     case 'asset':{
@@ -908,35 +975,44 @@ document.addEventListener('click',e=>{
     case 'savedjump':jump(id,v);break;
     case 'devices':modal('Личности и устройства',scoped().filter((t,k,all)=>all.findIndex(x=>x.idn===t.idn)===k).map(t=>`<div class="choice">${srcTag(t.idn)}<small>Это устройство</small></div>`).join(''));break;
 
-    case 'view':go(v);break;
+    case 'view':
+      if(v==='settings'){S.setSec=isPhone()?null:'profile';S.setQ=''}
+      go(v);break;
+    case 'setback':S.setSec=null;S.setQ='';render();break;
     case 'setsec':S.setSec=v;S.setQ='';render();break;
     case 'rail':S.railCollapsed=!S.railCollapsed;render();break;
-    case 'clearfilters':S.type='all';S.q='';S.sim='normal';render();break;
+    case 'clearfilters':S.type='all';S.q='';if(S.sim!=='error')S.sim='normal';render();break;
     case 'filter':scope(v);break;
     case 'type':S.type=v;render();break;
     case 'open':S.info=false;openThread(id);break;
     case 'back':S.info=false;S.pane='list';S.sel=null;render();break;
     case 'send':sendMessage();break;
-    case 'retry':S.sim='normal';render();toast('Повторное подключение запущено');break;
+    case 'retry':
     case 'renew':idn('c').online=true;S.sim='normal';render();toast('Доступ обновлён, сессия восстановлена');break;
     case 'resend':{const t=thread(S.sel),x=t&&t.msgs.find(z=>String(z.id)===id);if(x){x.state='sending';render();setTimeout(()=>{x.state='delivered';render();},700);}break;}
-    case 'quote':{const t=thread(S.sel),x=t&&t.msgs.find(z=>String(z.id)===id),inp=$('#input');if(x&&inp){inp.value='> '+x.text+'\n'+inp.value;t.draft=inp.value;inp.focus();toast('Цитата добавлена в черновик этой личности');}break;}
+    case 'quote':quote(id);break;
+    case 'msgmenu':{
+      const msg=t.msgs.find(x=>String(x.id)===id);
+      menu([{act:'quote',label:'Цитировать',id},{act:'react',label:msg.react?'Убрать реакцию':'Поставить 👍',id},{act:'save',label:msg.saved?'Убрать из избранного':'В избранное',id}],e);break;
+    }
     case 'react':{const t=thread(S.sel),x=t&&t.msgs.find(z=>String(z.id)===id);if(x){x.react=x.react?'':'👍 1';render();}break;}
     case 'sw':{const it=SET[i];it.v=!it.v;render();toast(it.t+': '+(it.v?'включено':'выключено')+' · сохранено');break;}
     case 'advsw':{const on=b.getAttribute('aria-checked')!=='true';const it=ADV.flatMap(g=>g.items).find(x=>x[0]===b.getAttribute('aria-label'));if(it)it[4]=on;b.setAttribute('aria-checked',String(on));toast('Сохранено: '+(on?'включено':'выключено'));break;}
     case 'details':{const it=SET[i];it.open=!it.open;render();break;}
-    case 'pick':identityMenu(e.clientX||120,e.clientY||120);break;
-    case 'isopick':menu(IDENTITIES.slice(0,S.count).map(x=>({act:'isoset',v:x.id,label:x.name,icon:'🔒'})),e.clientX,e.clientY);break;
+    case 'pick':identityMenu();break;
+    case 'isopick':menu(IDENTITIES.slice(0,S.count).map(x=>({act:'isoset',v:x.id,label:x.name,icon:'🔒'})),e);break;
     case 'isoset':S.iso=v;scope('isolated');break;
-    case 'threadmenu':threadMenu(thread(S.sel),e);break;
-    case 'more':menu([...NAV.slice(3),['feed','Лента'],['settings','Настройки']].map(([k,l])=>({act:'view',v:k,label:l})),e.clientX-180,e.clientY-320);break;
+    case 'threadmenu':threadMenu(id?thread(id):t,e);break;
+    case 'more':menu([...NAV.slice(3),['feed','Лента'],['settings','Настройки']].map(([k,l])=>({act:'view',v:k,label:l})),e);break;
     case 'unlock':S.locked=false;render();break;
     case 'inspect':modal(v,v==='Диагностика'?'<p>Локальный макет · Сеть не используется</p><p>Диалогов в выбранном пространстве — '+scoped().length+'</p>':'<p>Пример сертификата устройства действителен до 12 марта 2027 г.</p>');break;
   }
 });
 document.addEventListener('contextmenu',e=>{const r=e.target.closest('.row');if(!r)return;e.preventDefault();threadMenu(thread(r.dataset.id),e)});
 document.addEventListener('input',e=>{
-  if(e.target.dataset.act==='inp'){SET[e.target.dataset.i].v=e.target.value;return} if(e.target.id==='finder'){results();return;} if(e.target.id==='q'){S.q=e.target.value;render();}
+  if(e.target.dataset.act==='inp'){SET[e.target.dataset.i].v=e.target.value;return} if(e.target.id==='finder'){results();return;} if(e.target.id==='q'){S.q=e.target.value;
+ const template=document.createElement('template');template.innerHTML=listView();
+ $('.list-col .scroll').replaceWith(template.content.querySelector('.scroll'));}
   else if(e.target.id==='setq'){S.setQ=e.target.value;render();}
   else if(e.target.id==='input'){const t=thread(S.sel);if(t)t.draft=e.target.value;}
 });
@@ -952,37 +1028,58 @@ document.addEventListener('change',e=>{
 });
 document.addEventListener('keydown',e=>{
   const el=document.activeElement,inField=/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+  if(S.locked||e.isComposing)return;
+  if($('#menu')){
+    const keys=['ArrowDown','ArrowUp','Home','End'];
+    if(keys.includes(e.key)){
+      e.preventDefault();const rows=[...document.querySelectorAll('#menu button')],n=rows.indexOf(el);
+      rows[e.key==='Home'?0:e.key==='End'?rows.length-1:(n+(e.key==='ArrowDown'?1:-1)+rows.length)%rows.length].focus();
+    }else if(e.key==='Escape'||e.key==='Tab')closeMenu();
+    return;
+  }
+  if($('#popup').open&&e.key==='Escape'){e.preventDefault();$('#popup').close();return}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();findAll();return;}
   if($('#popup').open){
  if(e.key==='Enter'&&el.id==='finder')$('#hits button')?.click();
  return;
  }
- if(S.locked)return; if(e.key==='Escape'){if(S.info){S.info=false;render();$('.who')?.focus();return;}if($('#menu')){closeMenu();return;}if(S.pane==='thread'){S.pane='list';render();}return;}
-  if(e.key==='/'&&!inField){e.preventDefault();const q=$('#q')||$('#setq');if(q)q.focus();return;}
+ if(e.key==='Escape'){
+ if(isPhone()&&S.view==='settings'&&(S.setSec||S.setQ)){S.setSec=null;S.setQ='';render();return}
+ if(S.view!=='chats'){go('chats');return}
+ if(el.id==='q'&&S.q){e.preventDefault();S.q='';render();return}
+ if(S.info){S.info=false;render();$('.who')?.focus();return;}if($('#menu')){closeMenu();return;}if(S.pane==='thread'){S.pane='list';render();}return;}
+  if(e.key==='/'&&!inField){e.preventDefault();const q=$('#q')||$('#setq');if(q&&!q.closest('[inert]'))q.focus();else findAll();return;}
+  if(e.key==='Enter'&&el.id==='q'){e.preventDefault();$('.row')?.click();return}
   if(e.key==='Enter'&&el.id==='input'&&SET[7].v&&!e.shiftKey){e.preventDefault();sendMessage();return;}
-  if(!inField&&S.view==='chats'&&!S.info&&(e.key==='ArrowDown'||e.key==='ArrowUp')){
-    const list=visible();if(!list.length)return;e.preventDefault();
-    let k=list.findIndex(t=>t.id===S.sel);k=Math.max(0,Math.min(list.length-1,k+(e.key==='ArrowDown'?1:-1)));
-    S.sel=list[k].id;render();
-    const row=document.querySelector('.row[data-id="'+S.sel+'"]');if(row){row.focus();row.scrollIntoView({block:'nearest'});}
+  if(el.matches('.tab')&&['ArrowLeft','ArrowRight'].includes(e.key)){
+    e.preventDefault();const tabs=[...document.querySelectorAll('.tabs .tab')];
+    const next=tabs[(tabs.indexOf(el)+(e.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length];
+    next.click();$('.tab[aria-selected=true]')?.focus();return;
+  }
+  if(el.matches('.row')&&['ArrowDown','ArrowUp'].includes(e.key)){
+    e.preventDefault();const rows=[...document.querySelectorAll('.row')];
+    rows[rows.indexOf(el)+(e.key==='ArrowDown'?1:-1)]?.focus();
   }
 });
 function seg(id,fn){const root=$('#'+id);root.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;[...root.children].forEach(x=>x.setAttribute('aria-pressed',String(x===b)));fn(b.dataset.v);});}
 function setDensity(v){SET[6].v=v==='compact'?'Плотно':'Просторно';document.documentElement.dataset.density=v;[...$('#segDensity').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v===v)));render();}
 function setTheme(v){SET[8].v={light:'Светлая',dark:'Тёмная',amoled:'AMOLED',system:'Системная'}[v];const eff=v==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):v;document.documentElement.dataset.theme=eff;[...$('#segTheme').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v===v)));render();}
 seg('segDensity',v=>setDensity(v));
-function setDevice(v){$('#device').classList.toggle('phone',v==='phone');[...$('#segDevice').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v===v)));S.info=false;S.pane='list';render();}
+function setDevice(v){$('#device').classList.toggle('phone',v==='phone');[...$('#segDevice').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v===v)));if(v==='desktop'&&!S.setSec)S.setSec='profile';
+ S.info=false;S.pane='list';render();}
 seg('segDevice',v=>setDevice(v));
 seg('segTheme',v=>setTheme(v));
 seg('segScale',v=>{document.documentElement.style.setProperty('--scale',v);render();});
 seg('segCount',v=>{S.count=Number(v);$('#popup').close();S.info=false;if(S.count===1)S.filter='all';else if(S.filter==='multi'){S.subset=S.subset.filter(owner);if(!S.subset.length)S.filter='all'}else if(S.filter!=='isolated'&&!owner(S.filter))S.filter='all';if(!owner(S.iso))S.iso=activeIds()[0];const t=thread(S.sel);if(!inScope(t)){S.sel=null;S.pane='list';}render();toast('Личностей в пространстве: '+S.count);});
 seg('segMotion',v=>{document.documentElement.dataset.motion=v;});
 document.addEventListener('click',e=>{
-  const b=e.target.closest('[data-sim]');if(!b)return;const k=b.dataset.sim;
+  const b=e.target.closest('[data-sim]');if(!b||S.locked)return;
+  closeMenu();const k=b.dataset.sim;
   if(k==='incoming'){
-    const t=S.threads.find(x=>x.idn==='b'&&x.c==='jasen');
+    const t=scoped().find(x=>x.idn==='b'&&x.c==='jasen')||scoped()[0];
+    if(!t)return;
     t.msgs.push(m(false,'Новое сообщение в личный канал.','сейчас'));t.unread++;t.order=++seq;
-    if(S.sel===t.id&&S.pane==='thread')t.unread=0;
+    if(S.view==='chats'&&S.sel===t.id&&(!isPhone()||S.pane==='thread'))t.unread=0;
     if(inScope(t)){render();toast('Получено сообщение')} return;
   }
   if(k==='failsend'){S.failNext=true;toast('Следующая отправка завершится ошибкой');return;}
@@ -992,11 +1089,12 @@ document.addEventListener('click',e=>{
     setTimeout(()=>openThread(target.id),120);
     setTimeout(()=>{S.locked=false;S.openToken++;render();toast('Устаревший переход отменён при блокировке',true);},900);return;
   }
-  if(k==='reset'){S.info=false;S.view='chats';S.threads=baseThreads();S.sim='normal';S.filter='all';S.q='';S.sel='t1';S.pane='list';S.locked=false;render();toast('Макетные данные восстановлены');return;}
-  S.sim=k;render();
+  if(k==='reset'){S.type='all';S.failNext=false;idn('c').online=true;S.openToken++;S.info=false;S.view='chats';S.threads=baseThreads();S.sim='normal';S.filter='all';S.q='';S.sel='t1';S.pane='list';S.locked=false;render();toast('Макетные данные восстановлены');return;}
+  idn('c').online=k!=='error';S.sim=k;render();
 });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if($('#segTheme').querySelector('[data-v=system]').getAttribute('aria-pressed')==='true')setTheme('system');});
 /* Узкий экран: телефонный режим включается сам; переключатель остаётся ручным. */
+matchMedia('(max-width:700px)').addEventListener('change',e=>setDevice(e.matches?'phone':'desktop'));
 if(matchMedia('(max-width:700px)').matches){$('.panel').open=false;$('#device').classList.add('phone');[...$('#segDevice').children].forEach(x=>x.setAttribute('aria-pressed',String(x.dataset.v==='phone')));}
 render();
 </script>
