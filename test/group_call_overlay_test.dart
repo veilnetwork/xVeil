@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:veil_media/veil_media.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/domain/call.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/domain/group_call.dart';
 import 'package:xveil/domain/group_policy.dart';
@@ -17,7 +18,9 @@ import 'package:xveil/features/calls/video_frame_view.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/call_service.dart'
-    show CallMediaDevice, CallMediaDeviceKind;
+    show CallMediaDevice, CallMediaDeviceKind, CallService, callServiceProvider;
+import 'package:xveil/state/call_log.dart';
+import 'package:xveil/state/hosted_calls.dart';
 import 'package:xveil/state/group_call_service.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/veil_group_call_media.dart';
@@ -148,7 +151,59 @@ Future<void> _pumpForFrame(WidgetTester tester, Finder frame) async {
   }
 }
 
+class _IdleCalls extends Fake implements CallService {
+  @override
+  Call? get current => null;
+  @override
+  Stream<Call?> get changes => const Stream.empty();
+}
+
+class _HostedRoom extends _ScreenCalls {
+  final events = StreamController<GroupCall?>.broadcast(sync: true);
+  @override
+  Stream<GroupCall?> get changes => events.stream;
+}
+
 void main() {
+  test(
+    'shared room follows the identity that received the call until hangup',
+    () {
+      final active = _ScreenCalls();
+      final work = _HostedRoom();
+      addTearDown(work.events.close);
+      final host = HostedIdentity(
+        'Work',
+        _id(1),
+        ProviderContainer(
+          overrides: [
+            callServiceProvider.overrideWithValue(_IdleCalls()),
+            callLogRecorderProvider.overrideWith((_) {}),
+            groupCallServiceProvider.overrideWithValue(work),
+          ],
+        ),
+      );
+      addTearDown(host.dispose);
+      final root = ProviderContainer(
+        overrides: [
+          groupCallServiceProvider.overrideWithValue(active),
+          hostedIdentitiesProvider.overrideWithValue([host]),
+        ],
+      );
+      addTearDown(root.dispose);
+      expect(root.read(presentedGroupCallsProvider), same(active));
+      for (final status in [GroupCallStatus.ringing, GroupCallStatus.active]) {
+        work.current = _call(status: status);
+        work.events.add(work.current);
+        expect(root.read(presentedGroupCallsProvider), same(work));
+        expect(root.read(hostedCallOwnerProvider), same(host));
+      }
+      work.current = null;
+      work.events.add(null);
+      expect(root.read(presentedGroupCallsProvider), same(active));
+      expect(root.read(hostedCallOwnerProvider), isNull);
+    },
+  );
+
   testWidgets('a failed accept remains retryable on the incoming call', (
     tester,
   ) async {
@@ -191,7 +246,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(failure, findsNothing);
     final retry = calls.pendingJoins.last;
-    calls.current = _call(status: GroupCallStatus.ringing, callId: 'replacement');
+    calls.current = _call(
+      status: GroupCallStatus.ringing,
+      callId: 'replacement',
+    );
     changes.add(calls.current);
     await tester.pumpAndSettle();
     retry.complete(false);

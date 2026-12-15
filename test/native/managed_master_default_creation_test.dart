@@ -7,6 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/data/transport/loopback_transport.dart';
+import 'package:xveil/data/storage/worker_multi_space.dart';
+import 'package:xveil/state/multi_identity_session.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/hv_native.dart';
@@ -35,97 +38,147 @@ class _Node implements NodeController {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test(
-    'default add creates encrypted master and child while preserving source',
-    () async {
-      expect(ensureHiddenVolumeLoaded(), isTrue);
-      SharedPreferences.setMockInitialValues({});
-      final fixture = Directory.systemTemp.createTempSync(
-        'xveil-default-master-',
-      );
-      final profile = '${fixture.path}/profile';
-      expect(const ManagedFsPlatform().createPrivateDirectory(profile), isTrue);
-      ProfileStorageRouter? router;
-      ProviderContainer? container;
-      try {
-        router = await ProfileStorageRouter.open(
-          profileDirectory: profile,
-          legacyFactory: () => HiddenVolumeStorage(
-            ({required password, required create}) => FakeKvLogStore(),
-          ),
+  for (final online in [false, true]) {
+    test(
+      'default add preserves source and applies all-online=$online immediately',
+      () async {
+        expect(ensureHiddenVolumeLoaded(), isTrue);
+        SharedPreferences.setMockInitialValues({'keep_all_online': online});
+        final fixture = Directory.systemTemp.createTempSync(
+          'xveil-default-master-',
         );
-        await router.create(StorageProtection.unencrypted);
+        final profile = '${fixture.path}/profile';
         expect(
-          await router.storage.open(password: '', createIfMissing: true),
+          const ManagedFsPlatform().createPrivateDirectory(profile),
           isTrue,
         );
-        await router.storage.saveProfile(
-          const UserProfile(displayName: 'original source'),
-        );
-        await router.storage.putSetting('original', 'retain');
-        final source = router.location;
-        await router.rememberAccess();
-        await router.storage.close();
-        final owned = router;
-        container = ProviderContainer(
-          overrides: [
-            profileStorageRouterProvider.overrideWithValue(owned),
-            singleSpaceStorageProvider.overrideWith((ref) {
-              ref.watch(storageRouteRevisionProvider);
-              return owned.storage;
-            }),
-            nodeControllerProvider.overrideWithValue(_Node()),
-          ],
-        );
-        final controller = container.read(appControllerProvider.notifier);
-        await container.read(prefsProvider.future);
-        await Future<void>.delayed(Duration.zero);
-        await controller.unlock('');
-        expect(container.read(appControllerProvider).phase, AppPhase.ready);
-        expect(
-          await controller.addIdentity(
-            masterPassword: 'synthetic master password',
-            label: 'new child',
-            password: 'synthetic child password',
-            existingLabel: 'source',
-          ),
-          isTrue,
-        );
-        expect(
-          (router.access as ManagedStorageLocator).protection,
-          StorageProtection.encrypted,
-        );
-        expect(
-          (router.location as ManagedStorageLocator).protection,
-          StorageProtection.encrypted,
-        );
-        expect(router.access, isNot(router.location));
-        expect(
-          container
-              .read(screenLockProvider.notifier)
-              .tryUnlock('synthetic master password'),
-          isTrue,
-          reason:
-              'the new child view must retain the authenticated master recognizer',
-        );
-        await controller.switchIdentity('source');
-        expect(router.location, source);
-        expect(
-          await container.read(storageProvider).getSetting('original'),
-          'retain',
-        );
-        expect(
-          (await container.read(storageProvider).loadProfile())!.displayName,
-          'original source',
-        );
-      } finally {
-        if (container != null) {
-          await container.read(appControllerProvider.notifier).lock();
-          container.dispose();
+        ProfileStorageRouter? router;
+        ProviderContainer? container;
+        try {
+          router = await ProfileStorageRouter.open(
+            profileDirectory: profile,
+            legacyFactory: () => HiddenVolumeStorage(
+              ({required password, required create}) => FakeKvLogStore(),
+            ),
+          );
+          await router.create(StorageProtection.unencrypted);
+          expect(
+            await router.storage.open(password: '', createIfMissing: true),
+            isTrue,
+          );
+          await router.storage.saveProfile(
+            const UserProfile(displayName: 'original source'),
+          );
+          await router.storage.putSetting('original', 'retain');
+          final source = router.location;
+          await router.rememberAccess();
+          await router.storage.close();
+          final owned = router;
+          container = ProviderContainer(
+            overrides: [
+              profileStorageRouterProvider.overrideWithValue(owned),
+              singleSpaceStorageProvider.overrideWith((ref) {
+                ref.watch(storageRouteRevisionProvider);
+                return owned.storage;
+              }),
+              nodeControllerProvider.overrideWithValue(_Node()),
+              deniableBootProvider.overrideWithValue(
+                DeniableBootConfig(
+                  runtimeDir: fixture.path,
+                  storePath: '$profile/legacy.hv',
+                ),
+              ),
+              sessionBuilderProvider.overrideWithValue(
+                ({
+                  required storePath,
+                  required runtimeDir,
+                  required listenPort,
+                  required peersFor,
+                  obfs4Psk,
+                  required udpReflectors,
+                  required lazyMining,
+                  required proxy,
+                  required paddingPreset,
+                }) => MultiIdentitySession(
+                  WorkerMultiSpaceBacking(
+                    storePath,
+                    paddingPreset: paddingPreset,
+                  ),
+                  managedProfileDirectory: profile,
+                  runtimeDirBase: runtimeDir,
+                  listenPortBase: listenPort,
+                  boot: (spec, storage) async {
+                    final transport = LoopbackTransport();
+                    return IdentityNode(
+                      transport: transport,
+                      dispose: transport.dispose,
+                    );
+                  },
+                ),
+              ),
+            ],
+          );
+          final controller = container.read(appControllerProvider.notifier);
+          await container.read(prefsProvider.future);
+          await Future<void>.delayed(Duration.zero);
+          await controller.unlock('');
+          expect(container.read(appControllerProvider).phase, AppPhase.ready);
+          expect(
+            await controller.addIdentity(
+              masterPassword: 'synthetic master password',
+              label: 'new child',
+              password: 'synthetic child password',
+              existingLabel: 'source',
+            ),
+            isTrue,
+          );
+          expect(
+            container.read(appControllerProvider).activeIdentity,
+            'new child',
+          );
+          final session = container.read(sessionProvider);
+          if (online) {
+            expect(session?.labels, ['source', 'new child']);
+            expect(session!.storageFor('source')?.isOpen, isTrue);
+          } else {
+            expect(session, isNull);
+          }
+          expect(
+            (router.access as ManagedStorageLocator).protection,
+            StorageProtection.encrypted,
+          );
+          expect(
+            (router.location as ManagedStorageLocator).protection,
+            StorageProtection.encrypted,
+          );
+          if (!online) expect(router.access, isNot(router.location));
+          expect(
+            container
+                .read(screenLockProvider.notifier)
+                .tryUnlock('synthetic master password'),
+            isTrue,
+            reason:
+                'the new child view must retain the authenticated master recognizer',
+          );
+          await controller.switchIdentity('source');
+          if (!online) expect(router.location, source);
+          expect(
+            await container.read(storageProvider).getSetting('original'),
+            'retain',
+          );
+          expect(
+            (await container.read(storageProvider).loadProfile())!.displayName,
+            'original source',
+          );
+        } finally {
+          if (container != null) {
+            await container.read(appControllerProvider.notifier).lock();
+            container.dispose();
+          }
+          if (router != null) await router.close();
+          fixture.deleteSync(recursive: true);
         }
-        if (router != null) await router.close();
-        fixture.deleteSync(recursive: true);
-      }
-    },
-  );
+      },
+    );
+  }
 }

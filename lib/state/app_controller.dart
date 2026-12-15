@@ -4446,7 +4446,9 @@ class AppController extends Notifier<AppState> {
 
     // A call may have acquired the shared media slot during profile I/O.
     // Keep its owning scope alive until teardown finishes.
-    if (_activeLabel != null && ref.read(callSlotProvider).owner != null) return;
+    if (_activeLabel != null && ref.read(callSlotProvider).owner != null) {
+      return;
+    }
 
     // Publish the prepared view without yielding between its service routes
     // and the identity displayed on screen.
@@ -5780,6 +5782,15 @@ class AppController extends Notifier<AppState> {
     );
   }, supportsManagedMaster: true);
 
+  // First conversion has no previous multi-identity session. Resolve the
+  // persisted choice just as on master unlock, including explicit opt-out.
+  Future<bool> _hostAfterAddition(_IdentityEdit edit) async {
+    if (ref.read(deniableBootProvider)?.canHostAllIdentities != true) {
+      return false;
+    }
+    return edit.step(() => ref.read(keepAllOnlineProvider.notifier).resolved());
+  }
+
   Future<bool> _addRoutedIdentityOwned(
     _IdentityEdit edit, {
     required bool? autoDiscovery,
@@ -5821,7 +5832,6 @@ class AppController extends Notifier<AppState> {
         ? await edit.step(active.exportSpaceKeys)
         : null;
     if (converting && currentKeys == null) return false;
-    final hadSession = ref.read(sessionProvider) != null;
     edit.interrupted = true;
     await edit.step(_teardownSession);
     await edit.step(_teardownRealStack);
@@ -6079,7 +6089,12 @@ class AppController extends Notifier<AppState> {
       _setPendingRoster(updated);
       await edit.step(owner.close);
       await edit.step(() => revokeAutoCompactAcross(updated));
-      await _reEnterAfterRosterEdit(updated, label, hadSession, edit: edit);
+      await _reEnterAfterRosterEdit(
+        updated,
+        label,
+        await _hostAfterAddition(edit),
+        edit: edit,
+      );
       return state.phase == AppPhase.ready &&
           _activeLabel == label &&
           ref.read(storageProvider).isOpen;
@@ -6334,14 +6349,17 @@ class AppController extends Notifier<AppState> {
       // has just become a child of this master.
       await edit.step(() => revokeAutoCompactAcross(roster));
 
-      // Enter the new identity (one-active). If the user has keep-all-online on,
-      // the next unlock brings every identity — including this one — back online.
       _setPendingRoster(roster);
       _activeLabel = null;
-      await edit.step(() => _pickIdentityOwned(label, edit: edit));
+      await _reEnterAfterRosterEdit(
+        roster,
+        label,
+        await _hostAfterAddition(edit),
+        edit: edit,
+      );
       return state.phase == AppPhase.ready &&
           _activeLabel == label &&
-          storage.isOpen;
+          ref.read(storageProvider).isOpen;
     } catch (e) {
       devLog(() => 'xVeil[identity]: addIdentity failed -> recover: $e');
       await edit.step(() => _recoverToActive(edit: edit));

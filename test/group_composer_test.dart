@@ -185,154 +185,190 @@ WidgetTesterCallback _withAccounts(
 }
 
 void main() {
-  testWidgets(
-    'sender switch isolates drafts and sends under the selected account',
-    _withAccounts((tester, session) async {
-      final groups = <String, GroupService>{};
-      final hosts = <String, HostedIdentity>{};
-      for (final label in session.labels) {
-        final store = session.stores[label]!;
-        await store.open(password: 'pw', createIfMissing: true);
-        final id = NodeId.fromHex((label == 'home' ? '1' : '2') * 64);
-        final transport = FailClosedTransport();
-        addTearDown(transport.dispose);
-        session.wires[label] = MessagingService(transport, store);
-        final svc = groups[label] = GroupService(store, _Signer(id));
-        addTearDown(svc.dispose);
-        final host = hosts[label] = HostedIdentity(
-          label,
-          id,
-          ProviderContainer(
-            overrides: [
-              groupServiceProvider.overrideWithValue(svc),
-              messagingServiceProvider.overrideWithValue(session.wires[label]!),
-              storageProvider.overrideWithValue(store),
-            ],
+  for (final channel in [false, true]) {
+    testWidgets(
+      '${channel ? "channel" : "group"} sender switch isolates drafts and sends under the selected account',
+      _withAccounts((tester, session) async {
+        final groups = <String, GroupService>{};
+        final hosts = <String, HostedIdentity>{};
+        for (final label in session.labels) {
+          final store = session.stores[label]!;
+          await store.open(password: 'pw', createIfMissing: true);
+          final id = NodeId.fromHex((label == 'home' ? '1' : '2') * 64);
+          final transport = FailClosedTransport();
+          addTearDown(transport.dispose);
+          session.wires[label] = MessagingService(transport, store);
+          final svc = groups[label] = GroupService(store, _Signer(id));
+          addTearDown(svc.dispose);
+          final host = hosts[label] = HostedIdentity(
+            label,
+            id,
+            ProviderContainer(
+              overrides: [
+                groupServiceProvider.overrideWithValue(svc),
+                messagingServiceProvider.overrideWithValue(
+                  session.wires[label]!,
+                ),
+                storageProvider.overrideWithValue(store),
+              ],
+            ),
+          );
+          addTearDown(host.dispose);
+        }
+        final home = groups['home']!;
+        final work = groups['work']!;
+        final id = channel
+            ? await home.createSpace('Shared')
+            : await home.createGroup('Shared');
+        final channelId = channel
+            ? (await home.channelsOf(id)).first.channelId
+            : null;
+        expect(
+          await home.addControlOp(
+            id,
+            ControlOp.addMember,
+            target: work.selfId,
+            role: GroupRole.member,
           ),
+          isTrue,
         );
-        addTearDown(host.dispose);
-      }
-      final home = groups['home']!;
-      final work = groups['work']!;
-      final id = await home.createGroup('Shared');
-      expect(
-        await home.addControlOp(
-          id,
-          ControlOp.addMember,
-          target: work.selfId,
-          role: GroupRole.member,
-        ),
-        isTrue,
-      );
-      expect(
-        await work.ingestSnapshot(
-          home.snapshotJson((await home.load(id))!, recipient: work.selfId),
-        ),
-        isTrue,
-      );
-      final tap = Provider(
-        (ref) =>
-            (String token) => hostedNotificationRoute(ref, token),
-      );
-      final root = ProviderContainer(
-        overrides: [
-          sessionProvider.overrideWith((_) => session),
-          activeIdentityProvider.overrideWith((_) => 'home'),
-          appControllerProvider.overrideWith(_SwitchingApp.new),
-          sessionWorkIdentityProvider.overrideWith(
-            (ref) => groups[ref.watch(activeIdentityProvider)]!.selfId,
+        expect(
+          await work.ingestSnapshot(
+            home.snapshotJson((await home.load(id))!, recipient: work.selfId),
           ),
-          groupServiceProvider.overrideWith(
-            (ref) => groups[ref.watch(activeIdentityProvider)],
-          ),
-          hostedIdentitiesProvider.overrideWith((ref) {
-            final active = ref.watch(activeIdentityProvider);
-            return hosts.values.where((h) => h.label != active).toList();
-          }),
-        ],
-      );
-      addTearDown(root.dispose);
-      final members = {
-        'home': (await home.listGroups()).single,
-        'work': (await work.listGroups()).single,
-      };
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: root,
-          child: MaterialApp(
-            localizationsDelegates: AppL10n.localizationsDelegates,
-            supportedLocales: AppL10n.supportedLocales,
-            home: Scaffold(
-              body: GroupTile(entry: members['home']!, members: members),
+          isTrue,
+        );
+        final tap = Provider(
+          (ref) =>
+              (String token) => hostedNotificationRoute(ref, token),
+        );
+        final root = ProviderContainer(
+          overrides: [
+            sessionProvider.overrideWith((_) => session),
+            activeIdentityProvider.overrideWith((_) => 'home'),
+            appControllerProvider.overrideWith(_SwitchingApp.new),
+            sessionWorkIdentityProvider.overrideWith(
+              (ref) => groups[ref.watch(activeIdentityProvider)]!.selfId,
+            ),
+            groupServiceProvider.overrideWith(
+              (ref) => groups[ref.watch(activeIdentityProvider)],
+            ),
+            hostedIdentitiesProvider.overrideWith((ref) {
+              final active = ref.watch(activeIdentityProvider);
+              return hosts.values.where((h) => h.label != active).toList();
+            }),
+          ],
+        );
+        addTearDown(root.dispose);
+        if (!channel) {
+          final members = {
+            'home': (await home.listGroups()).single,
+            'work': (await work.listGroups()).single,
+          };
+          await tester.pumpWidget(
+            UncontrolledProviderScope(
+              container: root,
+              child: MaterialApp(
+                localizationsDelegates: AppL10n.localizationsDelegates,
+                supportedLocales: AppL10n.supportedLocales,
+                home: Scaffold(
+                  body: GroupTile(entry: members['home']!, members: members),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final tile = find.byType(GroupTile);
+          final l = AppL10n.of(tester.element(tile));
+          await tester.longPress(tile);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(l.spaceCallsTitle));
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.byKey(const ValueKey('notification-policy-edit')),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.byKey(const ValueKey('notification-mute-none')),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(l.muteForever));
+          await tester.pumpAndSettle();
+          expect(await home.isGroupMuted(id), isTrue);
+          expect(await work.isGroupMuted(id), isTrue);
+          await work.setGroupMuted(id, false);
+          expect(await work.isGroupMuted(id), isFalse);
+          expect(await home.isGroupMuted(id), isTrue);
+          await tester.longPress(tile);
+          await tester.pumpAndSettle();
+          await tester.tap(find.byIcon(Icons.restore));
+          await tester.pumpAndSettle();
+          expect(await work.isGroupMuted(id), isTrue);
+          await tester.pumpWidget(const SizedBox());
+          final tokens = root.read(opaqueNotificationPayloadsProvider);
+          final token = tokens.mint('group:${id.hex}', owner: work.selfId.hex);
+          expect(await root.read(tap)(token), '/group/${id.hex}');
+          expect(root.read(activeIdentityProvider), 'work');
+          expect(await root.read(tap)(token), isNull);
+          await root
+              .read(appControllerProvider.notifier)
+              .switchIdentity('home');
+        }
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: root,
+            child: MaterialApp(
+              localizationsDelegates: AppL10n.localizationsDelegates,
+              supportedLocales: AppL10n.supportedLocales,
+              home: GroupChatRoute(
+                groupIdHex: id.hex,
+                channelIdHex: channelId?.hex,
+              ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      final tile = find.byType(GroupTile);
-      final l = AppL10n.of(tester.element(tile));
-      await tester.longPress(tile);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(l.spaceCallsTitle));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('notification-policy-edit')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('notification-mute-none')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(l.muteForever));
-      await tester.pumpAndSettle();
-      expect(await home.isGroupMuted(id), isTrue);
-      expect(await work.isGroupMuted(id), isTrue);
-      await work.setGroupMuted(id, false);
-      expect(await work.isGroupMuted(id), isFalse);
-      expect(await home.isGroupMuted(id), isTrue);
-      await tester.longPress(tile);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.restore));
-      await tester.pumpAndSettle();
-      expect(await work.isGroupMuted(id), isTrue);
-      await tester.pumpWidget(const SizedBox());
-      final tokens = root.read(opaqueNotificationPayloadsProvider);
-      final token = tokens.mint('group:${id.hex}', owner: work.selfId.hex);
-      expect(await root.read(tap)(token), '/group/${id.hex}');
-      expect(root.read(activeIdentityProvider), 'work');
-      expect(await root.read(tap)(token), isNull);
-      await root.read(appControllerProvider.notifier).switchIdentity('home');
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: root,
-          child: MaterialApp(
-            localizationsDelegates: AppL10n.localizationsDelegates,
-            supportedLocales: AppL10n.supportedLocales,
-            home: GroupChatRoute(groupIdHex: id.hex),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      Future<void> select(String label) async {
-        await tester.tap(find.byKey(const ValueKey('group-sender')));
-        await tester.pumpAndSettle();
-        await tester.tap(
-          find.widgetWithText(CheckedPopupMenuItem<String>, label),
         );
         await tester.pumpAndSettle();
-        expect(root.read(activeIdentityProvider), label);
-      }
+        Future<void> select(String label) async {
+          await tester.tap(find.byKey(const ValueKey('group-sender')));
+          await tester.pumpAndSettle();
+          await tester.tap(
+            find.widgetWithText(CheckedPopupMenuItem<String>, label),
+          );
+          await tester.pumpAndSettle();
+          expect(root.read(activeIdentityProvider), label);
+        }
 
-      final field = find.byType(TextField);
-      await tester.enterText(field, 'private draft');
-      await select('work');
-      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
-      await tester.enterText(field, 'work message');
-      await tester.pump();
-      await tester.tap(find.byIcon(Icons.send));
-      await tester.pumpAndSettle();
-      expect((await work.messagesOf(id)).single.author, work.selfId);
-      expect(await home.messagesOf(id), isEmpty);
-      await select('home');
-      expect(tester.widget<TextField>(field).controller!.text, 'private draft');
-    }),
-  );
+        final field = find.byType(TextField);
+        await tester.enterText(field, 'private draft');
+        await select('work');
+        expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+        await tester.enterText(field, 'work message');
+        await tester.pump();
+        await tester.tap(find.byIcon(Icons.send));
+        await tester.pumpAndSettle();
+        expect(
+          (await work.messagesOf(id, channelId: channelId)).single.author,
+          work.selfId,
+        );
+        expect(await home.messagesOf(id, channelId: channelId), isEmpty);
+        await select('home');
+        expect(
+          tester.widget<TextField>(field).controller!.text,
+          'private draft',
+        );
+        await tester.tap(find.byIcon(Icons.send));
+        await tester.pumpAndSettle();
+        expect(
+          (await home.messagesOf(id, channelId: channelId)).single.author,
+          home.selfId,
+        );
+        expect(
+          (await work.messagesOf(id, channelId: channelId)).single.author,
+          work.selfId,
+        );
+      }),
+    );
+  }
 
   // The composer contract below is the one for a build that HAS a call media
   // engine, and that is now a thing worth saying out loud: the mic and
@@ -478,9 +514,9 @@ void main() {
       reason: 'a five-minute window may not leave ciphertext for a week',
     );
     expect(
-      (await service.load(groupId))!.control.where(
-        (entry) => entry.op == ControlOp.setRetention,
-      ),
+      (await service.load(
+        groupId,
+      ))!.control.where((entry) => entry.op == ControlOp.setRetention),
       hasLength(1),
       reason: 'one signed row, not a local preference',
     );
@@ -600,9 +636,9 @@ void main() {
       const Duration(minutes: 1).inMilliseconds,
     );
     expect(
-      (await ownerSvc.load(groupId))!.control.where(
-        (entry) => entry.op == ControlOp.setRetention,
-      ),
+      (await ownerSvc.load(
+        groupId,
+      ))!.control.where((entry) => entry.op == ControlOp.setRetention),
       isEmpty,
       reason: 'a local ceiling writes no signed row at all',
     );
@@ -994,8 +1030,9 @@ void main() {
     // The offer comes AFTER the erase, which already happened.
     expect(find.byKey(const ValueKey('group-remove-mine-ask-yes')), findsOne);
     final left = [
-      for (final m in await tester.runAsync(() => memberSvc.messagesOf(groupId))
-          ?? const <GroupMessage>[])
+      for (final m
+          in await tester.runAsync(() => memberSvc.messagesOf(groupId)) ??
+              const <GroupMessage>[])
         m.body,
     ];
     expect(left, ['from the owner']);
@@ -1021,40 +1058,44 @@ void main() {
     expect(asked, isEmpty);
   });
 
-  testWidgets('"erase for everyone" asks everyone and erases every author here', (
-    tester,
-  ) async {
-    final (memberSvc, _, groupId, asked) = await erasable(tester);
-    await tester.tap(find.byKey(const ValueKey('group-owner-menu')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('group-erase-shared')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('group-erase-shared-confirm')));
-    await tester.pumpAndSettle();
-    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+  testWidgets(
+    '"erase for everyone" asks everyone and erases every author here',
+    (tester) async {
+      final (memberSvc, _, groupId, asked) = await erasable(tester);
+      await tester.tap(find.byKey(const ValueKey('group-owner-menu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('group-erase-shared')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('group-erase-shared-confirm')),
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
 
-    expect(asked, hasLength(1));
-    expect(asked.single, contains('"k":"$kGroupClearAll"'));
-    expect(
-      await tester.runAsync(() => memberSvc.messagesOf(groupId)),
-      isEmpty,
-      reason: "the owner's message goes here too — this one is not only mine",
-    );
-  });
+      expect(asked, hasLength(1));
+      expect(asked.single, contains('"k":"$kGroupClearAll"'));
+      expect(
+        await tester.runAsync(() => memberSvc.messagesOf(groupId)),
+        isEmpty,
+        reason: "the owner's message goes here too — this one is not only mine",
+      );
+    },
+  );
 
-  testWidgets('the group\'s own answer to erase requests is set from the menu', (
-    tester,
-  ) async {
-    final (memberSvc, _, groupId, _) = await erasable(tester);
-    await tester.tap(find.byKey(const ValueKey('group-owner-menu')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('group-clear-policy')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('group-clear-policy-admins')));
-    await tester.pumpAndSettle();
-    expect(
-      await tester.runAsync(() => memberSvc.groupClearPolicy(groupId)),
-      ClearRequestPolicy.admins,
-    );
-  });
+  testWidgets(
+    'the group\'s own answer to erase requests is set from the menu',
+    (tester) async {
+      final (memberSvc, _, groupId, _) = await erasable(tester);
+      await tester.tap(find.byKey(const ValueKey('group-owner-menu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('group-clear-policy')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('group-clear-policy-admins')));
+      await tester.pumpAndSettle();
+      expect(
+        await tester.runAsync(() => memberSvc.groupClearPolicy(groupId)),
+        ClearRequestPolicy.admins,
+      );
+    },
+  );
 }
