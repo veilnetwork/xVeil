@@ -7480,6 +7480,20 @@ class AppController extends Notifier<AppState> {
     ref.invalidate(startupUnlockOptionsProvider);
   }
 
+  // Browsing setup must not revoke the current quick-unlock credential.
+  void showSetupChoices() {
+    if (state.phase != AppPhase.locked || _selectionBlocked) return;
+    state = const AppState(AppPhase.onboarding, openSetupChoices: true);
+  }
+
+  void cancelSetupChoices() {
+    if (state.phase == AppPhase.onboarding &&
+        state.openSetupChoices &&
+        !_selectionBlocked) {
+      state = const AppState(AppPhase.locked);
+    }
+  }
+
   /// Escape hatch from the lock screen: forget the onboarded flag and return to
   /// onboarding (e.g. forgotten password, or a moved/missing container). The
   /// existing container file is left untouched on disk — deniability means we
@@ -7528,7 +7542,7 @@ class AppController extends Notifier<AppState> {
       await prefs.remove(identityScopedPrefKey(key));
     }
     _lastTeardown = TeardownOutcome(List.unmodifiable(_incomplete));
-    state = const AppState(AppPhase.onboarding, openSetupChoices: true);
+    state = const AppState(AppPhase.onboarding);
   }
 
   /// The way back in, for a device that already has a container.

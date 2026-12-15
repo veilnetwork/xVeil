@@ -1,3 +1,4 @@
+import 'package:xveil/features/onboarding/onboarding_screen.dart';
 import 'package:xveil/features/splash/splash_screen.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
@@ -262,58 +263,28 @@ void main() {
     skip: Platform.isWindows,
   );
 
-  testWidgets('Start over confirms then returns to onboarding', (tester) async {
-    late ProviderContainer container;
-    await tester.pumpWidget(
-      ProviderScope(
-        child: Consumer(
-          builder: (ctx, ref, _) {
-            container = ProviderScope.containerOf(ctx);
-            return const MaterialApp(
-              localizationsDelegates: AppL10n.localizationsDelegates,
-              supportedLocales: AppL10n.supportedLocales,
-              home: LockScreen(),
-            );
-          },
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    final l = AppL10n.of(tester.element(find.byType(LockScreen)));
-
-    // The plus opens a
-    // confirmation dialog with a FilledButton of the same label.
-    await tester.tap(find.byTooltip(l.loginSetup));
-    await tester.pumpAndSettle();
-    expect(find.text(l.lockStartOverBody), findsOneWidget);
-
-    await tester.tap(find.widgetWithText(FilledButton, l.loginSetup));
-    await tester.pumpAndSettle();
-
-    expect(container.read(appControllerProvider).phase, AppPhase.onboarding);
-  });
-
-  testWidgets('cancelling Start over keeps the lock screen', (tester) async {
-    await tester.pumpWidget(
-      const ProviderScope(
-        child: MaterialApp(
-          localizationsDelegates: AppL10n.localizationsDelegates,
-          supportedLocales: AppL10n.supportedLocales,
-          home: LockScreen(),
-        ),
-      ),
-    );
+  testWidgets('plus opens setup directly and back retains locked profile', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      child: Consumer(builder: (_,ref,_) {
+        final phase = ref.watch(appControllerProvider).phase;
+        return _appAround(phase == AppPhase.onboarding
+            ? const OnboardingScreen() : const LockScreen());
+      }),
+    ));
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
-
+    expect(tester.getCenter(find.byTooltip(l.lockWipe)).dx, lessThan(40));
     await tester.tap(find.byTooltip(l.loginSetup));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l.actionCancel));
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text(l.loginSetup), findsOneWidget);
+    expect(find.text(l.onboardCreateIdentity), findsOneWidget);
+    expect(find.text(l.onboardRestoreIdentity), findsOneWidget);
+    expect(find.byTooltip(l.lockWipe), findsNothing);
+    await tester.tap(find.byIcon(Icons.arrow_back));
     await tester.pumpAndSettle();
-
-    // Still on the lock screen (unlock button present).
     expect(find.text(l.lockUnlock), findsOneWidget);
+    expect((await SharedPreferences.getInstance()).getBool('onboarded'), isTrue);
   });
 
   testWidgets('Clear all data is gated behind typing the exact phrase', (

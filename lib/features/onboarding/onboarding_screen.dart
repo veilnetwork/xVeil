@@ -188,6 +188,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   void _go(int step) {
+    if (step == 0 && ref.read(appControllerProvider).openSetupChoices) {
+      ref.read(appControllerProvider.notifier).cancelSetupChoices();
+      return;
+    }
     if (_step == 9 && step != 9) _discardPendingArchive();
     setState(() => _step = step);
   }
@@ -483,6 +487,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       _finishError = null;
     });
     try {
+      if (ref.read(appControllerProvider).openSetupChoices) {
+        await ref.read(appControllerProvider.notifier).startOver();
+        if (!mounted) return;
+      }
       // BEFORE the container and the node exist, deliberately — which is also
       // why this one write goes to the PREFERENCE and not to a space: there is
       // no space yet. The container created by `completeOnboarding` adopts this
@@ -810,10 +818,7 @@ class _ChoosePath extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            l.onboardChooseTitle,
-            style: Theme.of(context).textTheme.headlineSmall,
-          ),
+          Text(l.loginSetup, style: Theme.of(context).textTheme.headlineSmall),
           const SizedBox(height: 24),
           if (refused) ...[
             Container(

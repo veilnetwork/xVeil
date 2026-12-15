@@ -28,6 +28,7 @@ class StartupQuickUnlock extends ConsumerStatefulWidget {
     VoidCallback system,
     void Function(int, List<int>) pattern,
     String? error,
+    VoidCallback clearFailure,
   )?
   builder;
   final bool allowAutomatic;
@@ -165,6 +166,7 @@ class _StartupQuickUnlockState extends ConsumerState<StartupQuickUnlock> {
             () => _unlock(),
             (grid, nodes) => _unlock(grid: grid, nodes: nodes),
             _failure,
+            () => setState(() => _failure = null),
           ) ??
           Padding(
             padding: const EdgeInsets.only(top: 16),

@@ -119,56 +119,6 @@ class _LockScreenState extends ConsumerState<LockScreen> {
         ),
       );
 
-  Future<void> _startOver() async {
-    final l = AppL10n.of(context);
-    final choice = await showDialog<_StartOverChoice>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(l.loginSetup),
-        content: Text(l.lockStartOverBody),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(_StartOverChoice.cancel),
-            child: Text(l.actionCancel),
-          ),
-          // Surface the irreversible delete right here: "start over" keeps the
-          // container (deniability), so a user who actually wants a clean slate
-          // would otherwise never find the corner-tucked wipe.
-          if (_canWipe)
-            TextButton(
-              style: TextButton.styleFrom(
-                foregroundColor: Theme.of(ctx).colorScheme.error,
-              ),
-              onPressed: () => Navigator.of(ctx).pop(_StartOverChoice.delete),
-              child: Text(l.lockWipe),
-            ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(_StartOverChoice.keep),
-            child: Text(l.loginSetup),
-          ),
-        ],
-      ),
-    );
-    if (!mounted) return;
-    switch (choice) {
-      case _StartOverChoice.keep:
-        try {
-          await ref.read(appControllerProvider.notifier).startOver();
-        } catch (_) {
-          if (mounted) {
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text(l.quickUnlockSaveFailed)));
-          }
-        }
-      case _StartOverChoice.delete:
-        await _wipe(); // phrase-gated irreversible delete
-      case _StartOverChoice.cancel:
-      case null:
-        break;
-    }
-  }
-
   Future<void> _wipe() async {
     final confirmed = await showStorageWipeConfirmation(
       context,
@@ -254,7 +204,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
       key: ValueKey(access),
       enabled: quick && !_busy,
       allowAutomatic: !_typingPassword && _method == _Method.password,
-      builder: (authBusy, system, pattern, error) {
+      builder: (authBusy, system, pattern, error, clearFailure) {
         final busy = _busy || authBusy;
         void biometric() {
           if (quick) {
@@ -288,7 +238,9 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                 onPressed: busy
                     ? null
                     : () {
+                        clearFailure();
                         FocusScope.of(context).unfocus();
+                        ScaffoldMessenger.of(context).hideCurrentSnackBar();
                         setState(() {
                           _method = method;
                           _visible = false;
@@ -319,7 +271,12 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                     IconButton(
                       tooltip: l.loginSetup,
                       iconSize: 34,
-                      onPressed: busy ? null : widget.onSetup ?? _startOver,
+                      onPressed: busy
+                          ? null
+                          : widget.onSetup ??
+                                () => ref
+                                    .read(appControllerProvider.notifier)
+                                    .showSetupChoices(),
                       icon: const Icon(Icons.add),
                     ),
                     if (widget.onSetup != null) ...[
@@ -362,264 +319,353 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                   ],
                 ),
                 Expanded(
-                  child: Center(
-                    child: SingleChildScrollView(
-                      keyboardDismissBehavior:
-                          ScrollViewKeyboardDismissBehavior.onDrag,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 12,
-                      ),
-                      child: SizedBox(
-                        width: 360,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            SizedBox(
-                              height: 84,
-                              child: Center(
-                                child: _nodes.isEmpty
-                                    ? ClipRRect(
-                                        borderRadius: BorderRadius.circular(16),
-                                        child: Image.asset(
-                                          'assets/icon/app_icon.png',
-                                          width: 76,
-                                          height: 76,
-                                        ),
-                                      )
-                                    : TextButton.icon(
-                                        onPressed: busy
-                                            ? null
-                                            : () => setState(_resetPattern),
-                                        icon: const Icon(
-                                          Icons.restart_alt,
-                                          size: 32,
-                                        ),
-                                        label: Text(l.loginClear),
-                                      ),
-                              ),
-                            ),
-                            Text(
-                              'xVeil',
-                              textAlign: TextAlign.center,
-                              style: Theme.of(context).textTheme.headlineMedium
-                                  ?.copyWith(fontWeight: FontWeight.bold),
-                            ),
-                            const SizedBox(height: 22),
-                            if (_method == _Method.password)
-                              TextField(
-                                controller: _ctrl,
-                                obscureText: !_visible,
-                                enabled: !busy,
-                                autofocus:
-                                    widget.onSetup == null &&
-                                    defaultTargetPlatform !=
-                                        TargetPlatform.android,
-                                onTap: _choosePassword,
-                                onChanged: (_) => _choosePassword(),
-                                onSubmitted: (_) => _unlock(),
-                                decoration: InputDecoration(
-                                  labelText: l.lockPasswordHint,
-                                  suffixIcon: IconButton(
-                                    tooltip: _visible
-                                        ? l.loginHide
-                                        : l.loginShow,
-                                    onPressed: () =>
-                                        setState(() => _visible = !_visible),
-                                    icon: Icon(
-                                      _visible
-                                          ? Icons.visibility_off_outlined
-                                          : Icons.visibility_outlined,
-                                    ),
+                  child: LayoutBuilder(
+                    builder: (context, bounds) {
+                      final drawing = _method == _Method.pattern;
+                      final compact = drawing && bounds.maxHeight < 580;
+                      final logo = SizedBox(
+                        height: compact ? 48 : 84,
+                        child: Center(
+                          child: _nodes.isEmpty
+                              ? ClipRRect(
+                                  borderRadius: BorderRadius.circular(16),
+                                  child: Image.asset(
+                                    'assets/icon/app_icon.png',
+                                    width: compact ? 42 : 76,
+                                    height: compact ? 42 : 76,
                                   ),
-                                  errorText:
-                                      _reopenFailed ||
-                                          failure == UnlockFailure.wrongPassword
-                                      ? l.lockWrong
-                                      : null,
-                                ),
-                              ),
-                            if (_method == _Method.pattern) ...[
-                              SegmentedButton<int>(
-                                segments: [
-                                  for (final grid in [3, 4, 5])
-                                    ButtonSegment(
-                                      value: grid,
-                                      label: Text('$grid × $grid'),
-                                    ),
-                                ],
-                                selected: {_grid},
-                                onSelectionChanged: busy
-                                    ? null
-                                    : (values) => setState(() {
-                                        _grid = values.single;
-                                        _resetPattern();
-                                      }),
-                              ),
-                              Center(
-                                child: IgnorePointer(
-                                  ignoring: busy,
-                                  child: PatternPad(
-                                    key: ValueKey(_attempt),
-                                    grid: _grid,
-                                    onChanged: (nodes) =>
-                                        setState(() => _nodes = nodes),
-                                  ),
-                                ),
-                              ),
-                            ],
-                            if (_method == _Method.biometric)
-                              Icon(
-                                Icons.fingerprint,
-                                size: 72,
-                                color: scheme.primary,
-                              ),
-                            if (_method != _Method.password && error != null)
-                              Text(
-                                error,
-                                style: TextStyle(color: scheme.error),
-                              ),
-                            if (storageError != null) ...[
-                              const SizedBox(height: 8),
-                              Semantics(
-                                liveRegion: true,
-                                child: Text(
-                                  storageError,
-                                  style: TextStyle(color: scheme.error),
-                                ),
-                              ),
-                            ],
-                            if (accessFailure != null) ...[
-                              if (accessFailure.path case final path?)
-                                SelectableText(path),
-                              if (accessFailure.aclWarnings.isNotEmpty)
-                                OutlinedButton(
-                                  onPressed: _busy
+                                )
+                              : TextButton.icon(
+                                  onPressed: busy
                                       ? null
-                                      : () =>
-                                            _reviewStorageAccess(accessFailure),
-                                  child: Text(l.storageAclReview),
+                                      : () => setState(_resetPattern),
+                                  icon: const Icon(Icons.restart_alt, size: 32),
+                                  label: Text(l.loginClear),
                                 ),
-                            ],
-
-                            const SizedBox(height: 16),
-                            FilledButton(
-                              style: FilledButton.styleFrom(
-                                minimumSize: const Size.fromHeight(50),
-                              ),
-                              onPressed: busy
-                                  ? null
-                                  : switch (_method) {
-                                      _Method.password => _unlock,
-                                      _Method.biometric => biometric,
-                                      _Method.pattern =>
-                                        _nodes.isEmpty
-                                            ? null
-                                            : () {
-                                                final nodes = _nodes;
-                                                setState(_resetPattern);
-                                                if (quick) {
-                                                  pattern(_grid, nodes);
-                                                } else {
-                                                  ScaffoldMessenger.of(
-                                                    context,
-                                                  ).showSnackBar(
-                                                    SnackBar(
-                                                      content: Text(
-                                                        l.startupUnlockFailed,
-                                                      ),
-                                                    ),
-                                                  );
-                                                }
-                                              },
-                                    },
-                              child: _busy
-                                  ? const SizedBox.square(
-                                      dimension: 20,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : Text(l.lockUnlock),
+                        ),
+                      );
+                      final submit = FilledButton(
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size.fromHeight(50),
+                        ),
+                        onPressed: busy
+                            ? null
+                            : switch (_method) {
+                                _Method.password => _unlock,
+                                _Method.biometric => biometric,
+                                _Method.pattern =>
+                                  _nodes.isEmpty
+                                      ? null
+                                      : () {
+                                          final nodes = _nodes;
+                                          setState(_resetPattern);
+                                          if (quick) {
+                                            pattern(_grid, nodes);
+                                          } else {
+                                            ScaffoldMessenger.of(
+                                              context,
+                                            ).showSnackBar(
+                                              SnackBar(
+                                                content: Text(
+                                                  l.startupUnlockFailed,
+                                                ),
+                                              ),
+                                            );
+                                          }
+                                        },
+                              },
+                        child: _busy
+                            ? const SizedBox.square(
+                                dimension: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : Text(l.lockUnlock),
+                      );
+                      final notices = <Widget>[
+                        if (storageError != null) ...[
+                          const SizedBox(height: 8),
+                          Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              storageError,
+                              style: TextStyle(color: scheme.error),
                             ),
-                            const SizedBox(height: 12),
-                            for (final warning in teardownWarnings)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 12),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Icon(
-                                      Icons.warning_amber_outlined,
-                                      size: 16,
+                          ),
+                        ],
+                        if (accessFailure != null) ...[
+                          if (accessFailure.path case final path?)
+                            SelectableText(path),
+                          if (accessFailure.aclWarnings.isNotEmpty)
+                            OutlinedButton(
+                              onPressed: _busy
+                                  ? null
+                                  : () => _reviewStorageAccess(accessFailure),
+                              child: Text(l.storageAclReview),
+                            ),
+                        ],
+
+                        for (final warning in teardownWarnings)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 12),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.warning_amber_outlined,
+                                  size: 16,
+                                  color: Theme.of(context).colorScheme.error,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    warning,
+                                    style: TextStyle(
+                                      fontSize: 12,
                                       color: Theme.of(
                                         context,
                                       ).colorScheme.error,
                                     ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        warning,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: Theme.of(
-                                            context,
-                                          ).colorScheme.error,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+
+                        if (canCopyReport)
+                          TextButton.icon(
+                            onPressed: busy
+                                ? null
+                                : () =>
+                                      copyErrorReport(context, phase: 'locked'),
+                            icon: const Icon(Icons.bug_report_outlined),
+                            label: Text(l.settingsCopyErrors),
+                          ),
+                      ];
+                      if (drawing) {
+                        return Center(
+                          child: SizedBox(
+                            width: 392,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 4,
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  logo,
+                                  if (!compact) ...[
+                                    Text(
+                                      'xVeil',
+                                      textAlign: TextAlign.center,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .headlineMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                    ),
+                                    const SizedBox(height: 12),
+                                  ],
+
+                                  SegmentedButton<int>(
+                                    segments: [
+                                      for (final grid in [3, 4, 5])
+                                        ButtonSegment(
+                                          value: grid,
+                                          label: Text('$grid × $grid'),
+                                        ),
+                                    ],
+                                    selected: {_grid},
+                                    onSelectionChanged: busy
+                                        ? null
+                                        : (values) => setState(() {
+                                            _grid = values.single;
+                                            _resetPattern();
+                                          }),
+                                  ),
+                                  Flexible(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 4,
+                                      ),
+                                      child: Center(
+                                        heightFactor: 1,
+                                        child: AspectRatio(
+                                          aspectRatio: 1,
+                                          child: IgnorePointer(
+                                            ignoring: busy,
+                                            child: PatternPad(
+                                              key: ValueKey(_attempt),
+                                              grid: _grid,
+                                              onChanged: (nodes) => setState(
+                                                () => _nodes = nodes,
+                                              ),
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ],
-                                ),
-                              ),
-
-                            if (canCopyReport)
-                              TextButton.icon(
-                                onPressed: busy
-                                    ? null
-                                    : () => copyErrorReport(
-                                        context,
-                                        phase: 'locked',
+                                  ),
+                                  if (error != null || notices.isNotEmpty)
+                                    ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxHeight: bounds.maxHeight * .18,
                                       ),
-                                icon: const Icon(Icons.bug_report_outlined),
-                                label: Text(l.settingsCopyErrors),
+                                      child: SingleChildScrollView(
+                                        child: Column(
+                                          children: [
+                                            if (error != null)
+                                              Text(
+                                                error,
+                                                style: TextStyle(
+                                                  color: scheme.error,
+                                                ),
+                                              ),
+                                            ...notices,
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  submit,
+                                ],
                               ),
-                          ],
+                            ),
+                          ),
+                        );
+                      }
+                      return Center(
+                        child: SingleChildScrollView(
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 12,
+                          ),
+                          child: SizedBox(
+                            width: 360,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                logo,
+                                Text(
+                                  'xVeil',
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .headlineMedium
+                                      ?.copyWith(fontWeight: FontWeight.bold),
+                                ),
+                                const SizedBox(height: 22),
+                                if (_method == _Method.password)
+                                  TextField(
+                                    controller: _ctrl,
+                                    obscureText: !_visible,
+                                    enabled: !busy,
+                                    autofocus:
+                                        widget.onSetup == null &&
+                                        defaultTargetPlatform !=
+                                            TargetPlatform.android,
+                                    onTap: _choosePassword,
+                                    onChanged: (_) => _choosePassword(),
+                                    onSubmitted: (_) => _unlock(),
+                                    decoration: InputDecoration(
+                                      labelText: l.lockPasswordHint,
+                                      suffixIcon: IconButton(
+                                        tooltip: _visible
+                                            ? l.loginHide
+                                            : l.loginShow,
+                                        onPressed: () => setState(
+                                          () => _visible = !_visible,
+                                        ),
+                                        icon: Icon(
+                                          _visible
+                                              ? Icons.visibility_off_outlined
+                                              : Icons.visibility_outlined,
+                                        ),
+                                      ),
+                                      errorText:
+                                          _reopenFailed ||
+                                              failure ==
+                                                  UnlockFailure.wrongPassword
+                                          ? l.lockWrong
+                                          : null,
+                                    ),
+                                  ),
+                                if (_method == _Method.biometric)
+                                  Icon(
+                                    Icons.fingerprint,
+                                    size: 72,
+                                    color: scheme.primary,
+                                  ),
+                                if (_method != _Method.password &&
+                                    error != null)
+                                  Text(
+                                    error,
+                                    style: TextStyle(color: scheme.error),
+                                  ),
+
+                                const SizedBox(height: 16),
+                                submit,
+                                const SizedBox(height: 12),
+                                ...notices,
+                              ],
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
+                      );
+                    },
                   ),
                 ),
                 const Divider(height: 1),
                 Padding(
                   padding: const EdgeInsets.all(6),
-                  child: SizedBox(
-                    width: 480,
-                    child: Row(
-                      children: [
-                        if (canWipe) ...[
-                          IconButton(
-                            tooltip: l.lockWipe,
-                            onPressed: busy ? null : _wipe,
-                            icon: Icon(
-                              Icons.delete_outline,
-                              color: scheme.error,
+                  child: Row(
+                    children: [
+                      if (canWipe) ...[
+                        IconButton(
+                          tooltip: l.lockWipe,
+                          onPressed: busy ? null : _wipe,
+                          icon: Icon(Icons.delete_outline, color: scheme.error),
+                        ),
+                        const SizedBox(
+                          height: 32,
+                          child: VerticalDivider(width: 12),
+                        ),
+                      ],
+                      Expanded(
+                        child: Center(
+                          child: SizedBox(
+                            width: 432,
+                            child: Row(
+                              children: [
+                                tab(
+                                  _Method.password,
+                                  Icons.lock_outline,
+                                  l.sshUsePassword,
+                                ),
+                                tab(
+                                  _Method.pattern,
+                                  Icons.apps,
+                                  l.loginPattern,
+                                ),
+                                tab(
+                                  _Method.biometric,
+                                  Icons.fingerprint,
+                                  l.loginBio,
+                                ),
+                              ],
                             ),
                           ),
-                          const SizedBox(
-                            height: 32,
-                            child: VerticalDivider(width: 12),
-                          ),
-                        ],
-                        tab(
-                          _Method.password,
-                          Icons.lock_outline,
-                          l.sshUsePassword,
                         ),
-                        tab(_Method.pattern, Icons.apps, l.loginPattern),
-                        tab(_Method.biometric, Icons.fingerprint, l.loginBio),
-                      ],
-                    ),
+                      ),
+                      if (canWipe && MediaQuery.sizeOf(context).width >= 570)
+                        const SizedBox(width: 60),
+                    ],
                   ),
                 ),
               ],
@@ -630,10 +676,6 @@ class _LockScreenState extends ConsumerState<LockScreen> {
     );
   }
 }
-
-/// Outcome of the "start over" dialog: keep the container (deniable reset),
-/// delete it for good (routes to the phrase-gated wipe), or back out.
-enum _StartOverChoice { keep, delete, cancel }
 
 /// Paints [WipeReportController]'s verdict over whatever the phase flip landed
 /// on. Mounted in `MaterialApp.builder` (see `app.dart`), which is the one part

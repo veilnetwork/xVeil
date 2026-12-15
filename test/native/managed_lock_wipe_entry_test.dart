@@ -1,3 +1,4 @@
+import 'package:xveil/features/onboarding/onboarding_screen.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -99,7 +100,12 @@ void main() {
           supportedLocales: AppL10n.supportedLocales,
           builder: (_, child) =>
               Stack(children: [child!, const WipeReportHost()]),
-          home: const LockScreen(),
+          home: Consumer(
+            builder: (_, ref, _) =>
+                ref.watch(appControllerProvider).phase == AppPhase.onboarding
+                ? const OnboardingScreen()
+                : const LockScreen(),
+          ),
         ),
       ),
     );
@@ -107,18 +113,20 @@ void main() {
     return controller;
   }
 
-  for (final viaStartOver in [false, true]) {
+  for (final afterSetup in [false, true]) {
     testWidgets('owned visible catalog can request whole-profile wipe '
-        '(start-over=$viaStartOver)', (tester) async {
+        '(after-setup=$afterSetup)', (tester) async {
       final controller = await mount(tester, owned: true);
       final l = AppL10n.of(tester.element(find.byType(LockScreen)));
-      if (viaStartOver) {
+      if (afterSetup) {
         await tester.tap(find.byTooltip(l.loginSetup));
         await tester.pumpAndSettle();
+        expect(find.byTooltip(l.lockWipe), findsNothing);
+        expect(find.text(l.lockWipe), findsNothing);
+        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.pumpAndSettle();
       }
-      final wipe =
-          (viaStartOver ? find.text(l.lockWipe) : find.byTooltip(l.lockWipe))
-              .hitTestable();
+      final wipe = find.byTooltip(l.lockWipe).hitTestable();
       expect(wipe, findsOneWidget);
       await tester.tap(wipe);
       await tester.pumpAndSettle();
@@ -169,7 +177,7 @@ void main() {
         expect(find.byTooltip(l.lockWipe), findsNothing);
         expect(find.text(l.lockWipe), findsNothing);
         expect(controller.wipes, 0);
-        await tester.tap(find.widgetWithText(TextButton, l.actionCancel));
+        await tester.tap(find.byIcon(Icons.arrow_back));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox());

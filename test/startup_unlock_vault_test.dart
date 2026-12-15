@@ -138,6 +138,7 @@ void main() {
             ],
             child: const MaterialApp(
               localizationsDelegates: AppL10n.localizationsDelegates,
+              locale: Locale('ru'),
               supportedLocales: AppL10n.supportedLocales,
               home: LockScreen(),
             ),
@@ -156,6 +157,24 @@ void main() {
           expect(app.submittedPassword, isNull);
           expect(store.reads, readsBefore);
           expect(find.text(l.startupUnlockBiometricFailed), findsOneWidget);
+          await tester.tap(find.text(l.loginPattern));
+          await tester.pumpAndSettle();
+          expect(find.text(l.startupUnlockBiometricFailed), findsNothing);
+          expect(find.byType(SingleChildScrollView), findsNothing);
+          await tester.tap(find.text('5 × 5'));
+          await tester.pumpAndSettle();
+          final last = find.byKey(const ValueKey('pattern-node-24'));
+          expect(last.hitTestable(), findsOneWidget);
+          await tester.tap(last);
+          await tester.pumpAndSettle();
+          expect(find.text(l.loginClear).hitTestable(), findsOneWidget);
+          await tester.tap(find.text(l.lockUnlock));
+          await tester.pumpAndSettle();
+          expect(find.text(l.startupUnlockFailed), findsOneWidget);
+          expect(find.text(l.startupUnlockBiometricFailed), findsNothing);
+          expect(last.hitTestable(), findsOneWidget);
+          expect(find.text(l.lockUnlock).hitTestable(), findsOneWidget);
+          expect(tester.takeException(), isNull);
         }
       },
     );
