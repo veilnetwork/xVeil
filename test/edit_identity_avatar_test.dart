@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -17,7 +18,7 @@ import 'support/fake_hv_container.dart';
 
 void main() {
   testWidgets(
-    'short profile ID copies in full and deletion follows the photo',
+    'profile ID fits, copies in full and deletion follows the photo',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
       await tester.binding.setSurfaceSize(const Size(320, 680));
@@ -60,8 +61,15 @@ void main() {
       await tester.pumpAndSettle();
       final l = AppL10n.of(tester.element(find.byType(EditIdentityAvatar)));
       expect(find.text(l.avatarRemove), findsNothing);
-      expect(find.text(id), findsNothing);
-      expect(find.text('a1a1a1a1…a1a1a1'), findsOneWidget);
+      final mobile =
+          defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS;
+      expect(find.text(id), mobile ? findsNothing : findsOneWidget);
+      expect(
+        find.text('a1a1a1a1…a1a1a1'),
+        mobile ? findsOneWidget : findsNothing,
+      );
+      expect(tester.takeException(), isNull);
       await tester.tap(find.byKey(const ValueKey('copy-profile-id')));
       await tester.pumpAndSettle();
       expect(copied, id);
@@ -85,5 +93,12 @@ void main() {
       await changes.close();
       await store.close();
     },
+    variant: TargetPlatformVariant(<TargetPlatform>{
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+      TargetPlatform.macOS,
+      TargetPlatform.windows,
+      TargetPlatform.linux,
+    }),
   );
 }

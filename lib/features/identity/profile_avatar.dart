@@ -216,6 +216,12 @@ class _EditIdentityAvatarState extends ConsumerState<EditIdentityAvatar> {
         ref.watch(profileAvatarProvider('')).asData?.value?.bytes?.isNotEmpty ==
         true;
     final id = presentation.nodeId;
+    final desktop = switch (defaultTargetPlatform) {
+      TargetPlatform.macOS ||
+      TargetPlatform.windows ||
+      TargetPlatform.linux => true,
+      _ => false,
+    };
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -254,7 +260,7 @@ class _EditIdentityAvatarState extends ConsumerState<EditIdentityAvatar> {
                               children: [
                                 Flexible(
                                   child: Text(
-                                    id.length <= 16
+                                    desktop || id.length <= 16
                                         ? id
                                         : '${id.substring(0, 8)}…${id.substring(id.length - 6)}',
                                     style: theme.textTheme.bodyMedium?.copyWith(
