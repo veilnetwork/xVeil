@@ -69,19 +69,22 @@ export function newest(events, d) {
     .slice(0, 16);
 }
 
-export function query(relay, d, timeout = 4500) {
+export function query(relay, d, timeout = 4500, signal) {
   return new Promise((resolve) => {
     const list = [];
     const socket = new WebSocket(relay);
     const id = crypto.randomUUID();
     let count = 0;
     function done() {
+      signal?.removeEventListener("abort", done);
       clearTimeout(timer);
       socket.onmessage = socket.onclose = socket.onerror = socket.onopen = null;
       socket.close();
       resolve(list);
     }
     const timer = setTimeout(done, timeout);
+    if (signal?.aborted) return done();
+    signal?.addEventListener("abort", done, {once:true});
     socket.onclose = socket.onerror = done;
     socket.onopen = () =>
       socket.send(

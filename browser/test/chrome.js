@@ -56,6 +56,7 @@ try {
   const wss = new WebSocketServer({ server, path: "/ws" });
   let received = false;
   let attempt = 0;
+  let replies = 0;
   const negative = process.env.VEIL_NEGATIVE_TEST;
   const corrupted = [];
   if (process.env.VEIL_NATIVE_TEST) {
@@ -68,6 +69,7 @@ try {
         else upstream.once("open", () => upstream.send(data));
       });
       const corruptFrame = negative ? [-1, 3, 6, -1][attempt++] : -1;
+      const persistent = attempt > 6;
       let frame = 0;
       let pending = Buffer.alloc(0);
       upstream.on("message", (data) => {
@@ -82,6 +84,7 @@ try {
             // Change the KA signature or the AEAD tag.
             packet[frame === 3 ? 24 + 48 : end - 1] ^= 1;
           }
+          if (persistent && frame === 8) replies++;
           frame++;
           ws.send(packet.subarray(0, 11));
           ws.send(packet.subarray(11));
@@ -185,6 +188,22 @@ try {
       negative ? "verified" : new URL(fixture.content).host,
     );
     assert.equal(queries, 3);
+  }
+  if (negative) {
+    await page.evaluate(([host,pin])=>{
+      globalThis.events = [];
+      globalThis.startVeil("testnet", "", "wss://" + host + "/ws", pin,
+        state => globalThis.events.push(state));
+    }, [host,pin]);
+    await page.waitForFunction(()=>globalThis.events.length>=3, null, {timeout: 35000});
+    assert.deepEqual(await page.evaluate(()=>globalThis.events), ["online","retrying","online"]);
+    const until = Date.now()+26000;
+    while (replies < 2 && Date.now()<until) await new Promise(resolve=>setTimeout(resolve,100));
+    assert.equal(replies,2);
+    await page.evaluate(()=>globalThis.stopVeil());
+    await new Promise(resolve=>setTimeout(resolve,1500));
+    assert.equal(attempt,8);
+    assert.deepEqual(await page.evaluate(()=>globalThis.events), ["online","retrying","online"]);
   }
   const profile = (create, password = "sample-test-pass") =>
     page.evaluate(

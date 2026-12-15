@@ -10,6 +10,17 @@ external JSPromise<JSString> checkVeil(
   JSString nodeId,
 );
 
+@JS('startVeil')
+external void startVeil(
+  JSString name,
+  JSString key,
+  JSString address,
+  JSString nodeId,
+  JSFunction onStatus,
+);
+@JS('stopVeil')
+external void stopVeil();
+
 void main() => runApp(
   MaterialApp(
     debugShowCheckedModeBanner: false,
@@ -35,10 +46,49 @@ class _ConnectionState extends State<Connection> {
   final pin = TextEditingController();
   final endpoint = TextEditingController();
   bool busy = false;
+  bool running = false;
+  void toggle() {
+    if (running) {
+      stopVeil();
+      setState(() {
+        running = false;
+        status = 'Соединение закрыто.';
+      });
+      return;
+    }
+    setState(() {
+      running = true;
+      status = 'Подключаемся…';
+    });
+    startVeil(
+      network.text.toJS,
+      secret.text.toJS,
+      endpoint.text.trim().toJS,
+      pin.text.trim().toJS,
+      ((JSString value) {
+        if (!mounted || !running) return;
+        setState(() {
+          final state = value.toDart;
+          running = state == 'online' || state == 'retrying';
+          status = switch (state) {
+            'closed' => 'Соединение закрыто.',
+            'online' => 'Зашифрованное соединение с узлом установлено.',
+            'retrying' =>
+              'Нет подтверждённого соединения. Повторяем подключение. Проверьте адрес и ID узла.',
+            'badpin' =>
+              'Для подключения нужен полный ID узла из 64 шестнадцатеричных символов.',
+            _ => 'Проверьте имя сети и адрес WSS.',
+          };
+        });
+      }).toJS,
+    );
+  }
+
   String? status;
 
   @override
   void dispose() {
+    stopVeil();
     network.dispose();
     secret.dispose();
     endpoint.dispose();
@@ -99,16 +149,16 @@ class _ConnectionState extends State<Connection> {
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
                 const SizedBox(height: 8),
-                const Text('Проверка подключения к сети'),
+                const Text('Подключение к узлу Veil'),
                 const SizedBox(height: 24),
                 TextField(
                   controller: network,
-                  enabled: !busy,
+                  enabled: !busy && !running,
                   decoration: const InputDecoration(labelText: 'Имя сети'),
                 ),
                 TextField(
                   controller: secret,
-                  enabled: !busy,
+                  enabled: !busy && !running,
                   obscureText: true,
                   decoration: const InputDecoration(
                     labelText: 'Ключ точки встречи (если есть)',
@@ -116,7 +166,7 @@ class _ConnectionState extends State<Connection> {
                 ),
                 TextField(
                   controller: endpoint,
-                  enabled: !busy,
+                  enabled: !busy && !running,
                   decoration: const InputDecoration(
                     labelText: 'Адрес WSS вручную',
                     hintText: 'wss://example.org/ws',
@@ -124,9 +174,9 @@ class _ConnectionState extends State<Connection> {
                 ),
                 TextField(
                   controller: pin,
-                  enabled: !busy,
+                  enabled: !busy && !running,
                   decoration: const InputDecoration(
-                    labelText: 'ID узла для проверки (необязательно)',
+                    labelText: 'ID узла',
                     helperText:
                         'Получите ID у владельца узла. Без него проверяется только доступность.',
                     helperMaxLines: 3,
@@ -138,9 +188,14 @@ class _ConnectionState extends State<Connection> {
                 ),
                 const SizedBox(height: 20),
                 FilledButton(
-                  onPressed: busy ? null : connect,
-                  child: Text(busy ? 'Проверяем…' : 'Проверить подключение'),
+                  onPressed: busy ? null : toggle,
+                  child: Text(running ? 'Отключиться' : 'Подключиться'),
                 ),
+                if (!running)
+                  TextButton(
+                    onPressed: busy ? null : connect,
+                    child: Text(busy ? 'Проверяем…' : 'Проверить подключение'),
+                  ),
                 if (status != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 16),

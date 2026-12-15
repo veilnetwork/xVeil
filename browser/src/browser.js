@@ -6,23 +6,52 @@ const relays = [
   "wss://relay.primal.net",
 ];
 let protocol;
-async function open(url, pin) {
+async function open(url, pin, session) {
   protocol ??= import("./protocol/veil.js").then(async (module) => {
     await module.default();
     return module;
   });
   const { hello, check_hello, Probe } = await protocol;
+  if (session?.signal.aborted || session?.active) return false;
   const probe = pin ? new Probe(pin) : null;
   const request = probe ? probe.start() : hello();
   return new Promise((resolve) => {
-    const ws = new WebSocket(url);
-    const timer = setTimeout(() => finish(false), 5000);
+    let ws;
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      probe?.free();
+      return resolve(false);
+    }
+    let closed = false, active = false;
+    const stop = () => finish(false);
+    session?.signal.addEventListener("abort", stop, {once: true});
+    let timer = setTimeout(stop, 8000);
+    function heartbeat() {
+      if (closed) return;
+      if (probe.awaiting_ack() || ws.readyState !== WebSocket.OPEN) return stop();
+      try {
+        ws.send(probe.ping());
+        timer = setTimeout(stop, 12000);
+      } catch {
+        stop();
+      }
+    }
     function finish(ok) {
+      if (closed) return;
+      closed = true;
+      session?.signal.removeEventListener("abort", stop);
+      if (session) session.pending.delete(stop);
       probe?.free();
       clearTimeout(timer);
       ws.onmessage = ws.onopen = ws.onerror = ws.onclose = null;
       ws.close();
       resolve(ok);
+      if (active && !session.signal.aborted) session.disconnected();
+    }
+    if (session) {
+      if (session.active) return stop();
+      session.pending.add(stop);
     }
     ws.binaryType = "arraybuffer";
     ws.onopen = () => ws.send(request);
@@ -37,9 +66,22 @@ async function open(url, pin) {
         return finish(false);
       if (probe) {
         try {
+          const waiting = probe.awaiting_ack();
           const output = probe.receive(new Uint8Array(data));
           if (output.length) ws.send(output);
-          if (probe.confirmed()) finish(true);
+          if (probe.confirmed()) {
+            if (!session) return finish(true);
+            if (!active) {
+              active = session.active = true;
+              session.pending.delete(stop);
+              for (const cancel of session.pending) cancel();
+              resolve(true);
+            }
+            if (waiting && !probe.awaiting_ack()) {
+              clearTimeout(timer);
+              timer = setTimeout(heartbeat, 20000);
+            }
+          }
         } catch {
           finish(false);
         }
@@ -55,7 +97,7 @@ async function open(url, pin) {
   });
 }
 
-globalThis.checkVeil = async (name, key, manual, pin = "") => {
+async function connect(name, key, manual, pin = "", session) {
   if (pin && !/^[0-9a-f]{64}$/i.test(pin)) return "badpin";
   if (manual) {
     let url;
@@ -73,7 +115,7 @@ globalThis.checkVeil = async (name, key, manual, pin = "") => {
       url.pathname !== "/ws"
     )
       return "invalid";
-    if (pin) return (await open(url.href, pin)) ? "verified" : "unverified";
+    if (pin) return (await open(url.href, pin, session)) ? "verified" : "unverified";
     return (await open(url.href)) ? url.host : "offline";
   }
   let d;
@@ -88,9 +130,10 @@ globalThis.checkVeil = async (name, key, manual, pin = "") => {
     const stored = JSON.parse(sessionStorage.getItem(cacheKey));
     if (Array.isArray(stored)) cache = newest(stored.slice(0, 16), d);
   } catch {}
-  if (cache.length && (await open(cache[0].content, pin)))
+  if (cache.length && (await open(cache[0].content, pin, session)))
     return pin ? "verified" : new URL(cache[0].content).host;
-  const replies = await Promise.allSettled(relays.map((r) => query(r, d)));
+  if (session?.signal.aborted) return "offline";
+  const replies = await Promise.allSettled(relays.map((r) => query(r, d, 4500, session?.signal)));
   const records = newest(
     [...replies.flatMap((r) => r.value ?? []), ...cache],
     d,
@@ -103,13 +146,65 @@ globalThis.checkVeil = async (name, key, manual, pin = "") => {
   try {
     return await Promise.any(
       urls.map(async (url) => {
-        if (!(await open(url, pin))) throw Error();
+        if (!(await open(url, pin, session))) throw Error();
         return pin ? "verified" : new URL(url).host;
       }),
     );
   } catch {
     return pin ? "unverified" : "offline";
   }
+}
+
+globalThis.checkVeil = (name, key, manual, pin) => connect(name, key, manual, pin);
+
+let current;
+globalThis.stopVeil = () => {
+  current?.abort();
+  current = undefined;
+};
+globalThis.addEventListener("pagehide", () => {
+  const notify = current?.onHide;
+  globalThis.stopVeil();
+  notify?.();
+});
+globalThis.startVeil = (name, key, manual, pin, notify) => {
+  globalThis.stopVeil();
+  if (!pin) return notify("badpin");
+  const controller = current = new AbortController();
+  controller.onHide = () => notify("closed");
+  const { signal } = controller;
+  let delay = 1000;
+  let timer;
+  signal.addEventListener("abort", () => clearTimeout(timer), {once:true});
+  async function attempt() {
+    if (signal.aborted) return;
+    let retrying = false;
+    const disconnected = () => {
+      if (signal.aborted || retrying) return;
+      retrying = true;
+      notify("retrying");
+      timer = setTimeout(attempt, delay);
+      delay = Math.min(delay * 2, 60000);
+    };
+    const session = { signal, disconnected, pending: new Set(), active: false };
+    let result;
+    try {
+      result = await connect(name, key, manual, pin, session);
+    } catch {
+      return disconnected();
+    }
+    if (signal.aborted || retrying) return;
+    if (result === "verified") {
+      delay = 1000;
+      notify("online");
+    } else if (result === "invalid" || result === "badpin") {
+      globalThis.stopVeil();
+      notify(result);
+    } else {
+      disconnected();
+    }
+  }
+  attempt();
 };
 
 // No key handles survive this local round-trip check.

@@ -1,4 +1,4 @@
-//! Single-use, outbound transport check. Never expose the user's master key
+//! Outbound OVL1 session. Never expose the user's master key
 //! or reuse a transport identity across candidate endpoints.
 use super::{frame, greeting};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -29,6 +29,7 @@ pub struct Probe {
     rx: blake3::Hasher,
     pending: Vec<u8>,
     step: u16,
+    awaiting: bool,
     ciphers: Option<(SessionCipher, SessionCipher)>,
 }
 #[wasm_bindgen]
@@ -55,6 +56,7 @@ impl Probe {
             tx,
             pending: vec![],
             step: 0,
+            awaiting: false,
             ciphers: None,
         })
     }
@@ -64,34 +66,57 @@ impl Probe {
     pub fn confirmed(&self) -> bool {
         self.step == 7
     }
+    pub fn awaiting_ack(&self) -> bool {
+        self.awaiting
+    }
+    pub fn ping(&mut self) -> Result<Vec<u8>, JsError> {
+        if self.step != 7 || self.awaiting {
+            return Err(invalid());
+        }
+        self.awaiting = true;
+        self.control(ControlMsg::Keepalive)
+    }
     pub fn receive(&mut self, chunk: &[u8]) -> Result<Vec<u8>, JsError> {
-        if self.step >= 7 || chunk.len() + self.pending.len() > 131072 {
+        if self.step > 7 || chunk.len() + self.pending.len() > 131072 {
             return Err(invalid());
         }
         self.pending.extend_from_slice(chunk);
         let mut out = vec![];
-        while self.pending.len() >= HEADER_SIZE && self.step < 7 {
-            let h = decode_header(&self.pending[..HEADER_SIZE]).map_err(|_| invalid())?;
+        let mut offset = 0;
+        while self.pending.len() - offset >= HEADER_SIZE {
+            let h = decode_header(&self.pending[offset..offset + HEADER_SIZE])
+                .map_err(|_| invalid())?;
             if h.body_len > 65536 || (self.step < 6 && (h.family != 0 || h.msg_type != self.step)) {
                 return Err(invalid());
             }
-            let end = HEADER_SIZE + h.body_len as usize;
+            let end = offset + HEADER_SIZE + h.body_len as usize;
             if self.pending.len() < end {
                 break;
             }
-            let body = self.pending[HEADER_SIZE..end].to_vec();
-            self.pending.drain(..end);
-            if self.step == 6 {
-                self.step = u16::MAX;
-                let (_, mut rx) = self.ciphers.take().ok_or_else(invalid)?;
+            let body = self.pending[offset + HEADER_SIZE..end].to_vec();
+            offset = end;
+            if self.step >= 6 {
+                // Invalidate the connection on any AEAD or framing failure.
+                let step = std::mem::replace(&mut self.step, u16::MAX);
+                let (_, rx) = self.ciphers.as_mut().ok_or_else(invalid)?;
                 rx.open(&body, &frame_aad(&h)).map_err(|_| invalid())?;
-                if h.family != FrameFamily::Control as u8
-                    || h.msg_type != ControlMsg::KeepaliveAck as u16
+                if h.family == FrameFamily::Control as u8 {
+                    if h.msg_type == ControlMsg::Keepalive as u16 {
+                        out.extend(self.control(ControlMsg::KeepaliveAck)?);
+                    } else if h.msg_type == ControlMsg::KeepaliveAck as u16 && self.awaiting {
+                        self.awaiting = false;
+                        self.step = 7;
+                        continue;
+                    }
+                } else if h.family == FrameFamily::Session as u8
+                    && (h.msg_type == SessionMsg::Detach as u16
+                        || h.msg_type == SessionMsg::RekeyInit as u16)
                 {
+                    // Start a fresh handshake until in-band rekey is supported.
                     return Err(invalid());
                 }
-                self.step = 7;
-                break;
+                self.step = step;
+                continue;
             }
             if (1..=3).contains(&self.step) {
                 self.rx.update(&body);
@@ -108,21 +133,26 @@ impl Probe {
                 }
                 out.extend(wire);
             } else {
-                let (tx, _) = self.ciphers.as_mut().ok_or_else(invalid)?;
-                let mut h =
-                    FrameHeader::new(FrameFamily::Control as u8, ControlMsg::Keepalive as u16);
-                let mut pad = [0; 97];
-                getrandom::getrandom(&mut pad).map_err(|_| invalid())?;
-                let data = &pad[1..=1 + (pad[0] as usize % 96)];
-                h.body_len = (data.len() + AEAD_OVERHEAD) as u32;
-                out.extend(encode_header(&h));
-                out.extend(tx.seal(data, &frame_aad(&h)).map_err(|_| invalid())?);
+                self.awaiting = true;
+                out.extend(self.control(ControlMsg::Keepalive)?);
             }
         }
+        self.pending.drain(..offset);
         Ok(out)
     }
 }
 impl Probe {
+    fn control(&mut self, msg: ControlMsg) -> Result<Vec<u8>, JsError> {
+        let (tx, _) = self.ciphers.as_mut().ok_or_else(invalid)?;
+        let mut h = FrameHeader::new(FrameFamily::Control as u8, msg as u16);
+        let mut pad = [0; 97];
+        getrandom::getrandom(&mut pad).map_err(|_| invalid())?;
+        let data = &pad[1..=1 + (pad[0] as usize % 96)];
+        h.body_len = (data.len() + AEAD_OVERHEAD) as u32;
+        let mut out = encode_header(&h).to_vec();
+        out.extend(tx.seal(data, &frame_aad(&h)).map_err(|_| invalid())?);
+        Ok(out)
+    }
     fn advance(&mut self, msg: SessionMsg, b: &[u8]) -> Result<Vec<u8>, JsError> {
         let algo = SignatureAlgorithm::Ed25519.wire_byte();
         match msg {
