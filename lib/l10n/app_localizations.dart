@@ -11645,7 +11645,7 @@ abstract class AppL10n {
   /// No description provided for @devicesPairQrHint.
   ///
   /// In en, this message translates to:
-  /// **'Select Scan on the new device.\nScan this QR code or paste the pairing code.\nMobile data works too.'**
+  /// **'Select Scan on the new device.\nScan this QR code or paste the pairing code.'**
   String get devicesPairQrHint;
 
   /// No description provided for @devicesPairLanUnavailable.
@@ -11723,7 +11723,7 @@ abstract class AppL10n {
   /// No description provided for @devicesPairScanHint.
   ///
   /// In en, this message translates to:
-  /// **'On your other device open\nMy devices → Link new device.\nScan the QR code or paste the pairing code.\nMobile data works too.'**
+  /// **'On your other device open\nMy devices → Link new device.\nScan the QR code or paste the pairing code.'**
   String get devicesPairScanHint;
 
   /// No description provided for @devicesPairScan.

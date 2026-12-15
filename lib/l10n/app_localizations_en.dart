@@ -6632,7 +6632,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get devicesPairQrHint =>
-      'Select Scan on the new device.\nScan this QR code or paste the pairing code.\nMobile data works too.';
+      'Select Scan on the new device.\nScan this QR code or paste the pairing code.';
 
   @override
   String get devicesPairLanUnavailable =>
@@ -6680,7 +6680,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get devicesPairScanHint =>
-      'On your other device open\nMy devices → Link new device.\nScan the QR code or paste the pairing code.\nMobile data works too.';
+      'On your other device open\nMy devices → Link new device.\nScan the QR code or paste the pairing code.';
 
   @override
   String get devicesPairScan => 'Scan device QR code';

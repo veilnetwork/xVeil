@@ -6703,7 +6703,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get devicesPairQrHint =>
-      'Elige Escanear en el nuevo dispositivo.\nEscanea este QR o pega el código de vinculación.\nTambién puedes usar datos móviles.';
+      'Elige Escanear en el nuevo dispositivo.\nEscanea este QR o pega el código de vinculación.';
 
   @override
   String get devicesPairLanUnavailable =>
@@ -6753,7 +6753,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get devicesPairScanHint =>
-      'En el otro dispositivo abre\nMis dispositivos → Vincular nuevo dispositivo.\nEscanea el QR o pega el código.\nTambién puedes usar datos móviles.';
+      'En el otro dispositivo abre\nMis dispositivos → Vincular nuevo dispositivo.\nEscanea el QR o pega el código.';
 
   @override
   String get devicesPairScan => 'Escanear QR del dispositivo';
