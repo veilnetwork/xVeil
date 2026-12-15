@@ -1,70 +1,119 @@
 // Run under the same service manager as Veil, with Restart=always.
-import {spawn} from 'node:child_process';
-import {writeFileSync, renameSync, rmSync} from 'node:fs';
-import {isAbsolute} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import WebSocket from 'ws';
+import { spawn } from "node:child_process";
+import { writeFileSync, renameSync, rmSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
+import WebSocket from "ws";
 
 export function endpoint(line) {
-  const match = /(?:^|\s)https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com)\/?(?=\s|$)/.exec(line);
-  return match && 'wss://' + match[1] + '/ws';
+  const match =
+    /(?:^|\s)https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com)\/?(?=\s|$)/.exec(
+      line,
+    );
+  return match && "wss://" + match[1] + "/ws";
 }
 
 export function probe(url) {
-  return new Promise(resolve => {
-    const ws = new WebSocket(url, {handshakeTimeout: 8000, maxPayload: 65536});
-    ws.on('error', () => resolve(false));
-    ws.once('open', () => { ws.terminate(); resolve(true); });
-    ws.once('close', () => resolve(false));
+  return new Promise((resolve) => {
+    const ws = new WebSocket(url, {
+      handshakeTimeout: 8000,
+      maxPayload: 65536,
+    });
+    ws.on("error", (err) => {
+      console.warn("Tunnel probe failed", err.code || "upgrade");
+      resolve(false);
+    });
+    ws.once("open", () => {
+      ws.terminate();
+      resolve(true);
+    });
+    ws.once("close", () => resolve(false));
   });
 }
 
-export function supervise(file) {
-  if (!file || !isAbsolute(file)) throw Error('Set VEIL_WSS_ENDPOINT_FILE to a private absolute path');
-  const clear = () => rmSync(file, {force:true});
+export function supervise(
+  file,
+  {
+    start = spawn,
+    verify = probe,
+    interval = 20000,
+    initialDelay = 12000,
+  } = {},
+) {
+  if (!file || !isAbsolute(file))
+    throw Error("Set VEIL_WSS_ENDPOINT_FILE to a private absolute path");
+  const clear = () => rmSync(file, { force: true });
   clear();
-  const child = spawn('cloudflared', ['tunnel','--no-autoupdate','--url','http://127.0.0.1:8080'],
-    {stdio:['ignore','pipe','pipe']});
-  let url, stopped = false, probing = false, failures = 0;
+  const child = start(
+    "cloudflared",
+    ["tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8080"],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let firstCheck,
+    url,
+    stopped = false,
+    probing = false,
+    failures = 0;
   function stop() {
+    if (stopped) return;
     stopped = true;
     clearInterval(timer);
+    clearTimeout(firstCheck);
     clear();
-    child.kill('SIGTERM');
+    child.kill("SIGTERM");
   }
   async function check() {
-    if (probing || stopped) return;
+    if (probing || stopped || firstCheck) return;
     probing = true;
     const target = url;
-    const ok = target && await probe(target);
+    const ok = target && (await verify(target));
     probing = false;
     if (stopped || target !== url) return;
     if (!ok) {
       clear();
-      if (++failures >= 6) stop();
+      if (++failures >= 10) stop();
       return;
     }
     failures = 0;
-    const tmp = file + '.' + process.pid;
-    writeFileSync(tmp, target, {mode:0o600, flag:'wx'});
+    const tmp = file + "." + process.pid;
+    writeFileSync(tmp, target, { mode: 0o600, flag: "wx" });
     renameSync(tmp, file);
   }
-  const timer = setInterval(check, 20000);
+  const timer = setInterval(check, interval);
   for (const stream of [child.stderr, child.stdout]) {
-    let line = '';
-    stream.setEncoding('utf8');
-    stream.on('data', data => {
+    let line = "";
+    stream.setEncoding("utf8");
+    stream.on("data", (data) => {
       const parts = (line + data).split(/[\r\n]/);
       line = parts.pop().slice(-2048);
       for (const part of parts) {
         const next = endpoint(part);
-        if (next && next !== url) { clear(); url = next; void check(); }
+        if (/ ERR /.test(part)) console.warn("cloudflared reported an error");
+        if (next && next !== url && !stopped) {
+          console.info("Quick Tunnel assigned, waiting for DNS");
+          clear();
+          url = next;
+          failures = 0;
+          clearTimeout(firstCheck);
+          firstCheck = setTimeout(() => {
+            firstCheck = undefined;
+            void check();
+          }, initialDelay);
+        }
       }
     });
   }
-  child.once('exit', () => { process.exitCode = 1; stop(); });
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  function exited() {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    if (!stopped) process.exitCode = 1;
+    stop();
+  }
+  child.once("error", exited);
+  child.once("exit", exited);
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  return stop;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
   supervise(process.env.VEIL_WSS_ENDPOINT_FILE);
