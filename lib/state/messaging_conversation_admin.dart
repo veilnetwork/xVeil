@@ -531,23 +531,29 @@ class _MessagingConversationAdmin {
     });
   }
 
-  Future<void> renameFolder(String folderId, String name) => _editFolders(
-    (folders) => _saveFolders([
-      for (final f in folders)
-        if (f.id == folderId) f.copyWith(name: name.trim()) else f,
-    ]),
-  );
+  Future<void> renameFolder(String folderId, String name) =>
+      _editFolders((folders) async {
+        if (!folders.any((f) => f.id == folderId)) return;
+        await _saveFolders([
+          for (final f in folders)
+            if (f.id == folderId) f.copyWith(name: name.trim()) else f,
+        ]);
+      });
 
-  Future<void> deleteFolder(String folderId) => _editFolders(
-    (folders) => _saveFolders(folders.where((f) => f.id != folderId).toList()),
-  );
+  Future<void> deleteFolder(String folderId) => _editFolders((folders) async {
+    if (!folders.any((f) => f.id == folderId)) return;
+    await _saveFolders(folders.where((f) => f.id != folderId).toList());
+  });
 
   Future<void> setFolderMembership(
     String folderId,
     String peerHex,
-    bool member,
-  ) => _editFolders(
+    bool member, {
+    String? sharedName,
+  }) => _editFolders(
     (folders) => _saveFolders([
+      if (member && sharedName != null && !folders.any((f) => f.id == folderId))
+        ChatFolder(id: folderId, name: sharedName, memberHexes: [peerHex]),
       for (final f in folders)
         if (f.id != folderId)
           f

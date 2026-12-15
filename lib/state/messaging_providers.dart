@@ -497,6 +497,12 @@ final reactionsProvider = StreamProvider.autoDispose
       );
     });
 
+final otherChatFoldersProvider = StreamProvider.autoDispose
+    .family<List<ChatFolder>, MessagingService>(
+      (ref, service) =>
+          _messagingSnapshots(service.changes, service.loadFolders),
+    );
+
 /// The user's chat folders, re-loaded whenever the service signals a change
 /// (folders are mutated through the service, which signals on every write).
 final chatFoldersProvider = StreamProvider<List<ChatFolder>>((ref) {

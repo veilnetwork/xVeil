@@ -16,7 +16,7 @@ import '../../state/group_service_providers.dart';
 import '../../state/device_delegation_health.dart';
 import '../../state/trusted_device_renewal.dart';
 import '../../data/node/device_delegation_health.dart';
-import '../../state/messaging.dart' show chatFoldersProvider;
+import '../../state/workspace_folders.dart';
 import '../chat/chats_screen.dart';
 import '../chat/notification_binder.dart';
 import '../chat/signature_ask_host.dart';
@@ -457,7 +457,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     final l = AppL10n.of(context);
     final panelPosition = ref.watch(folderPanelPositionProvider);
     final atEnd = panelPosition == FolderPanelPosition.right;
-    final folders = ref.watch(chatFoldersProvider).value ?? const [];
+    final folders = ref.watch(workspaceFoldersProvider).folders;
     var selectedFolder = ref.watch(selectedFolderProvider);
     if (selectedFolder != null &&
         !folders.any((folder) => folder.id == selectedFolder)) {

@@ -39,6 +39,7 @@ class HomeSectionScaffold extends ConsumerWidget {
   const HomeSectionScaffold({
     super.key,
     required this.title,
+    this.titleWidget,
     required this.body,
     this.contextActions = const [],
     this.searching = false,
@@ -53,6 +54,7 @@ class HomeSectionScaffold extends ConsumerWidget {
   });
 
   final String title;
+  final Widget? titleWidget;
   final Widget body;
   final List<Widget> contextActions;
   final bool searching;
@@ -160,7 +162,11 @@ class HomeSectionScaffold extends ConsumerWidget {
             : Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Flexible(child: Text(title, overflow: TextOverflow.ellipsis)),
+                  Flexible(
+                    child:
+                        titleWidget ??
+                        Text(title, overflow: TextOverflow.ellipsis),
+                  ),
                   if (anonymous) ...[
                     const SizedBox(width: 8),
                     Icon(Icons.shield_moon, size: 20, color: scheme.primary),

@@ -12,6 +12,7 @@ import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/chat_folder.dart';
 import 'package:xveil/features/chat/chats_screen.dart';
 import 'package:xveil/features/identity/profile_avatar.dart';
 import 'package:xveil/l10n/app_localizations.dart';
@@ -71,6 +72,9 @@ class _Messaging extends Fake implements MessagingService {
       const Stream<ContactStatusChange>.empty();
 
   @override
+  Future<List<ChatFolder>> loadFolders() async => const [];
+
+  @override
   Future<String> savedSelfHex() async => selfHex;
 
   @override
@@ -97,6 +101,22 @@ class _Session extends Fake implements MultiIdentitySession {
   MessagingService? messagingFor(String label) => services[label];
 }
 
+class _Switcher extends AppController {
+  String? switched;
+  @override
+  AppState build() => const AppState(
+    AppPhase.ready,
+    identities: ['home', 'work'],
+    activeIdentity: 'home',
+  );
+  @override
+  bool isIdentityAnonymous(String label) => false;
+  @override
+  Future<void> switchIdentity(String label) async {
+    switched = label;
+  }
+}
+
 class _Lock extends ScreenLockController {
   @override
   ScreenLockState build() => const ScreenLockState();
@@ -105,6 +125,8 @@ class _Lock extends ScreenLockController {
 
 Widget _host({
   _Lock? lock,
+  _Switcher? switcher,
+  Map<String, List<ChatFolder>> folders = const {},
   required Map<String, List<Conversation>> byIdentity,
   String active = 'home',
   List<HostedIdentity>? hosts,
@@ -120,6 +142,18 @@ Widget _host({
   final session = _Session(stores, services);
   return ProviderScope(
     overrides: [
+      chatFoldersProvider.overrideWith(
+        (_) => Stream.value(folders[active] ?? const []),
+      ),
+      otherChatFoldersProvider.overrideWith(
+        (_, service) => Stream.value(
+          folders[services.keys.firstWhere(
+                (label) => services[label] == service,
+              )] ??
+              const [],
+        ),
+      ),
+      if (switcher != null) appControllerProvider.overrideWith(() => switcher),
       if (hosts != null) hostedIdentitiesProvider.overrideWithValue(hosts),
       groupServiceProvider.overrideWithValue(null),
       screenLockProvider.overrideWith(() => lock ?? _Lock()),
@@ -149,6 +183,14 @@ Widget _host({
       home: channels ? const SpaceListScreen() : const ChatsScreen(),
     ),
   );
+}
+
+final _picker = find.byKey(const ValueKey('inbox-picker'));
+Future<void> _select(WidgetTester tester, String? label) async {
+  await tester.tap(_picker);
+  await tester.pumpAndSettle();
+  await tester.tap(_filter(label));
+  await tester.pumpAndSettle();
 }
 
 Finder _filter(String? value) => find.byKey(ValueKey(('inbox-filter', value)));
@@ -237,7 +279,7 @@ void main() {
       expect(find.text('Shared'), findsNWidgets(2));
       await tester.tapAt(const Offset(5, 5));
       await tester.pumpAndSettle();
-      await tester.tap(_filter('work'));
+      await _select(tester, 'work');
       await _settle(tester);
       expect(find.text('Shared · work'), findsOneWidget);
       expect(find.text('Home preview'), findsNothing);
@@ -265,8 +307,8 @@ void main() {
         ),
       );
       await _settle(tester);
-      expect(_filter(null), findsOneWidget);
-      expect(_filter('all'), findsOneWidget);
+      expect(_picker, findsOneWidget);
+      expect(_filter('all'), findsNothing);
       expect(
         find.descendant(
           of: find.widgetWithText(ListTile, 'Foreign'),
@@ -286,7 +328,7 @@ void main() {
       lock.cover();
       await tester.pump();
       expect(find.text('Foreign'), findsNothing);
-      expect(_filter(null), findsNothing);
+      expect(_picker, findsNothing);
     },
   );
 
@@ -310,13 +352,71 @@ void main() {
     // Each row says which identity owns it.
     expect(find.text('home'), findsWidgets);
     expect(find.text('work'), findsWidgets);
-    expect(_filter(null), findsOneWidget);
+    expect(_picker, findsOneWidget);
 
     // One recency-ordered list: Bob (May) above Alice (January).
     expect(
       tester.getTopLeft(find.text('Bob')).dy,
       lessThan(tester.getTopLeft(find.text('Alice')).dy),
     );
+  });
+
+  testWidgets('a folder intersects the owner filter even for identical peers', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _host(
+        byIdentity: {
+          'home': [_conv(1, 'Home Alice'), _conv(2, 'Home Bob')],
+          'work': [_conv(1, 'Work Alice'), _conv(2, 'Work Bob')],
+        },
+        folders: {
+          'home': [
+            ChatFolder(id: 'shared', name: 'Shared', memberHexes: [_id(1).hex]),
+          ],
+          'work': [
+            ChatFolder(id: 'shared', name: 'Shared', memberHexes: [_id(2).hex]),
+            ChatFolder(id: 'other', name: 'Other', memberHexes: [_id(2).hex]),
+          ],
+        },
+      ),
+    );
+    await _settle(tester);
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(ChatsScreen)),
+    );
+    scope.read(selectedFolderProvider.notifier).state = 'shared';
+    await _settle(tester);
+    expect(find.text('Home Alice'), findsOneWidget);
+    expect(find.text('Work Bob'), findsOneWidget);
+    expect(find.text('Work Alice'), findsNothing);
+    expect(find.text('Home Bob'), findsNothing);
+    await _select(tester, 'work');
+    expect(find.text('Home Alice'), findsNothing);
+    expect(find.text('Work Bob'), findsOneWidget);
+    expect(scope.read(activeIdentityProvider), 'home');
+    scope.read(selectedFolderProvider.notifier).state = 'other';
+    await _settle(tester);
+    expect(find.text('Work Bob'), findsOneWidget);
+    expect(find.text('Work Alice'), findsNothing);
+    expect(find.text('Home Alice'), findsNothing);
+  });
+
+  testWidgets('drawer switch selects the active identity directly', (
+    tester,
+  ) async {
+    final switcher = _Switcher();
+    await tester.pumpWidget(
+      _host(switcher: switcher, byIdentity: {'home': [], 'work': []}),
+    );
+    await _settle(tester);
+    tester.state<ScaffoldState>(find.byType(Scaffold).first).openDrawer();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.switch_account_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('work').last);
+    await tester.pumpAndSettle();
+    expect(switcher.switched, 'work');
   });
 
   testWidgets('the filter narrows the list to one identity', (tester) async {
@@ -331,13 +431,13 @@ void main() {
     await _settle(tester);
     expect(find.text('Alice'), findsOneWidget);
 
-    await tester.tap(_filter('work'));
+    await _select(tester, 'work');
     await _settle(tester);
 
     expect(find.text('Bob'), findsOneWidget);
     expect(find.text('Alice'), findsNothing);
 
-    await tester.tap(_filter(null));
+    await _select(tester, null);
     await _settle(tester);
     expect(find.text('Alice'), findsOneWidget);
     expect(find.text('Bob'), findsOneWidget);
@@ -356,6 +456,8 @@ void main() {
     );
     await _settle(tester);
 
+    await tester.tap(_picker);
+    await tester.pumpAndSettle();
     // All = 5, work = 3: a buried identity's waiting messages are visible.
     expect(find.text('All · 5'), findsOneWidget);
     expect(find.text('work · 3'), findsOneWidget);
@@ -376,7 +478,7 @@ void main() {
 
     expect(find.text('Alice'), findsOneWidget);
     // No inbox chrome and no owner tag when there is only one identity.
-    expect(_filter(null), findsNothing);
+    expect(_picker, findsNothing);
     expect(find.text('home'), findsNothing);
   });
 }

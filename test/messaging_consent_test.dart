@@ -488,6 +488,17 @@ void main() {
     },
   );
 
+  test('shared folder copies only metadata on first membership', () async {
+    final folder = await mA.createFolder('Work', members: [b.hex]);
+    await mB.setFolderMembership(folder.id, a.hex, true, sharedName: folder.name);
+    await mB.setFolderMembership(folder.id, a.hex, true, sharedName: folder.name);
+    final copy = (await mB.loadFolders()).single;
+    expect(copy.id, folder.id);
+    expect(copy.name, folder.name);
+    expect(copy.memberHexes, [a.hex]);
+    expect((await mA.loadFolders()).single.memberHexes, [b.hex]);
+  });
+
   test('chat folders: create, multi-membership, move, delete', () async {
     final b2 = NodeId.fromHex('03' * 32);
     // Two folders.

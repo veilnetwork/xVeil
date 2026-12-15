@@ -3316,8 +3316,14 @@ class MessagingService {
   Future<void> setFolderMembership(
     String folderId,
     String peerHex,
-    bool member,
-  ) => _conversationAdmin.setFolderMembership(folderId, peerHex, member);
+    bool member, {
+    String? sharedName,
+  }) => _conversationAdmin.setFolderMembership(
+    folderId,
+    peerHex,
+    member,
+    sharedName: sharedName,
+  );
 
   Future<void> clearConversation(NodeId peer) =>
       _conversationAdmin.clearConversation(peer);

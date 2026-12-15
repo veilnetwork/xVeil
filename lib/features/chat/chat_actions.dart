@@ -12,6 +12,7 @@ import '../../domain/p2p_policy.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/identity_guard.dart';
 import '../../state/messaging.dart';
+import '../../state/workspace_folders.dart';
 
 /// Shared conversation-management actions, reused by the in-chat AppBar menu AND
 /// the chats-list long-press so the user manages a dialog from either place. All
@@ -357,7 +358,7 @@ Future<void> pickContactP2P(
 
 /// Folder membership editor for [peerHex]: a checkbox per folder (a chat can be
 /// in ANY number of folders), plus "new folder" (which adds this chat to it).
-/// Local-only. Rebuilds live off [chatFoldersProvider] so a toggle reflects at
+/// Local-only. Rebuilds live off [workspaceFoldersProvider] so a toggle reflects at
 /// once.
 Future<void> pickFolders(
   BuildContext context,
@@ -370,7 +371,7 @@ Future<void> pickFolders(
     builder: (sheet) => SafeArea(
       child: Consumer(
         builder: (ctx, r, _) {
-          final folders = r.watch(chatFoldersProvider).value ?? const [];
+          final folders = r.watch(workspaceFoldersProvider).folders;
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -395,7 +396,12 @@ Future<void> pickFolders(
                           value: f.contains(peerHex),
                           onChanged: (v) => r
                               .read(messagingServiceProvider)
-                              .setFolderMembership(f.id, peerHex, v ?? false),
+                              .setFolderMembership(
+                                f.id,
+                                peerHex,
+                                v ?? false,
+                                sharedName: f.name,
+                              ),
                         ),
                     ],
                   ),

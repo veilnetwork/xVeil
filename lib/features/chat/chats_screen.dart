@@ -1,4 +1,5 @@
 import '../identity/profile_avatar.dart';
+import '../settings/account_settings_screen.dart';
 import '../../state/self_presentation.dart';
 import 'dart:async';
 
@@ -20,6 +21,7 @@ import '../../domain/space_recommendation.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_controller.dart';
 import '../../state/messaging.dart';
+import '../../state/workspace_folders.dart';
 import '../../state/nickname_peers.dart';
 import '../../state/unified_inbox.dart';
 import '../../state/screen_lock_controller.dart';
@@ -203,7 +205,7 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
     // Folder state lives at Scaffold level so the drawer variants can render
     // it independently of the conversation list's async state.
     final panelPos = ref.watch(folderPanelPositionProvider);
-    final folders = ref.watch(chatFoldersProvider).value ?? const [];
+    final folders = ref.watch(workspaceFoldersProvider).folders;
     var selectedFolder = ref.watch(selectedFolderProvider);
     // If the selected folder was deleted, fall back to All.
     if (selectedFolder != null && !folders.any((f) => f.id == selectedFolder)) {
@@ -231,6 +233,11 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
       drawer: panelPos == FolderPanelPosition.left ? folderDrawer : null,
       endDrawer: panelPos == FolderPanelPosition.right ? folderDrawer : null,
       title: folder == null ? l.navChats : folder.name,
+      titleWidget:
+          ref.watch(unifiedInboxEnabledProvider) &&
+              !ref.watch(screenLockProvider.select((s) => s.locked))
+          ? _InboxTitle(folder: folder)
+          : null,
       searching: _searching,
       searchController: _searchCtl,
       searchHint: l.searchHint,
@@ -295,15 +302,12 @@ class _ChatsScreenState extends ConsumerState<ChatsScreen> {
                     ref.watch(groupListProvider).value ?? const [],
                     scheme,
                   )
-                : (ref.watch(unifiedInboxEnabledProvider) && folder == null)
-                // Several unlocked identities in all-online mode: one list, each
-                // row tagged with its owner. A selected folder is an
-                // active-identity, peer-based concept, so it keeps the existing
-                // single-identity list rather than being applied across owners.
+                : ref.watch(unifiedInboxEnabledProvider)
                 ? ref.watch(screenLockProvider.select((s) => s.locked))
                       ? const SizedBox.shrink()
                       : _UnifiedInboxBody(
                           key: ObjectKey(ref.watch(sessionProvider)),
+                          folder: folder,
                           l: l,
                           groups:
                               ref.watch(groupListProvider).value ?? const [],
@@ -547,8 +551,7 @@ class HomeNavigationDrawer extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l = AppL10n.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final convos =
-        ref.watch(conversationsProvider).value ?? const <Conversation>[];
+    final count = _unreadCounter(ref);
     final anon = ref.read(appControllerProvider.notifier).activeIsAnonymous;
     final presentation = ref.watch(selfPresentationProvider);
     final label = presentation.label;
@@ -609,6 +612,19 @@ class HomeNavigationDrawer extends ConsumerWidget {
                       ),
                     ),
                   ),
+                  if (ref.watch(
+                    appControllerProvider.select(
+                      (s) => s.isMaster && s.identities.length > 1,
+                    ),
+                  ))
+                    IconButton(
+                      tooltip: l.settingsSwitchIdentity,
+                      icon: const Icon(Icons.switch_account_outlined),
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        AccountSettingsScreen.switchIdentity(context, ref);
+                      },
+                    ),
                   if (anon)
                     Icon(Icons.shield_moon, size: 20, color: scheme.primary),
                 ],
@@ -646,7 +662,7 @@ class HomeNavigationDrawer extends ConsumerWidget {
                     leading: const Icon(Icons.forum_outlined),
                     title: Text(l.chatsFolderAll),
                     selected: selected == null,
-                    trailing: _badgeOrNull(folderUnreadCount(convos, null)),
+                    trailing: _badgeOrNull(count(null)),
                     onTap: () => select(null),
                   ),
                   for (final f in folders)
@@ -658,7 +674,7 @@ class HomeNavigationDrawer extends ConsumerWidget {
                           f.name.isEmpty ? l.chatsFolderUnnamed : f.name,
                         ),
                         selected: selected == f.id,
-                        trailing: _badgeOrNull(folderUnreadCount(convos, f)),
+                        trailing: _badgeOrNull(count(f)),
                         onTap: () => select(f.id),
                         onLongPress: () => folderMenu(context, ref, f),
                       ),
@@ -748,8 +764,7 @@ class _FolderBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l = AppL10n.of(context);
-    final convos =
-        ref.watch(conversationsProvider).value ?? const <Conversation>[];
+    final count = _unreadCounter(ref);
     return SizedBox(
       height: 48,
       child: ListView(
@@ -759,10 +774,7 @@ class _FolderBar extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
             child: ChoiceChip(
-              label: _chipLabel(
-                l.chatsFolderAll,
-                folderUnreadCount(convos, null),
-              ),
+              label: _chipLabel(l.chatsFolderAll, count(null)),
               selected: selected == null,
               onSelected: (_) =>
                   ref.read(selectedFolderProvider.notifier).state = null,
@@ -777,7 +789,7 @@ class _FolderBar extends ConsumerWidget {
                 child: ChoiceChip(
                   label: _chipLabel(
                     f.name.isEmpty ? l.chatsFolderUnnamed : f.name,
-                    folderUnreadCount(convos, f),
+                    count(f),
                   ),
                   selected: selected == f.id,
                   onSelected: (_) =>
@@ -854,6 +866,7 @@ Future<void> folderMenu(
   WidgetRef ref,
   ChatFolder f,
 ) async {
+  final editors = ref.read(folderEditorsProvider);
   final l = AppL10n.of(context);
   await showAppModalBottomSheet<void>(
     context: context,
@@ -868,9 +881,9 @@ Future<void> folderMenu(
               Navigator.of(sheet).pop();
               final name = await _promptFolderName(context, f.name);
               if (name != null) {
-                await ref
-                    .read(messagingServiceProvider)
-                    .renameFolder(f.id, name);
+                await Future.wait(
+                  editors.map((service) => service.renameFolder(f.id, name)),
+                );
               }
             },
           ),
@@ -879,7 +892,9 @@ Future<void> folderMenu(
             title: Text(l.chatsFolderDelete),
             onTap: () async {
               Navigator.of(sheet).pop();
-              await ref.read(messagingServiceProvider).deleteFolder(f.id);
+              await Future.wait(
+                editors.map((service) => service.deleteFolder(f.id)),
+              );
             },
           ),
         ],
@@ -974,54 +989,90 @@ class _IdentityTag extends StatelessWidget {
   }
 }
 
-/// All / per-identity filter, with unread counts so a buried identity's waiting
-/// messages are visible without selecting it.
-class _UnifiedFilterBar extends ConsumerWidget {
-  const _UnifiedFilterBar({
-    required this.labels,
-    required this.selected,
-    required this.unread,
-    required this.totalUnread,
-  });
-
-  final List<String> labels;
-  final String? selected;
-  final Map<String, int> unread;
-  final int totalUnread;
+class _InboxTitle extends ConsumerWidget {
+  const _InboxTitle({required this.folder});
+  final ChatFolder? folder;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l = AppL10n.of(context);
-    void select(String? label) =>
-        ref.read(unifiedInboxFilterProvider.notifier).state = label;
-    Widget chip(String? value, String text, int count) => Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: ChoiceChip(
-        key: ValueKey(('inbox-filter', value)),
-        label: Text(count > 0 ? '$text · $count' : text),
-        selected: selected == value,
-        visualDensity: VisualDensity.compact,
-        materialTapTargetSize: MaterialTapTargetSize.padded,
-        onSelected: (_) => select(value),
-      ),
-    );
-    return SizedBox(
-      height: 56,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        children: [
-          chip(null, l.chatsFolderAll, totalUnread),
-          for (final label in labels) chip(label, label, unread[label] ?? 0),
-        ],
+    final labels = ref.watch(unifiedInboxIdentitiesProvider);
+    final filter = ref.watch(unifiedInboxFilterProvider);
+    final selected = labels.indexWhere((label) => label == filter);
+    final workspace = ref.watch(workspaceFoldersProvider);
+    final rows =
+        (ref.watch(unifiedInboxProvider).asData?.value ??
+                const <UnifiedInboxEntry>[])
+            .where((e) => workspace.includes(folder?.id, e));
+    final counts = unifiedInboxUnreadByLabel(rows);
+    final title = folder?.name ?? l.navChats;
+    return PopupMenuButton<int>(
+      key: const ValueKey('inbox-picker'),
+      tooltip: l.trayIdentities,
+      onSelected: (i) => ref.read(unifiedInboxFilterProvider.notifier).state =
+          i < 0 ? null : labels[i],
+      itemBuilder: (_) {
+        PopupMenuEntry<int> item(
+          int index,
+          String? label,
+          int count,
+        ) => CheckedPopupMenuItem<int>(
+          key: ValueKey(('inbox-filter', label)),
+          checked: selected == index,
+          value: index,
+          child: Text(
+            '${label ?? l.chatsFolderAll}${count > 0 ? ' · ${unreadBadgeText(count)}' : ''}',
+            overflow: TextOverflow.ellipsis,
+          ),
+        );
+        return [
+          item(-1, null, unifiedInboxUnread(rows)),
+          for (final (i, label) in labels.indexed)
+            item(i, label, counts[label] ?? 0),
+        ];
+      },
+      child: SizedBox(
+        height: 48,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                selected < 0 ? title : '$title · $filter',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const Icon(Icons.arrow_drop_down),
+          ],
+        ),
       ),
     );
   }
 }
 
+int Function(ChatFolder?) _unreadCounter(WidgetRef ref) {
+  if (!ref.watch(unifiedInboxEnabledProvider)) {
+    final convos =
+        ref.watch(conversationsProvider).value ?? const <Conversation>[];
+    return (folder) => folderUnreadCount(convos, folder);
+  }
+  final workspace = ref.watch(workspaceFoldersProvider);
+  final filter = ref.watch(unifiedInboxFilterProvider);
+  final entries = filterUnifiedInbox(
+    ref.watch(unifiedInboxProvider).asData?.value ?? const [],
+    ref.watch(unifiedInboxIdentitiesProvider).contains(filter) ? filter : null,
+  );
+  return (folder) => unifiedInboxUnread(
+    entries.where((e) => workspace.includes(folder?.id, e)),
+  );
+}
+
 /// One recency-ordered inbox across every unlocked identity.
 class _UnifiedInboxBody extends ConsumerWidget {
+  final ChatFolder? folder;
   const _UnifiedInboxBody({
+    required this.folder,
     super.key,
     required this.l,
     required this.groups,
@@ -1047,7 +1098,8 @@ class _UnifiedInboxBody extends ConsumerWidget {
       filter: filter,
     );
     final scopedGroups = [
-      for (final rows in memberships.values) rows.values.first,
+      if (folder == null)
+        for (final rows in memberships.values) rows.values.first,
     ];
     return ref
         .watch(unifiedInboxProvider)
@@ -1062,7 +1114,11 @@ class _UnifiedInboxBody extends ConsumerWidget {
                 filter == null) {
               return _EmptyState(l: l, onStart: onStart);
             }
-            final entries = filterUnifiedInbox(all, filter);
+            final workspace = ref.watch(workspaceFoldersProvider);
+            final entries = filterUnifiedInbox(
+              all,
+              filter,
+            ).where((e) => workspace.includes(folder?.id, e));
             final live = entries
                 .where((e) => !e.archived)
                 .toList(growable: false);
@@ -1096,12 +1152,6 @@ class _UnifiedInboxBody extends ConsumerWidget {
                 });
             return Column(
               children: [
-                _UnifiedFilterBar(
-                  labels: labels,
-                  selected: filter,
-                  unread: unifiedInboxUnreadByLabel(all),
-                  totalUnread: unifiedInboxUnread(all),
-                ),
                 Expanded(
                   child: (rows.isEmpty && archived.isEmpty)
                       ? Center(child: Text(l.chatsFolderEmpty))
