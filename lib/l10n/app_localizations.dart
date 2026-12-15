@@ -273,12 +273,6 @@ abstract class AppL10n {
   /// **'A decentralized, censorship-resistant messenger. No phone number. No central server. Your identity and your messages stay with you.'**
   String get onboardWelcomeBody;
 
-  /// No description provided for @onboardChooseTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Set up your identity'**
-  String get onboardChooseTitle;
-
   /// No description provided for @onboardCreateIdentity.
   ///
   /// In en, this message translates to:
@@ -849,12 +843,6 @@ abstract class AppL10n {
   /// **'Not recommended for high-risk users. Choose this only if deniability is not a concern for you.'**
   String get storagePlainWarning;
 
-  /// No description provided for @lockTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Unlock xVeil'**
-  String get lockTitle;
-
   /// No description provided for @lockPasswordHint.
   ///
   /// In en, this message translates to:
@@ -896,18 +884,6 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'Some system notifications may still be visible. You can dismiss any remaining notifications from xVeil manually.'**
   String get lockNotificationClearIncomplete;
-
-  /// No description provided for @lockStartOver.
-  ///
-  /// In en, this message translates to:
-  /// **'Start over'**
-  String get lockStartOver;
-
-  /// No description provided for @lockStartOverBody.
-  ///
-  /// In en, this message translates to:
-  /// **'Create or restore an identity? Your data will be kept. You’ll need your passwords to reopen protected identities.'**
-  String get lockStartOverBody;
 
   /// No description provided for @lockWipe.
   ///
@@ -12074,12 +12050,6 @@ abstract class AppL10n {
   /// **'Pairing code'**
   String get devicesJoinToken;
 
-  /// No description provided for @devicesJoinTokenHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Scan or paste the device setup code'**
-  String get devicesJoinTokenHint;
-
   /// No description provided for @devicesWaitTitle.
   ///
   /// In en, this message translates to:
@@ -14768,23 +14738,11 @@ abstract class AppL10n {
   /// **'xVeil has no central server and ships no list of entry nodes, so a new device needs one node it can reach before anything else happens. Choose whether this identity may look for one.'**
   String get seedsChoiceBody;
 
-  /// Label of the option that keeps the shared seed nodes.
-  ///
-  /// In en, this message translates to:
-  /// **'Look for available nodes (recommended)'**
-  String get seedsUseTitle;
-
   /// What keeping the shared seed nodes costs: convenience in exchange for those nodes observing that this node exists.
   ///
   /// In en, this message translates to:
   /// **'The app finds its own way in, with nothing to configure. It asks a public index nobody operates — the one BitTorrent uses — and whoever it asks learns the address this device connects from. Not who you are.'**
   String get seedsUseBody;
-
-  /// Label of the option that refuses the shared seed nodes.
-  ///
-  /// In en, this message translates to:
-  /// **'Only nodes I add myself'**
-  String get seedsDeclineTitle;
 
   /// What refusing costs, and how far it reaches: this identity only — the answer is stored in this identity's own space, not for the device.
   ///
@@ -17081,12 +17039,6 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'Certificate password'**
   String get recoveryPasswordLabel;
-
-  /// No description provided for @recoveryFileOnlyUse.
-  ///
-  /// In en, this message translates to:
-  /// **'Use the certificate without a password'**
-  String get recoveryFileOnlyUse;
 
   /// No description provided for @recoveryPasswordSaved.
   ///

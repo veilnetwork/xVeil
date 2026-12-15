@@ -104,9 +104,6 @@ class AppL10nEs extends AppL10n {
       'Un mensajero descentralizado y resistente a la censura. Sin número de teléfono. Sin servidor central. Tu identidad y tus mensajes se quedan contigo.';
 
   @override
-  String get onboardChooseTitle => 'Configura tu identidad';
-
-  @override
   String get onboardCreateIdentity => 'Crear una identidad nueva';
 
   @override
@@ -459,9 +456,6 @@ class AppL10nEs extends AppL10n {
       'No recomendado para personas en riesgo alto. Elige esto solo si la negación plausible no te preocupa.';
 
   @override
-  String get lockTitle => 'Desbloquear xVeil';
-
-  @override
   String get lockPasswordHint => 'Introduce tu contraseña';
 
   @override
@@ -485,13 +479,6 @@ class AppL10nEs extends AppL10n {
   @override
   String get lockNotificationClearIncomplete =>
       'Puede que algunas notificaciones del sistema sigan visibles. Puedes descartar manualmente las notificaciones de xVeil que queden.';
-
-  @override
-  String get lockStartOver => 'Empezar de cero';
-
-  @override
-  String get lockStartOverBody =>
-      '¿Crear o restaurar una identidad? Se conservarán tus datos. Necesitarás las contraseñas para volver a abrir las identidades protegidas.';
 
   @override
   String get lockWipe => 'Borrar todos los datos';
@@ -6958,10 +6945,6 @@ class AppL10nEs extends AppL10n {
   String get devicesJoinToken => 'Código de vinculación';
 
   @override
-  String get devicesJoinTokenHint =>
-      'Escanea o pega el código de configuración del dispositivo';
-
-  @override
   String get devicesWaitTitle => 'Listo para recibir';
 
   @override
@@ -8596,14 +8579,8 @@ class AppL10nEs extends AppL10n {
       'xVeil no tiene servidor central ni lista de nodos de entrada, así que un dispositivo nuevo necesita un nodo accesible. Elige si esta identidad puede buscarlo.';
 
   @override
-  String get seedsUseTitle => 'Buscar nodos disponibles (recomendado)';
-
-  @override
   String get seedsUseBody =>
       'La aplicación encuentra la entrada sola, sin configurar nada. Consulta un índice público que nadie opera y quien reciba la consulta conocerá la dirección de este dispositivo. No quién eres.';
-
-  @override
-  String get seedsDeclineTitle => 'Solo los nodos que yo añada';
 
   @override
   String get seedsDeclineBody =>
@@ -10043,9 +10020,6 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get recoveryPasswordLabel => 'Contraseña del certificado';
-
-  @override
-  String get recoveryFileOnlyUse => 'Usar el certificado sin contraseña';
 
   @override
   String get recoveryPasswordSaved =>

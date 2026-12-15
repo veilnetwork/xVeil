@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hidden_volume/hidden_volume.dart' as hv;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/core/diagnostic_journal.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
@@ -58,6 +59,8 @@ class _LiveTransport extends LoopbackTransport {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   for (final native in [false, true]) {
     for (final mode in ['local-ended', 'sibling-ended', 'other-peer']) {
       test(

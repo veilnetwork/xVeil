@@ -104,9 +104,6 @@ class AppL10nRu extends AppL10n {
       'Децентрализованный мессенджер, устойчивый к цензуре. Без номера телефона. Без центрального сервера. Ваша личность и переписка остаются только у вас.';
 
   @override
-  String get onboardChooseTitle => 'Настройка личности';
-
-  @override
   String get onboardCreateIdentity => 'Создать новую личность';
 
   @override
@@ -459,9 +456,6 @@ class AppL10nRu extends AppL10n {
       'Не рекомендуется пользователям с высоким риском. Выбирайте только если отрицаемость для вас не важна.';
 
   @override
-  String get lockTitle => 'Разблокировать xVeil';
-
-  @override
   String get lockPasswordHint => 'Введите пароль';
 
   @override
@@ -485,13 +479,6 @@ class AppL10nRu extends AppL10n {
   @override
   String get lockNotificationClearIncomplete =>
       'Некоторые системные уведомления xVeil могли остаться на экране. Их можно закрыть вручную.';
-
-  @override
-  String get lockStartOver => 'Начать заново';
-
-  @override
-  String get lockStartOverBody =>
-      'Перейти к созданию или восстановлению личности? Данные сохранятся. Для повторного входа в защищённые личности понадобятся их пароли.';
 
   @override
   String get lockWipe => 'Удалить все данные';
@@ -6928,10 +6915,6 @@ class AppL10nRu extends AppL10n {
   String get devicesJoinToken => 'Код привязки';
 
   @override
-  String get devicesJoinTokenHint =>
-      'Отсканируйте или вставьте код привязки устройства';
-
-  @override
   String get devicesWaitTitle => 'Готово к приёму';
 
   @override
@@ -8562,14 +8545,8 @@ class AppL10nRu extends AppL10n {
       'У xVeil нет центрального сервера и нет списка входных узлов, поэтому новому устройству нужен хотя бы один достижимый узел. Выберите, можно ли этой личности искать его самой.';
 
   @override
-  String get seedsUseTitle => 'Искать доступные узлы (рекомендуется)';
-
-  @override
   String get seedsUseBody =>
       'Приложение найдёт вход само, настраивать нечего. Оно спрашивает открытый указатель, которым никто не управляет, и тот, кого оно спросит, узнает адрес этого устройства. Не кто вы.';
-
-  @override
-  String get seedsDeclineTitle => 'Только узлы, которые я добавлю сам';
 
   @override
   String get seedsDeclineBody =>
@@ -9998,9 +9975,6 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get recoveryPasswordLabel => 'Пароль сертификата';
-
-  @override
-  String get recoveryFileOnlyUse => 'Использовать сертификат без пароля';
 
   @override
   String get recoveryPasswordSaved =>

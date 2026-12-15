@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../chat/chat_actions.dart';
+import '../common/safe_modal_sheet.dart';
 import '../../domain/chat.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_controller.dart';
@@ -75,9 +76,8 @@ Future<void> openMembership(
   final l = AppL10n.of(context);
   final label = members.length == 1
       ? members.keys.first
-      : await showModalBottomSheet<String>(
+      : await showAppModalBottomSheet<String>(
           context: context,
-          useSafeArea: true,
           builder: (ctx) => SafeArea(
             child: ListView(
               shrinkWrap: true,
@@ -241,9 +241,8 @@ Future<void> showMembershipNotifications(
       id,
     );
     if (!context.mounted || !current()) return;
-    final choice = await showModalBottomSheet<({String? label, bool reset})>(
+    final choice = await showAppModalBottomSheet<({String? label, bool reset})>(
       context: context,
-      useSafeArea: true,
       builder: (ctx) => SafeArea(
         child: ListView(
           shrinkWrap: true,
