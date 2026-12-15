@@ -1,0 +1,21 @@
+{
+  "name": "browser",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "bundle": "esbuild src/browser.js --bundle --external:./protocol/veil.js --outfile=web/discovery.js --minify",
+    "build": "sh build-protocol.sh && npm run bundle && flutter build web --wasm --no-web-resources-cdn && node src/cache.js"
+  },
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "@noble/curves": "^2.5.0",
+    "@noble/hashes": "^2.5.0",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.0"
+  },
+  "private": true
+}

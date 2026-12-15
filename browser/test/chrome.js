@@ -1,0 +1,97 @@
+import {chromium} from 'playwright-core';
+import {createServer} from 'node:https';
+import {createServer as local} from 'node:http';
+import {readFileSync, mkdtempSync, rmSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
+import {once} from 'node:events';
+import fixture from './fixture.json' with {type:'json'};
+import assert from 'node:assert/strict';
+import WebSocket,{WebSocketServer} from 'ws';
+
+const dir = mkdtempSync(tmpdir()+'/veil-test-');
+const browser = await chromium.launch({channel:'chrome',headless:true});
+let server, site;
+try {
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-keyout',dir+'/key','-out',dir+'/cert'],{stdio:'ignore'});
+  server = createServer({key:readFileSync(dir+'/key'),cert:readFileSync(dir+'/cert')});
+  site = local((req,res)=>{
+    const path = new URL(req.url,'https://localhost').pathname;
+    const type = {wasm:'application/wasm',mjs:'application/javascript',js:'application/javascript',html:'text/html'}[path.split('.').pop()];
+    try {
+      const file = readFileSync('build/web'+path);
+      res.writeHead(200,{'Content-Type':type || 'application/octet-stream'}).end(file);
+    } catch { res.writeHead(404).end(); }
+  });
+  const wss = new WebSocketServer({server,path:'/ws'});
+  let received = false;
+  if (process.env.VEIL_NATIVE_TEST) {
+    wss.on('connection',ws=>{
+      const upstream = new WebSocket('ws://127.0.0.1:18088/ws');
+      upstream.on('error',()=>ws.close());
+      ws.on('message', data=>{
+        received = true;
+        if (upstream.readyState === WebSocket.OPEN) upstream.send(data);
+        else upstream.once('open',()=>upstream.send(data));
+      });
+      upstream.on('message',data=>ws.send(data));
+      ws.on('close',()=>upstream.close());
+    });
+  } else wss.on('connection',ws=>ws.on('message',buf=>{
+    assert.equal(buf.toString('ascii',0,4),'OVL1');
+    assert.equal(buf.readUInt32BE(12)+24,buf.length);
+    assert.equal(buf.readUInt16BE(24),2);
+    received = true;
+    const reply = Buffer.from(buf);
+    reply.fill(5,26,58);
+    ws.send(reply.subarray(0,11));
+    ws.send(reply.subarray(11));
+  }));
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const page = await browser.newPage({ignoreHTTPSErrors:true});
+  const errors = [];
+  page.on('pageerror', e=>errors.push(String(e)));
+  const host = '127.0.0.1:'+server.address().port;
+  site.listen(0,'127.0.0.1');
+  await once(site,'listening');
+  await page.goto('http://127.0.0.1:'+site.address().port+'/index.html');
+  await page.waitForSelector('flutter-view',{state:'attached',timeout:15000});
+  assert.equal(await page.evaluate(host=>globalThis.checkVeil('testnet','','wss://'+host+'/ws'),host),host);
+  assert.ok(received);
+  assert.ok(await page.evaluate(()=>performance.getEntriesByType('resource').some(r=>r.name.endsWith('main.dart.wasm'))));
+  await page.evaluate(()=>Promise.race([navigator.serviceWorker.ready.then(()=>true),
+    new Promise((_,reject)=>setTimeout(()=>reject(Error("cache not ready")),15000))]));
+  let queries = 0;
+  await page.routeWebSocket(/^wss:\/\/(relay\.damus\.io|nos\.lol|relay\.primal\.net)\//,socket=>{
+    socket.onMessage(message=>{
+      queries++;
+      if (!socket.url().includes('nos.lol')) return socket.close();
+      const [,id] = JSON.parse(message);
+      socket.send(JSON.stringify(['EVENT',id,fixture]));
+      socket.send(JSON.stringify(['EOSE',id]));
+    });
+  });
+  await page.routeWebSocket(fixture.content,socket=>{
+    socket.onMessage(message=>{
+      const reply = Buffer.from(message);
+      reply.fill(4,26,58);
+      socket.send(reply);
+    });
+  });
+  await page.evaluate(()=>{Date.now=()=>1700000000000;});
+  for (let i=0;i<2;i++) {
+    assert.equal(await page.evaluate(()=>globalThis.checkVeil('testnet','ключ','')),new URL(fixture.content).host);
+    assert.equal(queries,3);
+  }
+  await page.context().setOffline(true);
+  await page.reload();
+  await page.waitForSelector('flutter-view',{state:'attached',timeout:15000});
+  assert.deepEqual(errors,[]);
+  console.log('Chrome: Flutter WASM + protocol WASM + WSS HELLO passed',process.env.VEIL_NATIVE_TEST ? 'native' : 'split fixture');
+} finally {
+  await browser.close();
+  server?.close();
+  site?.close();
+  rmSync(dir,{recursive:true});
+}
