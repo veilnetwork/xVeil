@@ -1,6 +1,17 @@
 //! Outbound OVL1 session. Never expose the user's master key
 //! or reuse a transport identity across candidate endpoints.
 use super::{frame, greeting};
+use veil_crypto::identity::{certify_message, compute_node_id};
+use veil_proto::identity_document::{ALGO_ED25519, MAX_FRESHNESS_WINDOW_SECS};
+use veil_proto::identity_proof::{IdentityProof, session_identity_proof_challenge};
+struct Delegation {
+    proof: IdentityProof,
+    now: u64,
+    challenge: [u8; 32],
+    secret: Option<Zeroizing<[u8; 32]>>,
+}
+const PROOF: u16 = SessionMsg::IdentityProof as u16;
+
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use subtle::ConstantTimeEq;
 use veil_crypto::session_cipher::{AEAD_OVERHEAD, SessionCipher};
@@ -22,6 +33,7 @@ pub struct Probe {
     pin: [u8; 32],
     local: [u8; 32],
     signer: SigningKey,
+    delegation: Option<Delegation>,
     verifier: Option<VerifyingKey>,
     kx: Option<EphemeralKeypair>,
     expected: Option<SessionConfirmPayload>,
@@ -49,6 +61,7 @@ impl Probe {
             pin,
             local,
             signer,
+            delegation: None,
             verifier: None,
             kx: None,
             expected: None,
@@ -77,7 +90,7 @@ impl Probe {
         self.control(ControlMsg::Keepalive)
     }
     pub fn receive(&mut self, chunk: &[u8]) -> Result<Vec<u8>, JsError> {
-        if self.step > 7 || chunk.len() + self.pending.len() > 131072 {
+        if (self.step > 7 && self.step != PROOF) || chunk.len() + self.pending.len() > 131072 {
             return Err(invalid());
         }
         self.pending.extend_from_slice(chunk);
@@ -86,7 +99,10 @@ impl Probe {
         while self.pending.len() - offset >= HEADER_SIZE {
             let h = decode_header(&self.pending[offset..offset + HEADER_SIZE])
                 .map_err(|_| invalid())?;
-            if h.body_len > 65536 || (self.step < 6 && (h.family != 0 || h.msg_type != self.step)) {
+            if h.body_len > 65536
+                || ((self.step < 6 || self.step == PROOF)
+                    && (h.family != 0 || h.msg_type != self.step))
+            {
                 return Err(invalid());
             }
             let end = offset + HEADER_SIZE + h.body_len as usize;
@@ -95,7 +111,7 @@ impl Probe {
             }
             let body = self.pending[offset + HEADER_SIZE..end].to_vec();
             offset = end;
-            if self.step >= 6 {
+            if (6..=7).contains(&self.step) {
                 // Invalidate the connection on any AEAD or framing failure.
                 let step = std::mem::replace(&mut self.step, u16::MAX);
                 let (_, rx) = self.ciphers.as_mut().ok_or_else(invalid)?;
@@ -118,17 +134,21 @@ impl Probe {
                 self.step = step;
                 continue;
             }
-            if (1..=3).contains(&self.step) {
+            if (1..=3).contains(&self.step) || self.step == PROOF {
                 self.rx.update(&body);
             }
             let step = self.step;
             self.step = u16::MAX;
             let response =
                 self.advance(SessionMsg::try_from(step).map_err(|_| invalid())?, &body)?;
-            self.step = step + 1;
-            if self.step < 6 {
+            self.step = match step {
+                3 if self.delegation.is_some() => PROOF,
+                PROOF => 4,
+                _ => step + 1,
+            };
+            if self.step < 6 || self.step == PROOF {
                 let wire = frame(self.step, &response)?;
-                if self.step <= 3 {
+                if self.step <= 3 || self.step == PROOF {
                     self.tx.update(&wire[HEADER_SIZE..]);
                 }
                 out.extend(wire);
@@ -142,6 +162,32 @@ impl Probe {
     }
 }
 impl Probe {
+    pub(crate) fn delegated(
+        pin: &str,
+        signer: SigningKey,
+        proof: IdentityProof,
+        now: u64,
+    ) -> Result<Self, JsError> {
+        let mut session = Self::new(pin)?;
+        session.local = proof.node_id;
+        session.signer = signer;
+        session.delegation = Some(Delegation {
+            proof,
+            now,
+            challenge: [0; 32],
+            secret: None,
+        });
+        Ok(session)
+    }
+    fn capabilities(&self) -> CapabilitiesPayload {
+        let mut caps = CapabilitiesPayload::from_node_role(NodeRole::Leaf);
+        caps.flags |= cap_flags::NO_DHT_SERVICE;
+        if self.delegation.is_some() {
+            caps.flags |= cap_flags::SUPPORTS_SOVEREIGN_IDENTITY;
+            caps.extra_flags3 |= cap_extra_flags3::SUPPORTS_SESSION_IDENTITY_PROOF;
+        }
+        caps
+    }
     fn control(&mut self, msg: ControlMsg) -> Result<Vec<u8>, JsError> {
         let (tx, _) = self.ciphers.as_mut().ok_or_else(invalid)?;
         let mut h = FrameHeader::new(FrameFamily::Control as u8, msg as u16);
@@ -188,12 +234,17 @@ impl Probe {
                     )
                     .map_err(|_| invalid())?,
                 );
-                let mut caps = CapabilitiesPayload::from_node_role(NodeRole::Leaf);
-                caps.flags |= cap_flags::NO_DHT_SERVICE;
-                Ok(caps.encode().to_vec())
+                Ok(self.capabilities().encode().to_vec())
             }
             SessionMsg::Capabilities => {
-                CapabilitiesPayload::decode(b).map_err(|_| invalid())?;
+                let remote = CapabilitiesPayload::decode(b).map_err(|_| invalid())?;
+                if self.delegation.is_some()
+                    && !self
+                        .capabilities()
+                        .session_identity_proof_negotiated(&remote)
+                {
+                    return Err(invalid());
+                }
                 let kp = generate_ephemeral();
                 let pk = kp.public_key;
                 self.kx = Some(kp);
@@ -220,36 +271,58 @@ impl Probe {
                     .ok_or_else(invalid)?
                     .verify_strict(&ka.ephemeral_pubkey, &sig)
                     .map_err(|_| invalid())?;
-                let secret = compute_shared_secret(self.kx.take().ok_or_else(invalid)?, pk)
-                    .map_err(|_| invalid())?;
-                let keys = derive_session_keys(&secret, &self.local, &self.pin);
-                self.ciphers = Some((
-                    SessionCipher::new(&keys.tx_key, true),
-                    SessionCipher::new(&keys.rx_key, true),
-                ));
-                let mut hashes = [
-                    *self.tx.finalize().as_bytes(),
-                    *self.rx.finalize().as_bytes(),
-                ];
-                hashes.sort();
-                let mut composite = blake3::Hasher::new();
-                composite
-                    .update(b"ovl1-handshake-transcript-composite-v1")
-                    .update(&hashes[0])
-                    .update(&hashes[1]);
-                let mac = compute_confirm_mac(
-                    &secret,
-                    self.local,
-                    self.pin,
-                    composite.finalize().as_bytes(),
+                let pair = self.kx.take().ok_or_else(invalid)?;
+                let ours = pair.public_key;
+                let secret = compute_shared_secret(pair, pk).map_err(|_| invalid())?;
+                if let Some(auth) = self.delegation.as_mut() {
+                    auth.challenge = session_identity_proof_challenge(pk, &ours);
+                    auth.secret = Some(secret);
+                    auth.proof.ephemeral_x25519_pk = session_identity_proof_challenge(&ours, pk);
+                    auth.proof.ephemeral_sig = self
+                        .signer
+                        .sign(&auth.proof.ephemeral_signing_message())
+                        .to_bytes()
+                        .to_vec();
+                    return Ok(auth.proof.encode());
+                }
+                self.confirm(&secret)
+            }
+            SessionMsg::IdentityProof => {
+                let auth = self.delegation.as_mut().ok_or_else(invalid)?;
+                let proof = IdentityProof::decode(b).map_err(|_| invalid())?;
+                // This initial path only admits a pinned, self-certifying
+                // Ed25519 peer. Never promote another master for that pin.
+                if proof.node_id != self.pin
+                    || compute_node_id(&proof.master_pubkey) != self.pin
+                    || proof.identity_algo != ALGO_ED25519
+                    || proof.master_algo != ALGO_ED25519
+                    || proof.ephemeral_x25519_pk != auth.challenge
+                    || proof.freshness_hour != 0
+                    || proof.proof_valid_until_unix != 0
+                    || proof.key_valid_from_unix > auth.now
+                    || proof.key_valid_until_unix <= auth.now
+                    || proof.key_valid_until_unix - proof.key_valid_from_unix
+                        > MAX_FRESHNESS_WINDOW_SECS
+                    || compute_node_id(&proof.identity_pubkey) != proof.device_id
+                {
+                    return Err(invalid());
+                }
+                let msg = certify_message(
+                    &proof.node_id,
+                    proof.identity_algo,
+                    &proof.identity_pubkey,
+                    &proof.device_id,
+                    proof.key_valid_from_unix,
+                    proof.key_valid_until_unix,
                 );
-                let confirm = SessionConfirmPayload {
-                    session_id: keys.session_id,
-                    mac,
-                };
-                let data = confirm.encode().to_vec();
-                self.expected = Some(confirm);
-                Ok(data)
+                verify(&proof.master_pubkey, &msg, &proof.master_sig)?;
+                verify(
+                    &proof.identity_pubkey,
+                    &proof.ephemeral_signing_message(),
+                    &proof.ephemeral_sig,
+                )?;
+                let secret = auth.secret.take().ok_or_else(invalid)?;
+                self.confirm(&secret)
             }
             SessionMsg::SessionConfirm => {
                 let remote = SessionConfirmPayload::decode(b).map_err(|_| invalid())?;
@@ -277,4 +350,40 @@ impl Probe {
             _ => Err(invalid()),
         }
     }
+    fn confirm(&mut self, secret: &[u8; 32]) -> Result<Vec<u8>, JsError> {
+        let keys = derive_session_keys(secret, &self.local, &self.pin);
+        self.ciphers = Some((
+            SessionCipher::new(&keys.tx_key, true),
+            SessionCipher::new(&keys.rx_key, true),
+        ));
+        let mut hashes = [
+            *self.tx.finalize().as_bytes(),
+            *self.rx.finalize().as_bytes(),
+        ];
+        hashes.sort();
+        let mut composite = blake3::Hasher::new();
+        composite
+            .update(b"ovl1-handshake-transcript-composite-v1")
+            .update(&hashes[0])
+            .update(&hashes[1]);
+        let mac = compute_confirm_mac(
+            secret,
+            self.local,
+            self.pin,
+            composite.finalize().as_bytes(),
+        );
+        let confirm = SessionConfirmPayload {
+            session_id: keys.session_id,
+            mac,
+        };
+        let data = confirm.encode().to_vec();
+        self.expected = Some(confirm);
+        Ok(data)
+    }
+}
+fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), JsError> {
+    let key =
+        VerifyingKey::from_bytes(pk.try_into().map_err(|_| invalid())?).map_err(|_| invalid())?;
+    let sig = Signature::from_slice(sig).map_err(|_| invalid())?;
+    key.verify_strict(msg, &sig).map_err(|_| invalid())
 }

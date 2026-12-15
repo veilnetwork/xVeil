@@ -18,6 +18,13 @@ external void startVeil(
   JSString nodeId,
   JSFunction onStatus,
 );
+@JS('loginVeil')
+external void loginVeil(
+  JSString address,
+  JSString pin,
+  JSString password,
+  JSFunction callback,
+);
 @JS('stopVeil')
 external void stopVeil();
 
@@ -47,7 +54,7 @@ class _ConnectionState extends State<Connection> {
   final endpoint = TextEditingController();
   bool busy = false;
   bool running = false;
-  void toggle() {
+  void toggle([String? password]) {
     if (running) {
       stopVeil();
       setState(() {
@@ -60,28 +67,49 @@ class _ConnectionState extends State<Connection> {
       running = true;
       status = 'Подключаемся…';
     });
-    startVeil(
-      network.text.toJS,
-      secret.text.toJS,
-      endpoint.text.trim().toJS,
-      pin.text.trim().toJS,
-      ((JSString value) {
-        if (!mounted || !running) return;
-        setState(() {
-          final state = value.toDart;
-          running = state == 'online' || state == 'retrying';
-          status = switch (state) {
-            'closed' => 'Соединение закрыто.',
-            'online' => 'Зашифрованное соединение с узлом установлено.',
-            'retrying' =>
-              'Нет подтверждённого соединения. Повторяем подключение. Проверьте адрес и ID узла.',
-            'badpin' =>
-              'Для подключения нужен полный ID узла из 64 шестнадцатеричных символов.',
-            _ => 'Проверьте имя сети и адрес WSS.',
-          };
-        });
-      }).toJS,
-    );
+    final authenticated = password != null;
+    final callback = ((JSString value) {
+      if (!mounted || !running) return;
+      setState(() {
+        final state = value.toDart;
+        running = state == 'online' || state == 'retrying';
+        status = switch (state) {
+          'closed' => 'Соединение закрыто.',
+          'online' =>
+            authenticated
+                ? 'Вход выполнен. Узел принял доказательство личности.'
+                : 'Зашифрованное соединение с узлом установлено.',
+          'rejected' =>
+            'Узел не прошёл проверку личности. Проверьте ID и поддержку доказательств сеанса.',
+          'address' => 'Для входа укажите адрес WSS доверенного узла вручную.',
+          'expired' => 'Срок сеанса истёк. Войдите снова.',
+          'invalid' => 'Не удалось открыть ключ. Проверьте пароль.',
+          'missing' => 'Сначала создайте ключ в этом браузере.',
+          'storage' => 'Не удалось открыть хранилище браузера.',
+          'retrying' =>
+            'Нет подтверждённого соединения. Повторяем подключение. Проверьте адрес и ID узла.',
+          'badpin' =>
+            'Для подключения нужен полный ID узла из 64 шестнадцатеричных символов.',
+          _ => 'Проверьте имя сети и адрес WSS.',
+        };
+      });
+    }).toJS;
+    if (password != null) {
+      loginVeil(
+        endpoint.text.trim().toJS,
+        pin.text.trim().toJS,
+        password.toJS,
+        callback,
+      );
+    } else {
+      startVeil(
+        network.text.toJS,
+        secret.text.toJS,
+        endpoint.text.trim().toJS,
+        pin.text.trim().toJS,
+        callback,
+      );
+    }
   }
 
   String? status;
@@ -201,7 +229,8 @@ class _ConnectionState extends State<Connection> {
                     padding: const EdgeInsets.only(top: 16),
                     child: Semantics(liveRegion: true, child: Text(status!)),
                   ),
-                const LocalProfile(),
+                if (!running && !busy)
+                  LocalProfile(onLogin: (password) => toggle(password)),
               ],
             ),
           ),

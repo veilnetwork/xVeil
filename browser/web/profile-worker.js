@@ -19,7 +19,7 @@ function access(db, record) {
   });
 }
 
-self.onmessage = async ({ data: { create, password } }) => {
+self.onmessage = async ({ data: { create, password, login } }) => {
   let db, profile;
   try {
     await init();
@@ -36,7 +36,23 @@ self.onmessage = async ({ data: { create, password } }) => {
       b.toString(16).padStart(2, "0"),
     ).join("");
     if (create) await access(db, record);
-    postMessage(id);
+    if (!login) return postMessage(id);
+    const credential = profile.delegate(BigInt(Math.floor(Date.now() / 1000)));
+    profile.free();
+    profile = null;
+    await import("./discovery.js");
+    const until = performance.now() + 3600000;
+    function expire() {
+      globalThis.stopVeil();
+      credential.free();
+      postMessage("expired");
+      self.close();
+    }
+    setTimeout(expire, 3600000);
+    globalThis.startVeil("", "", login.address, login.pin, state => {
+      if (performance.now() >= until) return expire();
+      postMessage(state === "invalid" ? "address" : state);
+    }, credential);
   } catch {
     postMessage("storage");
   } finally {

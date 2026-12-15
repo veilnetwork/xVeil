@@ -79,3 +79,59 @@ pub fn unlock_profile(password: String, record: &[u8]) -> Option<Profile> {
     seed.copy_from_slice(&plain);
     Some(Profile { seed })
 }
+
+use ed25519_dalek::Signer;
+use veil_crypto::identity::certify_message;
+use veil_proto::identity_document::ALGO_ED25519;
+use veil_proto::identity_proof::IdentityProof;
+
+// Only the device credential survives an explicit sign-in. Never use the
+// root key for transport or give JS a copy of the signing secret.
+#[wasm_bindgen]
+pub struct Credential {
+    device: SigningKey,
+    proof: IdentityProof,
+}
+
+#[wasm_bindgen]
+impl Profile {
+    pub fn delegate(&self, now: u64) -> Result<Credential, JsError> {
+        let master = SigningKey::from_bytes(&derive_master_sk_ed25519(&self.seed));
+        let device_seed = Zeroizing::new(blake3::derive_key(
+            "xveil/browser/device-ed25519/v1",
+            self.seed.as_slice(),
+        ));
+        let device = SigningKey::from_bytes(&device_seed);
+        let master_pk = master.verifying_key().to_bytes();
+        let device_pk = device.verifying_key().to_bytes();
+        let node_id = compute_node_id(&master_pk);
+        let device_id = compute_node_id(&device_pk);
+        let until = now.checked_add(3600).ok_or_else(|| JsError::new("clock"))?;
+        let msg = certify_message(&node_id, ALGO_ED25519, &device_pk, &device_id, now, until);
+        let proof = IdentityProof {
+            node_id,
+            master_algo: ALGO_ED25519,
+            master_pubkey: master_pk.to_vec(),
+            identity_algo: ALGO_ED25519,
+            identity_pubkey: device_pk.to_vec(),
+            device_id,
+            key_valid_from_unix: now,
+            key_valid_until_unix: until,
+            master_sig: master.sign(&msg).to_bytes().to_vec(),
+            proof_valid_until_unix: 0,
+            freshness_hour: 0,
+            ephemeral_x25519_pk: [0; 32],
+            ephemeral_sig: vec![],
+        };
+        Ok(Credential { device, proof })
+    }
+}
+#[wasm_bindgen]
+impl Credential {
+    pub fn session(&self, pin: &str, now: u64) -> Result<crate::probe::Probe, JsError> {
+        if now < self.proof.key_valid_from_unix || now >= self.proof.key_valid_until_unix {
+            return Err(JsError::new("expired"));
+        }
+        crate::probe::Probe::delegated(pin, self.device.clone(), self.proof.clone(), now)
+    }
+}

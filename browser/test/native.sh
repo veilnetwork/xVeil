@@ -22,4 +22,4 @@ trap - EXIT
 ! kill -0 "$pid" 2>/dev/null
 count=$(grep -c '^confirmed$' "$log")
 rm -f "$log"
-test "$count" = 6
+test "$count" = 8

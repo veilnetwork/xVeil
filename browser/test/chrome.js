@@ -57,6 +57,11 @@ try {
   let received = false;
   let attempt = 0;
   let replies = 0;
+  let proof, peerProof;
+  let replayedPeer=false;
+  const confirmations=[];
+  let replayed=false;
+  const identities=[];
   const negative = process.env.VEIL_NEGATIVE_TEST;
   const corrupted = [];
   if (process.env.VEIL_NATIVE_TEST) {
@@ -65,11 +70,25 @@ try {
       upstream.on("error", () => ws.close());
       ws.on("message", (data) => {
         received = true;
+        if (auth && data[5]===0 && data.readUInt16BE(6)===4) confirmations.push(index);
+        if (auth && data.readUInt16BE(6) === 0)
+          identities.push(data.subarray(26,58).toString("hex"));
+        if (auth && data.readUInt16BE(6) === 15) {
+          if (index === 9) proof = Buffer.from(data);
+          if (index === 10) {
+            assert.ok(proof);
+            assert.notDeepEqual(data, proof);
+            data = proof;
+            replayed = true;
+          }
+        }
         if (upstream.readyState === WebSocket.OPEN) upstream.send(data);
         else upstream.once("open", () => upstream.send(data));
       });
       const corruptFrame = negative ? [-1, 3, 6, -1][attempt++] : -1;
+      const index=attempt;
       const persistent = attempt > 6;
+      const auth = attempt > 8;
       let frame = 0;
       let pending = Buffer.alloc(0);
       upstream.on("message", (data) => {
@@ -77,7 +96,16 @@ try {
         while (pending.length >= 24) {
           const end = 24 + pending.readUInt32BE(12);
           if (pending.length < end) break;
-          const packet = pending.subarray(0, end);
+          let packet = pending.subarray(0, end);
+          if(auth && packet[5]===0 && packet.readUInt16BE(6)===15) {
+            if(index===9) peerProof=Buffer.from(packet);
+            if(index===11) {
+              assert.ok(peerProof);
+              assert.notDeepEqual(peerProof,packet);
+              packet=peerProof;
+              replayedPeer=true;
+            }
+          }
           pending = pending.subarray(end);
           if (frame === corruptFrame) {
             corrupted.push(frame);
@@ -215,6 +243,25 @@ try {
   assert.match(id, /^[a-f0-9]{64}$/);
   assert.equal(await profile(true), "exists");
   assert.equal(await profile(false, "wrong-password"), "invalid");
+  if (negative) {
+    const login = async (password) => page.evaluate(([host,pin,password]) =>
+      new Promise(resolve=>globalThis.loginVeil("wss://"+host+"/ws",pin,password,state=>{
+        globalThis.stopVeil();
+        resolve(state);
+      })),[host,pin,password]);
+    assert.equal(await login("incorrect"),"invalid");
+    assert.equal(attempt,8);
+    assert.equal(await login("sample-test-pass"),"online");
+    assert.equal(await login("sample-test-pass"),"retrying");
+    assert.ok(replayed);
+    assert.equal(await login("sample-test-pass"),"rejected");
+    assert.ok(replayedPeer);
+    assert.equal(await login("sample-test-pass"),"rejected");
+    assert.equal(await login("sample-test-pass"),"online");
+    assert.deepEqual(identities,[id,id,id,id,id]);
+    assert.equal(attempt,13);
+    assert.ok(!confirmations.includes(11) && !confirmations.includes(12));
+  }
   await page.context().setOffline(true);
   await page.reload();
   await page.waitForSelector("flutter-view", {

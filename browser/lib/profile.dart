@@ -5,7 +5,8 @@ import 'package:flutter/material.dart';
 external JSPromise<JSString> _check(JSBoolean create, JSString password);
 
 class LocalProfile extends StatefulWidget {
-  const LocalProfile({super.key});
+  const LocalProfile({super.key, required this.onLogin});
+  final ValueChanged<String> onLogin;
   @override
   State<LocalProfile> createState() => _LocalProfileState();
 }
@@ -46,7 +47,7 @@ class _LocalProfileState extends State<LocalProfile> {
       status = switch (result) {
         'storage' => 'Хранилище браузера недоступно.',
         'invalid' => 'Не удалось открыть ключ. Проверьте пароль.',
-        'exists' => 'В этом браузере уже есть ключ. Выберите «Проверить».',
+        'exists' => 'В этом браузере уже есть ключ. Выберите «Войти».',
         'missing' => 'Сначала создайте тестовый ключ.',
         _ => 'Идентификатор тестовой личности\n$result',
       };
@@ -67,12 +68,12 @@ class _LocalProfileState extends State<LocalProfile> {
     title: const Text('Локальный ключ личности'),
     children: [
       const Text(
-        'Только для теста. Ключ хранится в этом браузере и исчезнет при очистке данных сайта. Он ещё не используется для входа в сеть.',
+        'Только для теста. Ключ хранится в этом браузере и исчезнет при очистке данных сайта. Для входа заполните адрес WSS и ID выше. Указанный узел увидит постоянный ID личности. Сеанс действует один час.',
       ),
       const SizedBox(height: 12),
       SegmentedButton<bool>(
         segments: const [
-          ButtonSegment(value: false, label: Text('Проверить')),
+          ButtonSegment(value: false, label: Text('Войти')),
           ButtonSegment(value: true, label: Text('Создать')),
         ],
         selected: {create},
@@ -99,7 +100,18 @@ class _LocalProfileState extends State<LocalProfile> {
           decoration: const InputDecoration(labelText: 'Повторите пароль'),
         ),
       const SizedBox(height: 12),
-      FilledButton(
+      if (!create)
+        FilledButton(
+          onPressed: busy
+              ? null
+              : () {
+                  final value = password.text;
+                  password.clear();
+                  widget.onLogin(value);
+                },
+          child: const Text('Войти с этой личностью'),
+        ),
+      TextButton(
         onPressed: busy ? null : run,
         child: Text(
           busy

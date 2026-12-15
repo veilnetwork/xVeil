@@ -13,7 +13,9 @@ async function open(url, pin, session) {
   });
   const { hello, check_hello, Probe } = await protocol;
   if (session?.signal.aborted || session?.active) return false;
-  const probe = pin ? new Probe(pin) : null;
+  const probe = session?.credential
+    ? session.credential.session(pin, BigInt(Math.floor(Date.now()/1000)))
+    : pin ? new Probe(pin) : null;
   const request = probe ? probe.start() : hello();
   return new Promise((resolve) => {
     let ws;
@@ -83,6 +85,7 @@ async function open(url, pin, session) {
             }
           }
         } catch {
+          if (session?.credential) session.rejected=true;
           finish(false);
         }
         return;
@@ -167,7 +170,7 @@ globalThis.addEventListener("pagehide", () => {
   globalThis.stopVeil();
   notify?.();
 });
-globalThis.startVeil = (name, key, manual, pin, notify) => {
+globalThis.startVeil = (name, key, manual, pin, notify, credential) => {
   globalThis.stopVeil();
   if (!pin) return notify("badpin");
   const controller = current = new AbortController();
@@ -182,11 +185,11 @@ globalThis.startVeil = (name, key, manual, pin, notify) => {
     const disconnected = () => {
       if (signal.aborted || retrying) return;
       retrying = true;
-      notify("retrying");
       timer = setTimeout(attempt, delay);
+      notify("retrying");
       delay = Math.min(delay * 2, 60000);
     };
-    const session = { signal, disconnected, pending: new Set(), active: false };
+    const session = { credential, signal, disconnected, pending: new Set(), active: false };
     let result;
     try {
       result = await connect(name, key, manual, pin, session);
@@ -194,7 +197,10 @@ globalThis.startVeil = (name, key, manual, pin, notify) => {
       return disconnected();
     }
     if (signal.aborted || retrying) return;
-    if (result === "verified") {
+    if (session.rejected) {
+      globalThis.stopVeil();
+      notify("rejected");
+    } else if (result === "verified") {
       delay = 1000;
       notify("online");
     } else if (result === "invalid" || result === "badpin") {
@@ -221,3 +227,32 @@ globalThis.profileCheck = (create, password) =>
     worker.onmessage = ({ data }) => finish(data);
     worker.postMessage({ create, password });
   });
+
+// Authenticated sessions are owned by one dedicated worker. Stop it on
+// replacement, manual logout, pagehide or expiration of its delegation.
+globalThis.loginVeil = (address, pin, password, notify) => {
+  globalThis.stopVeil();
+  if (!/^[a-f0-9]{64}$/i.test(pin)) return notify("badpin");
+  if (!address) return notify("address");
+  const controller = current = new AbortController();
+  controller.onHide = () => notify("closed");
+  const worker = new Worker("./profile-worker.js", {type:"module"});
+  const deadline = setTimeout(() => finish("storage"), 30000);
+  controller.signal.addEventListener("abort", () => {
+    clearTimeout(deadline);
+    worker.terminate();
+  }, {once:true});
+  function finish(state) {
+    if (controller.signal.aborted) return;
+    globalThis.stopVeil();
+    notify(state);
+  }
+  worker.onerror = () => finish("storage");
+  worker.onmessage = ({data}) => {
+    if (controller.signal.aborted) return;
+    clearTimeout(deadline);
+    if (data === "online" || data === "retrying") notify(data);
+    else finish(data);
+  };
+  worker.postMessage({password, login:{address,pin}});
+};
