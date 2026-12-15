@@ -172,12 +172,13 @@ dialog p{color:var(--sub);font-size:14px}
  .desktop [data-card="2"] .tabs{max-width:380px;margin:0 auto;transform:translateX(-27px)}
 }
 [data-card="2"] .methods:has(.pad){display:grid;justify-items:center;gap:4px}
-.pattern-tools{width:100%;display:flex;align-items:center;justify-content:space-between;min-height:44px}
-.pattern-tools .error{margin:0;text-align:left}
-.pattern-tools .clear{min-height:44px;font-size:14px;font-weight:500;color:var(--sub)}
-.pattern-tools .clear:disabled{visibility:hidden}
+[data-card="2"] .form:has(.pad){position:relative}
+[data-card="2"] .form:has(.clear:enabled) :is(.mark,h2){visibility:hidden}
+[data-card="2"] .clear{position:absolute;top:16px;left:50%;transform:translateX(-50%);flex-direction:column;gap:8px;min-height:110px;padding:8px 18px;font-size:15px;color:var(--blue)}
+[data-card="2"] .clear svg{width:54px;height:54px;padding:11px;background:var(--well);border-radius:50%}
+[data-card="2"] .clear:disabled{visibility:hidden}
+[data-card="2"] .methods:has(.pad) .error{margin:0;min-height:1.5em}
 [data-card="2"] .verify{margin-top:12px}
-[data-card="2"] .clear svg{width:17px;height:17px}
 [data-card="2"] .form:has(.pad) h2{margin-bottom:6px}
 [data-card="2"] .primary{background:#80d2c8;color:#102624}
 [data-card="3"] .tabs{background:none;gap:6px;padding:0}
@@ -334,7 +335,7 @@ function pattern(host){
  const error='<p class="error" role="alert"></p>';
  const verify='<button class="primary verify">Открыть</button>';
  host.innerHTML=`
- ${dock?`<div class="pattern-tools">${error}<button class="clear" disabled>${icon('undo')}Очистить</button></div>`:''}
+ ${dock?`<button class="clear" disabled>${icon('undo')}Очистить</button>${error}`:''}
  <svg class="pad" viewBox="0 0 240 240" aria-label="Девять точек" tabindex="0"><polyline/>${Array.from({length:9},(_,i)=>`<circle cx="${40+i%3*80}" cy="${40+Math.floor(i/3)*80}" r="12"/>`).join('')}</svg>
  ${dock?verify:`${error}<div class="row"><button class="clear">Очистить</button>${verify}</div>`}`;
  const clear=host.querySelector('.clear'),message=host.querySelector('.error');
