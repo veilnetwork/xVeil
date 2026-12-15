@@ -14,6 +14,14 @@ fn inbox(node: &[u8; 32]) -> [u8; 32] {
     *h.finalize().as_bytes()
 }
 
+// These frames have passed hop authentication only. Never trust a claimed
+// sender or advance their ratchet until the user has looked up the keys.
+pub struct Pending {
+    pub sender: [u8; 32],
+    pub expires: web_time::Instant,
+    pub body: Vec<u8>,
+}
+
 pub struct Direct {
     pub(crate) store: RatchetStore,
     me: RatchetIdentity,
@@ -91,13 +99,15 @@ impl Direct {
         )
     }
 
-    pub fn receive(&self, contact: &Contact, body: &[u8], now: u64) -> Option<Vec<u8>> {
+    pub fn pending(&self, body: &[u8], now: u64) -> Option<Pending> {
         if !(self.start..self.end).contains(&now) || body.len() > 16384 {
             return None;
         }
-        let (node, key) = contact.single(now)?;
         let env = ForwardPayload::decode(body).ok()?.envelope;
-        if env.sender_node_id != node
+        let node = env.sender_node_id;
+
+        if node == self.me.local_node_id
+            || node == [0; 32]
             || !(env.recipient
                 == Recipient::specific(self.me.local_node_id, self.me.local_instance_id)
                 || env.recipient == Recipient::specific(self.device, self.me.local_instance_id)
@@ -109,6 +119,31 @@ impl Direct {
         {
             return None;
         }
+        let limit = std::time::Duration::from_secs(env.ttl_secs.min(30) as u64);
+        let ttl = ForwardPayload::wire_lifetime(body)
+            .ok()?
+            .remaining
+            .unwrap_or(limit)
+            .min(limit);
+        if ttl.is_zero() {
+            return None;
+        }
+        Some(Pending {
+            sender: node,
+            expires: web_time::Instant::now().checked_add(ttl)?,
+            body: body.to_vec(),
+        })
+    }
+
+    pub fn receive(&self, contact: &Contact, pending: Pending, now: u64) -> Option<Vec<u8>> {
+        let (node, key) = contact.single(now)?;
+        if pending.sender != node
+            || !(self.start..self.end).contains(&now)
+            || pending.expires <= web_time::Instant::now()
+        {
+            return None;
+        }
+        let env = ForwardPayload::decode(&pending.body).ok()?.envelope;
         let mut devices = PeerDeviceKeys::default();
         devices.remember_verified_device(
             key.instance_id,

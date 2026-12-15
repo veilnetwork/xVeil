@@ -51,7 +51,7 @@ pub struct Probe {
     publication: Vec<(u32, Vec<u8>)>,
     lookup: Option<(u32, [u8; 32])>,
     answer: Option<([u8; 32], Vec<u8>)>,
-    inbox: std::collections::VecDeque<Vec<u8>>,
+    inbox: std::collections::VecDeque<crate::delivery::Pending>,
     contact: crate::contacts::Contact,
     next_query: Option<([u8; 32], [u8; 32])>,
     readback: Option<bool>,
@@ -180,7 +180,7 @@ impl Probe {
     pub fn cancel_lookup(&mut self) {
         self.lookup = None;
         self.answer = None;
-        self.inbox.clear();
+
         self.contact = Default::default();
         self.next_query = None;
     }
@@ -241,8 +241,29 @@ impl Probe {
         h.set_priority(veil_proto::priority::INTERACTIVE);
         self.seal(h, &body)
     }
-    pub fn take_direct(&mut self) -> Option<Vec<u8>> {
-        self.inbox.pop_front()
+    pub fn pending_senders(&mut self) -> String {
+        let now = web_time::Instant::now();
+        self.inbox.retain(|p| p.expires > now);
+        self.inbox
+            .iter()
+            .map(|p| blake3::Hash::from(p.sender).to_hex().to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+    pub fn take_direct(&mut self, now: u64) -> Option<Vec<u8>> {
+        let (node, _) = self.contact.single(now)?;
+        let auth = self.delegation.as_ref()?;
+        while let Some(pos) = self.inbox.iter().position(|p| p.sender == node) {
+            if let Some(data) = auth
+                .direct
+                .receive(&self.contact, self.inbox.remove(pos)?, now)
+            {
+                return Some(data);
+            }
+        }
+        None
     }
     pub fn receive(&mut self, chunk: &[u8], now: u64) -> Result<Vec<u8>, JsError> {
         if (self.step > 7 && self.step != PROOF) || chunk.len() + self.pending.len() > 131072 {
@@ -297,11 +318,21 @@ impl Probe {
                 }
                 if h.family == FrameFamily::Delivery as u8
                     && h.msg_type == veil_proto::family::DeliveryMsg::Forward as u16
-                    && self.inbox.len() < 16
                     && let Some(auth) = &self.delegation
-                    && let Some(data) = auth.direct.receive(&self.contact, &plain, now)
+                    && let Some(data) = auth.direct.pending(&plain, now)
                 {
-                    self.inbox.push_back(data);
+                    let instant = web_time::Instant::now();
+                    self.inbox.retain(|p| p.expires > instant);
+                    if self.inbox.len() < 32
+                        && self
+                            .inbox
+                            .iter()
+                            .filter(|p| p.sender == data.sender)
+                            .count()
+                            < 16
+                    {
+                        self.inbox.push_back(data);
+                    }
                 }
                 if h.family == FrameFamily::Control as u8 {
                     if h.msg_type == ControlMsg::Keepalive as u16 {

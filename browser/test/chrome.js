@@ -45,7 +45,7 @@ try {
       html: "text/html",
     }[path.split(".").pop()];
     try {
-      const file = readFileSync("build/web" + path);
+      const file = readFileSync(path === "/journal-test.js" ? "src/journal.js" : "build/web" + path);
       res
         .writeHead(200, { "Content-Type": type || "application/octet-stream" })
         .end(file);
@@ -147,6 +147,32 @@ try {
     state: "attached",
     timeout: 15000,
   });
+  // Two independent connections reading the same checkpoint can only
+  // advance the chain once, even if both submit before the first commit.
+  const writers = await page.evaluate(async () => {
+    const {journal} = await import("/journal-test.js");
+    const open = () => new Promise((resolve,reject)=>{
+      const req = indexedDB.open("journal-conflict");
+      req.onupgradeneeded = ()=>req.result.createObjectStore("vault");
+      req.onsuccess = ()=>resolve(req.result);
+      req.onerror = reject;
+    });
+    const handles = await Promise.all([open(),open()]);
+    const fake = {
+      history_slot:()=>"pair", seal_peer:()=>new Uint8Array(72),
+      checkpoint:s=>new TextEncoder().encode(s),
+      resume_history:b=>new TextDecoder().decode(b),
+    };
+    const results=[];
+    for (const n of [0,2]) {
+      const pair = await Promise.all(handles.map(db=>journal(db,fake,()=>0,fake,"peer")));
+      const attempts=await Promise.allSettled(pair.map((j,i)=>j.commit(String(n+i))));
+      results.push(attempts.map(a=>a.status).sort());
+    }
+    handles.forEach(db=>db.close());
+    return results;
+  });
+  assert.deepEqual(writers,[["fulfilled","rejected"],["fulfilled","rejected"]]);
   const pin = process.env.VEIL_NATIVE_TEST ? process.env.VEIL_TEST_PIN : "";
   if (process.env.VEIL_NATIVE_TEST) assert.match(pin, /^[a-f0-9]{64}$/);
   const probe = (id) => page.evaluate(
@@ -326,6 +352,7 @@ try {
         await waitFor(client,resume?"online":"published");
       }
       for (const [client,target] of [[page,otherId],[other,id]]) {
+        if (!resume && process.env.VEIL_CLI_TEST && client===other) continue;
         if (resume) await client.waitForFunction(t=>globalThis.dialog.some(
           s=>s.startsWith("peers:") && JSON.parse(s.slice(6)).includes(t)),target,{timeout:3000});
         await client.evaluate(t=>globalThis.findVeil(t),target);
@@ -334,6 +361,12 @@ try {
       }
       if (!resume) {
         await send(page,otherId,"request");
+        if (process.env.VEIL_CLI_TEST) {
+          await waitFor(other,"pending:"+id);
+          assert.equal(await other.evaluate(()=>globalThis.dialog.some(s=>s.startsWith("chat:"))),false);
+          await other.evaluate(t=>globalThis.findVeil(t),id);
+          await waitFor(other,"pending:");
+        }
         await waitFor(other,"chat:invite");
         await send(other,id,"accept");
         await waitFor(page,"chat:ready");

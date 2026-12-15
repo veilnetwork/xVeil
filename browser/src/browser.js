@@ -33,6 +33,17 @@ async function open(url, pin, session) {
     let timer = setTimeout(stop, 8000);
     let publicationTimer, lookupTimer;
     let targetId, chat, history;
+    let pending = "", pendingTimer;
+    function refreshPending() {
+      if (!active || !session.credential) return;
+      const ids = probe.pending_senders();
+      if (ids !== pending) {
+        pending = ids;
+        session.notify("pending:"+ids);
+      }
+      clearTimeout(pendingTimer);
+      if (ids) pendingTimer = setTimeout(()=>sequence(refreshPending),1000);
+    }
     const now = () => BigInt(Math.floor(Date.now()/1000));
     // Keep the transport AEAD counters in wire order while IndexedDB commits.
     let serial = Promise.resolve(), queued = 0;
@@ -112,6 +123,7 @@ async function open(url, pin, session) {
     function finish(ok) {
       if (closed) return;
       closed = true;
+      clearTimeout(pendingTimer);
       clearTimeout(lookupTimer);
       clearTimeout(publicationTimer);
       session?.signal.removeEventListener("abort", stop);
@@ -143,15 +155,6 @@ async function open(url, pin, session) {
           const waiting = probe.awaiting_ack();
           const output = probe.receive(new Uint8Array(data), BigInt(Math.floor(Date.now()/1000)));
           if (output.length) ws.send(output);
-          let message, received = false;
-          while ((message = probe.take_direct()) !== undefined && chat) {
-            chat.receive(message);
-            received = true;
-          }
-          if (received) {
-            try { await flush(); } catch { return storageFailure(); }
-            if (closed) return;
-          }
           if (lookupTimer) {
             const found = probe.take_contact(BigInt(Math.floor(Date.now()/1000)));
             if (found === undefined) {
@@ -174,6 +177,16 @@ async function open(url, pin, session) {
               }
             }
           }
+          let message, received = false;
+          while (chat && (message = probe.take_direct(now())) !== undefined) {
+            chat.receive(message);
+            received = true;
+          }
+          if (received) {
+            try { await flush(); } catch { return storageFailure(); }
+            if (closed) return;
+          }
+          refreshPending();
           const readback = probe.take_readback();
           if (readback !== undefined && publicationTimer) {
             clearTimeout(publicationTimer);
@@ -388,7 +401,7 @@ globalThis.loginVeil = (address, pin, password, notify) => {
   worker.onmessage = ({data}) => {
     if (controller.signal.aborted) return;
     clearTimeout(deadline);
-    if (data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
+    if (data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
     else finish(data);
   };
   worker.postMessage({password, login:{address,pin}});

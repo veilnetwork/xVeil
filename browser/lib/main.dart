@@ -70,6 +70,7 @@ class _ConnectionState extends State<Connection> {
   final draft = TextEditingController();
   String? chat;
   bool failed = false;
+  final pending = <String>{};
   final peers = <String>{};
   final lines = <String>[];
   void resetChat() {
@@ -89,6 +90,7 @@ class _ConnectionState extends State<Connection> {
 
   void clearContact() {
     resetChat();
+    pending.clear();
     peers.clear();
     signedIn = searching = false;
     contactResult = null;
@@ -125,6 +127,13 @@ class _ConnectionState extends State<Connection> {
       if (!mounted || !running) return;
       setState(() {
         final state = value.toDart;
+        if (state.startsWith('pending:')) {
+          pending.clear();
+          if (signedIn && state.length > 8) {
+            pending.addAll(state.substring(8).split(','));
+          }
+          return;
+        }
         if (state.startsWith('peers:')) {
           if (signedIn) {
             peers.addAll(
@@ -356,6 +365,26 @@ class _ConnectionState extends State<Connection> {
                   ),
                 if (signedIn) ...[
                   const Divider(height: 32),
+                  if (pending.isNotEmpty) ...[
+                    const Text(
+                      'Входящие пакеты · отправители ещё не проверены',
+                    ),
+                    const Text(
+                      'Узел увидит запрос ключей. На проверку есть до 30 секунд, затем попросите отправить ещё раз.',
+                    ),
+                    for (final id in pending)
+                      ListTile(
+                        leading: const Icon(Icons.mark_email_unread_outlined),
+                        title: Text(id),
+                        subtitle: const Text('Проверить отправителя'),
+                        enabled: !searching,
+                        onTap: () {
+                          contact.text = id;
+                          findContact();
+                        },
+                      ),
+                    const Divider(),
+                  ],
                   if (peers.isNotEmpty)
                     ExpansionTile(
                       title: const Text('Сохранённые диалоги'),
