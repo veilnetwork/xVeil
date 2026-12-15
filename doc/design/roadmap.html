@@ -121,6 +121,12 @@ dialog li{margin-bottom:8px}
 @media(max-width:1180px){.layout{grid-template-columns:232px 1fr}#cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:890px){.layout{display:block}aside{display:none;height:auto;max-height:70dvh;min-height:0;position:static}aside.shown{display:flex}#mobile{display:inline-flex}header{padding:10px 14px}.brand small{display:none}main{padding-top:12px}}
 @media(max-width:610px){#cards,#cards.compare{grid-template-columns:1fr}header{gap:6px}.brand{font-size:18px}.brand svg{width:25px}header button,header .button{padding:6px 8px;font-size:12px}header .flex{gap:5px}.tools{margin-top:10px}#cards .mock{min-height:0;font-size:14px}.login{min-height:265px!important}.focus .hero{padding-block:14px}.compare .mock{padding:12px}#compare{max-width:100%}#notice{width:100%}.spread{gap:6px}}
+.mock.splash{align-items:center;justify-content:center;text-align:center;gap:14px}
+.splash img{border-radius:20px}
+.splash .spinner{margin-top:10px;width:28px;height:28px;border:2.5px solid var(--accent);border-right-color:transparent;border-radius:50%}
+@media(prefers-reduced-motion:no-preference){.splash .spinner{animation:loading 1s linear infinite}}
+@keyframes loading{to{transform:rotate(360deg)}}
+.splash progress{width:min(160px,85%)}
 </style></head>
 <body>
 <header><div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>xVeil<small>Карта интерфейса</small></div>
@@ -184,6 +190,18 @@ function login(i){
 const shot=x=>'../../docs/screenshots/'+x.shot+'.png';
 function mock(x,i){
  if(x.login)return login(i);
+ if(x.id==='splash_screen'){
+  const logo='<img src="../../assets/icon/app_icon.png" width="96" height="96" alt="xVeil">';
+  const examples=[
+   logo+'<span class="spinner" role="img" aria-label="Загрузка"></span>',
+   logo,
+   logo+'<b>Подготовка приложения</b><small>Шаг 2 из 3 · Чтение настроек</small>',
+   '<svg class="mark" aria-label="xVeil" role="img"><use href="#mark"/></svg>',
+   logo+'<small>Запуск занимает больше времени, чем обычно…</small>',
+   logo+'<progress max="3" value="2" aria-label="Ход запуска"></progress><small>2 из 3 этапов</small>'
+  ];
+  return '<div class="mock splash">'+examples[i]+'</div>';
+ }
  const title=`<div class="toolbar">‹　${x.name}<span>•••</span></div>`;
  const box=(content,cls='')=>`<div class="mock ${cls}">${title}${content}</div>`;
  const a=x.items, [first,...rest]=a, idea=x.ideas[i-1];
