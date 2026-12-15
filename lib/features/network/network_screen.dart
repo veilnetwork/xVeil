@@ -1,4 +1,5 @@
 import '../home/identity_rows.dart';
+import '../../domain/node_errors.dart';
 
 import 'dart:async';
 
@@ -155,8 +156,7 @@ String nodeFailureDetail(String? message) {
 }
 
 String? _nodeMessage(AppL10n l, String? message) {
-  if (message?.toLowerCase().contains('too many open files') == true ||
-      message?.contains('(os error 24)') == true) {
+  if (isNodeFileLimitError(message)) {
     return l.networkFileLimit;
   }
   return message;

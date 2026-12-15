@@ -1,0 +1,80 @@
+// Multilingual index terms. Never rendered as interface labels.
+const transferTitleAliases = [
+  'transfer',
+  'export',
+  'import',
+  'backup',
+  'move',
+  'migration',
+  'перенос',
+  'экспорт',
+  'импорт',
+  'резервная копия',
+  'бэкап',
+  'переезд',
+  'transferir',
+  'exportar',
+  'importar',
+  'copia de seguridad',
+  'migracion',
+];
+
+const settingsScreenLockAliases = [
+  'lock',
+  'screen lock',
+  'timeout',
+  'autolock',
+  'password',
+  'pin',
+  'блокировка',
+  'автоблокировка',
+  'таймаут',
+  'пароль',
+  'пин',
+  'bloqueo',
+  'tiempo de espera',
+  'contrasena',
+  'pin',
+];
+
+const notificationsPreviewAliases = [
+  'preview',
+  'text',
+  'hide',
+  'show',
+  'lock screen',
+  'предпросмотр',
+  'превью',
+  'текст',
+  'скрывать',
+  'экран блокировки',
+  'vista previa',
+  'texto',
+  'ocultar',
+  'pantalla de bloqueo',
+];
+
+const settingsChatPageSizeAliases = [
+  'page size',
+  'history',
+  'load',
+  'messages per page',
+  'размер страницы',
+  'история',
+  'загрузка',
+  'tamano de pagina',
+  'historial',
+  'cargar',
+];
+
+const settingsShowReactionsAliases = [
+  'reactions',
+  'emoji',
+  'likes',
+  'реакции',
+  'эмодзи',
+  'смайлы',
+  'reacciones',
+  'emoji',
+  'me gusta',
+];

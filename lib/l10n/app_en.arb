@@ -30,7 +30,6 @@
   "preparingUnlockBody": "Deriving your key and decrypting on this device — this is deliberately slow to resist guessing. Please wait a moment.",
   "onboardWelcomeTitle": "Welcome to xVeil",
   "onboardWelcomeBody": "A decentralized, censorship-resistant messenger. No phone number. No central server. Your identity and your messages stay with you.",
-  "onboardChooseTitle": "Set up your identity",
   "onboardCreateIdentity": "Create a new identity",
   "onboardCreateIdentitySub": "Generate a fresh sovereign key on this device",
   "onboardNoRecoveryPhrase": "This device could not produce a recovery phrase, so no identity was created. Without one, an identity could never be restored — try again, or restore an existing identity instead.",
@@ -135,7 +134,6 @@
   "storagePlainTitle": "Plain storage",
   "storagePlainBody": "Faster to set up, but the existence of your data is visible to anyone who inspects the device.",
   "storagePlainWarning": "Not recommended for high-risk users. Choose this only if deniability is not a concern for you.",
-  "lockTitle": "Unlock xVeil",
   "lockPasswordHint": "Enter your password",
   "lockUnlock": "Unlock",
   "lockWrong": "Wrong password",
@@ -143,8 +141,6 @@
   "lockStorageOpenFailed": "Could not open storage. Try again. If it persists, save a diagnostic report.",
   "lockTeardownIncomplete": "This lock did not finish: a node or VPN tunnel may still be running until the app is fully closed. Quit and reopen the app to be sure.",
   "lockNotificationClearIncomplete": "Some system notifications may still be visible. You can dismiss any remaining notifications from xVeil manually.",
-  "lockStartOver": "Start over",
-  "lockStartOverBody": "Create or restore an identity? Your data will be kept. You’ll need your passwords to reopen protected identities.",
   "lockWipe": "Clear all data",
   "lockWipeBody": "This permanently deletes the container and EVERY identity inside it — including any hidden or decoy ones. This cannot be undone: without the container the data is unrecoverable, even with the right password.",
   "profileWipeBody": "This permanently deletes all identities in this profile, including hidden, encrypted and unencrypted storage, along with their data, settings, saved sign-in and downloaded models. Other profiles and external folders are preserved.",
@@ -2793,7 +2789,6 @@
   "devicesSendSetup": "New device is ready — send setup",
   "devicesSetupSent": "Encrypted setup sent",
   "devicesJoinToken": "Pairing code",
-  "devicesJoinTokenHint": "Scan or paste the device setup code",
   "devicesWaitTitle": "Ready to receive",
   "devicesWaitHint": "On the existing device, press “send setup”. This screen will finish automatically.",
   "devicesJoined": "Device linked",
@@ -3608,17 +3603,9 @@
   "@seedsChoiceBody": {
     "description": "Explains why the question is being asked at all: there is no central server to fall back on. Deliberately NOT lengthened with the scope sentence — this step is the one that has to fit on a 407x904 phone, and the scope is stated in the option bodies below."
   },
-  "seedsUseTitle": "Look for available nodes (recommended)",
-  "@seedsUseTitle": {
-    "description": "Label of the option that keeps the shared seed nodes."
-  },
   "seedsUseBody": "The app finds its own way in, with nothing to configure. It asks a public index nobody operates — the one BitTorrent uses — and whoever it asks learns the address this device connects from. Not who you are.",
   "@seedsUseBody": {
     "description": "What keeping the shared seed nodes costs: convenience in exchange for those nodes observing that this node exists."
-  },
-  "seedsDeclineTitle": "Only nodes I add myself",
-  "@seedsDeclineTitle": {
-    "description": "Label of the option that refuses the shared seed nodes."
   },
   "seedsDeclineBody": "For this identity the app looks for nothing and asks nobody, so no stranger learns it exists. Other identities are unaffected. Nothing works until you add a node yourself: messages cannot be sent and none will arrive.",
   "@seedsDeclineBody": {
@@ -4316,7 +4303,6 @@
   "recoveryReissueWarning": "Reissuing the certificate does not revoke previous copies. An old certificate and its secret still recover the same identity.",
   "recoveryApplyProtection": "Apply protection",
   "recoveryPasswordLabel": "Certificate password",
-  "recoveryFileOnlyUse": "Use the certificate without a password",
   "recoveryPasswordSaved": "Keep this password separately from the certificate. It cannot be reset.",
   "recoveryFileOnlySaved": "This file alone is sufficient to recover the identity.",
   "recoveryArchiveFileOnly": "The archive includes a file-only recovery credential. Keep the archive protected.",

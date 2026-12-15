@@ -12,13 +12,8 @@ func prepareNodeFileLimit() {
   guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return }
   let target = min(rlim_t(4096), limit.rlim_max)
   guard limit.rlim_cur < target else { return }
-  let previous = limit.rlim_cur
   limit.rlim_cur = target
-  if setrlimit(RLIMIT_NOFILE, &limit) != 0 {
-    NSLog("xVeil: could not raise file limit from %llu (errno %d)", previous, errno)
-  } else {
-    NSLog("xVeil: file limit raised from %llu to %llu", previous, target)
-  }
+  _ = setrlimit(RLIMIT_NOFILE, &limit)
 }
 
 class MainFlutterWindow: NSWindow {

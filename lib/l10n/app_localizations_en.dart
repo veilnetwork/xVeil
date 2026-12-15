@@ -105,9 +105,6 @@ class AppL10nEn extends AppL10n {
       'A decentralized, censorship-resistant messenger. No phone number. No central server. Your identity and your messages stay with you.';
 
   @override
-  String get onboardChooseTitle => 'Set up your identity';
-
-  @override
   String get onboardCreateIdentity => 'Create a new identity';
 
   @override
@@ -458,9 +455,6 @@ class AppL10nEn extends AppL10n {
       'Not recommended for high-risk users. Choose this only if deniability is not a concern for you.';
 
   @override
-  String get lockTitle => 'Unlock xVeil';
-
-  @override
   String get lockPasswordHint => 'Enter your password';
 
   @override
@@ -484,13 +478,6 @@ class AppL10nEn extends AppL10n {
   @override
   String get lockNotificationClearIncomplete =>
       'Some system notifications may still be visible. You can dismiss any remaining notifications from xVeil manually.';
-
-  @override
-  String get lockStartOver => 'Start over';
-
-  @override
-  String get lockStartOverBody =>
-      'Create or restore an identity? Your data will be kept. You’ll need your passwords to reopen protected identities.';
 
   @override
   String get lockWipe => 'Clear all data';
@@ -6876,9 +6863,6 @@ class AppL10nEn extends AppL10n {
   String get devicesJoinToken => 'Pairing code';
 
   @override
-  String get devicesJoinTokenHint => 'Scan or paste the device setup code';
-
-  @override
   String get devicesWaitTitle => 'Ready to receive';
 
   @override
@@ -8487,14 +8471,8 @@ class AppL10nEn extends AppL10n {
       'xVeil has no central server and ships no list of entry nodes, so a new device needs one node it can reach before anything else happens. Choose whether this identity may look for one.';
 
   @override
-  String get seedsUseTitle => 'Look for available nodes (recommended)';
-
-  @override
   String get seedsUseBody =>
       'The app finds its own way in, with nothing to configure. It asks a public index nobody operates — the one BitTorrent uses — and whoever it asks learns the address this device connects from. Not who you are.';
-
-  @override
-  String get seedsDeclineTitle => 'Only nodes I add myself';
 
   @override
   String get seedsDeclineBody =>
@@ -9917,9 +9895,6 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get recoveryPasswordLabel => 'Certificate password';
-
-  @override
-  String get recoveryFileOnlyUse => 'Use the certificate without a password';
 
   @override
   String get recoveryPasswordSaved =>
