@@ -125,7 +125,7 @@ veil-e2e. В офлайн-почту пакеты не записываются.
 ## Сборка
 
 Для этой рабочей версии требуется локальная ревизия Veil
-`287114a406e6c03feb1765fa5406534d3138385a` в third_party/veil.
+`984a8aab5ae9aacc8407e95c932487c328cf5b80` в third_party/veil.
 В ней есть поддержка WASM для veil-crypto и публикация WSS.
 Перед публикацией xVeil надо выпустить зависимость и закрепить релизную ревизию.
 
@@ -234,6 +234,23 @@ sh test/native.sh "$native_target/debug/examples/browser_hello"
 подмена подписей списка устройств и сертификата, получение корректных ключей.
 Реле Nostr в тесте имитируются, подписанная запись test/fixture.json получена
 из примера veil-nostr browser_fixture.
+
+### Проверка маршрутизации обычным узлом
+
+Выполните из browser с тем же native_target. Освободите TCP 18088 и UDP 39999
+на локальном интерфейсе. Для macOS задайте TMPDIR=/private/tmp/.
+
+```sh
+(cd ../third_party/veil && CARGO_TARGET_DIR="$native_target" cargo build --locked -p veil-cli --no-default-features --features allow-empty-seeds)
+sh test/cli.sh "$native_target/debug/veil-cli"
+```
+
+Тест создаёт временную конфигурацию с обычной сложностью PoW узла,
+отключает поиск и запускает veil-cli на loopback. Два профиля Chrome
+публикуют ключи, обмениваются сообщениями и продолжают диалог после
+перезагрузки. Узел выбирает маршрут по ID личности из HELLO.
+Получатель дополнительно проверяет, какому экземпляру предназначен пакет.
+Сценарий завершает процесс и удаляет временные данные узла.
 
 ## Проверка Quick Tunnel
 

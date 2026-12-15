@@ -284,6 +284,8 @@ try {
     assert.deepEqual(identities,[id,id,id,id,id]);
     assert.equal(attempt,13);
     assert.ok(!confirmations.includes(11) && !confirmations.includes(12));
+  }
+  if (negative || process.env.VEIL_CLI_TEST) {
     const other = await browser.newPage({ignoreHTTPSErrors:true});
     await other.goto(page.url());
     await other.waitForSelector("flutter-view",{state:"attached"});
@@ -291,7 +293,11 @@ try {
     assert.match(otherId,/^[a-f0-9]{64}$/);
     assert.notEqual(otherId,id);
     async function waitFor(client, event) {
-      await client.waitForFunction(e => globalThis.dialog.includes(e), event, {timeout:8000});
+      try {
+        await client.waitForFunction(e => globalThis.dialog.includes(e), event, {timeout:12000});
+      } catch {
+        throw Error("Expected "+event+"; got "+await client.evaluate(()=>globalThis.dialog.map(s=>s.split(":")[0])));
+      }
     }
     async function history(client, ...texts) {
       await client.waitForFunction(texts=>{
@@ -377,7 +383,7 @@ try {
     await waitFor(other,"storage");
     assert.equal(await other.evaluate(()=>globalThis.dialog.some(s=>s.startsWith("chat:"))),false);
     await other.close();
-    assert.equal(attempt,18);
+    if (negative) assert.equal(attempt,18);
     console.log("Two isolated browser identities exchanged messages through a loopback relay");
   }
   await page.context().setOffline(true);

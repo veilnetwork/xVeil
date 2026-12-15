@@ -54,7 +54,9 @@ impl Direct {
         if target != node || node == self.me.local_node_id {
             return None;
         }
-        let recipient = Recipient::specific(key.device_id?, key.instance_id);
+        // The relay indexes browser connections by the sovereign HELLO ID.
+        // Match native identity routing and still target only this instance.
+        let recipient = Recipient::specific(node, key.instance_id);
         let mut content_id = [0; 32];
         getrandom::getrandom(&mut content_id).ok()?;
         let peer = PeerRatchetKeys {
@@ -96,7 +98,10 @@ impl Direct {
         let (node, key) = contact.single(now)?;
         let env = ForwardPayload::decode(body).ok()?.envelope;
         if env.sender_node_id != node
-            || env.recipient != Recipient::specific(self.device, self.me.local_instance_id)
+            || !(env.recipient
+                == Recipient::specific(self.me.local_node_id, self.me.local_instance_id)
+                || env.recipient == Recipient::specific(self.device, self.me.local_instance_id)
+                || env.recipient == Recipient::any(self.device))
             || env.app_id != inbox(&self.me.local_node_id)
             || env.src_app_id != inbox(&node)
             || env.endpoint_id != 0
