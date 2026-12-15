@@ -173,10 +173,12 @@ const bottom=items=>`<div class="bottom">${items.map(t=>`<span>${t}</span>`).joi
 function login(i){
  const action='<div class="field">Введите пароль</div>'+major('Разблокировать');
  if(!i)return '<div class="mock login">▢<b>Разблокировать xVeil</b><div class="slot">Скрытое пространство　⌄</div>'+action+bottom(['Биометрия','Графический ключ'])+'<small>Начать заново · Удалить все данные</small></div>';
+ if(i===3)return '<div class="mock login"><div class="spread" style="color:var(--accent);font-size:22px;margin-bottom:auto"><span title="Создать или восстановить">＋</span><small>⋮</small></div><svg class="mark"><use href="#mark"/></svg><b>xVeil</b>'+action+
+ '<div class="spread" style="margin-top:auto;border-top:1px solid var(--edge);padding-top:8px;font-size:11px;gap:4px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#c35060" stroke-width="2" aria-label="Удалить все данные"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg><b style="color:var(--accent)">Пароль</b><span>Рисунок</span><span>Биометрия</span></div></div>';
  const tabs=['','Пароль　 Графический ключ　 Биометрия','▣　　 ⠿　　 ◎','Пароль　 Рисунок　 Биометрия','▣ Пароль　 ⠿ Рисунок　 ◎ Биометрия','▣<br>⠿<br>◎'];
  const t='<div class="slot" style="color:var(--accent);line-height:2">'+tabs[i]+'</div>';
  return '<div class="mock login"><svg class="mark"><use href="#mark"/></svg><b>xVeil</b>'+
- (i===3?action+t:i===5?'<div style="display:grid;grid-template-columns:42px 1fr;gap:8px">'+t+'<div>'+action+'</div></div>':t+action)+
+ (i===5?'<div style="display:grid;grid-template-columns:42px 1fr;gap:8px">'+t+'<div>'+action+'</div></div>':t+action)+
  '<small style="text-align:left;margin-top:auto">＋ Создать или восстановить<br>Удалить все данные</small></div>';
 }
 const shot=x=>'../../docs/screenshots/'+x.shot+'.png';
@@ -270,7 +272,8 @@ function checked(rows){
  for(const {id,value,comment,choice} of rows){
   if(!ids.has(id)||result.has(id)||!(value===null||Number.isInteger(value)&&value>=0&&value<=5)||typeof comment!=='string'||comment.length>4000)throw Error();
   // The first round used different concepts at the same indices.
-  if(ids.get(id).login && value>0 && choice!==label(ids.get(id),value)){
+  if(ids.get(id).login && value>0 && choice!==label(ids.get(id),value) &&
+     !(value===3 && choice==='Под полем')){
    result.set(id,{value:null,comment:('Предыдущий вариант №'+value+'. '+comment).slice(0,4000)});
   }else result.set(id,{value,comment});
  }

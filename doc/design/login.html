@@ -152,8 +152,25 @@ dialog p{color:var(--sub);font-size:14px}
 [data-card="1"] .tabs,[data-card="4"] .tabs{background:transparent;gap:12px;justify-content:center}
 [data-card="1"] .tabs button,[data-card="4"] .tabs button{flex:none;width:52px;border-radius:50%;background:var(--well)}
 [data-card="1"] .tabs button[aria-pressed=true],[data-card="4"] .tabs button[aria-pressed=true]{background:#325eea;color:white}
-[data-card="2"] .tabs{order:2;background:none;margin:14px 0 0;padding:0}
-[data-card="2"] .tabs button[aria-pressed=true]{box-shadow:inset 0 -2px var(--blue);border-radius:0}
+[data-card="2"] .screen:not(.current){padding:0;grid-template-rows:auto 1fr auto;grid-template-columns:minmax(0,1fr)}
+[data-card="2"] .corner{position:static;width:100%;padding:10px 12px 0}
+[data-card="2"] .corner .warn{margin:0}
+[data-card="2"] .setup{margin-right:auto;min-height:48px;width:48px;padding:0;color:var(--blue)}
+[data-card="2"] .setup svg{width:38px;height:38px}
+[data-card="2"] .form{width:calc(100% - 32px);padding:16px 0 26px}
+[data-card="2"] .screen footer{position:static;display:flex;align-items:center;width:100%;gap:6px;border-top:1px solid var(--line);padding:5px 8px max(6px,env(safe-area-inset-bottom))}
+[data-card="2"] footer .wipe{min-height:48px;width:48px;padding:0;flex:none}
+[data-card="2"] .wipe svg{width:21px;height:21px}
+[data-card="2"] footer::before{content:"";order:1;height:30px;width:1px;background:var(--line)}
+[data-card="2"] .tabs{order:2;min-width:0;flex:1;background:none;margin:0;padding:0}
+[data-card="2"] .tabs button{font-size:clamp(11px,3vw,12px);font-weight:550}
+[data-card="2"] .tabs button[aria-pressed=true]{background:var(--well);box-shadow:none}
+[data-card="2"] .tabs svg{width:24px;height:24px}
+@media(min-width:671px){
+ .desktop [data-card="2"] footer{padding-inline:16px}
+ .desktop [data-card="2"] footer::before{display:none}
+ .desktop [data-card="2"] .tabs{max-width:380px;margin:0 auto;transform:translateX(-27px)}
+}
 [data-card="2"] .primary{background:#80d2c8;color:#102624}
 [data-card="3"] .tabs{background:none;gap:6px;padding:0}
 [data-card="3"] .tabs button{border:1px solid var(--line);min-height:84px}
@@ -217,14 +234,14 @@ const shapes={
  options:'M3 7h3m4 0h11M3 17h11m4 0h3M10 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0'
 };
 function icon(k){return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${['pattern','dots'].includes(k)?3.6:1.85}" stroke-linecap="round" stroke-linejoin="round"><path d="${shapes[k]}"/></svg>`}
-const names=["Вкладки", "Три значка", "Под полем", "Панели", "Слева", "Сейчас"];
-const captions=['Все три способа подписаны полностью.','Только значки с подсказками.','Переключатели под полем ввода.','Крупные кнопки с короткими подписями.','Вертикальный переключатель слева от поля.','Реконструкция формы входа по коду xVeil.'];
+const names=["Вкладки", "Три значка", "Нижняя панель", "Панели", "Слева", "Сейчас"];
+const captions=['Все три способа подписаны полностью.','Только значки с подсказками.','Способы входа внизу. Плюс открывает создание и восстановление личности.','Крупные кнопки с короткими подписями.','Вертикальный переключатель слева от поля.','Реконструкция формы входа по коду xVeil.'];
 shapes.trash='M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7';
 const identities={a:'Личная',b:'Рабочая',h:'Скрытое пространство'};
 const modes={grid:'Сравнить',phone:'Телефон',desktop:'Компьютер'};
 const prefs={plain:true,auto:false,risk:false,expired:false};
 const chosen=['a','a','h','a','a','h'];
-let mode='phone',idx=0;
+let mode='phone',idx=2;
 const order=[0,1,2,3,4,5];
 const dlg=$('#modal'),sheet=$('#sheet');
 const media=matchMedia('(prefers-color-scheme: dark)');
@@ -237,14 +254,15 @@ $('.note').insertAdjacentHTML('afterbegin',icon('lock'));
 function avatar(id){return `<span class="avatar ${id}">${id==='h'?icon('lock'):id==='plus'?icon('plus'):identities[id][0]}</span>`}
 function card(i){
  if(i===5)return currentCard();
- const name=names[i];
+ const name=names[i],dock=i===2;
+ const tabs=`<div class="tabs" role="group" aria-label="Способ входа">${['Пароль','Графический ключ','Биометрия'].map((t,j)=>`<button data-act="method" data-id="${j}" title="${t}" aria-label="${t}" aria-pressed="${!j}">${icon(['lock','pattern','finger'][j])}${i===1||i===4?'':j===1&&i!==0?'Рисунок':t}</button>`).join('')}</div>`;
  return `<div class="top"><b><span>0${i+1}</span>${name}</b><button data-act="expand" aria-label="Открыть · ${name}">${icon('open')}</button></div>
  <section class="screen" aria-label="${name}">
- <div class="corner">${prefs.risk?`<button class="square warn" data-act="risk" aria-label="Принятые предупреждения">${icon('warn')}</button>`:''}<button class="square" data-act="more" aria-label="Меню входа">${icon('dots')}</button></div>
+ <div class="corner">${dock?`<button class="setup" data-act="setup" title="Создать или восстановить" aria-label="Создать или восстановить">${icon('plus')}</button>`:''}${prefs.risk?`<button class="square warn" data-act="risk" aria-label="Принятые предупреждения">${icon('warn')}</button>`:''}<button class="square" data-act="more" aria-label="Меню входа">${icon('dots')}</button></div>
  <div class="form"><svg class="mark" aria-hidden="true"><use href="#mark"/></svg><h2>xVeil</h2>
- <div class="tabs" role="group" aria-label="Способ входа">${['Пароль','Графический ключ','Биометрия'].map((t,j)=>`<button data-act="method" data-id="${j}" title="${t}" aria-label="${t}" aria-pressed="${!j}">${icon(['lock','pattern','finger'][j])}${i===1||i===4?'':j===1&&i!==0?'Рисунок':t}</button>`).join('')}</div>
+ ${dock?"":tabs}
  <div class="methods">${passwordPanel()}</div></div>
- <footer><button data-act="setup">${icon('plus')}Создать или восстановить</button><button class="wipe" data-act="wipe">${icon('trash')}Удалить все данные</button></footer>
+ <footer>${dock?`<button class="wipe" data-act="wipe" title="Удалить все данные" aria-label="Удалить все данные">${icon('trash')}</button>${tabs}`:`<button data-act="setup">${icon('plus')}Создать или восстановить</button><button class="wipe" data-act="wipe">${icon('trash')}Удалить все данные</button>`}</footer>
  </section><p class="caption">${captions[i]}</p>`;
 }
 function passwordPanel(){
