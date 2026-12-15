@@ -3607,8 +3607,7 @@ class AppL10nRu extends AppL10n {
   String get settingsCatAccount => 'Личности и аккаунт';
 
   @override
-  String get settingsCatAccountHint =>
-      'Смена, добавление, управление, анонимность';
+  String get settingsCatAccountHint => 'Профиль, устройства и восстановление';
 
   @override
   String get spaceCallsTitle => 'Для всего пространства';
@@ -3644,23 +3643,22 @@ class AppL10nRu extends AppL10n {
   String get settingsCatPrivacy => 'Приватность';
 
   @override
-  String get settingsCatPrivacyHint => 'P2P-политика, запросы подписи';
+  String get settingsCatPrivacyHint => 'Блокировка, быстрый вход и звонки';
 
   @override
   String get settingsCatChats => 'Чаты и уведомления';
 
   @override
-  String get settingsCatChatsHint =>
-      'Уведомления, фоновая доставка, размер страницы';
+  String get settingsCatChatsHint => 'Уведомления, реакции и работа в фоне';
 
   @override
   String get settingsCatData => 'Данные и хранилище';
 
   @override
-  String get settingsCatDataHint => 'Размер контейнера, компакция, файлы';
+  String get settingsCatDataHint => 'Файлы и свободное место';
 
   @override
-  String get settingsCatAppearanceHint => 'Язык, панель папок';
+  String get settingsCatAppearanceHint => 'Темы, язык и папки';
 
   @override
   String get searchHint => 'Поиск';
@@ -4652,10 +4650,23 @@ class AppL10nRu extends AppL10n {
   String get settingsConnectionHint => 'Состояние сети, поиск узлов и маршруты';
 
   @override
+  String get settingsLocalSection => 'На этом устройстве';
+
+  @override
+  String get settingsIdentitySection => 'Выбранная личность';
+
+  @override
+  String get settingsPeerPrivacy => 'Прямые соединения и подписи';
+
+  @override
+  String get settingsStorageTuning =>
+      'Напоминания об очистке и заполнение контейнера';
+
+  @override
   String get settingsAdvanced => 'Дополнительно';
 
   @override
-  String get settingsAdvancedHint => 'Сведения о сборке и отчёт для поддержки';
+  String get settingsAdvancedHint => 'Узлы, маршруты и диагностика';
 
   @override
   String get updateSectionTitle => 'Обновления';

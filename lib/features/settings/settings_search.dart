@@ -49,7 +49,7 @@ class SettingsSearchButton extends ConsumerWidget {
       l,
       ref.read(settingsSearchVisibilityProvider),
     );
-    final route = await showSearch<String>(
+    final hit = await showSearch<SettingsSearchEntry?>(
       context: context,
       // A NEW delegate each time — this is what keeps the query unpersisted.
       delegate: SettingsSearchDelegate(
@@ -58,15 +58,19 @@ class SettingsSearchButton extends ConsumerWidget {
         emptyLabel: l.searchNoResults,
       ),
     );
-    if (route == null || route.isEmpty || !context.mounted) return;
+    if (hit == null || !context.mounted) return;
     // A policy or the owner can change while the search modal is open.
     if (!app.holdsIdentity(owner)) return;
     final visible = settingsSearchCatalogue(
       l,
       ref.read(settingsSearchVisibilityProvider),
     );
-    if (!visible.any((entry) => entry.route == route)) return;
-    context.push(route);
+    if (!visible.any(
+      (entry) => entry.route == hit.route && entry.title == hit.title,
+    )) {
+      return;
+    }
+    context.push(hit.route, extra: hit.advanced ? 'settings-search' : null);
   }
 }
 
@@ -84,12 +88,14 @@ class SettingsSearchEntry {
     required this.route,
     required this.icon,
     this.synonyms = const <String>[],
+    this.advanced = false,
   });
 
   final String title;
   final String detail;
   final String route;
   final IconData icon;
+  final bool advanced;
 
   /// Everyday words for this setting in Russian, English and Spanish.
   final List<String> synonyms;
@@ -152,7 +158,9 @@ List<SettingsSearchEntry> settingsSearchCatalogue(
   return <SettingsSearchEntry>[
     SettingsSearchEntry(
       title: l.settingsCatAccount,
-      detail: l.settingsCatAccountHint,
+      detail: visibility.identityAnonymous
+          ? l.settingsCatAccount
+          : l.settingsCatAccountHint,
       route: '/settings/account',
       icon: Icons.manage_accounts_outlined,
       synonyms: const [
@@ -248,6 +256,13 @@ List<SettingsSearchEntry> settingsSearchCatalogue(
       ],
     ),
     SettingsSearchEntry(
+      title: l.settingsAnonymousRouting,
+      detail: l.settingsCatAccount,
+      route: '/settings/account',
+      icon: Icons.shield_moon_outlined,
+      synonyms: const ['onion', 'анонимность', 'anonymity', 'anonimato'],
+    ),
+    SettingsSearchEntry(
       title: l.settingsCatPrivacy,
       detail: l.settingsCatPrivacyHint,
       route: '/settings/privacy',
@@ -267,6 +282,7 @@ List<SettingsSearchEntry> settingsSearchCatalogue(
     ),
     SettingsSearchEntry(
       title: l.settingsCommunication,
+      advanced: true,
       detail: l.settingsCatPrivacy,
       route: '/settings/privacy',
       icon: Icons.link_outlined,
@@ -336,6 +352,7 @@ List<SettingsSearchEntry> settingsSearchCatalogue(
     ),
     SettingsSearchEntry(
       title: l.settingsSignaturePolicy,
+      advanced: true,
       detail: l.settingsCatPrivacy,
       route: '/settings/privacy',
       icon: Icons.draw_outlined,
@@ -353,6 +370,29 @@ List<SettingsSearchEntry> settingsSearchCatalogue(
         'solicitudes',
         'aprobar',
       ],
+    ),
+    SettingsSearchEntry(
+      title: l.quickUnlockTitle,
+      detail: l.settingsCatPrivacy,
+      route: '/settings/privacy',
+      icon: Icons.fingerprint,
+      synonyms: const [
+        'биометрия',
+        'отпечаток',
+        'графический ключ',
+        'fingerprint',
+        'biometrics',
+        'pattern',
+        'huella',
+        'biometría',
+      ],
+    ),
+    SettingsSearchEntry(
+      title: l.identityCallsTitle,
+      detail: l.settingsCatPrivacy,
+      route: '/settings/privacy',
+      icon: Icons.phone_callback_outlined,
+      synonyms: const ['звонки', 'calls', 'llamadas'],
     ),
     SettingsSearchEntry(
       title: l.settingsCatChats,
@@ -419,6 +459,7 @@ List<SettingsSearchEntry> settingsSearchCatalogue(
       ),
     SettingsSearchEntry(
       title: l.settingsChatPageSize,
+      advanced: true,
       detail: l.settingsCatChats,
       route: '/settings/chats',
       icon: Icons.format_line_spacing_outlined,
@@ -547,6 +588,27 @@ List<SettingsSearchEntry> settingsSearchCatalogue(
         'red',
         'nodos',
       ],
+    ),
+    SettingsSearchEntry(
+      title: l.peersTitle,
+      detail: l.settingsConnectionTitle,
+      route: '/peers',
+      icon: Icons.people_outline,
+      synonyms: const ['пиры', 'добавить пир', 'peers', 'pares'],
+    ),
+    SettingsSearchEntry(
+      title: l.networkNodesTitle,
+      detail: l.settingsConnectionTitle,
+      route: '/nodes',
+      icon: Icons.dns_outlined,
+      synonyms: const ['добавить узел', 'сиды', 'seeds', 'nodos'],
+    ),
+    SettingsSearchEntry(
+      title: l.networkRouteTitle,
+      detail: l.settingsConnectionTitle,
+      route: '/route',
+      icon: Icons.vpn_lock_outlined,
+      synonyms: const ['proxy', 'прокси', 'socks5', 'vpn'],
     ),
     SettingsSearchEntry(
       title: l.settingsAppearance,
@@ -745,8 +807,8 @@ const Map<String, String> _fold = {
 };
 
 /// Material's search page over the settings catalogue. Returns the chosen
-/// route to [showSearch]; navigation is the caller's job.
-class SettingsSearchDelegate extends SearchDelegate<String> {
+/// entry to [showSearch]; navigation is the caller's job.
+class SettingsSearchDelegate extends SearchDelegate<SettingsSearchEntry?> {
   SettingsSearchDelegate({
     required this.entries,
     required this.emptyLabel,
@@ -776,7 +838,7 @@ class SettingsSearchDelegate extends SearchDelegate<String> {
   Widget buildLeading(BuildContext context) => IconButton(
     tooltip: MaterialLocalizations.of(context).backButtonTooltip,
     icon: const Icon(Icons.arrow_back),
-    onPressed: () => close(context, ''),
+    onPressed: () => close(context, null),
   );
 
   @override
@@ -804,7 +866,7 @@ class SettingsSearchDelegate extends SearchDelegate<String> {
           leading: Icon(entry.icon),
           title: Text(entry.title),
           subtitle: Text(entry.detail),
-          onTap: () => close(context, entry.route),
+          onTap: () => close(context, entry),
         );
       },
     );

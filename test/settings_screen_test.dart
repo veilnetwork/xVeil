@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/managed_fs_contract.dart';
 import 'package:xveil/domain/identity.dart';
 import 'package:xveil/features/settings/settings_screen.dart';
@@ -12,6 +13,8 @@ import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/providers.dart';
 import 'package:xveil/state/storage_router_providers.dart';
+
+import 'support/fake_hv_container.dart';
 
 class _NoopNode implements NodeController {
   @override
@@ -26,8 +29,70 @@ class _NoopNode implements NodeController {
   Future<void> setEconomyMode(bool economy) async {}
 }
 
+class _TwoIdentities extends AppController {
+  @override
+  AppState build() => AppState(
+    AppPhase.ready,
+    identity: Identity(nodeId: NodeId.fromHex('ab' * 32)),
+    identities: const ['Home', 'Work'],
+    activeIdentity: 'Home',
+  );
+
+  @override
+  bool isIdentityAnonymous(String label) => false;
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+    'compact screen follows live peers and switches identities from the card',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 680));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final store = FakeHvContainer().storage();
+      await store.open(password: 'pw', createIfMissing: true);
+      final peers = StreamController<int>.broadcast();
+      addTearDown(peers.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appControllerProvider.overrideWith(_TwoIdentities.new),
+            storageProvider.overrideWithValue(store),
+            nodeControllerProvider.overrideWithValue(_NoopNode()),
+            sessionCountProvider.overrideWith((_) => peers.stream),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ru'),
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(1.3)),
+              child: child!,
+            ),
+            home: const SettingsScreen(),
+          ),
+        ),
+      );
+      final l = AppL10n.of(tester.element(find.byType(SettingsScreen)));
+      peers.add(0);
+      await tester.pumpAndSettle();
+      expect(find.text(l.networkStatusOffline), findsOneWidget);
+      peers.add(3);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(l.networkPeers(3)), findsOneWidget);
+      expect(find.text(l.settingsCatAccount), findsOneWidget);
+      await tester.tap(find.byTooltip(l.settingsSwitchIdentity));
+      await tester.pumpAndSettle();
+      expect(find.text('Work'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      await store.close();
+    },
+  );
 
   testWidgets('settings header opens accepted access warnings', (tester) async {
     await tester.pumpWidget(
@@ -93,7 +158,11 @@ void main() {
     // The node id on screen is the transport's, not one onboarding invented
     // (audit XV-06).
     final nodeId = await container.read(veilTransportProvider).nodeId();
-    // The profile card now exposes the complete ID beneath the readable name.
+    expect(find.text(nodeId.hex), findsNothing);
+    final advanced = find.byKey(const ValueKey('settings-advanced'));
+    await tester.ensureVisible(advanced);
+    await tester.tap(advanced);
+    await tester.pumpAndSettle();
     expect(find.text(nodeId.hex), findsOneWidget);
 
     // "Lock now" moved to the navigation drawer (see folder_panel_test) — the

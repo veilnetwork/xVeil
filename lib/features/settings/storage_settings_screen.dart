@@ -570,48 +570,6 @@ class _StorageSettingsScreenState extends ConsumerState<StorageSettingsScreen> {
                         ? () => _reclaimOwned(l)
                         : null,
                   ),
-                if (!ctrl.usesManagedStorage)
-                  SwitchListTile(
-                    secondary: const Icon(Icons.notifications_active_outlined),
-                    title: HelpLabel(
-                      title: l.settingsCompactOffer,
-                      help: l.settingsCompactOfferHint,
-                    ),
-                    value: _offer.enabled,
-                    onChanged: _savingOffer
-                        ? null
-                        : (v) => _saveOffer(_offer.copyWith(enabled: v)),
-                  ),
-                if (!ctrl.usesManagedStorage && _offer.enabled) ...[
-                  ListTile(
-                    leading: const Icon(Icons.schedule_outlined),
-                    title: Text(l.settingsCompactOfferPeriod),
-                    trailing: Text(
-                      l.settingsCompactOfferDays(_offer.period.inDays),
-                    ),
-                    onTap: _savingOffer ? null : () => _pickPeriod(l),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.data_usage_outlined),
-                    title: Text(l.settingsCompactOfferThreshold),
-                    trailing: Text(fmtBytes(_offer.thresholdBytes)),
-                    onTap: _savingOffer ? null : () => _pickThreshold(l),
-                  ),
-                ],
-                if (!ctrl.usesManagedStorage)
-                  SwitchListTile(
-                    secondary: const Icon(Icons.speed_outlined),
-                    title: HelpLabel(
-                      title: l.settingsStorageLeanPadding,
-                      help: l.settingsStorageLeanPaddingBody,
-                    ),
-                    subtitle: Text(l.storagePaddingBrief),
-                    value: _leanPadding,
-                    onChanged: (v) {
-                      setState(() => _leanPadding = v);
-                      ctrl.setLeanStoragePaddingEnabled(v);
-                    },
-                  ),
                 ListTile(
                   leading: const Icon(Icons.download_outlined),
                   title: Text(l.settingsFiles),
@@ -619,6 +577,57 @@ class _StorageSettingsScreenState extends ConsumerState<StorageSettingsScreen> {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => context.push('/file-settings'),
                 ),
+                if (!ctrl.usesManagedStorage)
+                  ExpansionTile(
+                    key: const ValueKey('storage-details'),
+                    leading: const Icon(Icons.tune),
+                    title: Text(l.settingsAdvanced),
+                    subtitle: Text(l.settingsStorageTuning),
+                    children: [
+                      SwitchListTile(
+                        secondary: const Icon(
+                          Icons.notifications_active_outlined,
+                        ),
+                        title: HelpLabel(
+                          title: l.settingsCompactOffer,
+                          help: l.settingsCompactOfferHint,
+                        ),
+                        value: _offer.enabled,
+                        onChanged: _savingOffer
+                            ? null
+                            : (v) => _saveOffer(_offer.copyWith(enabled: v)),
+                      ),
+                      if (_offer.enabled) ...[
+                        ListTile(
+                          leading: const Icon(Icons.schedule_outlined),
+                          title: Text(l.settingsCompactOfferPeriod),
+                          trailing: Text(
+                            l.settingsCompactOfferDays(_offer.period.inDays),
+                          ),
+                          onTap: _savingOffer ? null : () => _pickPeriod(l),
+                        ),
+                        ListTile(
+                          leading: const Icon(Icons.data_usage_outlined),
+                          title: Text(l.settingsCompactOfferThreshold),
+                          trailing: Text(fmtBytes(_offer.thresholdBytes)),
+                          onTap: _savingOffer ? null : () => _pickThreshold(l),
+                        ),
+                      ],
+                      SwitchListTile(
+                        secondary: const Icon(Icons.speed_outlined),
+                        title: HelpLabel(
+                          title: l.settingsStorageLeanPadding,
+                          help: l.settingsStorageLeanPaddingBody,
+                        ),
+                        subtitle: Text(l.storagePaddingBrief),
+                        value: _leanPadding,
+                        onChanged: (v) {
+                          setState(() => _leanPadding = v);
+                          ctrl.setLeanStoragePaddingEnabled(v);
+                        },
+                      ),
+                    ],
+                  ),
                 const WhisperModelTile(),
                 const TranslationModelsTile(),
                 // Last of the three on purpose: it governs both tiles above

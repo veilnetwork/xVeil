@@ -6191,7 +6191,7 @@ abstract class AppL10n {
   /// No description provided for @settingsCatAccountHint.
   ///
   /// In en, this message translates to:
-  /// **'Switch, add, manage, anonymity'**
+  /// **'Profile, devices and recovery'**
   String get settingsCatAccountHint;
 
   /// No description provided for @spaceCallsTitle.
@@ -6257,7 +6257,7 @@ abstract class AppL10n {
   /// No description provided for @settingsCatPrivacyHint.
   ///
   /// In en, this message translates to:
-  /// **'P2P policy, signature requests'**
+  /// **'Screen lock, quick unlock and calls'**
   String get settingsCatPrivacyHint;
 
   /// No description provided for @settingsCatChats.
@@ -6269,7 +6269,7 @@ abstract class AppL10n {
   /// No description provided for @settingsCatChatsHint.
   ///
   /// In en, this message translates to:
-  /// **'Notifications, background delivery, page size'**
+  /// **'Notifications, reactions and background activity'**
   String get settingsCatChatsHint;
 
   /// No description provided for @settingsCatData.
@@ -6281,13 +6281,13 @@ abstract class AppL10n {
   /// No description provided for @settingsCatDataHint.
   ///
   /// In en, this message translates to:
-  /// **'Container size, compaction, files'**
+  /// **'Files and free space'**
   String get settingsCatDataHint;
 
   /// No description provided for @settingsCatAppearanceHint.
   ///
   /// In en, this message translates to:
-  /// **'Language, folders panel'**
+  /// **'Themes, language and folders'**
   String get settingsCatAppearanceHint;
 
   /// No description provided for @searchHint.
@@ -8048,6 +8048,30 @@ abstract class AppL10n {
   /// **'Network status, peer discovery and routing'**
   String get settingsConnectionHint;
 
+  /// No description provided for @settingsLocalSection.
+  ///
+  /// In en, this message translates to:
+  /// **'On this device'**
+  String get settingsLocalSection;
+
+  /// No description provided for @settingsIdentitySection.
+  ///
+  /// In en, this message translates to:
+  /// **'Selected identity'**
+  String get settingsIdentitySection;
+
+  /// No description provided for @settingsPeerPrivacy.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct connections and signatures'**
+  String get settingsPeerPrivacy;
+
+  /// No description provided for @settingsStorageTuning.
+  ///
+  /// In en, this message translates to:
+  /// **'Cleanup reminders and container padding'**
+  String get settingsStorageTuning;
+
   /// No description provided for @settingsAdvanced.
   ///
   /// In en, this message translates to:
@@ -8057,7 +8081,7 @@ abstract class AppL10n {
   /// No description provided for @settingsAdvancedHint.
   ///
   /// In en, this message translates to:
-  /// **'Build details and the report for support'**
+  /// **'Nodes, routing and diagnostics'**
   String get settingsAdvancedHint;
 
   /// No description provided for @updateSectionTitle.

@@ -367,7 +367,9 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/settings/privacy',
-        builder: (_, _) => const PrivacySettingsScreen(),
+        builder: (_, state) => PrivacySettingsScreen(
+          showDetails: state.extra == 'settings-search',
+        ),
       ),
       GoRoute(
         path: '/settings/nickname',
@@ -387,7 +389,9 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/settings/chats',
-        builder: (_, _) => const ChatsSettingsScreen(),
+        builder: (_, state) => ChatsSettingsScreen(
+          showDetails: state.extra == 'settings-search',
+        ),
       ),
       GoRoute(
         path: '/settings/storage',

@@ -80,6 +80,17 @@ void main() {
     expect(setting, findsOneWidget);
   }
 
+  Future<void> expandDetails(WidgetTester tester) async {
+    final details = find.byKey(const ValueKey('storage-details'));
+    expect(
+      find.widgetWithText(SwitchListTile, l.settingsCompactOffer),
+      findsNothing,
+    );
+    await tester.ensureVisible(details);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+  }
+
   Future<void> confirm(WidgetTester tester) async {
     await tester.tap(find.text(l.settingsStorageAutoCompactConfirmAction));
     await tester.pumpAndSettle();
@@ -91,6 +102,7 @@ void main() {
       (tester) async {
         final controller = _Controller();
         await open(tester, controller);
+        await expandDetails(tester);
         final setting = find.text(
           period
               ? l.settingsCompactOfferPeriod
@@ -130,6 +142,7 @@ void main() {
   ) async {
     final controller = _Controller()..saveOffer = Completer<void>();
     await open(tester, controller);
+    await expandDetails(tester);
     final setting = find.widgetWithText(SwitchListTile, l.settingsCompactOffer);
     await tester.scrollUntilVisible(setting, 180);
     await tester.tap(setting);

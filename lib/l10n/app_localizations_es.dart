@@ -3603,7 +3603,7 @@ class AppL10nEs extends AppL10n {
   String get settingsCatAccount => 'Identidades y cuenta';
 
   @override
-  String get settingsCatAccountHint => 'Cambiar, añadir, gestionar, anonimato';
+  String get settingsCatAccountHint => 'Perfil, dispositivos y recuperación';
 
   @override
   String get spaceCallsTitle => 'Valores del espacio';
@@ -3640,24 +3640,23 @@ class AppL10nEs extends AppL10n {
   String get settingsCatPrivacy => 'Privacidad';
 
   @override
-  String get settingsCatPrivacyHint => 'Política P2P, solicitudes de firma';
+  String get settingsCatPrivacyHint => 'Bloqueo, acceso rápido y llamadas';
 
   @override
   String get settingsCatChats => 'Chats y notificaciones';
 
   @override
   String get settingsCatChatsHint =>
-      'Notificaciones, entrega en segundo plano, tamaño de página';
+      'Notificaciones, reacciones y actividad en segundo plano';
 
   @override
   String get settingsCatData => 'Datos y almacenamiento';
 
   @override
-  String get settingsCatDataHint =>
-      'Tamaño del contenedor, compactación, archivos';
+  String get settingsCatDataHint => 'Archivos y espacio libre';
 
   @override
-  String get settingsCatAppearanceHint => 'Idioma, panel de carpetas';
+  String get settingsCatAppearanceHint => 'Temas, idioma y carpetas';
 
   @override
   String get searchHint => 'Buscar';
@@ -4656,11 +4655,23 @@ class AppL10nEs extends AppL10n {
       'Estado de la red, búsqueda de nodos y rutas';
 
   @override
+  String get settingsLocalSection => 'En este dispositivo';
+
+  @override
+  String get settingsIdentitySection => 'Identidad seleccionada';
+
+  @override
+  String get settingsPeerPrivacy => 'Conexiones directas y firmas';
+
+  @override
+  String get settingsStorageTuning =>
+      'Avisos de limpieza y relleno del contenedor';
+
+  @override
   String get settingsAdvanced => 'Avanzado';
 
   @override
-  String get settingsAdvancedHint =>
-      'Detalles de la compilación y el informe para el soporte';
+  String get settingsAdvancedHint => 'Nodos, rutas y diagnóstico';
 
   @override
   String get updateSectionTitle => 'Actualizaciones';

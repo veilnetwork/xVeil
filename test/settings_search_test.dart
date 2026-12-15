@@ -311,6 +311,19 @@ void main() {
       expect(find.text('destination:/settings/appearance'), findsOneWidget);
     });
 
+    testWidgets('search opens the direct connection controls inside privacy', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_routedHost(locale: 'ru'));
+      await tester.tap(find.byType(SettingsSearchButton));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'p2p');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(ru.settingsCommunication));
+      await tester.pumpAndSettle();
+      expect(find.text('privacy:settings-search'), findsOneWidget);
+    });
+
     testWidgets('the query is not kept between opens', (tester) async {
       await tester.pumpWidget(_routedHost(locale: 'ru'));
       await tester.tap(find.byType(SettingsSearchButton));
@@ -454,6 +467,10 @@ Widget _routedHost({required String locale, bool anonymous = false}) {
           appBar: AppBar(actions: const [SettingsSearchButton()]),
           body: const SizedBox.shrink(),
         ),
+      ),
+      GoRoute(
+        path: '/settings/privacy',
+        builder: (_, state) => Scaffold(body: Text('privacy:${state.extra}')),
       ),
       for (final path in const [
         '/settings/appearance',

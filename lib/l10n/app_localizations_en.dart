@@ -3571,7 +3571,7 @@ class AppL10nEn extends AppL10n {
   String get settingsCatAccount => 'Identities & account';
 
   @override
-  String get settingsCatAccountHint => 'Switch, add, manage, anonymity';
+  String get settingsCatAccountHint => 'Profile, devices and recovery';
 
   @override
   String get spaceCallsTitle => 'Space defaults';
@@ -3607,23 +3607,23 @@ class AppL10nEn extends AppL10n {
   String get settingsCatPrivacy => 'Privacy';
 
   @override
-  String get settingsCatPrivacyHint => 'P2P policy, signature requests';
+  String get settingsCatPrivacyHint => 'Screen lock, quick unlock and calls';
 
   @override
   String get settingsCatChats => 'Chats & notifications';
 
   @override
   String get settingsCatChatsHint =>
-      'Notifications, background delivery, page size';
+      'Notifications, reactions and background activity';
 
   @override
   String get settingsCatData => 'Data & storage';
 
   @override
-  String get settingsCatDataHint => 'Container size, compaction, files';
+  String get settingsCatDataHint => 'Files and free space';
 
   @override
-  String get settingsCatAppearanceHint => 'Language, folders panel';
+  String get settingsCatAppearanceHint => 'Themes, language and folders';
 
   @override
   String get searchHint => 'Search';
@@ -4615,10 +4615,22 @@ class AppL10nEn extends AppL10n {
       'Network status, peer discovery and routing';
 
   @override
+  String get settingsLocalSection => 'On this device';
+
+  @override
+  String get settingsIdentitySection => 'Selected identity';
+
+  @override
+  String get settingsPeerPrivacy => 'Direct connections and signatures';
+
+  @override
+  String get settingsStorageTuning => 'Cleanup reminders and container padding';
+
+  @override
   String get settingsAdvanced => 'Advanced';
 
   @override
-  String get settingsAdvancedHint => 'Build details and the report for support';
+  String get settingsAdvancedHint => 'Nodes, routing and diagnostics';
 
   @override
   String get updateSectionTitle => 'Updates';

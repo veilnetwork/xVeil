@@ -36,7 +36,12 @@ String p2pPolicyLabel(AppL10n l, P2PGlobalPolicy p) => switch (p) {
 /// Settings → Privacy: cross-cutting policies about what leaves this device —
 /// direct-P2P consent and authorship-signature requests.
 class PrivacySettingsScreen extends ConsumerWidget {
-  const PrivacySettingsScreen({super.key, this.pickDirectory});
+  const PrivacySettingsScreen({
+    super.key,
+    this.showDetails = false,
+    this.pickDirectory,
+  });
+  final bool showDetails;
 
   /// Injected by tests, which have no native folder picker to show.
   final Future<String?> Function()? pickDirectory;
@@ -158,45 +163,6 @@ class PrivacySettingsScreen extends ConsumerWidget {
       body: ListView(
         children: [
           const BackupExclusionWarning(),
-          Builder(
-            builder: (_) {
-              final p2p = ref.watch(p2pPolicyProvider);
-              final anon = ref.read(p2pPolicyProvider.notifier).localAnonymous;
-              return ListTile(
-                leading: const Icon(Icons.link_outlined),
-                title: Text(l.settingsCommunication),
-                subtitle: Text(
-                  anon
-                      ? l.settingsP2PPolicyAnonymousHint
-                      : l.settingsP2PPolicyHint,
-                ),
-                trailing: Text(p2pPolicyLabel(l, p2p)),
-                onTap: () => _pickP2PPolicy(context, ref, l),
-              );
-            },
-          ),
-          // Manage the "Only selected" contact set. Shown only under that
-          // policy — for the others the per-contact override in each chat is
-          // the finer control (this screen just batches it).
-          if (ref.watch(p2pPolicyProvider) == P2PGlobalPolicy.selected)
-            ListTile(
-              leading: const Icon(Icons.checklist_outlined),
-              title: Text(l.p2pSelectedTitle),
-              subtitle: Text(l.p2pSelectedHint),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => context.push('/settings/p2p-selected'),
-            ),
-          // Author-side answer to "please sign this message" requests from
-          // peers: ask each time / sign automatically / always refuse.
-          ListTile(
-            leading: const Icon(Icons.verified_user_outlined),
-            title: Text(l.settingsSignaturePolicy),
-            subtitle: Text(l.settingsSignaturePolicyHint),
-            trailing: Text(
-              _signaturePolicyLabel(l, ref.watch(signaturePolicyProvider)),
-            ),
-            onTap: () => _pickSignaturePolicy(context, ref, l),
-          ),
           const _IncomingCallsTile(),
           const _RecommendationPrivacySwitch(),
           // The screen, not the volume: the container stays open behind the
@@ -230,6 +196,55 @@ class PrivacySettingsScreen extends ConsumerWidget {
           ),
           if (defaultTargetPlatform == TargetPlatform.android)
             const _ProtectedScreenCaptureSwitch(),
+          ExpansionTile(
+            key: const ValueKey('privacy-peer-details'),
+            initiallyExpanded: showDetails,
+            leading: const Icon(Icons.link_outlined),
+            title: Text(l.settingsPeerPrivacy),
+            children: [
+              Builder(
+                builder: (_) {
+                  final p2p = ref.watch(p2pPolicyProvider);
+                  final anon = ref
+                      .read(p2pPolicyProvider.notifier)
+                      .localAnonymous;
+                  return ListTile(
+                    leading: const Icon(Icons.link_outlined),
+                    title: Text(l.settingsCommunication),
+                    subtitle: Text(
+                      anon
+                          ? l.settingsP2PPolicyAnonymousHint
+                          : l.settingsP2PPolicyHint,
+                    ),
+                    trailing: Text(p2pPolicyLabel(l, p2p)),
+                    onTap: () => _pickP2PPolicy(context, ref, l),
+                  );
+                },
+              ),
+              // Manage the "Only selected" contact set. Shown only under that
+              // policy — for the others the per-contact override in each chat is
+              // the finer control (this screen just batches it).
+              if (ref.watch(p2pPolicyProvider) == P2PGlobalPolicy.selected)
+                ListTile(
+                  leading: const Icon(Icons.checklist_outlined),
+                  title: Text(l.p2pSelectedTitle),
+                  subtitle: Text(l.p2pSelectedHint),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => context.push('/settings/p2p-selected'),
+                ),
+              // Author-side answer to "please sign this message" requests from
+              // peers: ask each time / sign automatically / always refuse.
+              ListTile(
+                leading: const Icon(Icons.verified_user_outlined),
+                title: Text(l.settingsSignaturePolicy),
+                subtitle: Text(l.settingsSignaturePolicyHint),
+                trailing: Text(
+                  _signaturePolicyLabel(l, ref.watch(signaturePolicyProvider)),
+                ),
+                onTap: () => _pickSignaturePolicy(context, ref, l),
+              ),
+            ],
+          ),
           const Divider(),
           // Local automation API (REST API epic): off by default; a permanently
           // open port is discoverable, so the user opts in here. When on it binds

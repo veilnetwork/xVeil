@@ -21,7 +21,10 @@ class AccountSettingsScreen extends ConsumerWidget {
   /// Bottom-sheet identity switcher (master mode). Tapping an identity calls
   /// switchIdentity — a fast view re-point in all-online mode, a node swap in
   /// one-active mode. The active identity is marked and a no-op.
-  Future<void> _switchIdentity(BuildContext context, WidgetRef ref) async {
+  static Future<void> switchIdentity(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
     final state = ref.read(appControllerProvider);
     // All-online: every identity's storage is open, so we can show each one's
     // unread total — the signal for which identity to switch to.
@@ -40,96 +43,99 @@ class AccountSettingsScreen extends ConsumerWidget {
       builder: (sheet) => SafeArea(
         // StatefulBuilder so an in-place anonymity toggle re-renders the row.
         child: StatefulBuilder(
-          builder: (ctx, setSheetState) => Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final label in state.identities)
-                ListTile(
-                  leading: CircleAvatar(
-                    child: Text(label.characters.first.toUpperCase()),
-                  ),
-                  title: Text(label),
-                  subtitle: ctrl.isIdentityAnonymous(label)
-                      ? Text(
-                          l.settingsAnonymousRouting,
-                          style: TextStyle(
-                            color: Theme.of(ctx).colorScheme.primary,
+          builder: (ctx, setSheetState) => SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final label in state.identities)
+                  ListTile(
+                    leading: CircleAvatar(
+                      child: Text(label.characters.first.toUpperCase()),
+                    ),
+                    title: Text(label),
+                    subtitle: ctrl.isIdentityAnonymous(label)
+                        ? Text(
+                            l.settingsAnonymousRouting,
+                            style: TextStyle(
+                              color: Theme.of(ctx).colorScheme.primary,
+                            ),
+                          )
+                        : null,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (label == state.activeIdentity)
+                          const Icon(Icons.check)
+                        else if (unread[label] case final count?)
+                          FutureBuilder<int>(
+                            future: count,
+                            builder: (context, snapshot) {
+                              final value = snapshot.data ?? 0;
+                              return value > 0
+                                  ? Badge(label: Text('$value'))
+                                  : const SizedBox.shrink();
+                            },
                           ),
-                        )
-                      : null,
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (label == state.activeIdentity)
-                        const Icon(Icons.check)
-                      else if (unread[label] case final count?)
-                        FutureBuilder<int>(
-                          future: count,
-                          builder: (context, snapshot) {
-                            final value = snapshot.data ?? 0;
-                            return value > 0
-                                ? Badge(label: Text('$value'))
-                                : const SizedBox.shrink();
+                        IconButton(
+                          tooltip: l.settingsAnonymousRouting,
+                          icon: Icon(
+                            ctrl.isIdentityAnonymous(label)
+                                ? Icons.shield_moon
+                                : Icons.shield_moon_outlined,
+                          ),
+                          color: ctrl.isIdentityAnonymous(label)
+                              ? Theme.of(ctx).colorScheme.primary
+                              : null,
+                          onPressed: () async {
+                            final next = !ctrl.isIdentityAnonymous(label);
+                            bool ok = false;
+                            try {
+                              ok = await ctrl.setIdentityAnonymous(label, next);
+                            } catch (_) {
+                              ok = false;
+                            }
+                            // The toggle reboots the node → flips to the
+                            // preparing route → tears this modal sheet down.
+                            // Guard mounted BEFORE touching setSheetState (a
+                            // disposed StateSetter throws the _dependents red
+                            // screen — same class as the password-dialog fix).
+                            if (!ctx.mounted) return;
+                            setSheetState(() {});
+                            if (!ok) return;
+                            final appliesOnNextStart =
+                                session == null &&
+                                label != state.activeIdentity;
+                            final hint = appliesOnNextStart
+                                ? (next
+                                      ? l.settingsAnonymousEnabledHint
+                                      : l.settingsAnonymousDisabledHint)
+                                : (next
+                                      ? l.securityCenterAnonymousOn
+                                      : l.securityCenterAnonymousOff);
+                            ScaffoldMessenger.of(ctx).showSnackBar(
+                              SnackBar(content: Text('$label — $hint')),
+                            );
                           },
                         ),
-                      IconButton(
-                        tooltip: l.settingsAnonymousRouting,
-                        icon: Icon(
-                          ctrl.isIdentityAnonymous(label)
-                              ? Icons.shield_moon
-                              : Icons.shield_moon_outlined,
-                        ),
-                        color: ctrl.isIdentityAnonymous(label)
-                            ? Theme.of(ctx).colorScheme.primary
-                            : null,
-                        onPressed: () async {
-                          final next = !ctrl.isIdentityAnonymous(label);
-                          bool ok = false;
-                          try {
-                            ok = await ctrl.setIdentityAnonymous(label, next);
-                          } catch (_) {
-                            ok = false;
-                          }
-                          // The toggle reboots the node → flips to the
-                          // preparing route → tears this modal sheet down.
-                          // Guard mounted BEFORE touching setSheetState (a
-                          // disposed StateSetter throws the _dependents red
-                          // screen — same class as the password-dialog fix).
-                          if (!ctx.mounted) return;
-                          setSheetState(() {});
-                          if (!ok) return;
-                          final appliesOnNextStart =
-                              session == null && label != state.activeIdentity;
-                          final hint = appliesOnNextStart
-                              ? (next
-                                    ? l.settingsAnonymousEnabledHint
-                                    : l.settingsAnonymousDisabledHint)
-                              : (next
-                                    ? l.securityCenterAnonymousOn
-                                    : l.securityCenterAnonymousOff);
-                          ScaffoldMessenger.of(ctx).showSnackBar(
-                            SnackBar(content: Text('$label — $hint')),
-                          );
-                        },
-                      ),
-                    ],
+                      ],
+                    ),
+                    onTap: () {
+                      Navigator.of(sheet).pop();
+                      if (label != state.activeIdentity &&
+                          ctrl.holdsIdentity(lease)) {
+                        ctrl.switchIdentity(label);
+                      }
+                    },
                   ),
-                  onTap: () {
-                    Navigator.of(sheet).pop();
-                    if (label != state.activeIdentity &&
-                        ctrl.holdsIdentity(lease)) {
-                      ctrl.switchIdentity(label);
-                    }
-                  },
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Future<int> _unreadCount(Storage storage) async {
+  static Future<int> _unreadCount(Storage storage) async {
     try {
       return (await storage.loadConversations()).fold<int>(
         0,
@@ -157,7 +163,8 @@ class AccountSettingsScreen extends ConsumerWidget {
       ),
       body: ListView(
         children: [
-          if (ref.watch(appControllerProvider.select((s) => s.identity)) != null) ...[
+          if (ref.watch(appControllerProvider.select((s) => s.identity)) !=
+              null) ...[
             const EditIdentityAvatar(),
             const Divider(),
           ],
@@ -269,34 +276,13 @@ class AccountSettingsScreen extends ConsumerWidget {
               );
             },
           ),
-          // Optional background identity PoW for a single identity. This is
-          // costly for a client and unnecessary for messaging, so it starts off.
-          if (!master.$1)
-            Builder(
-              builder: (_) {
-                final ctrl = ref.read(appControllerProvider.notifier);
-                final on = ctrl.activeLazyMining;
-                return SwitchListTile(
-                  secondary: const Icon(Icons.memory_outlined),
-                  title: Text(l.settingsLazyMining),
-                  subtitle: Text(
-                    on
-                        ? l.settingsLazyMiningEnabledHint
-                        : l.settingsLazyMiningDisabledHint,
-                  ),
-                  isThreeLine: true,
-                  value: on,
-                  onChanged: (v) => ctrl.setSingleLazyMining(v),
-                );
-              },
-            ),
           if (master.$1)
             ListTile(
               leading: const Icon(Icons.switch_account_outlined),
               title: Text(l.settingsSwitchIdentity),
               subtitle: master.$2 != null ? Text(master.$2!) : null,
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => _switchIdentity(context, ref),
+              onTap: () => switchIdentity(context, ref),
             ),
           // Nickname (public @name) — SOVEREIGN identities only: a public
           // name is a linkability signal, so the entry is hidden for an
@@ -339,22 +325,54 @@ class AccountSettingsScreen extends ConsumerWidget {
               trailing: const Icon(Icons.chevron_right),
               onTap: () => context.push('/manage-identities'),
             ),
-          if (master.$1)
-            ListTile(
-              leading: const Icon(Icons.theater_comedy_outlined),
-              title: Text(l.settingsDecoyMaster),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => context.push('/decoy-master'),
+          ExpansionTile(
+            key: const ValueKey('account-details'),
+            leading: const Icon(Icons.tune),
+            title: Text(l.settingsAdvanced),
+            subtitle: Text(
+              master.$1 ? l.settingsKeepAllOnline : l.settingsLazyMining,
             ),
-          if (master.$1)
-            SwitchListTile(
-              secondary: const Icon(Icons.wifi_tethering_outlined),
-              title: Text(l.settingsKeepAllOnline),
-              subtitle: Text(l.settingsKeepAllOnlineHint),
-              isThreeLine: true,
-              value: ref.watch(keepAllOnlineProvider),
-              onChanged: (v) => ref.read(keepAllOnlineProvider.notifier).set(v),
-            ),
+            children: [
+              if (master.$1)
+                SwitchListTile(
+                  secondary: const Icon(Icons.wifi_tethering_outlined),
+                  title: Text(l.settingsKeepAllOnline),
+                  subtitle: Text(l.settingsKeepAllOnlineHint),
+                  isThreeLine: true,
+                  value: ref.watch(keepAllOnlineProvider),
+                  onChanged: (v) =>
+                      ref.read(keepAllOnlineProvider.notifier).set(v),
+                ),
+              // Optional background identity PoW for a single identity. This is
+              // costly for a client and unnecessary for messaging, so it starts off.
+              if (!master.$1)
+                Builder(
+                  builder: (_) {
+                    final ctrl = ref.read(appControllerProvider.notifier);
+                    final on = ctrl.activeLazyMining;
+                    return SwitchListTile(
+                      secondary: const Icon(Icons.memory_outlined),
+                      title: Text(l.settingsLazyMining),
+                      subtitle: Text(
+                        on
+                            ? l.settingsLazyMiningEnabledHint
+                            : l.settingsLazyMiningDisabledHint,
+                      ),
+                      isThreeLine: true,
+                      value: on,
+                      onChanged: (v) => ctrl.setSingleLazyMining(v),
+                    );
+                  },
+                ),
+              if (master.$1)
+                ListTile(
+                  leading: const Icon(Icons.theater_comedy_outlined),
+                  title: Text(l.settingsDecoyMaster),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => context.push('/decoy-master'),
+                ),
+            ],
+          ),
         ],
       ),
     );

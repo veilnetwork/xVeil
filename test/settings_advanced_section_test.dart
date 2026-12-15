@@ -28,6 +28,10 @@ const _routes = <String, String>{
   'clearRequests': '/settings/clear-requests',
   'storage': '/settings/storage',
   'appearance': '/settings/appearance',
+  'network': '/network',
+  'peers': '/peers',
+  'nodes': '/nodes',
+  'routing': '/route',
   'profiles': '/settings/profiles',
 };
 
@@ -153,6 +157,10 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(find.text(l.clearRequestsTitle), findsNothing);
+    expect(find.text(l.settingsConnectionTitle), findsOneWidget);
+    expect(find.text(l.peersTitle), findsNothing);
+    await _expand(tester, l);
     expect(find.text(l.clearRequestsTitle), findsOneWidget);
   });
 
@@ -169,6 +177,7 @@ void main() {
     // be neither.
     expect(find.byType(Badge), findsOneWidget);
     expect(find.text('2'), findsOneWidget);
+    await _expand(tester, l);
     expect(find.text(l.clearRequestsTitle), findsOneWidget);
   });
 
@@ -181,10 +190,17 @@ void main() {
       l.settingsCatAccount: _routes['account']!,
       l.settingsCatPrivacy: _routes['privacy']!,
       l.settingsCatChats: _routes['chats']!,
-      l.clearRequestsTitle: _routes['clearRequests']!,
+      l.settingsConnectionTitle: _routes['network']!,
       l.settingsCatData: _routes['storage']!,
       l.settingsAppearance: _routes['appearance']!,
     };
+    await _expand(tester, l);
+    targets.addAll({
+      l.clearRequestsTitle: _routes['clearRequests']!,
+      l.peersTitle: _routes['peers']!,
+      l.networkNodesTitle: _routes['nodes']!,
+      l.networkRouteTitle: _routes['routing']!,
+    });
     for (final entry in targets.entries) {
       await tester.tap(find.text(entry.key));
       await tester.pumpAndSettle();
