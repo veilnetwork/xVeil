@@ -3652,6 +3652,17 @@ class AppL10nRu extends AppL10n {
   String get settingsCatChatsHint => 'Уведомления, реакции и работа в фоне';
 
   @override
+  String get settingsOpenDataFolder => 'Открыть расположение файлов';
+
+  @override
+  String get settingsOpenDataFolderHint =>
+      'Папка текущего профиля xVeil на этом компьютере';
+
+  @override
+  String get settingsDataFolderError =>
+      'Не удалось открыть папку данных xVeil.';
+
+  @override
   String get settingsCatData => 'Данные и хранилище';
 
   @override

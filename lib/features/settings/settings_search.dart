@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../domain/p2p_policy.dart';
 import '../../l10n/app_localizations.dart';
+import 'data_folder_tile.dart';
 import '../../state/app_controller.dart';
 import '../../state/notifications.dart';
 import '../../state/p2p_policy_controller.dart';
@@ -520,7 +521,16 @@ List<SettingsSearchEntry> settingsSearchCatalogue(
       detail: l.settingsCatDataHint,
       route: '/settings/storage',
       icon: Icons.sd_storage_outlined,
-      synonyms: const [
+      synonyms: [
+        if (hasDesktopFolders) ...[
+          l.settingsOpenDataFolder,
+          'folder',
+          'папка',
+          'папку',
+          'carpeta',
+          'finder',
+          'проводник',
+        ],
         'storage',
         'data',
         'container',

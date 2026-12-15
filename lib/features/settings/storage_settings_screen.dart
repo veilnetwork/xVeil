@@ -15,6 +15,7 @@ import '../../domain/storage_locator.dart';
 import '../../domain/storage_protection.dart';
 import '../../domain/storage_usage.dart';
 import '../../l10n/app_localizations.dart';
+import 'data_folder_tile.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/app_controller.dart';
 import '../common/model_sharing_tile.dart';
@@ -477,6 +478,7 @@ class _StorageSettingsScreenState extends ConsumerState<StorageSettingsScreen> {
                               '${l.settingsStorageReclaimable(fmtBytes(_reclaim!.reclaimableBytes))}',
                   ),
                 ),
+                if (hasDesktopFolders) const DataFolderTile(),
                 if (_usageFailure case final failure?)
                   ListTile(
                     leading: const Icon(Icons.warning_amber_outlined),

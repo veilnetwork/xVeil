@@ -3650,6 +3650,17 @@ class AppL10nEs extends AppL10n {
       'Notificaciones, reacciones y actividad en segundo plano';
 
   @override
+  String get settingsOpenDataFolder => 'Abrir ubicación de los archivos';
+
+  @override
+  String get settingsOpenDataFolderHint =>
+      'Carpeta del perfil actual de xVeil en este equipo';
+
+  @override
+  String get settingsDataFolderError =>
+      'No se pudo abrir la carpeta de datos de xVeil.';
+
+  @override
   String get settingsCatData => 'Datos y almacenamiento';
 
   @override

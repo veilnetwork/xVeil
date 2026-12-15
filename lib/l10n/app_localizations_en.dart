@@ -3617,6 +3617,16 @@ class AppL10nEn extends AppL10n {
       'Notifications, reactions and background activity';
 
   @override
+  String get settingsOpenDataFolder => 'Open file location';
+
+  @override
+  String get settingsOpenDataFolderHint =>
+      'The current xVeil profile folder on this computer';
+
+  @override
+  String get settingsDataFolderError => 'Could not open the xVeil data folder.';
+
+  @override
   String get settingsCatData => 'Data & storage';
 
   @override

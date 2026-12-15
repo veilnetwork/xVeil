@@ -6272,6 +6272,24 @@ abstract class AppL10n {
   /// **'Notifications, reactions and background activity'**
   String get settingsCatChatsHint;
 
+  /// No description provided for @settingsOpenDataFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Open file location'**
+  String get settingsOpenDataFolder;
+
+  /// No description provided for @settingsOpenDataFolderHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The current xVeil profile folder on this computer'**
+  String get settingsOpenDataFolderHint;
+
+  /// No description provided for @settingsDataFolderError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the xVeil data folder.'**
+  String get settingsDataFolderError;
+
   /// No description provided for @settingsCatData.
   ///
   /// In en, this message translates to:
