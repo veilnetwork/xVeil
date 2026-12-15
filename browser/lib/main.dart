@@ -1,3 +1,4 @@
+import 'profile.dart';
 import 'dart:js_interop';
 import 'package:flutter/material.dart';
 
@@ -59,16 +60,18 @@ class _ConnectionState extends State<Connection> {
           'Нет свежих объявлений WSS. Проверьте сеть и ключ или укажите адрес вручную.',
         'offline' => 'Узел не ответил по WSS.',
         'invalid' => 'Проверьте имя сети или адрес вида wss://example.org/ws.',
-        _ => 'Получен ответ Veil по WSS · $host\nПодлинность узла Veil ещё не проверена.',
+        _ =>
+          'Получен ответ Veil по WSS · $host\nПодлинность узла Veil ещё не проверена.',
       };
     } catch (_) {
       result = 'Не удалось проверить соединение.';
     }
-    if (mounted)
+    if (mounted) {
       setState(() {
         busy = false;
         status = result;
       });
+    }
   }
 
   @override
@@ -124,6 +127,7 @@ class _ConnectionState extends State<Connection> {
                     padding: const EdgeInsets.only(top: 16),
                     child: Semantics(liveRegion: true, child: Text(status!)),
                   ),
+                const LocalProfile(),
               ],
             ),
           ),

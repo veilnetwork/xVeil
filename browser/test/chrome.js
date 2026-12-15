@@ -146,12 +146,44 @@ try {
     );
     assert.equal(queries, 3);
   }
+  const profile = (create, password = "sample-test-pass") =>
+    page.evaluate(
+      ([create, password]) => globalThis.profileCheck(create, password),
+      [create, password],
+    );
+  assert.equal(await profile(false), "missing");
+  const id = await profile(true);
+  assert.match(id, /^[a-f0-9]{64}$/);
+  assert.equal(await profile(true), "exists");
+  assert.equal(await profile(false, "wrong-password"), "invalid");
   await page.context().setOffline(true);
   await page.reload();
   await page.waitForSelector("flutter-view", {
     state: "attached",
     timeout: 15000,
   });
+  assert.equal(await profile(false), id);
+  await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("xveil-browser-test-v1");
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = reject;
+    });
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("vault", "readwrite");
+      const store = tx.objectStore("vault");
+      const req = store.get("identity");
+      req.onsuccess = () => {
+        const bytes = req.result;
+        bytes[bytes.length - 1] ^= 1;
+        store.put(bytes, "identity");
+      };
+      tx.oncomplete = resolve;
+      tx.onabort = reject;
+    });
+    db.close();
+  });
+  assert.equal(await profile(false), "invalid");
   assert.deepEqual(errors, []);
   console.log(
     "Chrome: Flutter WASM + protocol WASM + WSS HELLO passed",

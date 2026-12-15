@@ -1,0 +1,115 @@
+import 'dart:js_interop';
+import 'package:flutter/material.dart';
+
+@JS('profileCheck')
+external JSPromise<JSString> _check(JSBoolean create, JSString password);
+
+class LocalProfile extends StatefulWidget {
+  const LocalProfile({super.key});
+  @override
+  State<LocalProfile> createState() => _LocalProfileState();
+}
+
+class _LocalProfileState extends State<LocalProfile> {
+  final password = TextEditingController();
+  final confirmation = TextEditingController();
+  bool create = false;
+  bool busy = false;
+  String? status;
+
+  @override
+  void dispose() {
+    password.dispose();
+    confirmation.dispose();
+    super.dispose();
+  }
+
+  Future<void> run() async {
+    if (create &&
+        (password.text.runes.length < 12 ||
+            password.text != confirmation.text)) {
+      setState(
+        () => status = 'Введите одинаковый пароль длиной от 12 символов.',
+      );
+      return;
+    }
+    setState(() {
+      busy = true;
+      status = null;
+    });
+    try {
+      final result = (await _check(
+        create.toJS,
+        password.text.toJS,
+      ).toDart).toDart;
+      if (!mounted) return;
+      status = switch (result) {
+        'storage' => 'Хранилище браузера недоступно.',
+        'invalid' => 'Не удалось открыть ключ. Проверьте пароль.',
+        'exists' => 'В этом браузере уже есть ключ. Выберите «Проверить».',
+        'missing' => 'Сначала создайте тестовый ключ.',
+        _ => 'Идентификатор тестовой личности\n$result',
+      };
+    } catch (_) {
+      status = 'Не удалось выполнить проверку.';
+    } finally {
+      if (mounted) {
+        password.clear();
+        confirmation.clear();
+        setState(() => busy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+    tilePadding: EdgeInsets.zero,
+    title: const Text('Локальный ключ личности'),
+    children: [
+      const Text(
+        'Только для теста. Ключ хранится в этом браузере и исчезнет при очистке данных сайта. Он ещё не используется для входа в сеть.',
+      ),
+      const SizedBox(height: 12),
+      SegmentedButton<bool>(
+        segments: const [
+          ButtonSegment(value: false, label: Text('Проверить')),
+          ButtonSegment(value: true, label: Text('Создать')),
+        ],
+        selected: {create},
+        onSelectionChanged: busy
+            ? null
+            : (s) => setState(() {
+                create = s.single;
+                status = null;
+                password.clear();
+                confirmation.clear();
+              }),
+      ),
+      TextField(
+        controller: password,
+        obscureText: true,
+        enabled: !busy,
+        decoration: const InputDecoration(labelText: 'Тестовый пароль'),
+      ),
+      if (create)
+        TextField(
+          controller: confirmation,
+          obscureText: true,
+          enabled: !busy,
+          decoration: const InputDecoration(labelText: 'Повторите пароль'),
+        ),
+      const SizedBox(height: 12),
+      FilledButton(
+        onPressed: busy ? null : run,
+        child: Text(
+          busy
+              ? 'Подождите…'
+              : create
+              ? 'Создать ключ'
+              : 'Проверить пароль',
+        ),
+      ),
+      if (status != null) SelectableText(status!),
+    ],
+  );
+}

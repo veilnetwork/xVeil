@@ -48,3 +48,4 @@ pub fn check_hello(bytes: &[u8]) -> i32 {
         -1
     }
 }
+mod vault;

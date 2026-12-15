@@ -97,3 +97,18 @@ globalThis.checkVeil = async (name, key, manual) => {
     return "offline";
   }
 };
+
+// No key handles survive this local round-trip check.
+globalThis.profileCheck = (create, password) =>
+  new Promise((resolve) => {
+    const worker = new Worker("./profile-worker.js", { type: "module" });
+    const timer = setTimeout(() => finish("storage"), 30000);
+    function finish(result) {
+      clearTimeout(timer);
+      worker.terminate();
+      resolve(result);
+    }
+    worker.onerror = () => finish("storage");
+    worker.onmessage = ({ data }) => finish(data);
+    worker.postMessage({ create, password });
+  });
