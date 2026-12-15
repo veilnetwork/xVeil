@@ -29,6 +29,20 @@ async function open(url, pin, session) {
     const stop = () => finish(false);
     session?.signal.addEventListener("abort", stop, {once: true});
     let timer = setTimeout(stop, 8000);
+    let publicationTimer;
+    function publish() {
+      if (closed || !active || publicationTimer || !session.credential) return;
+      try {
+        ws.send(probe.publish(BigInt(Math.floor(Date.now()/1000))));
+        publicationTimer = setTimeout(() => {
+          publicationTimer = undefined;
+          probe.cancel_publication();
+          session.notify("unconfirmed");
+        }, 8000);
+      } catch {
+        stop();
+      }
+    }
     function heartbeat() {
       if (closed) return;
       if (probe.awaiting_ack() || ws.readyState !== WebSocket.OPEN) return stop();
@@ -42,6 +56,7 @@ async function open(url, pin, session) {
     function finish(ok) {
       if (closed) return;
       closed = true;
+      clearTimeout(publicationTimer);
       session?.signal.removeEventListener("abort", stop);
       if (session) session.pending.delete(stop);
       probe?.free();
@@ -71,10 +86,17 @@ async function open(url, pin, session) {
           const waiting = probe.awaiting_ack();
           const output = probe.receive(new Uint8Array(data));
           if (output.length) ws.send(output);
+          const readback = probe.take_readback();
+          if (readback !== undefined && publicationTimer) {
+            clearTimeout(publicationTimer);
+            publicationTimer = undefined;
+            session.notify(readback ? "published" : "unconfirmed");
+          }
           if (probe.confirmed()) {
             if (!session) return finish(true);
             if (!active) {
               active = session.active = true;
+              session.publish = publish;
               session.pending.delete(stop);
               for (const cancel of session.pending) cancel();
               resolve(true);
@@ -161,6 +183,7 @@ async function connect(name, key, manual, pin = "", session) {
 globalThis.checkVeil = (name, key, manual, pin) => connect(name, key, manual, pin);
 
 let current;
+globalThis.publishVeil = () => current?.publish?.();
 globalThis.stopVeil = () => {
   current?.abort();
   current = undefined;
@@ -185,11 +208,12 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential) => {
     const disconnected = () => {
       if (signal.aborted || retrying) return;
       retrying = true;
+      controller.publish = undefined;
       timer = setTimeout(attempt, delay);
       notify("retrying");
       delay = Math.min(delay * 2, 60000);
     };
-    const session = { credential, signal, disconnected, pending: new Set(), active: false };
+    const session = { credential, notify, signal, disconnected, pending: new Set(), active: false };
     let result;
     try {
       result = await connect(name, key, manual, pin, session);
@@ -202,6 +226,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential) => {
       notify("rejected");
     } else if (result === "verified") {
       delay = 1000;
+      if (credential) controller.publish = session.publish;
       notify("online");
     } else if (result === "invalid" || result === "badpin") {
       globalThis.stopVeil();
@@ -237,6 +262,7 @@ globalThis.loginVeil = (address, pin, password, notify) => {
   const controller = current = new AbortController();
   controller.onHide = () => notify("closed");
   const worker = new Worker("./profile-worker.js", {type:"module"});
+  controller.publish = () => worker.postMessage("publish");
   const deadline = setTimeout(() => finish("storage"), 30000);
   controller.signal.addEventListener("abort", () => {
     clearTimeout(deadline);
@@ -251,7 +277,7 @@ globalThis.loginVeil = (address, pin, password, notify) => {
   worker.onmessage = ({data}) => {
     if (controller.signal.aborted) return;
     clearTimeout(deadline);
-    if (data === "online" || data === "retrying") notify(data);
+    if (["online","retrying","published","unconfirmed"].includes(data)) notify(data);
     else finish(data);
   };
   worker.postMessage({password, login:{address,pin}});

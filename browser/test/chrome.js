@@ -246,18 +246,19 @@ try {
   if (negative) {
     const login = async (password) => page.evaluate(([host,pin,password]) =>
       new Promise(resolve=>globalThis.loginVeil("wss://"+host+"/ws",pin,password,state=>{
+        if (state === "online") return globalThis.publishVeil();
         globalThis.stopVeil();
         resolve(state);
       })),[host,pin,password]);
     assert.equal(await login("incorrect"),"invalid");
     assert.equal(attempt,8);
-    assert.equal(await login("sample-test-pass"),"online");
+    assert.equal(await login("sample-test-pass"),"unconfirmed");
     assert.equal(await login("sample-test-pass"),"retrying");
     assert.ok(replayed);
     assert.equal(await login("sample-test-pass"),"rejected");
     assert.ok(replayedPeer);
     assert.equal(await login("sample-test-pass"),"rejected");
-    assert.equal(await login("sample-test-pass"),"online");
+    assert.equal(await login("sample-test-pass"),"published");
     assert.deepEqual(identities,[id,id,id,id,id]);
     assert.equal(attempt,13);
     assert.ok(!confirmations.includes(11) && !confirmations.includes(12));

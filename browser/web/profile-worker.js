@@ -49,6 +49,10 @@ self.onmessage = async ({ data: { create, password, login } }) => {
       self.close();
     }
     setTimeout(expire, 3600000);
+    self.onmessage = ({ data }) => {
+      if (performance.now() >= until) return expire();
+      if (data === "publish") globalThis.publishVeil();
+    };
     globalThis.startVeil("", "", login.address, login.pin, state => {
       if (performance.now() >= until) return expire();
       postMessage(state === "invalid" ? "address" : state);

@@ -4,6 +4,11 @@ use super::{frame, greeting};
 use veil_crypto::identity::{certify_message, compute_node_id};
 use veil_proto::identity_document::{ALGO_ED25519, MAX_FRESHNESS_WINDOW_SECS};
 use veil_proto::identity_proof::{IdentityProof, session_identity_proof_challenge};
+use veil_proto::{
+    discovery::{FindValuePayload, FindValueResponse, StorePayload},
+    family::DiscoveryMsg,
+    identity_document::{DOC_SIG_CONTEXT, IdentityDocument, IdentityKey},
+};
 struct Delegation {
     proof: IdentityProof,
     now: u64,
@@ -42,6 +47,8 @@ pub struct Probe {
     pending: Vec<u8>,
     step: u16,
     awaiting: bool,
+    publication: Option<(u32, Vec<u8>)>,
+    readback: Option<bool>,
     ciphers: Option<(SessionCipher, SessionCipher)>,
 }
 #[wasm_bindgen]
@@ -70,6 +77,8 @@ impl Probe {
             pending: vec![],
             step: 0,
             awaiting: false,
+            publication: None,
+            readback: None,
             ciphers: None,
         })
     }
@@ -81,6 +90,59 @@ impl Probe {
     }
     pub fn awaiting_ack(&self) -> bool {
         self.awaiting
+    }
+    pub fn publish(&mut self, now: u64) -> Result<Vec<u8>, JsError> {
+        if !self.confirmed() || self.publication.is_some() {
+            return Err(invalid());
+        }
+        let p = &self.delegation.as_ref().ok_or_else(invalid)?.proof;
+        if now < p.key_valid_from_unix || now >= p.key_valid_until_unix {
+            return Err(invalid());
+        }
+        let mut doc = IdentityDocument {
+            node_id: p.node_id,
+            master_algo: p.master_algo,
+            master_pubkey: p.master_pubkey.clone(),
+            issued_at_unix: p.key_valid_from_unix,
+            valid_until_unix: p.key_valid_until_unix,
+            sig_key_idx: 0,
+            identity_keys: vec![IdentityKey {
+                algo: p.identity_algo,
+                pubkey: p.identity_pubkey.clone(),
+                device_id: p.device_id,
+                valid_from_unix: p.key_valid_from_unix,
+                valid_until_unix: p.key_valid_until_unix,
+                master_sig: p.master_sig.clone(),
+            }],
+            revoked_devices: vec![],
+            document_sig: vec![],
+        };
+        let mut message = DOC_SIG_CONTEXT.to_vec();
+        message.extend(doc.canonical_signing_bytes());
+        doc.document_sig = self.signer.sign(&message).to_bytes().to_vec();
+        let key = IdentityDocument::dht_key(&self.local);
+        let value = doc.encode();
+        let store = StorePayload::unsigned(key, value.clone()).encode();
+        let mut nonce = [0; 4];
+        getrandom::getrandom(&mut nonce).map_err(|_| invalid())?;
+        let mut lookup =
+            FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::FindValue as u16);
+        lookup.request_id = u32::from_be_bytes(nonce).max(1);
+        let mut output = self.seal(
+            FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::Store as u16),
+            &store,
+        )?;
+        let request_id = lookup.request_id;
+        output.extend(self.seal(lookup, &FindValuePayload { key }.encode())?);
+        self.publication = Some((request_id, value));
+        self.readback = None;
+        Ok(output)
+    }
+    pub fn cancel_publication(&mut self) {
+        self.publication = None;
+    }
+    pub fn take_readback(&mut self) -> Option<bool> {
+        self.readback.take()
     }
     pub fn ping(&mut self) -> Result<Vec<u8>, JsError> {
         if self.step != 7 || self.awaiting {
@@ -115,7 +177,20 @@ impl Probe {
                 // Invalidate the connection on any AEAD or framing failure.
                 let step = std::mem::replace(&mut self.step, u16::MAX);
                 let (_, rx) = self.ciphers.as_mut().ok_or_else(invalid)?;
-                rx.open(&body, &frame_aad(&h)).map_err(|_| invalid())?;
+                let plain = rx.open(&body, &frame_aad(&h)).map_err(|_| invalid())?;
+                if h.family == FrameFamily::Discovery as u8
+                    && h.msg_type == DiscoveryMsg::FindValueResponse as u16
+                    && self
+                        .publication
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == h.request_id)
+                {
+                    if let Some((_, expected)) = self.publication.take() {
+                        self.readback = Some(
+                            matches!(FindValueResponse::decode(&plain), Ok(FindValueResponse::Value(v)) if v == expected),
+                        );
+                    }
+                }
                 if h.family == FrameFamily::Control as u8 {
                     if h.msg_type == ControlMsg::Keepalive as u16 {
                         out.extend(self.control(ControlMsg::KeepaliveAck)?);
@@ -189,11 +264,14 @@ impl Probe {
         caps
     }
     fn control(&mut self, msg: ControlMsg) -> Result<Vec<u8>, JsError> {
-        let (tx, _) = self.ciphers.as_mut().ok_or_else(invalid)?;
-        let mut h = FrameHeader::new(FrameFamily::Control as u8, msg as u16);
+        let h = FrameHeader::new(FrameFamily::Control as u8, msg as u16);
         let mut pad = [0; 97];
         getrandom::getrandom(&mut pad).map_err(|_| invalid())?;
         let data = &pad[1..=1 + (pad[0] as usize % 96)];
+        self.seal(h, data)
+    }
+    fn seal(&mut self, mut h: FrameHeader, data: &[u8]) -> Result<Vec<u8>, JsError> {
+        let (tx, _) = self.ciphers.as_mut().ok_or_else(invalid)?;
         h.body_len = (data.len() + AEAD_OVERHEAD) as u32;
         let mut out = encode_header(&h).to_vec();
         out.extend(tx.seal(data, &frame_aad(&h)).map_err(|_| invalid())?);

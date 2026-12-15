@@ -25,6 +25,8 @@ external void loginVeil(
   JSString password,
   JSFunction callback,
 );
+@JS('publishVeil')
+external void publishVeil();
 @JS('stopVeil')
 external void stopVeil();
 
@@ -54,11 +56,13 @@ class _ConnectionState extends State<Connection> {
   final endpoint = TextEditingController();
   bool busy = false;
   bool running = false;
+  bool canPublish = false;
   void toggle([String? password]) {
     if (running) {
       stopVeil();
       setState(() {
         running = false;
+        canPublish = false;
         status = 'Соединение закрыто.';
       });
       return;
@@ -72,8 +76,18 @@ class _ConnectionState extends State<Connection> {
       if (!mounted || !running) return;
       setState(() {
         final state = value.toDart;
-        running = state == 'online' || state == 'retrying';
+        canPublish =
+            authenticated && (state == 'online' || state == 'unconfirmed');
+        running =
+            canPublish ||
+            state == 'online' ||
+            state == 'retrying' ||
+            state == 'published';
         status = switch (state) {
+          'published' =>
+            'Узел вернул точную копию подписанного документа личности.',
+          'unconfirmed' =>
+            'Узел не подтвердил публикацию. Можно повторить попытку.',
           'closed' => 'Соединение закрыто.',
           'online' =>
             authenticated
@@ -229,6 +243,22 @@ class _ConnectionState extends State<Connection> {
                     padding: const EdgeInsets.only(top: 16),
                     child: Semantics(liveRegion: true, child: Text(status!)),
                   ),
+                if (canPublish) ...[
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Документ содержит ваш постоянный ID и открытые ключи. Другие узлы смогут получить и сохранить его.',
+                  ),
+                  OutlinedButton(
+                    onPressed: () {
+                      setState(() {
+                        canPublish = false;
+                        status = 'Проверяем публикацию…';
+                      });
+                      publishVeil();
+                    },
+                    child: const Text('Опубликовать документ личности'),
+                  ),
+                ],
                 if (!running && !busy)
                   LocalProfile(onLogin: (password) => toggle(password)),
               ],
