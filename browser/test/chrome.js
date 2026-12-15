@@ -55,6 +55,9 @@ try {
   });
   const wss = new WebSocketServer({ server, path: "/ws" });
   let received = false;
+  let attempt = 0;
+  const negative = process.env.VEIL_NEGATIVE_TEST;
+  const corrupted = [];
   if (process.env.VEIL_NATIVE_TEST) {
     wss.on("connection", (ws) => {
       const upstream = new WebSocket("ws://127.0.0.1:18088/ws");
@@ -64,7 +67,27 @@ try {
         if (upstream.readyState === WebSocket.OPEN) upstream.send(data);
         else upstream.once("open", () => upstream.send(data));
       });
-      upstream.on("message", (data) => ws.send(data));
+      const corruptFrame = negative ? [-1, 3, 6, -1][attempt++] : -1;
+      let frame = 0;
+      let pending = Buffer.alloc(0);
+      upstream.on("message", (data) => {
+        pending = Buffer.concat([pending, data]);
+        while (pending.length >= 24) {
+          const end = 24 + pending.readUInt32BE(12);
+          if (pending.length < end) break;
+          const packet = pending.subarray(0, end);
+          pending = pending.subarray(end);
+          if (frame === corruptFrame) {
+            corrupted.push(frame);
+            // Change the KA signature or the AEAD tag.
+            packet[frame === 3 ? 24 + 48 : end - 1] ^= 1;
+          }
+          frame++;
+          ws.send(packet.subarray(0, 11));
+          ws.send(packet.subarray(11));
+        }
+      });
+      upstream.on("close", () => ws.close());
       ws.on("close", () => upstream.close());
     });
   } else
@@ -93,13 +116,19 @@ try {
     state: "attached",
     timeout: 15000,
   });
-  assert.equal(
-    await page.evaluate(
-      (host) => globalThis.checkVeil("testnet", "", "wss://" + host + "/ws"),
-      host,
-    ),
-    host,
+  const pin = process.env.VEIL_NATIVE_TEST ? process.env.VEIL_TEST_PIN : "";
+  if (process.env.VEIL_NATIVE_TEST) assert.match(pin, /^[a-f0-9]{64}$/);
+  const probe = (id) => page.evaluate(
+    ([host, id]) => globalThis.checkVeil("testnet", "", "wss://" + host + "/ws", id),
+    [host, id],
   );
+  if (negative) {
+    assert.equal(await probe("0".repeat(64)), "unverified");
+    assert.equal(await probe(pin), "unverified");
+    assert.equal(await probe(pin), "unverified");
+    assert.deepEqual(corrupted, [3, 6]);
+  }
+  assert.equal(await probe(pin), pin ? "verified" : host);
   assert.ok(received);
   assert.ok(
     await page.evaluate(() =>
@@ -130,6 +159,17 @@ try {
     },
   );
   await page.routeWebSocket(fixture.content, (socket) => {
+    if (negative) {
+      const relay = new WebSocket("wss://" + host + "/ws", { rejectUnauthorized: false });
+      relay.on("error", () => socket.close());
+      relay.on("message", (packet) => socket.send(packet));
+      socket.onClose(() => relay.close());
+      socket.onMessage((packet) => {
+        if (relay.readyState === WebSocket.OPEN) relay.send(packet);
+        else relay.once("open", () => relay.send(packet));
+      });
+      return;
+    }
     socket.onMessage((message) => {
       const reply = Buffer.from(message);
       reply.fill(4, 26, 58);
@@ -141,8 +181,8 @@ try {
   });
   for (let i = 0; i < 2; i++) {
     assert.equal(
-      await page.evaluate(() => globalThis.checkVeil("testnet", "ключ", "")),
-      new URL(fixture.content).host,
+      await page.evaluate((id) => globalThis.checkVeil("testnet", "ключ", "", id), negative ? pin : ""),
+      negative ? "verified" : new URL(fixture.content).host,
     );
     assert.equal(queries, 3);
   }
@@ -186,8 +226,8 @@ try {
   assert.equal(await profile(false), "invalid");
   assert.deepEqual(errors, []);
   console.log(
-    "Chrome: Flutter WASM + protocol WASM + WSS HELLO passed",
-    process.env.VEIL_NATIVE_TEST ? "native" : "split fixture",
+    "Chrome: Flutter WASM + protocol WASM + WSS passed",
+    pin ? "native handshake + encrypted keepalive" : "split fixture",
   );
 } finally {
   await browser.close();

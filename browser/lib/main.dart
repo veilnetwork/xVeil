@@ -7,6 +7,7 @@ external JSPromise<JSString> checkVeil(
   JSString name,
   JSString key,
   JSString address,
+  JSString nodeId,
 );
 
 void main() => runApp(
@@ -31,6 +32,7 @@ class Connection extends StatefulWidget {
 class _ConnectionState extends State<Connection> {
   final network = TextEditingController(text: 'testnet');
   final secret = TextEditingController();
+  final pin = TextEditingController();
   final endpoint = TextEditingController();
   bool busy = false;
   String? status;
@@ -40,6 +42,7 @@ class _ConnectionState extends State<Connection> {
     network.dispose();
     secret.dispose();
     endpoint.dispose();
+    pin.dispose();
     super.dispose();
   }
 
@@ -54,8 +57,14 @@ class _ConnectionState extends State<Connection> {
         network.text.toJS,
         secret.text.toJS,
         endpoint.text.trim().toJS,
+        pin.text.trim().toJS,
       ).toDart).toDart;
       result = switch (host) {
+        'badpin' => 'Укажите полный ID узла из 64 шестнадцатеричных символов.',
+        'verified' =>
+          'Узел подтвердил свой ID и ответил по зашифрованному каналу. Проверка завершена.',
+        'unverified' =>
+          'Проверка не прошла. Проверьте адрес и ID узла. Поддерживаются только узлы с прямой привязкой Ed25519.',
         'empty' =>
           'Нет свежих объявлений WSS. Проверьте сеть и ключ или укажите адрес вручную.',
         'offline' => 'Узел не ответил по WSS.',
@@ -111,6 +120,16 @@ class _ConnectionState extends State<Connection> {
                   decoration: const InputDecoration(
                     labelText: 'Адрес WSS вручную',
                     hintText: 'wss://example.org/ws',
+                  ),
+                ),
+                TextField(
+                  controller: pin,
+                  enabled: !busy,
+                  decoration: const InputDecoration(
+                    labelText: 'ID узла для проверки (необязательно)',
+                    helperText:
+                        'Получите ID у владельца узла. Без него проверяется только доступность.',
+                    helperMaxLines: 3,
                   ),
                 ),
                 const SizedBox(height: 16),

@@ -6,17 +6,19 @@ const relays = [
   "wss://relay.primal.net",
 ];
 let protocol;
-async function open(url) {
+async function open(url, pin) {
   protocol ??= import("./protocol/veil.js").then(async (module) => {
     await module.default();
     return module;
   });
-  const { hello, check_hello } = await protocol;
-  const request = hello();
+  const { hello, check_hello, Probe } = await protocol;
+  const probe = pin ? new Probe(pin) : null;
+  const request = probe ? probe.start() : hello();
   return new Promise((resolve) => {
     const ws = new WebSocket(url);
     const timer = setTimeout(() => finish(false), 5000);
     function finish(ok) {
+      probe?.free();
       clearTimeout(timer);
       ws.onmessage = ws.onopen = ws.onerror = ws.onclose = null;
       ws.close();
@@ -33,6 +35,16 @@ async function open(url) {
         data.byteLength > buffer.length - used
       )
         return finish(false);
+      if (probe) {
+        try {
+          const output = probe.receive(new Uint8Array(data));
+          if (output.length) ws.send(output);
+          if (probe.confirmed()) finish(true);
+        } catch {
+          finish(false);
+        }
+        return;
+      }
       buffer.set(new Uint8Array(data), used);
       used += data.byteLength;
       if (used < 24) return;
@@ -43,7 +55,8 @@ async function open(url) {
   });
 }
 
-globalThis.checkVeil = async (name, key, manual) => {
+globalThis.checkVeil = async (name, key, manual, pin = "") => {
+  if (pin && !/^[0-9a-f]{64}$/i.test(pin)) return "badpin";
   if (manual) {
     let url;
     try {
@@ -60,6 +73,7 @@ globalThis.checkVeil = async (name, key, manual) => {
       url.pathname !== "/ws"
     )
       return "invalid";
+    if (pin) return (await open(url.href, pin)) ? "verified" : "unverified";
     return (await open(url.href)) ? url.host : "offline";
   }
   let d;
@@ -74,8 +88,8 @@ globalThis.checkVeil = async (name, key, manual) => {
     const stored = JSON.parse(sessionStorage.getItem(cacheKey));
     if (Array.isArray(stored)) cache = newest(stored.slice(0, 16), d);
   } catch {}
-  if (cache.length && (await open(cache[0].content)))
-    return new URL(cache[0].content).host;
+  if (cache.length && (await open(cache[0].content, pin)))
+    return pin ? "verified" : new URL(cache[0].content).host;
   const replies = await Promise.allSettled(relays.map((r) => query(r, d)));
   const records = newest(
     [...replies.flatMap((r) => r.value ?? []), ...cache],
@@ -89,12 +103,12 @@ globalThis.checkVeil = async (name, key, manual) => {
   try {
     return await Promise.any(
       urls.map(async (url) => {
-        if (!(await open(url))) throw Error();
-        return new URL(url).host;
+        if (!(await open(url, pin))) throw Error();
+        return pin ? "verified" : new URL(url).host;
       }),
     );
   } catch {
-    return "offline";
+    return pin ? "unverified" : "offline";
   }
 };
 

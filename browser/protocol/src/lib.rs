@@ -7,6 +7,9 @@ use wasm_bindgen::prelude::*;
 pub fn hello() -> Result<Vec<u8>, JsError> {
     let mut node_id = [0; 32];
     getrandom::getrandom(&mut node_id).map_err(|_| JsError::new("random"))?;
+    greeting(node_id)
+}
+fn greeting(node_id: [u8; 32]) -> Result<Vec<u8>, JsError> {
     let payload = HelloPayload {
         ovl1_major: VERSION.into(),
         node_id,
@@ -15,12 +18,15 @@ pub fn hello() -> Result<Vec<u8>, JsError> {
         resume_nonce: None,
     }
     .encode();
-    let mut hdr = FrameHeader::new(0, 0);
+    frame(0, &payload)
+}
+fn frame(kind: u16, payload: &[u8]) -> Result<Vec<u8>, JsError> {
+    let mut hdr = FrameHeader::new(0, kind);
     let mut random = [0; 4];
     getrandom::getrandom(&mut random).map_err(|_| JsError::new("random"))?;
-    hdr.body_len = 2048 + u32::from_le_bytes(random) % 1025;
+    hdr.body_len = 2048.max(payload.len() as u32) + u32::from_le_bytes(random) % 1025;
     let mut wire = encode_header(&hdr).to_vec();
-    wire.extend_from_slice(&payload);
+    wire.extend_from_slice(payload);
     let offset = wire.len();
     wire.resize(HEADER_SIZE + hdr.body_len as usize, 0);
     getrandom::getrandom(&mut wire[offset..]).map_err(|_| JsError::new("random"))?;
@@ -48,4 +54,5 @@ pub fn check_hello(bytes: &[u8]) -> i32 {
         -1
     }
 }
+mod probe;
 mod vault;
