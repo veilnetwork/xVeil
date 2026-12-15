@@ -6632,11 +6632,11 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get devicesPairQrHint =>
-      'Scan this QR code or paste the pairing code on the new device. Use a shared local network or the internet.';
+      'Select Scan on the new device.\nScan this QR code or paste the pairing code.\nMobile data works too.';
 
   @override
   String get devicesPairLanUnavailable =>
-      'Code unavailable. Reopen this screen or link manually.';
+      'Code unavailable. Reopen this screen or select Scan.';
 
   @override
   String get devicesPairCannotReach =>
@@ -6659,7 +6659,17 @@ class AppL10nEn extends AppL10n {
   String get devicesPairCodesMatch => 'The codes on both devices match';
 
   @override
-  String get devicesPairLegacy => 'Link manually';
+  String get devicesPairTabShow => 'Show QR';
+
+  @override
+  String get devicesPairTabScan => 'Scan';
+
+  @override
+  String get devicesPairReplyHint =>
+      'After approval, scan the QR code returned by the other device or paste its code below.';
+
+  @override
+  String get devicesPairReplyScan => 'Scan reply QR code';
 
   @override
   String get devicesPairSending =>
@@ -6670,7 +6680,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get devicesPairScanHint =>
-      'On your other device open My devices → Link new device. Scan the QR code or paste the pairing code. Mobile data works too.';
+      'On your other device open\nMy devices → Link new device.\nScan the QR code or paste the pairing code.\nMobile data works too.';
 
   @override
   String get devicesPairScan => 'Scan device QR code';
@@ -6695,15 +6705,15 @@ class AppL10nEn extends AppL10n {
       'The code decrypts the recovery certificate for this one action. It is not stored.';
 
   @override
-  String get devicesTargetInvite => 'New device invite';
+  String get devicesTargetInvite => 'New device invitation';
 
   @override
   String get devicesTargetInviteHint =>
-      'Scan or paste the bootstrap invite shown by the new device';
+      'Select Show QR on the new device.\nScan its QR code or paste its invitation.';
 
   @override
   String get devicesShowMyInvite =>
-      'First, show this device invite to the existing device';
+      'On your other device open\nMy devices → Link new device.\nChoose Scan and scan this QR code or paste the copied invitation.';
 
   @override
   String get devicesPrepare => 'Prepare secure link';
@@ -6734,7 +6744,7 @@ class AppL10nEn extends AppL10n {
   String get devicesSetupSent => 'Encrypted setup sent';
 
   @override
-  String get devicesJoinToken => 'Setup code from existing device';
+  String get devicesJoinToken => 'Pairing code';
 
   @override
   String get devicesJoinTokenHint => 'Scan or paste the device setup code';

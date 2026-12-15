@@ -6682,11 +6682,11 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get devicesPairQrHint =>
-      'На новом устройстве отсканируйте этот QR-код или вставьте код привязки. Подойдёт общая локальная сеть или интернет.';
+      'На новом устройстве выберите «Сканировать».\nОтсканируйте этот QR-код или вставьте код привязки.\nПодойдёт и мобильный интернет.';
 
   @override
   String get devicesPairLanUnavailable =>
-      'Код недоступен. Откройте экран заново или свяжите устройства вручную.';
+      'Код недоступен. Откройте экран заново или выберите «Сканировать».';
 
   @override
   String get devicesPairCannotReach =>
@@ -6709,7 +6709,17 @@ class AppL10nRu extends AppL10n {
   String get devicesPairCodesMatch => 'Коды на обоих устройствах совпадают';
 
   @override
-  String get devicesPairLegacy => 'Связать вручную';
+  String get devicesPairTabShow => 'Показать QR';
+
+  @override
+  String get devicesPairTabScan => 'Сканировать';
+
+  @override
+  String get devicesPairReplyHint =>
+      'Когда другое устройство подтвердит привязку, отсканируйте его ответный QR-код или вставьте код ниже.';
+
+  @override
+  String get devicesPairReplyScan => 'Сканировать ответный QR-код';
 
   @override
   String get devicesPairSending =>
@@ -6720,7 +6730,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get devicesPairScanHint =>
-      'На другом устройстве откройте «Мои устройства» → «Связать новое устройство». Отсканируйте QR-код или вставьте код привязки. Подойдёт и мобильный интернет.';
+      'На другом устройстве откройте\n«Мои устройства» → «Связать новое устройство».\nОтсканируйте QR-код или вставьте код привязки.\nПодойдёт и мобильный интернет.';
 
   @override
   String get devicesPairScan => 'Сканировать QR-код устройства';
@@ -6745,15 +6755,15 @@ class AppL10nRu extends AppL10n {
       'Код расшифрует сертификат восстановления только для этого действия и не сохранится.';
 
   @override
-  String get devicesTargetInvite => 'Инвайт нового устройства';
+  String get devicesTargetInvite => 'Приглашение нового устройства';
 
   @override
   String get devicesTargetInviteHint =>
-      'Отсканируйте или вставьте bootstrap-инвайт с нового устройства';
+      'На новом устройстве выберите «Показать QR».\nОтсканируйте его QR-код или вставьте приглашение.';
 
   @override
   String get devicesShowMyInvite =>
-      'Сначала покажите инвайт этого устройства существующему устройству';
+      'На другом устройстве откройте\n«Мои устройства» → «Связать новое устройство».\nВыберите «Сканировать» и отсканируйте этот QR-код или вставьте скопированное приглашение.';
 
   @override
   String get devicesPrepare => 'Подготовить защищённую связку';
@@ -6784,7 +6794,7 @@ class AppL10nRu extends AppL10n {
   String get devicesSetupSent => 'Зашифрованная настройка отправлена';
 
   @override
-  String get devicesJoinToken => 'Код настройки с существующего устройства';
+  String get devicesJoinToken => 'Код привязки';
 
   @override
   String get devicesJoinTokenHint =>

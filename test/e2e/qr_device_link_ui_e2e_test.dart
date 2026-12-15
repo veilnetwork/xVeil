@@ -379,12 +379,12 @@ void main() async {
               null,
             ),
           );
-          await press(targetKey, l.devicesPairLegacy);
+          await press(targetKey, l.devicesPairTabShow);
           await press(targetKey, l.actionCopy);
           final invite = DeviceLinkInvite.parse(clipboard!);
           expect(invite.supportsOnlineFreshness, isTrue);
           expect(invite.device.nodeId, targetDevice);
-          await press(sourceKey, l.devicesPairLegacy);
+          await press(sourceKey, l.devicesPairTabScan);
           final targetInvite = within(
             sourceKey,
             find.byWidgetPredicate(

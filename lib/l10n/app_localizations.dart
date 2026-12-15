@@ -11645,13 +11645,13 @@ abstract class AppL10n {
   /// No description provided for @devicesPairQrHint.
   ///
   /// In en, this message translates to:
-  /// **'Scan this QR code or paste the pairing code on the new device. Use a shared local network or the internet.'**
+  /// **'Select Scan on the new device.\nScan this QR code or paste the pairing code.\nMobile data works too.'**
   String get devicesPairQrHint;
 
   /// No description provided for @devicesPairLanUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'Code unavailable. Reopen this screen or link manually.'**
+  /// **'Code unavailable. Reopen this screen or select Scan.'**
   String get devicesPairLanUnavailable;
 
   /// No description provided for @devicesPairCannotReach.
@@ -11684,11 +11684,29 @@ abstract class AppL10n {
   /// **'The codes on both devices match'**
   String get devicesPairCodesMatch;
 
-  /// No description provided for @devicesPairLegacy.
+  /// No description provided for @devicesPairTabShow.
   ///
   /// In en, this message translates to:
-  /// **'Link manually'**
-  String get devicesPairLegacy;
+  /// **'Show QR'**
+  String get devicesPairTabShow;
+
+  /// No description provided for @devicesPairTabScan.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan'**
+  String get devicesPairTabScan;
+
+  /// No description provided for @devicesPairReplyHint.
+  ///
+  /// In en, this message translates to:
+  /// **'After approval, scan the QR code returned by the other device or paste its code below.'**
+  String get devicesPairReplyHint;
+
+  /// No description provided for @devicesPairReplyScan.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan reply QR code'**
+  String get devicesPairReplyScan;
 
   /// No description provided for @devicesPairSending.
   ///
@@ -11705,7 +11723,7 @@ abstract class AppL10n {
   /// No description provided for @devicesPairScanHint.
   ///
   /// In en, this message translates to:
-  /// **'On your other device open My devices → Link new device. Scan the QR code or paste the pairing code. Mobile data works too.'**
+  /// **'On your other device open\nMy devices → Link new device.\nScan the QR code or paste the pairing code.\nMobile data works too.'**
   String get devicesPairScanHint;
 
   /// No description provided for @devicesPairScan.
@@ -11747,19 +11765,19 @@ abstract class AppL10n {
   /// No description provided for @devicesTargetInvite.
   ///
   /// In en, this message translates to:
-  /// **'New device invite'**
+  /// **'New device invitation'**
   String get devicesTargetInvite;
 
   /// No description provided for @devicesTargetInviteHint.
   ///
   /// In en, this message translates to:
-  /// **'Scan or paste the bootstrap invite shown by the new device'**
+  /// **'Select Show QR on the new device.\nScan its QR code or paste its invitation.'**
   String get devicesTargetInviteHint;
 
   /// No description provided for @devicesShowMyInvite.
   ///
   /// In en, this message translates to:
-  /// **'First, show this device invite to the existing device'**
+  /// **'On your other device open\nMy devices → Link new device.\nChoose Scan and scan this QR code or paste the copied invitation.'**
   String get devicesShowMyInvite;
 
   /// No description provided for @devicesPrepare.
@@ -11813,7 +11831,7 @@ abstract class AppL10n {
   /// No description provided for @devicesJoinToken.
   ///
   /// In en, this message translates to:
-  /// **'Setup code from existing device'**
+  /// **'Pairing code'**
   String get devicesJoinToken;
 
   /// No description provided for @devicesJoinTokenHint.

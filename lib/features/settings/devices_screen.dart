@@ -1616,12 +1616,51 @@ class _SourceLinkSheet extends ConsumerStatefulWidget {
   ConsumerState<_SourceLinkSheet> createState() => _SourceLinkSheetState();
 }
 
+/// The usual flow starts with the existing device showing its code.
+/// The reverse flow starts with the new device showing an invitation.
+class DevicePairingTabs extends StatelessWidget {
+  const DevicePairingTabs({
+    super.key,
+    required this.source,
+    required this.reverse,
+    required this.onChanged,
+  });
+
+  final bool source;
+  final bool reverse;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    return SegmentedButton<bool>(
+      showSelectedIcon: false,
+      expandedInsets: EdgeInsets.zero,
+      segments: [
+        for (final second in [false, true])
+          ButtonSegment(
+            value: second,
+            label: Text(
+              source != second ? l.devicesPairTabShow : l.devicesPairTabScan,
+              textAlign: TextAlign.center,
+            ),
+          ),
+      ],
+      selected: {reverse},
+      onSelectionChanged: onChanged == null
+          ? null
+          : (next) => onChanged!(next.single),
+    );
+  }
+}
+
 class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
   final _phrase = TextEditingController();
   final _targetInvite = TextEditingController();
   String? _token;
   String? _error;
   bool _busy = false;
+  bool _reverse = false;
   DevicePairingCode? _pairCode;
   DevicePairingLanServer? _pairServer;
   bool _pairUnavailable = false;
@@ -1714,6 +1753,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
       final request = jsonDecode(raw) as Map<String, dynamic>;
       final kind = request['k'];
       if (kind == 'request') {
+        if (_reverse) return jsonEncode({'k': 'rejected'});
         if (code.expired) return jsonEncode({'k': 'expired'});
         final invite = DeviceLinkInvite.parse(request['invite'] as String);
         final identity = NodeId.fromHex(request['id'] as String);
@@ -1790,7 +1830,9 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
     final raw = await Navigator.of(
       context,
     ).push<String>(MaterialPageRoute(builder: (_) => const QrScanScreen()));
-    if (raw != null && mounted) _targetInvite.text = raw;
+    if (raw != null && mounted && _reverse) {
+      setState(() => _targetInvite.text = raw);
+    }
   }
 
   Future<void> _prepare() async {
@@ -2033,24 +2075,55 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
             ),
             const SizedBox(height: 16),
             if (_token == null) ...[
-              if (_pairCode != null && _candidateIdentity == null) ...[
-                Text(l.devicesPairQrHint),
-                const SizedBox(height: 12),
-                Center(child: _linkCodeQr(context, _pairCode!.toUri(), 220)),
-                const SizedBox(height: 12),
-                Text(l.devicesPairQrExpires),
-                const SizedBox(height: 8),
-                SecretCopyButton(
-                  label: l.actionCopy,
-                  value: () => _pairCode!.toUri(),
-                  copiedMessage: l.devicesTokenCopiedClears,
+              if (_candidateIdentity == null) ...[
+                DevicePairingTabs(
+                  source: true,
+                  reverse: _reverse,
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() {
+                          _reverse = value;
+                          _error = null;
+                          _targetInvite.clear();
+                          _phrase.clear();
+                        }),
                 ),
-              ] else if (_pairUnavailable && _candidateIdentity == null) ...[
-                Text(l.devicesPairLanUnavailable),
-              ] else if (_candidateIdentity == null) ...[
-                const Center(child: CircularProgressIndicator()),
-              ],
-              if (_candidateIdentity != null) ...[
+                const SizedBox(height: 12),
+                if (_reverse) ...[
+                  Text(l.devicesTargetInviteHint),
+                  const SizedBox(height: 10),
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _scan,
+                    icon: const Icon(Icons.qr_code_scanner),
+                    label: Text(l.devicesPairScan),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _targetInvite,
+                    onChanged: (_) => setState(() {}),
+                    minLines: 1,
+                    maxLines: 3,
+                    decoration: InputDecoration(
+                      labelText: l.devicesTargetInvite,
+                    ),
+                  ),
+                ] else if (_pairCode != null) ...[
+                  Text(l.devicesPairQrHint),
+                  const SizedBox(height: 12),
+                  Center(child: _linkCodeQr(context, _pairCode!.toUri(), 220)),
+                  const SizedBox(height: 12),
+                  Text(l.devicesPairQrExpires),
+                  const SizedBox(height: 8),
+                  SecretCopyButton(
+                    label: l.actionCopy,
+                    value: () => _pairCode!.toUri(),
+                    copiedMessage: l.devicesTokenCopiedClears,
+                  ),
+                ] else if (_pairUnavailable) ...[
+                  Text(l.devicesPairLanUnavailable),
+                ] else
+                  const Center(child: CircularProgressIndicator()),
+              ] else ...[
                 Text(
                   l.devicesPairRequest(_candidateDevice!.short, _safetyCode!),
                 ),
@@ -2065,58 +2138,41 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
                             setState(() => _pairConfirmed = value ?? false),
                   title: Text(l.devicesPairCodesMatch),
                 ),
-              ] else
-                ExpansionTile(
-                  title: Text(l.devicesPairLegacy),
-                  children: [
-                    TextField(
-                      controller: _targetInvite,
-                      onChanged: (_) => setState(() {}),
-                      minLines: 1,
-                      maxLines: 3,
-                      decoration: InputDecoration(
-                        labelText: l.devicesTargetInvite,
-                        helperText: l.devicesTargetInviteHint,
-                        suffixIcon: IconButton(
-                          tooltip: l.inviteScanTooltip,
-                          icon: const Icon(Icons.qr_code_scanner),
-                          onPressed: _busy ? null : _scan,
-                        ),
-                      ),
+              ],
+              if (_candidateIdentity != null || _reverse) ...[
+                const SizedBox(height: 12),
+                if (isFileOnlyCredentialKind(widget.credentialKind))
+                  Text(l.recoveryFileOnlyRisk)
+                else
+                  TextField(
+                    controller: _phrase,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: isPasswordCredentialKind(widget.credentialKind)
+                          ? l.recoveryPasswordLabel
+                          : usesCertificate
+                          ? l.devicesRecoveryCode
+                          : l.devicesPhrase,
+                      helperText:
+                          isPasswordCredentialKind(widget.credentialKind)
+                          ? l.recoveryPasswordSaved
+                          : usesCertificate
+                          ? l.devicesRecoveryCodeHint
+                          : l.devicesPhraseHint,
                     ),
-                  ],
-                ),
-              const SizedBox(height: 12),
-              if (isFileOnlyCredentialKind(widget.credentialKind))
-                Text(l.recoveryFileOnlyRisk)
-              else
-                TextField(
-                  controller: _phrase,
-                  obscureText: true,
-                  decoration: InputDecoration(
-                    labelText: isPasswordCredentialKind(widget.credentialKind)
-                        ? l.recoveryPasswordLabel
-                        : usesCertificate
-                        ? l.devicesRecoveryCode
-                        : l.devicesPhrase,
-                    helperText: isPasswordCredentialKind(widget.credentialKind)
-                        ? l.recoveryPasswordSaved
-                        : usesCertificate
-                        ? l.devicesRecoveryCodeHint
-                        : l.devicesPhraseHint,
                   ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed:
+                      _busy ||
+                          _targetInvite.text.isEmpty ||
+                          (_candidateIdentity != null && !_pairConfirmed)
+                      ? null
+                      : _prepare,
+                  icon: const Icon(Icons.lock_outline),
+                  label: Text(l.devicesPrepare),
                 ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed:
-                    _busy ||
-                        _targetInvite.text.isEmpty ||
-                        (_candidateIdentity != null && !_pairConfirmed)
-                    ? null
-                    : _prepare,
-                icon: const Icon(Icons.lock_outline),
-                label: Text(l.devicesPrepare),
-              ),
+              ],
             ] else if (_pairingApproved) ...[
               if (_error == null) ...[
                 Text(l.devicesPairSending),
@@ -2217,6 +2273,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
   DeviceLinkToken? _pending;
   String? _error;
   bool _busy = false;
+  bool _reverse = false;
   DevicePairingCode? _pairCode;
   Timer? _pairRetry;
   Timer? _pairTroubleTimer;
@@ -2625,7 +2682,31 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
           const SizedBox(height: 12),
           if (_pending == null) ...[
             if (_pairCode == null) ...[
-              Text(l.devicesPairScanHint),
+              DevicePairingTabs(
+                source: false,
+                reverse: _reverse,
+                onChanged: _busy
+                    ? null
+                    : (value) => setState(() {
+                        _reverse = value;
+                        _token.clear();
+                        _error = null;
+                      }),
+              ),
+              const SizedBox(height: 12),
+              if (_reverse) ...[
+                Text(l.devicesShowMyInvite),
+                const SizedBox(height: 8),
+                Center(child: _linkCodeQr(context, myInvite, 170)),
+                TextButton.icon(
+                  onPressed: () =>
+                      Clipboard.setData(ClipboardData(text: myInvite)),
+                  icon: const Icon(Icons.copy),
+                  label: Text(l.actionCopy),
+                ),
+                Text(l.devicesPairReplyHint),
+              ] else
+                Text(l.devicesPairScanHint),
               if (!ref.watch(bundledSeedsChoiceProvider))
                 TextButton.icon(
                   onPressed: _busy
@@ -2643,7 +2724,9 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
               FilledButton.icon(
                 onPressed: _busy ? null : _scan,
                 icon: const Icon(Icons.qr_code_scanner),
-                label: Text(l.devicesPairScan),
+                label: Text(
+                  _reverse ? l.devicesPairReplyScan : l.devicesPairScan,
+                ),
               ),
               const SizedBox(height: 12),
               TextField(
@@ -2651,30 +2734,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
                 onChanged: (_) => setState(() {}),
                 minLines: 1,
                 maxLines: 3,
-                decoration: InputDecoration(
-                  labelText: l.devicesJoinToken,
-                  helperText: l.devicesJoinTokenHint,
-                  suffixIcon: IconButton(
-                    tooltip: l.inviteScanTooltip,
-                    icon: const Icon(Icons.qr_code_scanner),
-                    onPressed: _busy ? null : _scan,
-                  ),
-                ),
-              ),
-              const Divider(height: 28),
-              ExpansionTile(
-                title: Text(l.devicesPairLegacy),
-                children: [
-                  Text(l.devicesShowMyInvite),
-                  const SizedBox(height: 8),
-                  Center(child: _linkCodeQr(context, myInvite, 170)),
-                  TextButton.icon(
-                    onPressed: () =>
-                        Clipboard.setData(ClipboardData(text: myInvite)),
-                    icon: const Icon(Icons.copy),
-                    label: Text(l.actionCopy),
-                  ),
-                ],
+                decoration: InputDecoration(labelText: l.devicesJoinToken),
               ),
             ] else ...[
               Text(l.devicesPairWait(_pairSafetyCode!)),

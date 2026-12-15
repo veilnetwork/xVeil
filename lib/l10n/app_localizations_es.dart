@@ -6703,11 +6703,11 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get devicesPairQrHint =>
-      'Escanea este QR o pega el código en el dispositivo nuevo. Usa una red local común o Internet.';
+      'Elige Escanear en el nuevo dispositivo.\nEscanea este QR o pega el código de vinculación.\nTambién puedes usar datos móviles.';
 
   @override
   String get devicesPairLanUnavailable =>
-      'Código no disponible. Vuelve a abrir esta pantalla o vincula los dispositivos manualmente.';
+      'Código no disponible. Vuelve a abrir la pantalla o elige Escanear.';
 
   @override
   String get devicesPairCannotReach =>
@@ -6731,7 +6731,17 @@ class AppL10nEs extends AppL10n {
       'Los códigos de ambos dispositivos coinciden';
 
   @override
-  String get devicesPairLegacy => 'Vincular manualmente';
+  String get devicesPairTabShow => 'Mostrar QR';
+
+  @override
+  String get devicesPairTabScan => 'Escanear';
+
+  @override
+  String get devicesPairReplyHint =>
+      'Tras la aprobación, escanea el QR de respuesta del otro dispositivo o pega su código aquí.';
+
+  @override
+  String get devicesPairReplyScan => 'Escanear QR de respuesta';
 
   @override
   String get devicesPairSending =>
@@ -6743,7 +6753,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get devicesPairScanHint =>
-      'En el otro dispositivo abre Mis dispositivos → Vincular nuevo dispositivo. Escanea el QR o pega el código. También puedes usar datos móviles.';
+      'En el otro dispositivo abre\nMis dispositivos → Vincular nuevo dispositivo.\nEscanea el QR o pega el código.\nTambién puedes usar datos móviles.';
 
   @override
   String get devicesPairScan => 'Escanear QR del dispositivo';
@@ -6768,15 +6778,15 @@ class AppL10nEs extends AppL10n {
       'El código descifra el certificado de recuperación solo para esta acción. No se guarda.';
 
   @override
-  String get devicesTargetInvite => 'Invitación del dispositivo nuevo';
+  String get devicesTargetInvite => 'Invitación del nuevo dispositivo';
 
   @override
   String get devicesTargetInviteHint =>
-      'Escanea o pega la invitación de arranque que muestra el dispositivo nuevo';
+      'Elige Mostrar QR en el nuevo dispositivo.\nEscanea su QR o pega la invitación.';
 
   @override
   String get devicesShowMyInvite =>
-      'Primero, enséñale esta invitación al dispositivo que ya tienes';
+      'En el otro dispositivo abre\nMis dispositivos → Vincular nuevo dispositivo.\nElige Escanear y escanea este QR o pega la invitación copiada.';
 
   @override
   String get devicesPrepare => 'Preparar el enlace seguro';
@@ -6808,8 +6818,7 @@ class AppL10nEs extends AppL10n {
   String get devicesSetupSent => 'Configuración cifrada enviada';
 
   @override
-  String get devicesJoinToken =>
-      'Código de configuración del dispositivo existente';
+  String get devicesJoinToken => 'Código de vinculación';
 
   @override
   String get devicesJoinTokenHint =>
