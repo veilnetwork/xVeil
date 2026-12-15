@@ -29,7 +29,21 @@ async function open(url, pin, session) {
     const stop = () => finish(false);
     session?.signal.addEventListener("abort", stop, {once: true});
     let timer = setTimeout(stop, 8000);
-    let publicationTimer;
+    let publicationTimer, lookupTimer;
+    function find(id) {
+      if (closed || !active || lookupTimer || !session.credential) return;
+      if (!/^[0-9a-f]{64}$/i.test(id)) return session.notify("lookup:badid");
+      try {
+        ws.send(probe.find_contact(id.toLowerCase()));
+        lookupTimer = setTimeout(() => {
+          lookupTimer = undefined;
+          probe.cancel_lookup();
+          session.notify("lookup:timeout");
+        }, 8000);
+      } catch {
+        stop();
+      }
+    }
     function publish() {
       if (closed || !active || publicationTimer || !session.credential) return;
       try {
@@ -56,6 +70,7 @@ async function open(url, pin, session) {
     function finish(ok) {
       if (closed) return;
       closed = true;
+      clearTimeout(lookupTimer);
       clearTimeout(publicationTimer);
       session?.signal.removeEventListener("abort", stop);
       if (session) session.pending.delete(stop);
@@ -86,6 +101,14 @@ async function open(url, pin, session) {
           const waiting = probe.awaiting_ack();
           const output = probe.receive(new Uint8Array(data));
           if (output.length) ws.send(output);
+          if (lookupTimer) {
+            const found = probe.take_contact(BigInt(Math.floor(Date.now()/1000)));
+            if (found !== undefined) {
+              clearTimeout(lookupTimer);
+              lookupTimer = undefined;
+              session.notify("lookup:" + found);
+            }
+          }
           const readback = probe.take_readback();
           if (readback !== undefined && publicationTimer) {
             clearTimeout(publicationTimer);
@@ -97,6 +120,7 @@ async function open(url, pin, session) {
             if (!active) {
               active = session.active = true;
               session.publish = publish;
+              session.find = find;
               session.pending.delete(stop);
               for (const cancel of session.pending) cancel();
               resolve(true);
@@ -183,6 +207,7 @@ async function connect(name, key, manual, pin = "", session) {
 globalThis.checkVeil = (name, key, manual, pin) => connect(name, key, manual, pin);
 
 let current;
+globalThis.findVeil = id => current?.find?.(id);
 globalThis.publishVeil = () => current?.publish?.();
 globalThis.stopVeil = () => {
   current?.abort();
@@ -209,6 +234,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential) => {
       if (signal.aborted || retrying) return;
       retrying = true;
       controller.publish = undefined;
+      controller.find = undefined;
       timer = setTimeout(attempt, delay);
       notify("retrying");
       delay = Math.min(delay * 2, 60000);
@@ -226,7 +252,10 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential) => {
       notify("rejected");
     } else if (result === "verified") {
       delay = 1000;
-      if (credential) controller.publish = session.publish;
+      if (credential) {
+        controller.publish = session.publish;
+        controller.find = session.find;
+      }
       notify("online");
     } else if (result === "invalid" || result === "badpin") {
       globalThis.stopVeil();
@@ -263,6 +292,7 @@ globalThis.loginVeil = (address, pin, password, notify) => {
   controller.onHide = () => notify("closed");
   const worker = new Worker("./profile-worker.js", {type:"module"});
   controller.publish = () => worker.postMessage("publish");
+  controller.find = id => worker.postMessage({find:id});
   const deadline = setTimeout(() => finish("storage"), 30000);
   controller.signal.addEventListener("abort", () => {
     clearTimeout(deadline);
@@ -277,7 +307,7 @@ globalThis.loginVeil = (address, pin, password, notify) => {
   worker.onmessage = ({data}) => {
     if (controller.signal.aborted) return;
     clearTimeout(deadline);
-    if (["online","retrying","published","unconfirmed"].includes(data)) notify(data);
+    if (data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
     else finish(data);
   };
   worker.postMessage({password, login:{address,pin}});

@@ -48,6 +48,9 @@ pub struct Probe {
     step: u16,
     awaiting: bool,
     publication: Option<(u32, Vec<u8>)>,
+    lookup: Option<(u32, [u8; 32])>,
+    answer: Option<([u8; 32], Vec<u8>)>,
+    contact: Option<IdentityDocument>,
     readback: Option<bool>,
     ciphers: Option<(SessionCipher, SessionCipher)>,
 }
@@ -78,6 +81,9 @@ impl Probe {
             step: 0,
             awaiting: false,
             publication: None,
+            lookup: None,
+            answer: None,
+            contact: None,
             readback: None,
             ciphers: None,
         })
@@ -127,7 +133,7 @@ impl Probe {
         getrandom::getrandom(&mut nonce).map_err(|_| invalid())?;
         let mut lookup =
             FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::FindValue as u16);
-        lookup.request_id = u32::from_be_bytes(nonce).max(1);
+        lookup.request_id = u32::from_be_bytes(nonce) | 1;
         let mut output = self.seal(
             FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::Store as u16),
             &store,
@@ -137,6 +143,61 @@ impl Probe {
         self.publication = Some((request_id, value));
         self.readback = None;
         Ok(output)
+    }
+    pub fn find_contact(&mut self, id: &str) -> Result<Vec<u8>, JsError> {
+        if !self.confirmed() || self.delegation.is_none() || self.lookup.is_some() {
+            return Err(invalid());
+        }
+        let node = *blake3::Hash::from_hex(id)
+            .map_err(|_| invalid())?
+            .as_bytes();
+        let mut nonce = [0; 4];
+        getrandom::getrandom(&mut nonce).map_err(|_| invalid())?;
+        // Reserve odd correlation IDs for publication readbacks.
+        let mut h = FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::FindValue as u16);
+        h.request_id = (u32::from_be_bytes(nonce) & !1).max(2);
+        let key = IdentityDocument::dht_key(&node);
+        let request_id = h.request_id;
+        let wire = self.seal(h, &FindValuePayload { key }.encode())?;
+        self.contact = None;
+        self.answer = None;
+        self.lookup = Some((request_id, node));
+        Ok(wire)
+    }
+    pub fn cancel_lookup(&mut self) {
+        self.lookup = None;
+        self.answer = None;
+    }
+    pub fn take_contact(&mut self, now: u64) -> Option<String> {
+        let (node, body) = self.answer.take()?;
+        let bytes = match FindValueResponse::decode(&body) {
+            Ok(FindValueResponse::Nodes(_)) => return Some("missing".into()),
+            Ok(FindValueResponse::Value(v)) => v,
+            Err(_) => return Some("invalid".into()),
+        };
+        let Ok(doc) = IdentityDocument::decode(&bytes) else {
+            return Some("invalid".into());
+        };
+        if doc.node_id != node {
+            return Some("invalid".into());
+        }
+        if doc.master_algo != ALGO_ED25519
+            || doc.identity_keys.iter().any(|key| key.algo != ALGO_ED25519)
+        {
+            return Some("unsupported".into());
+        }
+        use veil_identity::verify::verify_identity_document;
+        match verify_identity_document(&doc, now) {
+            Ok(identity) if identity.active_identity_algo == ALGO_ED25519 => {
+                self.contact = Some(doc);
+                Some(
+                    blake3::Hash::from(identity.active_device_id)
+                        .to_hex()
+                        .to_string(),
+                )
+            }
+            _ => Some("invalid".into()),
+        }
     }
     pub fn cancel_publication(&mut self) {
         self.publication = None;
@@ -189,6 +250,14 @@ impl Probe {
                         self.readback = Some(
                             matches!(FindValueResponse::decode(&plain), Ok(FindValueResponse::Value(v)) if v == expected),
                         );
+                    }
+                }
+                if h.family == FrameFamily::Discovery as u8
+                    && h.msg_type == DiscoveryMsg::FindValueResponse as u16
+                    && self.lookup.is_some_and(|(id, _)| id == h.request_id)
+                {
+                    if let Some((_, node)) = self.lookup.take() {
+                        self.answer = Some((node, plain.to_vec()));
                     }
                 }
                 if h.family == FrameFamily::Control as u8 {

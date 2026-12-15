@@ -247,6 +247,15 @@ try {
     const login = async (password) => page.evaluate(([host,pin,password]) =>
       new Promise(resolve=>globalThis.loginVeil("wss://"+host+"/ws",pin,password,state=>{
         if (state === "online") return globalThis.publishVeil();
+        if (state === "published") {
+          globalThis.results = [];
+          return globalThis.findVeil("bad");
+        }
+        if (state.startsWith("lookup:")) {
+          const n = globalThis.results.push(state.slice(7));
+          if (n < 7) return globalThis.findVeil(n === 4 ? "0".repeat(64) : pin);
+          state = "published";
+        }
         globalThis.stopVeil();
         resolve(state);
       })),[host,pin,password]);
@@ -259,6 +268,8 @@ try {
     assert.ok(replayedPeer);
     assert.equal(await login("sample-test-pass"),"rejected");
     assert.equal(await login("sample-test-pass"),"published");
+    assert.deepEqual(await page.evaluate(()=>globalThis.results),
+      ["badid","missing","invalid","invalid","invalid","unsupported",process.env.VEIL_TEST_PIN]);
     assert.deepEqual(identities,[id,id,id,id,id]);
     assert.equal(attempt,13);
     assert.ok(!confirmations.includes(11) && !confirmations.includes(12));

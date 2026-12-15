@@ -25,6 +25,8 @@ external void loginVeil(
   JSString password,
   JSFunction callback,
 );
+@JS('findVeil')
+external void findVeil(JSString id);
 @JS('publishVeil')
 external void publishVeil();
 @JS('stopVeil')
@@ -57,10 +59,31 @@ class _ConnectionState extends State<Connection> {
   bool busy = false;
   bool running = false;
   bool canPublish = false;
+  bool signedIn = false;
+  bool searching = false;
+  String? contactResult;
+  final contact = TextEditingController();
+
+  void clearContact() {
+    signedIn = searching = false;
+    contactResult = null;
+    contact.clear();
+  }
+
+  void findContact() {
+    if (searching || !signedIn) return;
+    setState(() {
+      searching = true;
+      contactResult = null;
+    });
+    findVeil(contact.text.trim().toJS);
+  }
+
   void toggle([String? password]) {
     if (running) {
       stopVeil();
       setState(() {
+        clearContact();
         running = false;
         canPublish = false;
         status = 'Соединение закрыто.';
@@ -76,6 +99,27 @@ class _ConnectionState extends State<Connection> {
       if (!mounted || !running) return;
       setState(() {
         final state = value.toDart;
+        if (state.startsWith('lookup:')) {
+          if (!signedIn || !searching) return;
+          searching = false;
+          final result = state.substring(7);
+          contactResult = switch (result) {
+            'badid' => 'Введите полный ID из 64 шестнадцатеричных символов.',
+            'missing' => 'На этом узле нет документа. Попробуйте другой узел.',
+            'timeout' => 'Узел не ответил. Повторите поиск.',
+            'unsupported' => 'Этот тип подписи пока не поддерживается.',
+            _ when RegExp(r'^[a-f0-9]{64}$').hasMatch(result) =>
+              'Подпись проверена. ID устройства собеседника\n$result',
+            _ =>
+              'Не удалось проверить документ личности. Проверьте ID и срок действия ключа.',
+          };
+          return;
+        }
+        if (authenticated && state == 'online') {
+          signedIn = true;
+        } else if (state != 'published' && state != 'unconfirmed') {
+          clearContact();
+        }
         canPublish =
             authenticated && (state == 'online' || state == 'unconfirmed');
         running =
@@ -134,6 +178,7 @@ class _ConnectionState extends State<Connection> {
     network.dispose();
     secret.dispose();
     endpoint.dispose();
+    contact.dispose();
     pin.dispose();
     super.dispose();
   }
@@ -243,6 +288,34 @@ class _ConnectionState extends State<Connection> {
                     padding: const EdgeInsets.only(top: 16),
                     child: Semantics(liveRegion: true, child: Text(status!)),
                   ),
+                if (signedIn) ...[
+                  const Divider(height: 32),
+                  TextField(
+                    controller: contact,
+                    enabled: !searching,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    onSubmitted: (_) => findContact(),
+                    onChanged: (_) => setState(() => contactResult = null),
+                    decoration: const InputDecoration(
+                      labelText: 'ID собеседника',
+                    ),
+                  ),
+                  const Text(
+                    'Выбранный узел увидит, чей документ вы запрашиваете.',
+                  ),
+                  FilledButton.tonal(
+                    onPressed: searching ? null : findContact,
+                    child: Text(
+                      searching ? 'Ищем…' : 'Проверить ключ собеседника',
+                    ),
+                  ),
+                  if (contactResult != null)
+                    Semantics(
+                      liveRegion: true,
+                      child: SelectableText(contactResult!),
+                    ),
+                ],
                 if (canPublish) ...[
                   const SizedBox(height: 16),
                   const Text(
