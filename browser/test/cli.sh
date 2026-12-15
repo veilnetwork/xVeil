@@ -45,5 +45,12 @@ for i in 1 2 3 4 5; do
   kill -0 "$pid" || { tail -5 "$dir/node.log" >&2; exit 1; }
   grep -q admin.bind "$dir/node.log" && break
 done
-VEIL_TEST_PIN="$pin" VEIL_NATIVE_TEST=1 VEIL_CLI_TEST=1 node test/chrome.js
+export VEIL_TEST_PIN="$pin"
+if [ "${XVEIL_WEB_PAIR:-0}" = 1 ]; then
+  export PAIR_PK=$(awk '/^public_key /{gsub(/"/,"",$3);print $3}' "$dir/test.toml")
+  export PAIR_NONCE=$(awk '/^nonce /{gsub(/"/,"",$3);print $3}' "$dir/test.toml")
+  (cd ..; flutter test --no-pub -r expanded test/native/browser_pair_live_test.dart)
+else
+  VEIL_NATIVE_TEST=1 VEIL_CLI_TEST=1 node test/chrome.js
+fi
 grep -q session.open "$dir/node.log"

@@ -1,7 +1,7 @@
 import { chromium } from "playwright-core";
 import { createServer } from "node:https";
 import { createServer as local } from "node:http";
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { once } from "node:events";
@@ -307,9 +307,44 @@ try {
     assert.equal(await login("sample-test-pass"),"published");
     assert.deepEqual(await page.evaluate(()=>globalThis.results),
       ["badid","missing","invalid","invalid","invalid","unsupported","registry","certificate",process.env.VEIL_TEST_PIN]);
-    assert.deepEqual(identities,[id,id,id,id,id]);
+    assert.equal(identities.length,5);
+    assert.equal(new Set(identities).size,1);
+    assert.notEqual(identities[0],id);
     assert.equal(attempt,13);
     assert.ok(!confirmations.includes(11) && !confirmations.includes(12));
+  }
+  if (process.env.PAIR_TARGET) {
+    const target=process.env.PAIR_TARGET;
+    await page.evaluate(([host,pin])=>{
+      globalThis.events=[];
+      globalThis.loginVeil("wss://"+host+"/ws",pin,"sample-test-pass",s=>{
+        globalThis.events.push(s);
+        if(s==="online") globalThis.publishVeil();
+      });
+    },[host,pin]);
+    const wait = async event=>{
+      try { await page.waitForFunction(e=>globalThis.events.includes(e),event,{timeout:15000}); }
+      catch {throw Error("Expected "+event+"; got "+await page.evaluate(()=>globalThis.events.map(s=>s.slice(0,22))));}
+    };
+    await wait("published");
+    writeFileSync(process.env.PAIR_ID,id,{flag:"wx"});
+    await page.evaluate(t=>globalThis.findVeil(t),target);
+    await wait("chat:available");
+    const send=(action,body="")=>page.evaluate(a=>globalThis.sendVeil(...a),[target,action,body]);
+    await send("request");
+    await wait("chat:ready");
+    await send("message","Hello from Chrome");
+    await page.waitForFunction(()=>{
+      const latest=globalThis.events.findLast(e=>e.startsWith("chat:lines:"));
+      if (!latest) return false;
+      const lines=JSON.parse(latest.slice(11));
+      return lines.some(m=>m.mine && m.delivered) && lines.some(m=>!m.mine && m.b==="Hello from native");
+    },null,{timeout:25000}).catch(async e=>{
+      console.error(await page.evaluate(()=>globalThis.events.map(v=>v.startsWith("chat:lines:")?
+        JSON.parse(v.slice(11)).map(m=>[m.mine,m.delivered,m.b.length]):v.slice(0,14))));
+      throw e;
+    });
+    await page.evaluate(()=>globalThis.stopVeil());
   }
   if (negative || process.env.VEIL_CLI_TEST) {
     const other = await browser.newPage({ignoreHTTPSErrors:true});

@@ -215,10 +215,11 @@ impl Probe {
     pub fn direct_ready(&self, now: u64) -> bool {
         self.confirmed()
             && self.delegation.is_some()
-            && self
-                .contact
-                .single(now)
-                .is_some_and(|(node, _)| node != self.local)
+            && self.contact.single(now).is_some_and(|(node, _)| {
+                self.delegation
+                    .as_ref()
+                    .is_some_and(|auth| node != auth.proof.node_id)
+            })
     }
     pub fn send_direct(&mut self, target: &str, data: &[u8], now: u64) -> Result<Vec<u8>, JsError> {
         if !self.confirmed() {
@@ -388,7 +389,7 @@ impl Probe {
         direct: std::rc::Rc<crate::delivery::Direct>,
     ) -> Result<Self, JsError> {
         let mut session = Self::new(pin)?;
-        session.local = proof.node_id;
+        session.local = proof.device_id;
         session.signer = signer;
         session.delegation = Some(Delegation {
             direct,

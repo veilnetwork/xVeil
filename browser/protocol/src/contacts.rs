@@ -50,9 +50,7 @@ impl Contact {
             if doc.node_id != node {
                 return Err("invalid");
             }
-            if doc.master_algo != ALGO_ED25519
-                || doc.identity_keys.iter().any(|k| k.algo != ALGO_ED25519)
-            {
+            if !supported(doc.master_algo) || doc.identity_keys.iter().any(|k| !supported(k.algo)) {
                 return Err("unsupported");
             }
             verify_identity_document(&doc, now).map_err(|_| "invalid")?;
@@ -84,7 +82,8 @@ impl Contact {
                 .map_err(|_| "registry")?;
             let mut msg = INSTANCE_REGISTRY_SIG_CONTEXT.to_vec();
             msg.extend(reg.canonical_signing_bytes());
-            crate::probe::verify(&signer.pubkey, &msg, &reg.sig).map_err(|_| "registry")?;
+            veil_identity::verify::verify_sig_raw(signer.algo, &signer.pubkey, &msg, &reg.sig)
+                .map_err(|_| "registry")?;
             for (i, entry) in reg.instances.iter().enumerate() {
                 let key = doc
                     .identity_keys
@@ -195,4 +194,14 @@ impl Contact {
         }
         Some((doc.node_id, key))
     }
+}
+
+fn supported(algo: u8) -> bool {
+    use veil_proto::identity_document::{
+        ALGO_ED25519_FALCON512_HYBRID, ALGO_ED25519_FALCON1024_HYBRID,
+    };
+    matches!(
+        algo,
+        ALGO_ED25519 | ALGO_ED25519_FALCON512_HYBRID | ALGO_ED25519_FALCON1024_HYBRID
+    )
 }

@@ -51,9 +51,13 @@ export function conversation(peer, send, notify, saved = {}) {
       let m;
       try { m = JSON.parse(decoder.decode(bytes)); } catch { return; }
       if (typeof m?.b !== "string") return;
-      if (m.t === 1 && pending && !accepted && pending === m.cr) {
-        accepted = true;
-        notify("chat:ready");
+      if (m.t === 1 && pending && pending === m.cr) {
+        if (!accepted) {
+          accepted = true;
+          notify("chat:ready");
+        }
+        if (typeof m.fid === "string" && /^accept:[0-9a-f]{64}:/.test(m.fid) &&
+            uuid.test(m.fid.slice(72))) write({t:5,b:"",i:m.fid});
       } else if (m.t === 0 && !accepted && !invitation &&
                  typeof m.cr === "string" && uuid.test(m.cr)) {
         invitation = m.cr;
@@ -75,6 +79,9 @@ export function conversation(peer, send, notify, saved = {}) {
           show();
         }
       }
+      if (m.t === 0 && invitation && invitation === m.cr &&
+          typeof m.i === "string" && uuid.test(m.i) && m.fid === "request:"+m.i)
+        write({t:5,b:"",i:m.fid});
     },
   };
 }

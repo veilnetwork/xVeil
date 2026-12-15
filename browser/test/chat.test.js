@@ -46,3 +46,20 @@ test("inbound invitation requires explicit acceptance and a successful send", ()
   assert.ok(c.action("bob","accept"));
   assert.deepEqual(events,["chat:invite","chat:ready"]);
 });
+
+test("receipt for a native handshake is bound to the admitted request",()=>{
+  const sent=[];
+  const c=conversation("peer",(_,bytes)=>sent.push(JSON.parse(new TextDecoder().decode(bytes))),()=>{});
+  const receive=m=>c.receive(new TextEncoder().encode(JSON.stringify(m)));
+  c.action("peer","request");
+  const {cr}=sent[0], fid="accept:"+"a".repeat(64)+":"+crypto.randomUUID();
+  receive({t:1,b:"",cr:crypto.randomUUID(),fid});
+  receive({t:1,b:"",cr,fid:"request:"+cr});
+  assert.equal(sent.length,1);
+  receive({t:1,b:"",cr,fid});
+  receive({t:1,b:"",cr,fid});
+  assert.deepEqual(sent.slice(1),Array(2).fill({t:5,b:"",i:fid}));
+  const incoming=conversation("peer",(_,bytes)=>sent.push(JSON.parse(new TextDecoder().decode(bytes))),()=>{});
+  incoming.receive(new TextEncoder().encode(JSON.stringify(sent[0])));
+  assert.deepEqual(sent.at(-1),{t:5,b:"",i:sent[0].fid});
+});
