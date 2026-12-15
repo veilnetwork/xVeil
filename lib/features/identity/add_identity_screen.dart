@@ -11,6 +11,10 @@ import '../../state/storage_router_providers.dart';
 import '../../domain/storage_locator.dart';
 import '../../domain/storage_protection.dart';
 import '../common/help_label.dart';
+import '../onboarding/certificate_restore_input.dart';
+import '../../core/ids.dart';
+
+enum _Source { fresh, local, certificate }
 
 /// Form to add a new identity. On the FIRST add (single-identity mode) it also
 /// converts the current space into a master, so it asks for a master password
@@ -27,6 +31,33 @@ class _AddIdentityScreenState extends ConsumerState<AddIdentityScreen> {
   final _newPassword = TextEditingController();
   final _masterPassword = TextEditingController();
   final _currentName = TextEditingController();
+  _Source _source = _Source.fresh;
+  IdentityCertificateInput? _certificate;
+  IdentityStorageLocator _locator = const LegacyStorageLocator();
+  bool get _local => _source == _Source.local;
+  StorageProtection get _childMode => !_local
+      ? _protection
+      : switch (_locator) {
+          ManagedStorageLocator(:final protection) => protection,
+          _ => StorageProtection.hidden,
+        };
+
+  void _select(_Source source) {
+    if (_busy || source == _source) return;
+    setState(() {
+      _source = source;
+      _certificate = null;
+      _error = null;
+      _newName.clear();
+      _newPassword.clear();
+      _masterPassword.clear();
+      _protection = StorageProtection.defaultForNewIdentity;
+      _masterProtection = StorageProtection.defaultForNewIdentity;
+      _anonymous = false;
+      _autoDiscovery = kBundledSeedsDefault;
+    });
+  }
+
   bool _busy = false;
   bool _autoDiscovery = kBundledSeedsDefault;
   StorageProtection _protection = StorageProtection.defaultForNewIdentity;
@@ -58,14 +89,21 @@ class _AddIdentityScreenState extends ConsumerState<AddIdentityScreen> {
     final l = AppL10n.of(context);
     if (_busy) return;
     final routed = ref.read(profileStorageRouterProvider) != null;
-    final plainChild = routed && _protection == StorageProtection.unencrypted;
+    final plainChild = routed && _childMode == StorageProtection.unencrypted;
     final plainMaster =
         routed &&
         _effectiveMasterMode(converting) == StorageProtection.unencrypted;
+    if (_source == _Source.certificate && _certificate == null) return;
     if (_newName.text.trim().isEmpty ||
         (!plainChild && _newPassword.text.isEmpty) ||
         (!plainMaster && _masterPassword.text.isEmpty)) {
       setState(() => _error = l.addIdentityIncomplete);
+      return;
+    }
+    if (!plainChild &&
+        !plainMaster &&
+        _newPassword.text == _masterPassword.text) {
+      setState(() => _error = l.addDifferentPasswords);
       return;
     }
     setState(() {
@@ -80,7 +118,9 @@ class _AddIdentityScreenState extends ConsumerState<AddIdentityScreen> {
             masterPassword: plainMaster ? '' : _masterPassword.text,
             label: _newName.text.trim(),
             password: plainChild ? '' : _newPassword.text,
-            protection: routed ? _protection : null,
+            protection: routed ? _childMode : null,
+            existingLocator: _local ? _locator : null,
+            certificate: _certificate,
             masterProtection: routed && converting ? _masterProtection : null,
             existingLabel: converting && _currentName.text.trim().isNotEmpty
                 ? _currentName.text.trim()
@@ -101,7 +141,7 @@ class _AddIdentityScreenState extends ConsumerState<AddIdentityScreen> {
     } else {
       setState(() {
         _busy = false;
-        _error = l.addIdentityClash;
+        _error = _local ? l.manageBindError : l.addIdentityClash;
       });
     }
   }
@@ -143,164 +183,274 @@ class _AddIdentityScreenState extends ConsumerState<AddIdentityScreen> {
     final l = AppL10n.of(context);
     final converting = !ref.watch(appControllerProvider).isMaster;
     ref.watch(storageRouteRevisionProvider);
-    final routed = ref.watch(profileStorageRouterProvider) != null;
-    final plainChild = routed && _protection == StorageProtection.unencrypted;
+    final router = ref.watch(profileStorageRouterProvider);
+    final routed = router != null;
+    final plainChild = routed && _childMode == StorageProtection.unencrypted;
     final plainMaster =
         routed &&
         _effectiveMasterMode(converting) == StorageProtection.unencrypted;
 
-    return Scaffold(
-      appBar: AppBar(
-        leading: const RootedBackButton(),
-        title: Text(l.addIdentityTitle),
-      ),
-      body: Stack(
-        children: [
-          SafeArea(
-            child: ListView(
-              padding: const EdgeInsets.all(20),
-              children: [
-                Text(
-                  l.addIdentitySubtitle,
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-                const SizedBox(height: 20),
-                if (converting) ...[
-                  TextField(
-                    controller: _currentName,
-                    decoration: InputDecoration(
-                      labelText: l.addIdentityCurrentName,
-                      border: const OutlineInputBorder(),
+    return DefaultTabController(
+      length: _Source.values.length,
+      child: Scaffold(
+        appBar: AppBar(
+          leading: const RootedBackButton(),
+          title: Text(l.addIdentityTitle),
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(48),
+            child: IgnorePointer(
+              ignoring: _busy,
+              child: TabBar(
+                labelPadding: const EdgeInsets.symmetric(horizontal: 3),
+                onTap: (i) => _select(_Source.values[i]),
+                tabs: [
+                  for (final name in [
+                    l.addTabNew,
+                    l.addTabExisting,
+                    l.addTabCertificate,
+                  ])
+                    Tab(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(name),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
                 ],
-                TextField(
-                  controller: _newName,
-                  decoration: InputDecoration(
-                    labelText: l.addIdentityNewName,
-                    border: const OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                if (routed) ...[
-                  _modeChoice(l.storageNewIdentityMode, _protection, (mode) {
-                    _newPassword.clear();
-                    setState(() => _protection = mode);
-                  }),
-                  const SizedBox(height: 16),
-                  if (plainChild)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: Text(
-                        l.storageUnencryptedWarning,
+              ),
+            ),
+          ),
+        ),
+        body: Stack(
+          children: [
+            SafeArea(
+              child: ListView(
+                key: ValueKey((_source, _certificate != null)),
+                padding: const EdgeInsets.all(20),
+                children: [
+                  if (_source != _Source.certificate || _certificate != null)
+                    Text(switch (_source) {
+                      _Source.fresh => l.addIdentitySubtitle,
+                      _Source.local => l.addExistingInfo,
+                      _Source.certificate => l.onboardRestoreCertificateBody,
+                    }, style: Theme.of(context).textTheme.bodyMedium),
+                  const SizedBox(height: 20),
+                  if (_source == _Source.certificate && _certificate == null)
+                    CertificateRestoreInput(
+                      onSubmit: (bytes, secret, fromFile) {
+                        setState(
+                          () => _certificate = (
+                            bytes: bytes,
+                            secret: secret,
+                            fromFile: fromFile,
+                          ),
+                        );
+                      },
+                    )
+                  else ...[
+                    if (_certificate case final cert?)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.verified_user_outlined),
+                        title: Text(
+                          l.onboardRestoreCertificateChosen(
+                            hexOfBytes(cert.bytes.sublist(6, 10)),
+                          ),
+                        ),
+                        subtitle: Text(l.onboardRestoreCertificateAnother),
+                        onTap: _busy
+                            ? null
+                            : () => setState(() {
+                                _certificate = null;
+                                _newPassword.clear();
+                                _masterPassword.clear();
+                                _error = null;
+                              }),
+                      ),
+                    if (converting) ...[
+                      TextField(
+                        controller: _currentName,
+                        decoration: InputDecoration(
+                          labelText: l.addIdentityCurrentName,
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    TextField(
+                      controller: _newName,
+                      decoration: InputDecoration(
+                        labelText: _local
+                            ? l.addSpaceLabel
+                            : l.addIdentityNewName,
+                        border: const OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    if (_local && router != null) ...[
+                      DropdownButtonFormField<IdentityStorageLocator>(
+                        initialValue: _locator,
+                        isExpanded: true,
+                        decoration: InputDecoration(
+                          labelText: l.storageChooseIdentity,
+                          border: const OutlineInputBorder(),
+                        ),
+                        items: [
+                          DropdownMenuItem(
+                            value: const LegacyStorageLocator(),
+                            child: Text(l.storageHiddenTitle),
+                          ),
+                          for (final item in router.catalog.identities)
+                            if (item.locator != router.access &&
+                                    item.locator != router.location ||
+                                item.locator == _locator)
+                              DropdownMenuItem(
+                                value: item.locator,
+                                child: Text(
+                                  '${item.protection == StorageProtection.encrypted ? l.storageEncryptedTitle : l.storageUnencryptedTitle} · ${item.id.value.substring(0, 8)}',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                        ],
+                        onChanged: _busy
+                            ? null
+                            : (value) {
+                                if (value == null) return;
+                                _newPassword.clear();
+                                setState(() => _locator = value);
+                              },
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    if (routed && !_local) ...[
+                      _modeChoice(l.storageNewIdentityMode, _protection, (
+                        mode,
+                      ) {
+                        _newPassword.clear();
+                        setState(() => _protection = mode);
+                      }),
+                      const SizedBox(height: 16),
+                      if (plainChild)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 16),
+                          child: Text(
+                            l.storageUnencryptedWarning,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                        ),
+                    ],
+                    if (!plainChild)
+                      TextField(
+                        controller: _newPassword,
+                        obscureText: true,
+                        decoration: InputDecoration(
+                          labelText: _local
+                              ? l.manageBindPassword
+                              : l.addIdentityNewPassword,
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                    const SizedBox(height: 16),
+                    if (routed && converting) ...[
+                      _modeChoice(l.storageNewMasterMode, _masterProtection, (
+                        mode,
+                      ) {
+                        _masterPassword.clear();
+                        setState(() => _masterProtection = mode);
+                      }),
+                      const SizedBox(height: 16),
+                    ],
+                    if (plainMaster)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        child: Text(
+                          l.storagePlainMasterWarning,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ),
+                    if (!plainMaster)
+                      TextField(
+                        controller: _masterPassword,
+                        obscureText: true,
+                        decoration: InputDecoration(
+                          label: HelpLabel(
+                            title: l.addIdentityMasterPassword,
+                            help: l.addIdentityMasterHint,
+                          ),
+                          border: const OutlineInputBorder(),
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    if (!_local) ...[
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: _anonymous,
+                        onChanged: _busy
+                            ? null
+                            : (v) => setState(() => _anonymous = v),
+                        title: Text(l.addIdentityAnonymous),
+                        subtitle: Text(l.addIdentityAnonymousHint),
+                      ),
+                      NetworkDiscoveryChoice(
+                        value: _autoDiscovery,
+                        onChanged: _busy
+                            ? null
+                            : (value) => setState(() => _autoDiscovery = value),
+                      ),
+                    ],
+                    if (_error != null) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        _error!,
                         style: TextStyle(
                           color: Theme.of(context).colorScheme.error,
                         ),
                       ),
-                    ),
-                ],
-                if (!plainChild)
-                  TextField(
-                    controller: _newPassword,
-                    obscureText: true,
-                    decoration: InputDecoration(
-                      labelText: l.addIdentityNewPassword,
-                      border: const OutlineInputBorder(),
-                    ),
-                  ),
-                const SizedBox(height: 16),
-                if (routed && converting) ...[
-                  _modeChoice(l.storageNewMasterMode, _masterProtection, (
-                    mode,
-                  ) {
-                    _masterPassword.clear();
-                    setState(() => _masterProtection = mode);
-                  }),
-                  const SizedBox(height: 16),
-                ],
-                if (plainMaster)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: Text(
-                      l.storagePlainMasterWarning,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
+                    ],
+                    const SizedBox(height: 24),
+                    FilledButton(
+                      onPressed: _busy ? null : () => _submit(converting),
+                      child: Text(
+                        _source == _Source.fresh
+                            ? l.addIdentityCreate
+                            : l.addSpaceAttach,
                       ),
                     ),
-                  ),
-                if (!plainMaster)
-                  TextField(
-                    controller: _masterPassword,
-                    obscureText: true,
-                    decoration: InputDecoration(
-                      label: HelpLabel(
-                        title: l.addIdentityMasterPassword,
-                        help: l.addIdentityMasterHint,
-                      ),
-                      border: const OutlineInputBorder(),
-                    ),
-                  ),
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: _anonymous,
-                  onChanged: _busy
-                      ? null
-                      : (v) => setState(() => _anonymous = v),
-                  title: Text(l.addIdentityAnonymous),
-                  subtitle: Text(l.addIdentityAnonymousHint),
-                ),
-                NetworkDiscoveryChoice(
-                  value: _autoDiscovery,
-                  onChanged: _busy
-                      ? null
-                      : (value) => setState(() => _autoDiscovery = value),
-                ),
-                if (_error != null) ...[
-                  const SizedBox(height: 16),
-                  Text(
-                    _error!,
-                    style: TextStyle(
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                  ),
+                  ],
                 ],
-                const SizedBox(height: 24),
-                FilledButton(
-                  onPressed: _busy ? null : () => _submit(converting),
-                  child: Text(l.addIdentityCreate),
-                ),
-              ],
+              ),
             ),
-          ),
-          // Argon2 container opens block the platform thread for a moment; show
-          // an intentional "working" overlay so it doesn't read as a freeze.
-          if (_busy)
-            Positioned.fill(
-              child: ColoredBox(
-                color: Colors.black54,
-                child: Center(
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const CircularProgressIndicator(),
-                          const SizedBox(height: 16),
-                          Text(
-                            l.addIdentityWorking,
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
+            // Argon2 container opens block the platform thread for a moment; show
+            // an intentional "working" overlay so it doesn't read as a freeze.
+            if (_busy)
+              Positioned.fill(
+                child: ColoredBox(
+                  color: Colors.black54,
+                  child: Center(
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 16),
+                            Text(
+                              l.addIdentityWorking,
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }

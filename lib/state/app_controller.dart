@@ -23,6 +23,7 @@ import 'package:uuid/uuid.dart';
 
 import '../data/node/sovereign_identity_material.dart'
     show
+        isRecoveryCertificate,
         kRecoveryCertificateSavedSetting,
         kSovereignBundleSetting,
         SovereignRestoreRefused,
@@ -101,6 +102,8 @@ import 'translation_model_controller.dart';
 import 'whisper_model_controller.dart';
 import 'profile_model_work.dart';
 import 'package:xveil/core/log.dart';
+
+typedef IdentityCertificateInput = ({Uint8List bytes, String secret, bool fromFile});
 
 /// Top-level lifecycle of the app, used by the router to gate screens.
 enum AppPhase {
@@ -5609,6 +5612,180 @@ class AppController extends Notifier<AppState> {
     );
   }
 
+  Future<RosterEntry?> _readBindableIdentity(
+    _IdentityEdit edit,
+    Storage storage,
+    String label,
+    IdentityStorageLocator locator,
+  ) async {
+    if (await edit.step(storage.loadProfile) == null ||
+        await edit.step(storage.loadRoster) != null ||
+        identitySetupIsPending(
+          await edit.step(
+            () => storage.getSetting(kPendingIdentitySetupSetting),
+          ),
+        ) ||
+        masterSetupIsPending(
+          await edit.step(() => storage.getSetting(kPendingMasterSetupSetting)),
+        ) ||
+        (await edit.step(
+              () => storage.getSetting(kPendingIdentityErase),
+            ))?.isNotEmpty ==
+            true) {
+      return null;
+    }
+    final anonymous = await edit.step(
+      () => storage.getSetting(_kAnonymousSetting),
+    );
+    if (anonymous != null && anonymous != 'true' && anonymous != 'false') {
+      return null;
+    }
+    return RosterEntry(
+      label: label,
+      storageLocator: locator,
+      anonymous: anonymous == 'true',
+      spaceKeys: await edit.step(storage.exportSpaceKeys),
+    );
+  }
+
+  /// Verify a local space without ever creating it or rewriting its profile.
+  Future<RosterEntry?> _existingChild(
+    _IdentityEdit edit,
+    IdentityStorageLocator locator,
+    String password,
+    String label,
+  ) async {
+    final store = await _storageForIdentityEdit(locator, edit);
+    if (!await edit.step(() => store.open(password: password))) return null;
+    final row = await _readBindableIdentity(edit, store, label, locator);
+    await edit.step(store.close);
+    return row;
+  }
+
+  Future<bool> _rejectBinding(
+    _IdentityEdit edit,
+    IdentityStorageLocator source,
+    Uint8List? keys,
+  ) async {
+    if (keys != null && _pendingRoster == null) {
+      final original = await _storageForIdentityEdit(source, edit);
+      if (await edit.step(() => original.openWithKeys(keys))) {
+        final profile = await edit.step(original.loadProfile);
+        if (profile != null) {
+          edit.viewReadable = true;
+          await edit.step(() => _enterSession(profile));
+          return false;
+        }
+      }
+    }
+    await _recoverToActive(edit: edit);
+    return false;
+  }
+
+  /// Provision before publishing membership. All-online sessions start several
+  /// nodes at once, so a process-wide "next boot" secret could go to a sibling.
+  Future<void> _restoreChild(
+    _IdentityEdit edit,
+    Storage storage,
+    IdentityStorageLocator locator,
+    Uint8List keys,
+    String label,
+    IdentityCertificateInput cert,
+    bool anonymous,
+    bool? discovery,
+  ) async {
+    final boot = ref.read(deniableBootProvider);
+    if (boot?.runtimeDir == null ||
+        storage is! StorageInitializationSource ||
+        !await edit.step(
+          () =>
+              (storage as StorageInitializationSource).initializationIsBlank(),
+        )) {
+      throw const IdentitySetupFailure(IdentitySetupFailureKind.conflict);
+    }
+    final intent = IdentitySetupIntent.create(
+      root: locator,
+      keys: keys,
+      mode: StorageMode.hiddenSpace,
+      persistLegacyMode: false,
+      displayName: label,
+      phrase: cert.secret,
+      restoring: true,
+      certificateOffered: true,
+      certificateSaved: cert.fromFile,
+      credential: cert.bytes,
+    );
+    try {
+      await edit.step(
+        () => IdentitySetupJournal.save(storage, intent, edit.check),
+      );
+      await edit.step(
+        () => storage.saveProfile(UserProfile(displayName: label)),
+      );
+      await edit.step(
+        () => storage.storeFile(
+          kSovereignBundleSetting,
+          cert.bytes,
+          name: 'sovereign-credential',
+        ),
+      );
+      if (cert.fromFile) {
+        await edit.step(
+          () => storage.putSetting(kRecoveryCertificateSavedSetting, '1'),
+        );
+      }
+      await edit.step(
+        () => storage.putSetting(_kAnonymousSetting, anonymous.toString()),
+      );
+      if (discovery != null) {
+        await edit.step(
+          () =>
+              storage.putSetting(kBundledSeedsSettingKey, discovery.toString()),
+        );
+      }
+      await edit.step(
+        () => storage.putSetting(kPendingIdentitySetupSetting, '2'),
+      );
+      await edit.step(
+        () => IdentitySetupJournal.validate(
+          storage,
+          intent,
+          locator,
+          keys,
+          edit.check,
+          payloadComplete: true,
+        ),
+      );
+      await edit.step(
+        () => RealVeilStack.ensureNodeConfig(
+          storage,
+          identityPhrase: cert.secret,
+          restoringIdentity: true,
+        ),
+      );
+      final material = await edit.step(
+        () => RealVeilStack.ensureSovereignIdentity(
+          storage,
+          stagingBase: boot!.runtimeDir!,
+          identityPhrase: cert.secret,
+          restoringIdentity: true,
+        ),
+      );
+      if (material == null) {
+        throw const IdentitySetupFailure(IdentitySetupFailureKind.unavailable);
+      }
+      for (final bytes in material.values) {
+        wipeSecretBytes(bytes);
+      }
+      await edit.step(
+        () => storage.putSetting(kPendingIdentitySetupSetting, '0'),
+      );
+      await edit.step(() => IdentitySetupJournal.cleanup(storage, edit.check));
+    } finally {
+      intent.destroy();
+    }
+  }
+
   /// Bind an EXISTING identity (proven by [identityPassword]) into this master
   /// under [label]. Opens the identity by its own password to read its keys,
   /// then appends them to the master's roster — so the SAME identity space can
@@ -5657,27 +5834,13 @@ class AppController extends Notifier<AppState> {
         await edit.step(() => _recoverToActive(edit: edit));
         return false;
       }
-      // Only a PLAIN identity can be bound — a roster-bearing space is a master.
-      // A DAMAGED identity record throws out of here into the catch below, which
-      // aborts with no side effects (audit XV-13). That is the point: it used to
-      // read as `null`, i.e. "not an identity space", and binding proceeded on a
-      // space nobody could read.
-      final isPlainIdentity =
-          await edit.step(() => storage.loadProfile()) != null &&
-          await edit.step(() => storage.loadRoster()) == null &&
-          !identitySetupIsPending(
-            await edit.step(
-              () => storage.getSetting(kPendingIdentitySetupSetting),
-            ),
-          ) &&
-          !masterSetupIsPending(
-            await edit.step(
-              () => storage.getSetting(kPendingMasterSetupSetting),
-            ),
-          );
-      final keys = isPlainIdentity
-          ? await edit.step(() => storage.exportSpaceKeys())
-          : null;
+      final candidate = await _readBindableIdentity(
+        edit,
+        storage,
+        label,
+        identityStorageLocator,
+      );
+      final keys = candidate?.spaceKeys;
       await edit.step(() => storage.close());
       if (keys == null) {
         await edit.step(() => _recoverToActive(edit: edit));
@@ -5698,14 +5861,7 @@ class AppController extends Notifier<AppState> {
         await edit.step(() => _recoverToActive(edit: edit));
         return false;
       }
-      final updated = [
-        ...onDisk,
-        RosterEntry(
-          label: label,
-          spaceKeys: keys,
-          storageLocator: identityStorageLocator,
-        ),
-      ];
+      final updated = [...onDisk, candidate!];
       await edit.step(() => storage.saveRoster(updated));
       await edit.step(() => storage.close());
       // The identity just bound now shares its container with this master and
@@ -5764,11 +5920,27 @@ class AppController extends Notifier<AppState> {
     bool? autoDiscovery,
     StorageProtection? protection,
     StorageProtection? masterProtection,
+    IdentityStorageLocator? existingLocator,
+    IdentityCertificateInput? certificate,
   }) => _withIdentityEdit((edit) {
+    if (certificate != null &&
+        (existingLocator != null ||
+            certificate.secret.isEmpty ||
+            !isRecoveryCertificate(certificate.bytes) ||
+            certificate.bytes.length < 38 ||
+            listEquals(
+              state.identity?.nodeId.bytes,
+              certificate.bytes.sublist(6, 38),
+            ) ||
+            ref.read(deniableBootProvider)?.runtimeDir == null)) {
+      return Future.value(false);
+    }
     if (ref.read(profileStorageRouterProvider) != null) {
       return _addRoutedIdentityOwned(
         edit,
         masterPassword: masterPassword,
+        existingLocator: existingLocator,
+        certificate: certificate,
         label: label,
         password: password,
         existingLabel: existingLabel,
@@ -5785,6 +5957,8 @@ class AppController extends Notifier<AppState> {
     return _addIdentityOwned(
       edit,
       masterPassword: masterPassword,
+      existingLocator: existingLocator,
+      certificate: certificate,
       label: label,
       password: password,
       existingLabel: existingLabel,
@@ -5804,6 +5978,8 @@ class AppController extends Notifier<AppState> {
 
   Future<bool> _addRoutedIdentityOwned(
     _IdentityEdit edit, {
+    required IdentityStorageLocator? existingLocator,
+    required IdentityCertificateInput? certificate,
     required bool? autoDiscovery,
     required String masterPassword,
     required String label,
@@ -5874,6 +6050,13 @@ class AppController extends Notifier<AppState> {
     IdentityStorageLocator? pendingRoot;
     Uint8List? pendingKeys;
     try {
+      final bound = existingLocator == null
+          ? null
+          : await _existingChild(edit, existingLocator, password, label);
+      if (existingLocator != null &&
+          (bound == null || listEquals(currentKeys, bound.spaceKeys))) {
+        return await _rejectBinding(edit, sourceLocator, currentKeys);
+      }
       final master = converting
           ? await create(masterMode)
           : await _masterStorageForEdit(edit);
@@ -5939,148 +6122,215 @@ class AppController extends Notifier<AppState> {
         await edit.step(master.close);
         return await refuse();
       }
-      // Persist the exact planned slot before child creation. The public
-      // catalog alone cannot reconstruct the original hidden source or label.
-      final plannedChild = ProfileStorageRouter.newLocation(protection);
-      creationIntent = MasterSetupIntent.create(
-        root: masterLocator,
-        keys: masterKeys,
-        base: base,
-        childLocator: plannedChild,
-        childLabel: label,
-        childAnonymous: anonymous,
-        childAutoDiscovery: autoDiscovery,
-        append: !converting,
-      );
-      await edit.step(
-        () => MasterSetupJournal.prepare(
-          storage: master,
-          intent: creationIntent!,
-          root: masterLocator,
-          keys: masterKeys,
-          check: edit.check,
-        ),
-      );
-      await edit.step(master.close);
-      await _updateStorageRoute(
-        () => router.select(plannedChild, create: true, access: false),
-      );
-      edit.storages.add(router.storage);
-      edit.check();
-      var child = router.storage;
-      final childLocator = router.location;
-      if (!await edit.step(
-        () => child.open(
-          password: protection == StorageProtection.unencrypted ? '' : password,
-          createIfMissing: true,
-        ),
-      )) {
-        throw const MasterSetupFailure(MasterSetupFailureKind.unavailable);
-      }
-      final childKeys = await edit.step(child.exportSpaceKeys);
-      final hasChildProfile = await edit.step(child.loadProfile) != null;
-      final hasChildRoster = await edit.step(child.loadRoster) != null;
-      final childConfig = await edit.step(child.loadNodeConfig);
-      final childCredentialPresent = await edit.step(
-        () => hasCredential(child),
-      );
-      if (identitySpaceCollides(
+      final Storage owner;
+      final List<RosterEntry> updated;
+      if (bound != null || certificate != null) {
+        RosterEntry row;
+        if (bound != null) {
+          owner = master;
+          row = bound;
+        } else {
+          await edit.step(master.close);
+          final child = await create(protection);
+          final locator = router.location;
+          if (!await edit.step(
+            () => child.open(password: password, createIfMissing: true),
+          )) {
+            return await refuse();
+          }
+          final keys = await edit.step(child.exportSpaceKeys);
+          if (identitySpaceCollides(
             masterKeys: masterKeys,
             roster: base,
-            candidateKeys: childKeys,
-          ) ||
-          hasChildProfile ||
-          hasChildRoster ||
-          childConfig != null ||
-          childCredentialPresent ||
-          masterSetupIsPending(
-            await edit.step(() => child.getSetting(kPendingMasterSetupSetting)),
-          ) ||
-          identitySetupIsPending(
-            await edit.step(
-              () => child.getSetting(kPendingIdentitySetupSetting),
-            ),
-          ) ||
-          child is! StorageInitializationSource ||
-          !await edit.step(
-            () =>
-                (child as StorageInitializationSource).initializationIsBlank(),
+            candidateKeys: keys,
           )) {
-        await edit.step(child.close);
-        final rejectedOwner = await _storageForIdentityEdit(
-          masterLocator,
-          edit,
-        );
-        if (!await edit.step(() => rejectedOwner.openWithKeys(masterKeys))) {
-          throw const MasterSetupFailure(MasterSetupFailureKind.unavailable);
+            await edit.step(child.close);
+            return await refuse();
+          }
+          await _restoreChild(
+            edit,
+            child,
+            locator,
+            keys,
+            label,
+            certificate!,
+            anonymous,
+            autoDiscovery,
+          );
+          row = RosterEntry(
+            label: label,
+            spaceKeys: keys,
+            storageLocator: locator,
+            anonymous: anonymous,
+          );
+          await edit.step(child.close);
+          await edit.step(router.refresh);
+          owner = await _storageForIdentityEdit(masterLocator, edit);
+          if (!await edit.step(() => owner.openWithKeys(masterKeys))) {
+            return await refuse();
+          }
         }
+        if (identitySpaceCollides(
+          masterKeys: masterKeys,
+          roster: base,
+          candidateKeys: row.spaceKeys,
+        )) {
+          await edit.step(owner.close);
+          return await refuse();
+        }
+        updated = [...base, row];
+        await edit.step(() => owner.saveRoster(updated));
+      } else {
+        // Persist the exact planned slot before child creation. The public
+        // catalog alone cannot reconstruct the original hidden source or label.
+        final plannedChild = ProfileStorageRouter.newLocation(protection);
+        creationIntent = MasterSetupIntent.create(
+          root: masterLocator,
+          keys: masterKeys,
+          base: base,
+          childLocator: plannedChild,
+          childLabel: label,
+          childAnonymous: anonymous,
+          childAutoDiscovery: autoDiscovery,
+          append: !converting,
+        );
         await edit.step(
-          () => MasterSetupJournal.abortPrepared(
-            storage: rejectedOwner,
+          () => MasterSetupJournal.prepare(
+            storage: master,
             intent: creationIntent!,
             root: masterLocator,
             keys: masterKeys,
             check: edit.check,
           ),
         );
-        await edit.step(rejectedOwner.close);
-        return await refuse();
-      }
-      final MasterSetupChildProof childProof;
-      {
-        // The child has no personalized payload until its actual keys have
-        // been recorded in the parent. Hidden spaces share one file owner, so
-        // close and reopen the exact stores rather than holding both at once.
+        await edit.step(master.close);
+        await _updateStorageRoute(
+          () => router.select(plannedChild, create: true, access: false),
+        );
+        edit.storages.add(router.storage);
+        edit.check();
+        var child = router.storage;
+        final childLocator = router.location;
+        if (!await edit.step(
+          () => child.open(
+            password: protection == StorageProtection.unencrypted
+                ? ''
+                : password,
+            createIfMissing: true,
+          ),
+        )) {
+          throw const MasterSetupFailure(MasterSetupFailureKind.unavailable);
+        }
+        final childKeys = await edit.step(child.exportSpaceKeys);
+        final hasChildProfile = await edit.step(child.loadProfile) != null;
+        final hasChildRoster = await edit.step(child.loadRoster) != null;
+        final childConfig = await edit.step(child.loadNodeConfig);
+        final childCredentialPresent = await edit.step(
+          () => hasCredential(child),
+        );
+        if (identitySpaceCollides(
+              masterKeys: masterKeys,
+              roster: base,
+              candidateKeys: childKeys,
+            ) ||
+            hasChildProfile ||
+            hasChildRoster ||
+            childConfig != null ||
+            childCredentialPresent ||
+            masterSetupIsPending(
+              await edit.step(
+                () => child.getSetting(kPendingMasterSetupSetting),
+              ),
+            ) ||
+            identitySetupIsPending(
+              await edit.step(
+                () => child.getSetting(kPendingIdentitySetupSetting),
+              ),
+            ) ||
+            child is! StorageInitializationSource ||
+            !await edit.step(
+              () => (child as StorageInitializationSource)
+                  .initializationIsBlank(),
+            )) {
+          await edit.step(child.close);
+          final rejectedOwner = await _storageForIdentityEdit(
+            masterLocator,
+            edit,
+          );
+          if (!await edit.step(() => rejectedOwner.openWithKeys(masterKeys))) {
+            throw const MasterSetupFailure(MasterSetupFailureKind.unavailable);
+          }
+          await edit.step(
+            () => MasterSetupJournal.abortPrepared(
+              storage: rejectedOwner,
+              intent: creationIntent!,
+              root: masterLocator,
+              keys: masterKeys,
+              check: edit.check,
+            ),
+          );
+          await edit.step(rejectedOwner.close);
+          return await refuse();
+        }
+        final MasterSetupChildProof childProof;
+        {
+          // The child has no personalized payload until its actual keys have
+          // been recorded in the parent. Hidden spaces share one file owner, so
+          // close and reopen the exact stores rather than holding both at once.
+          await edit.step(child.close);
+          await edit.step(router.refresh);
+          final journalOwner = await _storageForIdentityEdit(
+            masterLocator,
+            edit,
+          );
+          if (!await edit.step(() => journalOwner.openWithKeys(masterKeys))) {
+            throw const MasterSetupFailure(MasterSetupFailureKind.unavailable);
+          }
+          final recorded = await MasterSetupJournal.attachChild(
+            storage: journalOwner,
+            intent: creationIntent,
+            childKeys: childKeys,
+            root: masterLocator,
+            keys: masterKeys,
+            check: edit.check,
+          );
+          creationIntent.destroy();
+          creationIntent = recorded;
+          edit.check();
+          await edit.step(journalOwner.close);
+          child = await _storageForIdentityEdit(childLocator, edit);
+          if (!await edit.step(() => child.openWithKeys(childKeys))) {
+            throw const MasterSetupFailure(MasterSetupFailureKind.unavailable);
+          }
+          childProof = await edit.step(
+            () => MasterSetupJournal.initializeChild(
+              storage: child,
+              intent: creationIntent!,
+              child: childLocator,
+              childKeys: childKeys,
+              check: edit.check,
+            ),
+          );
+        }
         await edit.step(child.close);
         await edit.step(router.refresh);
-        final journalOwner = await _storageForIdentityEdit(masterLocator, edit);
-        if (!await edit.step(() => journalOwner.openWithKeys(masterKeys))) {
+        owner = await _storageForIdentityEdit(masterLocator, edit);
+        if (!await edit.step(() => owner.openWithKeys(masterKeys))) {
           throw const MasterSetupFailure(MasterSetupFailureKind.unavailable);
         }
-        final recorded = await MasterSetupJournal.attachChild(
-          storage: journalOwner,
-          intent: creationIntent,
-          childKeys: childKeys,
-          root: masterLocator,
-          keys: masterKeys,
-          check: edit.check,
-        );
-        creationIntent.destroy();
-        creationIntent = recorded;
-        edit.check();
-        await edit.step(journalOwner.close);
-        child = await _storageForIdentityEdit(childLocator, edit);
-        if (!await edit.step(() => child.openWithKeys(childKeys))) {
-          throw const MasterSetupFailure(MasterSetupFailureKind.unavailable);
-        }
-        childProof = await edit.step(
-          () => MasterSetupJournal.initializeChild(
-            storage: child,
+        updated = creationIntent.copyRoster();
+        edit.keys.addAll(updated.map((row) => row.spaceKeys));
+        await edit.step(
+          () => MasterSetupJournal.publishAndFinish(
+            storage: owner,
             intent: creationIntent!,
-            child: childLocator,
-            childKeys: childKeys,
+            childProof: childProof,
+            root: masterLocator,
+            keys: masterKeys,
             check: edit.check,
           ),
         );
       }
-      await edit.step(child.close);
-      await edit.step(router.refresh);
-      final owner = await _storageForIdentityEdit(masterLocator, edit);
-      if (!await edit.step(() => owner.openWithKeys(masterKeys))) {
-        throw const MasterSetupFailure(MasterSetupFailureKind.unavailable);
-      }
-      final updated = creationIntent.copyRoster();
-      edit.keys.addAll(updated.map((row) => row.spaceKeys));
-      await edit.step(
-        () => MasterSetupJournal.publishAndFinish(
-          storage: owner,
-          intent: creationIntent!,
-          childProof: childProof,
-          root: masterLocator,
-          keys: masterKeys,
-          check: edit.check,
-        ),
-      );
       if (converting) {
         if (masterLocator is LegacyStorageLocator &&
             previousAccess == masterLocator) {
@@ -6170,6 +6420,8 @@ class AppController extends Notifier<AppState> {
 
   Future<bool> _addIdentityOwned(
     _IdentityEdit edit, {
+    required IdentityStorageLocator? existingLocator,
+    required IdentityCertificateInput? certificate,
     required bool? autoDiscovery,
     required String masterPassword,
     required String label,
@@ -6197,6 +6449,17 @@ class AppController extends Notifier<AppState> {
     try {
       final storage = edit.own(ref.read(storageProvider));
 
+      final bound = existingLocator == null
+          ? null
+          : await _existingChild(edit, existingLocator, password, label);
+      if (existingLocator != null &&
+          (bound == null || listEquals(currentKeys, bound.spaceKeys))) {
+        return await _rejectBinding(
+          edit,
+          const LegacyStorageLocator(),
+          currentKeys,
+        );
+      }
       // Open/create the master and decide append-vs-convert from its ON-DISK
       // state — never from in-memory session state.
       if (!await edit.step(
@@ -6231,6 +6494,18 @@ class AppController extends Notifier<AppState> {
       // second password derivation for nothing.
       final masterKeys = await edit.step(() => storage.exportSpaceKeys());
       await edit.step(() => storage.close());
+
+      if ((existingLocator != null || certificate != null) &&
+          (_masterKeys == null
+              ? existingRoster != null
+              : existingRoster == null ||
+                    !listEquals(_masterKeys, masterKeys))) {
+        return await _rejectBinding(
+          edit,
+          const LegacyStorageLocator(),
+          currentKeys,
+        );
+      }
 
       // Clash: the master password opened a real IDENTITY space (has an identity,
       // no roster). Writing a roster into it would clobber that identity — abort
@@ -6273,77 +6548,103 @@ class AppController extends Notifier<AppState> {
         return false;
       }
 
-      // Create + name the new identity space (its node config is mined lazily on
-      // first boot, like onboarding).
-      if (!await edit.step(
-        () => storage.open(password: password, createIfMissing: true),
-      )) {
-        await edit.step(() => _recoverToActive(edit: edit));
-        return false;
-      }
+      final Uint8List candidateKeys;
+      if (bound != null) {
+        candidateKeys = bound.spaceKeys;
+        if (identitySpaceCollides(
+          masterKeys: masterKeys,
+          roster: base,
+          candidateKeys: candidateKeys,
+        )) {
+          await edit.step(() => _recoverToActive(edit: edit));
+          return false;
+        }
+      } else {
+        // Create + name the new identity space (its node config is mined lazily on
+        // first boot, like onboarding).
+        if (!await edit.step(
+          () => storage.open(password: password, createIfMissing: true),
+        )) {
+          await edit.step(() => _recoverToActive(edit: edit));
+          return false;
+        }
 
-      // Derive the candidate's storage keys BEFORE the first write.
-      //
-      // `createIfMissing` does not create anything when the password already
-      // has a space — it OPENS that space. The old order wrote an Identity
-      // into whatever it opened and only then exported the keys, so re-using an
-      // existing child's password overwrote that child (leaving two roster
-      // entries pointing at one space), and re-using the MASTER's password
-      // overwrote the master with child data — after which deleting that
-      // "child" deleted the master's storage.
-      //
-      // Deniability boundary: this compares ONLY against the master we just
-      // unlocked and the entries in its own roster — things this session
-      // already legitimately sees. It must never grow to "is this password used
-      // anywhere in the container", which would be a password oracle against
-      // hidden identities. A collision returns the same plain `false` a
-      // duplicate label already returned, so the caller learns nothing new
-      // either. The comment this replaces said the design "can't deniably
-      // dedupe passwords" — it can, within the roster it is editing.
-      final candidateKeys = await edit.step(() => storage.exportSpaceKeys());
-      final candidateProfile = await edit.step(storage.loadProfile);
-      final candidateRoster = await edit.step(storage.loadRoster);
-      final pendingIdentity = await edit.step(
-        () => storage.getSetting(kPendingIdentitySetupSetting),
-      );
-      final pendingMaster = await edit.step(
-        () => storage.getSetting(kPendingMasterSetupSetting),
-      );
-      if (identitySpaceCollides(
-            masterKeys: masterKeys,
-            roster: base,
-            candidateKeys: candidateKeys,
-          ) ||
-          candidateProfile != null ||
-          candidateRoster != null ||
-          identitySetupIsPending(pendingIdentity) ||
-          masterSetupIsPending(pendingMaster)) {
-        await edit.step(() => storage.close());
-        await edit.step(() => _recoverToActive(edit: edit));
-        return false;
-      }
-
-      if (autoDiscovery != null) {
-        await edit.step(
-          () => storage.putSetting(
-            kBundledSeedsSettingKey,
-            autoDiscovery.toString(),
-          ),
+        // Derive the candidate's storage keys BEFORE the first write.
+        //
+        // `createIfMissing` does not create anything when the password already
+        // has a space — it OPENS that space. The old order wrote an Identity
+        // into whatever it opened and only then exported the keys, so re-using an
+        // existing child's password overwrote that child (leaving two roster
+        // entries pointing at one space), and re-using the MASTER's password
+        // overwrote the master with child data — after which deleting that
+        // "child" deleted the master's storage.
+        //
+        // Deniability boundary: this compares ONLY against the master we just
+        // unlocked and the entries in its own roster — things this session
+        // already legitimately sees. It must never grow to "is this password used
+        // anywhere in the container", which would be a password oracle against
+        // hidden identities. A collision returns the same plain `false` a
+        // duplicate label already returned, so the caller learns nothing new
+        // either. The comment this replaces said the design "can't deniably
+        // dedupe passwords" — it can, within the roster it is editing.
+        candidateKeys = await edit.step(() => storage.exportSpaceKeys());
+        final candidateProfile = await edit.step(storage.loadProfile);
+        final candidateRoster = await edit.step(storage.loadRoster);
+        final pendingIdentity = await edit.step(
+          () => storage.getSetting(kPendingIdentitySetupSetting),
         );
+        final pendingMaster = await edit.step(
+          () => storage.getSetting(kPendingMasterSetupSetting),
+        );
+        if (identitySpaceCollides(
+              masterKeys: masterKeys,
+              roster: base,
+              candidateKeys: candidateKeys,
+            ) ||
+            candidateProfile != null ||
+            candidateRoster != null ||
+            identitySetupIsPending(pendingIdentity) ||
+            masterSetupIsPending(pendingMaster)) {
+          await edit.step(() => storage.close());
+          await edit.step(() => _recoverToActive(edit: edit));
+          return false;
+        }
+
+        if (certificate != null) {
+          await _restoreChild(
+            edit,
+            storage,
+            const LegacyStorageLocator(),
+            candidateKeys,
+            label,
+            certificate,
+            anonymous,
+            autoDiscovery,
+          );
+        } else {
+          if (autoDiscovery != null) {
+            await edit.step(
+              () => storage.putSetting(
+                kBundledSeedsSettingKey,
+                autoDiscovery.toString(),
+              ),
+            );
+          }
+          await edit.step(
+            () => storage.saveProfile(UserProfile(displayName: label)),
+          );
+        }
+        await edit.step(() => storage.close());
       }
-      await edit.step(
-        () => storage.saveProfile(UserProfile(displayName: label)),
-      );
       final roster = <RosterEntry>[
         ...base,
-        RosterEntry(
-          label: label,
-          spaceKeys: candidateKeys,
-          anonymous: anonymous,
-        ),
+        bound ??
+            RosterEntry(
+              label: label,
+              spaceKeys: candidateKeys,
+              anonymous: anonymous,
+            ),
       ];
-      await edit.step(() => storage.close());
-
       // Persist the appended roster into the (now-existing) master.
       if (!await edit.step(() => storage.open(password: masterPassword))) {
         await edit.step(() => _recoverToActive(edit: edit));

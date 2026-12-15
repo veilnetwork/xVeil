@@ -8360,6 +8360,48 @@ abstract class AppL10n {
   /// **'The sender no longer has this file — ask them to send it again.'**
   String get fileGoneAskResend;
 
+  /// No description provided for @addTabNew.
+  ///
+  /// In en, this message translates to:
+  /// **'New'**
+  String get addTabNew;
+
+  /// No description provided for @addTabExisting.
+  ///
+  /// In en, this message translates to:
+  /// **'Existing'**
+  String get addTabExisting;
+
+  /// No description provided for @addTabCertificate.
+  ///
+  /// In en, this message translates to:
+  /// **'Certificate'**
+  String get addTabCertificate;
+
+  /// No description provided for @addExistingInfo.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the identity’s own password to add it from this device. Chats and settings stay in place.'**
+  String get addExistingInfo;
+
+  /// No description provided for @addSpaceLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Name in this space'**
+  String get addSpaceLabel;
+
+  /// No description provided for @addSpaceAttach.
+  ///
+  /// In en, this message translates to:
+  /// **'Add to space'**
+  String get addSpaceAttach;
+
+  /// No description provided for @addDifferentPasswords.
+  ///
+  /// In en, this message translates to:
+  /// **'Use different passwords for the identity and space.'**
+  String get addDifferentPasswords;
+
   /// No description provided for @addIdentityTitle.
   ///
   /// In en, this message translates to:
@@ -8369,7 +8411,7 @@ abstract class AppL10n {
   /// No description provided for @addIdentitySubtitle.
   ///
   /// In en, this message translates to:
-  /// **'A new identity is hidden in the same file. The first time you add one, your current identity and the new one are managed by a master password you set below.'**
+  /// **'Create an identity with its own password. The space password opens all identities in the space.'**
   String get addIdentitySubtitle;
 
   /// No description provided for @addIdentityCurrentName.
@@ -8393,13 +8435,13 @@ abstract class AppL10n {
   /// No description provided for @addIdentityMasterPassword.
   ///
   /// In en, this message translates to:
-  /// **'Master password'**
+  /// **'Space password'**
   String get addIdentityMasterPassword;
 
   /// No description provided for @addIdentityMasterHint.
   ///
   /// In en, this message translates to:
-  /// **'Unlocks the identity chooser. Must be different from each identity\'s own password.'**
+  /// **'Set a space password the first time you add an identity. Use it again for later additions. It must differ from each identity password.'**
   String get addIdentityMasterHint;
 
   /// No description provided for @addIdentityCreate.
@@ -8417,13 +8459,13 @@ abstract class AppL10n {
   /// No description provided for @addIdentityClash.
   ///
   /// In en, this message translates to:
-  /// **'That master password is already used by an identity — choose a different one.'**
+  /// **'Could not add the identity. Check the names and passwords for the identities and space.'**
   String get addIdentityClash;
 
   /// No description provided for @addIdentityWorking.
   ///
   /// In en, this message translates to:
-  /// **'Setting up your new identity…\nThis can take a few seconds.'**
+  /// **'Adding identity…'**
   String get addIdentityWorking;
 
   /// No description provided for @addIdentityAnonymous.
@@ -16227,7 +16269,7 @@ abstract class AppL10n {
   /// No description provided for @storageNewMasterMode.
   ///
   /// In en, this message translates to:
-  /// **'Master storage'**
+  /// **'Space storage'**
   String get storageNewMasterMode;
 
   /// No description provided for @identityEraseRecoveryTitle.

@@ -4783,11 +4783,34 @@ class AppL10nEn extends AppL10n {
       'The sender no longer has this file — ask them to send it again.';
 
   @override
+  String get addTabNew => 'New';
+
+  @override
+  String get addTabExisting => 'Existing';
+
+  @override
+  String get addTabCertificate => 'Certificate';
+
+  @override
+  String get addExistingInfo =>
+      'Use the identity’s own password to add it from this device. Chats and settings stay in place.';
+
+  @override
+  String get addSpaceLabel => 'Name in this space';
+
+  @override
+  String get addSpaceAttach => 'Add to space';
+
+  @override
+  String get addDifferentPasswords =>
+      'Use different passwords for the identity and space.';
+
+  @override
   String get addIdentityTitle => 'Add identity';
 
   @override
   String get addIdentitySubtitle =>
-      'A new identity is hidden in the same file. The first time you add one, your current identity and the new one are managed by a master password you set below.';
+      'Create an identity with its own password. The space password opens all identities in the space.';
 
   @override
   String get addIdentityCurrentName => 'Name for your current identity';
@@ -4799,11 +4822,11 @@ class AppL10nEn extends AppL10n {
   String get addIdentityNewPassword => 'New identity password';
 
   @override
-  String get addIdentityMasterPassword => 'Master password';
+  String get addIdentityMasterPassword => 'Space password';
 
   @override
   String get addIdentityMasterHint =>
-      'Unlocks the identity chooser. Must be different from each identity\'s own password.';
+      'Set a space password the first time you add an identity. Use it again for later additions. It must differ from each identity password.';
 
   @override
   String get addIdentityCreate => 'Create';
@@ -4813,11 +4836,10 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get addIdentityClash =>
-      'That master password is already used by an identity — choose a different one.';
+      'Could not add the identity. Check the names and passwords for the identities and space.';
 
   @override
-  String get addIdentityWorking =>
-      'Setting up your new identity…\nThis can take a few seconds.';
+  String get addIdentityWorking => 'Adding identity…';
 
   @override
   String get addIdentityAnonymous => 'Route anonymously';
@@ -9389,7 +9411,7 @@ class AppL10nEn extends AppL10n {
   String get storageNewIdentityMode => 'New identity storage';
 
   @override
-  String get storageNewMasterMode => 'Master storage';
+  String get storageNewMasterMode => 'Space storage';
 
   @override
   String get identityEraseRecoveryTitle => 'Identity deletion is unfinished';

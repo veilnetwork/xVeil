@@ -4820,11 +4820,34 @@ class AppL10nRu extends AppL10n {
       'У отправителя больше нет этого файла — попросите отправить его заново.';
 
   @override
+  String get addTabNew => 'Новая';
+
+  @override
+  String get addTabExisting => 'Существующая';
+
+  @override
+  String get addTabCertificate => 'Из сертификата';
+
+  @override
+  String get addExistingInfo =>
+      'Откройте личность на этом устройстве её паролем. Чаты и настройки останутся на месте.';
+
+  @override
+  String get addSpaceLabel => 'Имя в пространстве';
+
+  @override
+  String get addSpaceAttach => 'Добавить в пространство';
+
+  @override
+  String get addDifferentPasswords =>
+      'Задайте разные пароли для личности и пространства.';
+
+  @override
   String get addIdentityTitle => 'Добавить личность';
 
   @override
   String get addIdentitySubtitle =>
-      'Новая личность прячется в том же файле. При первом добавлении ваша текущая личность и новая управляются мастер-паролем, который вы зададите ниже.';
+      'Создайте личность с отдельным паролем. Пароль пространства открывает все его личности.';
 
   @override
   String get addIdentityCurrentName => 'Имя текущей личности';
@@ -4836,11 +4859,11 @@ class AppL10nRu extends AppL10n {
   String get addIdentityNewPassword => 'Пароль новой личности';
 
   @override
-  String get addIdentityMasterPassword => 'Мастер-пароль';
+  String get addIdentityMasterPassword => 'Пароль пространства';
 
   @override
   String get addIdentityMasterHint =>
-      'Открывает выбор личностей. Должен отличаться от пароля каждой личности.';
+      'При первом добавлении задайте общий пароль пространства. Затем вводите его при добавлении других личностей. Он должен отличаться от паролей личностей.';
 
   @override
   String get addIdentityCreate => 'Создать';
@@ -4850,11 +4873,10 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get addIdentityClash =>
-      'Этот мастер-пароль уже занят личностью — выберите другой.';
+      'Не удалось добавить личность. Проверьте имена и пароли личностей и пространства.';
 
   @override
-  String get addIdentityWorking =>
-      'Создаём новую личность…\nЭто может занять несколько секунд.';
+  String get addIdentityWorking => 'Добавляем личность…';
 
   @override
   String get addIdentityAnonymous => 'Анонимная маршрутизация';
@@ -9466,7 +9488,7 @@ class AppL10nRu extends AppL10n {
   String get storageNewIdentityMode => 'Хранение новой личности';
 
   @override
-  String get storageNewMasterMode => 'Хранение мастера';
+  String get storageNewMasterMode => 'Хранение пространства';
 
   @override
   String get identityEraseRecoveryTitle => 'Удаление личности не завершено';

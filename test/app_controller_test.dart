@@ -28,6 +28,7 @@ import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/identity.dart';
 import 'package:xveil/domain/p2p_policy.dart';
 import 'package:xveil/domain/roster.dart';
+import 'package:xveil/domain/storage_locator.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/data/whisper_model_store.dart';
 import 'package:xveil/state/whisper_model_controller.dart';
@@ -926,6 +927,57 @@ void main() {
     );
     await bobGone.close();
   });
+
+  test(
+    'first local binding preserves both profiles and their independent onion choices',
+    () async {
+      SharedPreferences.setMockInitialValues({'onboarded': true});
+      final container = FakeHvContainer();
+      final app = container.storage();
+      for (final name in ['alice', 'bob']) {
+        await app.open(password: 'pw-$name', createIfMissing: true);
+        await app.saveProfile(UserProfile(displayName: name));
+        await app.putSetting('anonymous', (name == 'bob').toString());
+        await app.close();
+      }
+      final c = ProviderContainer(
+        overrides: [storageProvider.overrideWith((ref) => app)],
+      );
+      addTearDown(c.dispose);
+      final ctrl = c.read(appControllerProvider.notifier);
+      await _settle(c);
+      await ctrl.unlock('pw-alice');
+      expect(
+        await ctrl.addIdentity(
+          masterPassword: 'masterpw',
+          label: 'B',
+          existingLabel: 'A',
+          password: 'wrong',
+          existingLocator: const LegacyStorageLocator(),
+        ),
+        isFalse,
+      );
+      expect(c.read(appControllerProvider).phase, AppPhase.ready);
+      expect((await app.loadProfile())?.displayName, 'alice');
+      expect(
+        await ctrl.addIdentity(
+          masterPassword: 'masterpw',
+          label: 'B',
+          existingLabel: 'A',
+          password: 'pw-bob',
+          existingLocator: const LegacyStorageLocator(),
+        ),
+        isTrue,
+      );
+      expect(ctrl.isIdentityAnonymous('A'), isFalse);
+      expect(ctrl.isIdentityAnonymous('B'), isTrue);
+      expect((await app.loadProfile())?.displayName, 'bob');
+      await ctrl.lock();
+      expect(await app.open(password: 'masterpw'), isTrue);
+      expect((await app.loadRoster())!.map((e) => e.anonymous), [false, true]);
+      await app.close();
+    },
+  );
 
   test(
     'bindExistingIdentity shares an existing identity space into the master',

@@ -4828,11 +4828,34 @@ class AppL10nEs extends AppL10n {
       'El remitente ya no tiene este archivo: pídele que lo envíe otra vez.';
 
   @override
+  String get addTabNew => 'Nueva';
+
+  @override
+  String get addTabExisting => 'Existente';
+
+  @override
+  String get addTabCertificate => 'Certificado';
+
+  @override
+  String get addExistingInfo =>
+      'Usa la contraseña de la identidad en este dispositivo. Se conservarán sus chats y ajustes.';
+
+  @override
+  String get addSpaceLabel => 'Nombre en el espacio';
+
+  @override
+  String get addSpaceAttach => 'Añadir al espacio';
+
+  @override
+  String get addDifferentPasswords =>
+      'Usa contraseñas distintas para la identidad y el espacio.';
+
+  @override
   String get addIdentityTitle => 'Añadir una identidad';
 
   @override
   String get addIdentitySubtitle =>
-      'La identidad nueva queda oculta en el mismo archivo. La primera vez que añades una, tu identidad actual y la nueva pasan a gestionarse con una contraseña maestra que defines abajo.';
+      'Crea una identidad con su propia contraseña. La del espacio abre todas sus identidades.';
 
   @override
   String get addIdentityCurrentName => 'Nombre de tu identidad actual';
@@ -4844,11 +4867,11 @@ class AppL10nEs extends AppL10n {
   String get addIdentityNewPassword => 'Contraseña de la identidad nueva';
 
   @override
-  String get addIdentityMasterPassword => 'Contraseña maestra';
+  String get addIdentityMasterPassword => 'Contraseña del espacio';
 
   @override
   String get addIdentityMasterHint =>
-      'Abre el selector de identidades. Debe ser distinta de la contraseña propia de cada identidad.';
+      'Define una contraseña del espacio al añadir la primera identidad. Úsala al añadir otras. Debe ser distinta de las contraseñas de las identidades.';
 
   @override
   String get addIdentityCreate => 'Crear';
@@ -4858,11 +4881,10 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get addIdentityClash =>
-      'Esa contraseña maestra ya la usa una identidad: elige otra distinta.';
+      'No se pudo añadir la identidad. Revisa los nombres y las contraseñas de las identidades y el espacio.';
 
   @override
-  String get addIdentityWorking =>
-      'Preparando tu identidad nueva…\nPuede tardar unos segundos.';
+  String get addIdentityWorking => 'Añadiendo identidad…';
 
   @override
   String get addIdentityAnonymous => 'Enrutar de forma anónima';
@@ -9504,7 +9526,7 @@ class AppL10nEs extends AppL10n {
   String get storageNewIdentityMode => 'Almacenamiento de la nueva identidad';
 
   @override
-  String get storageNewMasterMode => 'Almacenamiento del maestro';
+  String get storageNewMasterMode => 'Almacenamiento del espacio';
 
   @override
   String get identityEraseRecoveryTitle =>

@@ -10,6 +10,7 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/managed_fs_platform.dart';
 import 'package:xveil/data/storage/profile_storage_router.dart';
 import 'package:xveil/domain/storage_protection.dart';
+import 'package:xveil/domain/storage_locator.dart';
 import 'package:xveil/features/identity/add_identity_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/app_controller.dart';
@@ -36,6 +37,8 @@ class _App extends AppController {
     bool? autoDiscovery,
     StorageProtection? protection,
     StorageProtection? masterProtection,
+    IdentityStorageLocator? existingLocator,
+    IdentityCertificateInput? certificate,
   }) async {
     submitted = (
       autoDiscovery: autoDiscovery,
