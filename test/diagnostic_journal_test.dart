@@ -870,6 +870,8 @@ void main() {
       'audio_latency_recovery_count': 13,
       'audio_latency_discarded_ms': 280,
       'audio_latency_fallback_frames': 2,
+      'audio_concealed_samples': 1440,
+      'audio_silent_concealed_samples': 960,
       'audio_inserted_samples_for_deceleration': 960,
       'audio_removed_samples_for_acceleration': 480,
       'rtt_ms': -1,
@@ -902,6 +904,8 @@ void main() {
     final report = journal.toJson();
     final event = (report['events'] as List).single as Map;
     expect(event['values'], {
+      'concealedSamples': 1440,
+      'silentConcealedSamples': 960,
       'audioTxPackets': 41,
       'audioRxPackets': 23,
       'videoRxFps': 29.5,

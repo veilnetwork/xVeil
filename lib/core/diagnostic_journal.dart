@@ -353,6 +353,7 @@ enum DiagnosticMetric {
   videoRxFrames,
   videoSendPaused,
   concealedSamples,
+  silentConcealedSamples,
   audioPayloadAgeMs,
   videoDeliveryPhase,
   videoGrowthDecision,
@@ -1551,6 +1552,7 @@ class DiagnosticJournal {
     'video_rx_deliver_frames': DiagnosticMetric.videoRxFrames,
     'video_send_paused': DiagnosticMetric.videoSendPaused,
     'audio_concealed_samples': DiagnosticMetric.concealedSamples,
+    'audio_silent_concealed_samples': DiagnosticMetric.silentConcealedSamples,
     'audio_tx_payload_age_ms': DiagnosticMetric.audioPayloadAgeMs,
   };
 
