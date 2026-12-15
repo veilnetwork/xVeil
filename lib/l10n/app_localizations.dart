@@ -102,8 +102,26 @@ abstract class AppL10n {
   /// No description provided for @loginHint.
   ///
   /// In en, this message translates to:
-  /// **'Tap + above to create your first identity.'**
+  /// **'Create your first identity or restore an existing one'**
   String get loginHint;
+
+  /// No description provided for @linkAutoHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Discovery nodes will see this device’s network address.'**
+  String get linkAutoHint;
+
+  /// No description provided for @linkManualHint.
+  ///
+  /// In en, this message translates to:
+  /// **'To connect over the internet, add a node on the next screen.'**
+  String get linkManualHint;
+
+  /// No description provided for @linkSetupTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Set up this device'**
+  String get linkSetupTitle;
 
   /// No description provided for @loginPattern.
   ///

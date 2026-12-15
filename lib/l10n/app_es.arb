@@ -1,6 +1,9 @@
 {
   "@@locale": "es",
-  "loginHint": "Pulsa + arriba para crear tu primera identidad.",
+  "loginHint": "Crea tu primera identidad o restaura una existente",
+  "linkAutoHint": "Los nodos de búsqueda verán la dirección de red del dispositivo.",
+  "linkManualHint": "Para conectarte por Internet, añade un nodo en la siguiente pantalla.",
+  "linkSetupTitle": "Configurar dispositivo",
   "loginPattern": "Patrón",
   "loginBio": "Biometría",
   "loginClear": "Borrar",

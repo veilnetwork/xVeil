@@ -136,9 +136,12 @@ void main() {
       );
       await tester.pumpAndSettle();
       AppL10n l() => AppL10n.of(tester.element(find.byType(OnboardingScreen)));
-      expect(find.text(l().loginHint), findsOneWidget);
+      expect(find.byTooltip(l().loginHint), findsOneWidget);
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(find.text(l().loginHint), findsNothing);
       expect(find.text(l().storageHiddenTitle), findsNothing);
-      await tester.tap(find.byTooltip(l().loginSetup));
+      await tester.tap(find.byTooltip(l().loginHint));
       await tester.pumpAndSettle();
       final restore = find.text(l().onboardRestoreFromArchive);
       Future<void> startRestore() async {
@@ -314,36 +317,30 @@ void main() {
       await tester.tap(find.text(l(tester).onboardLinkDevice));
       await tester.pumpAndSettle();
 
-      // The explanation step, NOT the create ceremony.
-      expect(find.text(l(tester).onboardLinkDeviceBody), findsNothing);
-      await tester.tap(find.text(l(tester).onboardLinkDeviceSub));
+      expect(find.text(l(tester).linkSetupTitle), findsOneWidget);
+      expect(find.text(l(tester).onboardCertFreshTitle), findsNothing);
+      expect(find.byType(TextField), findsNWidgets(2));
+      expect(find.byKey(const Key('onboarding-network-auto')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('onboarding-network-auto')));
       await tester.pumpAndSettle();
-      expect(find.text(l(tester).onboardLinkDeviceBody), findsOneWidget);
-      expect(
-        find.text(l(tester).onboardCertFreshTitle),
-        findsNothing,
-        reason:
-            'a device being adopted must never be handed a recovery capability '
-            'for an identity it will not own',
-      );
-      expect(find.byType(Checkbox), findsNothing);
-
-      await tester.tap(find.text(l(tester).actionContinue));
+      expect(find.text(l(tester).linkManualHint), findsOneWidget);
+      await tester.tap(find.byKey(const Key('onboarding-network-auto')));
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text(l(tester).settingsAdvanced));
+      await tester.tap(find.text(l(tester).settingsAdvanced));
+      await tester.pumpAndSettle();
+      expect(find.text(l(tester).storageTitle), findsOneWidget);
+      await tester.enterText(find.byType(TextField).first, 'discard');
       await tester.tap(find.byIcon(Icons.arrow_back));
       await tester.pumpAndSettle();
-      expect(find.text(l(tester).onboardLinkDevice), findsOneWidget);
-      expect(find.text(l(tester).onboardCertFreshTitle), findsNothing);
-      await tester.tap(find.text(l(tester).actionContinue));
-      await tester.pumpAndSettle(); // 3 storage
-      await tester.tap(find.text(l(tester).actionContinue));
-      await tester.pumpAndSettle(); // 7 network entry
-      await tester.tap(find.text(l(tester).actionContinue));
-      await tester.pumpAndSettle(); // 4 password
+      await tester.tap(find.text(l(tester).onboardLinkDevice));
+      await tester.pumpAndSettle();
       final fields = find.byType(TextField);
+      expect(tester.widget<TextField>(fields.first).controller!.text, isEmpty);
       await tester.enterText(fields.at(0), 'test123');
       await tester.enterText(fields.at(1), 'test123');
-      await tester.tap(find.text(l(tester).actionDone));
+      await tester.ensureVisible(find.text(l(tester).actionContinue));
+      await tester.tap(find.text(l(tester).actionContinue));
       for (var i = 0; i < 6; i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }

@@ -9,7 +9,19 @@ class AppL10nEn extends AppL10n {
   AppL10nEn([String locale = 'en']) : super(locale);
 
   @override
-  String get loginHint => 'Tap + above to create your first identity.';
+  String get loginHint =>
+      'Create your first identity or restore an existing one';
+
+  @override
+  String get linkAutoHint =>
+      'Discovery nodes will see this device’s network address.';
+
+  @override
+  String get linkManualHint =>
+      'To connect over the internet, add a node on the next screen.';
+
+  @override
+  String get linkSetupTitle => 'Set up this device';
 
   @override
   String get loginPattern => 'Pattern';

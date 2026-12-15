@@ -10,6 +10,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:veil_flutter/veil_flutter.dart' show VeilException;
 
 import '../common/safe_modal_sheet.dart';
+import '../network/add_peer_sheet.dart';
 import '../common/help_label.dart';
 import '../../core/log.dart';
 import '../../core/bounded_file.dart';
@@ -544,7 +545,15 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
               .rebootHostedNodes,
         ),
       );
-      if (changed == true && mounted) await _reload();
+      if (changed == true && mounted) {
+        if (widget.autoJoin &&
+            ModalRoute.of(context)?.isCurrent == true &&
+            Navigator.canPop(context)) {
+          Navigator.of(context).pop();
+        } else {
+          await _reload();
+        }
+      }
     } catch (error) {
       devLog(
         () => 'xVeil[devices]: unable to open join sheet: ${error.runtimeType}',
@@ -2598,6 +2607,19 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
           if (_pending == null) ...[
             if (_pairCode == null) ...[
               Text(l.devicesPairScanHint),
+              if (!ref.watch(bundledSeedsChoiceProvider))
+                TextButton.icon(
+                  onPressed: _busy
+                      ? null
+                      : () => showAppModalBottomSheet<void>(
+                          context: context,
+                          showDragHandle: true,
+                          isScrollControlled: true,
+                          builder: (_) => const AddPeerSheet(),
+                        ),
+                  icon: const Icon(Icons.add_link),
+                  label: Text(l.seedsNoNodeAction),
+                ),
               const SizedBox(height: 10),
               FilledButton.icon(
                 onPressed: _busy ? null : _scan,

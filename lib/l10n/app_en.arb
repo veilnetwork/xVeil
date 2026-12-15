@@ -1,6 +1,9 @@
 {
   "@@locale": "en",
-  "loginHint": "Tap + above to create your first identity.",
+  "loginHint": "Create your first identity or restore an existing one",
+  "linkAutoHint": "Discovery nodes will see this device’s network address.",
+  "linkManualHint": "To connect over the internet, add a node on the next screen.",
+  "linkSetupTitle": "Set up this device",
   "loginPattern": "Pattern",
   "loginBio": "Biometrics",
   "loginClear": "Clear",

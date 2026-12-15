@@ -9,7 +9,18 @@ class AppL10nRu extends AppL10n {
   AppL10nRu([String locale = 'ru']) : super(locale);
 
   @override
-  String get loginHint => 'Нажмите «+» вверху, чтобы создать первую личность.';
+  String get loginHint =>
+      'Создать первую личность или восстановить существующую';
+
+  @override
+  String get linkAutoHint => 'Узлы поиска увидят сетевой адрес устройства.';
+
+  @override
+  String get linkManualHint =>
+      'Для подключения через интернет добавьте свой узел на следующем экране.';
+
+  @override
+  String get linkSetupTitle => 'Настройка устройства';
 
   @override
   String get loginPattern => 'Рисунок';

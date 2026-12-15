@@ -11,10 +11,12 @@ import '../../state/providers.dart';
 class NetworkDiscoveryChoice extends StatelessWidget {
   const NetworkDiscoveryChoice({
     super.key,
+    this.summary,
     required this.value,
     required this.onChanged,
   });
 
+  final String? summary;
   final bool value;
   final ValueChanged<bool>? onChanged;
 
@@ -28,7 +30,8 @@ class NetworkDiscoveryChoice extends StatelessWidget {
       onChanged: onChanged == null ? null : (next) => onChanged!(next == true),
       title: Text(l.loginAuto),
       subtitle: Text(
-        value ? l.seedsUseBody : '${l.loginOwn}. ${l.seedsDeclineBody}',
+        summary ??
+            (value ? l.seedsUseBody : '${l.loginOwn}. ${l.seedsDeclineBody}'),
       ),
     );
   }

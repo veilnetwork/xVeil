@@ -35,7 +35,7 @@ import 'recovery_certificate_step.dart';
 ///   0 welcome → 1 choose path → 2 recovery phrase → 3 storage mode →
 ///   7 network entry → 4 password
 ///   restore:             1 → 5 phrase entry → 3 → 7 → 4
-///   link:                1 → 6 what happens → 3 → 7 → 4
+///   link:                1 → 6 device setup → device pairing
 ///
 /// Create and restore both drive the deterministic first-boot identity
 /// derivation from the phrase (P2/P3). A file-based backup action is
@@ -203,6 +203,13 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   void _showStep(int step) {
+    if (_step == 6 && step != 6) {
+      _passwordCtrl.clear();
+      _confirmCtrl.clear();
+      _finishError = null;
+      _protection = StorageProtection.defaultForNewIdentity;
+      _mode = StorageMode.hiddenSpace;
+    }
     if (_step == 9 && step != 9) _discardPendingArchive();
     setState(() => _step = step);
   }
@@ -278,6 +285,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     // derivation it steers sits behind a "phrase is not empty" guard.
     _forgetOtherPaths();
     _restoring = false;
+    _passwordCtrl.clear();
+    _confirmCtrl.clear();
+    _finishError = null;
+    _protection = StorageProtection.defaultForNewIdentity;
+    _mode = StorageMode.hiddenSpace;
     _joinExisting = true;
     _go(6);
   }
@@ -610,6 +622,75 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     }
   }
 
+  Widget _linkSetup(BuildContext context) {
+    final l = AppL10n.of(context);
+    final managed = ref.watch(profileStorageRouterProvider) != null;
+    final passwordless =
+        managed && _protection == StorageProtection.unencrypted;
+    final storage = managed
+        ? switch (_protection) {
+            StorageProtection.encrypted => l.storageEncryptedTitle,
+            StorageProtection.hidden => l.storageHiddenTitle,
+            StorageProtection.unencrypted => l.storageUnencryptedTitle,
+          }
+        : _mode == StorageMode.hiddenSpace
+        ? l.storageHiddenTitle
+        : l.storagePlainTitle;
+    return SingleChildScrollView(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: AbsorbPointer(
+            absorbing: _busy,
+            child: _PasswordStep(
+              passwordCtrl: _passwordCtrl,
+              confirmCtrl: _confirmCtrl,
+              busy: _busy,
+              onFinish: _finish,
+              setupError: _finishError,
+              passwordless: passwordless,
+              linkOptions: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  NetworkDiscoveryChoice(
+                    summary: _useBundledSeeds
+                        ? l.linkAutoHint
+                        : l.linkManualHint,
+                    value: _useBundledSeeds,
+                    onChanged: (v) => setState(() => _useBundledSeeds = v),
+                  ),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: Text(l.settingsAdvanced),
+                    subtitle: Text(storage),
+                    children: [
+                      if (managed)
+                        StorageProtectionChoice(
+                          selected: _protection,
+                          onChanged: (value) {
+                            if (value == StorageProtection.unencrypted) {
+                              _passwordCtrl.clear();
+                              _confirmCtrl.clear();
+                            }
+                            setState(() => _protection = value);
+                          },
+                        )
+                      else
+                        _StorageChoice(
+                          mode: _mode,
+                          onChanged: (m) => setState(() => _mode = m),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_step == 0 && !_resumingSetup) {
@@ -617,6 +698,12 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     }
     return Scaffold(
       appBar: AppBar(
+        title: _step == 6
+            ? HelpLabel(
+                title: AppL10n.of(context).linkSetupTitle,
+                help: AppL10n.of(context).onboardLinkDeviceBody,
+              )
+            : null,
         actions: [
           if (_resumingSetup)
             IconButton(
@@ -674,7 +761,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               check: widget.restoreCheck,
               pick: widget.pickCertificate,
             ),
-            6 => _LinkStep(onNext: () => _go(3)),
+            6 => _linkSetup(context),
             8 => RecoveryCertificateStep(
               mintFresh:
                   widget.mintIdentity ??
@@ -886,38 +973,6 @@ class _ChoosePath extends StatelessWidget {
   }
 }
 
-/// What the link path is about to do, said before the password step rather
-/// than after it: the user picked "link" expecting no setup, and a container
-/// password arriving unexplained reads like the wrong path was taken.
-class _LinkStep extends StatelessWidget {
-  const _LinkStep({required this.onNext});
-  final VoidCallback onNext;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = AppL10n.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          l.onboardLinkDevice,
-          style: Theme.of(context).textTheme.headlineSmall,
-        ),
-        const SizedBox(height: 16),
-        Expanded(
-          child: SingleChildScrollView(
-            child: ExpansionTile(
-              title: Text(l.onboardLinkDeviceSub),
-              children: [Text(l.onboardLinkDeviceBody)],
-            ),
-          ),
-        ),
-        FilledButton(onPressed: onNext, child: Text(l.actionContinue)),
-      ],
-    );
-  }
-}
-
 /// Two ways back, and they do not return the same thing.
 ///
 /// The certificate is offered FIRST and on equal footing, because it is the
@@ -1091,11 +1146,11 @@ class _StorageChoice extends StatelessWidget {
   const _StorageChoice({
     required this.mode,
     required this.onChanged,
-    required this.onNext,
+    this.onNext,
   });
   final StorageMode mode;
   final ValueChanged<StorageMode> onChanged;
-  final VoidCallback onNext;
+  final VoidCallback? onNext;
 
   @override
   Widget build(BuildContext context) {
@@ -1138,8 +1193,10 @@ class _StorageChoice extends StatelessWidget {
             ],
           ),
         ],
-        const Spacer(),
-        FilledButton(onPressed: onNext, child: Text(l.actionContinue)),
+        if (onNext != null) ...[
+          const Spacer(),
+          FilledButton(onPressed: onNext, child: Text(l.actionContinue)),
+        ],
       ],
     );
   }
@@ -1205,7 +1262,11 @@ class _PasswordStep extends StatefulWidget {
     required this.busy,
     required this.onFinish,
     this.setupError,
+    this.linkOptions,
+    this.passwordless = false,
   });
+  final Widget? linkOptions;
+  final bool passwordless;
   final TextEditingController passwordCtrl;
   final TextEditingController confirmCtrl;
   final bool busy;
@@ -1224,6 +1285,11 @@ class _PasswordStepState extends State<_PasswordStep> {
 
   void _submit() {
     final l = AppL10n.of(context);
+    if (widget.busy) return;
+    if (widget.passwordless) {
+      widget.onFinish();
+      return;
+    }
     final pw = widget.passwordCtrl.text;
     if (pw.length < 6) {
       setState(() => _error = l.onboardPasswordTooShort);
@@ -1240,41 +1306,53 @@ class _PasswordStepState extends State<_PasswordStep> {
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
+    final error = widget.passwordless
+        ? widget.setupError
+        : _error ?? widget.setupError;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: widget.linkOptions == null
+          ? CrossAxisAlignment.start
+          : CrossAxisAlignment.stretch,
       children: [
-        Text(
-          l.onboardPasswordTitle,
-          style: Theme.of(context).textTheme.headlineSmall,
-        ),
-        const SizedBox(height: 8),
-        Text(
-          l.onboardPasswordSubtitle,
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
-        const SizedBox(height: 24),
-        TextField(
-          controller: widget.passwordCtrl,
-          obscureText: true,
-          autofillHints: const [],
-          inputFormatters: [LengthLimitingTextInputFormatter(128)],
-          decoration: InputDecoration(labelText: l.lockPasswordHint),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: widget.confirmCtrl,
-          obscureText: true,
-          decoration: InputDecoration(labelText: l.onboardRepeatPassword),
-          onSubmitted: (_) => _submit(),
-        ),
-        if (_error != null || widget.setupError != null) ...[
+        if (widget.linkOptions == null)
+          Text(
+            l.onboardPasswordTitle,
+            style: Theme.of(context).textTheme.headlineSmall,
+          ),
+        if (!widget.passwordless) ...[
+          const SizedBox(height: 8),
+          Text(
+            l.onboardPasswordSubtitle,
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+          const SizedBox(height: 24),
+          TextField(
+            controller: widget.passwordCtrl,
+            obscureText: true,
+            autofillHints: const [],
+            inputFormatters: [LengthLimitingTextInputFormatter(128)],
+            decoration: InputDecoration(labelText: l.lockPasswordHint),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: widget.confirmCtrl,
+            obscureText: true,
+            decoration: InputDecoration(labelText: l.onboardRepeatPassword),
+            onSubmitted: (_) => _submit(),
+          ),
+        ],
+        if (widget.linkOptions != null) widget.linkOptions!,
+        if (error != null) ...[
           const SizedBox(height: 12),
           Text(
-            _error ?? widget.setupError!,
+            error,
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
         ],
-        const Spacer(),
+        if (widget.linkOptions == null)
+          const Spacer()
+        else
+          const SizedBox(height: 16),
         FilledButton(
           onPressed: widget.busy ? null : _submit,
           child: widget.busy
@@ -1283,7 +1361,9 @@ class _PasswordStepState extends State<_PasswordStep> {
                   width: 20,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : Text(l.actionDone),
+              : Text(
+                  widget.linkOptions == null ? l.actionDone : l.actionContinue,
+                ),
         ),
       ],
     );

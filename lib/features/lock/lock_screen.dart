@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'login_logo.dart';
 import 'pattern_pad.dart';
 import 'startup_quick_unlock.dart';
@@ -36,6 +37,24 @@ class LockScreen extends ConsumerStatefulWidget {
 }
 
 class _LockScreenState extends ConsumerState<LockScreen> {
+  final _hint = GlobalKey<TooltipState>();
+  Timer? _hintTimer;
+  bool _hintExpired = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.onSetup == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _hint.currentState?.ensureTooltipVisible() != true) {
+        return;
+      }
+      _hintTimer = Timer(const Duration(seconds: 5), () {
+        if (mounted) setState(() => _hintExpired = true);
+      });
+    });
+  }
+
   final _ctrl = TextEditingController();
   bool _busy = false;
   bool _typingPassword = false;
@@ -51,6 +70,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
 
   @override
   void dispose() {
+    _hintTimer?.cancel();
     _ctrl.dispose();
     super.dispose();
   }
@@ -271,24 +291,26 @@ class _LockScreenState extends ConsumerState<LockScreen> {
               children: [
                 Row(
                   children: [
-                    IconButton(
-                      tooltip: l.loginSetup,
-                      iconSize: 34,
-                      onPressed: busy
-                          ? null
-                          : widget.onSetup ??
-                                () => ref
-                                    .read(appControllerProvider.notifier)
-                                    .showSetupChoices(),
-                      icon: const Icon(Icons.add),
+                    Tooltip(
+                      key: widget.onSetup != null && !_hintExpired
+                          ? _hint
+                          : null,
+                      message: widget.onSetup == null
+                          ? l.loginSetup
+                          : l.loginHint,
+                      child: IconButton(
+                        iconSize: 34,
+                        onPressed: busy
+                            ? null
+                            : widget.onSetup ??
+                                  () => ref
+                                      .read(appControllerProvider.notifier)
+                                      .showSetupChoices(),
+                        icon: const Icon(Icons.add),
+                      ),
                     ),
                     if (widget.onSetup != null) ...[
-                      Expanded(
-                        child: Text(
-                          l.loginHint,
-                          style: Theme.of(context).textTheme.bodySmall,
-                        ),
-                      ),
+                      const Spacer(),
                       TextButton(
                         onPressed: busy ? null : widget.onSetup,
                         child: Text(l.actionContinue),

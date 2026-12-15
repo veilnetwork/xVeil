@@ -8,12 +8,12 @@ class StorageProtectionChoice extends StatelessWidget {
     super.key,
     required this.selected,
     required this.onChanged,
-    required this.onNext,
+    this.onNext,
     this.fixed = false,
   });
   final StorageProtection selected;
   final ValueChanged<StorageProtection> onChanged;
-  final VoidCallback onNext;
+  final VoidCallback? onNext;
   final bool fixed;
 
   @override
@@ -72,8 +72,10 @@ class StorageProtectionChoice extends StatelessWidget {
             l.storageUnencryptedWarning,
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
-        const Spacer(),
-        FilledButton(onPressed: onNext, child: Text(l.actionContinue)),
+        if (onNext != null) ...[
+          const Spacer(),
+          FilledButton(onPressed: onNext, child: Text(l.actionContinue)),
+        ],
       ],
     );
   }
