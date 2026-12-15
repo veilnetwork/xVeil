@@ -171,6 +171,13 @@ dialog p{color:var(--sub);font-size:14px}
  .desktop [data-card="2"] footer::before{display:none}
  .desktop [data-card="2"] .tabs{max-width:380px;margin:0 auto;transform:translateX(-27px)}
 }
+[data-card="2"] .methods:has(.pad){display:grid;justify-items:center;gap:4px}
+[data-card="2"] .methods .error:empty{display:none}
+[data-card="2"] .methods .error{margin:0}
+[data-card="2"] .pattern-actions{display:grid;justify-items:center;gap:8px;width:100%}
+[data-card="2"] .clear{min-height:44px;font-size:14px;font-weight:500;color:var(--sub)}
+[data-card="2"] .clear svg{width:17px;height:17px}
+[data-card="2"] .form:has(.pad) h2{margin-bottom:6px}
 [data-card="2"] .primary{background:#80d2c8;color:#102624}
 [data-card="3"] .tabs{background:none;gap:6px;padding:0}
 [data-card="3"] .tabs button{border:1px solid var(--line);min-height:84px}
@@ -236,6 +243,7 @@ const shapes={
 function icon(k){return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${['pattern','dots'].includes(k)?3.6:1.85}" stroke-linecap="round" stroke-linejoin="round"><path d="${shapes[k]}"/></svg>`}
 const names=["Вкладки", "Три значка", "Нижняя панель", "Панели", "Слева", "Сейчас"];
 const captions=['Все три способа подписаны полностью.','Только значки с подсказками.','Способы входа внизу. Плюс открывает создание и восстановление личности.','Крупные кнопки с короткими подписями.','Вертикальный переключатель слева от поля.','Реконструкция формы входа по коду xVeil.'];
+shapes.undo='M4 4v6h6M4 10a8.5 8.5 0 1 1 2 8';
 shapes.trash='M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7';
 const identities={a:'Личная',b:'Рабочая',h:'Скрытое пространство'};
 const modes={grid:'Сравнить',phone:'Телефон',desktop:'Компьютер'};
@@ -323,7 +331,7 @@ function pattern(host){
  if(!host){popup('Графический ключ','');host=sheet}
  host.innerHTML=`
  <svg class="pad" viewBox="0 0 240 240" aria-label="Девять точек" tabindex="0"><polyline/>${Array.from({length:9},(_,i)=>`<circle cx="${40+i%3*80}" cy="${40+Math.floor(i/3)*80}" r="12"/>`).join('')}</svg>
- <p class="error" role="alert"></p><div class="row"><button class="clear">Очистить</button><button class="primary verify">Открыть</button></div>`;
+ <p class="error" role="alert"></p><div class="row pattern-actions"><button class="clear">${idx===2?icon('undo'):''}Очистить</button><button class="primary verify">Открыть</button></div>`;
  const grid=host.querySelector('.pad'),dots=[...grid.querySelectorAll('circle')];let path=[];
  function update(i){
    if(i>=0&&!path.includes(i))path.push(i);
