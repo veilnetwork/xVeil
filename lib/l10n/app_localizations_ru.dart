@@ -6328,7 +6328,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get onboardPasswordSubtitle =>
-      'Этот пароль открывает ваше пространство на этом устройстве. Сброса нет.';
+      'Этот пароль открывает ваше пространство на этом устройстве.\nСброса нет.';
 
   @override
   String get onboardPasswordTooShort => 'Минимум 6 символов';

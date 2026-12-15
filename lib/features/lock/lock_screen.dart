@@ -37,7 +37,6 @@ class LockScreen extends ConsumerStatefulWidget {
 }
 
 class _LockScreenState extends ConsumerState<LockScreen> {
-  final _hint = GlobalKey<TooltipState>();
   Timer? _hintTimer;
   bool _hintExpired = false;
 
@@ -45,13 +44,8 @@ class _LockScreenState extends ConsumerState<LockScreen> {
   void initState() {
     super.initState();
     if (widget.onSetup == null) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _hint.currentState?.ensureTooltipVisible() != true) {
-        return;
-      }
-      _hintTimer = Timer(const Duration(seconds: 5), () {
-        if (mounted) setState(() => _hintExpired = true);
-      });
+    _hintTimer = Timer(const Duration(seconds: 5), () {
+      setState(() => _hintExpired = true);
     });
   }
 
@@ -292,9 +286,6 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                 Row(
                   children: [
                     Tooltip(
-                      key: widget.onSetup != null && !_hintExpired
-                          ? _hint
-                          : null,
                       message: widget.onSetup == null
                           ? l.loginSetup
                           : l.loginHint,
@@ -557,7 +548,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                           ),
                         );
                       }
-                      return Center(
+                      final form = Center(
                         child: SingleChildScrollView(
                           keyboardDismissBehavior:
                               ScrollViewKeyboardDismissBehavior.onDrag,
@@ -644,6 +635,38 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                             ),
                           ),
                         ),
+                      );
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          form,
+                          if (widget.onSetup != null &&
+                              !_hintExpired &&
+                              !busy &&
+                              !_typingPassword &&
+                              _method == _Method.password &&
+                              bounds.maxHeight >= 420)
+                            Positioned(
+                              left: 30,
+                              right: 12,
+                              top: 0,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.end,
+                                children: [
+                                  CustomPaint(
+                                    size: const Size(72, 42),
+                                    painter: _SetupArrow(scheme.onSurface),
+                                  ),
+                                  Flexible(
+                                    child: TextButton(
+                                      onPressed: widget.onSetup,
+                                      child: Text(l.loginSetup),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
                       );
                     },
                   ),
@@ -973,4 +996,32 @@ class _WipeLeftoverDialogState extends State<_WipeLeftoverDialog> {
       ],
     );
   }
+}
+
+/// A curved stroke pointing back to the add button in the header.
+class _SetupArrow extends CustomPainter {
+  const _SetupArrow(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(70, 29)
+      ..cubicTo(62, 44, 18, 38, 4, 3)
+      ..moveTo(3, 21)
+      ..quadraticBezierTo(1, 13, 4, 3)
+      ..lineTo(21, 8);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..strokeWidth = 2.8,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SetupArrow oldDelegate) => oldDelegate.color != color;
 }

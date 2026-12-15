@@ -2485,7 +2485,7 @@
   },
   "onboardRepeatPassword": "Повторите пароль",
   "onboardPasswordTitle": "Придумайте пароль",
-  "onboardPasswordSubtitle": "Этот пароль открывает ваше пространство на этом устройстве. Сброса нет.",
+  "onboardPasswordSubtitle": "Этот пароль открывает ваше пространство на этом устройстве.\nСброса нет.",
   "onboardPasswordTooShort": "Минимум 6 символов",
   "onboardPasswordMismatch": "Пароли не совпадают",
   "securityCenterTooltip": "Безопасность",

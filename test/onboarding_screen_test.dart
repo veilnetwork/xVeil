@@ -137,9 +137,10 @@ void main() {
       await tester.pumpAndSettle();
       AppL10n l() => AppL10n.of(tester.element(find.byType(OnboardingScreen)));
       expect(find.byTooltip(l().loginHint), findsOneWidget);
+      expect(find.text(l().loginSetup), findsOneWidget);
       await tester.pump(const Duration(seconds: 6));
       await tester.pumpAndSettle();
-      expect(find.text(l().loginHint), findsNothing);
+      expect(find.text(l().loginSetup), findsNothing);
       expect(find.text(l().storageHiddenTitle), findsNothing);
       await tester.tap(find.byTooltip(l().loginHint));
       await tester.pumpAndSettle();
@@ -305,7 +306,7 @@ void main() {
         AppL10n.of(tester.element(find.byType(OnboardingScreen)));
 
     Future<void> toChoosePath(WidgetTester tester) async {
-      await tester.tap(find.text(l(tester).actionContinue));
+      await tester.tap(find.text(l(tester).loginSetup));
       await tester.pumpAndSettle();
     }
 
