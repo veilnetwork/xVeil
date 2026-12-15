@@ -4419,7 +4419,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get reachCannotBeReached =>
-      'Связь есть, но написать вам первым никто не сможет';
+      'В сети · Приглашения могут приходить с задержкой';
 
   @override
   String get localIpcFailureTitle =>

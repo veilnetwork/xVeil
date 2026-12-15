@@ -1797,7 +1797,7 @@
   "networkMeteredEconomyTitle": "Save data on metered networks",
   "networkMeteredEconomyDescription": "Stops extra background discovery when three relays can receive for you. Turn off to use the normal discovery target.",
   "reachOffline": "Offline — no other nodes found yet",
-  "reachCannotBeReached": "Connected, but nobody can reach you first",
+  "reachCannotBeReached": "Connected · Invitations may be delayed",
   "localIpcFailureTitle": "Connection to the local node interrupted",
   "localIpcFailureDetail": "Network peers may still be connected, but the app cannot use one or more local channels.",
   "localIpcRecover": "Reconnect local node",

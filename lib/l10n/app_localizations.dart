@@ -7673,7 +7673,7 @@ abstract class AppL10n {
   /// No description provided for @reachCannotBeReached.
   ///
   /// In en, this message translates to:
-  /// **'Connected, but nobody can reach you first'**
+  /// **'Connected · Invitations may be delayed'**
   String get reachCannotBeReached;
 
   /// No description provided for @localIpcFailureTitle.

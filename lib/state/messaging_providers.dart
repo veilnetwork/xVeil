@@ -4,16 +4,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/legacy.dart';
 
-import '../core/diagnostic_journal.dart';
 import '../core/boot_session_clock.dart';
 import '../core/elapsed_clock.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../data/node/node_controller.dart';
 import '../data/serve_source.dart';
-import '../data/transport/relay_key_cache.dart';
 import '../data/transport/veil_flutter_transport.dart';
-import '../data/transport/veil_transport.dart' show PeerInfo;
 import '../data/transport/wire_envelope.dart' show isServiceEchoBody;
 import '../domain/chat.dart';
 import '../domain/peer_authorization.dart';
@@ -22,8 +19,7 @@ import '../domain/chat_folder.dart';
 import 'app_controller.dart';
 import 'application_clock_provider.dart';
 import 'chat_page_size_controller.dart';
-import 'mailbox_orchestrator.dart';
-import 'mailbox_service.dart';
+import 'identity_mailbox.dart';
 import 'messaging_core.dart';
 import 'p2p_policy_controller.dart';
 import 'providers.dart';
@@ -115,152 +111,17 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
   service.signaturePolicyResolver = () => ref.read(signaturePolicyProvider);
   service.start();
 
-  // Offline delivery: over the real veil transport, advertise a mailbox relay
-  // (a configured bootstrap peer) and drain our mailbox into the inbound path.
-  // Best-effort + inert on the loopback transport or when no bootstrap peers
-  // are configured — live delivery is unaffected if this never registers.
-  // Declared before the closures that read it: a late-resolving mailbox must
-  // not be attached to, or retried on, a provider that is already gone.
-  final providerDisposed = Completer<void>();
-  ref.onDispose(providerDisposed.complete);
-  final configuredRelays = mailboxRelayCandidates(
-    ref.read(deniableBootProvider)?.bootstrapPeers ?? const [],
-  );
-
-  /// The candidate list, resolved at the moment it is needed rather than once
-  /// at build time.
-  ///
-  /// It used to be the configured list alone, computed here and reused for
-  /// every later start — and on the production network that list is EMPTY BY
-  /// DESIGN. The node finds its peers through discovery, so a device could sit
-  /// there showing "connected, 2 peers" while the mailbox had no candidate,
-  /// was never built, and answered every deposit with `false`. A contact
-  /// request is the one send with no retry, so first contact simply could not
-  /// be made.
-  ///
-  /// Asked again on each start because discovery is not instant: at the first
-  /// call the node may have nobody yet, and the reconnect below is exactly the
-  /// moment it does.
-  Future<void>? mailboxCarrierWatch;
-  Future<void> startWithLiveRelays(MailboxService m) {
-    final activeWatch = mailboxCarrierWatch;
-    if (activeWatch != null) return activeWatch;
-    var found = const <PeerInfo>[];
-    final watch = startMailboxWhenCarriersExist(
-      candidates: () => liveMailboxRelayCandidates(
-        peers: () async => found = await transport.peers(),
-        configured: configuredRelays,
+  IdentityMailbox? mailbox;
+  if (transport is MailboxTransport) {
+    mailbox = IdentityMailbox(
+      service,
+      transport,
+      storage,
+      mailboxRelayCandidates(
+        ref.read(deniableBootProvider)?.bootstrapPeers ?? const [],
       ),
-      start: (relays) {
-        devLog(() {
-          final active = found.where((p) => p.isActive);
-          int count(bool? flag) =>
-              active.where((p) => p.relayCapable == flag).length;
-          return 'xVeil[mailbox]: candidates — ${configuredRelays.length} '
-              'configured + ${relays.length - configuredRelays.length} '
-              'discovered (active peers relay=${count(true)} '
-              'not=${count(false)} unknown=${count(null)})';
-        });
-        return m.start(relays: relays);
-      },
-      stopped: providerDisposed,
     );
-    final tracked = watch.whenComplete(() {
-      mailboxCarrierWatch = null;
-    });
-    mailboxCarrierWatch = tracked;
-    return tracked;
-  }
-
-  devLog(
-    () =>
-        'xVeil[mailbox]: setup — transport=${transport.runtimeType} '
-        'configured=${configuredRelays.length}',
-  );
-  MailboxService? mailbox;
-  // The provider rebuilds whenever the real stack changes (node reboot, identity
-  // create/switch tears down then re-boots — TWO rapid rebuilds). buildMailboxService
-  // is async, so its `.then` can resolve AFTER this provider was already disposed.
-  // If we attached then, the orphaned mailbox's retry timer would run forever on
-  // a dead veil handle ("handle already closed" spam). Track disposal and drop a
-  // late-arriving mailbox instead of leaking it.
-  // The transport gets its verified identity address during boot, before
-  // any service can use it. Mailbox creation must not independently re-read
-  // storage or guess a different address on a failed read.
-  if (transport is VeilFlutterTransport) {
-    // Persist verified relay keys INSIDE the active deniable space so a cold
-    // restart can stay reachable through a transient resolve failure (the fresh
-    // one-hop resolve is still preferred — see MailboxService._register).
-    // Hold the relay copy back while the recipient may still confirm having
-    // STORED the message (the ack is sent after the write, not on receipt).
-    // Reaching one device of an identity is reaching the identity: its devices
-    // mirror what they receive among themselves, deduplicating by message id.
-    service.mailboxAckGrace = const Duration(seconds: 6);
-    final relayKeyCache = StorageRelayKeyCache(storage);
-    // Receive under the IDENTITY's address, not the node's. The same value for
-    // every identity that has no transport key of its own, and the difference
-    // between reachable and silently unreachable for one that has. Chained
-    // rather than awaited: this provider body is synchronous, and the mailbox
-    // has always been built off a future it does not block on.
-    unawaited(
-      buildMailboxWithRetry<MailboxService>(
-            build: () => transport.buildMailboxService(
-              deliver: (message) =>
-                  service.deliverInbound(message, waitForReceipts: false),
-              relayKeyCache: relayKeyCache,
-              // Durable quarantine for permanently-undecryptable deposits —
-              // without it one poisoned blob kept the drain at max cadence for
-              // its whole 7-day relay TTL (re-fetch + re-fail + backoff reset
-              // every tick).
-              poisonedBlobs: PoisonedBlobRegistry(
-                getSetting: storage.getSetting,
-                putSetting: storage.putSetting,
-                loadFile: storage.loadFile,
-                storeFile: (id, bytes) =>
-                    storage.storeFile(id, bytes, name: 'poisoned'),
-              ),
-            ),
-            discard: (m) => m.dispose(),
-            stopped: providerDisposed,
-            onFailure: (error, attempt) {
-              devLog(
-                () => 'xVeil[mailbox]: build failed (attempt $attempt): $error',
-              );
-              diagnosticJournal.record(
-                DiagnosticEvent.mailboxBuild,
-                values: {
-                  DiagnosticMetric.code: 1,
-                  DiagnosticMetric.attempt: attempt,
-                },
-              );
-            },
-          )
-          .then((m) {
-            if (m == null) return;
-            if (providerDisposed.isCompleted) {
-              // This stack/transport is already gone — don't start a timer on it.
-              unawaited(m.dispose());
-              return;
-            }
-            mailbox = m;
-            diagnosticJournal.record(
-              DiagnosticEvent.mailboxBuild,
-              values: {DiagnosticMetric.code: 0},
-            );
-            service.attachMailbox(m);
-            ref.onDispose(m.dispose);
-            unawaited(startWithLiveRelays(m));
-          })
-          .catchError((e) {
-            devLog(() => 'xVeil[mailbox]: build/start FAILED: $e');
-          }),
-    );
-  } else {
-    devLog(
-      () =>
-          'xVeil[mailbox]: NOT started — this transport has no mailbox '
-          '(${transport.runtimeType})',
-    );
+    ref.onDispose(mailbox.dispose);
   }
 
   // Flush the local outbox whenever the node (re)connects: messages composed
@@ -273,11 +134,7 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
       // Reconcile on reconnect: fire the gap-fill beacons immediately + flush the
       // outbox so messages composed while offline (and any the peer missed) heal.
       unawaited(service.reconcileOnConnect());
-      final m = mailbox;
-      if (m != null) {
-        m.nudgeDrain();
-        unawaited(startWithLiveRelays(m));
-      }
+      mailbox?.reconnect();
     }
   });
   return service;

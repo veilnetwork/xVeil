@@ -370,12 +370,20 @@ NodeId peerFacingNodeIdOf({
   required Uint8List? identityAddress,
 }) => identityAddress == null ? deviceNodeId : NodeId(identityAddress);
 
+abstract interface class MailboxTransport implements VeilTransport {
+  Future<MailboxService> buildMailboxService({
+    required Future<void> Function(InboundMessage) deliver,
+    RelayKeyCache? relayKeyCache,
+    PoisonedBlobRegistry? poisonedBlobs,
+  });
+}
+
 /// Production [VeilTransport] over veil_flutter. Binds the shared `xveil/inbox`
 /// named endpoint, so a peer is addressable from its node id alone (its app_id
 /// is derived — see [chatAppIdFor], verified against the native bindNamed).
 class VeilFlutterTransport
     implements
-        VeilTransport,
+        MailboxTransport,
         LocalSourceTransport,
         RealtimeTransport,
         DeviceRealtimeTransport,
@@ -1479,6 +1487,7 @@ class VeilFlutterTransport
   /// [MailboxOrchestrator], and hands drained messages to [deliver] (the
   /// messaging layer routes + dedups them). Caller drives [MailboxService.start]
   /// with the relay to advertise.
+  @override
   Future<MailboxService> buildMailboxService({
     required Future<void> Function(InboundMessage) deliver,
     RelayKeyCache? relayKeyCache,

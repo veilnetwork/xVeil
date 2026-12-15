@@ -174,6 +174,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
   NetworkReach _shown = NetworkReach.reachable;
   NetworkReach? _pending;
   Timer? _settle;
+  Timer? _mailboxCheck;
   Object? _displayedIdentity;
 
   /// When the node last became connected, so the verdict can tell "up and
@@ -183,6 +184,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
   @override
   void dispose() {
     _settle?.cancel();
+    _mailboxCheck?.cancel();
     super.dispose();
   }
 
@@ -243,6 +245,8 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
     // its status strip recreate session services while teardown owns them.
     final identity = ref.watch(sessionWorkIdentityProvider);
     if (_displayedIdentity != identity) {
+      _mailboxCheck?.cancel();
+      _mailboxCheck = null;
       _displayedIdentity = identity;
       _settle?.cancel();
       _pending = null;
@@ -271,8 +275,7 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
       ownNodeCount: knownManagedNodeCount(ref.watch(managedNodesProvider)),
       configuredPeerCount:
           ref.watch(deniableBootProvider)?.bootstrapPeers.length,
-      // Read, not watched: registration has no stream, and the peer count
-      // above ticks often enough to carry this along with it.
+      // Registration can change while the overlay peer count stays fixed.
       canBeReachedFirst:
           ref.read(messagingServiceProvider).canBeReachedFirst,
       connectedFor: _connectedAt?.elapsed,
@@ -280,6 +283,19 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
       localIpcClosed: ref.watch(localIpcFailuresProvider).asData?.value.values.any((reason) => reason != 9) == true,
     );
     _observe(reach);
+    // Only recheck the in-memory registration while the warning is visible.
+    // The transport suppresses duplicate peer counts, including after success.
+    if (_shown == NetworkReach.unreachableFirst) {
+      _mailboxCheck ??= Timer.periodic(const Duration(seconds: 5), (_) {
+        if (mounted && ref.read(sessionWorkIdentityProvider) == identity &&
+            ref.read(messagingServiceProvider).canBeReachedFirst) {
+          setState(() {});
+        }
+      });
+    } else {
+      _mailboxCheck?.cancel();
+      _mailboxCheck = null;
+    }
     if (_shown == NetworkReach.reachable) return const SizedBox.shrink();
 
     final l = AppL10n.of(context);

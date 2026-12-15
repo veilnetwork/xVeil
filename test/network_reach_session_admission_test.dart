@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:xveil/l10n/app_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
@@ -40,24 +41,63 @@ class _Node extends Fake implements NodeController {
   }
 }
 
+class _Registration extends Fake implements MessagingService {
+  @override
+  bool canBeReachedFirst = false;
+}
+
 void main() {
-  test('node status keeps a transition during the first notification', () async {
-    final node = _Node();
-    final container = ProviderContainer(
-      overrides: [nodeControllerProvider.overrideWithValue(node)],
+  testWidgets('registration clears the warning even with a stable peer count', (
+    tester,
+  ) async {
+    final service = _Registration();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appControllerProvider.overrideWith(
+            () => _Application(AppPhase.ready),
+          ),
+          messagingServiceProvider.overrideWithValue(service),
+          sessionCountProvider.overrideWith((_) => Stream.value(6)),
+          nodeStatusProvider.overrideWith(
+            (_) => Stream.value(const NodeStatus(phase: NodePhase.connected)),
+          ),
+        ],
+        child: const MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: Scaffold(body: NetworkReachBanner()),
+        ),
+      ),
     );
-    addTearDown(node.changes.close);
-    addTearDown(container.dispose);
-    final observed = <NodePhase>[];
-    container.listen(nodeStatusProvider, (_, next) {
-      final phase = next.asData?.value.phase;
-      if (phase == null) return;
-      observed.add(phase);
-      if (phase == NodePhase.starting) node.connect();
-    });
-    await pumpEventQueue();
-    expect(observed, [NodePhase.starting, NodePhase.connected]);
+    await tester.pumpAndSettle();
+    await tester.pump(kNetworkUnreachableSettle);
+    expect(find.byIcon(Icons.markunread_mailbox_outlined), findsOneWidget);
+    service.canBeReachedFirst = true;
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.byIcon(Icons.markunread_mailbox_outlined), findsNothing);
   });
+
+  test(
+    'node status keeps a transition during the first notification',
+    () async {
+      final node = _Node();
+      final container = ProviderContainer(
+        overrides: [nodeControllerProvider.overrideWithValue(node)],
+      );
+      addTearDown(node.changes.close);
+      addTearDown(container.dispose);
+      final observed = <NodePhase>[];
+      container.listen(nodeStatusProvider, (_, next) {
+        final phase = next.asData?.value.phase;
+        if (phase == null) return;
+        observed.add(phase);
+        if (phase == NodePhase.starting) node.connect();
+      });
+      await pumpEventQueue();
+      expect(observed, [NodePhase.starting, NodePhase.connected]);
+    },
+  );
 
   testWidgets(
     'network banner can remount after its cached controller changes',

@@ -20,7 +20,9 @@ import 'package:flutter_test/flutter_test.dart';
 String conditionGoverningTheMailbox(String source) {
   // The CALL, not a comment that names it: the first mention in the app's
   // provider is a paragraph explaining the rebuild race.
-  final at = source.indexOf('.buildMailboxService(');
+  final at = source.contains('IdentityMailbox(')
+      ? source.indexOf('IdentityMailbox(')
+      : source.indexOf('.buildMailboxService(');
   expect(at, isNot(-1), reason: 'buildMailboxService was renamed');
   final before = source.substring(0, at).split('\n');
   for (final line in before.reversed) {
@@ -33,6 +35,7 @@ String conditionGoverningTheMailbox(String source) {
 
 void main() {
   final sites = {
+    'all online': 'lib/state/multi_identity_session.dart',
     'the app': 'lib/state/messaging_providers.dart',
     'the headless daemon': 'lib/headless/headless_runtime.dart',
   };
@@ -41,28 +44,35 @@ void main() {
     group(entry.key, () {
       final source = File(entry.value).readAsStringSync();
 
-      test('decides on the transport alone, never on how many were configured',
-          () {
-        final condition = conditionGoverningTheMailbox(source);
-        expect(
-          condition,
-          isNot(anyOf(contains('Empty'), contains('length'), contains('>'))),
-          reason:
-              'the mailbox in ${entry.value} is gated on a COUNT: '
-              '`$condition`. On the production network the configured list is '
-              'empty by design, so that gate never opens, no mailbox is built, '
-              'and nothing can be delivered to this device',
-        );
-        expect(
-          condition,
-          contains('VeilFlutterTransport'),
-          reason: 'the condition no longer names the transport it is about',
-        );
-      });
+      test(
+        'decides on the transport alone, never on how many were configured',
+        () {
+          final condition = conditionGoverningTheMailbox(source);
+          expect(
+            condition,
+            isNot(anyOf(contains('Empty'), contains('length'), contains('>'))),
+            reason:
+                'the mailbox in ${entry.value} is gated on a COUNT: '
+                '`$condition`. On the production network the configured list is '
+                'empty by design, so that gate never opens, no mailbox is built, '
+                'and nothing can be delivered to this device',
+          );
+          expect(
+            condition,
+            anyOf(
+              contains('VeilFlutterTransport'),
+              contains('MailboxTransport'),
+            ),
+            reason: 'the condition no longer names the transport it is about',
+          );
+        },
+      );
 
       test('asks the node for carriers rather than the config alone', () {
         expect(
-          source,
+          source.contains('IdentityMailbox(')
+              ? File('lib/state/identity_mailbox.dart').readAsStringSync()
+              : source,
           contains('liveMailboxRelayCandidates'),
           reason:
               '${entry.value} is back to the configured list alone, which is '

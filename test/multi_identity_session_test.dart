@@ -17,6 +17,11 @@ import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/storage/multi_space_store.dart';
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
+import 'package:xveil/data/transport/veil_flutter_transport.dart'
+    show MailboxTransport;
+import 'package:xveil/data/transport/relay_key_cache.dart';
+import 'package:xveil/state/mailbox_orchestrator.dart';
+import 'package:xveil/state/mailbox_service.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/identity.dart';
@@ -98,7 +103,106 @@ class _FakeTransport implements VeilTransport {
   Future<void> dispose() async => _inbound.close();
 }
 
+class _Box extends Fake implements MailboxService {
+  List<NodeId> carriers = [];
+  int closes = 0;
+  @override
+  set backgroundDrainPaused(bool value) {}
+  @override
+  bool get isRegistered => carriers.isNotEmpty && closes == 0;
+  @override
+  Future<void> start({required List<NodeId> relays}) async {
+    carriers = relays;
+  }
+
+  @override
+  Future<void> dispose() async {
+    closes++;
+  }
+}
+
+class _Carrier extends _FakeTransport implements MailboxTransport {
+  _Carrier(super.me);
+  final ready = Completer<MailboxService>();
+  late Future<void> Function(InboundMessage) receive;
+  @override
+  Future<MailboxService> buildMailboxService({
+    required Future<void> Function(InboundMessage) deliver,
+    RelayKeyCache? relayKeyCache,
+    PoisonedBlobRegistry? poisonedBlobs,
+  }) {
+    receive = deliver;
+    return ready.future;
+  }
+
+  @override
+  Future<List<PeerInfo>> peers() async => [
+    PeerInfo(
+      nodeId: _me,
+      state: PeerState.active,
+      direction: PeerDirection.outbound,
+      transport: 'test',
+      relayCapable: true,
+    ),
+  ];
+}
+
 void main() {
+  test(
+    'each unlocked identity registers independently and drops late mailboxes',
+    () async {
+      final nodes = <String, _Carrier>{};
+      final session = MultiIdentitySession(
+        SyncWrappedAsyncMultiSpaceBacking(FakeMultiSpaceBacking()),
+        runtimeDirBase: '/run',
+        listenPortBase: 9000,
+        boot: (spec, storage) async {
+          final node = _Carrier(_nid(100 + spec.spaceId));
+          nodes[spec.label] = node;
+          return IdentityNode(transport: node, dispose: node.dispose);
+        },
+      );
+      await session.bootAll([_e('alice', 1), _e('bob', 2), _e('late', 3)]);
+      final a = _Box(), b = _Box(), late = _Box();
+      nodes['alice']!.ready.complete(a);
+      await _pump();
+      expect(session.messagingFor('alice')!.canBeReachedFirst, isTrue);
+      expect(session.messagingFor('bob')!.canBeReachedFirst, isFalse);
+      nodes['bob']!.ready.complete(b);
+      await _pump();
+      expect(session.messagingFor('bob')!.canBeReachedFirst, isTrue);
+      expect(a.carriers, [nodes['alice']!._me]);
+      expect(b.carriers, [nodes['bob']!._me]);
+      final sender = _nid(7);
+      await session
+          .storageFor('bob')!
+          .upsertContact(
+            Contact(nodeId: sender, status: ContactStatus.accepted),
+          );
+      await nodes['bob']!.receive(
+        InboundMessage(
+          src: sender,
+          payload: WireEnvelope.message('only bob', id: 'm1').encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      expect(
+        (await session.storageFor('bob')!.loadMessages(sender.hex)).single.body,
+        'only bob',
+      );
+      expect(
+        await session.storageFor('alice')!.loadMessages(sender.hex),
+        isEmpty,
+      );
+      final stop = session.disposeAll();
+      await _pump();
+      nodes['late']!.ready.complete(late);
+      await stop;
+      expect(late.carriers, isEmpty);
+      expect([a.closes, b.closes, late.closes], [1, 1, 1]);
+    },
+  );
+
   final managed = ManagedStorageLocator(
     id: ManagedIdentityId('c' * 32),
     protection: StorageProtection.encrypted,

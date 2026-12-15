@@ -4384,7 +4384,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get reachCannotBeReached =>
-      'Connected, but nobody can reach you first';
+      'Connected · Invitations may be delayed';
 
   @override
   String get localIpcFailureTitle => 'Connection to the local node interrupted';

@@ -29,6 +29,8 @@ import '../domain/roster.dart';
 import '../domain/storage_locator.dart';
 import '../domain/storage_setup.dart';
 import '../domain/storage_initialization.dart';
+import '../data/transport/veil_flutter_transport.dart';
+import 'identity_mailbox.dart';
 import 'messaging.dart';
 import '../domain/verified_device_contact.dart' show policyContactFor;
 import 'ratchet_persistence.dart' show ratchetPersistenceFor;
@@ -439,6 +441,7 @@ class MultiIdentitySession {
 
   final _storages = <String, Storage>{};
   final _nodes = <String, IdentityNode>{};
+  final _mailboxes = <String, IdentityMailbox>{};
   final _messaging = <String, MessagingService>{};
   // Keep the cause for the active view, not a global boot status that can
   // accidentally describe another identity. These errors are session-local.
@@ -669,6 +672,18 @@ class MultiIdentitySession {
           // exist to prevent.
           ..ratchet = ratchetPersistenceFor(node.stack, storage)
           ..start();
+        final transport = node.transport;
+        if (transport is MailboxTransport) {
+          final mailbox = IdentityMailbox(
+            messaging,
+            transport,
+            storage,
+            mailboxRelayCandidates(spec.bootstrapPeers),
+          );
+          _mailboxes[spec.label] = mailbox;
+          final controller = node.stack?.controller;
+          if (controller != null) mailbox.follow(controller.status());
+        }
       } catch (error, stack) {
         // Node didn't come up — keep the storage view so the UI shows history;
         // this identity just can't send/receive live until re-booted. Record
@@ -831,6 +846,15 @@ class MultiIdentitySession {
         () => entry.key,
       )) {
         _lateBoots.remove(entry.key);
+      }
+    }
+    for (final entry in _mailboxes.entries.toList()) {
+      if (await _disposeRetained(
+        entry.value,
+        'mailbox dispose (${entry.key})',
+        entry.value.dispose,
+      )) {
+        _mailboxes.remove(entry.key);
       }
     }
     for (final entry in _messaging.entries.toList()) {

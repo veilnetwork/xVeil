@@ -4423,7 +4423,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get reachCannotBeReached =>
-      'Conectado, pero nadie puede escribirte primero';
+      'Conectado · Las invitaciones pueden tardar en llegar';
 
   @override
   String get localIpcFailureTitle => 'Conexión con el nodo local interrumpida';
