@@ -17,6 +17,8 @@ import '../../state/identity_guard.dart';
 import '../../state/messaging.dart';
 import '../../state/profile_avatar.dart';
 import '../../state/self_presentation.dart';
+import '../common/clipboard_feedback.dart';
+import '../common/help_label.dart';
 
 class IdentityAvatar extends ConsumerStatefulWidget {
   const IdentityAvatar({
@@ -210,40 +212,98 @@ class _EditIdentityAvatarState extends ConsumerState<EditIdentityAvatar> {
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
     final presentation = ref.watch(selfPresentationProvider);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        ListTile(
-          leading: const IdentityAvatar(
-            radius: 28,
-            fallback: Icon(Icons.person_outline),
+    final hasPhoto =
+        ref.watch(profileAvatarProvider('')).asData?.value?.bytes?.isNotEmpty ==
+        true;
+    final id = presentation.nodeId;
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const IdentityAvatar(
+                radius: 44,
+                fallback: Icon(Icons.person_outline, size: 44),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(presentation.label, style: theme.textTheme.titleLarge),
+                    if (id != null && id.isNotEmpty)
+                      Tooltip(
+                        message: '${l.actionCopy} ${l.peerFieldNodeId}',
+                        child: InkWell(
+                          key: const ValueKey('copy-profile-id'),
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => copyTextWithFeedback(
+                            context,
+                            id,
+                            successMessage: l.chatMsgCopied,
+                            stillCurrent: () =>
+                                ref.read(selfPresentationProvider).nodeId == id,
+                          ),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 48),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    id.length <= 16
+                                        ? id
+                                        : '${id.substring(0, 8)}…${id.substring(id.length - 6)}',
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Icon(
+                                  Icons.copy_outlined,
+                                  size: 18,
+                                  color: theme.colorScheme.primary,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          title: Text(presentation.label),
-          subtitle: Text(l.avatarSharingHint),
-        ),
-        if (presentation.nodeId != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: SelectableText(presentation.nodeId!),
-          ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Wrap(
-            spacing: 8,
+          const SizedBox(height: 4),
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               TextButton.icon(
                 onPressed: _busy ? null : () => _change(false),
                 icon: const Icon(Icons.add_a_photo_outlined),
                 label: Text(l.avatarChoose),
               ),
-              TextButton(
-                onPressed: _busy ? null : () => _change(true),
-                child: Text(l.avatarRemove),
+              InlineHelpButton(
+                title: l.avatarHelpTitle,
+                help: l.avatarSharingHint,
               ),
+              if (hasPhoto)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: theme.colorScheme.error,
+                  ),
+                  onPressed: _busy ? null : () => _change(true),
+                  icon: const Icon(Icons.delete_outline),
+                  label: Text(l.avatarRemove),
+                ),
             ],
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

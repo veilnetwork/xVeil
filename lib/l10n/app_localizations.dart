@@ -8606,6 +8606,66 @@ abstract class AppL10n {
   /// **'A warning looks like this'**
   String get themeInChatSampleWarning;
 
+  /// No description provided for @avatarHelpTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Profile photo'**
+  String get avatarHelpTitle;
+
+  /// No description provided for @settingsRecoverySaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Certificate exported on this device'**
+  String get settingsRecoverySaved;
+
+  /// No description provided for @settingsRecoveryCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Certificate export not confirmed'**
+  String get settingsRecoveryCheck;
+
+  /// No description provided for @settingsRecoveryNeedsCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'The 24 words alone are not enough'**
+  String get settingsRecoveryNeedsCopy;
+
+  /// No description provided for @settingsRecoveryWords.
+  ///
+  /// In en, this message translates to:
+  /// **'Recover with 24 words'**
+  String get settingsRecoveryWords;
+
+  /// No description provided for @settingsRecoveryBackupNeeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Backup needed'**
+  String get settingsRecoveryBackupNeeded;
+
+  /// No description provided for @settingsRecoveryUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not verify the recovery method'**
+  String get settingsRecoveryUnknown;
+
+  /// No description provided for @settingsMiningConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable background computation?'**
+  String get settingsMiningConfirm;
+
+  /// No description provided for @settingsMiningDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'This device will look for a stronger proof of work for this identity. Everyday use of xVeil does not require this, and faster connections are not guaranteed.\n\nThe node will restart. Computation uses CPU and drains the battery faster.'**
+  String get settingsMiningDetails;
+
+  /// No description provided for @settingsMiningEnable.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable'**
+  String get settingsMiningEnable;
+
   /// No description provided for @settingsRecoveryTitle.
   ///
   /// In en, this message translates to:
@@ -8669,19 +8729,19 @@ abstract class AppL10n {
   /// No description provided for @settingsLazyMining.
   ///
   /// In en, this message translates to:
-  /// **'Extra proof of work for the network'**
+  /// **'Background computation (PoW)'**
   String get settingsLazyMining;
 
   /// No description provided for @settingsLazyMiningEnabledHint.
   ///
   /// In en, this message translates to:
-  /// **'On. This device computes a stronger proof for the network in the background. It may help with peer discovery, but uses CPU. Chats and calls do not need it.'**
+  /// **'The node searches for a stronger proof of work. This uses CPU and drains the battery faster.'**
   String get settingsLazyMiningEnabledHint;
 
   /// No description provided for @settingsLazyMiningDisabledHint.
   ///
   /// In en, this message translates to:
-  /// **'Off. Chats and calls work without extra computation; this task does not use the CPU.'**
+  /// **'Uses more battery. Not needed for messages or calls.'**
   String get settingsLazyMiningDisabledHint;
 
   /// No description provided for @settingsManageIdentities.
@@ -14681,19 +14741,19 @@ abstract class AppL10n {
   /// No description provided for @dhtServeTitle.
   ///
   /// In en, this message translates to:
-  /// **'Serve the network'**
+  /// **'Help other nodes'**
   String get dhtServeTitle;
 
   /// No description provided for @dhtServeOnSub.
   ///
   /// In en, this message translates to:
-  /// **'This device stores other people’s records and carries their lookups. Measured on an idle client: about 85% of everything received. Keeps the network’s data spread across many machines instead of a few.'**
+  /// **'This device stores some network records and helps other nodes find them. This increases background traffic.'**
   String get dhtServeOnSub;
 
   /// No description provided for @dhtServeOffSub.
   ///
   /// In en, this message translates to:
-  /// **'Peers are asked not to pick this device for their storage or lookups. Your own messages, contacts and delivery are unaffected. Fewer machines then hold the network’s data.'**
+  /// **'Other nodes are asked to skip this device for storage and lookups. Fewer nodes share the load. Your chats keep working.'**
   String get dhtServeOffSub;
 
   /// No description provided for @dhtServeSaveFailed.

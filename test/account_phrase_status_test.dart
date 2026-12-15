@@ -17,6 +17,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/features/settings/account_settings_screen.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
@@ -34,21 +35,86 @@ void main() {
     WidgetTester tester,
     ({IdentityRecoveryState state, bool saved})? recovery,
   ) async {
+    final router = GoRouter(
+      routes: [
+        GoRoute(path: '/', builder: (_, _) => const AccountSettingsScreen()),
+        GoRoute(
+          path: '/settings/transfer',
+          builder: (_, state) => Text(state.uri.toString()),
+        ),
+        GoRoute(
+          path: '/settings/devices',
+          builder: (_, state) => Text(state.uri.toString()),
+        ),
+      ],
+    );
+    addTearDown(router.dispose);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
           identityRecoveryProvider.overrideWith((ref) async => recovery),
         ],
-        child: MaterialApp(
+        child: MaterialApp.router(
           localizationsDelegates: AppL10n.localizationsDelegates,
           supportedLocales: AppL10n.supportedLocales,
-          home: const AccountSettingsScreen(),
+          routerConfig: router,
         ),
       ),
     );
     await tester.pumpAndSettle();
     return AppL10n.of(tester.element(find.byType(AccountSettingsScreen)));
   }
+
+  Future<void> details(
+    WidgetTester tester,
+    AppL10n l,
+    String status,
+    String help,
+  ) async {
+    expect(find.text(status), findsOneWidget);
+    expect(find.textContaining(help), findsNothing);
+    await tester.tap(
+      find.byTooltip('${l.navHelp}: ${l.settingsRecoveryTitle}'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining(help), findsOneWidget);
+  }
+
+  testWidgets('recovery row opens certificate backup directly', (tester) async {
+    final l = await pump(tester, (
+      state: IdentityRecoveryState.certificate,
+      saved: false,
+    ));
+    await tester.tap(find.text(l.settingsRecoveryTitle));
+    await tester.pumpAndSettle();
+    expect(find.text('/settings/devices?recovery=1'), findsOneWidget);
+  });
+
+  testWidgets('missing credentials lead to archive backup', (tester) async {
+    final l = await pump(tester, (
+      state: IdentityRecoveryState.nothing,
+      saved: false,
+    ));
+    await tester.tap(find.text(l.settingsRecoveryTitle));
+    await tester.pumpAndSettle();
+    expect(find.text('/settings/transfer'), findsOneWidget);
+  });
+
+  testWidgets('background computation requires explicit confirmation', (
+    tester,
+  ) async {
+    final l = await pump(tester, null);
+    await tester.tap(find.byKey(const ValueKey('account-details')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text(l.settingsLazyMining));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l.settingsLazyMining));
+    await tester.pumpAndSettle();
+    expect(find.text(l.settingsMiningDetails), findsOneWidget);
+    await tester.tap(find.text(l.actionCancel));
+    await tester.pumpAndSettle();
+    expect(find.text(l.settingsLazyMiningDisabledHint), findsOneWidget);
+  });
 
   testWidgets('a certificate identity is told what brings it back', (
     tester,
@@ -58,7 +124,12 @@ void main() {
       saved: true,
     ));
     expect(find.text(l.settingsRecoveryTitle), findsOneWidget);
-    expect(find.text(l.settingsRecoveryByCertificate), findsOneWidget);
+    await details(
+      tester,
+      l,
+      l.settingsRecoverySaved,
+      l.settingsRecoveryByCertificate,
+    );
     expect(
       find.text(l.settingsRecoveryNothing),
       findsNothing,
@@ -82,6 +153,12 @@ void main() {
       state: IdentityRecoveryState.certificate,
       saved: false,
     ));
+    await details(
+      tester,
+      l,
+      l.settingsRecoveryCheck,
+      l.settingsRecoveryCertificateMissing,
+    );
     expect(
       find.textContaining(l.settingsRecoveryCertificateMissing),
       findsOneWidget,
@@ -99,7 +176,12 @@ void main() {
       state: IdentityRecoveryState.bundleNoCopy,
       saved: false,
     ));
-    expect(find.text(l.settingsRecoveryBundleNoCopy), findsOneWidget);
+    await details(
+      tester,
+      l,
+      l.settingsRecoveryNeedsCopy,
+      l.settingsRecoveryBundleNoCopy,
+    );
   });
 
   testWidgets('a classic identity IS restored by its words, and is told so', (
@@ -111,7 +193,12 @@ void main() {
       state: IdentityRecoveryState.phraseOnly,
       saved: false,
     ));
-    expect(find.text(l.settingsRecoveryPhraseOnly), findsOneWidget);
+    await details(
+      tester,
+      l,
+      l.settingsRecoveryWords,
+      l.settingsRecoveryPhraseOnly,
+    );
   });
 
   testWidgets('an identity nothing restores is told plainly', (tester) async {
@@ -119,7 +206,12 @@ void main() {
       state: IdentityRecoveryState.nothing,
       saved: false,
     ));
-    expect(find.text(l.settingsRecoveryNothing), findsOneWidget);
+    await details(
+      tester,
+      l,
+      l.settingsRecoveryBackupNeeded,
+      l.settingsRecoveryNothing,
+    );
   });
 
   testWidgets('unverifiable recovery data is not called a backup', (
@@ -129,7 +221,12 @@ void main() {
       state: IdentityRecoveryState.unavailable,
       saved: false,
     ));
-    expect(find.text(l.settingsRecoveryUnavailable), findsOneWidget);
+    await details(
+      tester,
+      l,
+      l.settingsRecoveryUnknown,
+      l.settingsRecoveryUnavailable,
+    );
     expect(find.text(l.settingsRecoveryPhraseOnly), findsNothing);
     expect(find.text(l.settingsRecoveryNothing), findsNothing);
   });

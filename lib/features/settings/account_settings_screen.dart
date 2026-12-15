@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../common/safe_modal_sheet.dart';
+import '../common/help_label.dart';
 import '../../data/storage/storage.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
@@ -156,6 +157,10 @@ class AccountSettingsScreen extends ConsumerWidget {
     // not off AppState — so the toggle's own effect is invisible to the watch
     // above. This makes the three tiles that depend on it redraw.
     ref.watch(anonymityRevisionProvider);
+    final controller = ref.read(appControllerProvider.notifier);
+    final devicesHidden = master.$1
+        ? (master.$2 == null || controller.isIdentityAnonymous(master.$2!))
+        : controller.singleIdentityAnonymous;
     return Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
@@ -177,12 +182,15 @@ class AccountSettingsScreen extends ConsumerWidget {
                 data: (recovery) {
                   if (recovery == null) return const SizedBox.shrink();
                   final scheme = Theme.of(context).colorScheme;
-                  final (icon, colour, text) = switch (recovery.state) {
+                  final (icon, colour, status, text) = switch (recovery.state) {
                     IdentityRecoveryState.certificate => (
                       recovery.saved
                           ? Icons.verified_user_outlined
                           : Icons.shield_outlined,
                       recovery.saved ? scheme.primary : Colors.amber,
+                      recovery.saved
+                          ? l.settingsRecoverySaved
+                          : l.settingsRecoveryCheck,
                       recovery.saved
                           ? l.settingsRecoveryByCertificate
                           : '${l.settingsRecoveryByCertificate} '
@@ -191,40 +199,57 @@ class AccountSettingsScreen extends ConsumerWidget {
                     IdentityRecoveryState.bundleNoCopy => (
                       Icons.shield_outlined,
                       Colors.amber,
+                      l.settingsRecoveryNeedsCopy,
                       l.settingsRecoveryBundleNoCopy,
                     ),
                     IdentityRecoveryState.phraseOnly => (
                       Icons.password_outlined,
                       scheme.primary,
+                      l.settingsRecoveryWords,
                       l.settingsRecoveryPhraseOnly,
                     ),
                     IdentityRecoveryState.nothing => (
                       Icons.key_off_outlined,
                       Colors.amber,
+                      l.settingsRecoveryBackupNeeded,
                       l.settingsRecoveryNothing,
                     ),
                     IdentityRecoveryState.unavailable => (
                       Icons.warning_amber_rounded,
                       Colors.amber,
+                      l.settingsRecoveryUnknown,
                       l.settingsRecoveryUnavailable,
                     ),
                   };
                   return ListTile(
                     leading: Icon(icon, color: colour),
                     title: Text(l.settingsRecoveryTitle),
-                    subtitle: Text(text),
-                    isThreeLine: true,
+                    subtitle: Text(status),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        InlineHelpButton(
+                          title: l.settingsRecoveryTitle,
+                          help: text,
+                        ),
+                        const Icon(Icons.chevron_right),
+                      ],
+                    ),
+                    onTap: () => context.push(
+                      devicesHidden ||
+                              recovery.state == IdentityRecoveryState.nothing ||
+                              recovery.state ==
+                                  IdentityRecoveryState.unavailable
+                          ? '/settings/transfer'
+                          : '/settings/devices?recovery=1',
+                    ),
                   );
                 },
                 orElse: () => const SizedBox.shrink(),
               ),
           Builder(
             builder: (_) {
-              final ctrl = ref.read(appControllerProvider.notifier);
-              final anonymous = master.$1
-                  ? (master.$2 == null || ctrl.isIdentityAnonymous(master.$2!))
-                  : ctrl.singleIdentityAnonymous;
-              if (anonymous) return const SizedBox.shrink();
+              if (devicesHidden) return const SizedBox.shrink();
               // A device silent for a month is offered for unlinking here as
               // well, so the offer does not wait for someone to open the
               // devices screen.
@@ -329,9 +354,7 @@ class AccountSettingsScreen extends ConsumerWidget {
             key: const ValueKey('account-details'),
             leading: const Icon(Icons.tune),
             title: Text(l.settingsAdvanced),
-            subtitle: Text(
-              master.$1 ? l.settingsKeepAllOnline : l.settingsLazyMining,
-            ),
+            subtitle: master.$1 ? Text(l.settingsKeepAllOnline) : null,
             children: [
               if (master.$1)
                 SwitchListTile(
@@ -360,7 +383,35 @@ class AccountSettingsScreen extends ConsumerWidget {
                       ),
                       isThreeLine: true,
                       value: on,
-                      onChanged: (v) => ctrl.setSingleLazyMining(v),
+                      onChanged: (enabled) async {
+                        if (enabled) {
+                          final lease = ctrl.leaseIdentity();
+                          final confirmed = await showDialog<bool>(
+                            context: context,
+                            builder: (dialog) => AlertDialog(
+                              scrollable: true,
+                              title: Text(l.settingsMiningConfirm),
+                              content: Text(l.settingsMiningDetails),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(dialog, false),
+                                  child: Text(l.actionCancel),
+                                ),
+                                FilledButton(
+                                  onPressed: () => Navigator.pop(dialog, true),
+                                  child: Text(l.settingsMiningEnable),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (!context.mounted ||
+                              confirmed != true ||
+                              !ctrl.holdsIdentity(lease)) {
+                            return;
+                          }
+                        }
+                        await ctrl.setSingleLazyMining(enabled);
+                      },
                     );
                   },
                 ),

@@ -4961,6 +4961,42 @@ class AppL10nEs extends AppL10n {
   String get themeInChatSampleWarning => 'Una advertencia se ve así';
 
   @override
+  String get avatarHelpTitle => 'Foto de perfil';
+
+  @override
+  String get settingsRecoverySaved =>
+      'Certificado exportado en este dispositivo';
+
+  @override
+  String get settingsRecoveryCheck =>
+      'Exportación del certificado sin confirmar';
+
+  @override
+  String get settingsRecoveryNeedsCopy =>
+      'Las 24 palabras por sí solas no bastan';
+
+  @override
+  String get settingsRecoveryWords => 'Recuperación con 24 palabras';
+
+  @override
+  String get settingsRecoveryBackupNeeded =>
+      'Se necesita una copia de seguridad';
+
+  @override
+  String get settingsRecoveryUnknown =>
+      'No se pudo verificar el método de recuperación';
+
+  @override
+  String get settingsMiningConfirm => '¿Activar los cálculos en segundo plano?';
+
+  @override
+  String get settingsMiningDetails =>
+      'El dispositivo buscará una prueba de trabajo más fuerte para esta identidad. No hace falta para el uso habitual de xVeil ni garantiza una conexión más rápida.\n\nEl nodo se reiniciará. Los cálculos cargan el procesador y consumen más batería.';
+
+  @override
+  String get settingsMiningEnable => 'Activar';
+
+  @override
   String get settingsRecoveryTitle => 'Restaurar esta identidad';
 
   @override
@@ -4999,15 +5035,15 @@ class AppL10nEs extends AppL10n {
       'ya no se enruta por onion; se aplica en su próximo arranque';
 
   @override
-  String get settingsLazyMining => 'Prueba de trabajo adicional para la red';
+  String get settingsLazyMining => 'Cálculos en segundo plano (PoW)';
 
   @override
   String get settingsLazyMiningEnabledHint =>
-      'Activado. Este dispositivo calcula en segundo plano una prueba más fuerte para la red. Puede ayudar a descubrir otros nodos, pero usa el procesador. No es necesario para chats ni llamadas.';
+      'El nodo busca una prueba de trabajo más fuerte. Esto carga el procesador y consume más batería.';
 
   @override
   String get settingsLazyMiningDisabledHint =>
-      'Desactivado. Los chats y las llamadas funcionan sin cálculos adicionales; esta tarea no usa el procesador.';
+      'Consumen más batería. No hacen falta para mensajes ni llamadas.';
 
   @override
   String get settingsManageIdentities => 'Gestionar las identidades';
@@ -8542,15 +8578,15 @@ class AppL10nEs extends AppL10n {
       'No se pudo guardar esa elección. Solo se aplica a esta sesión.';
 
   @override
-  String get dhtServeTitle => 'Servir a la red';
+  String get dhtServeTitle => 'Ayudar a otros nodos';
 
   @override
   String get dhtServeOnSub =>
-      'Este dispositivo guarda registros de otras personas y transporta sus búsquedas. Medido en un cliente inactivo: cerca del 85% de todo lo recibido. Mantiene los datos de la red repartidos entre muchas máquinas.';
+      'El dispositivo guarda parte de los registros de la red y ayuda a otros nodos a encontrarlos. Esto aumenta el tráfico en segundo plano.';
 
   @override
   String get dhtServeOffSub =>
-      'Se pide a los pares que no elijan este dispositivo para su almacenamiento ni sus búsquedas. Tus mensajes, contactos y entregas no se ven afectados. Menos máquinas guardan entonces los datos de la red.';
+      'Se pide a otros nodos que no usen este dispositivo para guardar o buscar registros. Menos nodos comparten la carga. Tus chats siguen funcionando.';
 
   @override
   String get dhtServeSaveFailed => 'No se pudo guardar el ajuste';

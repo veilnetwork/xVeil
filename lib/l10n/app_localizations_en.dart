@@ -4917,6 +4917,37 @@ class AppL10nEn extends AppL10n {
   String get themeInChatSampleWarning => 'A warning looks like this';
 
   @override
+  String get avatarHelpTitle => 'Profile photo';
+
+  @override
+  String get settingsRecoverySaved => 'Certificate exported on this device';
+
+  @override
+  String get settingsRecoveryCheck => 'Certificate export not confirmed';
+
+  @override
+  String get settingsRecoveryNeedsCopy => 'The 24 words alone are not enough';
+
+  @override
+  String get settingsRecoveryWords => 'Recover with 24 words';
+
+  @override
+  String get settingsRecoveryBackupNeeded => 'Backup needed';
+
+  @override
+  String get settingsRecoveryUnknown => 'Could not verify the recovery method';
+
+  @override
+  String get settingsMiningConfirm => 'Enable background computation?';
+
+  @override
+  String get settingsMiningDetails =>
+      'This device will look for a stronger proof of work for this identity. Everyday use of xVeil does not require this, and faster connections are not guaranteed.\n\nThe node will restart. Computation uses CPU and drains the battery faster.';
+
+  @override
+  String get settingsMiningEnable => 'Enable';
+
+  @override
   String get settingsRecoveryTitle => 'Restoring this identity';
 
   @override
@@ -4955,15 +4986,15 @@ class AppL10nEn extends AppL10n {
       'no longer routes over onion — applies on its next start';
 
   @override
-  String get settingsLazyMining => 'Extra proof of work for the network';
+  String get settingsLazyMining => 'Background computation (PoW)';
 
   @override
   String get settingsLazyMiningEnabledHint =>
-      'On. This device computes a stronger proof for the network in the background. It may help with peer discovery, but uses CPU. Chats and calls do not need it.';
+      'The node searches for a stronger proof of work. This uses CPU and drains the battery faster.';
 
   @override
   String get settingsLazyMiningDisabledHint =>
-      'Off. Chats and calls work without extra computation; this task does not use the CPU.';
+      'Uses more battery. Not needed for messages or calls.';
 
   @override
   String get settingsManageIdentities => 'Manage identities';
@@ -8441,15 +8472,15 @@ class AppL10nEn extends AppL10n {
       'That choice could not be saved. It applies to this session only.';
 
   @override
-  String get dhtServeTitle => 'Serve the network';
+  String get dhtServeTitle => 'Help other nodes';
 
   @override
   String get dhtServeOnSub =>
-      'This device stores other people’s records and carries their lookups. Measured on an idle client: about 85% of everything received. Keeps the network’s data spread across many machines instead of a few.';
+      'This device stores some network records and helps other nodes find them. This increases background traffic.';
 
   @override
   String get dhtServeOffSub =>
-      'Peers are asked not to pick this device for their storage or lookups. Your own messages, contacts and delivery are unaffected. Fewer machines then hold the network’s data.';
+      'Other nodes are asked to skip this device for storage and lookups. Fewer nodes share the load. Your chats keep working.';
 
   @override
   String get dhtServeSaveFailed => 'Could not save the setting';

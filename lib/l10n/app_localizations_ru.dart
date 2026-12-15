@@ -4954,6 +4954,38 @@ class AppL10nRu extends AppL10n {
   String get themeInChatSampleWarning => 'Так выглядит предупреждение';
 
   @override
+  String get avatarHelpTitle => 'Фото профиля';
+
+  @override
+  String get settingsRecoverySaved => 'Сертификат сохраняли на этом устройстве';
+
+  @override
+  String get settingsRecoveryCheck => 'Сохранение сертификата не подтверждено';
+
+  @override
+  String get settingsRecoveryNeedsCopy => 'Одних 24 слов недостаточно';
+
+  @override
+  String get settingsRecoveryWords => 'Восстановление по 24 словам';
+
+  @override
+  String get settingsRecoveryBackupNeeded => 'Нужна резервная копия';
+
+  @override
+  String get settingsRecoveryUnknown =>
+      'Не удалось проверить способ восстановления';
+
+  @override
+  String get settingsMiningConfirm => 'Включить фоновые вычисления?';
+
+  @override
+  String get settingsMiningDetails =>
+      'Устройство будет искать более сильное доказательство работы для этой личности. Для обычного общения в xVeil это не требуется и не гарантирует более быстрой связи.\n\nУзел перезапустится. Вычисления нагружают процессор и быстрее разряжают батарею.';
+
+  @override
+  String get settingsMiningEnable => 'Включить';
+
+  @override
   String get settingsRecoveryTitle => 'Восстановление этой личности';
 
   @override
@@ -4992,16 +5024,15 @@ class AppL10nRu extends AppL10n {
       'больше не через onion — применится при следующем запуске';
 
   @override
-  String get settingsLazyMining =>
-      'Дополнительное доказательство работы для сети';
+  String get settingsLazyMining => 'Фоновые вычисления (PoW)';
 
   @override
   String get settingsLazyMiningEnabledHint =>
-      'Включено. Устройство в фоне вычисляет более сильное доказательство для сети. Это может помочь при поиске узлов, но нагружает процессор. Для переписки и звонков не требуется.';
+      'Узел ищет более сильное доказательство работы. Это нагружает процессор и увеличивает расход батареи.';
 
   @override
   String get settingsLazyMiningDisabledHint =>
-      'Выключено. Переписка и звонки работают без дополнительных вычислений; процессор не занят этой задачей.';
+      'Увеличивают расход батареи. Для сообщений и звонков не нужны.';
 
   @override
   String get settingsManageIdentities => 'Управление личностями';
@@ -8513,15 +8544,15 @@ class AppL10nRu extends AppL10n {
       'Выбор не удалось сохранить. Он действует только до перезапуска.';
 
   @override
-  String get dhtServeTitle => 'Обслуживать сеть';
+  String get dhtServeTitle => 'Помогать другим узлам';
 
   @override
   String get dhtServeOnSub =>
-      'Устройство хранит чужие записи и водит чужие обходы. На простаивающем клиенте это около 85% всего входящего. Так данные сети лежат на многих машинах, а не на нескольких.';
+      'Устройство хранит часть служебных записей сети и помогает другим узлам их находить. Это увеличивает фоновый трафик.';
 
   @override
   String get dhtServeOffSub =>
-      'Пиров просят не выбирать это устройство для своего хранения и поиска. Ваши сообщения, контакты и доставка не затронуты. Данные сети при этом держат меньше машин.';
+      'Другие узлы получают просьбу не использовать это устройство для хранения и поиска записей. Нагрузка ложится на меньшее число узлов. Ваши чаты продолжают работать.';
 
   @override
   String get dhtServeSaveFailed => 'Не удалось сохранить настройку';
