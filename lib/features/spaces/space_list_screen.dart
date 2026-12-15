@@ -14,6 +14,9 @@ import '../../domain/space_moderation.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/group_service_providers.dart';
 import '../chat/chat_actions.dart';
+import '../groups/shared_membership.dart';
+import '../../state/providers.dart';
+import '../../state/unified_inbox.dart';
 import '../home/home_section_scaffold.dart';
 import 'public_space_discovery_sheet.dart';
 
@@ -29,6 +32,7 @@ class _SpaceListScreenState extends ConsumerState<SpaceListScreen> {
   final _searchController = TextEditingController();
   bool _searching = false;
   String _query = '';
+  String? _identityFilter;
 
   @override
   void dispose() {
@@ -231,56 +235,68 @@ class _SpaceListScreenState extends ConsumerState<SpaceListScreen> {
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
-    final service = ref.watch(groupServiceProvider);
-    final spaces = ref.watch(spaceListProvider);
+    final labels = ref.watch(unifiedInboxIdentitiesProvider);
+    final active = ref.watch(activeIdentityProvider);
+    final filter = labels.length > 1 && labels.contains(_identityFilter)
+        ? _identityFilter
+        : null;
+    final foreign = filter != null && filter != active;
+    final service = foreign ? null : ref.watch(groupServiceProvider);
+    final spaces = foreign
+        ? const AsyncData<List<GroupListEntry>>([])
+        : ref.watch(spaceListProvider);
+    final memberships = sharedMemberships(
+      ref,
+      spaces.asData?.value ?? const [],
+      spaces: true,
+      filter: filter,
+    );
     final publicSubscriptions = ref.watch(publicSpaceSubscriptionListProvider);
-    return HomeSectionScaffold(
-      title: l.navCommunities,
-      searching: _searching,
-      searchController: _searchController,
-      searchHint: l.searchHint,
-      onSearchStart: _startSearch,
-      onSearchClose: _closeSearch,
-      onSearchChanged: (value) => setState(() => _query = value),
-      contextActions: [
-        IconButton(
-          key: const ValueKey('space-mentions-open'),
-          icon: const Icon(Icons.alternate_email),
-          tooltip: l.mentionsOpenTooltip,
-          onPressed: () => context.push('/mentions'),
-        ),
-        if (service != null)
-          IconButton(
-            key: const ValueKey('space-public-discovery-action'),
-            tooltip: l.spaceDiscoveryAction,
-            onPressed: () => _discover(context),
-            icon: const Icon(Icons.travel_explore_outlined),
-          ),
-        if (service != null)
-          IconButton(
-            key: const ValueKey('space-join-link-action'),
-            tooltip: l.spaceJoinAction,
-            onPressed: () => _requestJoin(context, service),
-            icon: const Icon(Icons.link),
-          ),
-      ],
-      floatingActionButton: service == null
-          ? null
-          : FloatingActionButton(
-              heroTag: 'xveil-spaces-create',
-              tooltip: l.spaceCreateTitle,
-              onPressed: () => _create(context, ref),
-              child: const Icon(Icons.add),
+    Widget withFilters(Widget list) {
+      if (labels.length < 2) return list;
+      return Column(
+        children: [
+          SizedBox(
+            height: 56,
+            child: ListView(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              scrollDirection: Axis.horizontal,
+              children: [
+                for (final label in <String?>[null, ...labels])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      key: ValueKey(('channel-filter', label)),
+                      selected: label == filter,
+                      label: Text(label ?? l.chatsFolderAll),
+                      onSelected: (_) =>
+                          setState(() => _identityFilter = label),
+                    ),
+                  ),
+              ],
             ),
-      body: spaces.when(
+          ),
+          Expanded(
+            child: KeyedSubtree(key: ValueKey(filter), child: list),
+          ),
+        ],
+      );
+    }
+
+    Widget content() {
+      return spaces.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (error, st) =>
             AsyncErrorView(error: error, stack: st, where: 'spaces'),
-        data: (allItems) {
+        data: (currentItems) {
+          final allItems = memberships.isEmpty
+              ? currentItems
+              : [for (final rows in memberships.values) rows.values.first];
           final searching = _query.trim().isNotEmpty;
-          final allPublicItems =
-              publicSubscriptions.value ??
-              const <SpacePublicSubscriptionView>[];
+          final allPublicItems = foreign
+              ? const <SpacePublicSubscriptionView>[]
+              : publicSubscriptions.value ??
+                    const <SpacePublicSubscriptionView>[];
           final publicItems = searching
               ? allPublicItems
                     .where(
@@ -807,6 +823,7 @@ class _SpaceListScreenState extends ConsumerState<SpaceListScreen> {
                     Builder(
                       builder: (context) {
                         final space = items[index];
+                        final owners = memberships[space.groupId.hex];
                         final membership = membershipBySpace[space.groupId.hex];
                         final membershipSuspended =
                             membership?.status ==
@@ -833,7 +850,11 @@ class _SpaceListScreenState extends ConsumerState<SpaceListScreen> {
                                               .toUpperCase(),
                                   ),
                           ),
-                          title: Text(space.name),
+                          title: Text(
+                            owners == null
+                                ? space.name
+                                : "${space.name} · ${owners.keys.join(", ")}",
+                          ),
                           subtitle: Text(
                             [
                               if (membershipSuspended)
@@ -932,9 +953,19 @@ class _SpaceListScreenState extends ConsumerState<SpaceListScreen> {
                                     ],
                                   ],
                                 ),
-                          onTap: () =>
-                              context.push('/space/${space.groupId.hex}'),
-                          onLongPress: service == null
+                          onTap: owners != null
+                              ? () => openMembership(
+                                  this.context,
+                                  ref,
+                                  owners,
+                                  spaces: true,
+                                )
+                              : () =>
+                                    context.push('/space/${space.groupId.hex}'),
+                          onLongPress:
+                              service == null ||
+                                  (owners != null &&
+                                      !owners.containsKey(active))
                               ? null
                               : () => showNotificationPolicySheet(
                                   context,
@@ -955,7 +986,48 @@ class _SpaceListScreenState extends ConsumerState<SpaceListScreen> {
             },
           );
         },
-      ),
+      );
+    }
+
+    return HomeSectionScaffold(
+      title: l.navCommunities,
+      searching: _searching,
+      searchController: _searchController,
+      searchHint: l.searchHint,
+      onSearchStart: _startSearch,
+      onSearchClose: _closeSearch,
+      onSearchChanged: (value) => setState(() => _query = value),
+      contextActions: [
+        IconButton(
+          key: const ValueKey('space-mentions-open'),
+          icon: const Icon(Icons.alternate_email),
+          tooltip: l.mentionsOpenTooltip,
+          onPressed: () => context.push('/mentions'),
+        ),
+        if (service != null)
+          IconButton(
+            key: const ValueKey('space-public-discovery-action'),
+            tooltip: l.spaceDiscoveryAction,
+            onPressed: () => _discover(context),
+            icon: const Icon(Icons.travel_explore_outlined),
+          ),
+        if (service != null)
+          IconButton(
+            key: const ValueKey('space-join-link-action'),
+            tooltip: l.spaceJoinAction,
+            onPressed: () => _requestJoin(context, service),
+            icon: const Icon(Icons.link),
+          ),
+      ],
+      floatingActionButton: service == null
+          ? null
+          : FloatingActionButton(
+              heroTag: 'xveil-spaces-create',
+              tooltip: l.spaceCreateTitle,
+              onPressed: () => _create(context, ref),
+              child: const Icon(Icons.add),
+            ),
+      body: withFilters(content()),
     );
   }
 }

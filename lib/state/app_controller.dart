@@ -90,6 +90,7 @@ import 'voice_play_controller.dart';
 import 'owned_playback.dart';
 import 'voice_record_controller.dart';
 import '../core/capture_resource_lifetime.dart';
+import 'call_slot.dart';
 import 'providers.dart';
 import 'multi_identity_session.dart';
 import 'storage_router_providers.dart';
@@ -4443,6 +4444,10 @@ class AppController extends Notifier<AppState> {
     await _dropPostedNotifications();
     if (!isCurrent()) return;
 
+    // A call may have acquired the shared media slot during profile I/O.
+    // Keep its owning scope alive until teardown finishes.
+    if (_activeLabel != null && ref.read(callSlotProvider).owner != null) return;
+
     // Publish the prepared view without yielding between its service routes
     // and the identity displayed on screen.
     _activeLabel = label;
@@ -4501,6 +4506,7 @@ class AppController extends Notifier<AppState> {
   Future<void> _selectIdentity(String label) async {
     if (!ref.mounted || _selectionBlocked) return;
     final session = ref.read(sessionProvider);
+    if (session != null && ref.read(callSlotProvider).owner != null) return;
     if (session?.storageFor(label) == null &&
         !(_pendingRoster?.any((entry) => entry.label == label) ?? false)) {
       return;

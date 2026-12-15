@@ -19,6 +19,7 @@ import '../../domain/space_public_discussion.dart';
 import '../../domain/clear_request.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_controller.dart';
+import '../../state/hosted_calls.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/messaging.dart';
 import '../../state/mention_identity.dart';
@@ -32,6 +33,8 @@ typedef _MessageAlertAttempt = ({
   int sequence,
   NodeId? owner,
   int? groupGeneration,
+  HostedIdentity? host,
+  GroupService? source,
 });
 typedef _MessageAlertCandidate = ({
   Future<bool> Function() checkPolicy,
@@ -144,7 +147,66 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
                 defaultTargetPlatform == TargetPlatform.iOS));
   }
 
-  _MessageAlertAttempt _beginMessageAlert({bool groupScoped = false}) => (
+  final _postedEvents = <String>{};
+  final _detachHosts = <void Function()>[];
+
+  void _unbindHosts() {
+    for (final detach in _detachHosts) {
+      detach();
+    }
+    _detachHosts.clear();
+  }
+
+  void _bindHosts(List<HostedIdentity> hosts) {
+    _unbindHosts();
+    for (final host in hosts) {
+      final direct = host.scope
+          .read(messagingServiceProvider)
+          .incoming
+          .listen((n) => _onIncoming(n, host));
+      final groups = <StreamSubscription<Object?>>[];
+      void reset() {
+        for (final sub in groups) {
+          unawaited(sub.cancel());
+        }
+        groups.clear();
+      }
+
+      final listener = host.scope.listen(groupServiceProvider, (_, service) {
+        reset();
+        if (service == null) return;
+        groups.addAll([
+          service.incoming.listen((n) => _onGroupIncoming(n, host)),
+          service.incomingPosts.listen((n) => _onSpacePostIncoming(n, host)),
+          service.incomingPublicPosts.listen(
+            (n) => _onPublicSpacePostIncoming(n, host),
+          ),
+          service.incomingComments.listen(
+            (n) => _onSpaceCommentIncoming(n, host),
+          ),
+          service.incomingPublicComments.listen(
+            (n) => _onPublicSpaceCommentIncoming(n, host),
+          ),
+        ]);
+      }, fireImmediately: true);
+      _detachHosts.add(() {
+        listener.close();
+        unawaited(direct.cancel());
+        reset();
+      });
+    }
+  }
+
+  _MessageAlertAttempt _beginMessageAlert({
+    bool groupScoped = false,
+    HostedIdentity? host,
+  }) => (
+    host: host,
+    source: groupScoped
+        ? (host == null
+              ? ref.read(groupServiceProvider)
+              : host.scope.read(groupServiceProvider))
+        : null,
     generation: _notificationGeneration,
     sequence: ++_notificationSequence,
     owner: ref.read(appControllerProvider).identity?.nodeId,
@@ -153,6 +215,14 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
 
   bool _canContinueMessageAlert(_MessageAlertAttempt attempt) =>
       mounted &&
+      (attempt.host == null ||
+          (!attempt.host!.closed &&
+              ref.read(hostedIdentitiesProvider).contains(attempt.host) &&
+              (attempt.source == null ||
+                  identical(
+                    attempt.host!.scope.read(groupServiceProvider),
+                    attempt.source,
+                  )))) &&
       attempt.generation == _notificationGeneration &&
       (attempt.groupGeneration == null ||
           attempt.groupGeneration == _groupNotificationGeneration) &&
@@ -277,6 +347,12 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
       );
       // The group service appears once the signer is ready (and can change on
       // identity switch) — same manual-listen pattern.
+      ref.listenManual(sessionProvider, (_, _) => _postedEvents.clear());
+      ref.listenManual(
+        hostedIdentitiesProvider,
+        (_, hosts) => _bindHosts(hosts),
+        fireImmediately: true,
+      );
       _subscribeGroups(ref.read(groupServiceProvider));
       _groupServiceListener = ref.listenManual<GroupService?>(
         groupServiceProvider,
@@ -426,20 +502,27 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
 
   /// A message just arrived. Alert in real time ONLY when backgrounded; a
   /// foreground app shows it in-app and surfaces the rest on minimize.
-  Future<void> _onIncoming(IncomingNotice notice) async {
-    if (!mounted) return;
-    final attempt = _beginMessageAlert();
+  Future<void> _onIncoming(
+    IncomingNotice notice, [
+    HostedIdentity? host,
+  ]) async {
+    if (!mounted || host?.closed == true) return;
+    final attempt = _beginMessageAlert(host: host);
     final l = AppL10n.of(context);
     final settings = ref.read(notificationSettingsProvider);
     final Contact? contact;
     try {
-      contact = await ref.read(storageProvider).getContact(notice.from);
+      contact =
+          await (host == null
+                  ? ref.read(storageProvider)
+                  : host.scope.read(storageProvider))
+              .getContact(notice.from);
     } catch (_) {
       // A failed read cannot establish that the conversation is unmuted.
       return;
     }
     if (!_canContinueMessageAlert(attempt)) return;
-    final self = ref.read(appControllerProvider).identity?.nodeId;
+    final self = host?.id ?? ref.read(appControllerProvider).identity?.nodeId;
     final isMention = self != null && messageMentionsNode(notice.preview, self);
     final mode =
         contact?.notificationModeAt(DateTime.now()) ?? NotificationMuteMode.all;
@@ -455,7 +538,8 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
         : '/chat/${notice.from.hex}?msg=${Uri.encodeQueryComponent(notice.messageId!)}';
     await _show(
       attempt: attempt,
-      checkPolicy: () => _directAlertAllowed(notice.from, isMention: isMention),
+      checkPolicy: () =>
+          _directAlertAllowed(notice.from, host: host, isMention: isMention),
       convHex: isMention && mentionRoute != null
           ? notificationMentionPayload(mentionRoute)
           : notice.from.hex,
@@ -480,13 +564,14 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
   /// A group message just arrived (post-dedup, verified, not ours). Same
   /// lifecycle policy as 1:1: foreground shows in-app, background alerts.
   Future<void> _onGroupIncoming(
-    ({NodeId groupId, GroupMessage message}) n,
-  ) async {
-    if (!mounted) return;
-    final attempt = _beginMessageAlert(groupScoped: true);
+    ({NodeId groupId, GroupMessage message}) n, [
+    HostedIdentity? host,
+  ]) async {
+    if (!mounted || host?.closed == true) return;
+    final attempt = _beginMessageAlert(groupScoped: true, host: host);
     final l = AppL10n.of(context);
     final settings = ref.read(notificationSettingsProvider);
-    final service = ref.read(groupServiceProvider);
+    final service = attempt.source;
     if (service == null) return;
     final NotificationMutePolicy policy;
     try {
@@ -512,6 +597,7 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
     } catch (_) {}
     if (!_canContinueMessageAlert(attempt)) return;
     await _show(
+      eventKey: 'group:${n.groupId.hex}:${n.message.ref}',
       attempt: attempt,
       checkPolicy: () =>
           _groupAlertAllowed(service, n.groupId, isMention: isMention),
@@ -538,12 +624,13 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
   /// notification preference is independent from whether that Space appears
   /// in the combined Feed.
   Future<void> _onSpacePostIncoming(
-    ({NodeId spaceId, SpacePostView post}) n,
-  ) async {
-    if (!mounted) return;
-    final attempt = _beginMessageAlert(groupScoped: true);
+    ({NodeId spaceId, SpacePostView post}) n, [
+    HostedIdentity? host,
+  ]) async {
+    if (!mounted || host?.closed == true) return;
+    final attempt = _beginMessageAlert(groupScoped: true, host: host);
     final settings = ref.read(notificationSettingsProvider);
-    final service = ref.read(groupServiceProvider);
+    final service = attempt.source;
     if (service == null) return;
     final SpaceSubscription subscription;
     final NotificationMutePolicy policy;
@@ -574,6 +661,7 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
     } catch (_) {}
     if (!_canContinueMessageAlert(attempt)) return;
     await _show(
+      eventKey: 'post:${n.spaceId.hex}:${n.post.postId}',
       attempt: attempt,
       checkPolicy: () => _spacePostAlertAllowed(
         service,
@@ -600,12 +688,13 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
   }
 
   Future<void> _onPublicSpacePostIncoming(
-    ({NodeId spaceId, SpacePostView post}) n,
-  ) async {
-    if (!mounted) return;
-    final attempt = _beginMessageAlert(groupScoped: true);
+    ({NodeId spaceId, SpacePostView post}) n, [
+    HostedIdentity? host,
+  ]) async {
+    if (!mounted || host?.closed == true) return;
+    final attempt = _beginMessageAlert(groupScoped: true, host: host);
     final settings = ref.read(notificationSettingsProvider);
-    final service = ref.read(groupServiceProvider);
+    final service = attempt.source;
     if (service == null) return;
     SpacePublicSubscriptionView? subscription;
     var policy = const NotificationMutePolicy.all();
@@ -635,6 +724,7 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
     final route =
         '/space/${n.spaceId.hex}/public-posts?post=${Uri.encodeQueryComponent(n.post.postId)}';
     await _show(
+      eventKey: 'post:${n.spaceId.hex}:${n.post.postId}',
       attempt: attempt,
       checkPolicy: () => _spacePostAlertAllowed(
         service,
@@ -659,12 +749,13 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
   }
 
   Future<void> _onPublicSpaceCommentIncoming(
-    ({NodeId spaceId, SpacePublicCommentView comment}) n,
-  ) async {
-    if (!mounted) return;
-    final attempt = _beginMessageAlert(groupScoped: true);
+    ({NodeId spaceId, SpacePublicCommentView comment}) n, [
+    HostedIdentity? host,
+  ]) async {
+    if (!mounted || host?.closed == true) return;
+    final attempt = _beginMessageAlert(groupScoped: true, host: host);
     final settings = ref.read(notificationSettingsProvider);
-    final service = ref.read(groupServiceProvider);
+    final service = attempt.source;
     if (service == null) return;
     final postId = n.comment.root.postId;
     final isMention = messageMentionsNode(n.comment.body, service.selfId);
@@ -740,7 +831,9 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
       isMention: isMention,
     );
     if (_notificationWindowVisible) {
-      _rememberSpaceComment(ordinaryPayload, attempt, candidate);
+      if (host == null) {
+        _rememberSpaceComment(ordinaryPayload, attempt, candidate);
+      }
       return;
     }
     if (!shouldAlertIncoming(
@@ -751,6 +844,7 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
       return;
     }
     await _show(
+      eventKey: 'comment:${n.spaceId.hex}:${n.comment.ref}',
       attempt: attempt,
       checkPolicy: candidate.checkPolicy,
       convHex: candidate.convHex,
@@ -768,12 +862,13 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
   /// retain the newest relevant thread and compete with chat/post unread when
   /// the app is minimized, matching the rest of the notification policy.
   Future<void> _onSpaceCommentIncoming(
-    ({NodeId spaceId, GroupMessage message}) n,
-  ) async {
-    if (!mounted) return;
+    ({NodeId spaceId, GroupMessage message}) n, [
+    HostedIdentity? host,
+  ]) async {
+    if (!mounted || host?.closed == true) return;
     final postId = n.message.spacePostId;
     if (postId == null) return;
-    final attempt = _beginMessageAlert(groupScoped: true);
+    final attempt = _beginMessageAlert(groupScoped: true, host: host);
     final l = AppL10n.of(context);
     final settings = ref.read(notificationSettingsProvider);
     var mode = SpaceCommentNotificationMode.none;
@@ -781,7 +876,7 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
     String? name;
     SpacePostView? post;
     List<SpacePostCommentView> comments = const [];
-    final service = ref.read(groupServiceProvider);
+    final service = attempt.source;
     if (service == null) return;
     final isMention = messageMentionsNode(n.message.body, service.selfId);
     try {
@@ -849,7 +944,9 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
       isMention: isMention,
     );
     if (_notificationWindowVisible) {
-      _rememberSpaceComment(ordinaryPayload, attempt, candidate);
+      if (host == null) {
+        _rememberSpaceComment(ordinaryPayload, attempt, candidate);
+      }
       return;
     }
     if (!shouldAlertIncoming(
@@ -860,6 +957,7 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
       return;
     }
     await _show(
+      eventKey: 'comment:${n.spaceId.hex}:${n.message.ref}',
       attempt: attempt,
       checkPolicy: candidate.checkPolicy,
       convHex: candidate.convHex,
@@ -984,6 +1082,8 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
     final l = AppL10n.of(context);
     final attempt = _beginMessageAlert();
     final groupAttempt = (
+      host: attempt.host,
+      source: attempt.source,
       generation: attempt.generation,
       sequence: attempt.sequence,
       owner: attempt.owner,
@@ -1362,6 +1462,7 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
 
   /// Post the single latest-message notification with the configured preview.
   Future<_MessageAlertOutcome> _show({
+    String? eventKey,
     required _MessageAlertAttempt attempt,
     required String convHex,
     required String? name,
@@ -1377,7 +1478,10 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
     final liveSettings = ref.read(notificationSettingsProvider);
     if (!liveSettings.enabled) return _MessageAlertOutcome.skipped;
     final l = AppL10n.of(context);
+    // A background membership cannot borrow the foreground profile's
+    // preview, contact resolver, deep link or inline-reply authority.
     final mayShowFull =
+        attempt.host == null &&
         settings.preview == NotificationPreview.full &&
         liveSettings.preview == NotificationPreview.full;
     // Mentions only resolve for a FULL preview — the hidden branch must not
@@ -1402,9 +1506,14 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
     // (report17 XV17-M12). Leaving the map alone on failure keeps the alert
     // that IS on screen attributable to whoever posted it.
     final owners = ref.read(notificationOwnersProvider);
-    final owner = attempt.owner?.hex;
+    final owner = attempt.host?.id.hex ?? attempt.owner?.hex;
     final id = notificationIdForIncomingMessage(convHex);
     Future<_MessageAlertOutcome> submit() async {
+      // Serialized with OS delivery. A muted membership or failed post
+      // must leave another membership free to notify.
+      if (eventKey != null && _postedEvents.contains(eventKey)) {
+        return _MessageAlertOutcome.skipped;
+      }
       var outcome = _MessageAlertOutcome.skipped;
       var postedFull = false;
       bool current() {
@@ -1466,7 +1575,9 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
                 title: content.title,
                 body: content.body,
                 // Keep conversation IDs out of the OS database in hidden mode.
-                payload: postedFull
+                payload: attempt.host != null
+                    ? null
+                    : postedFull
                     ? convHex
                     : ref
                           .read(opaqueNotificationPayloadsProvider)
@@ -1483,7 +1594,15 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
       if (!posted) return outcome;
       // The service orders a stale post's take-down BEFORE a newer post using
       // this id. Never cancel here: the id may already belong to a later alert.
-      if (current()) owners.remember(convHex, owner);
+      if (current()) {
+        if (attempt.host == null) owners.remember(convHex, owner);
+        if (eventKey != null) {
+          _postedEvents.add(eventKey);
+          if (_postedEvents.length > 1024) {
+            _postedEvents.remove(_postedEvents.first);
+          }
+        }
+      }
       return outcome;
     }
 
@@ -1492,10 +1611,15 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
 
   Future<bool> _directAlertAllowed(
     NodeId peer, {
+    HostedIdentity? host,
     required bool isMention,
   }) async {
     try {
-      final contact = await ref.read(storageProvider).getContact(peer);
+      final contact =
+          await (host == null
+                  ? ref.read(storageProvider)
+                  : host.scope.read(storageProvider))
+              .getContact(peer);
       return notificationModeAllows(
         contact?.notificationModeAt(DateTime.now()) ?? NotificationMuteMode.all,
         isMention: isMention,
@@ -1576,6 +1700,7 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
 
   @override
   void dispose() {
+    _unbindHosts();
     _notificationGeneration++;
     _clearRequestGeneration++;
     _wakeRetiredAlertWaits();

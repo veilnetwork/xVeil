@@ -19,10 +19,9 @@ import '../../domain/group_call.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/router.dart' show rootNavigatorKey;
 import '../../state/background_node_controller.dart';
-import '../../state/call_service.dart';
+import '../../state/hosted_calls.dart';
 import '../../state/call_screen_caller.dart';
 import '../../state/call_notification_session.dart';
-import '../../state/group_call_service.dart';
 import '../../state/locale_controller.dart';
 import '../../state/providers.dart';
 
@@ -62,12 +61,12 @@ class _CallLifecycleBridgeState extends ConsumerState<CallLifecycleBridge>
     _pipEvents.setMethodCallHandler(_handlePipEvent);
     // Flutter can defer frames while the activity is in the background. Call
     // notifications and ringing must follow backend events, not widget builds.
-    ref.listenManual(callServiceProvider, (_, service) {
+    ref.listenManual(presentedDirectCallsProvider, (_, service) {
       unawaited(_directChanges?.cancel());
       _directChanges = service.changes.listen((_) => _syncCallState());
       _syncCallState();
     }, fireImmediately: true);
-    ref.listenManual(groupCallServiceProvider, (_, service) {
+    ref.listenManual(presentedGroupCallsProvider, (_, service) {
       unawaited(_groupChanges?.cancel());
       _groupChanges = service?.changes.listen((_) => _syncCallState());
       _syncCallState();
@@ -102,8 +101,8 @@ class _CallLifecycleBridgeState extends ConsumerState<CallLifecycleBridge>
 
   void _syncCallState() {
     if (!mounted) return;
-    final call = ref.read(callServiceProvider).current;
-    final groupCall = ref.read(groupCallServiceProvider)?.current;
+    final call = ref.read(presentedDirectCallsProvider).current;
+    final groupCall = ref.read(presentedGroupCallsProvider)?.current;
     final wasVideoCallActive = _videoCallActive;
     _videoCallActive =
         _isVideoCallActive(call) || _isGroupVideoCallActive(groupCall);
@@ -230,11 +229,11 @@ class _CallLifecycleBridgeState extends ConsumerState<CallLifecycleBridge>
 
   Future<void> _applyCallAction(Object? payload) async {
     if (!mounted) return;
-    final svc = ref.read(callServiceProvider);
+    final svc = ref.read(presentedDirectCallsProvider);
     // Native authentication is not enough: a consumed button can wait in the
     // channel while its call ends. Match its local session against the exact
     // live call, including the controller that owns the identity/group room.
-    final groupSvc = ref.read(groupCallServiceProvider);
+    final groupSvc = ref.read(presentedGroupCallsProvider);
     final direct = svc.current;
     final group = groupSvc?.current;
     final action = direct != null && direct.isLive
@@ -295,9 +294,9 @@ class _CallLifecycleBridgeState extends ConsumerState<CallLifecycleBridge>
         (groupCall.status == GroupCallStatus.connecting ||
             groupCall.status == GroupCallStatus.active);
     final owner = directLive
-        ? ref.read(callServiceProvider)
+        ? ref.read(presentedDirectCallsProvider)
         : groupLive
-        ? ref.read(groupCallServiceProvider)
+        ? ref.read(presentedGroupCallsProvider)
         : null;
     final session = owner == null
         ? null
@@ -351,9 +350,9 @@ class _CallLifecycleBridgeState extends ConsumerState<CallLifecycleBridge>
       return;
     }
     _ownsForegroundService = true;
-    final storage = ref.read(storageProvider);
-    final directOwner = ref.read(callServiceProvider);
-    final groupOwner = ref.read(groupCallServiceProvider);
+    final storage = ref.read(presentedCallStorageProvider);
+    final directOwner = ref.read(presentedDirectCallsProvider);
+    final groupOwner = ref.read(presentedGroupCallsProvider);
     if (directLive) {
       // The OS shows this in the notification shade, so it has to be in the
       // user's language — it was English in every build. There is no
@@ -394,7 +393,10 @@ class _CallLifecycleBridgeState extends ConsumerState<CallLifecycleBridge>
             call.mediaIdentity,
             session,
             () =>
-                identical(ref.read(callServiceProvider), directOwner) &&
+                identical(
+                  ref.read(presentedDirectCallsProvider),
+                  directOwner,
+                ) &&
                 directOwner.current?.isLive == true &&
                 directOwner.current?.callId == call.callId &&
                 directOwner.current?.startedAt == call.startedAt,
@@ -438,7 +440,7 @@ class _CallLifecycleBridgeState extends ConsumerState<CallLifecycleBridge>
           groupCall.initiator,
           session,
           () =>
-              identical(ref.read(groupCallServiceProvider), groupOwner) &&
+              identical(ref.read(presentedGroupCallsProvider), groupOwner) &&
               groupOwner?.current?.isLive == true &&
               groupOwner?.current?.callId == groupCall.callId &&
               groupOwner?.current?.startedAt == groupCall.startedAt,
@@ -456,7 +458,7 @@ class _CallLifecycleBridgeState extends ConsumerState<CallLifecycleBridge>
   ) async {
     bool ours() =>
         mounted &&
-        identical(ref.read(storageProvider), storage) &&
+        identical(ref.read(presentedCallStorageProvider), storage) &&
         stillCurrent();
     try {
       if (!ours()) return;

@@ -9,9 +9,15 @@ import '../../domain/chat.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/group_service_providers.dart';
 import '../chat/chat_actions.dart';
+import 'shared_membership.dart' show Memberships;
+import '../../state/providers.dart';
 
 class GroupTile extends ConsumerWidget {
-  const GroupTile({super.key, required this.entry});
+  const GroupTile({super.key, required this.entry, this.members, this.onOpen});
+
+  final VoidCallback? onOpen;
+
+  final Memberships? members;
 
   final GroupListEntry entry;
 
@@ -19,7 +25,11 @@ class GroupTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final group = entry;
     final scheme = Theme.of(context).colorScheme;
-    final service = ref.read(groupServiceProvider);
+    final owners = members;
+    final service =
+        owners == null || owners.keys.first == ref.watch(activeIdentityProvider)
+        ? ref.read(groupServiceProvider)
+        : null;
     final notificationMode = group.notificationMode;
     final notificationPolicy = NotificationMutePolicy(
       mode: notificationMode,
@@ -31,7 +41,13 @@ class GroupTile extends ConsumerWidget {
           group.name.isEmpty ? '#' : group.name.characters.first.toUpperCase(),
         ),
       ),
-      title: Text(group.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      title: Text(
+        owners == null
+            ? group.name
+            : "${group.name} · ${owners.keys.join(", ")}",
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
       subtitle: Text(
         group.preview.isEmpty ? group.groupId.short : group.preview,
         maxLines: 1,
@@ -78,7 +94,7 @@ class GroupTile extends ConsumerWidget {
             ),
         ],
       ),
-      onTap: () => context.push('/group/${group.groupId.hex}'),
+      onTap: onOpen ?? () => context.push('/group/${group.groupId.hex}'),
       onLongPress: service == null
           ? null
           : () => showNotificationPolicySheet(

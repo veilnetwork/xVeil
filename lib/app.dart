@@ -20,6 +20,7 @@ import 'routing/router.dart';
 import 'state/api_server.dart';
 import 'state/app_controller.dart';
 import 'state/call_log.dart';
+import 'state/hosted_calls.dart';
 import 'state/cloud_capability_service.dart';
 import 'state/cloud_service.dart';
 import 'state/folder_sync_controller.dart';
@@ -80,8 +81,7 @@ class XVeilApp extends ConsumerWidget {
               children: [
                 ?child,
                 const CallLifecycleBridge(),
-                const CallOverlay(),
-                const GroupCallOverlay(),
+                const _CallSurface(),
                 // Eagerly build the group service once the identity is ready, so
                 // its inbound-snapshot bridge is attached BEFORE any group frame
                 // arrives (a member added on another device pushes a snapshot
@@ -252,5 +252,47 @@ class _ApiBridge extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     ref.watch(apiServerControllerProvider);
     return const SizedBox.shrink();
+  }
+}
+
+class _CallSurface extends ConsumerWidget {
+  const _CallSurface();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final owner = ref.watch(hostedCallOwnerProvider);
+    final children = Stack(
+      children: [
+        const CallOverlay(),
+        const GroupCallOverlay(),
+        if (owner != null)
+          Positioned(
+            top: MediaQuery.paddingOf(context).top + 8,
+            left: 0,
+            right: 0,
+            child: IgnorePointer(
+              child: Center(
+                child: Chip(
+                  avatar: const Icon(Icons.person_outline, size: 18),
+                  label: Text(
+                    owner.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+    return Positioned.fill(
+      child: owner == null
+          ? children
+          : UncontrolledProviderScope(
+              key: ObjectKey(owner),
+              container: owner.scope,
+              child: children,
+            ),
+    );
   }
 }

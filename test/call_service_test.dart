@@ -1,4 +1,10 @@
 import 'dart:async';
+import 'dart:typed_data';
+import 'package:xveil/data/transport/bootstrap_invite.dart';
+import 'package:xveil/data/veil_stack.dart';
+import 'package:xveil/state/multi_identity_session.dart';
+import 'package:xveil/state/hosted_calls.dart';
+import 'package:xveil/state/call_log.dart';
 import 'dart:convert';
 
 import 'package:clock/clock.dart';
@@ -13,7 +19,7 @@ import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/domain/call.dart';
 import 'package:xveil/domain/call_log.dart';
 import 'package:xveil/domain/call_signal.dart';
-import 'package:xveil/state/app_controller.dart' show sessionWorkIdentityProvider;
+import 'package:xveil/state/app_controller.dart' show sessionWorkIdentityProvider, AppController, AppState, AppPhase, appControllerProvider;
 import 'package:xveil/state/call_service.dart';
 import 'package:xveil/state/call_media_route_operations.dart';
 import 'package:xveil/state/call_media_receive_activity.dart';
@@ -27,7 +33,108 @@ import 'package:xveil/state/veil_call_media.dart';
 
 import 'support/clock_stand_cases.dart';
 
+class _MasterApp extends AppController {
+  @override
+  AppState build() => const AppState(AppPhase.ready);
+  @override
+  bool isIdentityAnonymous(String label) => false;
+}
+
+class _WorkStack extends Fake implements RealVeilStack {
+  @override
+  final transport = FailClosedTransport();
+  @override
+  final myInvite = BootstrapInvite(publicKey: Uint8List(32), nonce: Uint8List(8));
+}
+
+class _WorkStorage extends _CallHistoryStorage {
+  @override
+  bool get isOpen => true;
+  @override
+  Future<String?> loadNodeConfig() async => null;
+}
+
+class _Master extends Fake implements MultiIdentitySession {
+  final work = _FakeMessaging();
+  final stack = _WorkStack();
+  final storage = _WorkStorage();
+  @override
+  List<String> get labels => ['home', 'work', 'failed'];
+  @override
+  RealVeilStack? stackFor(String label) => label == 'work' ? stack : null;
+  @override
+  MessagingService? messagingFor(String label) => label == 'work' ? work : null;
+  @override
+  Storage? storageFor(String label) => storage;
+}
+
 void main() {
+  test('hosted signals attach only to admitted nodes and detach on lock', () async {
+    final session = _Master();
+    final root = ProviderContainer(overrides: [
+      sessionProvider.overrideWith((_) => session),
+      activeIdentityProvider.overrideWith((_) => 'home'),
+      appControllerProvider.overrideWith(_MasterApp.new),
+      sessionWorkIdentityProvider.overrideWithValue(NodeId.fromHex('a' * 64)),
+    ]);
+    addTearDown(session.stack.transport.dispose);
+    addTearDown(root.dispose);
+    final sub = root.listen(hostedCallOwnerProvider, (_, _) {});
+    addTearDown(sub.close);
+    await pumpEventQueue();
+    final host = root.read(hostedIdentitiesProvider).single;
+    expect(host.label, 'work');
+    expect(host.scope.read(sessionWorkIdentityProvider), session.stack.myInvite.nodeId);
+    expect(host.scope.read(callSlotProvider), same(root.read(callSlotProvider)));
+    expect(session.work.onCallSignal, isNotNull);
+    root.read(sessionProvider.notifier).state = null;
+    expect(root.read(hostedCallOwnerProvider), isNull);
+    await pumpEventQueue();
+    expect(host.closed, isTrue);
+    expect(session.work.onCallSignal, isNull);
+  });
+
+  test('background call owns presentation and storage until rejected', () async {
+    final slot = CallSlot();
+    final work = _FakeMessaging();
+    final personal = _FakeMessaging();
+    final peer = NodeId.fromHex('a' * 64);
+    final id = NodeId.fromHex('b' * 64);
+    ProviderContainer build(_FakeMessaging wire, List<HostedIdentity> hosts) {
+      final transport = FailClosedTransport();
+      addTearDown(transport.dispose);
+      final container = ProviderContainer(overrides: [
+        veilTransportProvider.overrideWithValue(transport),
+        messagingServiceProvider.overrideWithValue(wire),
+        storageProvider.overrideWithValue(_CallHistoryStorage()),
+        sessionWorkIdentityProvider.overrideWithValue(wire == work ? id : peer),
+        groupServiceProvider.overrideWithValue(null),
+        callSlotProvider.overrideWithValue(slot),
+        callLogRecorderProvider.overrideWith((_) {}),
+        hostedIdentitiesProvider.overrideWithValue(hosts),
+      ]);
+      addTearDown(container.dispose);
+      return container;
+    }
+    final child = build(work, []);
+    final host = HostedIdentity('Work', id, child);
+    final root = build(personal, [host]);
+    final active = root.read(presentedDirectCallsProvider);
+    await pumpEventQueue();
+    work.onCallSignal!(peer, _diagnosticOffer());
+    await pumpEventQueue();
+    expect(root.read(hostedCallOwnerProvider), same(host));
+    expect(root.read(presentedCallStorageProvider), same(child.read(storageProvider)));
+    personal.onCallSignal!(id, _diagnosticOffer());
+    await pumpEventQueue();
+    expect(active.current?.isLive, isNot(true));
+    await root.read(presentedDirectCallsProvider).reject();
+    await pumpEventQueue();
+    expect(root.read(presentedDirectCallsProvider), same(active));
+    expect(root.read(presentedCallStorageProvider), same(root.read(storageProvider)));
+    expect(slot.owner, isNull);
+  });
+
   test('one identity declines without occupying the other identity’s call slot', () async {
     final slot = CallSlot();
     final work = IncomingCallPolicy(FakeSettingStorage());

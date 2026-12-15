@@ -33,6 +33,7 @@ import '../../state/providers.dart';
 import 'attachment_preview.dart';
 import '../contacts/invite_exchange_sheet.dart';
 import '../groups/group_tile.dart';
+import '../groups/shared_membership.dart';
 import '../home/home_section_scaffold.dart';
 
 /// The chat-list folder filter: null = "All", else a [ChatFolder.id]. A plain
@@ -1034,11 +1035,20 @@ class _UnifiedInboxBody extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final labels = ref.watch(unifiedInboxIdentitiesProvider);
-    final active = ref.watch(activeIdentityProvider);
+
     var filter = ref.watch(unifiedInboxFilterProvider);
     // An identity that left the session must not keep the list filtered to
     // nothing.
     if (filter != null && !labels.contains(filter)) filter = null;
+    final memberships = sharedMemberships(
+      ref,
+      groups,
+      spaces: false,
+      filter: filter,
+    );
+    final scopedGroups = [
+      for (final rows in memberships.values) rows.values.first,
+    ];
     return ref
         .watch(unifiedInboxProvider)
         .when(
@@ -1046,15 +1056,13 @@ class _UnifiedInboxBody extends ConsumerWidget {
           error: (e, st) =>
               AsyncErrorView(error: e, stack: st, where: 'unified-chats'),
           data: (all) {
-            if (all.isEmpty && groups.isEmpty) {
+            if (all.isEmpty &&
+                groups.isEmpty &&
+                memberships.isEmpty &&
+                filter == null) {
               return _EmptyState(l: l, onStart: onStart);
             }
             final entries = filterUnifiedInbox(all, filter);
-            // Group chats are served by the ACTIVE identity's group service and
-            // keep routing to it, so they only appear while it is in scope.
-            final scopedGroups = (filter == null || filter == active)
-                ? groups
-                : const <GroupListEntry>[];
             final live = entries
                 .where((e) => !e.archived)
                 .toList(growable: false);
@@ -1113,7 +1121,21 @@ class _UnifiedInboxBody extends ConsumerWidget {
                             }
                             final r = rows[index];
                             return r.group
-                                ? GroupTile(entry: scopedGroups[r.index])
+                                ? GroupTile(
+                                    entry: scopedGroups[r.index],
+                                    onOpen: () => openMembership(
+                                      context,
+                                      ref,
+                                      memberships[scopedGroups[r.index]
+                                          .groupId
+                                          .hex]!,
+                                      spaces: false,
+                                    ),
+                                    members:
+                                        memberships[scopedGroups[r.index]
+                                            .groupId
+                                            .hex],
+                                  )
                                 : row(live[r.index]);
                           },
                         ),

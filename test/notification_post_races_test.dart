@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:xveil/state/hosted_calls.dart';
 import 'dart:io' show Platform;
 import 'dart:typed_data';
 
@@ -696,6 +697,7 @@ void main() {
     WidgetTester tester, {
     NotificationService? service,
     bool minimize = true,
+    List<HostedIdentity>? hosts,
   }) async {
     SharedPreferences.setMockInitialValues({});
     messaging = _Messaging();
@@ -705,6 +707,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          if (hosts != null) hostedIdentitiesProvider.overrideWithValue(hosts),
           storageProvider.overrideWithValue(storage),
           messagingServiceProvider.overrideWithValue(messaging),
           groupServiceProvider.overrideWith((ref) => ref.watch(_groupSource)),
@@ -752,6 +755,56 @@ void main() {
     seq: 1,
     watermark: {},
   );
+
+  testWidgets('shared group posts once across identities, respecting each mute', (tester) async {
+    final work = _IncomingGroups();
+    final personal = _IncomingGroups();
+    final wire = _Messaging();
+    final child = ProviderContainer(overrides: [
+      messagingServiceProvider.overrideWithValue(wire),
+      groupServiceProvider.overrideWithValue(work),
+      storageProvider.overrideWithValue(_Storage()),
+    ]);
+    addTearDown(child.dispose);
+    final group = _id(3);
+    await mount(tester, hosts: [HostedIdentity('Work', _id(4), child)]);
+    try {
+      container.read(_groupSource.notifier).state = personal;
+      expect(container.read(groupServiceProvider), same(personal));
+      await _pump(tester);
+      void send(_IncomingGroups source, int seq) => source.messages.add((
+        groupId: group,
+        message: GroupMessage(
+          groupId: group, author: _id(2), seq: seq, prevHash: '',
+          body: 'Private body', policyVersion: 0, createdAtMs: 1000,
+          signature: Uint8List(64),
+        ),
+      ));
+      await container.read(notificationSettingsProvider.notifier).setPreview(NotificationPreview.full);
+      send(work, 1);
+      await _pump(tester);
+      expect(notifications.shows, 1);
+      expect(notifications.bodies.single, isNot(contains('Private body')));
+      expect(notifications.replyLabels.single, isNull);
+      send(personal, 1);
+      await _pump(tester);
+      expect(notifications.shows, 1);
+      work.mutedGroups.add(group);
+      send(work, 2);
+      await _pump(tester);
+      expect(notifications.shows, 1);
+      send(personal, 2);
+      await _pump(tester);
+      expect(notifications.shows, 2);
+    } finally {
+      await cleanup(tester);
+      expect(wire.notices.hasListener, isFalse);
+      expect(work.messages.hasListener, isFalse);
+      await wire.notices.close();
+      await work.messages.close();
+      await personal.messages.close();
+    }
+  });
 
   testWidgets('hiding previews during contact lookup hides text and reply', (
     tester,

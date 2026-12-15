@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:xveil/app.dart';
+import 'package:xveil/features/splash/splash_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/routing/router.dart';
 import 'package:xveil/state/app_controller.dart';
@@ -131,15 +132,21 @@ void main() {
       expect(constructed, 1);
       expect(messaging.onModelInventoryRequest, isNotNull);
       expect(messaging.onModelInventoryOffer, isNotNull);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(SplashScreen), findsOneWidget);
     },
   );
 
   testWidgets('boots to the splash screen', (tester) async {
     await tester.pumpWidget(const ProviderScope(child: XVeilApp()));
     await tester.pump();
-    // Splash shows a spinner while bootstrapping.
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(SplashScreen), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SplashScreen),
+        matching: find.byType(Image),
+      ),
+      findsOneWidget,
+    );
   });
 }
 

@@ -33,6 +33,7 @@ import '../../domain/space_moderation.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/group_service_providers.dart';
+import 'shared_membership.dart';
 import '../../state/group_call_service.dart';
 import '../../state/call_slot.dart';
 import '../../state/media_availability.dart';
@@ -1687,11 +1688,10 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Flexible(
-                    child: Text(
+                    child: MembershipTitle(
                       name == null || name.isEmpty
                           ? (_channelId == null ? l.navChats : l.navCommunities)
                           : name,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                   if (state != null) ...[

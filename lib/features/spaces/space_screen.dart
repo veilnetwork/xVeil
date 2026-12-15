@@ -14,6 +14,7 @@ import '../../domain/space_retention.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/group_service_providers.dart';
+import '../groups/shared_membership.dart';
 import '../../state/group_call_service.dart';
 import '../../state/messaging.dart' show conversationsProvider;
 import 'space_avatar.dart';
@@ -969,7 +970,7 @@ class SpaceScreen extends ConsumerWidget {
                   ),
                   const SizedBox(width: 8),
                   Flexible(
-                    child: Text(state.name, overflow: TextOverflow.ellipsis),
+                    child: MembershipTitle(state.name),
                   ),
                 ],
               ),

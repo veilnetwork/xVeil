@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'package:xveil/features/spaces/space_list_screen.dart';
+import 'package:xveil/state/hosted_calls.dart';
+import 'package:xveil/domain/space_lifecycle.dart';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -7,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/features/chat/chats_screen.dart';
 import 'package:xveil/features/identity/profile_avatar.dart';
@@ -84,6 +88,9 @@ class _Session extends Fake implements MultiIdentitySession {
   List<String> get labels => stores.keys.toList();
 
   @override
+  RealVeilStack? stackFor(String label) => null;
+
+  @override
   Storage? storageFor(String label) => stores[label];
 
   @override
@@ -100,6 +107,9 @@ Widget _host({
   _Lock? lock,
   required Map<String, List<Conversation>> byIdentity,
   String active = 'home',
+  List<HostedIdentity>? hosts,
+  List<GroupListEntry> groups = const [],
+  bool channels = false,
 }) {
   final stores = <String, Storage>{
     for (final e in byIdentity.entries) e.key: _Store(e.value),
@@ -110,6 +120,8 @@ Widget _host({
   final session = _Session(stores, services);
   return ProviderScope(
     overrides: [
+      if (hosts != null) hostedIdentitiesProvider.overrideWithValue(hosts),
+      groupServiceProvider.overrideWithValue(null),
       screenLockProvider.overrideWith(() => lock ?? _Lock()),
       sessionWorkIdentityProvider.overrideWithValue(_id(200)),
       sessionProvider.overrideWith((_) => session),
@@ -117,8 +129,13 @@ Widget _host({
       conversationsProvider.overrideWith(
         (_) => Stream.value(byIdentity[active]!),
       ),
-      groupListProvider.overrideWith((_) => Stream.value(const [])),
-      spaceListProvider.overrideWith((_) => Stream.value(const [])),
+      groupListProvider.overrideWith((_) => Stream.value(groups)),
+      spaceListProvider.overrideWith(
+        (_) => Stream.value(channels ? groups : const []),
+      ),
+      publicSpaceSubscriptionListProvider.overrideWith(
+        (_) => Stream.value(const []),
+      ),
       nodeStatusProvider.overrideWith(
         (_) => Stream.value(
           const NodeStatus(phase: NodePhase.starting, peerCount: 4),
@@ -129,7 +146,7 @@ Widget _host({
     child: MaterialApp(
       localizationsDelegates: AppL10n.localizationsDelegates,
       supportedLocales: AppL10n.supportedLocales,
-      home: const ChatsScreen(),
+      home: channels ? const SpaceListScreen() : const ChatsScreen(),
     ),
   );
 }
@@ -144,6 +161,91 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
+  GroupListEntry entry(String preview) => (
+    groupId: _id(5),
+    name: 'Shared',
+    description: '',
+    visibility: null,
+    lifecycleState: SpaceLifecycleState.active,
+    discoverable: false,
+    unread: 0,
+    postUnread: 0,
+    muted: false,
+    notificationMode: NotificationMuteMode.all,
+    notificationUntil: null,
+    preview: preview,
+    lastTs: 1,
+  );
+
+  testWidgets(
+    'joined channels filter by membership without leaking the selected account',
+    (tester) async {
+      final child = ProviderContainer(
+        overrides: [
+          spaceListProvider.overrideWith(
+            (_) => Stream.value([entry('Work channel')]),
+          ),
+        ],
+      );
+      addTearDown(child.dispose);
+      await tester.pumpWidget(
+        _host(
+          byIdentity: {'home': [], 'work': []},
+          channels: true,
+          groups: [entry('Home channel')],
+          hosts: [HostedIdentity('work', _id(4), child)],
+        ),
+      );
+      await _settle(tester);
+      expect(find.text('Shared · home, work'), findsOneWidget);
+      await tester.tap(
+        find.byKey(
+          const ValueKey<(String, String?)>(('channel-filter', 'work')),
+        ),
+      );
+      await _settle(tester);
+      expect(find.text('Shared · work'), findsOneWidget);
+      expect(find.text('Home channel'), findsNothing);
+      expect(find.text('Work channel'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'a shared group has one row and a choice of sender, with separate previews per filter',
+    (tester) async {
+      final child = ProviderContainer(
+        overrides: [
+          groupListProvider.overrideWith(
+            (_) => Stream.value([entry('Work preview')]),
+          ),
+        ],
+      );
+      addTearDown(child.dispose);
+      await tester.pumpWidget(
+        _host(
+          byIdentity: {'home': [], 'work': []},
+          groups: [entry('Home preview')],
+          hosts: [HostedIdentity('work', _id(4), child)],
+        ),
+      );
+      await _settle(tester);
+      expect(find.text('Shared · home, work'), findsOneWidget);
+      expect(find.text('Work preview'), findsNothing);
+      await tester.tap(find.text('Home preview'));
+      await tester.pumpAndSettle();
+      expect(find.text('Shared'), findsNWidgets(2));
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      await tester.tap(_filter('work'));
+      await _settle(tester);
+      expect(find.text('Shared · work'), findsOneWidget);
+      expect(find.text('Home preview'), findsNothing);
+      expect(find.text('Work preview'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets(
     'only the active owner can request an avatar, even for the same peer',
     (tester) async {

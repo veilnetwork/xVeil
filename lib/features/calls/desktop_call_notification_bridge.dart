@@ -15,11 +15,9 @@ import '../../domain/call.dart';
 import '../../domain/group_call.dart';
 import '../../state/call_notification_session.dart';
 import '../../state/call_screen_caller.dart';
-import '../../state/call_service.dart';
-import '../../state/group_call_service.dart';
+import '../../state/hosted_calls.dart';
 import '../../state/locale_controller.dart';
 import '../../state/notifications.dart';
-import '../../state/providers.dart';
 
 // Local presentation is optional: never postpone a ringing alert indefinitely
 // behind a busy container. On timeout, full preview uses the peer's short ID.
@@ -176,12 +174,12 @@ class _DesktopCallNotificationBridgeState
       _windowListening = true;
     }
     WidgetsBinding.instance.addObserver(this);
-    ref.listenManual(callServiceProvider, (_, next) {
+    ref.listenManual(presentedDirectCallsProvider, (_, next) {
       unawaited(_direct?.cancel());
       _direct = next.changes.listen((_) => _refresh());
       _refresh();
     }, fireImmediately: true);
-    ref.listenManual(groupCallServiceProvider, (_, next) {
+    ref.listenManual(presentedGroupCallsProvider, (_, next) {
       unawaited(_group?.cancel());
       _group = next?.changes.listen((_) => _refresh());
       _refresh();
@@ -244,8 +242,8 @@ class _DesktopCallNotificationBridgeState
     final request = ++_request;
     _windowQuery?.cancel();
     _windowQuery = null;
-    final direct = ref.read(callServiceProvider);
-    final group = ref.read(groupCallServiceProvider);
+    final direct = ref.read(presentedDirectCallsProvider);
+    final group = ref.read(presentedGroupCallsProvider);
     final call = direct.current;
     final room = group?.current;
     final directRinging =
@@ -359,19 +357,22 @@ class _DesktopCallNotificationBridgeState
         return false;
       }
       if (presentationStorage != null &&
-          !identical(ref.read(storageProvider), presentationStorage)) {
+          !identical(
+            ref.read(presentedCallStorageProvider),
+            presentationStorage,
+          )) {
         return false;
       }
       if (directRinging) {
         final live = direct.current;
-        return identical(ref.read(callServiceProvider), direct) &&
+        return identical(ref.read(presentedDirectCallsProvider), direct) &&
             live?.status == CallStatus.ringing &&
             live?.isIncoming == true &&
             live?.callId == call!.callId &&
             live?.startedAt == call.startedAt;
       }
       final live = group?.current;
-      return identical(ref.read(groupCallServiceProvider), group) &&
+      return identical(ref.read(presentedGroupCallsProvider), group) &&
           live?.status == GroupCallStatus.ringing &&
           live?.callId == room!.callId &&
           live?.startedAt == room.startedAt;
@@ -405,7 +406,7 @@ class _DesktopCallNotificationBridgeState
             : room!.initiator.short;
         if (settings.preview == NotificationPreview.full) {
           try {
-            presentationStorage ??= ref.read(storageProvider);
+            presentationStorage ??= ref.read(presentedCallStorageProvider);
             presentationLabel ??= _callerLabelWhileRinging(
               presentationStorage!,
               directRinging ? call!.mediaIdentity : room!.initiator,
