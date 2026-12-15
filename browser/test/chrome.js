@@ -281,6 +281,43 @@ try {
     assert.deepEqual(identities,[id,id,id,id,id]);
     assert.equal(attempt,13);
     assert.ok(!confirmations.includes(11) && !confirmations.includes(12));
+    const other = await browser.newPage({ignoreHTTPSErrors:true});
+    await other.goto(page.url());
+    await other.waitForSelector("flutter-view",{state:"attached"});
+    const otherId = await other.evaluate(()=>globalThis.profileCheck(true,"second-test-pass"));
+    assert.match(otherId,/^[a-f0-9]{64}$/);
+    assert.notEqual(otherId,id);
+    async function waitFor(client, event) {
+      await client.waitForFunction(e => globalThis.dialog.includes(e), event, {timeout:8000});
+    }
+    for (const [client,password] of [[page,"sample-test-pass"],[other,"second-test-pass"]]) {
+      await client.evaluate(([host,pin,password])=>{
+        globalThis.dialog=[];
+        globalThis.loginVeil("wss://"+host+"/ws",pin,password,s=>{
+          globalThis.dialog.push(s);
+          if(s==="online") globalThis.publishVeil();
+        });
+      },[host,pin,password]);
+      await waitFor(client,"published");
+    }
+    for (const [client,target] of [[page,otherId],[other,id]]) {
+      await client.evaluate(t=>globalThis.findVeil(t),target);
+      await waitFor(client,"chat:available");
+    }
+    const send=(client,target,action,body="")=>client.evaluate(
+      args=>globalThis.sendVeil(...args),[target,action,body]);
+    await send(page,otherId,"request");
+    await waitFor(other,"chat:invite");
+    await send(other,id,"accept");
+    await waitFor(page,"chat:ready");
+    await send(page,otherId,"message","Первое");
+    await waitFor(other,"chat:in:Первое");
+    await send(other,id,"message","Второе");
+    await waitFor(page,"chat:in:Второе");
+    for (const client of [page,other]) await client.evaluate(()=>globalThis.stopVeil());
+    await other.close();
+    assert.equal(attempt,15);
+    console.log("Two isolated browser identities exchanged messages through a loopback relay");
   }
   await page.context().setOffline(true);
   await page.reload();

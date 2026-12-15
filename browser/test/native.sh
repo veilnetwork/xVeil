@@ -20,6 +20,7 @@ VEIL_TEST_PIN=$(awk '/^ready /{print $2}' "$log") VEIL_NATIVE_TEST=1 VEIL_NEGATI
 wait "$pid"
 trap - EXIT
 ! kill -0 "$pid" 2>/dev/null
+grep -q "^relayed$" "$log"
 count=$(grep -c '^confirmed$' "$log")
 rm -f "$log"
 test "$count" = 8
