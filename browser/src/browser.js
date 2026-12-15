@@ -1,3 +1,4 @@
+import { conversation } from "./chat.js";
 import { label, newest, query } from "./discovery.js";
 
 const relays = [
@@ -30,8 +31,22 @@ async function open(url, pin, session) {
     session?.signal.addEventListener("abort", stop, {once: true});
     let timer = setTimeout(stop, 8000);
     let publicationTimer, lookupTimer;
+    let targetId, chat;
+    function send(target, bytes) {
+      if (closed || !active || lookupTimer || !session.credential ||
+          !(bytes instanceof Uint8Array) || bytes.length > 4096 ||
+          ws.bufferedAmount > 65536) return false;
+      try {
+        ws.send(probe.send_direct(target, bytes, BigInt(Math.floor(Date.now()/1000))));
+      } catch {
+        return false;
+      }
+      return true;
+    }
     function find(id) {
       if (closed || !active || lookupTimer || !session.credential) return;
+      chat = undefined;
+      targetId = id.toLowerCase();
       if (!/^[0-9a-f]{64}$/i.test(id)) return session.notify("lookup:badid");
       try {
         ws.send(probe.find_contact(id.toLowerCase()));
@@ -99,7 +114,9 @@ async function open(url, pin, session) {
       if (probe) {
         try {
           const waiting = probe.awaiting_ack();
-          const output = probe.receive(new Uint8Array(data));
+          const output = probe.receive(new Uint8Array(data), BigInt(Math.floor(Date.now()/1000)));
+          let message;
+          while ((message = probe.take_direct()) !== undefined) chat?.receive(message);
           if (output.length) ws.send(output);
           if (lookupTimer) {
             const found = probe.take_contact(BigInt(Math.floor(Date.now()/1000)));
@@ -109,7 +126,11 @@ async function open(url, pin, session) {
             } else {
               clearTimeout(lookupTimer);
               lookupTimer = undefined;
+              if (/^[0-9a-f]{64}$/.test(found) && probe.direct_ready(BigInt(Math.floor(Date.now()/1000)))) {
+                chat = conversation(targetId, send, session.notify);
+              }
               session.notify("lookup:" + found);
+              if (chat) session.notify("chat:available");
             }
           }
           const readback = probe.take_readback();
@@ -124,6 +145,9 @@ async function open(url, pin, session) {
               active = session.active = true;
               session.publish = publish;
               session.find = find;
+              session.send = (target, action, body) => {
+                if (!chat?.action(target, action, body)) session.notify("chat:failed");
+              };
               session.pending.delete(stop);
               for (const cancel of session.pending) cancel();
               resolve(true);
@@ -210,6 +234,7 @@ async function connect(name, key, manual, pin = "", session) {
 globalThis.checkVeil = (name, key, manual, pin) => connect(name, key, manual, pin);
 
 let current;
+globalThis.sendVeil = (target, action, body) => current?.send?.(target, action, body);
 globalThis.findVeil = id => current?.find?.(id);
 globalThis.publishVeil = () => current?.publish?.();
 globalThis.stopVeil = () => {
@@ -238,6 +263,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential) => {
       retrying = true;
       controller.publish = undefined;
       controller.find = undefined;
+      controller.send = undefined;
       timer = setTimeout(attempt, delay);
       notify("retrying");
       delay = Math.min(delay * 2, 60000);
@@ -258,6 +284,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential) => {
       if (credential) {
         controller.publish = session.publish;
         controller.find = session.find;
+        controller.send = session.send;
       }
       notify("online");
     } else if (result === "invalid" || result === "badpin") {
@@ -295,6 +322,7 @@ globalThis.loginVeil = (address, pin, password, notify) => {
   controller.onHide = () => notify("closed");
   const worker = new Worker("./profile-worker.js", {type:"module"});
   controller.publish = () => worker.postMessage("publish");
+  controller.send = (target, action, body) => worker.postMessage({target,action,body});
   controller.find = id => worker.postMessage({find:id});
   const deadline = setTimeout(() => finish("storage"), 30000);
   controller.signal.addEventListener("abort", () => {
@@ -310,7 +338,7 @@ globalThis.loginVeil = (address, pin, password, notify) => {
   worker.onmessage = ({data}) => {
     if (controller.signal.aborted) return;
     clearTimeout(deadline);
-    if (data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
+    if (data.startsWith("chat:") || data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
     else finish(data);
   };
   worker.postMessage({password, login:{address,pin}});

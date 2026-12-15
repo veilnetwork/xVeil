@@ -180,3 +180,19 @@ pub fn records(
         (MlKemKeyCert::dht_key(&node_id, &instance_id), cert.encode()),
     ])
 }
+
+impl Contact {
+    pub fn single(&self, now: u64) -> Option<([u8; 32], &VerifiedMlkemCert)> {
+        let doc = self.document.as_ref()?;
+        let [key] = self.keys.as_slice() else {
+            return None;
+        };
+        if self.registry.as_ref()?.instances.len() != 1
+            || !(key.valid_from_unix..key.valid_until_unix).contains(&now)
+            || key.device_id? != verify_identity_document(doc, now).ok()?.active_device_id
+        {
+            return None;
+        }
+        Some((doc.node_id, key))
+    }
+}

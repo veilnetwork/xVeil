@@ -10,6 +10,7 @@ use veil_proto::{
     identity_document::{DOC_SIG_CONTEXT, IdentityDocument, IdentityKey},
 };
 struct Delegation {
+    direct: std::rc::Rc<crate::delivery::Direct>,
     proof: IdentityProof,
     now: u64,
     challenge: [u8; 32],
@@ -50,6 +51,7 @@ pub struct Probe {
     publication: Vec<(u32, Vec<u8>)>,
     lookup: Option<(u32, [u8; 32])>,
     answer: Option<([u8; 32], Vec<u8>)>,
+    inbox: std::collections::VecDeque<Vec<u8>>,
     contact: crate::contacts::Contact,
     next_query: Option<([u8; 32], [u8; 32])>,
     readback: Option<bool>,
@@ -84,6 +86,7 @@ impl Probe {
             publication: Vec::new(),
             lookup: None,
             answer: None,
+            inbox: Default::default(),
             contact: Default::default(),
             next_query: None,
             readback: None,
@@ -177,6 +180,7 @@ impl Probe {
     pub fn cancel_lookup(&mut self) {
         self.lookup = None;
         self.answer = None;
+        self.inbox.clear();
         self.contact = Default::default();
         self.next_query = None;
     }
@@ -208,7 +212,39 @@ impl Probe {
         self.awaiting = true;
         self.control(ControlMsg::Keepalive)
     }
-    pub fn receive(&mut self, chunk: &[u8]) -> Result<Vec<u8>, JsError> {
+    pub fn direct_ready(&self, now: u64) -> bool {
+        self.confirmed()
+            && self.delegation.is_some()
+            && self
+                .contact
+                .single(now)
+                .is_some_and(|(node, _)| node != self.local)
+    }
+    pub fn send_direct(&mut self, target: &str, data: &[u8], now: u64) -> Result<Vec<u8>, JsError> {
+        if !self.confirmed() {
+            return Err(invalid());
+        }
+        let node = *blake3::Hash::from_hex(target)
+            .map_err(|_| invalid())?
+            .as_bytes();
+        let body = self
+            .delegation
+            .as_ref()
+            .ok_or_else(invalid)?
+            .direct
+            .send(&self.contact, node, data, now, self.pin)
+            .ok_or_else(invalid)?;
+        let mut h = FrameHeader::new(
+            FrameFamily::Delivery as u8,
+            veil_proto::family::DeliveryMsg::Forward as u16,
+        );
+        h.set_priority(veil_proto::priority::INTERACTIVE);
+        self.seal(h, &body)
+    }
+    pub fn take_direct(&mut self) -> Option<Vec<u8>> {
+        self.inbox.pop_front()
+    }
+    pub fn receive(&mut self, chunk: &[u8], now: u64) -> Result<Vec<u8>, JsError> {
         if (self.step > 7 && self.step != PROOF) || chunk.len() + self.pending.len() > 131072 {
             return Err(invalid());
         }
@@ -258,6 +294,14 @@ impl Probe {
                     if let Some((_, node)) = self.lookup.take() {
                         self.answer = Some((node, plain.to_vec()));
                     }
+                }
+                if h.family == FrameFamily::Delivery as u8
+                    && h.msg_type == veil_proto::family::DeliveryMsg::Forward as u16
+                    && self.inbox.len() < 16
+                    && let Some(auth) = &self.delegation
+                    && let Some(data) = auth.direct.receive(&self.contact, &plain, now)
+                {
+                    self.inbox.push_back(data);
                 }
                 if h.family == FrameFamily::Control as u8 {
                     if h.msg_type == ControlMsg::Keepalive as u16 {
@@ -310,11 +354,13 @@ impl Probe {
         signer: SigningKey,
         proof: IdentityProof,
         now: u64,
+        direct: std::rc::Rc<crate::delivery::Direct>,
     ) -> Result<Self, JsError> {
         let mut session = Self::new(pin)?;
         session.local = proof.node_id;
         session.signer = signer;
         session.delegation = Some(Delegation {
+            direct,
             proof,
             now,
             challenge: [0; 32],

@@ -89,6 +89,7 @@ use veil_proto::identity_proof::IdentityProof;
 // root key for transport or give JS a copy of the signing secret.
 #[wasm_bindgen]
 pub struct Credential {
+    direct: std::rc::Rc<crate::delivery::Direct>,
     device: SigningKey,
     proof: IdentityProof,
 }
@@ -123,7 +124,14 @@ impl Profile {
             ephemeral_x25519_pk: [0; 32],
             ephemeral_sig: vec![],
         };
-        Ok(Credential { device, proof })
+        let direct = std::rc::Rc::new(
+            crate::delivery::Direct::new(&proof, &device).ok_or_else(|| JsError::new("key"))?,
+        );
+        Ok(Credential {
+            device,
+            proof,
+            direct,
+        })
     }
 }
 #[wasm_bindgen]
@@ -132,6 +140,12 @@ impl Credential {
         if now < self.proof.key_valid_from_unix || now >= self.proof.key_valid_until_unix {
             return Err(JsError::new("expired"));
         }
-        crate::probe::Probe::delegated(pin, self.device.clone(), self.proof.clone(), now)
+        crate::probe::Probe::delegated(
+            pin,
+            self.device.clone(),
+            self.proof.clone(),
+            now,
+            self.direct.clone(),
+        )
     }
 }

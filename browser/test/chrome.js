@@ -254,8 +254,16 @@ try {
         if (state.startsWith("lookup:")) {
           const n = globalThis.results.push(state.slice(7));
           if (n < 9) return globalThis.findVeil(n === 4 ? "0".repeat(64) : pin);
-          state = "published";
+          return;
         }
+        if (state === "chat:available") return globalThis.sendVeil("0".repeat(64),"request");
+        if (state === "chat:failed" && !globalThis.retried) {
+          globalThis.retried = true;
+          return globalThis.sendVeil(pin,"request");
+        }
+        if (state === "chat:waiting" || state === "chat:out:Привет из браузера") return;
+        if (state === "chat:ready") return globalThis.sendVeil(pin,"message","Привет из браузера");
+        if (state === "chat:in:Ответ из Veil") state = "published";
         globalThis.stopVeil();
         resolve(state);
       })),[host,pin,password]);

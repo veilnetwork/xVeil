@@ -27,6 +27,8 @@ external void loginVeil(
 );
 @JS('findVeil')
 external void findVeil(JSString id);
+@JS('sendVeil')
+external void sendVeil(JSString target, JSString action, JSString body);
 @JS('publishVeil')
 external void publishVeil();
 @JS('stopVeil')
@@ -64,7 +66,27 @@ class _ConnectionState extends State<Connection> {
   String? contactResult;
   final contact = TextEditingController();
 
+  final draft = TextEditingController();
+  String? chat;
+  bool failed = false;
+  final lines = <String>[];
+  void resetChat() {
+    chat = null;
+    lines.clear();
+    failed = false;
+    draft.clear();
+  }
+
+  void send(String action) {
+    sendVeil(
+      contact.text.trim().toLowerCase().toJS,
+      action.toJS,
+      draft.text.toJS,
+    );
+  }
+
   void clearContact() {
+    resetChat();
     signedIn = searching = false;
     contactResult = null;
     contact.clear();
@@ -73,6 +95,7 @@ class _ConnectionState extends State<Connection> {
   void findContact() {
     if (searching || !signedIn) return;
     setState(() {
+      resetChat();
       searching = true;
       contactResult = null;
     });
@@ -99,6 +122,26 @@ class _ConnectionState extends State<Connection> {
       if (!mounted || !running) return;
       setState(() {
         final state = value.toDart;
+        if (state.startsWith('chat:')) {
+          if (!signedIn || contactResult == null) return;
+          final event = state.substring(5);
+          failed = event == 'failed';
+          if (failed) return;
+          if (event.startsWith('out:') || event.startsWith('in:')) {
+            if (chat != 'ready') return;
+            final mine = event.startsWith('out:');
+            if (mine && draft.text.trim() == event.substring(4)) draft.clear();
+            lines.add(
+              mine
+                  ? 'Вы · ${event.substring(4)}'
+                  : 'Собеседник · ${event.substring(3)}',
+            );
+            if (lines.length > 100) lines.removeAt(0);
+          } else {
+            chat = event;
+          }
+          return;
+        }
         if (state.startsWith('lookup:')) {
           if (!signedIn || !searching) return;
           searching = false;
@@ -181,6 +224,7 @@ class _ConnectionState extends State<Connection> {
     network.dispose();
     secret.dispose();
     endpoint.dispose();
+    draft.dispose();
     contact.dispose();
     pin.dispose();
     super.dispose();
@@ -299,7 +343,10 @@ class _ConnectionState extends State<Connection> {
                     autocorrect: false,
                     enableSuggestions: false,
                     onSubmitted: (_) => findContact(),
-                    onChanged: (_) => setState(() => contactResult = null),
+                    onChanged: (_) => setState(() {
+                      contactResult = null;
+                      resetChat();
+                    }),
                     decoration: const InputDecoration(
                       labelText: 'ID собеседника',
                     ),
@@ -318,6 +365,44 @@ class _ConnectionState extends State<Connection> {
                       liveRegion: true,
                       child: SelectableText(contactResult!),
                     ),
+                  if (chat != null) ...[
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Тестовый чат до смены контакта или отключения. История не сохраняется. Доставка не подтверждается.',
+                    ),
+                    if (chat == 'ready') ...[
+                      for (final line in lines)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: SelectableText(line),
+                        ),
+                      TextField(
+                        controller: draft,
+                        maxLength: 800,
+                        onSubmitted: (_) => send('message'),
+                        decoration: const InputDecoration(
+                          labelText: 'Сообщение',
+                        ),
+                      ),
+                      FilledButton(
+                        onPressed: () => send('message'),
+                        child: const Text('Отправить'),
+                      ),
+                    ] else
+                      FilledButton(
+                        onPressed: () =>
+                            send(chat == 'invite' ? 'accept' : 'request'),
+                        child: Text(switch (chat) {
+                          'invite' => 'Принять запрос на переписку',
+                          'waiting' => 'Повторить запрос',
+                          _ => 'Запросить переписку',
+                        }),
+                      ),
+                    if (failed)
+                      const Text(
+                        'Отправить не удалось. Проверьте ключи и подключение.',
+                      ),
+                  ],
                 ],
                 if (canPublish) ...[
                   const SizedBox(height: 16),

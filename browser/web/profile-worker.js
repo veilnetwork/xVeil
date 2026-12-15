@@ -51,6 +51,7 @@ self.onmessage = async ({ data: { create, password, login } }) => {
     setTimeout(expire, 3600000);
     self.onmessage = ({ data }) => {
       if (performance.now() >= until) return expire();
+      if (typeof data?.target === "string") globalThis.sendVeil(data.target, data.action, data.body);
       if (typeof data?.find === "string") globalThis.findVeil(data.find);
       if (data === "publish") globalThis.publishVeil();
     };

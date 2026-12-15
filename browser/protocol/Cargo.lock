@@ -1234,6 +1234,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "veil-e2e"
+version = "0.12.10"
+dependencies = [
+ "argon2",
+ "base64",
+ "blake3",
+ "chacha20poly1305",
+ "hkdf",
+ "ml-kem",
+ "rand_core 0.6.4",
+ "sha2 0.10.9",
+ "thiserror",
+ "veil-crypto",
+ "veil-proto",
+ "veil-ratchet",
+ "veil-util",
+ "web-time",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
 name = "veil-error"
 version = "0.12.10"
 dependencies = [
@@ -1301,6 +1323,21 @@ dependencies = [
  "veil-error",
  "veil-types",
  "veil-util",
+ "zeroize",
+]
+
+[[package]]
+name = "veil-ratchet"
+version = "0.12.10"
+dependencies = [
+ "chacha20poly1305",
+ "hkdf",
+ "ml-kem",
+ "rand_core 0.6.4",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror",
+ "x25519-dalek",
  "zeroize",
 ]
 
@@ -1387,6 +1424,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "web-time"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1520,6 +1567,7 @@ dependencies = [
  "getrandom 0.4.4",
  "subtle",
  "veil-crypto",
+ "veil-e2e",
  "veil-identity",
  "veil-proto",
  "veil-types",

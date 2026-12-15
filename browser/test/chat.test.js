@@ -1,0 +1,39 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { conversation } from "../src/chat.js";
+
+test("contact consent is bound to the peer and request, messages deduplicate", () => {
+  const events = [], sent = [];
+  const c = conversation("alice", (to, bytes) => {
+    assert.equal(to,"alice");
+    return sent.push(JSON.parse(new TextDecoder().decode(bytes)));
+  }, s=>events.push(s));
+  const receive = m=>c.receive(new TextEncoder().encode(JSON.stringify(m)));
+  assert.equal(c.action("bob","request"),false);
+  assert.equal(c.action("alice","message","early"),false);
+  assert.ok(c.action("alice","request"));
+  receive({t:1,b:"",cr:crypto.randomUUID()});
+  const m = {t:2,b:"chat:ready",i:crypto.randomUUID()};
+  receive(m);
+  assert.deepEqual(events,["chat:waiting"]);
+  receive({t:1,b:"",cr:sent[0].cr});
+  receive(m);
+  receive(m);
+  assert.equal(c.action("alice","message","а".repeat(4096)),false);
+  assert.ok(c.action("alice","message","hello"));
+  assert.equal(sent[1].t,2);
+  assert.deepEqual(events,["chat:waiting","chat:ready","chat:in:chat:ready","chat:out:hello"]);
+});
+
+test("inbound invitation requires explicit acceptance and a successful send", () => {
+  const events = [];
+  let ok = false;
+  const c = conversation("bob",()=>ok,s=>events.push(s));
+  c.receive(Uint8Array.of(0xff));
+  c.receive(new TextEncoder().encode(JSON.stringify({t:0,b:"",cr:crypto.randomUUID()})));
+  assert.equal(c.action("bob","accept"),false);
+  assert.deepEqual(events,["chat:invite"]);
+  ok = true;
+  assert.ok(c.action("bob","accept"));
+  assert.deepEqual(events,["chat:invite","chat:ready"]);
+});
