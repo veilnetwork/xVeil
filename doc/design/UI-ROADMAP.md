@@ -2,14 +2,18 @@
 
 [Открыть карту](roadmap.html) · [Попробовать вход](login.html) · [Посмотреть рабочее пространство](workspace.html)
 
-Откройте `roadmap.html` локально в браузере рядом с `screens.js`. На GitHub HTML отображается как исходный код. Для сравнения интернет не нужен.
+Откройте `roadmap.html` локально в браузере рядом с `screens.js` и `collections.js`. На GitHub HTML отображается как исходный код. Для сравнения интернет не нужен.
 
 ## Как выбирать
 
-1. Начните со [входа](roadmap.html#lock_screen). В пяти новых макетах нет списка личностей. Пароли `1234` и `5678` открывают разные примеры. Нажмите «Разблокировать» с пустым полем для входа без пароля. Этот сценарий можно отключить. Графический ключ — 1 → 2 → 3 → 6 → 9. Биометрия имитируется. При отмене фокус возвращается в поле пароля.
-2. Для каждого экрана оставьте текущий вариант или выберите один из пяти эскизов. Можно раскрыть пару для сравнения. Если нужны элементы из разных вариантов, укажите их в заметке.
-3. «Без решения» покажет оставшиеся экраны. «Решения» открывает сводку и импорт. Экспортируйте JSON перед сменой браузера или переносом папки. Ноль означает сохранить текущее поведение, пустое решение оставляет вопрос открытым.
-4. После выбора согласуем кликабельный сценарий, включая ошибки и возврат назад. Изменения в приложении вносим отдельно после проверки сценария.
+В [новой карте](roadmap.html) 69 решений. В 50 группах объединены связанные сценарии, ещё 19 оставлены отдельно. Все 206 исходных карточек доступны в [прежней карте](roadmap.html?single).
+
+1. В блоке «Исходные варианты» показаны все исходные состояния группы. У каждого есть ссылка на исходник и прежнюю карточку. Для функций, которых ещё нет, стоит отдельная пометка.
+2. Сравните пять предложений ниже. Переключатель сценария меняет все пять эскизов одновременно. Номер обозначает одно направление для всей группы. Для сравнения крупным планом выберите пару в списке. «Оставить как есть» сохраняет прежнюю структуру целиком.
+3. Выберите вариант или запишите пожелания. Изменения хранятся в браузере. В «Решениях» можно импортировать ранее выгруженный JSON для соответствующей карты. Решения по старым карточкам хранятся отдельно и не заменяют групповой выбор. Экспортируйте обе карты перед переносом в другой браузер.
+4. После согласования проверяем интерактивный макет и крайние случаи. Группировка не меняет права, обязательные подтверждения и маршруты приложения.
+
+[Вход № 3](login.html#3) и [заставка № 5](splash.html) доступны отдельно. Для входа в макете подходят `1234`, `5678` и пустое поле. Графический ключ — 1 → 2 → 3 → 6 → 9. Биометрия имитируется.
 
 ## Что согласуем по очереди
 
@@ -29,246 +33,78 @@
 
 Три текущих вида показаны снимками из документации. Прочие примеры «Сейчас» схематически передают элементы из кода. Ссылка на исходник есть под каждой подборкой. Отложенная отправка в личном чате и отдельный фильтр упоминаний отмечены как новые предложения. Пять вариантов показывают направления компоновки, часть использует общие шаблоны. Отсутствие кнопки в миниатюре не означает отказ от функции. Отдельные платформенные диалоги ОС, все комбинации прав и промежуточные состояния не воспроизведены.
 
-## Указатель экранов
+## Указатель решений
 
-### Вход и восстановление · 25
+Ссылка в первой колонке открывает группу. В последней колонке перечислены все её исходные карточки с прямыми ссылками на прежнее сравнение.
 
-- [Вход в xVeil](roadmap.html#lock_screen) — Выбор личности и пароль, ниже быстрые способы входа
-- [Заставка](roadmap.html#splash_screen) — Появляется автоматически при запуске xVeil. В меню этого экрана нет. [Вариант 5 с анимацией](splash.html) показывает три демонстрационных этапа. Через две секунды ожидания появляется пояснение. При системном ограничении движения подсветка отключена.
-- [Первый запуск](roadmap.html#onboarding_screen) — Выбор между новой личностью и возвратом существующей
-- [Подключение при первом входе](roadmap.html#onboarding_screen-2) — Инструкция для подтверждения с действующего устройства
-- [Открыть имеющиеся данные](roadmap.html#onboarding_screen-3) — Ввод пароля локального контейнера после повторной настройки
-- [Способ восстановления](roadmap.html#onboarding_screen-4) — Выбор носителя данных для возвращения в аккаунт
-- [Создание личности](roadmap.html#onboarding_screen-5) — Ввод данных и выбор способа защиты
-- [Защита данных](roadmap.html#storage_protection_choice) — Сравнение режимов хранения на устройстве
-- [Первое подключение](roadmap.html#bundled_seeds_choice) — Выбор источника узлов и пояснение видимости адреса
-- [Сохранение доступа](roadmap.html#recovery_certificate_step) — Предложение сохранить сертификат при настройке личности
-- [Код восстановления](roadmap.html#recovery_certificate_step-2) — Однократный показ кода с напоминанием о сохранении
-- [Возврат из архива](roadmap.html#archive_restore_step) — Выбор файла, пароль и подтверждение восстановления устройства
-- [Вход по сертификату](roadmap.html#certificate_restore_input) — Файл или текст сертификата и ввод секрета
-- [Проверка секрета](roadmap.html#credential_check) — Проверка соответствия секрета выбранному формату до восстановления
-- [Подготовка узла](roadmap.html#preparing_screen) — Индикатор текущего этапа с пояснением
-- [Выбор личности](roadmap.html#identity_picker_screen) — Список доступных профилей с аватаром
-- [Графический ключ](roadmap.html#pattern_pad) — Поле из девяти точек для ввода жеста
-- [Возврат после блокировки](roadmap.html#screen_lock_overlay) — Защитная форма поверх открытого приложения
-- [Удаление данных](roadmap.html#storage_wipe_confirmation) — Предупреждение и отдельное подтверждение удаления
-- [Ошибка запуска](roadmap.html#startup_failed_app) — Причина остановки и варианты продолжения
-- [Хранилище недоступно](roadmap.html#storage_unavailable_app) — Сообщение о недоступности защищённого хранилища
-- [Права на файлы](roadmap.html#storage_acl_details) — Список путей и разрешений для каждого объекта
-- [Принятие риска](roadmap.html#startup_failed_app-2) — Варианты разрешения запуска после замечаний к правам
-- [Прерванный сброс](roadmap.html#profile_erasure_pending_app) — Старт заблокирован после частичного удаления
-- [Завершение сброса](roadmap.html#profile_erasure_recovery_screen) — Экран восстановления после неполного сброса
-
-### Навигация и контакты · 15
-
-- [Главная навигация](roadmap.html#home_shell) — Вкладки приложения и отдельная панель меню
-- [Верхняя панель](roadmap.html#home_section_scaffold) — Заголовок раздела и быстрые действия
-- [Меню разделов](roadmap.html#menu_tiles_screen) — Плитки переходов и действие блокировки
-- [Меню в трее](roadmap.html#desktop_tray) — Действия с окном работающего приложения
-- [Проблема соединения](roadmap.html#network_reach_banner) — Нажимаемая полоса с краткой причиной отказа
-- [Список чатов](roadmap.html#chats_screen) — Переписки, счётчики и кнопка добавления контакта
-- [Папки чатов](roadmap.html#chats_screen-2) — Переключение между списками диалогов
-- [Общее пространство](roadmap.html#chats_screen-3) — Чаты разных открытых личностей с указанием владельца
-- [Добавление контакта](roadmap.html#invite_exchange_sheet) — Вкладка с полем приглашения и сканером
-- [Мой контакт](roadmap.html#invite_exchange_sheet-2) — Вкладка с QR-кодом и ссылкой для другого человека
-- [Сканирование QR](roadmap.html#qr_scan_screen) — Вид камеры и проверка найденного кода
-- [Упоминания](roadmap.html#mentions_screen) — Список сообщений со ссылкой на исходную беседу
-- [Справка](roadmap.html#help_screen) — Темы помощи и пояснения функций приложения
-- [Контекстная помощь](roadmap.html#help_label) — Значок вопроса рядом с подписью параметра
-- [Ошибка загрузки](roadmap.html#async_error_view) — Короткое сообщение о неудачной загрузке
-
-### Переписка · 24
-
-- [Личный чат](roadmap.html#chat_screen) — Лента сообщений с заголовком и полем ввода
-- [Ответ и цитата](roadmap.html#chat_screen-2) — Плашка цитируемого сообщения у поля ввода
-- [Карточка собеседника](roadmap.html#chat_screen-3) — Сведения о выбранном контакте
-- [Пересылка](roadmap.html#chat_screen-4) — Выбор беседы для выбранного сообщения
-- [Запрос на общение](roadmap.html#chat_screen-5) — Состояние запроса до подтверждения контакта
-- [Входящий запрос](roadmap.html#chat_screen-6) — Приглашение с выбором реакции получателя
-- [Настройки чата](roadmap.html#chat_actions) — Перечень действий с выбранной перепиской
-- [Связь P2P](roadmap.html#chat_actions-2) — Индивидуальное правило и предупреждение о видимости IP
-- [Уведомления чата](roadmap.html#chat_actions-3) — Выбор длительности отключения оповещений
-- [Состав папок](roadmap.html#chat_actions-4) — Выбор нескольких папок для одного контакта
-- [Приватность переписки](roadmap.html#chat_actions-5) — Сроки и разрешения для сообщений
-- [Редактор сообщения](roadmap.html#chat_composer) — Текстовое поле и действия по краям строки
-- [Отложенная отправка](roadmap.html#chat_screen-7) — В личном чате отдельного планировщика пока нет
-- [Сообщение](roadmap.html#chat_message_widgets) — Текст, время, состояние доставки и реакции
-- [Действия с сообщением](roadmap.html#chat_screen-8) — Меню выбранного сообщения в беседе
-- [Закреплённое сообщение](roadmap.html#chat_screen-9) — Полоса над перепиской с переходом к записи
-- [Поиск в диалоге](roadmap.html#chat_search) — Поиск совпадений по тексту сообщений
-- [Панель выражений](roadmap.html#composer_expression_panel) — Переключение между наборами в редакторе
-- [Эмодзи](roadmap.html#emoji_panel) — Сетка символов для вставки в текст
-- [Реакции](roadmap.html#reactors_sheet) — Список людей, отреагировавших на сообщение
-- [Стикеры](roadmap.html#sticker_panel) — Панель наборов и выбора стикера
-- [Упоминание при вводе](roadmap.html#mention_composer) — Подсказки адресатов при вводе @
-- [После разблокировки контакта](roadmap.html#held_while_blocked_banner) — Полоса о сообщениях, задержанных во время блокировки
-- [Запрос подписи](roadmap.html#signature_ask_host) — Запрос действия от имени личности
-
-### Вложения и мультимедиа · 11
-
-- [Предпросмотр вложения](roadmap.html#attachment_preview) — Выбранный объект перед отправкой в чат
-- [Съёмка](roadmap.html#camera_capture_screen) — Экран камеры внутри приложения
-- [Загрузка файла](roadmap.html#cancelable_download_progress) — Индикатор передачи с возможностью отмены
-- [Миниатюра](roadmap.html#blurred_thumb) — Размытое изображение до показа содержимого
-- [Фото в сообщении](roadmap.html#attachment_image) — Вложенное изображение в ленте
-- [Просмотр фотографии](roadmap.html#attachment_image_viewer) — Изображение на весь экран
-- [Проигрыватель видео](roadmap.html#video_player_screen) — Кадр видео и элементы воспроизведения
-- [Видеосообщение](roadmap.html#vnote_preview) — Предпросмотр короткого видеосообщения
-- [Голосовое сообщение](roadmap.html#voice_waveform) — Форма волны и позиция воспроизведения
-- [Полученная тема](roadmap.html#shared_theme_card) — Карточка темы оформления в сообщении
-- [Экспорт документа](roadmap.html#document_export_review) — Проверка пути и прав перед сохранением
-
-### Звонки · 10
-
-- [Журнал звонков](roadmap.html#call_log_screen) — Список вызовов с направлением и временем
-- [Звонок в чате](roadmap.html#call_timeline_row) — Строка события вызова в истории сообщений
-- [Входящий вызов](roadmap.html#call_overlay) — Имя звонящего и варианты ответа
-- [Аудиозвонок](roadmap.html#call_overlay-2) — Состояние соединения и управление звуком
-- [Видеозвонок](roadmap.html#call_overlay-3) — Видео собеседника и локальное превью
-- [Групповой звонок](roadmap.html#group_call_overlay) — Участники и панель действий в общей комнате
-- [Устройства звонка](roadmap.html#call_device_picker) — Выбор устройств звука и видео
-- [Звук во время разговора](roadmap.html#call_surface) — Текущий источник звука и доступные выходы
-- [Вызовы при блокировке](roadmap.html#call_screen_permission) — Пояснение системных разрешений для входящего звонка
-- [Демонстрация экрана](roadmap.html#screen_capture_permission) — Системный допуск к записи содержимого
-
-### Группы, сообщества и лента · 32
-
-- [Группа в списке](roadmap.html#group_tile) — Строка группового чата в общем списке
-- [Групповой чат](roadmap.html#group_chat_screen) — Переписка нескольких участников с именами авторов
-- [Участники группы](roadmap.html#group_chat_screen-2) — Состав группы и доступные действия для роли
-- [Срок жизни сообщений группы](roadmap.html#group_disappearing) — Правила исчезновения в групповом чате
-- [Сообщества](roadmap.html#space_list_screen) — Список пространств и переход к созданию
-- [Создание сообщества](roadmap.html#space_list_screen-2) — Задание названия и параметров пространства
-- [Публичные сообщества](roadmap.html#public_space_discovery_sheet) — Поиск доступных публичных пространств
-- [Пространство сообщества](roadmap.html#space_screen) — Обзор каналов и переход к публикациям
-- [Новый канал](roadmap.html#space_screen-2) — Форма названия, описания и типа канала
-- [Текстовый канал](roadmap.html#group_chat_screen-3) — Групповой чат внутри выбранного сообщества
-- [Голосовой канал](roadmap.html#space_screen-3) — Выбор голосовой комнаты в списке каналов
-- [Лента](roadmap.html#space_feed_screen) — Поток публикаций из разных источников
-- [Видео в ленте](roadmap.html#space_feed_screen-2) — Карточка публикации с медиавложением
-- [Фильтр упоминаний в ленте](roadmap.html#space_feed_screen-3) — Отдельного переключателя аудитории в ленте нет
-- [Публикации сообщества](roadmap.html#space_posts_screen) — Записи сообщества и действия автора
-- [Публичные публикации](roadmap.html#public_space_posts_screen) — Просмотр доступных извне записей
-- [Обсуждение публикации](roadmap.html#space_post_comments_screen) — Ответы участников и поле комментария
-- [Публичные комментарии](roadmap.html#public_space_post_comments_screen) — Доступные комментарии к открытой публикации
-- [Меню публикации](roadmap.html#space_post_actions) — Доступные для роли операции над записью
-- [Текст публикации](roadmap.html#space_post_body) — Отображение оформленных блоков записи
-- [Редактор публикации](roadmap.html#space_post_body_editor) — Блоки и инструменты оформления текста
-- [Вложения публикации](roadmap.html#space_post_media) — Область медиа внутри записи
-- [Реакции на запись](roadmap.html#space_post_reactions) — Реакции и их количество под публикацией
-- [Отложенная публикация](roadmap.html#space_posts_screen-2) — Выбор даты и времени отправки записи
-- [Настройки сообщества](roadmap.html#space_settings_screen) — Разделы управления содержимым и правами
-- [Роли и права](roadmap.html#space_settings_screen-2) — Настройка разрешений для участников
-- [Группы участников](roadmap.html#space_settings_screen-3) — Настройка групп и назначений в сообществе
-- [Описание сообщества](roadmap.html#space_settings_screen-4) — Редактор данных пространства
-- [Аватар сообщества](roadmap.html#space_avatar) — Значок пространства или замещающая буква
-- [Правила](roadmap.html#space_rules_screen) — Текст правил выбранного сообщества
-- [Модерация](roadmap.html#space_moderation_screen) — Инструменты рассмотрения нарушений
-- [Недавние действия](roadmap.html#space_recent_actions_screen) — История событий и изменений в сообществе
-
-### Видео и музыка · 6
-
-- [Видео](roadmap.html#media_library_screen) — Медиатека видеофайлов с выбором источников
-- [Музыка](roadmap.html#media_library_screen-2) — Аудиотека, очередь и управление воспроизведением
-- [Редактор плейлиста](roadmap.html#media_library_screen-3) — Имя и состав пользовательской подборки
-- [Очередь воспроизведения](roadmap.html#media_queue_dialog) — Список выбранных треков или роликов
-- [Студия автора](roadmap.html#video_creator_channels_screen) — Выбор канала и аудитории публикации
-- [Видео в публикации](roadmap.html#video_publication_media) — Медиаобъект в записи и состояние доступности
-
-### Облако и документы · 13
-
-- [Хранилище](roadmap.html#cloud_storage_screen) — Список объектов и коллекций облака
-- [Облачное вложение](roadmap.html#cloud_attachment) — Выбор объекта для отправки из облака
-- [Общая коллекция](roadmap.html#cloud_collection_editor) — Редактор названия и состава коллекции
-- [Действия с объектом](roadmap.html#cloud_item_actions) — Контекстное меню выбранного файла или заметки
-- [Несохранённая заметка](roadmap.html#cloud_note_discard_dialog) — Подтверждение отказа от изменений
-- [Личная заметка](roadmap.html#cloud_note_editor) — Редактирование содержимого заметки
-- [Совместный документ](roadmap.html#cloud_shared_document_editor) — Редактор с синхронизацией версий и правами участников
-- [Общий доступ](roadmap.html#cloud_storage_screen-2) — Управление получателями выбранного объекта
-- [Сохранность облака](roadmap.html#cloud_storage_screen-3) — Профиль репликации данных между устройствами
-- [Полученная папка](roadmap.html#cloud_storage_screen-4) — Содержимое папки, переданной собеседником
-- [Пустое облако](roadmap.html#cloud_storage_screen-5) — Подсказка до появления первого объекта
-- [Синхронизация папок](roadmap.html#folder_sync_screen) — Список настроенных папок и подключение новой
-- [Сохранённые версии](roadmap.html#folder_saved_versions_dialog) — История версий файлов выбранной папки
-
-### Личности и устройства · 21
-
-- [Личность и аккаунт](roadmap.html#account_settings_screen) — Данные профиля и управление устройствами
-- [Фото профиля](roadmap.html#profile_avatar) — Аватар и действия с изображением
-- [Добавить личность](roadmap.html#add_identity_screen) — Выбор способа хранения и данных новой личности
-- [Ложный доступ](roadmap.html#decoy_master_screen) — Выбор доступных личностей для отдельного пароля
-- [Управление личностями](roadmap.html#manage_identities_screen) — Список локальных личностей и управление доступом
-- [Повреждённая личность](roadmap.html#identity_damaged_screen) — Объяснение невозможности входа и отчёт
-- [Незавершённое удаление](roadmap.html#identity_erase_recovery_screen) — Проверка оставшихся файлов и подтверждение
-- [Незавершённая настройка](roadmap.html#identity_setup_recovery_screen) — Восстановление после прерванного создания личности
-- [Никнейм](roadmap.html#nickname_screen) — Регистрация имени для поиска
-- [Мои устройства](roadmap.html#devices_screen) — Список устройств личности и их состояние
-- [Привязка устройства](roadmap.html#devices_screen-2) — Подтверждение связи с другим устройством
-- [Подтверждение нового устройства](roadmap.html#devices_screen-3) — Проверка кода с другой стороны перед принятием
-- [Запрос истории](roadmap.html#devices_screen-4) — Выбор истории для связанного устройства
-- [Экспорт сертификата](roadmap.html#devices_screen-5) — Оболочка восстановления и защита файла
-- [Импорт сертификата](roadmap.html#devices_screen-6) — Выбор и открытие ранее сохранённого сертификата
-- [Продление сертификата](roadmap.html#device_delegation_renewal) — Предупреждение о сроке доступа и запрос секрета
-- [Защита сертификата](roadmap.html#recovery_protection_picker) — Выбор способа открытия сертификата восстановления
-- [Подтверждение владения](roadmap.html#sovereign_secret_dialog) — Отдельный запрос секрета для операции личности
-- [Перенос данных](roadmap.html#data_transfer_screen) — Экспорт и импорт защищённого архива
-- [Объединение архива](roadmap.html#data_transfer_screen-2) — Запрос подтверждения перед объединением данных
-- [Профиль приложения](roadmap.html#profile_screen) — Выбор профиля и сохранённые решения о доступе
-
-### Сеть и администрирование · 26
-
-- [Безопасность и сеть](roadmap.html#security_center_sheet) — Панель быстрого доступа к состоянию соединения
-- [Оверлейная сеть](roadmap.html#network_screen) — Статус узла, источники обнаружения и параметры работы
-- [Лимитное подключение](roadmap.html#network_screen-2) — Экономия трафика при обнаружении узлов
-- [Нет пути в сеть](roadmap.html#network_screen-3) — Предупреждение при отключённом поиске без добавленных узлов
-- [Потеря связи с ядром](roadmap.html#network_screen-4) — Состояние локального канала между приложением и узлом
-- [Имя и ключ сети](roadmap.html#rendezvous_settings_tile) — Параметры точки встречи для обнаружения
-- [Подключённые узлы](roadmap.html#peers_screen) — Группы активных и неактивных соединений
-- [Сведения об узле](roadmap.html#peers_screen-2) — Данные выбранного соединения
-- [Добавить пир](roadmap.html#add_peer_sheet) — Ввод ссылки на узел и проверка адреса
-- [Поделиться узлами](roadmap.html#share_peers_sheet) — Выбор точек входа для ссылки
-- [Передача ссылки](roadmap.html#share_link_sheet) — Предпросмотр созданной ссылки и варианты отправки
-- [Маршрутизация трафика](roadmap.html#proxy_routing_screen) — Параметры выхода и цепочек для системного трафика
-- [Цепочка прокси](roadmap.html#oproxy_chain_summary) — Основной путь и число резервных
-- [Фоновая работа узла](roadmap.html#background_node_settings) — Настройки поддержания связи в фоне
-- [Разрешение фоновой работы](roadmap.html#background_permission_offer) — Запрос перехода к системным настройкам
-- [Мои узлы](roadmap.html#managed_nodes_screen) — Список управляемых серверов и доступные операции
-- [Подключить сервер](roadmap.html#node_connect_screen) — Добавление существующего узла по временному коду
-- [Установка узла](roadmap.html#node_provision_screen) — Параметры сервера и этапы установки
-- [Управление сервером](roadmap.html#node_management_screen) — Операции с одним управляемым узлом
-- [Конфигурация узла](roadmap.html#node_config_screen) — Правила выхода через выбранный сервер
-- [Обновление узлов](roadmap.html#node_fleet_update_screen) — Сводная проверка версий серверов
-- [Проверка SSH](roadmap.html#ssh_check_dialog) — Выбор способа подключения к серверу
-- [Команда на сервере](roadmap.html#ssh_command_dialog) — Диалог операции и результата выполнения
-- [Подтверждение сервера](roadmap.html#ssh_host_confirm) — Отпечаток ключа хоста перед подключением
-- [Приватный ключ](roadmap.html#ssh_private_key_field) — Поле ключа для доступа к серверу
-- [Сохранённый ключ](roadmap.html#ssh_public_key_card) — Карточка публичной части ключа Ed25519
-
-### Настройки и диагностика · 16
-
-- [Настройки](roadmap.html#settings_screen) — Разделы настроек с пояснениями и переходами
-- [Поиск настроек](roadmap.html#settings_search) — Поле запроса и результаты по разделам
-- [Приватность](roadmap.html#privacy_settings_screen) — Правила прямой связи, подтверждения и защита
-- [Выбранные контакты P2P](roadmap.html#p2p_selected_screen) — Индивидуальные разрешения в списке контактов
-- [Запросы на очистку](roadmap.html#clear_requests_screen) — Ожидающие решения запросы удаления сообщений
-- [Быстрая разблокировка](roadmap.html#quick_unlock_screen) — Способы входа и сохранение после перезапуска
-- [Чаты и уведомления](roadmap.html#chats_settings_screen) — Настройка показа сообщений и оповещений
-- [Загрузка файлов](roadmap.html#file_settings_screen) — Выбор политики автоматической загрузки
-- [Настройки хранилища](roadmap.html#storage_settings_screen) — Параметры локального хранения и освобождения места
-- [Освобождение места](roadmap.html#compaction_offer_dialog) — Оценка экономии и подтверждение доступа
-- [Изменение защиты](roadmap.html#hardening_sync_notice) — Предупреждение о незавершённой записи маскирующих данных
-- [Оформление](roadmap.html#appearance_settings_screen) — Язык, положение панели папок и темы
-- [Выбор темы](roadmap.html#theme_picker_screen) — Встроенные и пользовательские темы
-- [Редактор темы](roadmap.html#theme_picker_screen-2) — Настройка цветов и фона с названием темы
-- [Обновления приложения](roadmap.html#app_update_tile) — Состояние проверки и ссылка на выпуск
-- [Отчёт об ошибках](roadmap.html#error_report) — Ручная передача технического отчёта
-
-### Перевод и распознавание · 7
-
-- [Языки перевода](roadmap.html#translation_models_tile) — Установленные модели и операции с файлами
-- [Загрузка модели](roadmap.html#translation_github_sheet) — Список опубликованных моделей и статус загрузки
-- [Распознавание речи](roadmap.html#whisper_model_tile) — Установка и удаление локальной модели
-- [Обмен моделями](roadmap.html#model_sharing_tile) — Настройка передачи моделей контактам
-- [Запрос модели](roadmap.html#ask_contacts_for_models_sheet) — Выбор контактов для запроса языковой модели
-- [Модель в чате](roadmap.html#model_bundle_card) — Полученный файл модели с проверкой доступности
-- [Происхождение модели](roadmap.html#model_provenance_dialog) — Предупреждение при невозможности сверить файл
+| Экран | Сценариев | Исходные варианты |
+| --- | ---: | --- |
+| [Вход в xVeil](roadmap.html#lock_screen) | 6 | [Вход в xVeil](roadmap.html?single#lock_screen) · [Первый запуск](roadmap.html?single#onboarding_screen) · [Открыть имеющиеся данные](roadmap.html?single#onboarding_screen-3) · [Выбор личности](roadmap.html?single#identity_picker_screen) · [Графический ключ](roadmap.html?single#pattern_pad) · [Возврат после блокировки](roadmap.html?single#screen_lock_overlay) |
+| [Запуск и подключение](roadmap.html#splash_screen) | 3 | [Заставка](roadmap.html?single#splash_screen) · [Подготовка узла](roadmap.html?single#preparing_screen) · [Первое подключение](roadmap.html?single#bundled_seeds_choice) |
+| [Создание личности](roadmap.html#onboarding_screen-5) | 4 | [Создание личности](roadmap.html?single#onboarding_screen-5) · [Защита данных](roadmap.html?single#storage_protection_choice) · [Сохранение доступа](roadmap.html?single#recovery_certificate_step) · [Код восстановления](roadmap.html?single#recovery_certificate_step-2) |
+| [Восстановление личности](roadmap.html#onboarding_screen-4) | 4 | [Способ восстановления](roadmap.html?single#onboarding_screen-4) · [Возврат из архива](roadmap.html?single#archive_restore_step) · [Вход по сертификату](roadmap.html?single#certificate_restore_input) · [Проверка секрета](roadmap.html?single#credential_check) |
+| [Удаление данных](roadmap.html#storage_wipe_confirmation) | 1 | [Удаление данных](roadmap.html?single#storage_wipe_confirmation) |
+| [Проблемы запуска](roadmap.html#startup_failed_app) | 4 | [Ошибка запуска](roadmap.html?single#startup_failed_app) · [Хранилище недоступно](roadmap.html?single#storage_unavailable_app) · [Права на файлы](roadmap.html?single#storage_acl_details) · [Принятие риска](roadmap.html?single#startup_failed_app-2) |
+| [Завершение сброса](roadmap.html#profile_erasure_pending_app) | 2 | [Прерванный сброс](roadmap.html?single#profile_erasure_pending_app) · [Завершение сброса](roadmap.html?single#profile_erasure_recovery_screen) |
+| [Навигация](roadmap.html#home_shell) | 3 | [Главная навигация](roadmap.html?single#home_shell) · [Верхняя панель](roadmap.html?single#home_section_scaffold) · [Меню разделов](roadmap.html?single#menu_tiles_screen) |
+| [Меню в трее](roadmap.html#desktop_tray) | 1 | [Меню в трее](roadmap.html?single#desktop_tray) |
+| [Чаты и папки](roadmap.html#chats_screen) | 4 | [Список чатов](roadmap.html?single#chats_screen) · [Папки чатов](roadmap.html?single#chats_screen-2) · [Общее пространство](roadmap.html?single#chats_screen-3) · [Группа в списке](roadmap.html?single#group_tile) |
+| [Обмен контактами](roadmap.html#invite_exchange_sheet) | 3 | [Добавление контакта](roadmap.html?single#invite_exchange_sheet) · [Мой контакт](roadmap.html?single#invite_exchange_sheet-2) · [Сканирование QR](roadmap.html?single#qr_scan_screen) |
+| [Помощь и диагностика](roadmap.html#help_screen) | 5 | [Справка](roadmap.html?single#help_screen) · [Контекстная помощь](roadmap.html?single#help_label) · [Ошибка загрузки](roadmap.html?single#async_error_view) · [Обновления приложения](roadmap.html?single#app_update_tile) · [Отчёт об ошибках](roadmap.html?single#error_report) |
+| [Диалог](roadmap.html#chat_screen) | 9 | [Личный чат](roadmap.html?single#chat_screen) · [Запрос на общение](roadmap.html?single#chat_screen-5) · [Входящий запрос](roadmap.html?single#chat_screen-6) · [Сообщение](roadmap.html?single#chat_message_widgets) · [Закреплённое сообщение](roadmap.html?single#chat_screen-9) · [Поиск в диалоге](roadmap.html?single#chat_search) · [После разблокировки контакта](roadmap.html?single#held_while_blocked_banner) · [Групповой чат](roadmap.html?single#group_chat_screen) · [Текстовый канал](roadmap.html?single#group_chat_screen-3) |
+| [Профиль собеседника](roadmap.html#chat_screen-3) | 6 | [Карточка собеседника](roadmap.html?single#chat_screen-3) · [Настройки чата](roadmap.html?single#chat_actions) · [Связь P2P](roadmap.html?single#chat_actions-2) · [Уведомления чата](roadmap.html?single#chat_actions-3) · [Состав папок](roadmap.html?single#chat_actions-4) · [Приватность переписки](roadmap.html?single#chat_actions-5) |
+| [Ввод сообщения](roadmap.html#chat_composer) | 5 | [Редактор сообщения](roadmap.html?single#chat_composer) · [Ответ и цитата](roadmap.html?single#chat_screen-2) · [Отложенная отправка](roadmap.html?single#chat_screen-7) · [Упоминание при вводе](roadmap.html?single#mention_composer) · [Предпросмотр вложения](roadmap.html?single#attachment_preview) |
+| [Действия с сообщением](roadmap.html#chat_screen-8) | 2 | [Действия с сообщением](roadmap.html?single#chat_screen-8) · [Пересылка](roadmap.html?single#chat_screen-4) |
+| [Эмодзи, стикеры и реакции](roadmap.html#composer_expression_panel) | 5 | [Панель выражений](roadmap.html?single#composer_expression_panel) · [Эмодзи](roadmap.html?single#emoji_panel) · [Реакции](roadmap.html?single#reactors_sheet) · [Стикеры](roadmap.html?single#sticker_panel) · [Реакции на запись](roadmap.html?single#space_post_reactions) |
+| [Запрос подписи](roadmap.html#signature_ask_host) | 1 | [Запрос подписи](roadmap.html?single#signature_ask_host) |
+| [Камера](roadmap.html#camera_capture_screen) | 1 | [Съёмка](roadmap.html?single#camera_capture_screen) |
+| [Вложения в диалоге](roadmap.html#cancelable_download_progress) | 5 | [Загрузка файла](roadmap.html?single#cancelable_download_progress) · [Миниатюра](roadmap.html?single#blurred_thumb) · [Фото в сообщении](roadmap.html?single#attachment_image) · [Видеосообщение](roadmap.html?single#vnote_preview) · [Голосовое сообщение](roadmap.html?single#voice_waveform) |
+| [Просмотр фото и видео](roadmap.html#attachment_image_viewer) | 3 | [Просмотр фотографии](roadmap.html?single#attachment_image_viewer) · [Проигрыватель видео](roadmap.html?single#video_player_screen) · [Видео в публикации](roadmap.html?single#video_publication_media) |
+| [Экспорт документа](roadmap.html#document_export_review) | 1 | [Экспорт документа](roadmap.html?single#document_export_review) |
+| [История звонков](roadmap.html#call_log_screen) | 2 | [Журнал звонков](roadmap.html?single#call_log_screen) · [Звонок в чате](roadmap.html?single#call_timeline_row) |
+| [Звонок](roadmap.html#call_overlay-2) | 5 | [Аудиозвонок](roadmap.html?single#call_overlay-2) · [Входящий вызов](roadmap.html?single#call_overlay) · [Видеозвонок](roadmap.html?single#call_overlay-3) · [Групповой звонок](roadmap.html?single#group_call_overlay) · [Демонстрация экрана](roadmap.html?single#screen_capture_permission) |
+| [Звук и устройства](roadmap.html#call_device_picker) | 2 | [Устройства звонка](roadmap.html?single#call_device_picker) · [Звук во время разговора](roadmap.html?single#call_surface) |
+| [Вызовы при блокировке](roadmap.html#call_screen_permission) | 1 | [Вызовы при блокировке](roadmap.html?single#call_screen_permission) |
+| [Параметры группы](roadmap.html#group_chat_screen-2) | 2 | [Участники группы](roadmap.html?single#group_chat_screen-2) · [Срок жизни сообщений группы](roadmap.html?single#group_disappearing) |
+| [Сообщества](roadmap.html#space_list_screen) | 3 | [Сообщества](roadmap.html?single#space_list_screen) · [Создание сообщества](roadmap.html?single#space_list_screen-2) · [Публичные сообщества](roadmap.html?single#public_space_discovery_sheet) |
+| [Каналы сообщества](roadmap.html#space_screen) | 3 | [Пространство сообщества](roadmap.html?single#space_screen) · [Новый канал](roadmap.html?single#space_screen-2) · [Голосовой канал](roadmap.html?single#space_screen-3) |
+| [Лента и упоминания](roadmap.html#space_feed_screen) | 4 | [Лента](roadmap.html?single#space_feed_screen) · [Видео в ленте](roadmap.html?single#space_feed_screen-2) · [Фильтр упоминаний в ленте](roadmap.html?single#space_feed_screen-3) · [Упоминания](roadmap.html?single#mentions_screen) |
+| [Публикации](roadmap.html#space_posts_screen) | 4 | [Публикации сообщества](roadmap.html?single#space_posts_screen) · [Публичные публикации](roadmap.html?single#public_space_posts_screen) · [Меню публикации](roadmap.html?single#space_post_actions) · [Текст публикации](roadmap.html?single#space_post_body) |
+| [Комментарии](roadmap.html#space_post_comments_screen) | 2 | [Обсуждение публикации](roadmap.html?single#space_post_comments_screen) · [Публичные комментарии](roadmap.html?single#public_space_post_comments_screen) |
+| [Редактор публикации](roadmap.html#space_post_body_editor) | 3 | [Редактор публикации](roadmap.html?single#space_post_body_editor) · [Вложения публикации](roadmap.html?single#space_post_media) · [Отложенная публикация](roadmap.html?single#space_posts_screen-2) |
+| [Настройки сообщества](roadmap.html#space_settings_screen) | 4 | [Настройки сообщества](roadmap.html?single#space_settings_screen) · [Описание сообщества](roadmap.html?single#space_settings_screen-4) · [Аватар сообщества](roadmap.html?single#space_avatar) · [Правила](roadmap.html?single#space_rules_screen) |
+| [Участники и права](roadmap.html#space_settings_screen-2) | 2 | [Роли и права](roadmap.html?single#space_settings_screen-2) · [Группы участников](roadmap.html?single#space_settings_screen-3) |
+| [Модерация](roadmap.html#space_moderation_screen) | 2 | [Модерация](roadmap.html?single#space_moderation_screen) · [Недавние действия](roadmap.html?single#space_recent_actions_screen) |
+| [Видео](roadmap.html#media_library_screen) | 1 | [Видео](roadmap.html?single#media_library_screen) |
+| [Музыка](roadmap.html#media_library_screen-2) | 3 | [Музыка](roadmap.html?single#media_library_screen-2) · [Редактор плейлиста](roadmap.html?single#media_library_screen-3) · [Очередь воспроизведения](roadmap.html?single#media_queue_dialog) |
+| [Студия автора](roadmap.html#video_creator_channels_screen) | 1 | [Студия автора](roadmap.html?single#video_creator_channels_screen) |
+| [Облако](roadmap.html#cloud_storage_screen) | 7 | [Хранилище](roadmap.html?single#cloud_storage_screen) · [Облачное вложение](roadmap.html?single#cloud_attachment) · [Общая коллекция](roadmap.html?single#cloud_collection_editor) · [Действия с объектом](roadmap.html?single#cloud_item_actions) · [Общий доступ](roadmap.html?single#cloud_storage_screen-2) · [Полученная папка](roadmap.html?single#cloud_storage_screen-4) · [Пустое облако](roadmap.html?single#cloud_storage_screen-5) |
+| [Заметки и документы](roadmap.html#cloud_note_editor) | 3 | [Личная заметка](roadmap.html?single#cloud_note_editor) · [Несохранённая заметка](roadmap.html?single#cloud_note_discard_dialog) · [Совместный документ](roadmap.html?single#cloud_shared_document_editor) |
+| [Синхронизация и версии](roadmap.html#folder_sync_screen) | 3 | [Синхронизация папок](roadmap.html?single#folder_sync_screen) · [Сохранность облака](roadmap.html?single#cloud_storage_screen-3) · [Сохранённые версии](roadmap.html?single#folder_saved_versions_dialog) |
+| [Мой профиль](roadmap.html#account_settings_screen) | 3 | [Личность и аккаунт](roadmap.html?single#account_settings_screen) · [Фото профиля](roadmap.html?single#profile_avatar) · [Никнейм](roadmap.html?single#nickname_screen) |
+| [Мои личности](roadmap.html#manage_identities_screen) | 2 | [Управление личностями](roadmap.html?single#manage_identities_screen) · [Добавить личность](roadmap.html?single#add_identity_screen) |
+| [Ложный доступ](roadmap.html#decoy_master_screen) | 1 | [Ложный доступ](roadmap.html?single#decoy_master_screen) |
+| [Восстановление настройки](roadmap.html#identity_damaged_screen) | 2 | [Повреждённая личность](roadmap.html?single#identity_damaged_screen) · [Незавершённая настройка](roadmap.html?single#identity_setup_recovery_screen) |
+| [Незавершённое удаление](roadmap.html#identity_erase_recovery_screen) | 1 | [Незавершённое удаление](roadmap.html?single#identity_erase_recovery_screen) |
+| [Мои устройства](roadmap.html#devices_screen) | 4 | [Мои устройства](roadmap.html?single#devices_screen) · [Привязка устройства](roadmap.html?single#devices_screen-2) · [Подключение при первом входе](roadmap.html?single#onboarding_screen-2) · [Запрос истории](roadmap.html?single#devices_screen-4) |
+| [Подтверждение устройства](roadmap.html#devices_screen-3) | 1 | [Подтверждение нового устройства](roadmap.html?single#devices_screen-3) |
+| [Сертификаты и восстановление](roadmap.html#devices_screen-5) | 4 | [Экспорт сертификата](roadmap.html?single#devices_screen-5) · [Импорт сертификата](roadmap.html?single#devices_screen-6) · [Продление сертификата](roadmap.html?single#device_delegation_renewal) · [Защита сертификата](roadmap.html?single#recovery_protection_picker) |
+| [Подтверждение владения](roadmap.html#sovereign_secret_dialog) | 1 | [Подтверждение владения](roadmap.html?single#sovereign_secret_dialog) |
+| [Перенос данных](roadmap.html#data_transfer_screen) | 2 | [Перенос данных](roadmap.html?single#data_transfer_screen) · [Объединение архива](roadmap.html?single#data_transfer_screen-2) |
+| [Профиль приложения](roadmap.html#profile_screen) | 1 | [Профиль приложения](roadmap.html?single#profile_screen) |
+| [Центр подключения](roadmap.html#network_screen) | 9 | [Оверлейная сеть](roadmap.html?single#network_screen) · [Безопасность и сеть](roadmap.html?single#security_center_sheet) · [Проблема соединения](roadmap.html?single#network_reach_banner) · [Лимитное подключение](roadmap.html?single#network_screen-2) · [Нет пути в сеть](roadmap.html?single#network_screen-3) · [Потеря связи с ядром](roadmap.html?single#network_screen-4) · [Имя и ключ сети](roadmap.html?single#rendezvous_settings_tile) · [Фоновая работа узла](roadmap.html?single#background_node_settings) · [Разрешение фоновой работы](roadmap.html?single#background_permission_offer) |
+| [Узлы сети](roadmap.html#peers_screen) | 5 | [Подключённые узлы](roadmap.html?single#peers_screen) · [Сведения об узле](roadmap.html?single#peers_screen-2) · [Добавить пир](roadmap.html?single#add_peer_sheet) · [Поделиться узлами](roadmap.html?single#share_peers_sheet) · [Передача ссылки](roadmap.html?single#share_link_sheet) |
+| [Маршрутизация](roadmap.html#proxy_routing_screen) | 2 | [Маршрутизация трафика](roadmap.html?single#proxy_routing_screen) · [Цепочка прокси](roadmap.html?single#oproxy_chain_summary) |
+| [Мои серверы](roadmap.html#managed_nodes_screen) | 4 | [Мои узлы](roadmap.html?single#managed_nodes_screen) · [Управление сервером](roadmap.html?single#node_management_screen) · [Конфигурация узла](roadmap.html?single#node_config_screen) · [Обновление узлов](roadmap.html?single#node_fleet_update_screen) |
+| [Подключение сервера](roadmap.html#node_connect_screen) | 5 | [Подключить сервер](roadmap.html?single#node_connect_screen) · [Установка узла](roadmap.html?single#node_provision_screen) · [Проверка SSH](roadmap.html?single#ssh_check_dialog) · [Приватный ключ](roadmap.html?single#ssh_private_key_field) · [Сохранённый ключ](roadmap.html?single#ssh_public_key_card) |
+| [Команда на сервере](roadmap.html#ssh_command_dialog) | 1 | [Команда на сервере](roadmap.html?single#ssh_command_dialog) |
+| [Подтверждение сервера SSH](roadmap.html#ssh_host_confirm) | 1 | [Подтверждение сервера](roadmap.html?single#ssh_host_confirm) |
+| [Настройки](roadmap.html#settings_screen) | 2 | [Настройки](roadmap.html?single#settings_screen) · [Поиск настроек](roadmap.html?single#settings_search) |
+| [Приватность и безопасность](roadmap.html#privacy_settings_screen) | 3 | [Приватность](roadmap.html?single#privacy_settings_screen) · [Выбранные контакты P2P](roadmap.html?single#p2p_selected_screen) · [Быстрая разблокировка](roadmap.html?single#quick_unlock_screen) |
+| [Запросы на очистку](roadmap.html#clear_requests_screen) | 1 | [Запросы на очистку](roadmap.html?single#clear_requests_screen) |
+| [Чаты и уведомления](roadmap.html#chats_settings_screen) | 1 | [Чаты и уведомления](roadmap.html?single#chats_settings_screen) |
+| [Данные и хранилище](roadmap.html#storage_settings_screen) | 3 | [Настройки хранилища](roadmap.html?single#storage_settings_screen) · [Загрузка файлов](roadmap.html?single#file_settings_screen) · [Освобождение места](roadmap.html?single#compaction_offer_dialog) |
+| [Изменение защиты](roadmap.html#hardening_sync_notice) | 1 | [Изменение защиты](roadmap.html?single#hardening_sync_notice) |
+| [Оформление](roadmap.html#appearance_settings_screen) | 4 | [Оформление](roadmap.html?single#appearance_settings_screen) · [Выбор темы](roadmap.html?single#theme_picker_screen) · [Редактор темы](roadmap.html?single#theme_picker_screen-2) · [Полученная тема](roadmap.html?single#shared_theme_card) |
+| [Перевод и распознавание](roadmap.html#translation_models_tile) | 6 | [Языки перевода](roadmap.html?single#translation_models_tile) · [Загрузка модели](roadmap.html?single#translation_github_sheet) · [Распознавание речи](roadmap.html?single#whisper_model_tile) · [Обмен моделями](roadmap.html?single#model_sharing_tile) · [Запрос модели](roadmap.html?single#ask_contacts_for_models_sheet) · [Модель в чате](roadmap.html?single#model_bundle_card) |
+| [Происхождение модели](roadmap.html#model_provenance_dialog) | 1 | [Происхождение модели](roadmap.html?single#model_provenance_dialog) |

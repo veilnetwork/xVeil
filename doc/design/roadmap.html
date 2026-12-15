@@ -129,6 +129,39 @@ dialog li{margin-bottom:8px}
 .splash iframe{display:block;width:100%;height:210px;border:0}
 .splash-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px}
 .splash-controls button{font-size:12px;padding:5px 8px}
+.section-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:20px 0 12px}
+.section-head h2{font-size:18px}
+#before{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:12px}
+#before article{gap:9px;padding:12px}
+#before article:only-child{max-width:520px}
+#before .mock{min-height:184px;flex:1}
+#before .mock .cell{padding:5px 8px;min-height:30px}
+#before .mock .stack{align-content:start}
+#before .mock .cell:after{display:none}
+#before .mock .toolbar{display:none}
+#before .base small{display:block}
+#before .source-links{margin-top:auto;display:flex;flex-wrap:wrap;gap:10px;font-size:13px}
+#before details{font-size:13px;overflow-wrap:anywhere}
+#before h2{font-size:15px}
+#before .num{font-size:11px}
+#earlier{border-bottom:1px solid var(--edge);padding-bottom:20px}
+#scenario,#compare{max-width:100%;text-overflow:ellipsis}
+#scenario{font-weight:550;color:var(--accent)}
+#cards .intent{font-size:14px;line-height:1.45;flex:1}
+#cards .note:empty{display:none}
+#cards .mock{flex:none}
+#cards .base .actions button:only-child{font-size:14px;width:auto}
+#cards .subscenario{font-size:12px;color:var(--hint)}
+#cards h2{overflow-wrap:anywhere}
+#cards article .actions{margin-top:auto}
+.overview{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.overview a{font-size:13px}
+.tools .flex{max-width:100%}
+#tree button{overflow-wrap:anywhere}
+#tree button small{margin-left:auto}
+@media(min-width:1181px){#before{grid-template-columns:repeat(auto-fit,minmax(244px,1fr))}}
+@media(max-width:610px){#before{grid-template-columns:1fr}#before .mock{min-height:0}#earlier .section-head button{width:100%}}
+
 </style></head>
 <body>
 <header><div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>xVeil<small>Карта интерфейса</small></div>
@@ -141,6 +174,14 @@ dialog li{margin-bottom:8px}
 <main>
 <div class="spread"><div><div id="crumb"></div><h1 id="name"></h1></div><div class="flex"><button id="prev" aria-label="Предыдущий экран">←</button><button id="next" aria-label="Следующий экран">→</button></div></div>
 <div class="links" id="links"></div>
+<section id="earlier" hidden>
+<div class="section-head"><h2 id="beforeCount"></h2><button id="keep" aria-pressed="false">Оставить всё как есть</button></div>
+<div id="before"></div></section>
+<div id="proposals" hidden>
+<div class="section-head"><h2>Пять предложений</h2><a href="#earlier" id="backBefore">К исходным вариантам ↑</a></div>
+<div id="scenarioBlock"><label for="scenario">Показать сценарий</label> <select id="scenario"></select>
+<p class="note">Переключайте состояния во всех пяти макетах. Выбор номера относится ко всей группе.</p></div>
+</div>
 <div class="spread tools"><select id="compare" aria-label="Сравнить варианты"><option value="0">Сейчас и 5 вариантов</option></select><button id="reset">Снять выбор</button></div>
 <section id="cards" aria-label="Варианты интерфейса"></section>
 <div id="detail"><details><summary>Что сохраняем и откуда взят пример</summary><div id="source"></div></details>
@@ -165,12 +206,39 @@ dialog li{margin-bottom:8px}
 </svg>
 
 <script src="screens.js"></script>
+<script src="collections.js"></script>
 <script>
 'use strict';
 const $=q=>document.querySelector(q);
 const escapeText=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const key='xveil.interface.review.1', store=new Map();
-const ids=new Map(screens.map(x=>[x.id,x]));
+const single=new URLSearchParams(location.search).has('single');
+const legacyKey='xveil.interface.review.1';
+const key=single?legacyKey:'xveil.interface.groups.1',store=new Map();
+const original=new Map(screens.map(x=>[x.id,x]));
+const owners=new Map();
+const combined=collections.map(({name,ids,plans})=>{
+ const parts=ids.map(id=>original.get(id)),first=parts[0];
+ if(!parts.length||parts.includes(undefined)||new Set(plans||first.ideas).size!==5)throw Error('Проверьте варианты '+name);
+ const unique=k=>[...new Set(parts.flatMap(x=>x[k]))];
+ const page={...first,name,parts,plans,items:unique('items'),routes:unique('routes'),now:parts.map(x=>x.name+' '+x.now).join(' '),keywords:[...ids,...unique('ideas'),...(plans||[]),...parts.map(x=>groups[x.g])],new:parts.some(x=>x.new)};
+ for(const id of ids){
+  if(owners.has(id))throw Error('Повтор сценария '+id);
+  owners.set(id,page);
+ }
+ return page;
+});
+if(owners.size!==screens.length)throw Error('В карте пропущены сценарии');
+const pages=single?screens:combined;
+const ids=single?original:owners;
+const previous=new Map();
+if(!single){
+ try{
+  for(const row of JSON.parse(localStorage.getItem(legacyKey)||'[]')){
+   if(original.has(row.id))previous.set(row.id,row);
+  }
+ }catch{/* The original review remains accessible in its own view. */}
+}
+
 const color=matchMedia('(prefers-color-scheme: dark)');
 function setTheme(dark){document.documentElement.toggleAttribute('data-dark',dark);document.documentElement.toggleAttribute('data-light',!dark);const frame=$('.splash iframe');if(frame)frame.src=splashUrl()}
 setTheme(color.matches);$('#theme').onclick=()=>setTheme(!document.documentElement.hasAttribute('data-dark'));
@@ -286,14 +354,14 @@ function mock(x,i){
  if(i===4)return box(sample+alert('<b>'+idea+'</b>'+first)+list(rest.slice(0,2))+bottom(rest.slice(2)),'context');
  return box(sample+split(rest.slice(0,3),person(first)+'<b>'+first+'</b>'+major('Открыть'))+bottom(rest.slice(3)));
 }
-const label=(x,i)=>i?x.ideas[i-1]:x.new?'Не добавлять':'Оставить как есть';
+const label=(x,i)=>i?(x.plans||x.ideas)[i-1]:single&&x.new?'Не добавлять':'Оставить как есть';
 function checked(rows){
  if(!Array.isArray(rows))throw Error();
  const result=new Map();
  for(const {id,value,comment,choice} of rows){
-  if(!ids.has(id)||result.has(id)||!(value===null||Number.isInteger(value)&&value>=0&&value<=5)||typeof comment!=='string'||comment.length>4000)throw Error();
+  if(!ids.has(id)||ids.get(id).id!==id||result.has(id)||!(value===null||Number.isInteger(value)&&value>=0&&value<=5)||typeof comment!=='string'||comment.length>4000)throw Error();
   // The first round used different concepts at the same indices.
-  if(ids.get(id).login && value>0 && choice!==label(ids.get(id),value) &&
+  if(single && ids.get(id).login && value>0 && choice!==label(ids.get(id),value) &&
      !(value===3 && choice==='Под полем')){
    result.set(id,{value:null,comment:('Предыдущий вариант №'+value+'. '+comment).slice(0,4000)});
   }else result.set(id,{value,comment});
@@ -302,7 +370,7 @@ function checked(rows){
 }
 const entries=()=>Array.from(store,([id,v])=>({id,...v,choice:v.value===null?null:label(ids.get(id),v.value)}));
 try{for(const [id,v] of checked(JSON.parse(localStorage.getItem(key)||'[]')))store.set(id,v)}catch{$('#notice').textContent='Локальные данные недоступны. Сохраните выбор в JSON.'}
-let current=ids.get(location.hash.slice(1))||screens[0];
+let current=ids.get(location.hash.slice(1))||pages[0];
 const value=x=>store.get(x.id)?.value??null;
 function save(n){
  const comment=$('#comment').value;
@@ -314,24 +382,166 @@ function save(n){
 }
 function tree(reveal=false){
  const term=$('#search').value.toLowerCase().trim(), filter=$('#filter').value;
- const visible=screens.filter(x=>{
+ const visible=pages.filter(x=>{
   const n=value(x);
-  return ({all:true,todo:n===null,done:n!==null,same:n===0,new:x.new})[filter]&&[x.name,x.now,...x.items,...x.ideas,groups[x.g],x.id,...x.routes].join(' ').toLowerCase().includes(term);
+  return ({all:true,todo:n===null,done:n!==null,same:n===0,new:x.new})[filter]&&[x.name,x.now,...x.items,...x.ideas,...(x.keywords||[]),groups[x.g],x.id,...x.routes].join(' ').toLowerCase().includes(term);
  });
- const done=screens.filter(x=>value(x)!==null).length;
- $('#total').textContent='Выбрано '+done+' из '+screens.length;
- $('#progress').max=screens.length;$('#progress').value=done;
+ const done=pages.filter(x=>value(x)!==null).length;
+ $('#total').textContent='Выбрано '+done+' из '+pages.length;
+ $('#progress').max=pages.length;$('#progress').value=done;
  $('#count').textContent='В списке '+visible.length;
- $('#todo').disabled=done===screens.length;
+ $('#todo').disabled=done===pages.length;
  const root=$('#tree'), opened=new Set([...root.querySelectorAll('details[open]')].map(e=>+e.dataset.group));
  root.innerHTML=groups.map((name,g)=>{
   const rows=visible.filter(x=>x.g===g);
-  return !rows.length?'':`<details data-group="${g}" ${term||current.g===g||opened.has(g)?'open':''}><summary>${name} <small>${rows.length}</small></summary>${rows.map(x=>`<button data-id="${x.id}" aria-current="${x===current}"><span>${value(x)===null?x.new?'+':'':value(x)||'✓'}</span>${x.name}</button>`).join('')}</details>`;
+  return !rows.length?'':`<details data-group="${g}" ${term||current.g===g||opened.has(g)?'open':''}><summary>${name} <small>${rows.length}</small></summary>${rows.map(x=>`<button data-id="${x.id}" aria-current="${x===current}"><span>${value(x)===null?x.new?'+':'':value(x)||'✓'}</span>${x.name}${x.parts?.length>1?`<small>${x.parts.length}</small>`:''}</button>`).join('')}</details>`;
  }).join('')||'Ничего не найдено';
  const el=root.querySelector('[aria-current=true]');
  if(reveal&&el)root.scrollTop+=el.getBoundingClientRect().top-root.getBoundingClientRect().top-root.clientHeight/3;
 }
+// Short labels for the combined view. Each original remains selectable below.
+const controls={
+ onboarding_screen_5:['Задать пароль','Повторить пароль','Защита данных','Сохранить доступ','Проверить код'],
+ onboarding_screen_4:['Выбрать файл','Архив','Сертификат','Проверить секрет'],
+ startup_failed_app:['Повторить запуск','Хранилище','Права на файлы','Подробнее','Принять риск…'],
+ profile_erasure_pending_app:['Продолжить сброс','Удалено','Осталось','Журнал'],
+ home_shell:['Чаты','xV · Лента','Звонки','Сообщества','Облако','Ещё'],
+ help_screen:['Найти ответ','Подсказки','Обновления','Отчёт об ошибках'],
+ chat_screen_3:['Ясень','Уведомления','Папки','Приватность','Настройки чата → P2P'],
+ chat_composer:['＋  Сообщение   ↑','Ответить','Вложение','@ Упомянуть','Отложить'],
+ chat_screen_8:['Ответить','Переслать','Копировать','Ещё'],
+ composer_expression_panel:['Недавние','Эмодзи','Стикеры','Реакции'],
+ attachment_image_viewer:['Показать медиа','Фото','Видео','Позиция 01:24','Дорожки'],
+ call_log_screen:['Все вызовы','Пропущенные','К разговору','Открыть чат'],
+ call_overlay_2:['Микрофон','Камера','Участники','Показать экран','Завершить'],
+ call_device_picker:['Выбрать устройство','Микрофон','Динамик','Камера'],
+ group_chat_screen_2:['Участники','Срок сообщений','Права группы'],
+ space_list_screen:['Мои','Обзор','Создать сообщество','Поиск'],
+ space_screen:['Каналы','Текстовые','Голосовые','＋ Канал'],
+ space_posts_screen:['Публикации','Аудитория','Действия','Запланированные'],
+ space_post_comments_screen:['Ответить','Участники','Публично','Мои ответы'],
+ space_post_body_editor:['Текст публикации','Вложения','Аудитория','Время публикации'],
+ space_settings_screen:['Описание','Аватар','Правила','Оформление'],
+ space_settings_screen_2:['Роли','Группы','Разрешения','Итоговые права'],
+ space_moderation_screen:['Жалобы','Участники','Решения','Журнал'],
+ media_library_screen_2:['Продолжить','Библиотека','Плейлисты','Очередь'],
+ cloud_note_editor:['Новая заметка','Личная','Общий документ','Сохранить'],
+ folder_sync_screen:['Папки','Устройства','Резервные копии','Версии'],
+ account_settings_screen:['Мой профиль','Фото','Имя','Никнейм'],
+ manage_identities_screen:['Открытые личности','Личная','Работа','Добавить'],
+ identity_damaged_screen:['Безопасный возврат','Причина','Незавершённая настройка','Восстановление'],
+ devices_screen:['Привязать устройство','Телефон','Компьютер','Запрос истории'],
+ devices_screen_5:['Сохранить сертификат','Импорт','Продление','Пароль сертификата'],
+ data_transfer_screen:['Выбрать направление','Экспорт','Импорт','Объединение'],
+ network_screen:['В сети · 3 узла','Добавить узел','Трафик','Фоновая работа','Расширенные'],
+ proxy_routing_screen:['Маршрут','VPN','SOCKS5','Цепочка прокси'],
+ managed_nodes_screen:['Серверы','Управление','Конфигурация','Обновления'],
+ node_connect_screen:['Подключить','Установить узел','SSH','Ключи'],
+ privacy_settings_screen:['Блокировка','Быстрый вход','P2P','Исключения'],
+ storage_settings_screen:['Занятое место','Автозагрузка','Лимиты','Освободить место'],
+ appearance_settings_screen:['Тема','Мои темы','Создать','Импорт','Язык'],
+ translation_models_tile:['Языки','Перевод','Распознавание','Загрузки','Обмен']
+};
+function stateMock(page,part,i){
+ if(!i){
+  if(part.id==='pattern_pad')return '<div class="mock login">'+pad+bottom(['Очистить','Открыть'])+'</div>';
+  if(part.id==='onboarding_screen')return '<div class="mock">'+list(['Создать новую личность','По сертификату','Привязать устройство','Из архива','Открыть на этом устройстве'])+'</div>';
+  if(part.id==='onboarding_screen-3')return '<div class="mock login"><div class="field">Пароль</div>'+major('Открыть')+bottom(['Назад'])+'</div>';
+  if(part.id==='preparing_screen')return '<div class="mock splash"><span class="spinner"></span>Настраиваем узел…</div>';
+  return mock(part,0);
+ }
+ if(page.login){
+  let form=login(i);
+  if(part.id==='pattern_pad')form=form.replace('<div class="field">Введите пароль</div>',pad).replace('Разблокировать','Открыть');
+  if(part.id==='onboarding_screen')form=form.replace('<div class="field">Введите пароль</div>',list(['Создать','Восстановить','Привязать устройство'])).replace(major('Разблокировать'),'');
+  return form;
+ }
+ if(part!==page.parts[0])return mock(part,i);
+ const items=controls[page.id.replaceAll('-','_')];
+ if(!items)return mock(part,i);
+ const [first,...rest]=items;
+ let art='';
+ if(part.id==='attachment_image_viewer')art='<div class="land">▶</div>';
+ if(part.id==='call_overlay-2')art='<div class="land">Ясень · 02:10</div>';
+ if(part.id==='appearance_settings_screen')art='<div class="bubble out">Добрый вечер!</div>';
+ if(part.id==='composer_expression_panel')art='<div class="box">👍　❤️　🔥　👏　🙂</div>';
+ const preview=[
+  '',major(first)+list(rest.slice(0,3))+bottom(rest.slice(3)),
+  list(items.slice(0,4),'tiles')+bottom(items.slice(4)),
+  `<div class="hero"><span class="person">${first[0]}</span>${first}</div>`+bottom([rest[0],'Ещё　⌄']),
+  `<div class="box"><b>${part.ideas[3]}</b>${first}</div>`+list(rest.slice(0,2))+bottom(rest.slice(2)),
+  `<div class="split">${list(rest)}<div class="box"><b>${first}</b>${major('Открыть')}</div></div>`
+ ][i];
+ return `<div class="mock ${i===3?'focus':i===4?'context':''}"><div class="toolbar">${page.name}</div>${art}${preview}</div>`;
+}
+const pad='<svg viewBox="0 0 120 120" width="116" style="align-self:center;max-width:100%" aria-label="Графический ключ">'+Array.from({length:9},(_,k)=>`<circle cx="${20+k%3*40}" cy="${20+Math.floor(k/3)*40}" r="6" stroke="currentColor" fill="none"/>`).join('')+'</svg>';
+
+function beforeCard(s,k,shortcut=false){
+ const old=previous.get(s.id);
+ const kind=s.new?'Предложение':s.shot?'Снимок':'Схема';
+ return `<article class="base" data-original="${s.id}">
+  <h2><span class="num">${k+1}</span>${s.name}</h2>
+  ${stateMock(current,s,0)}
+  <small>${kind} · ${s.now}</small>
+  ${old?`<details><summary>Предыдущий выбор и заметки</summary>${escapeText(old.choice||'Без решения')}<p>${escapeText(old.comment||'')}</p></details>`:''}
+  ${shortcut?`<button data-show="${s.id}">Сравнить предложения ↓</button>`:''}
+  <div class="source-links"><a href="?single#${s.id}" target="_blank">Прежняя карточка ↗</a><a href="../../${s.file}">Код</a></div>
+ </article>`;
+}
+function before(){
+ const x=current;
+ if(single)return;
+ const from=location.hash.slice(1);
+ $('#scenario').innerHTML=x.parts.map(s=>`<option value="${s.id}">${s.name}</option>`).join('');
+ if(x.parts.some(s=>s.id===from))$('#scenario').value=from;
+ $('#scenarioBlock').hidden=x.parts.length===1;
+ $('#beforeCount').textContent='Исходные варианты · '+x.parts.length;
+ $('#before').innerHTML=x.parts.map((s,k)=>beforeCard(s,k,x.parts.length>1)).join('');
+ $('#earlier').hidden=false;
+ $('#keep').textContent=x.parts.length>1?'Оставить всё как есть':'Оставить как есть';
+ $('#links').insertAdjacentHTML('beforeend',`<a href="#proposals" id="skipBefore">К пяти предложениям ↓</a>`);
+ $('#skipBefore').onclick=e=>{e.preventDefault();$('#proposals').scrollIntoView()};
+}
+function proposals(){
+ const x=current,c=Number($('#compare').value),part=original.get($('#scenario').value);
+ const chosen=value(x);
+ $('#keep').setAttribute('aria-pressed',chosen===0);
+ $('#reset').disabled=chosen===null;
+ $('#cards').classList.toggle('compare',!!c);
+ const full=part===x.parts[0]||x.login;
+ const titles=full?x.ideas:part.ideas;
+ titles.forEach((name,k)=>$('#compare').options[k+1].textContent='Сейчас и №'+(k+1)+' · '+name);
+ const examples=c?[c]:[1,2,3,4,5];
+ $('#cards').innerHTML=(c?beforeCard(part,x.parts.indexOf(part)):'')+examples.map(i=>{
+  const active=chosen===i;
+  const more=part.id==='splash_screen'&&i===5?'<div class="splash-controls"><button data-replay="fast">Быстрый запуск</button><button data-replay="slow">С задержкой</button><a href="splash.html" target="_blank">Открыть ↗</a></div>':x.login?`<a href="login.html#${i}" target="_blank">Попробовать вход ↗</a>`:'';
+  return `<article class="${active?'selected':''}" data-plan="${i}">
+   <h2><span class="num">${i}</span>${titles[i-1]}</h2>
+   ${stateMock(x,part,i)}
+   ${!full?`<small>Для группы · ${x.ideas[i-1]}</small>`:''}
+   ${x.plans?`<div class="intent">${x.plans[i-1]}</div>`:''}
+   ${more}
+   <div class="actions"><button aria-pressed="${active}" data-pick="${i}">${active?'✓ Выбрано':'Выбрать №'+i}</button>
+   <button data-zoom="${c?0:i}" aria-label="${c?'Все варианты':'Сравнить с текущим'}">${c?'⊞':'⤢'}</button></div></article>`;
+ }).join('');
+}
+$('#keep').onclick=()=>{save(0);cards()};
+$('#scenario').onchange=()=>{
+ proposals();
+ history.replaceState(null,'','#'+$('#scenario').value);
+};
+$('#before').onclick=e=>{
+ const b=e.target.closest('[data-show]');
+ if(!b)return;
+ $('#scenario').value=b.dataset.show;
+ $('#compare').value='0';
+ $('#scenario').onchange();
+ $('#proposals').scrollIntoView();
+ $('#scenario').focus({preventScroll:true});
+};
+
 function cards(){
+ if(!single)return proposals();
  const x=current,c=+$('#compare').value;
  $('#reset').disabled=value(x)===null;
  $('#cards').classList.toggle('compare',!!c);
@@ -347,15 +557,26 @@ function cards(){
  }).join('');
 }
 function draw(){
- const x=current,k=screens.indexOf(x);
- $('#crumb').textContent=groups[x.g]+'　·　'+(k+1)+' / '+screens.length;
+ const x=current,k=pages.indexOf(x);
+ $('#crumb').textContent=groups[x.g]+'　·　'+(k+1)+' / '+pages.length;
  $('#name').textContent=x.name;
- $('#prev').disabled=!k;$('#next').disabled=k===screens.length-1;
+ $('#prev').disabled=!k;$('#next').disabled=k===pages.length-1;
  $('#links').innerHTML=(x.login?'<a href="login.html">Попробовать вход ↗</a>':'')+'<a href="workspace.html">Макет приложения ↗</a><small>Эскизы · '+(x.new?'Новая функция':'Сравните с текущей версией')+'</small>';
+ if(single){
+  $('#links').innerHTML+=`<a href="roadmap.html#${x.id}">Группа «${owners.get(x.id).name}» ↗</a>`;
+ }else{
+  $('#links').innerHTML=`<a href="?single#${x.id}">Прежняя карта · ${screens.length}</a><a href="workspace.html">Макет приложения ↗</a>`+
+    (x.login?'<a href="login.html#3">Вход № 3 ↗</a>':x.id==='splash_screen'?'<a href="splash.html">Заставка № 5 ↗</a>':'');
+  $('#proposals').hidden=false;
+  $('#backBefore').onclick=e=>{e.preventDefault();$('#earlier').scrollIntoView()};
+  before();
+ }
  $('#source').innerHTML=`<p>${x.now}</p><div class="tags">${x.items.map(t=>'<span>'+t+'</span>').join('')}</div><a href="../../${x.file}">${x.file}</a><p>${x.routes.join(' · ')}</p>`;
+ if(!single)$('#source').innerHTML=x.parts.map(s=>`<p><a href="../../${s.file}">${s.name}</a> · ${s.now}</p><div class="tags">${s.items.map(t=>'<span>'+t+'</span>').join('')}</div>`).join('');
  $('#comment').value=store.get(x.id)?.comment||'';
  $('#compare').options.length=1;
  x.ideas.forEach((s,i)=>$('#compare').add(new Option('Сейчас и №'+(i+1)+' · '+s,i+1)));
+ $('#compare').options[0].textContent=single?'Сейчас и 5 вариантов':'Все пять предложений';
  $('#compare').value='0';tree(true);cards();
 }
 function go(x){
@@ -363,13 +584,13 @@ function go(x){
  location.hash=x.id;
  window.scrollTo(0,0);
 }
-window.onhashchange=()=>{current=ids.get(location.hash.slice(1))||screens[0];$('#notice').textContent='';draw()};
+window.onhashchange=()=>{current=ids.get(location.hash.slice(1))||pages[0];$('#notice').textContent='';draw()};
 $('#tree').onclick=e=>{const b=e.target.closest('button');if(b)go(ids.get(b.dataset.id))};
 $('#search').oninput=()=>tree();$('#filter').onchange=()=>tree();
 $('#mobile').onclick=()=>{$('aside').classList.toggle('shown');tree(true)};
-$('#prev').onclick=()=>go(screens[screens.indexOf(current)-1]);
-$('#next').onclick=()=>go(screens[screens.indexOf(current)+1]);
-$('#todo').onclick=()=>{const k=screens.indexOf(current)+1;go([...screens.slice(k),...screens.slice(0,k)].find(x=>value(x)===null))};
+$('#prev').onclick=()=>go(pages[pages.indexOf(current)-1]);
+$('#next').onclick=()=>go(pages[pages.indexOf(current)+1]);
+$('#todo').onclick=()=>{const k=pages.indexOf(current)+1;go([...pages.slice(k),...pages.slice(0,k)].find(x=>value(x)===null))};
 $('#reset').onclick=()=>{save(null);cards()};
 $('#compare').onchange=cards;
 $('#cards').onclick=e=>{
@@ -383,16 +604,17 @@ $('#cards').onclick=e=>{
 };
 $('#comment').oninput=()=>save(value(current));
 $('#review').onclick=()=>{
+ $('#import').textContent='';
  $('#summary').innerHTML=store.size?'<ol>'+entries().map(({id,value,comment})=>`<li><a href="#${id}">${ids.get(id).name}</a> — ${value===null?'Без решения':label(ids.get(id),value)}<br>${escapeText(comment)}</li>`).join('')+'</ol>':'Пока нет решений';
  $('#dialog').showModal();
 };
 $('#summary').onclick=e=>{if(e.target.closest('a'))$('#dialog').close()};
 $('#close').onclick=()=>$('#dialog').close();
 $('#export').onclick=$('#save').onclick=()=>{
- const decisions=entries().map(v=>({...v,name:ids.get(v.id).name}));
+ const decisions=entries().map(v=>({...v,name:ids.get(v.id).name,scenarios:ids.get(v.id).parts?.map(s=>s.id)}));
  const a=document.createElement('a');
  a.href=URL.createObjectURL(new Blob([JSON.stringify({schema:key,decisions},null,2)],{type:'application/json'}));
- a.download='xveil-review.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+ a.download=single?'xveil-review.json':'xveil-group-review.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
 };
 $('#load').onclick=()=>$('#file').click();
 $('#file').onchange=async e=>{
@@ -400,7 +622,13 @@ $('#file').onchange=async e=>{
  try{
   if(file.size>8000000)throw Error();
   const data=JSON.parse(await file.text());
-  if(data.schema!==key)throw Error();
+  if(data.schema!==key){
+   if(data.schema===legacyKey||data.schema==='xveil.interface.groups.1'){
+    $('#import').innerHTML=`Этот файл относится к другой карте. <a href="${single?'roadmap.html':'?single'}">Открыть её для импорта ↗</a>`;
+    return;
+   }
+   throw Error();
+  }
   const rows=checked(data.decisions);
   if(store.size&&!confirm('Заменить текущие решения данными из файла?'))return;
   store.clear();for(const [id,v] of rows)store.set(id,v);
