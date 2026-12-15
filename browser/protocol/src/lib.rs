@@ -54,5 +54,6 @@ pub fn check_hello(bytes: &[u8]) -> i32 {
         -1
     }
 }
+mod contacts;
 mod probe;
 mod vault;

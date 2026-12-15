@@ -103,7 +103,10 @@ async function open(url, pin, session) {
           if (output.length) ws.send(output);
           if (lookupTimer) {
             const found = probe.take_contact(BigInt(Math.floor(Date.now()/1000)));
-            if (found !== undefined) {
+            if (found === undefined) {
+              const next = probe.next_lookup();
+              if (next.length) ws.send(next);
+            } else {
               clearTimeout(lookupTimer);
               lookupTimer = undefined;
               session.notify("lookup:" + found);

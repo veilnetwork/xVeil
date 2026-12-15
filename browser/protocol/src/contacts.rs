@@ -1,0 +1,182 @@
+//! One lookup at a time, bounded by the native fanout limit. Keep the
+//! verified keys inside WASM. A matching DHT slot alone is not authority.
+use veil_crypto::{
+    kex::{compute_shared_secret, generate_ephemeral},
+    x3dh::PreparedEncapsulator,
+};
+use veil_identity::{
+    mlkem_fanout::{MAX_FANOUT_CERTS, VerifiedMlkemCert, verify_mlkem_cert},
+    verify::{authorize_device_key_at, verify_identity_document},
+};
+use veil_proto::{
+    discovery::FindValueResponse,
+    identity_document::{ALGO_ED25519, IdentityDocument},
+    instance_registry::{INSTANCE_REGISTRY_SIG_CONTEXT, InstanceRegistry},
+    mlkem_cert::MlKemKeyCert,
+};
+
+#[derive(Default)]
+pub struct Contact {
+    document: Option<IdentityDocument>,
+    registry: Option<InstanceRegistry>,
+    keys: Vec<VerifiedMlkemCert>,
+}
+
+pub enum Progress {
+    Query([u8; 32]),
+    Ready(String),
+}
+
+impl Contact {
+    pub fn accept(
+        &mut self,
+        node: [u8; 32],
+        body: &[u8],
+        now: u64,
+    ) -> Result<Progress, &'static str> {
+        let bytes = match FindValueResponse::decode(body) {
+            Ok(FindValueResponse::Nodes(_)) => {
+                return Err(if self.document.is_none() {
+                    "missing"
+                } else {
+                    "incomplete"
+                });
+            }
+            Ok(FindValueResponse::Value(v)) => v,
+            Err(_) => return Err("invalid"),
+        };
+        let Some(doc) = &self.document else {
+            let doc = IdentityDocument::decode(&bytes).map_err(|_| "invalid")?;
+            if doc.node_id != node {
+                return Err("invalid");
+            }
+            if doc.master_algo != ALGO_ED25519
+                || doc.identity_keys.iter().any(|k| k.algo != ALGO_ED25519)
+            {
+                return Err("unsupported");
+            }
+            verify_identity_document(&doc, now).map_err(|_| "invalid")?;
+            self.document = Some(doc);
+            return Ok(Progress::Query(InstanceRegistry::dht_key(&node)));
+        };
+        if let Some(reg) = &self.registry {
+            let entry = reg.instances.get(self.keys.len()).ok_or("certificate")?;
+            let cert = MlKemKeyCert::decode(&bytes).map_err(|_| "certificate")?;
+            if cert.instance_id != entry.instance_id
+                || cert.signing_identity_key_idx != entry.bound_identity_key_idx
+            {
+                return Err("certificate");
+            }
+            let key = verify_mlkem_cert(&cert, doc, now).map_err(|_| "certificate")?;
+            PreparedEncapsulator::from_bytes(&key.mlkem_pubkey).map_err(|_| "certificate")?;
+            compute_shared_secret(generate_ephemeral(), &key.ratchet_x25519_pubkey)
+                .map_err(|_| "certificate")?;
+            self.keys.push(key);
+        } else {
+            let reg = InstanceRegistry::decode(&bytes).map_err(|_| "registry")?;
+            if reg.node_id != node
+                || reg.instances.is_empty()
+                || reg.instances.len() > MAX_FANOUT_CERTS
+            {
+                return Err("registry");
+            }
+            let signer = authorize_device_key_at(doc, reg.signing_identity_key_idx as usize, now)
+                .map_err(|_| "registry")?;
+            let mut msg = INSTANCE_REGISTRY_SIG_CONTEXT.to_vec();
+            msg.extend(reg.canonical_signing_bytes());
+            crate::probe::verify(&signer.pubkey, &msg, &reg.sig).map_err(|_| "registry")?;
+            for (i, entry) in reg.instances.iter().enumerate() {
+                let key = doc
+                    .identity_keys
+                    .get(entry.bound_identity_key_idx as usize)
+                    .ok_or("registry")?;
+                if key.device_id[..16] != entry.instance_id
+                    || reg.instances[..i]
+                        .iter()
+                        .any(|other| other.instance_id == entry.instance_id)
+                {
+                    return Err("registry");
+                }
+            }
+            self.registry = Some(reg);
+        }
+        let reg = self.registry.as_ref().ok_or("registry")?;
+        if let Some(next) = reg.instances.get(self.keys.len()) {
+            return Ok(Progress::Query(MlKemKeyCert::dht_key(
+                &node,
+                &next.instance_id,
+            )));
+        }
+        let identity = verify_identity_document(doc, now).map_err(|_| "invalid")?;
+        if !self
+            .keys
+            .iter()
+            .any(|k| k.device_id == Some(identity.active_device_id))
+            || self
+                .keys
+                .iter()
+                .any(|k| now < k.valid_from_unix || now > k.valid_until_unix)
+        {
+            return Err("incomplete");
+        }
+        Ok(Progress::Ready(
+            blake3::Hash::from(identity.active_device_id)
+                .to_hex()
+                .to_string(),
+        ))
+    }
+}
+
+/// Only for the standalone single-device profile created by this browser.
+/// Re-derive the same device material after a restart (native epoch zero).
+pub fn records(
+    doc: &IdentityDocument,
+    signer: &ed25519_dalek::SigningKey,
+) -> Option<Vec<([u8; 32], Vec<u8>)>> {
+    use ed25519_dalek::Signer;
+    use veil_crypto::{
+        identity::{derive_mlkem_dk_seed_epoch, derive_ratchet_x25519_sk},
+        x3dh::PreparedDecapsulator,
+    };
+    use veil_proto::{instance_registry::InstanceEntry, prekey_bundle::ALGO_ML_KEM_768};
+    use x25519_dalek::{PublicKey, StaticSecret};
+    let node_id = doc.node_id;
+    let instance_id = doc.identity_keys.first()?.device_id[..16].try_into().ok()?;
+    let mut registry = InstanceRegistry {
+        node_id,
+        reg_version: doc.issued_at_unix,
+        signing_identity_key_idx: 0,
+        instances: vec![InstanceEntry {
+            instance_id,
+            bound_identity_key_idx: 0,
+            label: String::new(),
+            last_seen_unix_ms: 0,
+        }],
+        sig: vec![],
+    };
+    let mut message = INSTANCE_REGISTRY_SIG_CONTEXT.to_vec();
+    message.extend(registry.canonical_signing_bytes());
+    registry.sig = signer.sign(&message).to_bytes().to_vec();
+    let seed = derive_mlkem_dk_seed_epoch(signer.as_bytes(), 0);
+    let secret = StaticSecret::from(*derive_ratchet_x25519_sk(&seed));
+    let mut cert = MlKemKeyCert {
+        node_id,
+        instance_id,
+        mlkem_algo: ALGO_ML_KEM_768,
+        mlkem_pubkey: PreparedDecapsulator::from_seed(&seed)
+            .ok()?
+            .encapsulation_key_bytes(),
+        ratchet_x25519_pubkey: PublicKey::from(&secret).to_bytes(),
+        valid_from_unix: doc.issued_at_unix,
+        valid_until_unix: doc.valid_until_unix,
+        cert_version: 1,
+        signing_identity_key_idx: 0,
+        sig: vec![],
+    };
+    cert.sig = signer.sign(&cert.signing_message()).to_bytes().to_vec();
+    Some(vec![
+        (IdentityDocument::dht_key(&node_id), doc.encode()),
+        (InstanceRegistry::dht_key(&node_id), registry.encode()),
+        (MlKemKeyCert::dht_key(&node_id, &instance_id), cert.encode()),
+    ])
+}

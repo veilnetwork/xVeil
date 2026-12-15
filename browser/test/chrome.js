@@ -253,7 +253,7 @@ try {
         }
         if (state.startsWith("lookup:")) {
           const n = globalThis.results.push(state.slice(7));
-          if (n < 7) return globalThis.findVeil(n === 4 ? "0".repeat(64) : pin);
+          if (n < 9) return globalThis.findVeil(n === 4 ? "0".repeat(64) : pin);
           state = "published";
         }
         globalThis.stopVeil();
@@ -269,7 +269,7 @@ try {
     assert.equal(await login("sample-test-pass"),"rejected");
     assert.equal(await login("sample-test-pass"),"published");
     assert.deepEqual(await page.evaluate(()=>globalThis.results),
-      ["badid","missing","invalid","invalid","invalid","unsupported",process.env.VEIL_TEST_PIN]);
+      ["badid","missing","invalid","invalid","invalid","unsupported","registry","certificate",process.env.VEIL_TEST_PIN]);
     assert.deepEqual(identities,[id,id,id,id,id]);
     assert.equal(attempt,13);
     assert.ok(!confirmations.includes(11) && !confirmations.includes(12));

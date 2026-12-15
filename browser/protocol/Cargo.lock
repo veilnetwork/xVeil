@@ -1524,6 +1524,7 @@ dependencies = [
  "veil-proto",
  "veil-types",
  "wasm-bindgen",
+ "x25519-dalek",
  "zeroize",
 ]
 

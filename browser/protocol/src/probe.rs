@@ -47,10 +47,11 @@ pub struct Probe {
     pending: Vec<u8>,
     step: u16,
     awaiting: bool,
-    publication: Option<(u32, Vec<u8>)>,
+    publication: Vec<(u32, Vec<u8>)>,
     lookup: Option<(u32, [u8; 32])>,
     answer: Option<([u8; 32], Vec<u8>)>,
-    contact: Option<IdentityDocument>,
+    contact: crate::contacts::Contact,
+    next_query: Option<([u8; 32], [u8; 32])>,
     readback: Option<bool>,
     ciphers: Option<(SessionCipher, SessionCipher)>,
 }
@@ -80,10 +81,11 @@ impl Probe {
             pending: vec![],
             step: 0,
             awaiting: false,
-            publication: None,
+            publication: Vec::new(),
             lookup: None,
             answer: None,
-            contact: None,
+            contact: Default::default(),
+            next_query: None,
             readback: None,
             ciphers: None,
         })
@@ -98,7 +100,7 @@ impl Probe {
         self.awaiting
     }
     pub fn publish(&mut self, now: u64) -> Result<Vec<u8>, JsError> {
-        if !self.confirmed() || self.publication.is_some() {
+        if !self.confirmed() || !self.publication.is_empty() {
             return Err(invalid());
         }
         let p = &self.delegation.as_ref().ok_or_else(invalid)?.proof;
@@ -126,21 +128,24 @@ impl Probe {
         let mut message = DOC_SIG_CONTEXT.to_vec();
         message.extend(doc.canonical_signing_bytes());
         doc.document_sig = self.signer.sign(&message).to_bytes().to_vec();
-        let key = IdentityDocument::dht_key(&self.local);
-        let value = doc.encode();
-        let store = StorePayload::unsigned(key, value.clone()).encode();
+        let records = crate::contacts::records(&doc, &self.signer).ok_or_else(invalid)?;
         let mut nonce = [0; 4];
         getrandom::getrandom(&mut nonce).map_err(|_| invalid())?;
-        let mut lookup =
-            FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::FindValue as u16);
-        lookup.request_id = u32::from_be_bytes(nonce) | 1;
-        let mut output = self.seal(
-            FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::Store as u16),
-            &store,
-        )?;
-        let request_id = lookup.request_id;
-        output.extend(self.seal(lookup, &FindValuePayload { key }.encode())?);
-        self.publication = Some((request_id, value));
+        let mut request_id = u32::from_be_bytes(nonce) | 1;
+        let mut output = Vec::new();
+        for (key, value) in records {
+            let store = StorePayload::unsigned(key, value.clone()).encode();
+            output.extend(self.seal(
+                FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::Store as u16),
+                &store,
+            )?);
+            let mut lookup =
+                FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::FindValue as u16);
+            lookup.request_id = request_id;
+            output.extend(self.seal(lookup, &FindValuePayload { key }.encode())?);
+            self.publication.push((request_id, value));
+            request_id = request_id.wrapping_add(2);
+        }
         self.readback = None;
         Ok(output)
     }
@@ -151,56 +156,47 @@ impl Probe {
         let node = *blake3::Hash::from_hex(id)
             .map_err(|_| invalid())?
             .as_bytes();
+        self.cancel_lookup();
+        self.next_query = Some((node, IdentityDocument::dht_key(&node)));
+        self.next_lookup()
+    }
+    pub fn next_lookup(&mut self) -> Result<Vec<u8>, JsError> {
+        let Some((node, key)) = self.next_query.take() else {
+            return Ok(vec![]);
+        };
         let mut nonce = [0; 4];
         getrandom::getrandom(&mut nonce).map_err(|_| invalid())?;
         // Reserve odd correlation IDs for publication readbacks.
         let mut h = FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::FindValue as u16);
         h.request_id = (u32::from_be_bytes(nonce) & !1).max(2);
-        let key = IdentityDocument::dht_key(&node);
         let request_id = h.request_id;
         let wire = self.seal(h, &FindValuePayload { key }.encode())?;
-        self.contact = None;
-        self.answer = None;
         self.lookup = Some((request_id, node));
         Ok(wire)
     }
     pub fn cancel_lookup(&mut self) {
         self.lookup = None;
         self.answer = None;
+        self.contact = Default::default();
+        self.next_query = None;
     }
     pub fn take_contact(&mut self, now: u64) -> Option<String> {
+        use crate::contacts::Progress;
         let (node, body) = self.answer.take()?;
-        let bytes = match FindValueResponse::decode(&body) {
-            Ok(FindValueResponse::Nodes(_)) => return Some("missing".into()),
-            Ok(FindValueResponse::Value(v)) => v,
-            Err(_) => return Some("invalid".into()),
-        };
-        let Ok(doc) = IdentityDocument::decode(&bytes) else {
-            return Some("invalid".into());
-        };
-        if doc.node_id != node {
-            return Some("invalid".into());
-        }
-        if doc.master_algo != ALGO_ED25519
-            || doc.identity_keys.iter().any(|key| key.algo != ALGO_ED25519)
-        {
-            return Some("unsupported".into());
-        }
-        use veil_identity::verify::verify_identity_document;
-        match verify_identity_document(&doc, now) {
-            Ok(identity) if identity.active_identity_algo == ALGO_ED25519 => {
-                self.contact = Some(doc);
-                Some(
-                    blake3::Hash::from(identity.active_device_id)
-                        .to_hex()
-                        .to_string(),
-                )
+        match self.contact.accept(node, &body, now) {
+            Ok(Progress::Query(key)) => {
+                self.next_query = Some((node, key));
+                None
             }
-            _ => Some("invalid".into()),
+            Ok(Progress::Ready(id)) => Some(id),
+            Err(reason) => {
+                self.cancel_lookup();
+                Some(reason.into())
+            }
         }
     }
     pub fn cancel_publication(&mut self) {
-        self.publication = None;
+        self.publication.clear();
     }
     pub fn take_readback(&mut self) -> Option<bool> {
         self.readback.take()
@@ -241,15 +237,18 @@ impl Probe {
                 let plain = rx.open(&body, &frame_aad(&h)).map_err(|_| invalid())?;
                 if h.family == FrameFamily::Discovery as u8
                     && h.msg_type == DiscoveryMsg::FindValueResponse as u16
-                    && self
+                    && let Some(index) = self
                         .publication
-                        .as_ref()
-                        .is_some_and(|(id, _)| *id == h.request_id)
+                        .iter()
+                        .position(|(id, _)| *id == h.request_id)
                 {
-                    if let Some((_, expected)) = self.publication.take() {
-                        self.readback = Some(
-                            matches!(FindValueResponse::decode(&plain), Ok(FindValueResponse::Value(v)) if v == expected),
-                        );
+                    let (_, expected) = self.publication.swap_remove(index);
+                    if !matches!(FindValueResponse::decode(&plain), Ok(FindValueResponse::Value(v)) if v==expected)
+                    {
+                        self.publication.clear();
+                        self.readback = Some(false);
+                    } else if self.publication.is_empty() {
+                        self.readback = Some(true);
                     }
                 }
                 if h.family == FrameFamily::Discovery as u8
@@ -528,7 +527,7 @@ impl Probe {
         Ok(data)
     }
 }
-fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), JsError> {
+pub(crate) fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), JsError> {
     let key =
         VerifyingKey::from_bytes(pk.try_into().map_err(|_| invalid())?).map_err(|_| invalid())?;
     let sig = Signature::from_slice(sig).map_err(|_| invalid())?;
