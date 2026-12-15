@@ -1,3 +1,4 @@
+import 'package:xveil/features/lock/login_logo.dart';
 import 'package:xveil/features/onboarding/onboarding_screen.dart';
 import 'package:xveil/features/splash/splash_screen.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -89,6 +90,24 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('login logo respects reduced motion and cancels pending pulses', (
+    tester,
+  ) async {
+    Widget mark(bool reduced) => MediaQuery(
+      data: MediaQueryData(disableAnimations: reduced),
+      child: const Directionality(textDirection: TextDirection.ltr, child: Center(child: LoginLogo(size: 76))),
+    );
+    await tester.pumpWidget(mark(true));
+    expect(tester.binding.transientCallbackCount, 0);
+    await tester.pumpWidget(mark(false));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(tester.binding.transientCallbackCount, greaterThan(0));
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pumpWidget(mark(true));
+    await tester.pump(const Duration(seconds: 2));
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
   testWidgets('first-run quick entry keeps tabs clear and pattern marks uniform', (tester) async {
     await tester.pumpWidget(ProviderScope(
       child: MaterialApp(
@@ -100,7 +119,7 @@ void main() {
     ));
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
-    final logo = tester.getSize(find.byType(Image));
+    final logo = tester.getSize(find.byType(LoginLogo));
     final tabs = [l.sshUsePassword, l.loginPattern, l.loginBio];
     await tester.tap(find.text(l.loginBio));
     await tester.pumpAndSettle();
@@ -115,7 +134,7 @@ void main() {
     for (final grid in [3, 4, 5]) {
       await tester.tap(find.text('$grid × $grid'));
       await tester.pumpAndSettle();
-      expect(tester.getSize(find.byType(Image)), logo);
+      expect(tester.getSize(find.byType(LoginLogo)), logo);
       expect(tester.getSize(find.byKey(const ValueKey('pattern-mark-0'))),
           const Size.square(40));
       expect(find.text(l.lockUnlock).hitTestable(), findsOneWidget);

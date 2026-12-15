@@ -107,6 +107,7 @@ class OnboardingScreen extends ConsumerStatefulWidget {
 
 class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   int _step = 0;
+  final _history = <int>[];
   List<String> _phrase = const [];
 
   /// The user chose to join an existing device group rather than own an
@@ -188,10 +189,20 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   }
 
   void _go(int step) {
-    if (step == 0 && ref.read(appControllerProvider).openSetupChoices) {
+    if (_step == step) return;
+    _history.add(_step);
+    _showStep(step);
+  }
+
+  void _back() {
+    if (_history.isEmpty && ref.read(appControllerProvider).openSetupChoices) {
       ref.read(appControllerProvider.notifier).cancelSetupChoices();
       return;
     }
+    _showStep(_history.isEmpty ? 0 : _history.removeLast());
+  }
+
+  void _showStep(int step) {
     if (_step == 9 && step != 9) _discardPendingArchive();
     setState(() => _step = step);
   }
@@ -630,20 +641,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             ? null
             : IconButton(
                 icon: const Icon(Icons.arrow_back),
-                onPressed: () => _go(switch (_step) {
-                  4 => 7,
-                  7 => 3,
-                  3 => 8,
-                  // Back from the certificate goes to the choice: on the
-                  // create path there is no words step behind it any more.
-                  8 => _realPhrase ? 2 : 1,
-                  // Every step reached FROM the choice goes back to it. The
-                  // archive step used to land on the welcome screen instead,
-                  // which is a step backwards out of the decision rather than
-                  // back into it.
-                  2 || 5 || 6 || 9 || 10 => 1,
-                  _ => 0,
-                }),
+                onPressed: _busy ? null : _back,
               ),
       ),
       body: SafeArea(
@@ -656,10 +654,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               onRestore: () => _go(5),
               onLink: _startLink,
               onArchive: () => _go(9),
-              onOpenExisting: () => setState(() {
+              onOpenExisting: () {
                 _openError = null;
-                _step = 10;
-              }),
+                _go(10);
+              },
               refused: _createRefusal != null,
             ),
             10 => _OpenExistingStep(

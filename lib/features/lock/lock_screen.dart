@@ -1,3 +1,4 @@
+import 'login_logo.dart';
 import 'pattern_pad.dart';
 import 'startup_quick_unlock.dart';
 import 'storage_wipe_confirmation.dart';
@@ -332,14 +333,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                         height: logoSize + 8,
                         child: Center(
                           child: _nodes.isEmpty
-                              ? ClipRRect(
-                                  borderRadius: BorderRadius.circular(16),
-                                  child: Image.asset(
-                                    'assets/icon/app_icon.png',
-                                    width: logoSize,
-                                    height: logoSize,
-                                  ),
-                                )
+                              ? LoginLogo(size: logoSize)
                               : TextButton.icon(
                                   onPressed: busy
                                       ? null

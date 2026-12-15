@@ -329,6 +329,12 @@ void main() {
       expect(find.byType(Checkbox), findsNothing);
 
       await tester.tap(find.text(l(tester).actionContinue));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.arrow_back));
+      await tester.pumpAndSettle();
+      expect(find.text(l(tester).onboardLinkDevice), findsOneWidget);
+      expect(find.text(l(tester).onboardCertFreshTitle), findsNothing);
+      await tester.tap(find.text(l(tester).actionContinue));
       await tester.pumpAndSettle(); // 3 storage
       await tester.tap(find.text(l(tester).actionContinue));
       await tester.pumpAndSettle(); // 7 network entry
