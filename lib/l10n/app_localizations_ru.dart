@@ -3611,6 +3611,30 @@ class AppL10nRu extends AppL10n {
       'Смена, добавление, управление, анонимность';
 
   @override
+  String get identityCallsTitle => 'Входящие звонки для этой личности';
+
+  @override
+  String get identityCallsDirect => 'Личные звонки';
+
+  @override
+  String get identityCallsDirectHint => 'При отключении вызов отклоняется.';
+
+  @override
+  String get identityCallsGroup => 'Групповые звонки';
+
+  @override
+  String get identityCallsGroupHint =>
+      'Можно присоединиться вручную даже без вызова.';
+
+  @override
+  String get identityCallsRetry =>
+      'Не удалось загрузить настройки звонков. Повторить';
+
+  @override
+  String get identityCallsSaveFailed =>
+      'Не удалось сохранить изменения. Действуют прежние настройки.';
+
+  @override
   String get settingsCatPrivacy => 'Приватность';
 
   @override

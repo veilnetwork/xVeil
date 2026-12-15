@@ -18,6 +18,7 @@ import 'mac_media_permissions.dart';
 import 'application_clock_provider.dart';
 import 'messaging.dart';
 import 'call_slot.dart';
+import 'incoming_call_policy.dart';
 import 'call_noise_suppression.dart';
 import 'call_audio_feedback_schedule.dart';
 import 'group_service_providers.dart';
@@ -383,6 +384,7 @@ class CallService {
     DateTime Function()? elapsedNow,
     CallMediaController? media,
     CallSlot? callSlot,
+    this.incomingPolicy,
     bool startMuted = false,
     Future<bool> Function(NodeId peer)? localAllowsP2P,
     Future<bool> Function(NodeId peer)? peerReachableForP2P,
@@ -417,6 +419,7 @@ class CallService {
        // ignore: prefer_initializing_formals — public callback → private field.
        _readNetworkChangeGeneration = readNetworkChangeGeneration;
 
+  final IncomingCallPolicy? incomingPolicy;
   final Stream<int>? _overlaySessions;
   StreamSubscription<int>? _overlaySessionsSub;
   final Stream<void>? _overlaySessionAdmissions;
@@ -1415,7 +1418,7 @@ class CallService {
         unawaited(_checkLostDirectSession(call));
       }
     }, onError: (Object _) {});
-    if (_loadFinishedCalls == null) {
+    if (_loadFinishedCalls == null && incomingPolicy == null) {
       _attachWireHandler();
     } else {
       // Try to load the replay cache before receiving offers. Messaging
@@ -1502,8 +1505,14 @@ class CallService {
   }
 
   Future<void> _restoreHistoryAndAttach() async {
+    if (incomingPolicy != null) await incomingPolicy!.ready;
+    if (_disposed) return;
+    if (_loadFinishedCalls == null) {
+      _attachWireHandler();
+      return;
+    }
     try {
-      final rows = await _loadFinishedCalls!().timeout(
+      final rows = await _loadFinishedCalls().timeout(
         _callHistoryRestoreTimeout,
       );
       if (_disposed) return;
@@ -4015,6 +4024,16 @@ class CallService {
       // device shelling its own caller with busy storms, one per re-drive.
       return;
     }
+    // Decide before glare handling or claiming the shared media slot.
+    if (incomingPolicy != null && incomingPolicy!.value?.direct != true) {
+      if (incomingPolicy!.value != null) {
+        _rememberFinished(peer, sig.callId);
+        unawaited(_sendControl(
+          peer, sig.callId, CallSignalType.reject, CallEndReason.declined,
+        ));
+      }
+      return;
+    }
     if (existing != null && existing.isLive) {
       // Glare: we each offered at the same time. Deterministic tie-break — the
       // lexicographically-smaller callId wins as the caller; the loser adopts
@@ -5465,6 +5484,7 @@ final callServiceProvider = Provider<CallService>((ref) {
   }
   final svc = CallService(
     messaging,
+    incomingPolicy: ref.watch(incomingCallPolicyProvider),
     now: ref.watch(applicationWallClockProvider),
     elapsedNow: elapsedNow,
     media: media ?? _UnavailableCallMediaController(),

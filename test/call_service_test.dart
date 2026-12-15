@@ -13,10 +13,13 @@ import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/domain/call.dart';
 import 'package:xveil/domain/call_log.dart';
 import 'package:xveil/domain/call_signal.dart';
+import 'package:xveil/state/app_controller.dart' show sessionWorkIdentityProvider;
 import 'package:xveil/state/call_service.dart';
 import 'package:xveil/state/call_media_route_operations.dart';
 import 'package:xveil/state/call_media_receive_activity.dart';
 import 'package:xveil/state/call_slot.dart';
+import 'package:xveil/state/incoming_call_policy.dart';
+import 'support/fake_setting_storage.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/providers.dart';
@@ -25,6 +28,35 @@ import 'package:xveil/state/veil_call_media.dart';
 import 'support/clock_stand_cases.dart';
 
 void main() {
+  test('one identity declines without occupying the other identity’s call slot', () async {
+    final slot = CallSlot();
+    final work = IncomingCallPolicy(FakeSettingStorage());
+    final home = IncomingCallPolicy(FakeSettingStorage());
+    addTearDown(work.dispose);
+    addTearDown(home.dispose);
+    await work.ready;
+    await work.update(direct: false);
+    final first = _FakeMessaging();
+    final second = _FakeMessaging();
+    final blocked = CallService(first, incomingPolicy: work, callSlot: slot)..start();
+    final allowed = CallService(second, incomingPolicy: home, callSlot: slot)..start();
+    addTearDown(blocked.dispose);
+    addTearDown(allowed.dispose);
+    await pumpEventQueue();
+    final peer = NodeId.fromHex('a' * 64);
+    final offer = _diagnosticOffer();
+    first.onCallSignal!(peer, offer);
+    first.onCallSignal!(peer, offer);
+    await pumpEventQueue();
+    expect(blocked.current, isNull);
+    expect(slot.owner, isNull);
+    expect(first.sent.single.type, CallSignalType.reject);
+    second.onCallSignal!(peer, offer);
+    await pumpEventQueue();
+    expect(allowed.current?.status, CallStatus.ringing);
+    expect(slot.owner, CallSlotOwner.direct);
+  });
+
   group('clock stand: fresh calls between two normally operating peers', () {
     // Fresh offers from the normal placeCall path, with independent clocks.
     for (final seconds in [0, ...clockStandOffsets]) {
@@ -269,6 +301,7 @@ void main() {
         veilTransportProvider.overrideWithValue(transport),
         messagingServiceProvider.overrideWithValue(wire),
         storageProvider.overrideWithValue(_CallHistoryStorage()),
+        sessionWorkIdentityProvider.overrideWithValue(peer),
         groupServiceProvider.overrideWithValue(null),
       ],
     );
@@ -14259,6 +14292,9 @@ class _CompactHealthMedia extends _FakeMedia {
 }
 
 class _CallHistoryStorage extends Fake implements Storage {
+  @override
+  Future<String?> getSetting(String key) async => null;
+
   @override
   Future<List<CallLogEntry>> callLogEntries() async => [];
 }

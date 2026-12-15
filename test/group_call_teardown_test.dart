@@ -9,6 +9,8 @@ import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/domain/group_call.dart';
 import 'package:xveil/domain/group_policy.dart';
 import 'package:xveil/state/call_slot.dart';
+import 'package:xveil/state/incoming_call_policy.dart';
+import 'support/fake_setting_storage.dart';
 import 'package:xveil/state/group_call_service.dart';
 import 'package:xveil/state/group_service.dart';
 
@@ -722,10 +724,7 @@ void main() {
 
   // These inject signals at the already-authenticated GroupService boundary.
   // They exercise the real call FSM, not wire signatures or physical transport.
-  Future<void> ring(GroupCallService service, _FakeGroups groups) async {
-    final ringing = service.changes.firstWhere(
-      (call) => call?.status == GroupCallStatus.ringing,
-    );
+  void announce(_FakeGroups groups) {
     groups._incoming.add(
       GroupCallSignal(
         groupId: groupId,
@@ -740,8 +739,31 @@ void main() {
         media: const CallMedia(audio: true),
       ),
     );
+  }
+
+  Future<void> ring(GroupCallService service, _FakeGroups groups) async {
+    final ringing = service.changes.firstWhere(
+      (call) => call?.status == GroupCallStatus.ringing,
+    );
+    announce(groups);
     await ringing;
   }
+
+  test('muting group calls leaves the room available for manual entry', () async {
+    final policy = IncomingCallPolicy(FakeSettingStorage());
+    addTearDown(policy.dispose);
+    await policy.ready;
+    await policy.update(groups: false);
+    final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+    addTearDown(groups.close);
+    final service = GroupCallService(groups, incomingPolicy: policy)..start();
+    addTearDown(service.dispose);
+    announce(groups);
+    await pumpEventQueue();
+    expect(service.current, isNull);
+    expect(service.activeRoomFor(groupId)?.callId, 'incoming-room');
+  });
+
 
   for (final scenario in [
     'winner',

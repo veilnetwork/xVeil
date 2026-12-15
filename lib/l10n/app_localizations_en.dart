@@ -3574,6 +3574,30 @@ class AppL10nEn extends AppL10n {
   String get settingsCatAccountHint => 'Switch, add, manage, anonymity';
 
   @override
+  String get identityCallsTitle => 'Incoming calls for this identity';
+
+  @override
+  String get identityCallsDirect => 'Direct calls';
+
+  @override
+  String get identityCallsDirectHint =>
+      'When off, incoming calls are declined.';
+
+  @override
+  String get identityCallsGroup => 'Group calls';
+
+  @override
+  String get identityCallsGroupHint =>
+      'You can still join manually when ringing is off.';
+
+  @override
+  String get identityCallsRetry => 'Could not load call settings. Retry';
+
+  @override
+  String get identityCallsSaveFailed =>
+      'Could not save changes. Previous settings still apply.';
+
+  @override
   String get settingsCatPrivacy => 'Privacy';
 
   @override

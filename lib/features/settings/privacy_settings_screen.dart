@@ -16,6 +16,7 @@ import '../../domain/screen_lock.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/identity_guard.dart';
+import '../../state/incoming_call_policy.dart';
 import '../../state/api_server.dart';
 import '../../state/p2p_policy_controller.dart';
 import '../../state/protected_screen_capture.dart';
@@ -195,6 +196,7 @@ class PrivacySettingsScreen extends ConsumerWidget {
             ),
             onTap: () => _pickSignaturePolicy(context, ref, l),
           ),
+          const _IncomingCallsTile(),
           const _RecommendationPrivacySwitch(),
           // The screen, not the volume: the container stays open behind the
           // prompt so messages keep arriving and notifications keep working.
@@ -740,6 +742,49 @@ class _AddTokenDialogState extends State<_AddTokenDialog> {
             context,
           ).pop((name: _name.text, readOnly: _readOnly)),
           child: Text(l.settingsApiAddToken),
+        ),
+      ],
+    );
+  }
+}
+
+class _IncomingCallsTile extends ConsumerWidget {
+  const _IncomingCallsTile();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final policy = ref.watch(incomingCallPolicyProvider);
+    final l = AppL10n.of(context);
+    return ExpansionTile(
+      leading: const Icon(Icons.phone_callback_outlined),
+      title: Text(l.identityCallsTitle),
+      children: [
+        ListenableBuilder(
+          listenable: policy,
+          builder: (context, _) {
+            final calls = policy.value;
+            if (calls == null) {
+              return policy.busy
+                  ? const LinearProgressIndicator()
+                  : TextButton(onPressed: policy.retry, child: Text(l.identityCallsRetry));
+            }
+            return Column(children: [
+              SwitchListTile(
+                title: Text(l.identityCallsDirect),
+                subtitle: Text(l.identityCallsDirectHint),
+                value: calls.direct,
+                onChanged: policy.busy ? null : (v) => policy.update(direct: v),
+              ),
+              SwitchListTile(
+                title: Text(l.identityCallsGroup),
+                subtitle: Text(l.identityCallsGroupHint),
+                value: calls.groups,
+                onChanged: policy.busy ? null : (v) => policy.update(groups: v),
+              ),
+              if (policy.failed) Text(l.identityCallsSaveFailed,
+                style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            ]);
+          },
         ),
       ],
     );

@@ -17,6 +17,7 @@ import 'application_clock_provider.dart';
 import 'call_noise_suppression.dart';
 import 'call_service.dart';
 import 'call_slot.dart';
+import 'incoming_call_policy.dart';
 import 'group_service_providers.dart';
 import 'providers.dart';
 import 'veil_group_call_media.dart';
@@ -152,6 +153,7 @@ class GroupCallService {
     this._groups, {
     GroupCallMediaController? media,
     CallSlot? callSlot,
+    this.incomingPolicy,
     DateTime Function()? now,
     DateTime Function()? elapsedNow,
     bool Function()? otherCallBusy,
@@ -178,6 +180,7 @@ class GroupCallService {
          channelEpochReannounceDelays,
        );
 
+  final IncomingCallPolicy? incomingPolicy;
   final GroupService _groups;
   final GroupCallMediaController? _media;
   final CallSlot? _callSlot;
@@ -932,7 +935,14 @@ class GroupCallService {
 
   Future<void> _onAnnounce(GroupCallSignal signal) async {
     if (_isEndedCall(signal.groupId, signal.callId)) return;
-    final suppressed = _ringSuppressedCallIds.contains(signal.callId);
+    if (incomingPolicy != null && incomingPolicy!.value == null) {
+      await incomingPolicy!.ready;
+      if (_disposed || _isEndedCall(signal.groupId, signal.callId) ||
+          _predatesMemberDeparture(signal)) {
+        return;
+      }
+    }
+    final suppressed = !_allowsGroupRing || _ringSuppressedCallIds.contains(signal.callId);
     final pending = _pendingRoomSwitch;
     if (pending != null) {
       final selected = pending.signal;
@@ -1014,10 +1024,14 @@ class GroupCallService {
     _ringIncoming(winner, timeout: remaining);
   }
 
+  bool get _allowsGroupRing =>
+      incomingPolicy == null || incomingPolicy!.value?.groups == true;
+
   void _ringIncoming(
     GroupCallSignal signal, {
     Duration timeout = kGroupCallRingTimeout,
   }) {
+    if (!_allowsGroupRing) return;
     if ((_current?.isLive ?? false) || _otherCallBusy() || !_takeSlot()) return;
     final at = DateTime.fromMillisecondsSinceEpoch(signal.sentAtMs);
     final media = signal.media!;
@@ -1754,6 +1768,7 @@ final groupCallServiceProvider = Provider<GroupCallService?>((ref) {
   }
   final service = GroupCallService(
     groups,
+    incomingPolicy: ref.watch(incomingCallPolicyProvider),
     media: media,
     now: ref.watch(applicationWallClockProvider),
     elapsedNow: elapsedNow,

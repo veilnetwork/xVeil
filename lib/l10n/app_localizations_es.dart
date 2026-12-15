@@ -3606,6 +3606,31 @@ class AppL10nEs extends AppL10n {
   String get settingsCatAccountHint => 'Cambiar, añadir, gestionar, anonimato';
 
   @override
+  String get identityCallsTitle => 'Llamadas entrantes de esta identidad';
+
+  @override
+  String get identityCallsDirect => 'Llamadas individuales';
+
+  @override
+  String get identityCallsDirectHint =>
+      'Si se desactiva, se rechazan las llamadas entrantes.';
+
+  @override
+  String get identityCallsGroup => 'Llamadas de grupo';
+
+  @override
+  String get identityCallsGroupHint =>
+      'Puedes unirte manualmente aunque no suene la llamada.';
+
+  @override
+  String get identityCallsRetry =>
+      'No se pudieron cargar los ajustes. Reintentar';
+
+  @override
+  String get identityCallsSaveFailed =>
+      'No se guardaron los cambios. Se mantienen los ajustes anteriores.';
+
+  @override
   String get settingsCatPrivacy => 'Privacidad';
 
   @override

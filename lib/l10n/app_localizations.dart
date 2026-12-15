@@ -6194,6 +6194,48 @@ abstract class AppL10n {
   /// **'Switch, add, manage, anonymity'**
   String get settingsCatAccountHint;
 
+  /// No description provided for @identityCallsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Incoming calls for this identity'**
+  String get identityCallsTitle;
+
+  /// No description provided for @identityCallsDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct calls'**
+  String get identityCallsDirect;
+
+  /// No description provided for @identityCallsDirectHint.
+  ///
+  /// In en, this message translates to:
+  /// **'When off, incoming calls are declined.'**
+  String get identityCallsDirectHint;
+
+  /// No description provided for @identityCallsGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'Group calls'**
+  String get identityCallsGroup;
+
+  /// No description provided for @identityCallsGroupHint.
+  ///
+  /// In en, this message translates to:
+  /// **'You can still join manually when ringing is off.'**
+  String get identityCallsGroupHint;
+
+  /// No description provided for @identityCallsRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load call settings. Retry'**
+  String get identityCallsRetry;
+
+  /// No description provided for @identityCallsSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save changes. Previous settings still apply.'**
+  String get identityCallsSaveFailed;
+
   /// No description provided for @settingsCatPrivacy.
   ///
   /// In en, this message translates to:
