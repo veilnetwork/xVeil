@@ -126,7 +126,9 @@ dialog li{margin-bottom:8px}
 .splash .spinner{margin-top:10px;width:28px;height:28px;border:2.5px solid var(--accent);border-right-color:transparent;border-radius:50%}
 @media(prefers-reduced-motion:no-preference){.splash .spinner{animation:loading 1s linear infinite}}
 @keyframes loading{to{transform:rotate(360deg)}}
-.splash progress{width:min(160px,85%)}
+.splash iframe{display:block;width:100%;height:210px;border:0}
+.splash-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px}
+.splash-controls button{font-size:12px;padding:5px 8px}
 </style></head>
 <body>
 <header><div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>xVeil<small>Карта интерфейса</small></div>
@@ -170,7 +172,7 @@ const escapeText=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&
 const key='xveil.interface.review.1', store=new Map();
 const ids=new Map(screens.map(x=>[x.id,x]));
 const color=matchMedia('(prefers-color-scheme: dark)');
-function setTheme(dark){document.documentElement.toggleAttribute('data-dark',dark);document.documentElement.toggleAttribute('data-light',!dark)}
+function setTheme(dark){document.documentElement.toggleAttribute('data-dark',dark);document.documentElement.toggleAttribute('data-light',!dark);const frame=$('.splash iframe');if(frame)frame.src=splashUrl()}
 setTheme(color.matches);$('#theme').onclick=()=>setTheme(!document.documentElement.hasAttribute('data-dark'));
 const makeRow=(text,k)=>`<div class="cell"><i>${text.slice(0,1)}</i>${text}</div>`;
 const list=(items,cls='stack')=>`<div class="${cls}">${items.map(makeRow).join('')}</div>`;
@@ -188,6 +190,7 @@ function login(i){
  '<small style="text-align:left;margin-top:auto">＋ Создать или восстановить<br>Удалить все данные</small></div>';
 }
 const shot=x=>'../../docs/screenshots/'+x.shot+'.png';
+function splashUrl(){return 'splash.html?theme='+(document.documentElement.hasAttribute('data-dark')?'dark':'light')}
 function mock(x,i){
  if(x.login)return login(i);
  if(x.id==='splash_screen'){
@@ -198,7 +201,7 @@ function mock(x,i){
    logo+'<b>Подготовка приложения</b><small>Шаг 2 из 3 · Чтение настроек</small>',
    '<svg class="mark" aria-label="xVeil" role="img"><use href="#mark"/></svg>',
    logo+'<small>Запуск занимает больше времени, чем обычно…</small>',
-   logo+'<progress max="3" value="2" aria-label="Ход запуска"></progress><small>2 из 3 этапов</small>'
+   `<iframe title="Анимация запуска xVeil" src="${splashUrl()}"></iframe>`
   ];
   return '<div class="mock splash">'+examples[i]+'</div>';
  }
@@ -334,7 +337,7 @@ function cards(){
  $('#cards').classList.toggle('compare',!!c);
  $('#cards').innerHTML=(c?[0,c]:[0,1,2,3,4,5]).map(i=>{
   const active=value(x)===i;
-  const more=x.login?`<a href="login.html#${i}" target="_blank">Попробовать ↗</a>`:'';
+  const more=x.id==='splash_screen'&&i===5?'<div class="splash-controls"><button data-replay="fast">Быстрый запуск</button><button data-replay="slow">С задержкой</button><a href="splash.html" target="_blank">Открыть ↗</a></div>':x.login?`<a href="login.html#${i}" target="_blank">Попробовать ↗</a>`:'';
   return `<article class="${i?'':'base'} ${active?'selected':''}">
    <h2><span class="num">${i||'Сейчас'}</span>${i?label(x,i):x.new?'Нет функции':x.shot?'Снимок':'Схема'}</h2>
    ${mock(x,i)}
@@ -371,6 +374,7 @@ $('#reset').onclick=()=>{save(null);cards()};
 $('#compare').onchange=cards;
 $('#cards').onclick=e=>{
  const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.replay){$('.splash iframe').contentWindow.postMessage(b.dataset.replay,'*');return}
  if(b.hasAttribute('data-pick'))save(+b.dataset.pick);
  else $('#compare').value=b.dataset.zoom;
  cards();
