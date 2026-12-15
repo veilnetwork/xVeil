@@ -9,6 +9,7 @@ import 'app_controller.dart';
 import 'call_log.dart';
 import 'call_service.dart';
 import 'call_slot.dart';
+import 'incoming_call_policy.dart';
 import 'cloud_document_providers.dart';
 import 'group_call_service.dart';
 import 'messaging_providers.dart';
@@ -58,6 +59,7 @@ final hostedIdentitiesProvider = Provider<List<HostedIdentity>>((ref) {
   if (active == null || !session.labels.contains(active)) return const [];
   final result = <HostedIdentity>[];
   final slot = ref.watch(callSlotProvider);
+  final defaults = ref.watch(spaceCallDefaultsProvider);
   ref.watch(anonymityRevisionProvider);
   for (final label in session.labels) {
     if (label == active) continue;
@@ -80,6 +82,7 @@ final hostedIdentitiesProvider = Provider<List<HostedIdentity>>((ref) {
         realStackProvider.overrideWith((_) => stack),
         veilTransportProvider.overrideWithValue(stack.transport),
         callSlotProvider.overrideWithValue(slot),
+        spaceCallDefaultsProvider.overrideWithValue(defaults),
         // The parent already attaches cloud ingress to every hosted pipeline.
         cloudDocumentReplicationServiceProvider.overrideWithValue(null),
       ],

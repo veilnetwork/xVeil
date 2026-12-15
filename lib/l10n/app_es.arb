@@ -1409,6 +1409,8 @@
   "cloudAttachmentFetchFailed": "No se pudo descargar el adjunto",
   "settingsCatAccount": "Identidades y cuenta",
   "settingsCatAccountHint": "Cambiar, añadir, gestionar, anonimato",
+  "spaceCallsTitle": "Valores del espacio",
+  "identityCallsInherit": "Usar valores del espacio",
   "identityCallsTitle": "Llamadas entrantes de esta identidad",
   "identityCallsDirect": "Llamadas individuales",
   "identityCallsDirectHint": "Si se desactiva, se rechazan las llamadas entrantes.",

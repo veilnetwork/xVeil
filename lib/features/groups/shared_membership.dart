@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../chat/chat_actions.dart';
+import '../../domain/chat.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_controller.dart';
 import '../../state/group_service_providers.dart';
@@ -182,5 +184,130 @@ class MembershipTitle extends ConsumerWidget {
         ),
       ],
     );
+  }
+}
+
+// Keep the selected services pinned across both sheets. A foreground switch
+// can replace a service even when the visible label stays the same.
+Future<void> showMembershipNotifications(
+  BuildContext context,
+  WidgetRef ref,
+  Memberships members,
+) async {
+  final session = ref.read(sessionProvider);
+  if (session == null || members.isEmpty) return;
+  final l = AppL10n.of(context);
+  final id = members.values.first.groupId;
+  final services = <String, GroupService>{};
+  GroupService? resolve(String label) {
+    if (ref.read(activeIdentityProvider) == label) {
+      return ref.read(groupServiceProvider);
+    }
+    for (final host in ref.read(hostedIdentitiesProvider)) {
+      if (!host.closed && host.label == label) {
+        return host.scope.read(groupServiceProvider);
+      }
+    }
+    return null;
+  }
+
+  bool current() =>
+      context.mounted &&
+      identical(session, ref.read(sessionProvider)) &&
+      services.entries.every((e) => identical(resolve(e.key), e.value));
+  void failed() {
+    if (context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(l.groupOperationFailed)));
+    }
+  }
+
+  try {
+    for (final label in members.keys) {
+      final service = resolve(label);
+      if (service == null || members[label]!.groupId != id) return failed();
+      services[label] = service;
+    }
+    final policies = <String, NotificationMutePolicy>{};
+    final inherited = <String>{};
+    for (final entry in services.entries) {
+      policies[entry.key] = await entry.value.groupNotificationPolicy(id);
+      if (await entry.value.inheritsGroupNotificationPolicy(id)) {
+        inherited.add(entry.key);
+      }
+    }
+    final common = await services.values.first.spaceGroupNotificationDefault(
+      id,
+    );
+    if (!context.mounted || !current()) return;
+    final choice = await showModalBottomSheet<({String? label, bool reset})>(
+      context: context,
+      useSafeArea: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(title: Text(l.notificationsTitle)),
+            if (services.length > 1)
+              ListTile(
+                leading: const Icon(Icons.people_outline),
+                title: Text(l.spaceCallsTitle),
+                subtitle: Text(notificationMutePolicyLabel(ctx, common)),
+                onTap: () => Navigator.pop(ctx, (label: null, reset: false)),
+              ),
+            for (final label in services.keys)
+              ListTile(
+                leading: const Icon(Icons.person_outline),
+                title: Text(label),
+                subtitle: Text(
+                  [
+                    if (inherited.contains(label)) l.identityCallsInherit,
+                    notificationMutePolicyLabel(ctx, policies[label]!),
+                  ].join(' · '),
+                ),
+                trailing: inherited.contains(label)
+                    ? null
+                    : IconButton(
+                        tooltip: l.identityCallsInherit,
+                        icon: const Icon(Icons.restore),
+                        onPressed: () =>
+                            Navigator.pop(ctx, (label: label, reset: true)),
+                      ),
+                onTap: () => Navigator.pop(ctx, (label: label, reset: false)),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !context.mounted || !current()) return;
+    final target = services[choice.label];
+    if (choice.reset) {
+      await target!.inheritGroupNotificationPolicy(id);
+      return;
+    }
+    await showNotificationPolicySheet(
+      context,
+      policies[choice.label] ?? common,
+      onChanged: (mode, until) async {
+        try {
+          if (!current()) return;
+          if (target != null) {
+            await target.setGroupNotificationPolicy(id, mode, until);
+          } else {
+            await Future.wait(
+              services.values.map(
+                (service) =>
+                    service.setSpaceGroupNotificationDefault(id, mode, until),
+              ),
+            );
+          }
+        } catch (_) {
+          failed();
+        }
+      },
+    );
+  } catch (_) {
+    failed();
   }
 }

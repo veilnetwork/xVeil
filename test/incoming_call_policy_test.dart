@@ -23,6 +23,51 @@ class _Faulty extends FakeSettingStorage {
 
 void main() {
   test(
+    'space changes reach followers, preserve overrides and survive restart',
+    () async {
+      final work = FakeSettingStorage();
+      final home = FakeSettingStorage();
+      final space = IncomingCallPolicy.forSpace([work, home]);
+      final a = IncomingCallPolicy(work, defaults: space);
+      final b = IncomingCallPolicy(home, defaults: space);
+      await Future.wait([a.ready, b.ready]);
+      expect(a.inherits, isTrue);
+      await a.update(direct: false);
+      await space.update(groups: false);
+      expect(a.value, (direct: false, groups: true));
+      expect(b.value, (direct: true, groups: false));
+      await a.inherit();
+      expect(a.value, b.value);
+      a.dispose();
+      b.dispose();
+      space.dispose();
+      final restored = IncomingCallPolicy.forSpace([home, work]);
+      final child = IncomingCallPolicy(work, defaults: restored);
+      await child.ready;
+      expect(child.inherits, isTrue);
+      expect(child.value, (direct: true, groups: false));
+      child.dispose();
+      restored.dispose();
+      final alone = IncomingCallPolicy(work);
+      await alone.ready;
+      expect(alone.value, (direct: true, groups: false));
+      alone.dispose();
+    },
+  );
+
+  test('partial space write cannot allow a refused call', () async {
+    final good = FakeSettingStorage();
+    final bad = _Faulty()..readable = true;
+    bad.settings['space_incoming_calls.v1'] = 'none';
+    final space = IncomingCallPolicy.forSpace([good, bad]);
+    addTearDown(space.dispose);
+    await space.ready;
+    await space.update(direct: true);
+    expect(space.failed, isTrue);
+    expect(space.value, (direct: false, groups: false));
+  });
+
+  test(
     'switching identity reloads its choices and retires stale callbacks',
     () async {
       final a = FakeSettingStorage();

@@ -1,6 +1,14 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:xveil/features/groups/group_tile.dart';
+import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/state/hosted_calls.dart';
+import 'package:xveil/state/multi_identity_session.dart';
+import 'package:xveil/state/notifications.dart';
+import 'package:xveil/state/messaging.dart';
+import 'package:xveil/data/transport/fail_closed_transport.dart';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -135,7 +143,182 @@ class _CallTestApp extends AppController {
   AppState build() => const AppState(AppPhase.ready);
 }
 
+class _TwoAccounts extends Fake implements MultiIdentitySession {
+  _TwoAccounts(this.stores);
+  final Map<String, Storage> stores;
+  final wires = <String, MessagingService>{};
+  @override
+  List<String> get labels => stores.keys.toList();
+  @override
+  Storage? storageFor(String label) => stores[label];
+  @override
+  MessagingService? messagingFor(String label) => wires[label];
+}
+
+class _SwitchingApp extends _CallTestApp {
+  @override
+  Future<void> switchIdentity(String label) async {
+    ref.read(opaqueNotificationPayloadsProvider).clear();
+    ref.read(activeIdentityProvider.notifier).state = label;
+  }
+}
+
 void main() {
+  testWidgets(
+    'sender switch isolates drafts and sends under the selected account',
+    (tester) async {
+      final session = _TwoAccounts({
+        'home': FakeHvContainer().storage(),
+        'work': FakeHvContainer().storage(),
+      });
+      final groups = <String, GroupService>{};
+      final hosts = <String, HostedIdentity>{};
+      for (final label in session.labels) {
+        final store = session.stores[label]!;
+        await store.open(password: 'pw', createIfMissing: true);
+        final id = NodeId.fromHex((label == 'home' ? '1' : '2') * 64);
+        final transport = FailClosedTransport();
+        addTearDown(transport.dispose);
+        final wire = session.wires[label] = MessagingService(transport, store);
+        addTearDown(wire.dispose);
+        final svc = groups[label] = GroupService(store, _Signer(id));
+        addTearDown(svc.dispose);
+        final host = hosts[label] = HostedIdentity(
+          label,
+          id,
+          ProviderContainer(
+            overrides: [
+              groupServiceProvider.overrideWithValue(svc),
+              messagingServiceProvider.overrideWithValue(session.wires[label]!),
+              storageProvider.overrideWithValue(store),
+            ],
+          ),
+        );
+        addTearDown(host.dispose);
+      }
+      final home = groups['home']!;
+      final work = groups['work']!;
+      final id = await home.createGroup('Shared');
+      expect(
+        await home.addControlOp(
+          id,
+          ControlOp.addMember,
+          target: work.selfId,
+          role: GroupRole.member,
+        ),
+        isTrue,
+      );
+      expect(
+        await work.ingestSnapshot(
+          home.snapshotJson((await home.load(id))!, recipient: work.selfId),
+        ),
+        isTrue,
+      );
+      final tap = Provider(
+        (ref) =>
+            (String token) => hostedNotificationRoute(ref, token),
+      );
+      final root = ProviderContainer(
+        overrides: [
+          sessionProvider.overrideWith((_) => session),
+          activeIdentityProvider.overrideWith((_) => 'home'),
+          appControllerProvider.overrideWith(_SwitchingApp.new),
+          sessionWorkIdentityProvider.overrideWith(
+            (ref) => groups[ref.watch(activeIdentityProvider)]!.selfId,
+          ),
+          groupServiceProvider.overrideWith(
+            (ref) => groups[ref.watch(activeIdentityProvider)],
+          ),
+          hostedIdentitiesProvider.overrideWith((ref) {
+            final active = ref.watch(activeIdentityProvider);
+            return hosts.values.where((h) => h.label != active).toList();
+          }),
+        ],
+      );
+      addTearDown(root.dispose);
+      final members = {
+        'home': (await home.listGroups()).single,
+        'work': (await work.listGroups()).single,
+      };
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: root,
+          child: MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: Scaffold(
+              body: GroupTile(entry: members['home']!, members: members),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final tile = find.byType(GroupTile);
+      final l = AppL10n.of(tester.element(tile));
+      await tester.longPress(tile);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.spaceCallsTitle));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('notification-policy-edit')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('notification-mute-none')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.muteForever));
+      await tester.pumpAndSettle();
+      expect(await home.isGroupMuted(id), isTrue);
+      expect(await work.isGroupMuted(id), isTrue);
+      await work.setGroupMuted(id, false);
+      expect(await work.isGroupMuted(id), isFalse);
+      expect(await home.isGroupMuted(id), isTrue);
+      await tester.longPress(tile);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.restore));
+      await tester.pumpAndSettle();
+      expect(await work.isGroupMuted(id), isTrue);
+      await tester.pumpWidget(const SizedBox());
+      final tokens = root.read(opaqueNotificationPayloadsProvider);
+      final token = tokens.mint('group:${id.hex}', owner: work.selfId.hex);
+      expect(await root.read(tap)(token), '/group/${id.hex}');
+      expect(root.read(activeIdentityProvider), 'work');
+      expect(await root.read(tap)(token), isNull);
+      await root.read(appControllerProvider.notifier).switchIdentity('home');
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: root,
+          child: MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: GroupChatRoute(groupIdHex: id.hex),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> select(String label) async {
+        await tester.tap(find.byKey(const ValueKey('group-sender')));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.widgetWithText(CheckedPopupMenuItem<String>, label),
+        );
+        await tester.pumpAndSettle();
+        expect(root.read(activeIdentityProvider), label);
+      }
+
+      final field = find.byType(TextField);
+      await tester.enterText(field, 'private draft');
+      await select('work');
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      await tester.enterText(field, 'work message');
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.send));
+      await tester.pumpAndSettle();
+      expect((await work.messagesOf(id)).single.author, work.selfId);
+      expect(await home.messagesOf(id), isEmpty);
+      await select('home');
+      expect(tester.widget<TextField>(field).controller!.text, 'private draft');
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   // The composer contract below is the one for a build that HAS a call media
   // engine, and that is now a thing worth saying out loud: the mic and
   // video-note buttons are wired to `callMediaAvailableProvider`, and a test

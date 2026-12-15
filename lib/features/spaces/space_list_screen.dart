@@ -962,10 +962,13 @@ class _SpaceListScreenState extends ConsumerState<SpaceListScreen> {
                                 )
                               : () =>
                                     context.push('/space/${space.groupId.hex}'),
-                          onLongPress:
-                              service == null ||
-                                  (owners != null &&
-                                      !owners.containsKey(active))
+                          onLongPress: owners != null
+                              ? () => showMembershipNotifications(
+                                  this.context,
+                                  ref,
+                                  owners,
+                                )
+                              : service == null
                               ? null
                               : () => showNotificationPolicySheet(
                                   context,

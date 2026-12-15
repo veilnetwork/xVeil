@@ -13,6 +13,20 @@ import 'package:xveil/state/notifications.dart';
 /// A neutral banner over a stored social graph is worse than no hiding at all —
 /// it tells the user they are covered while the durable artifact says otherwise.
 void main() {
+  test('hosted alerts forget both owner and route on eviction or lock', () {
+    final tokens = OpaqueNotificationPayloads(capacity: 1);
+    final first = tokens.mint('group:a', owner: 'work');
+    expect(tokens.ownerOf(first), 'work');
+    expect(tokens.ownerOf('work'), isNull);
+    expect(tokens.resolve(first), 'group:a');
+    final second = tokens.mint('group:a', owner: 'home');
+    expect(tokens.ownerOf(first), isNull);
+    expect(tokens.ownerOf(second), 'home');
+    tokens.clear();
+    expect(tokens.ownerOf(second), isNull);
+    expect(tokens.resolve(second), isNull);
+  });
+
   group('opaque notification payloads', () {
     test('a token carries nothing about the conversation', () {
       final reg = OpaqueNotificationPayloads(random: Random(1));

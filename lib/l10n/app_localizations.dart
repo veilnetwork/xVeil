@@ -6194,6 +6194,18 @@ abstract class AppL10n {
   /// **'Switch, add, manage, anonymity'**
   String get settingsCatAccountHint;
 
+  /// No description provided for @spaceCallsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Space defaults'**
+  String get spaceCallsTitle;
+
+  /// No description provided for @identityCallsInherit.
+  ///
+  /// In en, this message translates to:
+  /// **'Use space defaults'**
+  String get identityCallsInherit;
+
   /// No description provided for @identityCallsTitle.
   ///
   /// In en, this message translates to:

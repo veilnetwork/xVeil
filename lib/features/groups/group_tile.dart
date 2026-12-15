@@ -9,8 +9,7 @@ import '../../domain/chat.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/group_service_providers.dart';
 import '../chat/chat_actions.dart';
-import 'shared_membership.dart' show Memberships;
-import '../../state/providers.dart';
+import 'shared_membership.dart' show Memberships, showMembershipNotifications;
 
 class GroupTile extends ConsumerWidget {
   const GroupTile({super.key, required this.entry, this.members, this.onOpen});
@@ -26,10 +25,7 @@ class GroupTile extends ConsumerWidget {
     final group = entry;
     final scheme = Theme.of(context).colorScheme;
     final owners = members;
-    final service =
-        owners == null || owners.keys.first == ref.watch(activeIdentityProvider)
-        ? ref.read(groupServiceProvider)
-        : null;
+    final service = owners == null ? ref.read(groupServiceProvider) : null;
     final notificationMode = group.notificationMode;
     final notificationPolicy = NotificationMutePolicy(
       mode: notificationMode,
@@ -95,7 +91,9 @@ class GroupTile extends ConsumerWidget {
         ],
       ),
       onTap: onOpen ?? () => context.push('/group/${group.groupId.hex}'),
-      onLongPress: service == null
+      onLongPress: owners != null
+          ? () => showMembershipNotifications(context, ref, owners)
+          : service == null
           ? null
           : () => showNotificationPolicySheet(
               context,

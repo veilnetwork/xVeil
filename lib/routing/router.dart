@@ -282,7 +282,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(
         path: '/space/:id/channel/:channelId',
-        builder: (_, state) => GroupChatScreen(
+        builder: (_, state) => GroupChatRoute(
           key: ValueKey((
             state.pathParameters['id'],
             state.pathParameters['channelId'],
@@ -347,7 +347,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/groups', redirect: (_, _) => '/home'),
       GoRoute(
         path: '/group/:id',
-        builder: (_, state) => GroupChatScreen(
+        builder: (_, state) => GroupChatRoute(
           key: ValueKey(state.pathParameters['id']),
           groupIdHex: state.pathParameters['id']!,
           initialJumpTo: state.uri.queryParameters['msg'],

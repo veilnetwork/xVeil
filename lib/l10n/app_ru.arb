@@ -1409,6 +1409,8 @@
   "cloudAttachmentFetchFailed": "Не удалось загрузить вложение",
   "settingsCatAccount": "Личности и аккаунт",
   "settingsCatAccountHint": "Смена, добавление, управление, анонимность",
+  "spaceCallsTitle": "Для всего пространства",
+  "identityCallsInherit": "Как в пространстве",
   "identityCallsTitle": "Входящие звонки для этой личности",
   "identityCallsDirect": "Личные звонки",
   "identityCallsDirectHint": "При отключении вызов отклоняется.",

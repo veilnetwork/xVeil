@@ -1,4 +1,3 @@
-import 'dart:collection';
 import 'dart:math';
 
 import 'package:meta/meta.dart' show visibleForTesting;
@@ -41,18 +40,18 @@ class OpaqueNotificationPayloads {
   final int capacity;
 
   /// token → the real payload. Insertion-ordered so eviction is oldest-first.
-  final LinkedHashMap<String, String> _live = LinkedHashMap<String, String>();
+  final _live = <String, ({String payload, String? owner})>{};
 
   /// Mint a token standing in for [payload].
   ///
   /// Repeated calls for the same payload return a NEW token: a stable one would
   /// be a per-conversation identifier by another name, and the OS database
   /// would once again hold something that correlates alerts to each other.
-  String mint(String payload) {
+  String mint(String payload, {String? owner}) {
     final bytes = List<int>.generate(16, (_) => _random.nextInt(256));
     final token =
         'op:${bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
-    _live[token] = payload;
+    _live[token] = (payload: payload, owner: owner);
     while (_live.length > capacity) {
       _live.remove(_live.keys.first);
     }
@@ -64,7 +63,10 @@ class OpaqueNotificationPayloads {
   /// Does NOT consume: the OS may deliver the same notification tap more than
   /// once (a re-tap after the app is foregrounded), and refusing the second one
   /// would look like a broken notification. The token dies with the session.
-  String? resolve(String token) => _live[token];
+  String? resolve(String token) => _live[token]?.payload;
+
+  /// Bound only by the app when posting. Never parse an owner from OS input.
+  String? ownerOf(String? token) => _live[token]?.owner;
 
   /// Forget every token. Called on lock, alongside cancelling the alerts
   /// themselves — a token that outlived its session would be a dangling

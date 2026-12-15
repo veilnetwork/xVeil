@@ -3611,6 +3611,12 @@ class AppL10nRu extends AppL10n {
       'Смена, добавление, управление, анонимность';
 
   @override
+  String get spaceCallsTitle => 'Для всего пространства';
+
+  @override
+  String get identityCallsInherit => 'Как в пространстве';
+
+  @override
   String get identityCallsTitle => 'Входящие звонки для этой личности';
 
   @override

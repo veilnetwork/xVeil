@@ -1575,13 +1575,11 @@ class _NotificationBinderState extends ConsumerState<NotificationBinder>
                 title: content.title,
                 body: content.body,
                 // Keep conversation IDs out of the OS database in hidden mode.
-                payload: attempt.host != null
-                    ? null
-                    : postedFull
+                payload: postedFull
                     ? convHex
                     : ref
                           .read(opaqueNotificationPayloadsProvider)
-                          .mint(convHex),
+                          .mint(convHex, owner: attempt.host?.id.hex),
                 replyLabel: postedFull && allowReply
                     ? l.notificationReply
                     : null,

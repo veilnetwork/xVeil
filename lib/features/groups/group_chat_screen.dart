@@ -34,6 +34,9 @@ import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/group_service_providers.dart';
 import 'shared_membership.dart';
+import '../../state/app_controller.dart';
+import '../../state/hosted_calls.dart';
+import '../../state/unified_inbox.dart';
 import '../../state/group_call_service.dart';
 import '../../state/call_slot.dart';
 import '../../state/media_availability.dart';
@@ -180,13 +183,205 @@ class _GroupCallBannerState extends ConsumerState<_GroupCallBanner> {
   }
 }
 
+typedef GroupSenderDraft = ({CustomEmojiWireValue text, GroupMessage? reply});
+
+/// A deliberate sender switch replaces the entire composer and conversation.
+/// An external switch still follows the original leave-on-owner-change path.
+class GroupChatRoute extends ConsumerStatefulWidget {
+  const GroupChatRoute({
+    super.key,
+    required this.groupIdHex,
+    this.channelIdHex,
+    this.initialJumpTo,
+  });
+  final String groupIdHex;
+  final String? channelIdHex;
+  final String? initialJumpTo;
+
+  @override
+  ConsumerState<GroupChatRoute> createState() => _GroupChatRouteState();
+}
+
+class _GroupChatRouteState extends ConsumerState<GroupChatRoute> {
+  final _drafts = Map<Storage, GroupSenderDraft>.identity();
+  late Storage _owner;
+  bool _switching = false;
+  bool _changed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _owner = ref.read(storageProvider);
+  }
+
+  Future<void> _select(String label, GroupSenderDraft draft) async {
+    if (_switching || !identical(ref.read(storageProvider), _owner)) return;
+    final session = ref.read(sessionProvider);
+    if (session == null || ref.read(activeIdentityProvider) == label) return;
+    final next = session.storageFor(label);
+    final wire = session.messagingFor(label);
+    final host = ref
+        .read(hostedIdentitiesProvider)
+        .where((h) => h.label == label)
+        .singleOrNull;
+    if (next == null || wire == null || host == null || host.closed) return;
+    final service = host.scope.read(groupServiceProvider);
+    if (service == null) return;
+    final group = NodeId.fromHex(widget.groupIdHex);
+    final channel = widget.channelIdHex;
+    final app = ref.read(appControllerProvider.notifier);
+    final original = app.leaseIdentity();
+    _drafts[_owner] = draft;
+    setState(() => _switching = true);
+    try {
+      final rows = channel == null
+          ? await service.listGroups()
+          : await service.listSpaces();
+      if (!rows.any((r) => r.groupId == group)) return;
+      if (channel != null &&
+          !(await service.channelsOf(
+            group,
+          )).any((c) => c.channelId.hex == channel)) {
+        return;
+      }
+      if (!mounted ||
+          host.closed ||
+          !app.holdsIdentity(original) ||
+          !identical(session, ref.read(sessionProvider)) ||
+          !identical(service, host.scope.read(groupServiceProvider)) ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      await app.switchIdentity(label);
+      if (!mounted ||
+          !identical(session, ref.read(sessionProvider)) ||
+          ref.read(activeIdentityProvider) != label ||
+          !identical(ref.read(storageProvider), next) ||
+          !identical(ref.read(messagingServiceProvider), wire) ||
+          ref.read(sessionWorkIdentityProvider) != host.id) {
+        return;
+      }
+      _owner = next;
+      _changed = true;
+    } catch (_) {
+      // A refused selection leaves the original composer intact.
+    } finally {
+      if (mounted) {
+        setState(() => _switching = false);
+        if (!identical(_owner, next) &&
+            identical(ref.read(storageProvider), _owner)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(AppL10n.of(context).groupOperationFailed)),
+          );
+        }
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_switching) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (!identical(ref.watch(storageProvider), _owner)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            !_switching &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          context.go('/home');
+        }
+      });
+      return const SizedBox.shrink();
+    }
+    return GroupChatScreen(
+      key: ObjectKey(_owner),
+      groupIdHex: widget.groupIdHex,
+      channelIdHex: widget.channelIdHex,
+      initialJumpTo: _changed ? null : widget.initialJumpTo,
+      initialDraft: _drafts[_owner],
+      selectSender: _select,
+    );
+  }
+}
+
+class _SenderPicker extends ConsumerWidget {
+  const _SenderPicker({
+    required this.id,
+    required this.channel,
+    required this.select,
+  });
+  final NodeId id;
+  final bool channel;
+  final ValueChanged<String>? select;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (ref.watch(sessionProvider) == null ||
+        !ref.watch(unifiedInboxEnabledProvider)) {
+      return const SizedBox.shrink();
+    }
+    final rows =
+        ref
+            .watch(channel ? spaceListProvider : groupListProvider)
+            .asData
+            ?.value ??
+        const <GroupListEntry>[];
+    final members = sharedMemberships(ref, rows, spaces: channel)[id.hex];
+    final current = ref.watch(activeIdentityProvider);
+    if (members == null ||
+        members.length < 2 ||
+        !members.containsKey(current)) {
+      return const SizedBox.shrink();
+    }
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: PopupMenuButton<String>(
+        key: const ValueKey('group-sender'),
+        enabled: select != null,
+        tooltip: AppL10n.of(context).identityPickerTitle,
+        onSelected: select,
+        itemBuilder: (_) => [
+          for (final name in members.keys)
+            CheckedPopupMenuItem(
+              value: name,
+              checked: current == name,
+              child: Text(name),
+            ),
+        ],
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.person_outline, size: 18),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  current!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const Icon(Icons.arrow_drop_down),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class GroupChatScreen extends ConsumerStatefulWidget {
   const GroupChatScreen({
     super.key,
     required this.groupIdHex,
     this.channelIdHex,
     this.initialJumpTo,
+    this.initialDraft,
+    this.selectSender,
   });
+  final GroupSenderDraft? initialDraft;
+  final void Function(String, GroupSenderDraft)? selectSender;
   final String groupIdHex;
   final String? channelIdHex;
   final String? initialJumpTo;
@@ -234,6 +429,11 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
   void initState() {
     super.initState();
     // Taken here, not on first use: "first use" can be after a switch.
+    final draft = widget.initialDraft;
+    if (draft != null) {
+      _input.loadWireValue(draft.text.body, draft.text.customEmoji);
+      _replyTarget = draft.reply;
+    }
     _storage = ref.read(storageProvider);
     _messaging = ref.read(messagingServiceProvider);
     // Mark this group as the actively-viewed conversation so the notification
@@ -1917,6 +2117,24 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
           Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (widget.selectSender != null)
+                _SenderPicker(
+                  id: _gid,
+                  channel: _channelId != null,
+                  select: _postingDraft
+                      ? null
+                      : (label) {
+                          if (!mounted ||
+                              _postingDraft ||
+                              !_ownsGroupService(svc)) {
+                            return;
+                          }
+                          widget.selectSender!(label, (
+                            text: _input.toWireValue(),
+                            reply: _replyTarget,
+                          ));
+                        },
+                ),
               if (_replyTarget != null)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12),

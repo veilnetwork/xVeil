@@ -16,6 +16,7 @@ import '../../domain/screen_lock.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/identity_guard.dart';
+import '../../state/providers.dart' show activeIdentityProvider;
 import '../../state/incoming_call_policy.dart';
 import '../../state/api_server.dart';
 import '../../state/p2p_policy_controller.dart';
@@ -755,36 +756,76 @@ class _IncomingCallsTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final policy = ref.watch(incomingCallPolicyProvider);
     final l = AppL10n.of(context);
-    return ExpansionTile(
-      leading: const Icon(Icons.phone_callback_outlined),
-      title: Text(l.identityCallsTitle),
+    final defaults = policy.defaults;
+    Widget controls(IncomingCallPolicy target, {bool personal = false}) {
+      return ListenableBuilder(
+        listenable: target,
+        builder: (context, _) {
+          final calls = target.value;
+          if (calls == null) {
+            return target.busy
+                ? const LinearProgressIndicator()
+                : TextButton(
+                    onPressed: target.retry,
+                    child: Text(l.identityCallsRetry),
+                  );
+          }
+          return Column(
+            children: [
+              if (personal && defaults != null)
+                SwitchListTile(
+                  title: Text(l.identityCallsInherit),
+                  value: target.inherits,
+                  onChanged: target.busy || defaults.value == null
+                      ? null
+                      : (useDefaults) =>
+                            useDefaults ? target.inherit() : target.update(),
+                ),
+              if (!target.inherits) ...[
+                SwitchListTile(
+                  title: Text(l.identityCallsDirect),
+                  subtitle: Text(l.identityCallsDirectHint),
+                  value: calls.direct,
+                  onChanged: target.busy
+                      ? null
+                      : (v) => target.update(direct: v),
+                ),
+                SwitchListTile(
+                  title: Text(l.identityCallsGroup),
+                  subtitle: Text(l.identityCallsGroupHint),
+                  value: calls.groups,
+                  onChanged: target.busy
+                      ? null
+                      : (v) => target.update(groups: v),
+                ),
+              ],
+              if (target.failed)
+                Text(
+                  l.identityCallsSaveFailed,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+            ],
+          );
+        },
+      );
+    }
+
+    return Column(
       children: [
-        ListenableBuilder(
-          listenable: policy,
-          builder: (context, _) {
-            final calls = policy.value;
-            if (calls == null) {
-              return policy.busy
-                  ? const LinearProgressIndicator()
-                  : TextButton(onPressed: policy.retry, child: Text(l.identityCallsRetry));
-            }
-            return Column(children: [
-              SwitchListTile(
-                title: Text(l.identityCallsDirect),
-                subtitle: Text(l.identityCallsDirectHint),
-                value: calls.direct,
-                onChanged: policy.busy ? null : (v) => policy.update(direct: v),
-              ),
-              SwitchListTile(
-                title: Text(l.identityCallsGroup),
-                subtitle: Text(l.identityCallsGroupHint),
-                value: calls.groups,
-                onChanged: policy.busy ? null : (v) => policy.update(groups: v),
-              ),
-              if (policy.failed) Text(l.identityCallsSaveFailed,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
-            ]);
-          },
+        if (defaults != null)
+          ExpansionTile(
+            leading: const Icon(Icons.phone_in_talk_outlined),
+            title: Text(l.spaceCallsTitle),
+            subtitle: Text(l.navCalls),
+            children: [controls(defaults)],
+          ),
+        ExpansionTile(
+          leading: const Icon(Icons.phone_callback_outlined),
+          title: Text(l.identityCallsTitle),
+          subtitle: defaults == null
+              ? null
+              : Text(ref.watch(activeIdentityProvider) ?? ''),
+          children: [controls(policy, personal: true)],
         ),
       ],
     );

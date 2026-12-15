@@ -1441,6 +1441,8 @@
   "cloudAttachmentFetchFailed": "Could not download the attachment",
   "settingsCatAccount": "Identities & account",
   "settingsCatAccountHint": "Switch, add, manage, anonymity",
+  "spaceCallsTitle": "Space defaults",
+  "identityCallsInherit": "Use space defaults",
   "identityCallsTitle": "Incoming calls for this identity",
   "identityCallsDirect": "Direct calls",
   "identityCallsDirectHint": "When off, incoming calls are declined.",

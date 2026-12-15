@@ -14,6 +14,7 @@ import '../domain/space_post.dart';
 import '../domain/chat.dart' show NotificationMuteMode;
 import '../routing/router.dart';
 import 'identity_scoped_prefs.dart';
+import 'hosted_calls.dart';
 import 'group_service_providers.dart' show groupServiceProvider;
 import 'messaging.dart';
 import 'providers.dart';
@@ -295,11 +296,54 @@ String? resolveNotificationPayload(Ref ref, String? payload) {
   return ref.read(opaqueNotificationPayloadsProvider).resolve(payload);
 }
 
+/// A tap can select an already unlocked member of this session only.
+/// Switching revokes all notification tokens, so capture the destination first.
+Future<String?> hostedNotificationRoute(Ref ref, String token) async {
+  try {
+    final tokens = ref.read(opaqueNotificationPayloadsProvider);
+    final owner = tokens.ownerOf(token);
+    final payload = tokens.resolve(token);
+    if (owner == null ||
+        payload == null ||
+        ref.read(sessionWorkIdentityProvider) == null) {
+      return null;
+    }
+    final session = ref.read(sessionProvider);
+    if (session == null) return null;
+    final host = ref
+        .read(hostedIdentitiesProvider)
+        .where((h) => !h.closed && h.id.hex == owner)
+        .singleOrNull;
+    if (host == null) return null;
+    final label = host.label;
+    final wire = session.messagingFor(label);
+    final store = session.storageFor(label);
+    if (wire == null ||
+        store == null ||
+        !identical(host.scope.read(messagingServiceProvider), wire) ||
+        !identical(host.scope.read(storageProvider), store)) {
+      return null;
+    }
+    await ref.read(appControllerProvider.notifier).switchIdentity(label);
+    if (!ref.mounted ||
+        !identical(ref.read(sessionProvider), session) ||
+        ref.read(activeIdentityProvider) != label ||
+        ref.read(sessionWorkIdentityProvider)?.hex != owner ||
+        !identical(ref.read(storageProvider), store) ||
+        !identical(ref.read(messagingServiceProvider), wire)) {
+      return null;
+    }
+    return notificationRouteForPayload(payload);
+  } catch (_) {
+    return null;
+  }
+}
+
 final notificationServiceProvider = Provider<NotificationService>((ref) {
   final svc = NotificationService();
   // Fire-and-forget init; show() is a no-op until it completes.
   svc.init(
-    onTap: (raw) {
+    onTap: (raw) async {
       // Even an expired opaque token should reveal the app; it must not
       // guess a conversation or answer a call.
       unawaited(showDesktopWindow());
@@ -309,7 +353,15 @@ final notificationServiceProvider = Provider<NotificationService>((ref) {
         // the fixed payload carries no permission to answer or switch identity.
         return;
       }
-      final route = notificationRouteForPayload(payload);
+      final owner = ref.read(opaqueNotificationPayloadsProvider).ownerOf(raw);
+      final route = owner == null
+          ? notificationRouteForPayload(payload)
+          : await hostedNotificationRoute(ref, raw!);
+      if (!ref.mounted ||
+          (owner != null &&
+              ref.read(sessionWorkIdentityProvider)?.hex != owner)) {
+        return;
+      }
       if (route != null) {
         // go() alone REPLACES the stack: the chat would open with no back
         // button (user-reported on desktop). Root the stack at home first,
@@ -320,6 +372,10 @@ final notificationServiceProvider = Provider<NotificationService>((ref) {
       }
     },
     onReply: (raw, text) {
+      // Only a deliberate tap can change the active identity.
+      if (ref.read(opaqueNotificationPayloadsProvider).ownerOf(raw) != null) {
+        return;
+      }
       // Teardown can still be waiting on the OS while the old identity is
       // visible. Only an admitted session can send or open a reply target.
       final active = ref.read(sessionWorkIdentityProvider)?.hex;

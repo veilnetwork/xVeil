@@ -21982,7 +21982,26 @@ class GroupService implements ArchiveGroups {
     NodeId groupId,
     NotificationMuteMode mode,
     DateTime? until,
-  ) async {
+  ) => _setNotificationPolicy(groupId, mode, until, shared: false);
+
+  // The workspace preference is local to this unlocked roster. Do not
+  // replicate it to the identity's other devices via the personal journal.
+  Future<void> setSpaceGroupNotificationDefault(
+    NodeId groupId,
+    NotificationMuteMode mode,
+    DateTime? until,
+  ) => _setNotificationPolicy(groupId, mode, until, shared: true);
+
+  Future<void> inheritGroupNotificationPolicy(NodeId id) =>
+      _serializedOn(_notificationPolicyTails, id.hex,
+          () => _storeGroupNotificationPolicy(id, 'inherit'));
+
+  Future<void> _setNotificationPolicy(
+    NodeId groupId,
+    NotificationMuteMode mode,
+    DateTime? until, {
+    required bool shared,
+  }) async {
     final clear = mode == NotificationMuteMode.all || until == null;
     final stored = clear
         ? ''
@@ -22017,6 +22036,17 @@ class GroupService implements ArchiveGroups {
             'localRemainingUs': left.inMicroseconds,
           });
         }
+      }
+      if (shared) {
+        if (_disposed) throw const DeviceSyncApplyDeferred();
+        final key = _defaultPolicyKey(groupId);
+        await _storage.putSetting(key, local);
+        _notificationDeadlines.remove(key);
+        if (!_disposed) {
+          if (deadline != null) _rememberNotificationDeadline(key, local, deadline);
+          changes.value++;
+        }
+        return;
       }
       await _storeGroupNotificationPolicy(groupId, local, deadline: deadline);
       // Never put a local boot marker or process timer on the wire.
@@ -22101,11 +22131,38 @@ class GroupService implements ArchiveGroups {
           () => _readGroupNotificationPolicy(groupId),
         );
 
+  String _defaultPolicyKey(NodeId id) => 'group.notification-default.v1:${id.hex}';
+
+  Future<NotificationMutePolicy> spaceGroupNotificationDefault(NodeId id) =>
+      _serializedOn(_notificationPolicyTails, id.hex,
+          () => _readGroupNotificationPolicy(id, shared: true));
+
+  Future<bool> inheritsGroupNotificationPolicy(NodeId id) =>
+      _serializedOn(_notificationPolicyTails, id.hex, () async {
+        if (_disposed) throw const DeviceSyncApplyDeferred();
+        final raw = await _storage.getSetting(_groupNotificationPolicyKey(id));
+        return raw == 'inherit' ||
+            (raw == null && await _storage.getSetting('group.muted:${id.hex}') != '1');
+      });
+
   Future<NotificationMutePolicy> _readGroupNotificationPolicy(
-    NodeId groupId,
-  ) async {
+    NodeId groupId, {
+    bool shared = false,
+  }) async {
     if (_disposed) return const NotificationMutePolicy.all();
-    final raw = await _storage.getSetting(_groupNotificationPolicyKey(groupId));
+    final key = shared ? _defaultPolicyKey(groupId) : groupId.hex;
+    final raw = await _storage.getSetting(
+      shared ? key : _groupNotificationPolicyKey(groupId),
+    );
+    if (!shared && (raw == 'inherit' || raw == null)) {
+      if (raw == null && await _storage.getSetting('group.muted:${groupId.hex}') == '1') {
+        return NotificationMutePolicy(
+          mode: NotificationMuteMode.none,
+          until: kMuteForever,
+        );
+      }
+      return _readGroupNotificationPolicy(groupId, shared: true);
+    }
     if (raw != null && raw.isNotEmpty) {
       try {
         final value = jsonDecode(raw);
@@ -22116,7 +22173,7 @@ class GroupService implements ArchiveGroups {
           );
           final expiry = value['until'] as int;
           final until = DateTime.fromMillisecondsSinceEpoch(expiry);
-          final previous = _notificationDeadlines[groupId.hex];
+          final previous = _notificationDeadlines[key];
           var deadline = previous?.stored == raw ? previous?.deadline : null;
           if (deadline == null &&
               mode != NotificationMuteMode.all &&
@@ -22131,7 +22188,7 @@ class GroupService implements ArchiveGroups {
                     _notificationElapsed() +
                     (left.isNegative ? Duration.zero : left);
                 if (!_disposed) {
-                  _rememberNotificationDeadline(groupId.hex, raw, deadline);
+                  _rememberNotificationDeadline(key, raw, deadline);
                 }
               }
             }
@@ -22149,12 +22206,6 @@ class GroupService implements ArchiveGroups {
         // Corrupt local preference fails open to normal notifications.
       }
       return const NotificationMutePolicy.all();
-    }
-    if ((await _storage.getSetting('group.muted:${groupId.hex}')) == '1') {
-      return NotificationMutePolicy(
-        mode: NotificationMuteMode.none,
-        until: kMuteForever,
-      );
     }
     return const NotificationMutePolicy.all();
   }

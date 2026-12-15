@@ -3606,6 +3606,12 @@ class AppL10nEs extends AppL10n {
   String get settingsCatAccountHint => 'Cambiar, añadir, gestionar, anonimato';
 
   @override
+  String get spaceCallsTitle => 'Valores del espacio';
+
+  @override
+  String get identityCallsInherit => 'Usar valores del espacio';
+
+  @override
   String get identityCallsTitle => 'Llamadas entrantes de esta identidad';
 
   @override
