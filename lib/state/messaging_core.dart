@@ -446,6 +446,18 @@ class MessagingService {
     if (!current() || _disposed) return;
     if (replyId != 0) {
       await _transport.sendReply(replyId, wire);
+    } else if (!_anonymous && body.startsWith(PairingChannel.prefix)) {
+      final transport = _transport;
+      if (PairingChannel.relayRetry(body) &&
+          transport is RelayRetryTransport &&
+          wire.length <= RelayRetryTransport.maxPayloadBytes) {
+        await (transport as RelayRetryTransport).sendRetryViaRelay(
+          destination,
+          wire,
+        );
+      } else {
+        await transport.send(destination, wire);
+      }
     } else if (wantReply) {
       // The receiver may be behind NAT and has no contact session yet. Use its
       // published rendezvous instead of probing for a direct alias, and carry

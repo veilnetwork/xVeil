@@ -11645,19 +11645,19 @@ abstract class AppL10n {
   /// No description provided for @devicesPairQrHint.
   ///
   /// In en, this message translates to:
-  /// **'Connect both devices to the same local network. On the new device, scan this QR code or paste the copied linking code. The approval request will appear here.'**
+  /// **'Scan this QR code or paste the pairing code on the new device. Use a shared local network or the internet.'**
   String get devicesPairQrHint;
 
   /// No description provided for @devicesPairLanUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'Could not open a temporary local network connection. Check the network or use the older-version method below.'**
+  /// **'Code unavailable. Reopen this screen or link manually.'**
   String get devicesPairLanUnavailable;
 
   /// No description provided for @devicesPairCannotReach.
   ///
   /// In en, this message translates to:
-  /// **'Could not link the devices. They may be on different networks, or a firewall may block the connection. Check the network and scan the QR code again.'**
+  /// **'Device unreachable. Check Veil or local network connectivity and scan the QR code again.'**
   String get devicesPairCannotReach;
 
   /// No description provided for @devicesPairQrExpires.
@@ -11675,13 +11675,13 @@ abstract class AppL10n {
   /// No description provided for @devicesPairCompare.
   ///
   /// In en, this message translates to:
-  /// **'Compare this code with the phone. If it matches, enter the recovery code and approve the device.'**
+  /// **'Compare the codes on both devices. If they match, approve the link.'**
   String get devicesPairCompare;
 
   /// No description provided for @devicesPairCodesMatch.
   ///
   /// In en, this message translates to:
-  /// **'The codes on the computer and phone match'**
+  /// **'The codes on both devices match'**
   String get devicesPairCodesMatch;
 
   /// No description provided for @devicesPairLegacy.
@@ -11705,19 +11705,19 @@ abstract class AppL10n {
   /// No description provided for @devicesPairScanHint.
   ///
   /// In en, this message translates to:
-  /// **'Connect both devices to the same local network. On the device you already use, open Add device. Scan its QR code or paste the copied linking code here.'**
+  /// **'On your other device open My devices → Link new device. Scan the QR code or paste the pairing code. Mobile data works too.'**
   String get devicesPairScanHint;
 
   /// No description provided for @devicesPairScan.
   ///
   /// In en, this message translates to:
-  /// **'Scan the computer QR code'**
+  /// **'Scan device QR code'**
   String get devicesPairScan;
 
   /// No description provided for @devicesPairWait.
   ///
   /// In en, this message translates to:
-  /// **'Request sent. Comparison code: {code}. Compare it with the computer and approve the device there.'**
+  /// **'Comparison code: {code}. Compare it on both devices and approve on the other device.'**
   String devicesPairWait(String code);
 
   /// No description provided for @devicesPhrase.

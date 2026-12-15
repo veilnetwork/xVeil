@@ -272,13 +272,14 @@ class DevicePairingLanClient {
     DevicePairingCode code, {
     required NodeId identity,
     required DeviceLinkInvite invite,
+    PairingChannel? channel,
   }) async {
     final request = jsonEncode({
       'k': 'request',
       'id': identity.hex,
       'invite': invite.toUri(),
     });
-    final raw = await exchange(code, request);
+    final raw = await exchange(code, request, channel: channel);
     final reply = jsonDecode(raw) as Map<String, dynamic>;
     final kind = reply['k'] as String;
     final value = reply['value'];
@@ -304,7 +305,24 @@ class DevicePairingLanClient {
     );
   }
 
-  static Future<String> exchange(DevicePairingCode code, String request) async {
+  static Future<String> exchange(
+    DevicePairingCode code,
+    String request, {
+    PairingChannel? channel,
+  }) async {
+    if (!code.supportsOverlay || channel == null) return _local(code, request);
+    if (code.hosts.isNotEmpty) {
+      try {
+        return await _local(code, request).timeout(const Duration(seconds: 3));
+      } catch (_) {
+        // A private address in the QR may belong to another LAN. Only an
+        // authenticated response counts. The source handles retries idempotently.
+      }
+    }
+    return channel.exchange(code, request);
+  }
+
+  static Future<String> _local(DevicePairingCode code, String request) async {
     final elapsed = startContinuousElapsedClock();
     final hosts = code.hosts.toSet();
     if (hosts.isEmpty || hosts.length > 6) {
@@ -393,4 +411,209 @@ class DevicePairingLanClient {
       }
     }
   }
+}
+
+typedef DevicePairingSend =
+    Future<void> Function(
+      NodeId destination,
+      String body, {
+      required int replyId,
+      required bool wantReply,
+      required bool Function() current,
+    });
+
+/// One encrypted QR exchange per session. The ticket stays off the wire.
+/// A single-use reply block is preferred. Without one, only a ticket-
+/// authenticated request can name the return address.
+final class PairingChannel {
+  PairingChannel(this._send);
+  final DevicePairingSend _send;
+  static const prefix = 'qr1:';
+  static bool relayRetry(String body) =>
+      body.startsWith('${prefix}Q') || body.startsWith('${prefix}R');
+  // Leave room for base64, AEAD and the wire envelope below 4096 bytes.
+  static const _part = 2200;
+
+  static final _ask = utf8.encode('xveil.device-pair.overlay.request.v1');
+  static List<int> _reply(Uint8List request) => [
+    ...utf8.encode('xveil.device-pair.overlay.response.v1'),
+    ...request.take(12),
+  ];
+  DevicePairingCode? _issuer;
+  Future<String> Function(String)? _handler;
+  Future<void> Function(Uint8List)? _answer;
+  Completer<String>? _waiting;
+  bool _closed = false;
+  bool _responding = false;
+
+  void Function() listen(
+    DevicePairingCode code,
+    Future<String> Function(String) handler,
+  ) {
+    if (_closed || !code.supportsOverlay || code.expired) {
+      throw StateError('inactive pairing');
+    }
+    _issuer = code;
+    _handler = handler;
+    return () {
+      if (!identical(_issuer, code)) return;
+      _issuer = null;
+      _handler = null;
+    };
+  }
+
+  Future<String> exchange(DevicePairingCode code, String request) async {
+    if (_closed || !code.supportsOverlay || _waiting != null) {
+      throw StateError('unavailable pairing');
+    }
+    final fields = jsonDecode(request) as Map<String, dynamic>;
+    // Before adoption only the identity has a published certificate. After
+    // restart, that address is our own: use the issuer's sibling inbox.
+    final destination = fields['k'] == 'request'
+        ? code.identity
+        : code.device.nodeId;
+    final elapsed = startContinuousElapsedClock();
+    final result = StringBuffer();
+    while (result.length <= _maxPacketBytes) {
+      final packet = await _seal(
+        code.ticket,
+        '${result.length}:$request',
+        _ask,
+      );
+      if (_closed ||
+          packet.length > _part ||
+          elapsed() >= const Duration(seconds: 30)) {
+        throw StateError('inactive pairing request');
+      }
+      final reply = await _roundTrip(code, destination, packet);
+      if (reply.isEmpty ||
+          reply.length > _part + 1 ||
+          result.length + reply.length - 1 > _maxPacketBytes ||
+          elapsed() >= const Duration(seconds: 30)) {
+        throw const FormatException('invalid pairing response');
+      }
+      result.write(reply.substring(1));
+      if (reply[0] == '0') return result.toString();
+      if (reply[0] != '1' || reply.length != _part + 1) {
+        throw const FormatException('invalid pairing segment');
+      }
+    }
+    throw const FormatException('oversized pairing response');
+  }
+
+  Future<String> _roundTrip(
+    DevicePairingCode code,
+    NodeId destination,
+    Uint8List packet,
+  ) async {
+    final waiting = Completer<String>();
+    _waiting = waiting;
+    bool current() =>
+        !_closed && identical(_waiting, waiting) && !waiting.isCompleted;
+    _answer = (bytes) async {
+      final reply = await _open(code.ticket, bytes, _reply(packet));
+      if (current()) waiting.complete(reply);
+    };
+    Future<void> send(String kind) async {
+      if (!current()) return;
+      try {
+        await _send(
+          destination,
+          '$prefix$kind${base64Url.encode(packet)}',
+          replyId: 0,
+          wantReply: true,
+          current: current,
+        );
+      } catch (error) {
+        if (kind == 'Q' && current()) waiting.completeError(error);
+      }
+    }
+
+    // A native send may complete even when the path silently drops it.
+    final retry = Timer(const Duration(seconds: 2), () => unawaited(send('Q')));
+    try {
+      unawaited(send('q'));
+      return await waiting.future.timeout(const Duration(seconds: 12));
+    } finally {
+      retry.cancel();
+      _waiting = null;
+      _answer = null;
+    }
+  }
+
+  Future<void> receive(String body, int replyId) async {
+    if (_closed || body.length > 3500) return;
+    try {
+      if (body.startsWith('${prefix}r') || body.startsWith('${prefix}R')) {
+        await _answer?.call(
+          base64Url.decode(body.substring(prefix.length + 1)),
+        );
+        return;
+      }
+      final code = _issuer;
+      final handler = _handler;
+      if (code == null ||
+          handler == null ||
+          _responding ||
+          !(body.startsWith('${prefix}q') || body.startsWith('${prefix}Q'))) {
+        return;
+      }
+      _responding = true;
+      bool current() => !_closed && identical(code, _issuer);
+      try {
+        final bytes = base64Url.decode(body.substring(prefix.length + 1));
+        final clear = await _open(code.ticket, bytes, _ask);
+        if (!current()) return;
+        final split = clear.indexOf(':');
+        final offset = int.parse(clear.substring(0, split));
+        if (offset < 0 || offset > _maxPacketBytes || offset % _part != 0) {
+          return;
+        }
+        final request = clear.substring(split + 1);
+        final fields = jsonDecode(request) as Map<String, dynamic>;
+        final joining = fields['k'] == 'request';
+        if (joining && code.expired) return;
+        final requester = NodeId.fromHex(
+          fields[joining ? 'id' : 'device'] as String,
+        );
+        final response = await handler(request);
+        // Tokens are ASCII URIs. The approved token stays fixed while the
+        // target pulls consecutive slices, each bound to its fresh nonce.
+        if (offset >= response.length || response.length > _maxPacketBytes) {
+          return;
+        }
+        final more = response.length > offset + _part;
+        final part = more
+            ? '1${response.substring(offset, offset + _part)}'
+            : '0${response.substring(offset)}';
+        final packet = await _seal(code.ticket, part, _reply(bytes));
+        if (!current() || packet.length > _maxPacketBytes) return;
+        await _send(
+          requester,
+          '$prefix${relayRetry(body) ? 'R' : 'r'}${base64Url.encode(packet)}',
+          replyId: replyId,
+          wantReply: false,
+          current: current,
+        ).timeout(const Duration(seconds: 10));
+      } finally {
+        _responding = false;
+      }
+    } catch (_) {
+      // Invalid, unsolicited and stale frames cannot advance the ceremony.
+    }
+  }
+
+  void close() {
+    _closed = true;
+    _issuer = null;
+    _handler = null;
+    final pending = _waiting;
+    if (_answer != null && pending != null && !pending.isCompleted) {
+      pending.completeError(const OnlinePairingClosed());
+    }
+  }
+}
+
+final class OnlinePairingClosed implements Exception {
+  const OnlinePairingClosed();
 }

@@ -1625,7 +1625,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
   DevicePairingCode? _pairCode;
   DevicePairingLanServer? _pairServer;
   bool _pairUnavailable = false;
-  bool _pairLanDenied = false;
+  void Function()? _stopListening;
   Timer? _pairExpiry;
   Timer? _readyTimeout;
   void Function()? _closeOnlineOffer;
@@ -1647,52 +1647,57 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
       if (mounted) setState(() => _pairUnavailable = true);
       return;
     }
+    final channel = ref
+        .read(messagingServiceProvider)
+        .devicePairingOverlay
+        .pairing;
+    var code = DevicePairingCode.fresh(
+      device,
+      widget.stack.myInvite,
+      hosts: const [],
+      port: 0,
+      supportsOverlay: true,
+      wallClock: ref.read(applicationWallClockProvider),
+    );
     try {
       final hosts = await localPairingAddresses();
-      if (hosts.isEmpty) {
-        if (mounted) setState(() => _pairUnavailable = true);
-        return;
+      if (!mounted) return;
+      if (hosts.isNotEmpty) {
+        final server = await DevicePairingLanServer.start(
+          code.ticket,
+          _onPairRequest,
+          bindAddresses: hosts.map(InternetAddress.new).toList(),
+        );
+        if (!mounted) {
+          await server.close();
+          return;
+        }
+        _pairServer = server;
+        code = code.atEndpoint(hosts: server.boundHosts, port: server.port);
       }
-      final provisional = DevicePairingCode.fresh(
-        device,
-        widget.stack.myInvite,
-        hosts: hosts,
-        port: 1,
-        wallClock: ref.read(applicationWallClockProvider),
-      );
-      final server = await DevicePairingLanServer.start(
-        provisional.ticket,
-        _onLanRequest,
-        bindAddresses: hosts.map(InternetAddress.new).toList(),
-      );
-      if (!mounted) {
-        await server.close();
+    } catch (_) {
+      // No private interface or permission is needed for the Veil route.
+    }
+    if (!mounted) return;
+    try {
+      _stopListening = channel.listen(code, _onPairRequest);
+    } catch (_) {
+      if (_pairServer == null) {
+        setState(() => _pairUnavailable = true);
         return;
-      }
-      _pairServer = server;
-      _pairExpiry = Timer(DevicePairingCode.lifetime, () {
-        if (!mounted || _candidateIdentity != null) return;
-        unawaited(server.close());
-        _pairServer = null;
-        setState(() {
-          _pairCode = null;
-          _pairUnavailable = true;
-        });
-      });
-      setState(
-        () => _pairCode = provisional.atEndpoint(
-          hosts: server.boundHosts,
-          port: server.port,
-        ),
-      );
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _pairUnavailable = true;
-          _pairLanDenied = isPairingLanAccessDenied(error);
-        });
       }
     }
+    _pairExpiry = Timer(DevicePairingCode.lifetime, () {
+      if (!mounted || _candidateIdentity != null) return;
+      _stopListening?.call();
+      unawaited(_pairServer?.close());
+      _pairServer = null;
+      setState(() {
+        _pairCode = null;
+        _pairUnavailable = true;
+      });
+    });
+    setState(() => _pairCode = code);
   }
 
   String? get _safetyCode {
@@ -1702,7 +1707,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
     return devicePairingSafetyCode(code.ticket, device);
   }
 
-  Future<String> _onLanRequest(String raw) async {
+  Future<String> _onPairRequest(String raw) async {
     final code = _pairCode;
     if (!mounted || code == null) return jsonEncode({'k': 'closed'});
     try {
@@ -1769,6 +1774,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
 
   @override
   void dispose() {
+    _stopListening?.call();
     _pairExpiry?.cancel();
     _readyTimeout?.cancel();
     _closeOnlineOffer?.call();
@@ -2040,11 +2046,7 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
                   copiedMessage: l.devicesTokenCopiedClears,
                 ),
               ] else if (_pairUnavailable && _candidateIdentity == null) ...[
-                Text(
-                  _pairLanDenied
-                      ? l.devicesPairLanDenied
-                      : l.devicesPairLanUnavailable,
-                ),
+                Text(l.devicesPairLanUnavailable),
               ] else if (_candidateIdentity == null) ...[
                 const Center(child: CircularProgressIndicator()),
               ],
@@ -2220,6 +2222,12 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
   Timer? _pairTroubleTimer;
   void Function()? _cancelOnlineRequest;
   String? _pairRequesterId;
+  // The target sheet closes before the node restarts. Resolve the new
+  // session on each ready attempt instead of retaining the retired transport.
+  late final _scope = ProviderScope.containerOf(context, listen: false);
+  PairingChannel? _channel(DevicePairingCode code) => code.supportsOverlay
+      ? _scope.read(messagingServiceProvider).devicePairingOverlay.pairing
+      : null;
   bool _requestSending = false;
   String? _pairSafetyCode;
 
@@ -2302,11 +2310,14 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
 
   void _armPairTrouble(DevicePairingCode code) {
     _pairTroubleTimer?.cancel();
-    _pairTroubleTimer = Timer(const Duration(seconds: 20), () {
-      if (mounted && _pairCode == code && _pending == null) {
-        _endPairingWithError(AppL10n.of(context).devicesPairCannotReach);
-      }
-    });
+    _pairTroubleTimer = Timer(
+      Duration(seconds: code.supportsOverlay ? 55 : 20),
+      () {
+        if (mounted && _pairCode == code && _pending == null) {
+          _endPairingWithError(AppL10n.of(context).devicesPairCannotReach);
+        }
+      },
+    );
   }
 
   void _endPairingWithError(String message) {
@@ -2330,6 +2341,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
     try {
       final reply = await DevicePairingLanClient.requestLink(
         code,
+        channel: _channel(code),
         identity: NodeId.fromHex(requester),
         invite: DeviceLinkInvite(device: device, supportsOnlineFreshness: true),
       );
@@ -2354,7 +2366,10 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
         _endPairingWithError(AppL10n.of(context).devicesInvalidToken);
       }
     } catch (error) {
-      if (mounted && _pairCode == code && isPairingLanAccessDenied(error)) {
+      if (!code.supportsOverlay &&
+          mounted &&
+          _pairCode == code &&
+          isPairingLanAccessDenied(error)) {
         _endPairingWithError(AppL10n.of(context).devicesPairLanDenied);
       }
     } finally {
@@ -2374,7 +2389,11 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
     });
     for (var attempt = 0; attempt < 3; attempt++) {
       try {
-        final reply = await DevicePairingLanClient.exchange(code, ready);
+        final reply = await DevicePairingLanClient.exchange(
+          code,
+          ready,
+          channel: _channel(code),
+        );
         if ((jsonDecode(reply) as Map<String, dynamic>)['k'] == 'ack') return;
       } catch (_) {
         // The source also has a manual send button if the reply was lost.
@@ -2394,6 +2413,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
       await DevicePairingLanClient.exchange(
         code,
         jsonEncode({'k': 'failed', 'id': requesterId, 'device': myDevice.hex}),
+        channel: _channel(code),
       );
     } catch (_) {
       // The source also has a bounded timeout for a lost LAN response.
@@ -2405,8 +2425,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
     final raw = _token.text.trim();
     if (raw.startsWith(DevicePairingCode.scheme)) {
       // The same setup code can arrive from the camera or an explicit paste,
-      // including on computers without a camera. Keep the LAN-only ceremony
-      // and its source confirmation rather than parsing this as a legacy token.
+      // including on computers without a camera. Keep source confirmation.
       await _joinByQr(raw);
       return;
     }

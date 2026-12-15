@@ -36,7 +36,7 @@ Future<bool> signalPairingReadyAfterRestart({
 }
 
 /// One QR from the existing device. Recovery material and identity snapshots
-/// never enter the QR; its random key encrypts a short-lived LAN exchange.
+/// never enter the QR; its random key encrypts a short-lived exchange over LAN or Veil.
 class DevicePairingCode {
   DevicePairingCode({
     required this.device,
@@ -45,7 +45,8 @@ class DevicePairingCode {
     required this.expiresAt,
     required this.hosts,
     required this.port,
-  }) : requiresLiveProof = false,
+  }) : supportsOverlay = false,
+       requiresLiveProof = false,
        _elapsed = null;
 
   DevicePairingCode._(
@@ -57,6 +58,7 @@ class DevicePairingCode {
     required this.hosts,
     required this.port,
     required this.requiresLiveProof,
+    required this.supportsOverlay,
   });
 
   static const scheme = 'veil:pair?';
@@ -69,6 +71,7 @@ class DevicePairingCode {
   final List<String> hosts;
   final int port;
   final bool requiresLiveProof;
+  final bool supportsOverlay;
   final Duration Function()? _elapsed;
 
   factory DevicePairingCode.fresh(
@@ -76,6 +79,7 @@ class DevicePairingCode {
     BootstrapInvite source, {
     required List<String> hosts,
     required int port,
+    bool supportsOverlay = false,
     DateTime Function()? wallClock,
     Duration Function()? elapsedClock,
   }) {
@@ -95,6 +99,7 @@ class DevicePairingCode {
       hosts: List.unmodifiable(hosts),
       port: port,
       requiresLiveProof: true,
+      supportsOverlay: supportsOverlay,
     );
   }
 
@@ -110,6 +115,7 @@ class DevicePairingCode {
     hosts: List.unmodifiable(hosts),
     port: port,
     requiresLiveProof: requiresLiveProof,
+    supportsOverlay: supportsOverlay,
   );
 
   // Only the issuer can age a v2 QR. A receiver must challenge the issuer.
@@ -123,7 +129,7 @@ class DevicePairingCode {
       'd=${base64Url.encode(utf8.encode(device.toUri()))}&'
       's=${base64Url.encode(utf8.encode(source.toUri()))}&'
       't=$ticket&e=$expiresAt&p=$port&h=${hosts.join(',')}'
-      '${requiresLiveProof ? '&v=2' : ''}';
+      '${requiresLiveProof ? '&v=2' : ''}${supportsOverlay ? '&o=1' : ''}';
 
   static DevicePairingCode parse(String text) {
     if (text.length > 2953 || !text.startsWith(scheme)) {
@@ -152,13 +158,13 @@ class DevicePairingCode {
       throw const FormatException('invalid pairing expiry');
     }
     final port = int.tryParse(params['p'] ?? '');
-    if (port == null || port < 1 || port > 65535) {
+    final overlay = live && params['o'] == '1';
+    final remoteOnly = overlay && port == 0 && params['h'] == '';
+    if (port == null || (!remoteOnly && port < 1) || port > 65535) {
       throw const FormatException('invalid pairing port');
     }
-    final hosts = (params['h'] ?? '').split(',');
-    if (hosts.isEmpty ||
-        hosts.length > 6 ||
-        hosts.any((host) => !_privateIpv4(host))) {
+    final hosts = remoteOnly ? <String>[] : (params['h'] ?? '').split(',');
+    if (hosts.length > 6 || hosts.any((host) => !_privateIpv4(host))) {
       throw const FormatException('invalid pairing hosts');
     }
     final device = BootstrapInvite.parse(
@@ -176,6 +182,7 @@ class DevicePairingCode {
       hosts: List.unmodifiable(hosts),
       port: port,
       requiresLiveProof: live,
+      supportsOverlay: overlay,
     );
   }
 

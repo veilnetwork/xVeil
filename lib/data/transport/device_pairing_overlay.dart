@@ -10,18 +10,11 @@ import '../../core/continuous_elapsed_clock.dart';
 import '../../core/ids.dart';
 import '../../crypto/blake3.dart';
 import '../../domain/device_link.dart';
+import 'device_pairing_lan.dart';
+export 'device_pairing_lan.dart' show DevicePairingSend, PairingChannel;
 
 typedef DevicePairingSign =
     Future<({Uint8List publicKey, Uint8List signature})> Function(Uint8List);
-typedef DevicePairingSend =
-    Future<void> Function(
-      NodeId destination,
-      String body, {
-      required int replyId,
-      required bool wantReply,
-      required bool Function() current,
-    });
-
 final _hex = RegExp(r'^[0-9a-f]{64}$');
 
 /// Authorization to accept exactly the token confirmed by the issuing device.
@@ -61,6 +54,7 @@ final class DevicePairingOverlay {
   final Duration Function() Function() _startElapsed;
   final Duration requestTimeout;
   final Duration retryInterval;
+  late final pairing = PairingChannel(_send);
   _IssuedOffer? _issued;
   _PendingRequest? _pending;
   bool _closed = false;
@@ -168,7 +162,12 @@ final class DevicePairingOverlay {
   }
 
   Future<void> receive(String body, {required int replyId}) async {
-    if (_closed || (_issued == null && _pending == null)) return;
+    if (_closed) return;
+    if (body.startsWith(PairingChannel.prefix)) {
+      await pairing.receive(body, replyId);
+      return;
+    }
+    if (_issued == null && _pending == null) return;
     final decoded = _FreshnessFrame.parse(body);
     if (decoded == null) return;
     final (frame, signature) = decoded;
@@ -238,6 +237,7 @@ final class DevicePairingOverlay {
 
   void close() {
     _closed = true;
+    pairing.close();
     _issued = null;
     final pending = _pending;
     _pending = null;

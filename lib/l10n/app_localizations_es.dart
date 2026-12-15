@@ -6703,15 +6703,15 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get devicesPairQrHint =>
-      'Conecta ambos dispositivos a la misma red local. En el dispositivo nuevo, escanea este código QR o pega el código de vinculación copiado. La solicitud de aprobación aparecerá aquí.';
+      'Escanea este QR o pega el código en el dispositivo nuevo. Usa una red local común o Internet.';
 
   @override
   String get devicesPairLanUnavailable =>
-      'No se pudo abrir una conexión temporal en la red local. Comprueba la red o usa el método para versiones anteriores.';
+      'Código no disponible. Vuelve a abrir esta pantalla o vincula los dispositivos manualmente.';
 
   @override
   String get devicesPairCannotReach =>
-      'No se pudieron vincular los dispositivos. Puede que estén en redes distintas o que el cortafuegos bloquee la conexión. Comprueba la red y vuelve a escanear el código QR.';
+      'El dispositivo no responde. Comprueba la conexión a Veil o a la red local y vuelve a escanear el QR.';
 
   @override
   String get devicesPairQrExpires =>
@@ -6724,11 +6724,11 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get devicesPairCompare =>
-      'Compara el código con el teléfono. Si coincide, introduce el código de recuperación y aprueba el dispositivo.';
+      'Compara los códigos de ambos dispositivos. Si coinciden, confirma la vinculación.';
 
   @override
   String get devicesPairCodesMatch =>
-      'Los códigos del ordenador y del teléfono coinciden';
+      'Los códigos de ambos dispositivos coinciden';
 
   @override
   String get devicesPairLegacy => 'Vincular manualmente';
@@ -6743,14 +6743,14 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get devicesPairScanHint =>
-      'Conecta ambos dispositivos a la misma red local. En el dispositivo que ya utilizas, abre Añadir dispositivo. Escanea su código QR o pega aquí el código de vinculación copiado.';
+      'En el otro dispositivo abre Mis dispositivos → Vincular nuevo dispositivo. Escanea el QR o pega el código. También puedes usar datos móviles.';
 
   @override
-  String get devicesPairScan => 'Escanear el código QR del ordenador';
+  String get devicesPairScan => 'Escanear QR del dispositivo';
 
   @override
   String devicesPairWait(String code) {
-    return 'Solicitud enviada. Código de comparación: $code. Compáralo con el ordenador y aprueba el dispositivo allí.';
+    return 'Código de verificación: $code. Compáralo en ambos dispositivos y confirma en el otro.';
   }
 
   @override

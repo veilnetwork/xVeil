@@ -6632,15 +6632,15 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get devicesPairQrHint =>
-      'Connect both devices to the same local network. On the new device, scan this QR code or paste the copied linking code. The approval request will appear here.';
+      'Scan this QR code or paste the pairing code on the new device. Use a shared local network or the internet.';
 
   @override
   String get devicesPairLanUnavailable =>
-      'Could not open a temporary local network connection. Check the network or use the older-version method below.';
+      'Code unavailable. Reopen this screen or link manually.';
 
   @override
   String get devicesPairCannotReach =>
-      'Could not link the devices. They may be on different networks, or a firewall may block the connection. Check the network and scan the QR code again.';
+      'Device unreachable. Check Veil or local network connectivity and scan the QR code again.';
 
   @override
   String get devicesPairQrExpires =>
@@ -6653,11 +6653,10 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get devicesPairCompare =>
-      'Compare this code with the phone. If it matches, enter the recovery code and approve the device.';
+      'Compare the codes on both devices. If they match, approve the link.';
 
   @override
-  String get devicesPairCodesMatch =>
-      'The codes on the computer and phone match';
+  String get devicesPairCodesMatch => 'The codes on both devices match';
 
   @override
   String get devicesPairLegacy => 'Link manually';
@@ -6671,14 +6670,14 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get devicesPairScanHint =>
-      'Connect both devices to the same local network. On the device you already use, open Add device. Scan its QR code or paste the copied linking code here.';
+      'On your other device open My devices → Link new device. Scan the QR code or paste the pairing code. Mobile data works too.';
 
   @override
-  String get devicesPairScan => 'Scan the computer QR code';
+  String get devicesPairScan => 'Scan device QR code';
 
   @override
   String devicesPairWait(String code) {
-    return 'Request sent. Comparison code: $code. Compare it with the computer and approve the device there.';
+    return 'Comparison code: $code. Compare it on both devices and approve on the other device.';
   }
 
   @override
