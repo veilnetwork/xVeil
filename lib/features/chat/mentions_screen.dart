@@ -1,7 +1,8 @@
 import '../home/identity_title.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
+import '../home/identity_rows.dart';
+import '../../state/hosted_calls.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/ids.dart';
@@ -290,17 +291,50 @@ final mentionInboxProvider = FutureProvider.autoDispose<List<MentionInboxEntry>>
   return sortMentionInboxEntriesNewestFirst(entries);
 });
 
-class MentionsScreen extends ConsumerWidget {
-  const MentionsScreen({super.key});
+final _hostMentions = StreamProvider.autoDispose
+    .family<AsyncValue<List<MentionInboxEntry>>, HostedIdentity>(
+      (ref, host) => hostedUpdates(ref, host, mentionInboxProvider),
+    );
 
+class MentionsScreen extends ConsumerStatefulWidget {
+  const MentionsScreen({super.key});
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MentionsScreen> createState() => _MentionsState();
+}
+
+class _MentionsState extends ConsumerState<MentionsScreen> {
+  String? _filter;
+  @override
+  Widget build(BuildContext context) {
     final l = AppL10n.of(context);
-    final mentions = ref.watch(mentionInboxProvider);
+    final sources = {
+      for (final owner in sectionOwners(ref, _filter))
+        owner: owner.host == null
+            ? ref.watch(mentionInboxProvider)
+            : ref.watch(_hostMentions(owner.host!)).asData?.value ??
+                  const AsyncLoading<List<MentionInboxEntry>>(),
+    };
+    final rows = [
+      for (final source in sources.entries)
+        for (final entry
+            in source.value.asData?.value ?? const <MentionInboxEntry>[])
+          (source.key, entry),
+    ]..sort((a, b) => b.$2.timestampMs.compareTo(a.$2.timestampMs));
+    final AsyncValue<List<(Owner, MentionInboxEntry)>> mentions =
+        rows.isEmpty && sources.values.any((v) => v.isLoading)
+        ? const AsyncLoading()
+        : rows.isEmpty && sources.values.any((v) => v.hasError)
+        ? AsyncError(StateError('mentions'), StackTrace.current)
+        : AsyncData(rows);
     return Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
-        title: IdentityTitle(l.mentionsTitle, section: 'mentions'),
+        title: IdentityTitle(
+          l.mentionsTitle,
+          section: 'mentions',
+          filter: _filter,
+          onFilter: (v) => setState(() => _filter = v),
+        ),
       ),
       body: mentions.when(
         loading: () => const Center(child: CircularProgressIndicator()),
@@ -325,10 +359,17 @@ class MentionsScreen extends ConsumerWidget {
                 key: const ValueKey('mentions-list'),
                 itemCount: entries.length,
                 separatorBuilder: (_, _) => const Divider(height: 1),
-                itemBuilder: (context, index) => _MentionTile(
-                  entry: entries[index],
-                  onTap: () => context.push(entries[index].route),
-                ),
+                itemBuilder: (context, index) {
+                  final (owner, entry) = entries[index];
+                  return ownedWidget(
+                    owner,
+                    _MentionTile(
+                      entry: entry,
+                      label: owner.label,
+                      onTap: () => openOwnedRoute(ref, owner, entry.route),
+                    ),
+                  );
+                },
               ),
       ),
     );
@@ -336,7 +377,8 @@ class MentionsScreen extends ConsumerWidget {
 }
 
 class _MentionTile extends ConsumerWidget {
-  const _MentionTile({required this.entry, required this.onTap});
+  final String? label;
+  const _MentionTile({this.label, required this.entry, required this.onTap});
 
   final MentionInboxEntry entry;
   final VoidCallback onTap;
@@ -362,7 +404,7 @@ class _MentionTile extends ConsumerWidget {
     return ListTile(
       key: ValueKey('mention-${entry.id}'),
       leading: CircleAvatar(child: Icon(_icon, size: 20)),
-      title: Text('$author · ${entry.contextName}'),
+      title: Text([author, entry.contextName, ?label].join(' · ')),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

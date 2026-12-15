@@ -7,7 +7,8 @@
 import '../home/identity_title.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
+import '../home/identity_rows.dart';
+import '../../data/storage/storage.dart';
 
 import '../../core/format.dart';
 import '../../core/ids.dart';
@@ -25,22 +26,45 @@ class CallLogScreen extends ConsumerStatefulWidget {
 }
 
 class _CallLogScreenState extends ConsumerState<CallLogScreen> {
+  String? _filter;
+
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
-    final store = ref.watch(callLogStoreProvider);
+    final sources = <(Owner, CallLogStore, Storage)>[
+      for (final owner in sectionOwners(ref, _filter))
+        (
+          owner,
+          owner.host?.scope.read(callLogStoreProvider) ??
+              ref.watch(callLogStoreProvider),
+          owner.host?.scope.read(storageProvider) ?? ref.watch(storageProvider),
+        ),
+    ];
     return Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
-        title: IdentityTitle(l.navCalls, section: 'calls'),
+        title: IdentityTitle(
+          l.navCalls,
+          section: 'calls',
+          filter: _filter,
+          onFilter: (v) => setState(() => _filter = v),
+        ),
       ),
-      body: ValueListenableBuilder<int>(
-        // FutureBuilder retains old data while its replacement is loading.
-        // A different identity must start with a fresh private projection.
-        key: ObjectKey(store),
-        valueListenable: store.changes,
-        builder: (context, _, _) => FutureBuilder<List<_Row>>(
-          future: _load(ref, store),
+      body: ListenableBuilder(
+        listenable: Listenable.merge([
+          for (final source in sources) source.$2.changes,
+        ]),
+        builder: (context, _) => FutureBuilder<List<_Row>>(
+          key: ObjectKey(sources),
+          future:
+              Future.wait([
+                for (final (owner, store, storage) in sources)
+                  _load(owner, storage, store),
+              ]).then(
+                (lists) =>
+                    lists.expand((rows) => rows).toList()
+                      ..sort((a, b) => b.entry.atMs.compareTo(a.entry.atMs)),
+              ),
           builder: (context, snap) {
             if (snap.hasError) {
               return Center(
@@ -93,10 +117,14 @@ class _CallLogScreenState extends ConsumerState<CallLogScreen> {
     );
   }
 
-  Future<List<_Row>> _load(WidgetRef ref, CallLogStore store) async {
+  Future<List<_Row>> _load(
+    Owner owner,
+    Storage storage,
+    CallLogStore store,
+  ) async {
     // Capture both halves before yielding: a late old journal read must not
     // look up its peers in the newly selected identity's storage.
-    final storage = ref.read(storageProvider);
+
     final entries = await store.list();
     final rows = <_Row>[];
     for (final e in entries) {
@@ -109,7 +137,7 @@ class _CallLogScreenState extends ConsumerState<CallLogScreen> {
       } catch (_) {
         // malformed peer hex in a synced row — keep the raw prefix
       }
-      rows.add(_Row(e, label));
+      rows.add(_Row(e, label, owner));
     }
     return rows;
   }
@@ -135,7 +163,7 @@ class _CallLogScreenState extends ConsumerState<CallLogScreen> {
     return ListTile(
       leading: Icon(icon, color: tint),
       title: Text(r.label, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(subtitle),
+      subtitle: Text([?r.owner.label, subtitle].join(" · ")),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -150,7 +178,7 @@ class _CallLogScreenState extends ConsumerState<CallLogScreen> {
           ),
         ],
       ),
-      onTap: () => context.push('/chat/${e.peerHex}'),
+      onTap: () => openOwnedRoute(ref, r.owner, '/chat/${e.peerHex}'),
     );
   }
 
@@ -161,7 +189,8 @@ class _CallLogScreenState extends ConsumerState<CallLogScreen> {
 }
 
 class _Row {
-  const _Row(this.entry, this.label);
+  const _Row(this.entry, this.label, this.owner);
+  final Owner owner;
   final CallLogEntry entry;
   final String label;
 }

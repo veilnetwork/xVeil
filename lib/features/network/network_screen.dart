@@ -1,4 +1,5 @@
-import '../home/identity_title.dart';
+import '../home/identity_rows.dart';
+
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -41,7 +42,8 @@ class _LocalIpcFailureCard extends ConsumerStatefulWidget {
   const _LocalIpcFailureCard({required this.failures});
   final Map<LocalIpcLane, int?> failures;
   @override
-  ConsumerState<_LocalIpcFailureCard> createState() => _LocalIpcFailureCardState();
+  ConsumerState<_LocalIpcFailureCard> createState() =>
+      _LocalIpcFailureCardState();
 }
 
 class _LocalIpcFailureCardState extends ConsumerState<_LocalIpcFailureCard> {
@@ -77,9 +79,12 @@ class _LocalIpcFailureCardState extends ConsumerState<_LocalIpcFailureCard> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(widget.failures.values.every((reason) => reason == 9)
-                ? l.localIpcCapacity : l.localIpcFailureTitle,
-                style: Theme.of(context).textTheme.titleMedium),
+            Text(
+              widget.failures.values.every((reason) => reason == 9)
+                  ? l.localIpcCapacity
+                  : l.localIpcFailureTitle,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
             if (widget.failures.values.any((reason) => reason != 9))
               Text(l.localIpcFailureDetail),
             for (final entry in widget.failures.entries)
@@ -102,8 +107,14 @@ class _LocalIpcFailureCardState extends ConsumerState<_LocalIpcFailureCard> {
         title: Text(l.localIpcRecover),
         content: Text(l.localIpcRecoverConfirm),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(l.actionCancel)),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(l.localIpcRecover)),
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l.actionCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l.localIpcRecover),
+          ),
         ],
       ),
     );
@@ -119,9 +130,9 @@ class _LocalIpcFailureCardState extends ConsumerState<_LocalIpcFailureCard> {
       if (mounted) {
         setState(() => _busy = false);
         if (!ok) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(l.localIpcRecoveryFailed)),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(l.localIpcRecoveryFailed)));
         }
       }
     }
@@ -156,6 +167,42 @@ class NetworkScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l = AppL10n.of(context);
+    return IdentityOverview(
+      title: l.networkTitle,
+      section: 'network',
+      detail: (title, _) =>
+          Consumer(builder: (context, ref, _) => _detail(context, ref, title)),
+      overview: (owners, open) => ListView(
+        children: [
+          for (final owner in owners)
+            ownedWidget(
+              owner,
+              Consumer(
+                builder: (context, ref, _) {
+                  final count = ref.watch(sessionCountProvider);
+                  return ListTile(
+                    leading: const Icon(Icons.hub_outlined),
+                    title: Text(owner.label!),
+                    subtitle: Text(
+                      count.when(
+                        data: l.networkPeers,
+                        loading: () => l.networkStatusConnecting,
+                        error: (_, _) => l.networkStatusError,
+                      ),
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => open(owner, null),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _detail(BuildContext context, WidgetRef ref, Widget title) {
     final l = AppL10n.of(context);
     final status = ref.watch(nodeStatusProvider);
     // Non-blocking notice when the node can't come up / reach the network — so
@@ -201,10 +248,11 @@ class NetworkScreen extends ConsumerWidget {
       }
     });
     final peers = ref.watch(sessionCountProvider).asData?.value;
-    final ipcFailures = ref.watch(localIpcFailuresProvider).asData?.value ?? const <LocalIpcLane, int?>{};
+    final ipcFailures =
+        ref.watch(localIpcFailuresProvider).asData?.value ??
+        const <LocalIpcLane, int?>{};
     final delegation = ref.watch(deviceDelegationHealthProvider).state;
-    final timeUnavailable =
-        delegation == DeviceDelegationState.timeUnavailable;
+    final timeUnavailable = delegation == DeviceDelegationState.timeUnavailable;
     final showDelegationWarning =
         delegation == DeviceDelegationState.expired ||
         delegation == DeviceDelegationState.notYetValid ||
@@ -224,10 +272,7 @@ class NetworkScreen extends ConsumerWidget {
     final materialUnavailable =
         status.asData?.value.identityMaterialUnavailable == true;
     return Scaffold(
-      appBar: AppBar(
-        leading: const RootedBackButton(),
-        title: IdentityTitle(l.networkTitle, section: 'network'),
-      ),
+      appBar: AppBar(leading: const RootedBackButton(), title: title),
       body: ListView(
         children: [
           if (ipcFailures.isNotEmpty)
@@ -242,22 +287,26 @@ class NetworkScreen extends ConsumerWidget {
                 color: Theme.of(context).colorScheme.errorContainer,
                 child: ListTile(
                   leading: const Icon(Icons.warning_amber_rounded),
-                  title: Text(delegation == DeviceDelegationState.expired
-                      ? l.deviceDelegationExpiredHeadline
-                      : delegation == DeviceDelegationState.notYetValid
-                      ? l.deviceDelegationNotYetValidHeadline
-                      : timeUnavailable
-                      ? l.deviceDelegationTimeUnavailableHeadline
-                      : l.deviceDelegationUnavailableHeadline),
-                  subtitle: Text(delegation == DeviceDelegationState.expired
-                      ? l.deviceDelegationExpiredDetail
-                      : delegation == DeviceDelegationState.notYetValid
-                      ? l.deviceDelegationNotYetValidDetail
-                      : timeUnavailable
-                      ? l.deviceDelegationTimeUnavailableDetail
-                      : materialUnavailable
-                      ? l.identityMaterialUnavailableDetail
-                      : l.deviceDelegationUnavailableDetail),
+                  title: Text(
+                    delegation == DeviceDelegationState.expired
+                        ? l.deviceDelegationExpiredHeadline
+                        : delegation == DeviceDelegationState.notYetValid
+                        ? l.deviceDelegationNotYetValidHeadline
+                        : timeUnavailable
+                        ? l.deviceDelegationTimeUnavailableHeadline
+                        : l.deviceDelegationUnavailableHeadline,
+                  ),
+                  subtitle: Text(
+                    delegation == DeviceDelegationState.expired
+                        ? l.deviceDelegationExpiredDetail
+                        : delegation == DeviceDelegationState.notYetValid
+                        ? l.deviceDelegationNotYetValidDetail
+                        : timeUnavailable
+                        ? l.deviceDelegationTimeUnavailableDetail
+                        : materialUnavailable
+                        ? l.identityMaterialUnavailableDetail
+                        : l.deviceDelegationUnavailableDetail,
+                  ),
                   trailing: renewDelegation != null
                       ? TextButton(
                           onPressed: renewDelegation,
@@ -267,7 +316,8 @@ class NetworkScreen extends ConsumerWidget {
                             delegation == DeviceDelegationState.notYetValid
                       ? null
                       : const Icon(Icons.chevron_right),
-                  onTap: renewDelegation ??
+                  onTap:
+                      renewDelegation ??
                       (materialUnavailable ||
                               delegation == DeviceDelegationState.notYetValid
                           ? null
@@ -277,8 +327,7 @@ class NetworkScreen extends ConsumerWidget {
             ),
           if (!showDelegationWarning || (peers ?? 0) > 0)
             status.when(
-              loading: () =>
-                  const _StatusCard(phase: NodePhase.starting),
+              loading: () => const _StatusCard(phase: NodePhase.starting),
               error: (e, _) => _StatusCard(
                 phase: NodePhase.error,
                 message: shownCause(e, kind: 'node'),
@@ -359,11 +408,11 @@ class NetworkScreen extends ConsumerWidget {
                 subtitle: Text(
                   count == null
                       ? registry.isLoading
-                          ? l.networkNodesSub
-                          : l.errorLoadFailed
+                            ? l.networkNodesSub
+                            : l.errorLoadFailed
                       : count > 0
-                          ? l.networkNodesSubCount(count)
-                          : l.networkNodesSub,
+                      ? l.networkNodesSubCount(count)
+                      : l.networkNodesSub,
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => context.push('/nodes'),
@@ -985,7 +1034,10 @@ class _NoWayToTheNetworkCard extends ConsumerWidget {
       // not stop being a fair question — so suppression is not consulted.
       reofferSuppressed: false,
       ownNodeCount: knownManagedNodeCount(ref.watch(managedNodesProvider)),
-      configuredPeerCount: ref.watch(deniableBootProvider)?.bootstrapPeers.length,
+      configuredPeerCount: ref
+          .watch(deniableBootProvider)
+          ?.bootstrapPeers
+          .length,
       connectedPeerCount: livePeers,
     )) {
       return const SizedBox.shrink();

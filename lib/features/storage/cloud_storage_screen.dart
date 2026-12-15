@@ -1,4 +1,5 @@
-import '../home/identity_title.dart';
+import '../home/identity_rows.dart';
+
 import '../common/document_export_review.dart';
 
 import 'dart:async';
@@ -21,7 +22,8 @@ import '../../domain/public_directory_pointer.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/public_directory_providers.dart';
 import '../../state/public_directory_service.dart';
-import '../../state/providers.dart' show storageProvider, activeIdentityProvider;
+import '../../state/providers.dart'
+    show storageProvider, activeIdentityProvider;
 import '../../domain/chat.dart';
 import '../../domain/cloud_collection_crdt.dart';
 import '../../domain/cloud_document.dart';
@@ -134,15 +136,36 @@ class CloudStorageScreen extends ConsumerWidget {
   const CloudStorageScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) =>
-      _CloudStorageScreenView(key: ValueKey(ref.watch(activeIdentityProvider)));
+  Widget build(BuildContext context, WidgetRef ref) => IdentityOverview(
+    title: AppL10n.of(context).cloudTitle,
+    section: 'cloud',
+    detail: (title, _) => Consumer(
+      builder: (context, ref, _) => _CloudStorageScreenView(
+        key: ValueKey(ref.watch(activeIdentityProvider)),
+        title: title,
+      ),
+    ),
+    overview: (owners, open) => ListView(
+      children: [
+        for (final owner in owners)
+          ListTile(
+            leading: const Icon(Icons.folder_outlined),
+            title: Text(owner.label!),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => open(owner, null),
+          ),
+      ],
+    ),
+  );
 }
 
 class _CloudStorageScreenView extends ConsumerStatefulWidget {
-  const _CloudStorageScreenView({super.key});
+  final Widget title;
+  const _CloudStorageScreenView({super.key, required this.title});
 
   @override
-  ConsumerState<_CloudStorageScreenView> createState() => _CloudStorageScreenState();
+  ConsumerState<_CloudStorageScreenView> createState() =>
+      _CloudStorageScreenState();
 }
 
 /// Session-only document ordering. Folders always list first, name-sorted.
@@ -1645,7 +1668,7 @@ class _CloudStorageScreenState extends ConsumerState<_CloudStorageScreenView> {
                   onChanged: (value) => setState(() => _query = value),
                 )
               : openFolder == null && !_busy
-              ? IdentityTitle(l.cloudTitle, section: 'cloud')
+              ? widget.title
               : Text(openFolder?.name ?? l.cloudTitle),
           actions: [
             if (_selecting) ...[
@@ -1994,10 +2017,7 @@ class _CloudStorageScreenState extends ConsumerState<_CloudStorageScreenView> {
                               Text(
                                 error is MaterializedViewUnreadable
                                     ? l.cloudIndexUnreadable
-                                    : shownCause(
-                                        error,
-                                        kind: 'cloud-load',
-                                      ),
+                                    : shownCause(error, kind: 'cloud-load'),
                                 textAlign: TextAlign.center,
                               ),
                               const SizedBox(height: 12),
@@ -2781,9 +2801,7 @@ class _SharedDocumentSectionState extends State<_SharedDocumentSection> {
       MaterialPageRoute(
         builder: (pageContext) {
           if (!mounted || !identical(service, widget.service)) {
-            return Scaffold(
-              appBar: AppBar(leading: const RootedBackButton()),
-            );
+            return Scaffold(appBar: AppBar(leading: const RootedBackButton()));
           }
           void close() => Navigator.pop(pageContext);
           void openManage() {

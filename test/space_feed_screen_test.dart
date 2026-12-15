@@ -1,3 +1,6 @@
+import 'package:xveil/state/hosted_calls.dart';
+import 'package:xveil/state/unified_inbox.dart';
+import 'package:xveil/state/screen_lock_controller.dart';
 import 'dart:async' show Completer;
 import 'dart:typed_data';
 
@@ -281,8 +284,90 @@ class _ScheduleReadFixture extends GroupService {
   }
 }
 
+class _Unlocked extends ScreenLockController {
+  @override
+  ScreenLockState build() => const ScreenLockState();
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  testWidgets(
+    'All combines real feeds, collapses a shared post and filters by owner',
+    (tester) async {
+      Future<GroupService> create(int n, String name) async {
+        final storage = FakeHvContainer().storage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        final service = GroupService(storage, _Signer(_id(n)));
+        final space = await service.createSpace(
+          name,
+          visibility: SpaceVisibility.public,
+        );
+        await service.publishSpacePost(
+          space,
+          title: name,
+          body: 'body $n',
+          broadcast: false,
+        );
+        return service;
+      }
+
+      final first = await create(1, 'First');
+      final second = await create(2, 'Second');
+      HostedIdentity hosted(String label, GroupService service) =>
+          HostedIdentity(
+            label,
+            service.selfId,
+            ProviderContainer(
+              overrides: [groupServiceProvider.overrideWithValue(service)],
+            ),
+          );
+      final work = hosted('work', second);
+      final shared = hosted('shared', first);
+      addTearDown(work.dispose);
+      addTearDown(shared.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            groupServiceProvider.overrideWithValue(first),
+            activeIdentityProvider.overrideWith((_) => 'home'),
+            screenLockProvider.overrideWith(() => _Unlocked()),
+            unifiedInboxIdentitiesProvider.overrideWithValue([
+              'home',
+              'work',
+              'shared',
+            ]),
+            hostedIdentitiesProvider.overrideWithValue([work, shared]),
+          ],
+          child: const MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: SpaceFeedScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('body 1'), findsOneWidget);
+      expect(find.text('body 2'), findsOneWidget);
+      expect(find.byType(DropdownButton<String>), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('feed-picker')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey<(String, String?)>(('feed-filter', 'work'))),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('body 1'), findsNothing);
+      expect(find.text('body 2'), findsOneWidget);
+      expect(
+        ProviderScope.containerOf(
+          tester.element(find.byType(SpaceFeedScreen)),
+        ).read(activeIdentityProvider),
+        'home',
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 10));
+    },
+  );
 
   testWidgets('Feed renders a separate chronological Space publication', (
     tester,

@@ -1,4 +1,6 @@
-import '../home/identity_title.dart';
+import '../../state/hosted_calls.dart';
+import '../home/identity_rows.dart';
+
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -36,30 +38,46 @@ class MediaLibraryScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final owner = ref.watch(mediaLibraryRepositoryProvider);
     final l = AppL10n.of(context);
-    if (owner == null) {
-      return Scaffold(
-        appBar: AppBar(
-          leading: const RootedBackButton(),
-          title: IdentityTitle(
-            kind == LibraryMediaKind.video ? l.navVideo : l.navMusic,
-            section: kind == LibraryMediaKind.video ? 'video' : 'music',
-          ),
-        ),
-        body: const SizedBox.shrink(),
-      );
-    }
-    // A switch destroys the old screen state (search, playlist, waiting dialog,
-    // scroll position) even if the routes themselves stay mounted.
-    return _LibraryView(key: ObjectKey(owner), kind: kind, repository: owner);
+    final video = kind == LibraryMediaKind.video;
+    return IdentityOverview(
+      title: video ? l.navVideo : l.navMusic,
+      section: video ? 'video' : 'music',
+      overview: (owners, open) =>
+          _CombinedMedia(owners: owners, kind: kind, open: open),
+      detail: (title, key) => Consumer(
+        builder: (context, ref, _) {
+          final owner = ref.watch(mediaLibraryRepositoryProvider);
+          if (owner == null) {
+            return Scaffold(
+              appBar: AppBar(leading: const RootedBackButton(), title: title),
+            );
+          }
+          return _LibraryView(
+            key: ObjectKey(owner),
+            kind: kind,
+            repository: owner,
+            title: title,
+            initialKey: key,
+          );
+        },
+      ),
+    );
   }
 }
 
 enum _ItemAction { favorite, playlist, queue, playNext, details, remove }
 
 class _LibraryView extends ConsumerStatefulWidget {
-  const _LibraryView({super.key, required this.kind, required this.repository});
+  final Widget title;
+  final String? initialKey;
+  const _LibraryView({
+    super.key,
+    required this.title,
+    required this.initialKey,
+    required this.kind,
+    required this.repository,
+  });
   final LibraryMediaKind kind;
   final MediaLibraryRepository repository;
 
@@ -85,6 +103,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
   LibraryMediaFilter _filter = LibraryMediaFilter.all;
   String? _playlistId;
   int _postLimit = 200;
+  bool _opened = false;
   String _query = '';
   String? _tag;
   String? _musicField;
@@ -1147,6 +1166,22 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
       if (channelPage != null)
         for (final e in channelPage.entries) e.item.key: e,
     };
+    if (!_opened && widget.initialKey != null) {
+      final entry = entries[widget.initialKey];
+      if (entry != null && entry.item.kind == widget.kind) {
+        _opened = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_play([entry]));
+        });
+      } else if (!localState.isLoading &&
+          !cloudState.isLoading &&
+          !channelsState.isLoading) {
+        _opened = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _message(AppL10n.of(context).mediaSourceError);
+        });
+      }
+    }
     if (!_video && snapshot != null) {
       for (final row in entries.entries.toList()) {
         final entry = row.value;
@@ -1233,10 +1268,7 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
     final scaffold = Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
-        title: IdentityTitle(
-          _video ? l.navVideo : l.navMusic,
-          section: _video ? 'video' : 'music',
-        ),
+        title: widget.title,
         actions: [
           if (_video)
             PopupMenuButton<String>(
@@ -1898,6 +1930,124 @@ class _LibraryVideoCoverState extends ConsumerState<_LibraryVideoCover> {
           ),
         );
       },
+    );
+  }
+}
+
+final _readLocal = FutureProvider.autoDispose(
+  (ref) => MediaLibraryRepository.readIndex(ref.watch(storageProvider)),
+);
+typedef _Catalog = ({List<LibraryMediaItem> items, bool loading, bool failed});
+final _catalog = Provider.autoDispose.family<_Catalog, bool>((ref, hosted) {
+  final local = hosted
+      ? ref.watch(_readLocal)
+      : ref.watch(mediaLibrarySnapshotProvider);
+  final cloud = ref.watch(cloudItemsProvider);
+  final channels = ref.watch(mediaLibraryChannelsProvider(200));
+  final items = <String, LibraryMediaItem>{
+    for (final item in local.asData?.value.local ?? const <LibraryMediaItem>[])
+      item.key: item,
+    for (final e in projectLibraryCloud(cloud.asData?.value ?? const []))
+      e.item.key: e.item,
+    for (final e
+        in channels.asData?.value.entries ?? const <LibraryMediaEntry>[])
+      e.item.key: e.item,
+  };
+  return (
+    items: items.values.toList(),
+    loading: local.isLoading || cloud.isLoading || channels.isLoading,
+    failed: local.hasError || cloud.hasError || channels.hasError,
+  );
+});
+final _hostCatalog = StreamProvider.autoDispose
+    .family<_Catalog, HostedIdentity>(
+      (ref, host) => hostedUpdates(ref, host, _catalog(true)),
+    );
+
+class _CombinedMedia extends ConsumerStatefulWidget {
+  const _CombinedMedia({
+    required this.owners,
+    required this.kind,
+    required this.open,
+  });
+  final List<Owner> owners;
+  final LibraryMediaKind kind;
+  final void Function(Owner, String?) open;
+  @override
+  ConsumerState<_CombinedMedia> createState() => _CombinedState();
+}
+
+class _CombinedState extends ConsumerState<_CombinedMedia> {
+  String query = '';
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    final rows = <(Owner, LibraryMediaItem)>[];
+    bool pending = false;
+    bool failed = false;
+    for (final owner in widget.owners) {
+      final catalog = owner.host == null
+          ? ref.watch(_catalog(false))
+          : ref.watch(_hostCatalog(owner.host!)).asData?.value;
+      pending |= catalog == null || catalog.loading;
+      failed |= catalog?.failed ?? false;
+      if (catalog == null) continue;
+      for (final item in catalog.items) {
+        if (item.kind == widget.kind &&
+            item.title.toLowerCase().contains(query)) {
+          rows.add((owner, item));
+        }
+      }
+    }
+    rows.sort((a, b) => b.$2.modifiedAtMs.compareTo(a.$2.modifiedAtMs));
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: TextField(
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              hintText: l.searchHint,
+            ),
+            onChanged: (v) => setState(() => query = v.trim().toLowerCase()),
+          ),
+        ),
+        if (pending) const LinearProgressIndicator(),
+        if (failed) Text(l.mediaSourceError),
+        Expanded(
+          child: rows.isEmpty
+              ? Center(
+                  child: Text(
+                    pending || failed
+                        ? ''
+                        : query.isEmpty
+                        ? l.mediaEmpty
+                        : l.searchNoResults,
+                  ),
+                )
+              : ListView.builder(
+                  itemCount: rows.length,
+                  itemBuilder: (context, index) {
+                    final (owner, item) = rows[index];
+                    final source = switch (item.source) {
+                      LibraryMediaSource.cloud => l.mediaCloud,
+                      LibraryMediaSource.device => l.mediaDevice,
+                      LibraryMediaSource.channel => l.mediaChannels,
+                    };
+                    return ListTile(
+                      leading: const Icon(Icons.play_circle_outline),
+                      title: Text(
+                        item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text('${owner.label} · $source'),
+                      onTap: () => widget.open(owner, item.key),
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 }

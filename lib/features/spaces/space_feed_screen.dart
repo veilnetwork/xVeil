@@ -1,3 +1,6 @@
+import '../home/identity_rows.dart';
+import '../../state/hosted_calls.dart';
+import '../../state/unified_inbox.dart';
 import '../../state/providers.dart' show activeIdentityProvider;
 import '../home/identity_title.dart';
 import 'dart:async';
@@ -17,6 +20,55 @@ import 'space_post_body.dart';
 import 'space_post_media.dart';
 import 'space_post_reactions.dart';
 
+typedef _Options = Map<String, ({NodeId id, String name})>;
+final _spaceOptions = Provider.autoDispose<_Options>(
+  (ref) => <String, ({NodeId id, String name})>{
+    for (final space
+        in ref.watch(spaceListProvider).value ?? const <GroupListEntry>[])
+      space.groupId.hex: (id: space.groupId, name: space.name),
+    for (final public
+        in ref.watch(publicSpaceSubscriptionListProvider).value ??
+            const <SpacePublicSubscriptionView>[])
+      public.descriptor.spaceId.hex: (
+        id: public.descriptor.spaceId,
+        name: public.descriptor.name,
+      ),
+  },
+);
+final _hostOptions = StreamProvider.autoDispose
+    .family<_Options, HostedIdentity>(
+      (ref, host) => hostedUpdates(ref, host, _spaceOptions),
+    );
+
+final _hostGroup = StreamProvider.autoDispose
+    .family<GroupService?, HostedIdentity>(
+      (ref, host) => hostedUpdates(ref, host, groupServiceProvider),
+    );
+
+typedef _Page = ({
+  SpaceFeedFilter filter,
+  List<SpaceFeedItem> pinned,
+  List<SpaceFeedItem> recent,
+});
+typedef _Source = ({Owner owner, GroupService service, SpaceFeedItem item});
+typedef _PostKey = (String, String);
+final _page = FutureProvider.autoDispose
+    .family<_Page, (GroupService, SpaceFeedFilter?, int)>((ref, key) async {
+      final (service, override, _) = key;
+      void changed() => ref.invalidateSelf();
+      service.changes.addListener(changed);
+      ref.onDispose(() => service.changes.removeListener(changed));
+      final filter = override ?? await service.spaceFeedFilter();
+      final pages = await Future.wait([
+        for (final pinned in [true, false])
+          service.spaceFeed(limit: 100, filter: filter, pinned: pinned),
+      ]);
+      return (filter: filter, pinned: pages.first, recent: pages.last);
+    });
+final _access = StreamProvider.autoDispose.family<int, GroupService>(
+  (ref, service) => service.feedAccessChanges.stream,
+);
+
 class SpaceFeedScreen extends ConsumerWidget {
   const SpaceFeedScreen({super.key});
 
@@ -35,6 +87,10 @@ class _SpaceFeedScreenView extends ConsumerStatefulWidget {
 class _SpaceFeedScreenState extends ConsumerState<_SpaceFeedScreenView> {
   final _searchController = TextEditingController();
   bool _searching = false;
+  String? _identity;
+  final _choices = <_PostKey, String>{};
+  SpaceFeedFilter _common = SpaceFeedFilter.defaults();
+
   String _query = '';
 
   @override
@@ -66,25 +122,38 @@ class _SpaceFeedScreenState extends ConsumerState<_SpaceFeedScreenView> {
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
-    final service = ref.watch(groupServiceProvider);
-    final availableById = <String, ({NodeId id, String name})>{
-      for (final space
-          in ref.watch(spaceListProvider).value ?? const <GroupListEntry>[])
-        space.groupId.hex: (id: space.groupId, name: space.name),
-      for (final public
-          in ref.watch(publicSpaceSubscriptionListProvider).value ??
-              const <SpacePublicSubscriptionView>[])
-        public.descriptor.spaceId.hex: (
-          id: public.descriptor.spaceId,
-          name: public.descriptor.name,
-        ),
-    };
-    final availableSpaces = availableById.values.toList(growable: false)
-      ..sort((left, right) => left.name.compareTo(right.name));
-    if (service == null) {
+    final labels = ref.watch(unifiedInboxIdentitiesProvider);
+    final selected = labels.contains(_identity) ? _identity : null;
+    final all = labels.length > 1 && selected == null;
+    final sources = <Owner, GroupService>{};
+    for (final owner in sectionOwners(ref, selected)) {
+      final service = owner.host == null
+          ? ref.watch(groupServiceProvider)
+          : ref.watch(_hostGroup(owner.host!)).asData?.value;
+      if (service != null) sources[owner] = service;
+    }
+    final title = IdentityTitle(
+      l.navFeed,
+      section: 'feed',
+      filter: selected,
+      onFilter: (v) => setState(() => _identity = v),
+    );
+    final availableById = <String, ({NodeId id, String name})>{};
+    for (final owner in sources.keys) {
+      final host = owner.host;
+      if (host == null) {
+        availableById.addAll(ref.watch(_spaceOptions));
+      } else {
+        availableById.addAll(
+          ref.watch(_hostOptions(host)).asData?.value ?? const {},
+        );
+      }
+    }
+
+    if (sources.isEmpty) {
       return HomeSectionScaffold(
         title: l.navFeed,
-        titleWidget: IdentityTitle(l.navFeed, section: 'feed'),
+        titleWidget: title,
         searching: _searching,
         searchController: _searchController,
         searchHint: l.searchHint,
@@ -108,7 +177,7 @@ class _SpaceFeedScreenState extends ConsumerState<_SpaceFeedScreenView> {
         body: const Center(child: CircularProgressIndicator()),
       );
     }
-    Future<void> hidePost(SpaceFeedItem item) async {
+    Future<void> hidePost(GroupService service, SpaceFeedItem item) async {
       try {
         await service.setSpaceFeedPostHidden(
           item.spaceId,
@@ -160,12 +229,18 @@ class _SpaceFeedScreenState extends ConsumerState<_SpaceFeedScreenView> {
         isScrollControlled: true,
         builder: (_) => _SpaceFeedFilterSheet(
           initial: current,
-          availableSpaces: availableSpaces,
+          availableSpaces: availableById.values.toList()
+            ..sort((a, b) => a.name.compareTo(b.name)),
         ),
       );
       if (selected == null) return;
       try {
-        await service.setSpaceFeedFilter(selected);
+        if (!context.mounted) return;
+        if (all) {
+          setState(() => _common = selected);
+        } else {
+          await sources.values.single.setSpaceFeedFilter(selected);
+        }
       } catch (_) {
         if (context.mounted) {
           ScaffoldMessenger.of(
@@ -175,297 +250,271 @@ class _SpaceFeedScreenState extends ConsumerState<_SpaceFeedScreenView> {
       }
     }
 
-    return StreamBuilder<int>(
-      stream: service.changes.stream,
-      initialData: service.changes.value,
-      builder: (context, _) =>
-          FutureBuilder<
-            ({
-              SpaceFeedFilter filter,
-              List<SpaceFeedItem> pinnedItems,
-              List<SpaceFeedItem> items,
-            })
-          >(
-            key: ValueKey(('space-feed', service.feedAccessChanges.value)),
-            future: () async {
-              final filter = await service.spaceFeedFilter();
-              final pages = await Future.wait([
-                service.spaceFeed(limit: 100, filter: filter, pinned: true),
-                service.spaceFeed(limit: 100, filter: filter, pinned: false),
-              ]);
-              return (filter: filter, pinnedItems: pages[0], items: pages[1]);
-            }(),
-            builder: (context, snapshot) {
-              final filter = snapshot.data?.filter;
-              final filtering = filter != null && !filter.isDefault;
-              return HomeSectionScaffold(
-                title: l.navFeed,
-                titleWidget: IdentityTitle(l.navFeed, section: 'feed'),
-                searching: _searching,
-                searchController: _searchController,
-                searchHint: l.searchHint,
-                onSearchStart: _startSearch,
-                onSearchClose: _closeSearch,
-                onSearchChanged: (value) => setState(() => _query = value),
-                contextActions: [
-                  IconButton(
-                    key: const ValueKey('space-feed-mentions-open'),
-                    icon: const Icon(Icons.alternate_email),
-                    tooltip: l.mentionsOpenTooltip,
-                    onPressed: () => context.push('/mentions'),
-                  ),
-                  IconButton(
-                    key: const ValueKey('space-feed-type-filter'),
-                    tooltip: l.feedFilterTitle,
-                    onPressed: filter == null
-                        ? null
-                        : () => chooseFilter(filter),
-                    icon: Badge(
-                      isLabelVisible: filtering,
-                      label: Text('${filter?.activeDimensionCount ?? 0}'),
-                      child: Icon(
-                        filtering
-                            ? Icons.filter_alt
-                            : Icons.filter_alt_outlined,
+    final groups = <_PostKey, List<_Source>>{};
+    final pinned = <_PostKey>{};
+    SpaceFeedFilter? filter = all ? _common : null;
+    bool loaded = false;
+    bool failed = false;
+    for (final source in sources.entries) {
+      final service = source.value;
+      ref.watch(_access(service));
+      final page = ref.watch(
+        _page((service, all ? _common : null, service.feedAccessChanges.value)),
+      );
+      failed |= page.hasError;
+      final data = page.hasError ? null : page.value;
+      if (data == null) continue;
+      loaded = true;
+      filter ??= data.filter;
+      for (final item in [...data.pinned, ...data.recent]) {
+        availableById[item.spaceId.hex] = (
+          id: item.spaceId,
+          name: item.spaceName,
+        );
+        if (!_matches(item)) continue;
+        final key = (item.spaceId.hex, item.post.postId);
+        final list = groups[key] ??= [];
+        if (list.any((r) => r.owner == source.key)) continue;
+        list.add((owner: source.key, service: service, item: item));
+        if (item.post.pinned) pinned.add(key);
+      }
+    }
+    final sorted = groups.keys.toList()
+      ..sort(
+        (a, b) => SpaceFeedCursor.fromView(
+          groups[b]!.first.item.post,
+        ).compareTo(SpaceFeedCursor.fromView(groups[a]!.first.item.post)),
+      );
+    final pinnedItems = sorted.where(pinned.contains).toList();
+    final items = sorted.where((k) => !pinned.contains(k)).toList();
+    _Source chosen(_PostKey key) => groups[key]!.firstWhere(
+      (s) => s.owner.label == _choices[key],
+      orElse: () => groups[key]!.first,
+    );
+    Widget post(_PostKey key) {
+      final (:owner, :service, :item) = chosen(key);
+      final options = groups[key]!;
+      return KeyedSubtree(
+        key: ValueKey(key),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (all)
+              Padding(
+                padding: const EdgeInsets.only(left: 24),
+                child: options.length == 1
+                    ? Text(
+                        owner.label!,
+                        style: Theme.of(context).textTheme.labelMedium,
+                      )
+                    : DropdownButton<String>(
+                        value: owner.label,
+                        items: [
+                          for (final option in options)
+                            DropdownMenuItem(
+                              value: option.owner.label,
+                              child: Text(option.owner.label!),
+                            ),
+                        ],
+                        onChanged: (label) {
+                          if (label != null) {
+                            setState(() => _choices[key] = label);
+                          }
+                        },
                       ),
-                    ),
+              ),
+            ownedWidget(
+              owner,
+              _PostCard(
+                item: item,
+                onTap: () => openOwnedRoute(
+                  ref,
+                  owner,
+                  item.publicOnly
+                      ? '/space/${item.spaceId.hex}/public-posts?post=${Uri.encodeQueryComponent(item.post.postId)}'
+                      : '/space/${item.spaceId.hex}/posts',
+                ),
+                onReact: item.publicOnly
+                    ? null
+                    : (emoji) => service.reactToSpacePost(
+                        item.spaceId,
+                        item.post.postId,
+                        emoji,
+                      ),
+                onPublicReact:
+                    !item.publicOnly &&
+                        item.post.visibility == SpacePostVisibility.public
+                    ? (emoji) => service.reactToSpacePost(
+                        item.spaceId,
+                        item.post.postId,
+                        emoji,
+                        publiclyVisible: true,
+                      )
+                    : null,
+                onComments: () => openOwnedRoute(
+                  ref,
+                  owner,
+                  item.publicOnly
+                      ? '/space/${item.spaceId.hex}/public-comments?post='
+                            '${Uri.encodeQueryComponent(item.post.postId)}'
+                      : '/space/${item.spaceId.hex}/comments?post='
+                            '${Uri.encodeQueryComponent(item.post.postId)}',
+                ),
+                onHide: () => hidePost(service, item),
+                onDelete: item.canDeletePost
+                    ? () async {
+                        await confirmAndDeleteOwnSpacePost(
+                          context,
+                          service,
+                          item.spaceId,
+                          item.post,
+                        );
+                      }
+                    : null,
+                onModerateDelete: item.canModeratePost
+                    ? () async {
+                        await promptAndModerateDeleteSpacePost(
+                          context,
+                          service,
+                          item.spaceId,
+                          item.post,
+                        );
+                      }
+                    : null,
+                onReport: item.post.author == service.selfId
+                    ? null
+                    : () async {
+                        await promptAndReportSpaceContent(
+                          context,
+                          service,
+                          item.spaceId,
+                          postId: item.post.postId,
+                        );
+                      },
+                onSetPinned: item.canManagePosts
+                    ? (pinned) async {
+                        await updateSpacePostPinned(
+                          context,
+                          service,
+                          item.spaceId,
+                          item.post,
+                          pinned,
+                        );
+                      }
+                    : null,
+                selfId: service.selfId,
+              ),
+            ),
+            const SizedBox(height: 4),
+          ],
+        ),
+      );
+    }
+
+    final filtering = filter != null && !filter.isDefault;
+    return HomeSectionScaffold(
+      title: l.navFeed,
+      titleWidget: title,
+      searching: _searching,
+      searchController: _searchController,
+      searchHint: l.searchHint,
+      onSearchStart: _startSearch,
+      onSearchClose: _closeSearch,
+      onSearchChanged: (value) => setState(() => _query = value),
+      contextActions: [
+        IconButton(
+          key: const ValueKey('space-feed-mentions-open'),
+          icon: const Icon(Icons.alternate_email),
+          tooltip: l.mentionsOpenTooltip,
+          onPressed: () => context.push('/mentions'),
+        ),
+        IconButton(
+          key: const ValueKey('space-feed-type-filter'),
+          tooltip: l.feedFilterTitle,
+          onPressed: filter == null ? null : () => chooseFilter(filter!),
+          icon: Badge(
+            isLabelVisible: filtering,
+            label: Text('${filter?.activeDimensionCount ?? 0}'),
+            child: Icon(
+              filtering ? Icons.filter_alt : Icons.filter_alt_outlined,
+            ),
+          ),
+        ),
+      ],
+      body: Builder(
+        builder: (context) {
+          if (!loaded) {
+            return Center(
+              child: failed
+                  ? Text(l.errorLoadFailed)
+                  : const CircularProgressIndicator(),
+            );
+          }
+          if (pinnedItems.isEmpty && items.isEmpty) {
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.dynamic_feed_outlined,
+                    size: 48,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(l.feedEmpty),
+                  const SizedBox(height: 4),
+                  Text(
+                    _query.trim().isNotEmpty
+                        ? l.searchNoResults
+                        : filtering
+                        ? l.feedFilterEmptyHint
+                        : l.feedEmptyHint,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
-                body: Builder(
-                  builder: (context) {
-                    if (!snapshot.hasData) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    final pinnedItems = snapshot.data!.pinnedItems
-                        .where(_matches)
-                        .toList(growable: false);
-                    final items = snapshot.data!.items
-                        .where(_matches)
-                        .toList(growable: false);
-                    if (pinnedItems.isEmpty && items.isEmpty) {
-                      return Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.dynamic_feed_outlined,
-                              size: 48,
-                              color: Theme.of(
-                                context,
-                              ).colorScheme.onSurfaceVariant,
-                            ),
-                            const SizedBox(height: 12),
-                            Text(l.feedEmpty),
-                            const SizedBox(height: 4),
-                            Text(
-                              _query.trim().isNotEmpty
-                                  ? l.searchNoResults
-                                  : filtering
-                                  ? l.feedFilterEmptyHint
-                                  : l.feedEmptyHint,
-                              textAlign: TextAlign.center,
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
-                      );
-                    }
-                    final spaces = {
-                      for (final item in pinnedItems) item.spaceId,
-                      for (final item in items) item.spaceId,
-                    };
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      for (final spaceId in spaces) {
-                        unawaited(service.markSpaceFeedSeen(spaceId));
-                      }
-                    });
-                    return RefreshIndicator(
-                      onRefresh: () async {
-                        await service.nudgeGroupSyncAll();
-                      },
-                      child: ListView(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        children: [
-                          if (pinnedItems.isNotEmpty) ...[
-                            _FeedSectionHeader(
-                              icon: Icons.push_pin,
-                              label: l.feedPinnedTitle,
-                            ),
-                            for (final item in pinnedItems) ...[
-                              _PostCard(
-                                item: item,
-                                onTap: () => context.push(
-                                  item.publicOnly
-                                      ? '/space/${item.spaceId.hex}/public-posts?post=${Uri.encodeQueryComponent(item.post.postId)}'
-                                      : '/space/${item.spaceId.hex}/posts',
-                                ),
-                                onReact: item.publicOnly
-                                    ? null
-                                    : (emoji) => service.reactToSpacePost(
-                                        item.spaceId,
-                                        item.post.postId,
-                                        emoji,
-                                      ),
-                                onPublicReact:
-                                    !item.publicOnly &&
-                                        item.post.visibility ==
-                                            SpacePostVisibility.public
-                                    ? (emoji) => service.reactToSpacePost(
-                                        item.spaceId,
-                                        item.post.postId,
-                                        emoji,
-                                        publiclyVisible: true,
-                                      )
-                                    : null,
-                                onComments: () => context.push(
-                                  item.publicOnly
-                                      ? '/space/${item.spaceId.hex}/public-comments?post='
-                                            '${Uri.encodeQueryComponent(item.post.postId)}'
-                                      : '/space/${item.spaceId.hex}/comments?post='
-                                            '${Uri.encodeQueryComponent(item.post.postId)}',
-                                ),
-                                onHide: () => hidePost(item),
-                                onDelete: item.canDeletePost
-                                    ? () async {
-                                        await confirmAndDeleteOwnSpacePost(
-                                          context,
-                                          service,
-                                          item.spaceId,
-                                          item.post,
-                                        );
-                                      }
-                                    : null,
-                                onModerateDelete: item.canModeratePost
-                                    ? () async {
-                                        await promptAndModerateDeleteSpacePost(
-                                          context,
-                                          service,
-                                          item.spaceId,
-                                          item.post,
-                                        );
-                                      }
-                                    : null,
-                                onReport: item.post.author == service.selfId
-                                    ? null
-                                    : () async {
-                                        await promptAndReportSpaceContent(
-                                          context,
-                                          service,
-                                          item.spaceId,
-                                          postId: item.post.postId,
-                                        );
-                                      },
-                                onSetPinned: item.canManagePosts
-                                    ? (pinned) async {
-                                        await updateSpacePostPinned(
-                                          context,
-                                          service,
-                                          item.spaceId,
-                                          item.post,
-                                          pinned,
-                                        );
-                                      }
-                                    : null,
-                                selfId: service.selfId,
-                              ),
-                              const SizedBox(height: 4),
-                            ],
-                          ],
-                          if (items.isNotEmpty) ...[
-                            if (pinnedItems.isNotEmpty)
-                              _FeedSectionHeader(
-                                icon: Icons.schedule,
-                                label: l.feedRecentTitle,
-                              ),
-                            for (final item in items) ...[
-                              _PostCard(
-                                item: item,
-                                onTap: () => context.push(
-                                  item.publicOnly
-                                      ? '/space/${item.spaceId.hex}/public-posts?post=${Uri.encodeQueryComponent(item.post.postId)}'
-                                      : '/space/${item.spaceId.hex}/posts',
-                                ),
-                                onReact: item.publicOnly
-                                    ? null
-                                    : (emoji) => service.reactToSpacePost(
-                                        item.spaceId,
-                                        item.post.postId,
-                                        emoji,
-                                      ),
-                                onPublicReact:
-                                    !item.publicOnly &&
-                                        item.post.visibility ==
-                                            SpacePostVisibility.public
-                                    ? (emoji) => service.reactToSpacePost(
-                                        item.spaceId,
-                                        item.post.postId,
-                                        emoji,
-                                        publiclyVisible: true,
-                                      )
-                                    : null,
-                                onComments: () => context.push(
-                                  item.publicOnly
-                                      ? '/space/${item.spaceId.hex}/public-comments?post='
-                                            '${Uri.encodeQueryComponent(item.post.postId)}'
-                                      : '/space/${item.spaceId.hex}/comments?post='
-                                            '${Uri.encodeQueryComponent(item.post.postId)}',
-                                ),
-                                onHide: () => hidePost(item),
-                                onDelete: item.canDeletePost
-                                    ? () async {
-                                        await confirmAndDeleteOwnSpacePost(
-                                          context,
-                                          service,
-                                          item.spaceId,
-                                          item.post,
-                                        );
-                                      }
-                                    : null,
-                                onModerateDelete: item.canModeratePost
-                                    ? () async {
-                                        await promptAndModerateDeleteSpacePost(
-                                          context,
-                                          service,
-                                          item.spaceId,
-                                          item.post,
-                                        );
-                                      }
-                                    : null,
-                                onReport: item.post.author == service.selfId
-                                    ? null
-                                    : () async {
-                                        await promptAndReportSpaceContent(
-                                          context,
-                                          service,
-                                          item.spaceId,
-                                          postId: item.post.postId,
-                                        );
-                                      },
-                                onSetPinned: item.canManagePosts
-                                    ? (pinned) async {
-                                        await updateSpacePostPinned(
-                                          context,
-                                          service,
-                                          item.spaceId,
-                                          item.post,
-                                          pinned,
-                                        );
-                                      }
-                                    : null,
-                                selfId: service.selfId,
-                              ),
-                              const SizedBox(height: 4),
-                            ],
-                          ],
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              );
+              ),
+            );
+          }
+          final seen = {
+            for (final key in sorted)
+              (chosen(key).service, chosen(key).item.spaceId),
+          };
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!context.mounted) return;
+            for (final (service, id) in seen) {
+              unawaited(service.markSpaceFeedSeen(id));
+            }
+          });
+          return RefreshIndicator(
+            onRefresh: () async {
+              await Future.wait([
+                for (final service in sources.values)
+                  service.nudgeGroupSyncAll(),
+              ]);
             },
-          ),
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              children: [
+                if (pinnedItems.isNotEmpty) ...[
+                  _FeedSectionHeader(
+                    icon: Icons.push_pin,
+                    label: l.feedPinnedTitle,
+                  ),
+                  for (final key in pinnedItems) post(key),
+                ],
+                if (items.isNotEmpty && pinnedItems.isNotEmpty)
+                  _FeedSectionHeader(
+                    icon: Icons.schedule,
+                    label: l.feedRecentTitle,
+                  ),
+                for (final key in items) post(key),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }

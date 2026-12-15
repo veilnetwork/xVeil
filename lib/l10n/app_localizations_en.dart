@@ -4383,8 +4383,7 @@ class AppL10nEn extends AppL10n {
   String get reachOffline => 'Offline — no other nodes found yet';
 
   @override
-  String get reachCannotBeReached =>
-      'Connected · Invitations may be delayed';
+  String get reachCannotBeReached => 'Connected · Invitations may be delayed';
 
   @override
   String get localIpcFailureTitle => 'Connection to the local node interrupted';

@@ -1,3 +1,4 @@
+import 'package:xveil/features/home/identity_rows.dart';
 import 'package:xveil/features/spaces/space_feed_screen.dart';
 import 'dart:async';
 import 'package:xveil/features/spaces/space_list_screen.dart';
@@ -424,9 +425,49 @@ void main() {
     expect(switcher.switched, 'work');
   });
 
-  testWidgets('feed chooses a concrete owner without an All option', (
-    tester,
-  ) async {
+  testWidgets('overview opens All without changing the owner', (tester) async {
+    final switcher = _Switcher();
+    final child = ProviderContainer();
+    addTearDown(child.dispose);
+    await tester.pumpWidget(
+      _host(
+        switcher: switcher,
+        byIdentity: {'home': [], 'work': []},
+        hosts: [HostedIdentity('work', _id(4), child)],
+        screen: IdentityOverview(
+          title: 'Cloud',
+          section: 'cloud',
+          detail: (title, _) => Scaffold(appBar: AppBar(title: title)),
+          overview: (owners, open) => Column(
+            children: [
+              for (final owner in owners)
+                TextButton(
+                  onPressed: () => open(owner, null),
+                  child: Text(owner.label!),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('cloud-picker')));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const ValueKey<(String, String?)>(('cloud-filter', null))),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('home'), findsOneWidget);
+    expect(find.text('work'), findsOneWidget);
+    expect(switcher.switched, isNull);
+    await tester.tap(find.text('work'));
+    await tester.pumpAndSettle();
+    expect(switcher.switched, 'work');
+    // This fake records the request but does not actually change the store.
+    expect(find.text('home'), findsOneWidget);
+  });
+
+  testWidgets('feed filters locally and offers All', (tester) async {
     final switcher = _Switcher();
     await tester.pumpWidget(
       _host(
@@ -439,11 +480,13 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('feed-picker')));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('All'), findsNothing);
-    await tester.tap(find.text('work'));
+    expect(find.text('All'), findsOneWidget);
+    await tester.tap(
+      find.byKey(const ValueKey<(String, String?)>(('feed-filter', 'work'))),
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(switcher.switched, 'work');
+    expect(switcher.switched, isNull);
   });
 
   testWidgets('the filter narrows the list to one identity', (tester) async {

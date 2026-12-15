@@ -366,9 +366,9 @@ class MediaLibraryRepository {
     if (_closed || !storage.isOpen) throw StateError('media library closed');
   }
 
-  Future<MediaLibrarySnapshot> _load() async {
-    final cached = _snapshot;
-    if (cached != null) return cached;
+  /// Read another live owner's catalog without starting a second writer or
+  /// processing pending deletes in the overview.
+  static Future<MediaLibrarySnapshot> readIndex(Storage storage) async {
     final bytes = await storage.loadFile(
       mediaLibraryIndexId,
       maxBytes: _maxIndexBytes,
@@ -376,11 +376,17 @@ class MediaLibraryRepository {
     if (bytes == null && await storage.hasFile(mediaLibraryIndexId)) {
       throw const FormatException('media library index unreadable');
     }
-    final loaded = bytes == null
+    return bytes == null
         ? MediaLibrarySnapshot()
         : MediaLibrarySnapshot.fromJson(
             jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,
           );
+  }
+
+  Future<MediaLibrarySnapshot> _load() async {
+    final cached = _snapshot;
+    if (cached != null) return cached;
+    final loaded = await readIndex(storage);
     _snapshot = loaded;
     // Do not discard a cleanup intent when the underlying delete fails.
     await _cleanPending(loaded);
