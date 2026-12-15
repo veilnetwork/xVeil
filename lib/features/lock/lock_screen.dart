@@ -56,6 +56,8 @@ class _LockScreenState extends ConsumerState<LockScreen> {
 
   _Method _method = _Method.password;
   bool _visible = false;
+  bool _quickUnavailable = false;
+  bool _selectionFailed = false;
   bool _reopenFailed = false;
   int _grid = 3;
   int _attempt = 0;
@@ -101,12 +103,9 @@ class _LockScreenState extends ConsumerState<LockScreen> {
     setState(() {
       _busy = false;
       _typingPassword = false;
+      _quickUnavailable = false;
+      _selectionFailed = !selected;
     });
-    if (!selected) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppL10n.of(context).storageSelectionFailed)),
-      );
-    }
   }
 
   Future<void> _reviewStorageAccess(ManagedFsFailure failure) =>
@@ -204,15 +203,18 @@ class _LockScreenState extends ConsumerState<LockScreen> {
       key: ValueKey(access),
       enabled: quick && !_busy,
       allowAutomatic: !_typingPassword && _method == _Method.password,
-      builder: (authBusy, system, pattern, error, clearFailure) {
+      builder: (authBusy, system, pattern, failureText, clearFailure) {
+        final error = _quickUnavailable
+            ? (_method == _Method.biometric
+                  ? l.startupUnlockBiometricFailed
+                  : l.startupUnlockFailed)
+            : failureText;
         final busy = _busy || authBusy;
         void biometric() {
           if (quick) {
             system();
           } else {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(l.startupUnlockBiometricFailed)),
-            );
+            setState(() => _quickUnavailable = true);
           }
         }
 
@@ -240,9 +242,9 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                     : () {
                         clearFailure();
                         FocusScope.of(context).unfocus();
-                        ScaffoldMessenger.of(context).hideCurrentSnackBar();
                         setState(() {
                           _method = method;
+                          _quickUnavailable = false;
                           _visible = false;
                           _resetPattern();
                           _typingPassword = true;
@@ -323,16 +325,19 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                     builder: (context, bounds) {
                       final drawing = _method == _Method.pattern;
                       final compact = drawing && bounds.maxHeight < 580;
+                      final logoSize = drawing
+                          ? (bounds.maxHeight - 360).clamp(48.0, 76.0)
+                          : 76.0;
                       final logo = SizedBox(
-                        height: compact ? 48 : 84,
+                        height: logoSize + 8,
                         child: Center(
                           child: _nodes.isEmpty
                               ? ClipRRect(
                                   borderRadius: BorderRadius.circular(16),
                                   child: Image.asset(
                                     'assets/icon/app_icon.png',
-                                    width: compact ? 42 : 76,
-                                    height: compact ? 42 : 76,
+                                    width: logoSize,
+                                    height: logoSize,
                                   ),
                                 )
                               : TextButton.icon(
@@ -362,14 +367,8 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                                           if (quick) {
                                             pattern(_grid, nodes);
                                           } else {
-                                            ScaffoldMessenger.of(
-                                              context,
-                                            ).showSnackBar(
-                                              SnackBar(
-                                                content: Text(
-                                                  l.startupUnlockFailed,
-                                                ),
-                                              ),
+                                            setState(
+                                              () => _quickUnavailable = true,
                                             );
                                           }
                                         },
@@ -384,6 +383,11 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                             : Text(l.lockUnlock),
                       );
                       final notices = <Widget>[
+                        if (_selectionFailed)
+                          Text(
+                            l.storageSelectionFailed,
+                            style: TextStyle(color: scheme.error),
+                          ),
                         if (storageError != null) ...[
                           const SizedBox(height: 8),
                           Semantics(
@@ -604,9 +608,16 @@ class _LockScreenState extends ConsumerState<LockScreen> {
                                   ),
                                 if (_method != _Method.password &&
                                     error != null)
-                                  Text(
-                                    error,
-                                    style: TextStyle(color: scheme.error),
+                                  Semantics(
+                                    liveRegion: true,
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(top: 12),
+                                      child: Text(
+                                        error,
+                                        textAlign: TextAlign.center,
+                                        style: TextStyle(color: scheme.error),
+                                      ),
+                                    ),
                                   ),
 
                                 const SizedBox(height: 16),

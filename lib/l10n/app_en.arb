@@ -2803,7 +2803,7 @@
   "onboardContainerInUse": "This password opens a container that is already on this device, with an identity in it. Go back and choose \"Open a container already on this device\" — setting up over it would replace that identity, and it cannot be brought back.",
   "onboardOpenExisting": "Open a container already on this device",
   "onboardOpenExistingSub": "If setup was started over, the data is still here and its password still opens it",
-  "onboardOpenExistingBody": "Starting over forgets that this device was set up; it does not delete anything. Enter the password of the container that is already here and it opens as it was. If there is nothing here, the password simply opens nothing — this screen does not say which.",
+  "onboardOpenExistingBody": "Opening the setup or recovery screen keeps your data intact.\nEnter the password for the container already on this device.\nIf the container is missing or the password is incorrect, nothing opens.\nThis screen does not reveal whether an identity exists or can be opened.",
   "onboardOpenExistingSubmit": "Open",
   "onboardOpenExistingFailed": "That password opened nothing on this device.",
   "onboardRestoreFromArchive": "Restore from an archive",

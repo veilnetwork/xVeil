@@ -89,6 +89,48 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('first-run quick entry keeps tabs clear and pattern marks uniform', (tester) async {
+    await tester.pumpWidget(ProviderScope(
+      child: MaterialApp(
+        locale: const Locale('ru'),
+        localizationsDelegates: AppL10n.localizationsDelegates,
+        supportedLocales: AppL10n.supportedLocales,
+        home: LockScreen(onSetup: () {}),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(LockScreen)));
+    final logo = tester.getSize(find.byType(Image));
+    final tabs = [l.sshUsePassword, l.loginPattern, l.loginBio];
+    await tester.tap(find.text(l.loginBio));
+    await tester.pumpAndSettle();
+    expect(find.text(l.startupUnlockBiometricFailed), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+    for (final label in tabs) {
+      expect(find.text(label).hitTestable(), findsOneWidget);
+    }
+    await tester.tap(find.text(l.loginPattern));
+    await tester.pumpAndSettle();
+    expect(find.text(l.startupUnlockBiometricFailed), findsNothing);
+    for (final grid in [3, 4, 5]) {
+      await tester.tap(find.text('$grid × $grid'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(find.byType(Image)), logo);
+      expect(tester.getSize(find.byKey(const ValueKey('pattern-mark-0'))),
+          const Size.square(40));
+      expect(find.text(l.lockUnlock).hitTestable(), findsOneWidget);
+    }
+    await tester.tap(find.byKey(const ValueKey('pattern-node-0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l.lockUnlock));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.text(l.startupUnlockFailed), findsOneWidget);
+    await tester.tap(find.text(l.sshUsePassword));
+    await tester.pumpAndSettle();
+    expect(find.text(l.startupUnlockFailed), findsNothing);
+  });
+
   testWidgets('pattern reset replaces logo without moving unlock or tabs', (
     tester,
   ) async {

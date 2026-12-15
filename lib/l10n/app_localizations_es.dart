@@ -6948,7 +6948,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get onboardOpenExistingBody =>
-      'Empezar de cero olvida que este dispositivo fue configurado; no borra nada. Escribe la contraseña del contenedor que ya está aquí y se abrirá como estaba. Si no hay nada, la contraseña simplemente no abre nada: esta pantalla no dice cuál de las dos cosas.';
+      'Al abrir la pantalla de creación o recuperación de identidad, tus datos se conservan.\nIntroduce la contraseña del contenedor que ya está en este dispositivo.\nSi el contenedor no existe o la contraseña es incorrecta, no se abrirá nada.\nEsta pantalla no revela si existe una identidad ni si se puede abrir.';
 
   @override
   String get onboardOpenExistingSubmit => 'Abrir';

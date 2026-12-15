@@ -6867,7 +6867,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get onboardOpenExistingBody =>
-      'Starting over forgets that this device was set up; it does not delete anything. Enter the password of the container that is already here and it opens as it was. If there is nothing here, the password simply opens nothing — this screen does not say which.';
+      'Opening the setup or recovery screen keeps your data intact.\nEnter the password for the container already on this device.\nIf the container is missing or the password is incorrect, nothing opens.\nThis screen does not reveal whether an identity exists or can be opened.';
 
   @override
   String get onboardOpenExistingSubmit => 'Open';

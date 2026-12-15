@@ -144,6 +144,9 @@ class _PatternPadState extends State<PatternPad> {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final size = constraints.maxWidth;
+          // Size the visible marks for the densest grid while retaining the
+          // complete cell as a touch target, including on sparse grids.
+          final diameter = (size / 5 - 6).clamp(0.0, 40.0);
           return GestureDetector(
             dragStartBehavior: DragStartBehavior.down,
             behavior: HitTestBehavior.opaque,
@@ -160,19 +163,30 @@ class _PatternPadState extends State<PatternPad> {
               physics: const NeverScrollableScrollPhysics(),
               children: [
                 for (var n = 0; n < widget.grid * widget.grid; n++)
-                  Padding(
-                    padding: const EdgeInsets.all(5),
-                    child: OutlinedButton(
-                      key: ValueKey('pattern-node-$n'),
-                      style: OutlinedButton.styleFrom(
-                        padding: EdgeInsets.zero,
-                        shape: const CircleBorder(),
-                        backgroundColor: _nodes.contains(n)
+                  TextButton(
+                    key: ValueKey('pattern-node-$n'),
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      shape: const CircleBorder(),
+                    ),
+                    onPressed: () => _add(n),
+                    child: Container(
+                      key: ValueKey('pattern-mark-$n'),
+                      width: diameter,
+                      height: diameter,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _nodes.contains(n)
                             ? scheme.primaryContainer
                             : null,
+                        border: Border.all(
+                          color: _nodes.contains(n)
+                              ? scheme.primary
+                              : scheme.outline,
+                        ),
                       ),
-                      onPressed: () => _add(n),
-                      child: Text('${n + 1}'),
+                      child: FittedBox(child: Text('${n + 1}')),
                     ),
                   ),
               ],
