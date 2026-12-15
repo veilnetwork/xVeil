@@ -8,6 +8,32 @@ import '../../state/app_controller.dart';
 import '../../state/managed_nodes_controller.dart';
 import '../../state/providers.dart';
 
+class NetworkDiscoveryChoice extends StatelessWidget {
+  const NetworkDiscoveryChoice({
+    super.key,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    return CheckboxListTile(
+      key: const Key('onboarding-network-auto'),
+      contentPadding: EdgeInsets.zero,
+      value: value,
+      onChanged: onChanged == null ? null : (next) => onChanged!(next == true),
+      title: Text(l.loginAuto),
+      subtitle: Text(
+        value ? l.seedsUseBody : '${l.loginOwn}. ${l.seedsDeclineBody}',
+      ),
+    );
+  }
+}
+
 /// The shared-seed question, asked while the identity is being created.
 ///
 /// Both answers are stated with what they COST, because that is the only thing
@@ -141,20 +167,9 @@ class _BundledSeedsChoiceStepState extends State<BundledSeedsChoiceStep> {
                     widget.additionalChoice!,
                   ],
                   const SizedBox(height: 20),
-                  _SeedsOption(
-                    selected: widget.useBundledSeeds,
-                    icon: Icons.public,
-                    title: l.seedsUseTitle,
-                    body: l.seedsUseBody,
-                    onTap: () => widget.onChanged(true),
-                  ),
-                  const SizedBox(height: 12),
-                  _SeedsOption(
-                    selected: !widget.useBundledSeeds,
-                    icon: Icons.dns_outlined,
-                    title: l.seedsDeclineTitle,
-                    body: l.seedsDeclineBody,
-                    onTap: () => widget.onChanged(false),
+                  NetworkDiscoveryChoice(
+                    value: widget.useBundledSeeds,
+                    onChanged: widget.onChanged,
                   ),
                   if (!widget.useBundledSeeds) ...[
                     const SizedBox(height: 12),
@@ -196,58 +211,6 @@ class _BundledSeedsChoiceStepState extends State<BundledSeedsChoiceStep> {
         const SizedBox(height: 12),
         FilledButton(onPressed: widget.onNext, child: Text(l.actionContinue)),
       ],
-    );
-  }
-}
-
-class _SeedsOption extends StatelessWidget {
-  const _SeedsOption({
-    required this.selected,
-    required this.icon,
-    required this.title,
-    required this.body,
-    required this.onTap,
-  });
-
-  final bool selected;
-  final IconData icon;
-  final String title;
-  final String body;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: selected ? scheme.primary : scheme.outlineVariant,
-            width: selected ? 2 : 1,
-          ),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Icon(icon, color: selected ? scheme.primary : null),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: Theme.of(context).textTheme.titleMedium),
-                  const SizedBox(height: 4),
-                  Text(body, style: Theme.of(context).textTheme.bodyMedium),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

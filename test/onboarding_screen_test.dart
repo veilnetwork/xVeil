@@ -56,7 +56,8 @@ void main() {
       final file = File('${directory.path}/archive.xveilbk');
       const password = 'fixture archive password';
 
-      final config = '[identity]\n'
+      final config =
+          '[identity]\n'
           'public_key = "${base64Encode(Uint8List(32))}"\n'
           'nonce = "${base64Encode(Uint8List(8))}"\n'
           'algo = "ed25519"';
@@ -135,7 +136,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       AppL10n l() => AppL10n.of(tester.element(find.byType(OnboardingScreen)));
-      await tester.tap(find.text(l().actionContinue));
+      expect(find.text(l().loginHint), findsOneWidget);
+      expect(find.text(l().storageHiddenTitle), findsNothing);
+      await tester.tap(find.byTooltip(l().loginSetup));
       await tester.pumpAndSettle();
       final restore = find.text(l().onboardRestoreFromArchive);
       Future<void> startRestore() async {

@@ -9,6 +9,41 @@ class AppL10nEn extends AppL10n {
   AppL10nEn([String locale = 'en']) : super(locale);
 
   @override
+  String get loginHint => 'Tap + above to create your first identity.';
+
+  @override
+  String get loginPattern => 'Pattern';
+
+  @override
+  String get loginBio => 'Biometrics';
+
+  @override
+  String get loginClear => 'Clear';
+
+  @override
+  String get loginShow => 'Show password';
+
+  @override
+  String get loginHide => 'Hide password';
+
+  @override
+  String get loginSetup => 'Create or restore';
+
+  @override
+  String get loginSlow => 'Startup is taking longer than usual…';
+
+  @override
+  String get loginAuto => 'Find network automatically';
+
+  @override
+  String get loginOwn => 'Use only my nodes';
+
+  @override
+  String loginStage(int step) {
+    return 'Step $step of 3';
+  }
+
+  @override
   String get appName => 'xVeil';
 
   @override
@@ -443,7 +478,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get lockStartOverBody =>
-      'Set up a new identity? Existing data is kept. Keep the passwords for encrypted or hidden identities.';
+      'Create or restore an identity? Your data will be kept. You’ll need your passwords to reopen protected identities.';
 
   @override
   String get lockWipe => 'Clear all data';

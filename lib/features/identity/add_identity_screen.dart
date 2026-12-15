@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../data/node/bundled_seeds.dart' show kBundledSeedsDefault;
+import '../onboarding/bundled_seeds_choice.dart' show NetworkDiscoveryChoice;
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/app_controller.dart';
@@ -26,6 +28,7 @@ class _AddIdentityScreenState extends ConsumerState<AddIdentityScreen> {
   final _masterPassword = TextEditingController();
   final _currentName = TextEditingController();
   bool _busy = false;
+  bool _autoDiscovery = kBundledSeedsDefault;
   StorageProtection _protection = StorageProtection.defaultForNewIdentity;
   StorageProtection _masterProtection = StorageProtection.defaultForNewIdentity;
 
@@ -83,6 +86,7 @@ class _AddIdentityScreenState extends ConsumerState<AddIdentityScreen> {
                 ? _currentName.text.trim()
                 : 'Identity 1',
             anonymous: _anonymous,
+            autoDiscovery: _autoDiscovery,
           );
     } catch (_) {
       // Never leave the form stuck on the busy spinner if the FFI op throws —
@@ -246,6 +250,12 @@ class _AddIdentityScreenState extends ConsumerState<AddIdentityScreen> {
                       : (v) => setState(() => _anonymous = v),
                   title: Text(l.addIdentityAnonymous),
                   subtitle: Text(l.addIdentityAnonymousHint),
+                ),
+                NetworkDiscoveryChoice(
+                  value: _autoDiscovery,
+                  onChanged: _busy
+                      ? null
+                      : (value) => setState(() => _autoDiscovery = value),
                 ),
                 if (_error != null) ...[
                   const SizedBox(height: 16),

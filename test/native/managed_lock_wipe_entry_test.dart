@@ -113,10 +113,12 @@ void main() {
       final controller = await mount(tester, owned: true);
       final l = AppL10n.of(tester.element(find.byType(LockScreen)));
       if (viaStartOver) {
-        await tester.tap(find.widgetWithText(TextButton, l.lockStartOver));
+        await tester.tap(find.byTooltip(l.loginSetup));
         await tester.pumpAndSettle();
       }
-      final wipe = find.text(l.lockWipe).hitTestable();
+      final wipe =
+          (viaStartOver ? find.text(l.lockWipe) : find.byTooltip(l.lockWipe))
+              .hitTestable();
       expect(wipe, findsOneWidget);
       await tester.tap(wipe);
       await tester.pumpAndSettle();
@@ -136,7 +138,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(controller.wipes, 0);
       // Reopen through the direct action and require a fresh exact phrase.
-      await tester.tap(find.text(l.lockWipe).hitTestable());
+      await tester.tap(find.byTooltip(l.lockWipe).hitTestable());
       await tester.pumpAndSettle();
       expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
       await tester.enterText(input, l.lockWipePhrase);
@@ -160,9 +162,11 @@ void main() {
           populated: populated,
         );
         final l = AppL10n.of(tester.element(find.byType(LockScreen)));
+        expect(find.byTooltip(l.lockWipe), findsNothing);
         expect(find.text(l.lockWipe), findsNothing);
-        await tester.tap(find.widgetWithText(TextButton, l.lockStartOver));
+        await tester.tap(find.byTooltip(l.loginSetup));
         await tester.pumpAndSettle();
+        expect(find.byTooltip(l.lockWipe), findsNothing);
         expect(find.text(l.lockWipe), findsNothing);
         expect(controller.wipes, 0);
         await tester.tap(find.widgetWithText(TextButton, l.actionCancel));

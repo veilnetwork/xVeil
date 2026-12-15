@@ -9,6 +9,41 @@ class AppL10nEs extends AppL10n {
   AppL10nEs([String locale = 'es']) : super(locale);
 
   @override
+  String get loginHint => 'Pulsa + arriba para crear tu primera identidad.';
+
+  @override
+  String get loginPattern => 'Patrón';
+
+  @override
+  String get loginBio => 'Biometría';
+
+  @override
+  String get loginClear => 'Borrar';
+
+  @override
+  String get loginShow => 'Mostrar contraseña';
+
+  @override
+  String get loginHide => 'Ocultar contraseña';
+
+  @override
+  String get loginSetup => 'Crear o restaurar';
+
+  @override
+  String get loginSlow => 'El inicio tarda más de lo habitual…';
+
+  @override
+  String get loginAuto => 'Buscar la red automáticamente';
+
+  @override
+  String get loginOwn => 'Solo mis nodos';
+
+  @override
+  String loginStage(int step) {
+    return 'Paso $step de 3';
+  }
+
+  @override
   String get appName => 'xVeil';
 
   @override
@@ -445,7 +480,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get lockStartOverBody =>
-      '¿Configurar una identidad nueva? Los datos actuales se conservan. Guarda las contraseñas de las identidades cifradas u ocultas.';
+      '¿Crear o restaurar una identidad? Se conservarán tus datos. Necesitarás las contraseñas para volver a abrir las identidades protegidas.';
 
   @override
   String get lockWipe => 'Borrar todos los datos';

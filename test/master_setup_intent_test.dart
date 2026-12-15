@@ -16,6 +16,7 @@ ManagedStorageLocator _location(String n, {bool plain = false}) =>
           : StorageProtection.encrypted,
     );
 MasterSetupIntent _intent({
+  bool? autoDiscovery,
   List<RosterEntry>? base,
   IdentityStorageLocator? child,
 }) => MasterSetupIntent.create(
@@ -27,10 +28,24 @@ MasterSetupIntent _intent({
   childLocator: child ?? _location('b'),
   childLabel: 'new child',
   childAnonymous: true,
+  childAutoDiscovery: autoDiscovery,
 );
 
 void main() {
   final invalid = isA<MasterSetupFailure>();
+  test(
+    'network consent survives setup replay without changing older plans',
+    () {
+      for (final choice in [null, false, true]) {
+        final original = _intent(autoDiscovery: choice);
+        addTearDown(original.destroy);
+        final decoded = MasterSetupIntent.decode(original.encode());
+        addTearDown(decoded.destroy);
+        expect(decoded.childAutoDiscovery, choice);
+        expect(decoded.same(original), isTrue);
+      }
+    },
+  );
   test('base intent persists planned slot before child keys exist', () {
     final intent = _intent();
     addTearDown(intent.destroy);

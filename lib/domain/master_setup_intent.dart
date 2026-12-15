@@ -29,6 +29,7 @@ final class MasterSetupIntent {
     this.childLocator,
     this.childLabel,
     this.childAnonymous,
+    this.childAutoDiscovery,
     this._childKeys,
     this.append,
     this._attempt,
@@ -42,6 +43,8 @@ final class MasterSetupIntent {
   final IdentityStorageLocator root, childLocator;
   final String childLabel;
   final bool childAnonymous;
+  // Absent in pre-existing journals. Keep their encoded plan digest intact.
+  final bool? childAutoDiscovery;
   final bool append;
   final Uint8List _owner;
   final List<RosterEntry> _base;
@@ -56,6 +59,7 @@ final class MasterSetupIntent {
     required IdentityStorageLocator childLocator,
     required String childLabel,
     bool childAnonymous = false,
+    bool? childAutoDiscovery,
     bool append = false,
   }) {
     if (keys.length != 64) {
@@ -74,6 +78,7 @@ final class MasterSetupIntent {
         childLocator,
         childLabel,
         childAnonymous,
+        childAutoDiscovery,
         null,
         append,
         attempt,
@@ -107,6 +112,7 @@ final class MasterSetupIntent {
     IdentityStorageLocator childLocator,
     String childLabel,
     bool anonymous,
+    bool? autoDiscovery,
     Uint8List? childKeys,
     bool append,
     Uint8List? attempt,
@@ -161,6 +167,7 @@ final class MasterSetupIntent {
       childLocator,
       childLabel,
       anonymous,
+      autoDiscovery,
       childKeys == null ? null : Uint8List.fromList(childKeys),
       append,
       attempt == null ? null : Uint8List.fromList(attempt),
@@ -227,6 +234,7 @@ final class MasterSetupIntent {
       childLocator,
       childLabel,
       childAnonymous,
+      childAutoDiscovery,
       keys,
       append,
       _attempt,
@@ -242,6 +250,7 @@ final class MasterSetupIntent {
       childLocator,
       childLabel,
       childAnonymous,
+      childAutoDiscovery,
       _childKeys,
       append,
       _attempt,
@@ -318,6 +327,7 @@ final class MasterSetupIntent {
             'child': {
               'label': childLabel,
               'anonymous': childAnonymous,
+              if (childAutoDiscovery != null) 'discovery': childAutoDiscovery,
               'locator': childLocator.encode(),
               'keys': planOnly || _childKeys == null
                   ? null
@@ -373,7 +383,14 @@ final class MasterSetupIntent {
           }) ||
           m['v'] is! int ||
           m['v'] != (append ? 2 : 1) ||
-          !shape(m['child'], {'label', 'anonymous', 'locator', 'keys'})) {
+          !shape(m['child'], {
+            'label',
+            'anonymous',
+            'locator',
+            'keys',
+            if (m['child'] is Map && m['child']['discovery'] is bool)
+              'discovery',
+          })) {
         throw const FormatException();
       }
       final rows = <RosterEntry>[];
@@ -441,6 +458,7 @@ final class MasterSetupIntent {
         childLocator,
         child['label'],
         child['anonymous'],
+        child['discovery'],
         childKeys,
         append,
         hasAttempt ? decodeKey(m['attempt'], 16) : null,

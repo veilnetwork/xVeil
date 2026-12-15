@@ -9,6 +9,41 @@ class AppL10nRu extends AppL10n {
   AppL10nRu([String locale = 'ru']) : super(locale);
 
   @override
+  String get loginHint => 'Нажмите «+» вверху, чтобы создать первую личность.';
+
+  @override
+  String get loginPattern => 'Рисунок';
+
+  @override
+  String get loginBio => 'Биометрия';
+
+  @override
+  String get loginClear => 'Очистить';
+
+  @override
+  String get loginShow => 'Показать пароль';
+
+  @override
+  String get loginHide => 'Скрыть пароль';
+
+  @override
+  String get loginSetup => 'Создать или восстановить';
+
+  @override
+  String get loginSlow => 'Запуск занимает больше времени, чем обычно…';
+
+  @override
+  String get loginAuto => 'Автопоиск сети';
+
+  @override
+  String get loginOwn => 'Только свои узлы';
+
+  @override
+  String loginStage(int step) {
+    return 'Этап $step из 3';
+  }
+
+  @override
   String get appName => 'xVeil';
 
   @override
@@ -445,7 +480,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get lockStartOverBody =>
-      'Создать новую личность? Старые данные сохранятся. Не теряйте пароли от зашифрованных и скрытых личностей.';
+      'Перейти к созданию или восстановлению личности? Данные сохранятся. Для повторного входа в защищённые личности понадобятся их пароли.';
 
   @override
   String get lockWipe => 'Удалить все данные';

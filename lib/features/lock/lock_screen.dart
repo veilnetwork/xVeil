@@ -1,3 +1,4 @@
+import 'pattern_pad.dart';
 import 'startup_quick_unlock.dart';
 import 'storage_wipe_confirmation.dart';
 import 'package:flutter/foundation.dart';
@@ -23,8 +24,11 @@ import '../../domain/storage_protection.dart';
 import '../../state/storage_router_providers.dart';
 import '../settings/error_report.dart';
 
+enum _Method { password, pattern, biometric }
+
 class LockScreen extends ConsumerStatefulWidget {
-  const LockScreen({super.key});
+  const LockScreen({super.key, this.onSetup});
+  final VoidCallback? onSetup;
 
   @override
   ConsumerState<LockScreen> createState() => _LockScreenState();
@@ -50,22 +54,36 @@ class _LockScreenState extends ConsumerState<LockScreen> {
     super.dispose();
   }
 
+  _Method _method = _Method.password;
+  bool _visible = false;
+  bool _reopenFailed = false;
+  int _grid = 3;
+  int _attempt = 0;
+  List<int> _nodes = const [];
+
+  void _resetPattern() {
+    _nodes = const [];
+    _attempt++;
+  }
+
   Future<void> _unlock() async {
     if (_busy) return;
-    final router = ref.read(profileStorageRouterProvider);
-    if (router?.selectionRequired == true) return;
-    final access = router?.access;
-    final plain =
-        access is ManagedStorageLocator &&
-        access.protection == StorageProtection.unencrypted;
-    if (!plain && _ctrl.text.trim().isEmpty) {
-      return;
-    }
+    final password = _ctrl.text;
+    final controller = ref.read(appControllerProvider.notifier);
     setState(() => _busy = true);
-    await ref
-        .read(appControllerProvider.notifier)
-        .unlock(plain ? '' : _ctrl.text);
-    if (mounted) setState(() => _busy = false);
+    try {
+      if (widget.onSetup != null) {
+        if (password.isEmpty) {
+          widget.onSetup!();
+        } else {
+          _reopenFailed = !await controller.reopenExistingContainer(password);
+        }
+      } else {
+        await controller.unlockFromLogin(password);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   void _choosePassword() {
@@ -106,7 +124,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
     final choice = await showDialog<_StartOverChoice>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(l.lockStartOver),
+        title: Text(l.loginSetup),
         content: Text(l.lockStartOverBody),
         actions: [
           TextButton(
@@ -126,7 +144,7 @@ class _LockScreenState extends ConsumerState<LockScreen> {
             ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(_StartOverChoice.keep),
-            child: Text(l.lockStartOver),
+            child: Text(l.loginSetup),
           ),
         ],
       ),
@@ -196,17 +214,11 @@ class _LockScreenState extends ConsumerState<LockScreen> {
     ref.watch(storageRouteRevisionProvider);
     final router = ref.watch(profileStorageRouterProvider);
     final access = router?.access;
-    final selected = router == null || router.selectionRequired
-        ? null
-        : access is LegacyStorageLocator ||
-              router.catalog.identities.any((entry) => entry.locator == access)
-        ? access
-        : null;
-    final choiceRequired = router != null && selected == null;
-    final plain =
-        !choiceRequired &&
-        access is ManagedStorageLocator &&
-        access.protection == StorageProtection.unencrypted;
+    final quick =
+        widget.onSetup == null &&
+        router?.selectionRequired != true &&
+        !(access is ManagedStorageLocator &&
+            access.protection == StorageProtection.unencrypted);
     final canWipe = _canWipe;
     final failure = ref.watch(
       appControllerProvider.select((s) => s.unlockFailure),
@@ -238,224 +250,383 @@ class _LockScreenState extends ConsumerState<LockScreen> {
       if (incomplete.contains('notifications'))
         l.lockNotificationClearIncomplete,
     ];
-    return Scaffold(
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) => SingleChildScrollView(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: (constraints.maxHeight - 48).clamp(
-                  0,
-                  double.infinity,
+    return StartupQuickUnlock(
+      key: ValueKey(access),
+      enabled: quick && !_busy,
+      allowAutomatic: !_typingPassword && _method == _Method.password,
+      builder: (authBusy, system, pattern, error) {
+        final busy = _busy || authBusy;
+        void biometric() {
+          if (quick) {
+            system();
+          } else {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(l.startupUnlockBiometricFailed)),
+            );
+          }
+        }
+
+        Widget tab(_Method method, IconData icon, String label) {
+          final selected = _method == method;
+          return Expanded(
+            child: Semantics(
+              selected: selected,
+              child: TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: selected
+                      ? scheme.primary
+                      : scheme.onSurfaceVariant,
+                  backgroundColor: selected ? scheme.primaryContainer : null,
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 8,
+                    horizontal: 2,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
                 ),
-              ),
-              child: IntrinsicHeight(
+                onPressed: busy
+                    ? null
+                    : () {
+                        FocusScope.of(context).unfocus();
+                        setState(() {
+                          _method = method;
+                          _visible = false;
+                          _resetPattern();
+                          _typingPassword = true;
+                        });
+                        if (method == _Method.biometric) biometric();
+                      },
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (!plain)
-                      const Align(
-                        alignment: AlignmentDirectional.centerEnd,
-                        child: AcceptedAccessWarningButton(),
-                      ),
-                    const Spacer(),
-                    Icon(Icons.lock_outline, size: 56, color: scheme.primary),
-                    const SizedBox(height: 24),
-                    Text(
-                      l.lockTitle,
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.headlineSmall,
-                    ),
-                    const SizedBox(height: 32),
-                    if (router != null) ...[
-                      DropdownButtonFormField<IdentityStorageLocator>(
-                        key: ValueKey((router.access, selected)),
-                        initialValue: selected,
-                        isExpanded: true,
-                        decoration: InputDecoration(
-                          labelText: l.storageChooseIdentity,
-                        ),
-                        items: [
-                          DropdownMenuItem(
-                            value: const LegacyStorageLocator(),
-                            child: Text(l.storageHiddenTitle),
-                          ),
-                          for (final entry in router.catalog.identities)
-                            DropdownMenuItem(
-                              value: entry.locator,
-                              child: Text(
-                                '${entry.protection == StorageProtection.encrypted ? l.storageEncryptedTitle : l.storageUnencryptedTitle} · ${entry.id.value.substring(0, 8)}',
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                        ],
-                        onChanged: _busy ? null : _select,
-                      ),
-                      const SizedBox(height: 16),
-                    ],
-                    if (!plain)
-                      TextField(
-                        controller: _ctrl,
-                        obscureText: true,
-                        autofocus:
-                            defaultTargetPlatform != TargetPlatform.android,
-                        onTap: _choosePassword,
-                        onChanged: (_) => _choosePassword(),
-                        onSubmitted: (_) => _unlock(),
-                        decoration: InputDecoration(
-                          labelText: l.lockPasswordHint,
-                          errorText: failure == UnlockFailure.wrongPassword
-                              ? l.lockWrong
-                              : null,
-                        ),
-                      ),
-                    if (storageError != null) ...[
-                      if (!plain) const SizedBox(height: 8),
-                      Semantics(
-                        liveRegion: true,
-                        child: Text(
-                          storageError,
-                          style: TextStyle(color: scheme.error),
-                        ),
-                      ),
-                    ],
-                    if (accessFailure != null) ...[
-                      if (accessFailure.path case final path?)
-                        SelectableText(path),
-                      if (accessFailure.aclWarnings.isNotEmpty)
-                        OutlinedButton(
-                          onPressed: _busy
-                              ? null
-                              : () => _reviewStorageAccess(accessFailure),
-                          child: Text(l.storageAclReview),
-                        ),
-                    ],
-                    const SizedBox(height: 16),
-                    FilledButton(
-                      onPressed: _busy || choiceRequired ? null : _unlock,
-                      child: _busy
-                          ? const SizedBox(
-                              height: 20,
-                              width: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Text(plain ? l.storageOpenPlain : l.lockUnlock),
-                    ),
-                    if (!plain && !choiceRequired)
-                      StartupQuickUnlock(
-                        key: ValueKey(access),
-                        allowAutomatic: !_busy && !_typingPassword,
-                      ),
-                    const SizedBox(height: 8),
-                    TextButton(
-                      onPressed: _busy ? null : _startOver,
-                      child: Text(l.lockStartOver),
-                    ),
-                    const Spacer(flex: 2),
-                    // A LOCK THAT DID NOT FINISH SAYS SO.
-                    //
-                    // "Locked" is published as soon as the keys are gone,
-                    // which is the right order — holding them through a stuck
-                    // teardown is the worse outcome — but it is a claim about
-                    // the network too, and a node that outlived its stop still
-                    // holds its sockets while a tunnel that never confirmed may
-                    // still be routing. Both were recorded and neither was ever
-                    // shown; the person read "locked" and had no way to learn
-                    // otherwise (reported 2026-08-18).
-                    for (final warning in teardownWarnings)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              Icons.warning_amber_outlined,
-                              size: 16,
-                              color: Theme.of(context).colorScheme.error,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                warning,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: Theme.of(context).colorScheme.error,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    // The report belongs HERE and not only in Settings: an app
-                    // that will not unlock is exactly the failure worth
-                    // reporting, and Settings is on the other side of the lock.
-                    // Shown only once something has actually gone wrong, so a
-                    // working lock screen stays a lock screen.
-                    Wrap(
-                      alignment: !canCopyReport
-                          ? WrapAlignment.end
-                          : canWipe
-                          ? WrapAlignment.spaceBetween
-                          : WrapAlignment.start,
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        if (canCopyReport)
-                          TextButton.icon(
-                            onPressed: _busy
-                                ? null
-                                : () =>
-                                      copyErrorReport(context, phase: 'locked'),
-                            icon: const Icon(
-                              Icons.bug_report_outlined,
-                              size: 16,
-                            ),
-                            label: Text(
-                              l.settingsCopyErrors,
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                              ),
-                            ),
-                          ),
-                        // Low-emphasis destructive action, gated by a typed
-                        // phrase to prevent accidental deletion.
-                        if (canWipe)
-                          TextButton.icon(
-                            onPressed: _busy ? null : _wipe,
-                            icon: Icon(
-                              Icons.delete_forever_outlined,
-                              size: 16,
-                              color: scheme.error.withValues(alpha: 0.7),
-                            ),
-                            label: Text(
-                              l.lockWipe,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: scheme.error.withValues(alpha: 0.7),
-                              ),
-                            ),
-                            style: TextButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
+                    Icon(icon, size: 25),
+                    const SizedBox(height: 3),
+                    FittedBox(child: Text(label)),
                   ],
                 ),
               ),
             ),
+          );
+        }
+
+        return Scaffold(
+          body: SafeArea(
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    IconButton(
+                      tooltip: l.loginSetup,
+                      iconSize: 34,
+                      onPressed: busy ? null : widget.onSetup ?? _startOver,
+                      icon: const Icon(Icons.add),
+                    ),
+                    if (widget.onSetup != null) ...[
+                      Expanded(
+                        child: Text(
+                          l.loginHint,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: busy ? null : widget.onSetup,
+                        child: Text(l.actionContinue),
+                      ),
+                    ] else ...[
+                      const Spacer(),
+                      const AcceptedAccessWarningButton(),
+                      if (router != null &&
+                          router.catalog.identities.isNotEmpty)
+                        PopupMenuButton<IdentityStorageLocator>(
+                          enabled: !busy,
+                          tooltip: l.storageChooseIdentity,
+                          onSelected: _select,
+                          itemBuilder: (_) => [
+                            // Always offer the legacy route in the menu without
+                            // checking whether any hidden space actually exists.
+                            PopupMenuItem(
+                              value: const LegacyStorageLocator(),
+                              child: Text(l.storageHiddenTitle),
+                            ),
+                            for (final entry in router.catalog.identities)
+                              PopupMenuItem(
+                                value: entry.locator,
+                                child: Text(
+                                  '${entry.protection == StorageProtection.encrypted ? l.storageEncryptedTitle : l.storageUnencryptedTitle} · ${entry.id.value.substring(0, 8)}',
+                                ),
+                              ),
+                          ],
+                        ),
+                    ],
+                  ],
+                ),
+                Expanded(
+                  child: Center(
+                    child: SingleChildScrollView(
+                      keyboardDismissBehavior:
+                          ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 12,
+                      ),
+                      child: SizedBox(
+                        width: 360,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              height: 84,
+                              child: Center(
+                                child: _nodes.isEmpty
+                                    ? ClipRRect(
+                                        borderRadius: BorderRadius.circular(16),
+                                        child: Image.asset(
+                                          'assets/icon/app_icon.png',
+                                          width: 76,
+                                          height: 76,
+                                        ),
+                                      )
+                                    : TextButton.icon(
+                                        onPressed: busy
+                                            ? null
+                                            : () => setState(_resetPattern),
+                                        icon: const Icon(
+                                          Icons.restart_alt,
+                                          size: 32,
+                                        ),
+                                        label: Text(l.loginClear),
+                                      ),
+                              ),
+                            ),
+                            Text(
+                              'xVeil',
+                              textAlign: TextAlign.center,
+                              style: Theme.of(context).textTheme.headlineMedium
+                                  ?.copyWith(fontWeight: FontWeight.bold),
+                            ),
+                            const SizedBox(height: 22),
+                            if (_method == _Method.password)
+                              TextField(
+                                controller: _ctrl,
+                                obscureText: !_visible,
+                                enabled: !busy,
+                                autofocus:
+                                    widget.onSetup == null &&
+                                    defaultTargetPlatform !=
+                                        TargetPlatform.android,
+                                onTap: _choosePassword,
+                                onChanged: (_) => _choosePassword(),
+                                onSubmitted: (_) => _unlock(),
+                                decoration: InputDecoration(
+                                  labelText: l.lockPasswordHint,
+                                  suffixIcon: IconButton(
+                                    tooltip: _visible
+                                        ? l.loginHide
+                                        : l.loginShow,
+                                    onPressed: () =>
+                                        setState(() => _visible = !_visible),
+                                    icon: Icon(
+                                      _visible
+                                          ? Icons.visibility_off_outlined
+                                          : Icons.visibility_outlined,
+                                    ),
+                                  ),
+                                  errorText:
+                                      _reopenFailed ||
+                                          failure == UnlockFailure.wrongPassword
+                                      ? l.lockWrong
+                                      : null,
+                                ),
+                              ),
+                            if (_method == _Method.pattern) ...[
+                              SegmentedButton<int>(
+                                segments: [
+                                  for (final grid in [3, 4, 5])
+                                    ButtonSegment(
+                                      value: grid,
+                                      label: Text('$grid × $grid'),
+                                    ),
+                                ],
+                                selected: {_grid},
+                                onSelectionChanged: busy
+                                    ? null
+                                    : (values) => setState(() {
+                                        _grid = values.single;
+                                        _resetPattern();
+                                      }),
+                              ),
+                              Center(
+                                child: IgnorePointer(
+                                  ignoring: busy,
+                                  child: PatternPad(
+                                    key: ValueKey(_attempt),
+                                    grid: _grid,
+                                    onChanged: (nodes) =>
+                                        setState(() => _nodes = nodes),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (_method == _Method.biometric)
+                              Icon(
+                                Icons.fingerprint,
+                                size: 72,
+                                color: scheme.primary,
+                              ),
+                            if (_method != _Method.password && error != null)
+                              Text(
+                                error,
+                                style: TextStyle(color: scheme.error),
+                              ),
+                            if (storageError != null) ...[
+                              const SizedBox(height: 8),
+                              Semantics(
+                                liveRegion: true,
+                                child: Text(
+                                  storageError,
+                                  style: TextStyle(color: scheme.error),
+                                ),
+                              ),
+                            ],
+                            if (accessFailure != null) ...[
+                              if (accessFailure.path case final path?)
+                                SelectableText(path),
+                              if (accessFailure.aclWarnings.isNotEmpty)
+                                OutlinedButton(
+                                  onPressed: _busy
+                                      ? null
+                                      : () =>
+                                            _reviewStorageAccess(accessFailure),
+                                  child: Text(l.storageAclReview),
+                                ),
+                            ],
+
+                            const SizedBox(height: 16),
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size.fromHeight(50),
+                              ),
+                              onPressed: busy
+                                  ? null
+                                  : switch (_method) {
+                                      _Method.password => _unlock,
+                                      _Method.biometric => biometric,
+                                      _Method.pattern =>
+                                        _nodes.isEmpty
+                                            ? null
+                                            : () {
+                                                final nodes = _nodes;
+                                                setState(_resetPattern);
+                                                if (quick) {
+                                                  pattern(_grid, nodes);
+                                                } else {
+                                                  ScaffoldMessenger.of(
+                                                    context,
+                                                  ).showSnackBar(
+                                                    SnackBar(
+                                                      content: Text(
+                                                        l.startupUnlockFailed,
+                                                      ),
+                                                    ),
+                                                  );
+                                                }
+                                              },
+                                    },
+                              child: _busy
+                                  ? const SizedBox.square(
+                                      dimension: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : Text(l.lockUnlock),
+                            ),
+                            const SizedBox(height: 12),
+                            for (final warning in teardownWarnings)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Icon(
+                                      Icons.warning_amber_outlined,
+                                      size: 16,
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.error,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        warning,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: Theme.of(
+                                            context,
+                                          ).colorScheme.error,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+
+                            if (canCopyReport)
+                              TextButton.icon(
+                                onPressed: busy
+                                    ? null
+                                    : () => copyErrorReport(
+                                        context,
+                                        phase: 'locked',
+                                      ),
+                                icon: const Icon(Icons.bug_report_outlined),
+                                label: Text(l.settingsCopyErrors),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const Divider(height: 1),
+                Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: SizedBox(
+                    width: 480,
+                    child: Row(
+                      children: [
+                        if (canWipe) ...[
+                          IconButton(
+                            tooltip: l.lockWipe,
+                            onPressed: busy ? null : _wipe,
+                            icon: Icon(
+                              Icons.delete_outline,
+                              color: scheme.error,
+                            ),
+                          ),
+                          const SizedBox(
+                            height: 32,
+                            child: VerticalDivider(width: 12),
+                          ),
+                        ],
+                        tab(
+                          _Method.password,
+                          Icons.lock_outline,
+                          l.sshUsePassword,
+                        ),
+                        tab(_Method.pattern, Icons.apps, l.loginPattern),
+                        tab(_Method.biometric, Icons.fingerprint, l.loginBio),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

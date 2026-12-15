@@ -99,6 +99,72 @@ abstract class AppL10n {
     Locale('ru'),
   ];
 
+  /// No description provided for @loginHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap + above to create your first identity.'**
+  String get loginHint;
+
+  /// No description provided for @loginPattern.
+  ///
+  /// In en, this message translates to:
+  /// **'Pattern'**
+  String get loginPattern;
+
+  /// No description provided for @loginBio.
+  ///
+  /// In en, this message translates to:
+  /// **'Biometrics'**
+  String get loginBio;
+
+  /// No description provided for @loginClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get loginClear;
+
+  /// No description provided for @loginShow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show password'**
+  String get loginShow;
+
+  /// No description provided for @loginHide.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide password'**
+  String get loginHide;
+
+  /// No description provided for @loginSetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Create or restore'**
+  String get loginSetup;
+
+  /// No description provided for @loginSlow.
+  ///
+  /// In en, this message translates to:
+  /// **'Startup is taking longer than usual…'**
+  String get loginSlow;
+
+  /// No description provided for @loginAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Find network automatically'**
+  String get loginAuto;
+
+  /// No description provided for @loginOwn.
+  ///
+  /// In en, this message translates to:
+  /// **'Use only my nodes'**
+  String get loginOwn;
+
+  /// No description provided for @loginStage.
+  ///
+  /// In en, this message translates to:
+  /// **'Step {step} of 3'**
+  String loginStage(int step);
+
   /// No description provided for @appName.
   ///
   /// In en, this message translates to:
@@ -822,7 +888,7 @@ abstract class AppL10n {
   /// No description provided for @lockStartOverBody.
   ///
   /// In en, this message translates to:
-  /// **'Set up a new identity? Existing data is kept. Keep the passwords for encrypted or hidden identities.'**
+  /// **'Create or restore an identity? Your data will be kept. You’ll need your passwords to reopen protected identities.'**
   String get lockStartOverBody;
 
   /// No description provided for @lockWipe.

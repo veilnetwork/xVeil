@@ -145,13 +145,13 @@ void main() {
         );
         await tester.pumpAndSettle();
         final l = AppL10n.of(tester.element(find.byType(LockScreen)));
-        expect(find.text(l.quickUnlockPattern), findsOneWidget);
-        expect(find.text(l.quickUnlockSystem), findsOneWidget);
+        expect(find.text(l.loginPattern), findsOneWidget);
+        expect(find.text(l.loginBio), findsOneWidget);
         if (consent) {
           expect(app.submittedPassword, password);
         } else {
           expect(store.reads, readsBefore);
-          await tester.tap(find.text(l.quickUnlockSystem));
+          await tester.tap(find.text(l.loginBio));
           await tester.pumpAndSettle();
           expect(app.submittedPassword, isNull);
           expect(store.reads, readsBefore);

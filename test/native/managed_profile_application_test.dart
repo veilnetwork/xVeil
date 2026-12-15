@@ -41,7 +41,8 @@ class _LockedApplication extends AppController {
   @override
   AppState build() => const AppState(AppPhase.locked);
   @override
-  Future<void> unlock(String password) async => passwords.add(password);
+  Future<void> unlockFromLogin(String password) async =>
+      passwords.add(password);
 }
 
 void main() {
@@ -227,6 +228,15 @@ void main() {
     expect(container.read(appControllerProvider).phase, AppPhase.ready);
     expect(await router.storage.getSetting('owner'), 'unencrypted');
     await controller.lock();
+    await controller.unlockFromLogin('synthetic password');
+    expect(container.read(appControllerProvider).phase, AppPhase.ready);
+    expect(router.access, locations.first);
+    expect(await router.storage.getSetting('owner'), 'encrypted');
+    await controller.lock();
+    await controller.unlockFromLogin('');
+    expect(router.access, locations.last);
+    expect(await router.storage.getSetting('owner'), 'unencrypted');
+    await controller.lock();
   });
 
   test(
@@ -258,7 +268,7 @@ void main() {
   );
   for (final remembered in [true, false]) {
     testWidgets(
-      'managed lock chooser and explicit plaintext entry; remembered=$remembered',
+      'managed password panel and explicit plaintext entry; remembered=$remembered',
       (tester) async {
         final router = (await tester.runAsync(() async {
           final live = await openRouter();
@@ -296,38 +306,23 @@ void main() {
         final l = AppL10n.of(tester.element(find.byType(LockScreen)));
         expect(
           find.byType(DropdownButtonFormField<IdentityStorageLocator>),
-          findsOneWidget,
-        );
-        expect(find.byType(StartupQuickUnlock), findsNothing);
-        expect(
-          find.text(l.lockWipe),
           findsNothing,
-          reason:
-              'legacy whole-container wipe is unavailable in QA mixed storage',
         );
-        if (remembered) {
-          expect(find.byType(TextField), findsNothing);
-          await tester.tap(
-            find.widgetWithText(FilledButton, l.storageOpenPlain),
-          );
-          await tester.pumpAndSettle();
-          expect(app.passwords, ['']);
-        } else {
-          final open = tester.widget<FilledButton>(
-            find.widgetWithText(FilledButton, l.lockUnlock),
-          );
-          expect(open.onPressed, isNull);
-          expect(app.passwords, isEmpty);
-        }
-        await tester.tap(
-          find.byType(DropdownButtonFormField<IdentityStorageLocator>),
-        );
-        await tester.pumpAndSettle();
+        expect(find.text(l.storageHiddenTitle), findsNothing);
         expect(
-          find.text(l.storageHiddenTitle),
-          findsWidgets,
-          reason: 'the hidden option is offered without probing hidden spaces',
+          tester
+              .widget<StartupQuickUnlock>(find.byType(StartupQuickUnlock))
+              .enabled,
+          isFalse,
         );
+        expect(find.byTooltip(l.lockWipe), findsNothing);
+        expect(find.byType(TextField), findsOneWidget);
+        await tester.tap(find.widgetWithText(FilledButton, l.lockUnlock));
+        await tester.pumpAndSettle();
+        expect(app.passwords, ['']);
+        await tester.tap(find.byTooltip(l.storageChooseIdentity));
+        await tester.pumpAndSettle();
+        expect(find.text(l.storageHiddenTitle), findsOneWidget);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();

@@ -20,8 +20,16 @@ class StartupQuickUnlock extends ConsumerStatefulWidget {
     this.allowAutomatic = true,
     this.backgroundReentry = false,
     this.enabled = true,
+    this.builder,
   });
 
+  final Widget Function(
+    bool busy,
+    VoidCallback system,
+    void Function(int, List<int>) pattern,
+    String? error,
+  )?
+  builder;
   final bool allowAutomatic;
   final bool backgroundReentry;
   final bool enabled;
@@ -151,28 +159,37 @@ class _StartupQuickUnlockState extends ConsumerState<StartupQuickUnlock> {
     return AndroidBiometricPrompt(
       enabled: offerAutomatically,
       authenticate: () => _unlock(automatic: true),
-      child: Padding(
-        padding: const EdgeInsets.only(top: 16),
-        child: Column(
-          children: [
-            OutlinedButton.icon(
-              onPressed: _busy || !widget.enabled ? null : () => _unlock(),
-              icon: const Icon(Icons.fingerprint),
-              label: Text(l.quickUnlockSystem),
+      child:
+          widget.builder?.call(
+            _busy,
+            () => _unlock(),
+            (grid, nodes) => _unlock(grid: grid, nodes: nodes),
+            _failure,
+          ) ??
+          Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: Column(
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _busy || !widget.enabled ? null : () => _unlock(),
+                  icon: const Icon(Icons.fingerprint),
+                  label: Text(l.quickUnlockSystem),
+                ),
+                UnlockPattern(
+                  enabled: !_busy && widget.enabled,
+                  onOpened: () => setState(() => _interacted = true),
+                  submit: (grid, nodes) => _unlock(grid: grid, nodes: nodes),
+                ),
+                if (_failure case final failure?)
+                  Text(
+                    failure,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+              ],
             ),
-            UnlockPattern(
-              enabled: !_busy && widget.enabled,
-              onOpened: () => setState(() => _interacted = true),
-              submit: (grid, nodes) => _unlock(grid: grid, nodes: nodes),
-            ),
-            if (_failure case final failure?)
-              Text(
-                failure,
-                style: TextStyle(color: Theme.of(context).colorScheme.error),
-              ),
-          ],
-        ),
-      ),
+          ),
     );
   }
 }

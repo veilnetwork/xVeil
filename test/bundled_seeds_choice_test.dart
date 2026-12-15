@@ -1505,9 +1505,9 @@ void main() {
       // The trust choice now precedes the network choices. Scroll to the
       // private option as a user would; its consequence must reveal itself
       // without any further scrolling once selected.
-      await tester.ensureVisible(find.text(l.seedsDeclineTitle));
+      await tester.ensureVisible(find.byKey(const Key('onboarding-network-auto')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text(l.seedsDeclineTitle));
+      await tester.tap(find.byKey(const Key('onboarding-network-auto')));
       await tester.pumpAndSettle();
 
       final warning = tester.getRect(find.text(l.seedsNoNodeBody));

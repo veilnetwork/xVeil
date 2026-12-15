@@ -17,6 +17,7 @@ import 'package:xveil/state/storage_router_providers.dart';
 
 class _App extends AppController {
   ({
+    bool? autoDiscovery,
     String childPassword,
     String masterPassword,
     StorageProtection? childMode,
@@ -32,10 +33,12 @@ class _App extends AppController {
     required String password,
     String existingLabel = 'Identity 1',
     bool anonymous = false,
+    bool? autoDiscovery,
     StorageProtection? protection,
     StorageProtection? masterProtection,
   }) async {
     submitted = (
+      autoDiscovery: autoDiscovery,
       childPassword: password,
       masterPassword: masterPassword,
       childMode: protection,
@@ -119,11 +122,17 @@ void main() {
         expect(find.text(l.storageUnencryptedWarning), findsOneWidget);
         expect(find.text(l.storagePlainMasterWarning), findsOneWidget);
         // Controllers retain source/name text when ListView removes off-screen fields.
+        final discovery = find.byKey(const Key('onboarding-network-auto'));
+        await tester.ensureVisible(discovery);
+        await tester.pumpAndSettle();
+        await tester.tap(discovery);
+        await tester.pumpAndSettle();
         final create = find.widgetWithText(FilledButton, l.addIdentityCreate);
         await tester.ensureVisible(create);
         await tester.tap(create);
         await tester.pumpAndSettle();
         expect(app.submitted, (
+          autoDiscovery: false,
           childPassword: '',
           masterPassword: '',
           childMode: StorageProtection.unencrypted,

@@ -260,7 +260,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
-    final button = find.text(l.quickUnlockSystem);
+    final button = find.text(l.loginBio);
     expect(button.hitTestable(), findsOneWidget);
     expect(find.byType(PatternPad), findsNothing);
     expect(auth.requests, 0);
@@ -463,8 +463,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       final l = AppL10n.of(tester.element(find.byType(LockScreen)));
-      await tester.ensureVisible(find.text(l.quickUnlockPattern));
-      await tester.tap(find.text(l.quickUnlockPattern));
+      await tester.ensureVisible(find.text(l.loginPattern));
+      await tester.tap(find.text(l.loginPattern));
       await tester.pumpAndSettle();
       expect(find.text('3 × 3'), findsOneWidget);
       expect(find.text('5 × 5'), findsOneWidget);
@@ -477,8 +477,8 @@ void main() {
         await tester.tap(dot);
         await tester.pump();
       }
-      await tester.ensureVisible(find.text(l.quickUnlockWithPattern));
-      await tester.tap(find.text(l.quickUnlockWithPattern));
+      await tester.ensureVisible(find.text(l.lockUnlock));
+      await tester.tap(find.text(l.lockUnlock));
       await tester.pumpAndSettle();
       expect(app.opened, 'confirmed password');
       expect(tester.takeException(), isNull);

@@ -23,6 +23,8 @@ void main() {
     expect(find.text('New identity name'), findsOneWidget);
     expect(find.text('New identity password'), findsOneWidget);
     expect(find.text('Master password'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Create'), 200,
+        scrollable: find.byType(Scrollable).first);
     expect(find.text('Create'), findsOneWidget);
   });
 

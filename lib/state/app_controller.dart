@@ -29,7 +29,8 @@ import '../data/node/sovereign_identity_material.dart'
         readSovereignCredential;
 import '../data/native_libs.dart';
 
-import '../data/node/bundled_seeds.dart' show IdentitySeedPlan;
+import '../data/node/bundled_seeds.dart'
+    show IdentitySeedPlan, kBundledSeedsSettingKey;
 import '../data/node/bundled_seeds_prefs.dart' show planIdentitySeeds;
 import '../data/node/embedded_node.dart';
 import '../data/node/device_delegation_health.dart';
@@ -177,9 +178,11 @@ class AppState {
     this.activeIdentity,
     this.preparingReason = PreparingReason.node,
     this.erasureBusy = false,
+    this.openSetupChoices = false,
   });
 
   final AppPhase phase;
+  final bool openSetupChoices;
   final bool erasureBusy;
   final Identity? identity;
   final UnlockFailure? unlockFailure;
@@ -1972,7 +1975,24 @@ class AppController extends Notifier<AppState> {
   debugDeniableStackStarter;
 
   /// Returning user: try to unlock the space with [password].
-  Future<void> unlock(String password) async {
+  // Only an explicit password submission may search other roots. A vault
+  // credential is bound to the exact access route that granted consent.
+  Future<void> unlockFromLogin(String password) {
+    if (ref.read(profileStorageRouterProvider) == null) {
+      // Only a catalogued plaintext identity can open without credentials.
+      if (password.isEmpty) return Future.value();
+      return unlock(password);
+    }
+    if (state.phase != AppPhase.locked) return Future.value();
+    return _runUnlock(password, routeByPassword: true);
+  }
+
+  Future<void> unlock(String password) => _runUnlock(password);
+
+  Future<void> _runUnlock(
+    String password, {
+    bool routeByPassword = false,
+  }) async {
     if (_setupRecovery != null ||
         state.phase == AppPhase.identityEraseRecovery) {
       return;
@@ -2003,7 +2023,7 @@ class AppController extends Notifier<AppState> {
       final gen = _lifecycle;
       final restored = <String>{};
       while (true) {
-        await _unlockInner(password);
+        await _unlockInner(password, routeByPassword: routeByPassword);
         if (!ref.mounted || _supersededSince(gen)) break;
         final warnings = state.storageAccessFailure?.aclWarnings;
         if (warnings == null ||
@@ -2032,6 +2052,7 @@ class AppController extends Notifier<AppState> {
   Future<void> _unlockInner(
     String password, {
     Future<bool> Function()? onOpened,
+    bool routeByPassword = false,
   }) async {
     final timing = Stopwatch()..start();
     // Taken before the first await: everything this unlock publishes is only
@@ -2060,17 +2081,50 @@ class AppController extends Notifier<AppState> {
       await _drainRetiringSessions();
       if (!ref.mounted || _supersededSince(gen)) return;
       final router = ref.read(profileStorageRouterProvider);
-      if (router != null) {
-        router.requireAccessSelection();
-        if (router.accessViewNeedsSelection) {
-          await _updateStorageRoute(
-            () => router.select(router.access, access: false),
-          );
-          if (!ref.mounted || _supersededSince(gen)) return;
-          storage = ref.read(storageProvider);
+      if (routeByPassword && router != null) {
+        final protection = password.isEmpty
+            ? StorageProtection.unencrypted
+            : StorageProtection.encrypted;
+        final candidates = <IdentityStorageLocator>[
+          for (final entry in router.catalog.identities)
+            if (entry.protection == protection) entry.locator,
+          if (password.isNotEmpty) const LegacyStorageLocator(),
+        ];
+        if (!router.selectionRequired && candidates.remove(router.access)) {
+          candidates.insert(0, router.access);
         }
+        ok = false;
+        for (final location in candidates) {
+          // Keep the remembered route intact until a candidate actually opens.
+          if (router.location != location || router.accessViewNeedsSelection) {
+            await _updateStorageRoute(
+              () => router.select(location, access: false),
+            );
+            if (!ref.mounted || _supersededSince(gen)) return;
+            storage = ref.read(storageProvider);
+          }
+          ok = await storage.open(password: password);
+          if (!ref.mounted || _supersededSince(gen)) break;
+          if (ok) {
+            if (router.selectionRequired || router.access != location) {
+              await _updateStorageRoute(router.rememberCurrentAccess);
+            }
+            break;
+          }
+        }
+      } else {
+        if (router != null) {
+          router.requireAccessSelection();
+          if (router.accessViewNeedsSelection) {
+            await _updateStorageRoute(
+              () => router.select(router.access, access: false),
+            );
+            if (!ref.mounted || _supersededSince(gen)) return;
+            storage = ref.read(storageProvider);
+          }
+        }
+        ok = await storage.open(password: password);
       }
-      ok = await storage.open(password: password);
       if (!ref.mounted || _supersededSince(gen)) {
         // The opener may finish after lock() has already closed the previous
         // handle. Do not let this old unlock acquire a fresh compaction lease
@@ -5688,6 +5742,7 @@ class AppController extends Notifier<AppState> {
     required String password,
     String existingLabel = 'Identity 1',
     bool anonymous = false,
+    bool? autoDiscovery,
     StorageProtection? protection,
     StorageProtection? masterProtection,
   }) => _withIdentityEdit((edit) {
@@ -5699,6 +5754,7 @@ class AppController extends Notifier<AppState> {
         password: password,
         existingLabel: existingLabel,
         anonymous: anonymous,
+        autoDiscovery: autoDiscovery,
         protection: protection ?? StorageProtection.defaultForNewIdentity,
         masterProtection:
             masterProtection ?? StorageProtection.defaultForNewIdentity,
@@ -5714,11 +5770,13 @@ class AppController extends Notifier<AppState> {
       password: password,
       existingLabel: existingLabel,
       anonymous: anonymous,
+      autoDiscovery: autoDiscovery,
     );
   }, supportsManagedMaster: true);
 
   Future<bool> _addRoutedIdentityOwned(
     _IdentityEdit edit, {
+    required bool? autoDiscovery,
     required String masterPassword,
     required String label,
     required String password,
@@ -5864,6 +5922,7 @@ class AppController extends Notifier<AppState> {
         childLocator: plannedChild,
         childLabel: label,
         childAnonymous: anonymous,
+        childAutoDiscovery: autoDiscovery,
         append: !converting,
       );
       await edit.step(
@@ -6079,6 +6138,7 @@ class AppController extends Notifier<AppState> {
 
   Future<bool> _addIdentityOwned(
     _IdentityEdit edit, {
+    required bool? autoDiscovery,
     required String masterPassword,
     required String label,
     required String password,
@@ -6231,6 +6291,14 @@ class AppController extends Notifier<AppState> {
         return false;
       }
 
+      if (autoDiscovery != null) {
+        await edit.step(
+          () => storage.putSetting(
+            kBundledSeedsSettingKey,
+            autoDiscovery.toString(),
+          ),
+        );
+      }
       await edit.step(
         () => storage.saveProfile(UserProfile(displayName: label)),
       );
@@ -7460,7 +7528,7 @@ class AppController extends Notifier<AppState> {
       await prefs.remove(identityScopedPrefKey(key));
     }
     _lastTeardown = TeardownOutcome(List.unmodifiable(_incomplete));
-    state = const AppState(AppPhase.onboarding);
+    state = const AppState(AppPhase.onboarding, openSetupChoices: true);
   }
 
   /// The way back in, for a device that already has a container.

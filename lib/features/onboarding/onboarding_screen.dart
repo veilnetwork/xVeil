@@ -23,6 +23,7 @@ import '../../state/storage_router_providers.dart';
 import 'storage_protection_choice.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_controller.dart';
+import '../lock/lock_screen.dart';
 import '../../state/providers.dart';
 import 'bundled_seeds_choice.dart';
 import '../../state/data_import.dart';
@@ -171,6 +172,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     final selected = ref
         .read(appControllerProvider.notifier)
         .setupRecoveryProtection;
+    if (ref.read(appControllerProvider).openSetupChoices) _step = 1;
     if (selected != null) {
       _resumingSetup = true;
       _protection = selected;
@@ -591,6 +593,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_step == 0 && !_resumingSetup) {
+      return LockScreen(onSetup: () => _go(1));
+    }
     return Scaffold(
       appBar: AppBar(
         actions: [
@@ -598,7 +603,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             IconButton(
               icon: const Icon(Icons.lock_outline),
               tooltip: AppL10n.of(context).identityEraseRecoveryLock,
-              onPressed: () => ref.read(appControllerProvider.notifier).lockFromUi(),
+              onPressed: () =>
+                  ref.read(appControllerProvider.notifier).lockFromUi(),
             ),
           if (kDiagnosticReportEnabled)
             IconButton(

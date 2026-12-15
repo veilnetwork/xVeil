@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/data/node/bundled_seeds.dart'
+    show kBundledSeedsSettingKey;
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
@@ -64,6 +66,7 @@ void main() {
       base: [RosterEntry(label: 'original', spaceKeys: key(3))],
       childLocator: child,
       childLabel: 'planned child',
+      childAutoDiscovery: false,
     );
     try {
       await MasterSetupJournal.prepare(
@@ -108,6 +111,17 @@ void main() {
         check: check ?? () {},
       );
   final failure = isA<MasterSetupFailure>();
+
+  test(
+    'child stores manual discovery before completion and preserves later edits',
+    () async {
+      await initialize();
+      expect(await candidate.getSetting(kBundledSeedsSettingKey), 'false');
+      await candidate.putSetting(kBundledSeedsSettingKey, 'true');
+      await initialize();
+      expect(await candidate.getSetting(kBundledSeedsSettingKey), 'true');
+    },
+  );
 
   test(
     'child and master finish; receipt cannot resurrect a later unbound row',

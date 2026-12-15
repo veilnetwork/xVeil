@@ -1,3 +1,4 @@
+import 'package:xveil/features/splash/splash_screen.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -72,6 +73,59 @@ void main() {
           const MethodChannel('network.veil.xveil/vpn'),
           (call) async => <String, Object?>{'phase': 'stopped'},
         );
+  });
+
+  testWidgets('startup explains slow loading only after two seconds', (
+    tester,
+  ) async {
+    await tester.pumpWidget(ProviderScope(child: _appAround(const SplashScreen())));
+    final l = AppL10n.of(tester.element(find.byType(SplashScreen)));
+    expect(find.text(l.loginStage(1)), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1999));
+    expect(find.text(l.loginSlow), findsNothing);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(find.text(l.loginSlow), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('pattern reset replaces logo without moving unlock or tabs', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(375, 812);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appControllerProvider.overrideWith(() => _PendingTeardown('')),
+        ],
+        child: _appAround(const LockScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(LockScreen)));
+    final tab = find.text(l.loginPattern);
+    final tabPosition = tester.getCenter(tab);
+    await tester.tap(tab);
+    await tester.pumpAndSettle();
+    final unlock = find.widgetWithText(FilledButton, l.lockUnlock);
+    final position = tester.getCenter(unlock);
+    expect(position.dx, 187.5);
+    expect(find.text(l.loginClear), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('pattern-node-0')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getCenter(find.text(l.loginClear)).dy,
+      lessThan(
+        tester.getCenter(find.byKey(const ValueKey('pattern-node-0'))).dy,
+      ),
+    );
+    expect(tester.getCenter(unlock), position);
+    expect(tester.getCenter(tab), tabPosition);
+    await tester.tap(find.text(l.loginClear));
+    await tester.pumpAndSettle();
+    expect(find.text(l.loginClear), findsNothing);
+    expect(tester.widget<FilledButton>(unlock).onPressed, isNull);
   });
 
   for (final code in ['node', 'notifications']) {
@@ -228,13 +282,13 @@ void main() {
 
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
 
-    // The lock screen's "Start over" is a TextButton; tapping it opens a
+    // The plus opens a
     // confirmation dialog with a FilledButton of the same label.
-    await tester.tap(find.widgetWithText(TextButton, l.lockStartOver));
+    await tester.tap(find.byTooltip(l.loginSetup));
     await tester.pumpAndSettle();
     expect(find.text(l.lockStartOverBody), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(FilledButton, l.lockStartOver));
+    await tester.tap(find.widgetWithText(FilledButton, l.loginSetup));
     await tester.pumpAndSettle();
 
     expect(container.read(appControllerProvider).phase, AppPhase.onboarding);
@@ -253,7 +307,7 @@ void main() {
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
 
-    await tester.tap(find.widgetWithText(TextButton, l.lockStartOver));
+    await tester.tap(find.byTooltip(l.loginSetup));
     await tester.pumpAndSettle();
     await tester.tap(find.text(l.actionCancel));
     await tester.pumpAndSettle();
@@ -289,7 +343,7 @@ void main() {
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
 
-    await tester.tap(find.widgetWithText(TextButton, l.lockWipe));
+    await tester.tap(find.byTooltip(l.lockWipe));
     await tester.pumpAndSettle();
 
     // The destructive confirm button is present but DISABLED until the phrase
@@ -384,7 +438,7 @@ void main() {
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
 
-    await tester.tap(find.widgetWithText(TextButton, l.lockWipe));
+    await tester.tap(find.byTooltip(l.lockWipe));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.descendant(
@@ -458,7 +512,7 @@ void main() {
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
 
-    await tester.tap(find.widgetWithText(TextButton, l.lockWipe));
+    await tester.tap(find.byTooltip(l.lockWipe));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.descendant(
@@ -510,7 +564,7 @@ void main() {
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
 
-    await tester.tap(find.widgetWithText(TextButton, l.lockWipe));
+    await tester.tap(find.byTooltip(l.lockWipe));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.descendant(
@@ -551,7 +605,7 @@ void main() {
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
 
-    await tester.tap(find.widgetWithText(TextButton, l.lockWipe));
+    await tester.tap(find.byTooltip(l.lockWipe));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.descendant(
@@ -647,7 +701,7 @@ void main() {
     );
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
 
-    await tester.tap(find.widgetWithText(TextButton, l.lockWipe));
+    await tester.tap(find.byTooltip(l.lockWipe));
     await tester.pumpAndSettle();
     await tester.enterText(
       find.descendant(
@@ -730,7 +784,7 @@ void main() {
       const Offset(0, -220),
     );
     await tester.pumpAndSettle();
-    expect(find.text(l.lockWipe), findsOneWidget);
+    expect(find.byTooltip(l.lockWipe), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -757,7 +811,8 @@ void main() {
     );
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
-    for (final label in [l.settingsCopyErrors, l.lockWipe]) {
+    expect(find.byTooltip(l.lockWipe), findsOneWidget);
+    for (final label in [l.settingsCopyErrors, l.loginPattern, l.loginBio]) {
       final text = find.text(label);
       expect(text, findsOneWidget);
       final paragraph = tester.renderObject<RenderParagraph>(text);
@@ -792,7 +847,7 @@ void main() {
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(LockScreen)));
 
-    await tester.tap(find.widgetWithText(TextButton, l.lockWipe));
+    await tester.tap(find.byTooltip(l.lockWipe));
     await tester.pumpAndSettle();
     final dialogField = find.descendant(
       of: find.byType(AlertDialog),

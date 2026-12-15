@@ -11,6 +11,7 @@ import '../../domain/roster.dart';
 import '../../domain/storage_initialization.dart';
 import '../../domain/storage_locator.dart';
 import '../../domain/storage_setup.dart';
+import '../node/bundled_seeds.dart' show kBundledSeedsSettingKey;
 import '../node/sovereign_identity_material.dart';
 import 'file_store.dart';
 import 'storage.dart';
@@ -606,7 +607,12 @@ abstract final class MasterSetupJournal {
         !await (storage as StorageSetupInspectionSource)
             .setupHasOnlyBootstrapData(
               files: {},
-              settings: {kPendingMasterSetupSetting, kPendingIdentityErase},
+              settings: {
+                kPendingMasterSetupSetting,
+                kPendingIdentityErase,
+                if (owned.childAutoDiscovery != null && stage == '1')
+                  kBundledSeedsSettingKey,
+              },
             )) {
       throw const MasterSetupFailure(MasterSetupFailureKind.conflict);
     }
@@ -618,6 +624,10 @@ abstract final class MasterSetupJournal {
       }
       if (profile == null) {
         await storage.saveProfile(expected);
+        check();
+      }
+      if (owned.childAutoDiscovery case final enabled?) {
+        await storage.putSetting(kBundledSeedsSettingKey, enabled.toString());
         check();
       }
       await storage.putSetting(kPendingIdentitySetupSetting, '0');
