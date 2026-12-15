@@ -172,10 +172,11 @@ dialog p{color:var(--sub);font-size:14px}
  .desktop [data-card="2"] .tabs{max-width:380px;margin:0 auto;transform:translateX(-27px)}
 }
 [data-card="2"] .methods:has(.pad){display:grid;justify-items:center;gap:4px}
-[data-card="2"] .methods .error:empty{display:none}
-[data-card="2"] .methods .error{margin:0}
-[data-card="2"] .pattern-actions{display:grid;justify-items:center;gap:8px;width:100%}
-[data-card="2"] .clear{min-height:44px;font-size:14px;font-weight:500;color:var(--sub)}
+.pattern-tools{width:100%;display:flex;align-items:center;justify-content:space-between;min-height:44px}
+.pattern-tools .error{margin:0;text-align:left}
+.pattern-tools .clear{min-height:44px;font-size:14px;font-weight:500;color:var(--sub)}
+.pattern-tools .clear:disabled{visibility:hidden}
+[data-card="2"] .verify{margin-top:12px}
 [data-card="2"] .clear svg{width:17px;height:17px}
 [data-card="2"] .form:has(.pad) h2{margin-bottom:6px}
 [data-card="2"] .primary{background:#80d2c8;color:#102624}
@@ -329,12 +330,21 @@ function done(){
 }
 function pattern(host){
  if(!host){popup('Графический ключ','');host=sheet}
+ const dock=host.closest('[data-card="2"]')!==null;
+ const error='<p class="error" role="alert"></p>';
+ const verify='<button class="primary verify">Открыть</button>';
  host.innerHTML=`
+ ${dock?`<div class="pattern-tools">${error}<button class="clear" disabled>${icon('undo')}Очистить</button></div>`:''}
  <svg class="pad" viewBox="0 0 240 240" aria-label="Девять точек" tabindex="0"><polyline/>${Array.from({length:9},(_,i)=>`<circle cx="${40+i%3*80}" cy="${40+Math.floor(i/3)*80}" r="12"/>`).join('')}</svg>
- <p class="error" role="alert"></p><div class="row pattern-actions"><button class="clear">${idx===2?icon('undo'):''}Очистить</button><button class="primary verify">Открыть</button></div>`;
+ ${dock?verify:`${error}<div class="row"><button class="clear">Очистить</button>${verify}</div>`}`;
+ const clear=host.querySelector('.clear'),message=host.querySelector('.error');
  const grid=host.querySelector('.pad'),dots=[...grid.querySelectorAll('circle')];let path=[];
  function update(i){
-   if(i>=0&&!path.includes(i))path.push(i);
+   if(i>=0&&!path.includes(i)){
+     path.push(i);
+     message.textContent='';
+   }
+   if(dock)clear.disabled=path.length===0;
    dots.forEach((c,j)=>c.classList.toggle('on',path.includes(j)));
    grid.querySelector('polyline').setAttribute('points',path.map(k=>[40+k%3*80,40+Math.floor(k/3)*80].join(',')).join(' '));
  }
@@ -344,10 +354,13 @@ function pattern(host){
  }
  grid.onpointerdown=e=>{grid.setPointerCapture(e.pointerId);point(e)};
  grid.onpointermove=e=>{if(grid.hasPointerCapture(e.pointerId))point(e)};
- host.querySelector('.clear').onclick=()=>{path=[];update(-1);host.querySelector('.error').textContent=''};
+ function reset(){path=[];update(-1);message.textContent=''}
+ clear.onclick=()=>{reset();grid.focus({preventScroll:true})};
  host.querySelector('.verify').onclick=()=>{
-    if(path.join('')==='01258'){host.querySelector('.clear').click();success();}
-    else{ host.querySelector('.clear').click();host.querySelector('.error').textContent='Повторите графический ключ' }
+    const valid=path.join('')==='01258';
+    reset();
+    if(valid)success();
+    else message.textContent='Повторите графический ключ';
  };
  grid.onkeydown=e=>{if(/^[1-9]$/.test(e.key))update(+e.key-1);if(e.key==='Enter'){e.preventDefault();host.querySelector('.verify').click()}};
  grid.focus({preventScroll:true});
