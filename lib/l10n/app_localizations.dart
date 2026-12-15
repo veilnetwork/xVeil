@@ -8690,6 +8690,42 @@ abstract class AppL10n {
   /// **'Could not verify the recovery method'**
   String get settingsRecoveryUnknown;
 
+  /// No description provided for @batteryWarning.
+  ///
+  /// In en, this message translates to:
+  /// **'High battery use'**
+  String get batteryWarning;
+
+  /// No description provided for @batteryMining.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off background proof of work for this identity. The node will restart and briefly disconnect.'**
+  String get batteryMining;
+
+  /// No description provided for @batteryNickname.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop mining for the nickname. To finish later, restart the calculation in nickname settings.'**
+  String get batteryNickname;
+
+  /// No description provided for @batteryOptimize.
+  ///
+  /// In en, this message translates to:
+  /// **'Optimize'**
+  String get batteryOptimize;
+
+  /// No description provided for @batteryWaitForCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Try again after the call ends.'**
+  String get batteryWaitForCall;
+
+  /// No description provided for @batteryFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not disable background computation. Please try again.'**
+  String get batteryFailed;
+
   /// No description provided for @settingsMiningConfirm.
   ///
   /// In en, this message translates to:

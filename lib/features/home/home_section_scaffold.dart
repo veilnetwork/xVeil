@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../settings/battery_warning.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_controller.dart';
 import 'network_reach_banner.dart';
@@ -197,6 +198,7 @@ class HomeSectionScaffold extends ConsumerWidget {
           ),
         ),
         actions: [
+          if (!searching) const BatteryWarning(),
           if (!searching && canSearch)
             IconButton(
               key: const ValueKey('home-search-open'),

@@ -4276,11 +4276,12 @@ class AppController extends Notifier<AppState> {
       peersFor: boot.peersFor,
       // Boot every always-online node with the SAME network/routing config the
       // single-identity path uses — otherwise these nodes start with no obfs4
-      // PSK (cannot join the production network), no lazy-mining setting, and no
+      // PSK (cannot join the production network) and no
       // traffic routing.
       obfs4Psk: boot.obfs4Psk,
       udpReflectors: boot.udpReflectors,
-      lazyMining: _singleLazyMining,
+      // Never propagate the previous single identity’s opt-in to a roster.
+      lazyMining: false,
       proxy: ref.read(effectiveProxyRoutingProvider),
       paddingPreset: leanPadding
           ? hv.PaddingPreset.none
@@ -4957,7 +4958,7 @@ class AppController extends Notifier<AppState> {
 
   /// Whether the ACTIVE single identity is opted into lazy mining (UI reads this
   /// for the settings toggle). Always false in master mode (no roster field).
-  bool get activeLazyMining => _singleLazyMining;
+  bool get activeLazyMining => _pendingRoster == null && _singleLazyMining;
 
   /// Toggle lazy mining for a SINGLE (non-master) identity: persist the
   /// preference into the open space and reboot the node under it (lazy mining is
@@ -4980,6 +4981,7 @@ class AppController extends Notifier<AppState> {
       () => storage.putSetting(_kLazyMiningSetting, enabled ? 'true' : 'false'),
     );
     _singleLazyMining = enabled;
+    ref.read(miningRevisionProvider.notifier).state++;
 
     // Reboot so the [Identity].lazy_mining change takes effect (_enterSession
     // re-reads the setting and composes the boot config with it).
@@ -7155,7 +7157,7 @@ class AppController extends Notifier<AppState> {
         debugMetricsPort: boot.debugMetricsPort,
         lanListen: await _p2pLanListenAllowed(),
         anonymous: _activeAnonymous(),
-        lazyMining: _singleLazyMining,
+        lazyMining: activeLazyMining,
         // Deliberately DON'T inject `[[bootstrap_peers]]` into the node config:
         // the node dials the same nodes from its compiled-in BUILTIN_SEEDS (the
         // proven-connecting path), and injecting explicit peers made

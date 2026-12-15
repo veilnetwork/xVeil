@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../data/storage/profile_preferences.dart';
 import '../../data/storage/app_profile.dart';
+import '../settings/battery_warning.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/app_controller.dart';
@@ -98,7 +99,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     return Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
-        actions: const [SettingsSearchButton(), AcceptedAccessWarningButton()],
+        actions: const [
+          BatteryWarning(),
+          SettingsSearchButton(),
+          AcceptedAccessWarningButton(),
+        ],
         title: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: _tapTitle,

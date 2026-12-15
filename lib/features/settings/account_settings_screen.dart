@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../common/safe_modal_sheet.dart';
 import '../common/help_label.dart';
 import '../../data/storage/storage.dart';
+import '../settings/battery_warning.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/app_controller.dart';
@@ -157,6 +158,7 @@ class AccountSettingsScreen extends ConsumerWidget {
     // not off AppState — so the toggle's own effect is invisible to the watch
     // above. This makes the three tiles that depend on it redraw.
     ref.watch(anonymityRevisionProvider);
+    ref.watch(miningRevisionProvider);
     final controller = ref.read(appControllerProvider.notifier);
     final devicesHidden = master.$1
         ? (master.$2 == null || controller.isIdentityAnonymous(master.$2!))
@@ -164,6 +166,7 @@ class AccountSettingsScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
+        actions: const [BatteryWarning()],
         title: Text(l.settingsCatAccount),
       ),
       body: ListView(

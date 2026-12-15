@@ -929,6 +929,32 @@ void main() {
   });
 
   test(
+    'optional proof of work stays off after optimization and relock',
+    () async {
+      SharedPreferences.setMockInitialValues({'onboarded': true});
+      final app = FakeHvContainer().storage();
+      await app.open(password: 'alice', createIfMissing: true);
+      await app.saveProfile(UserProfile(displayName: 'alice'));
+      await app.putSetting('lazy_mining', 'true');
+      await app.close();
+      final c = ProviderContainer(
+        overrides: [storageProvider.overrideWith((ref) => app)],
+      );
+      addTearDown(c.dispose);
+      final ctrl = c.read(appControllerProvider.notifier);
+      await _settle(c);
+      await ctrl.unlock('alice');
+      expect(ctrl.activeLazyMining, isTrue);
+      expect(await ctrl.setSingleLazyMining(false), isTrue);
+      await ctrl.lock();
+      await ctrl.unlock('alice');
+      expect(ctrl.activeLazyMining, isFalse);
+      expect(await app.getSetting('lazy_mining'), 'false');
+      await ctrl.lock();
+    },
+  );
+
+  test(
     'first local binding preserves both profiles and their independent onion choices',
     () async {
       SharedPreferences.setMockInitialValues({'onboarded': true});
@@ -937,6 +963,7 @@ void main() {
       for (final name in ['alice', 'bob']) {
         await app.open(password: 'pw-$name', createIfMissing: true);
         await app.saveProfile(UserProfile(displayName: name));
+        await app.putSetting('lazy_mining', (name == 'alice').toString());
         await app.putSetting('anonymous', (name == 'bob').toString());
         await app.close();
       }
@@ -969,6 +996,7 @@ void main() {
         ),
         isTrue,
       );
+      expect(ctrl.activeLazyMining, isFalse);
       expect(ctrl.isIdentityAnonymous('A'), isFalse);
       expect(ctrl.isIdentityAnonymous('B'), isTrue);
       expect((await app.loadProfile())?.displayName, 'bob');

@@ -1,4 +1,5 @@
 import Cocoa
+import IOKit.ps
 import FlutterMacOS
 import AVFoundation
 
@@ -22,6 +23,17 @@ class MainFlutterWindow: NSWindow {
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
+
+    let power = FlutterMethodChannel(
+      name: "xveil/power",
+      binaryMessenger: flutterViewController.engine.binaryMessenger)
+    power.setMethodCallHandler { call, result in
+      guard call.method == "onBattery" else { result(FlutterMethodNotImplemented); return }
+      guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+            let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue()
+      else { result(false); return }
+      result(source as String == kIOPSBatteryPowerValue)
+    }
 
     // Calls (Phase 3): the canonical macOS way to trigger the microphone/camera
     // TCC prompt is AVCaptureDevice.requestAccess — WebRTC's ADM reaching

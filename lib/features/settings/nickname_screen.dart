@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../common/safe_page_padding.dart';
+import '../settings/battery_warning.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/nickname_controller.dart';
@@ -115,6 +116,7 @@ class _NicknameScreenState extends ConsumerState<NicknameScreen> {
     return Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
+        actions: const [BatteryWarning()],
         title: Text(l.nicknameTitle),
       ),
       body: ListView(

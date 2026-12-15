@@ -338,6 +338,8 @@ final identityRecoveryProvider =
 /// position). Anything that renders anonymity watches this too.
 final anonymityRevisionProvider = StateProvider<int>((ref) => 0);
 
+final miningRevisionProvider = StateProvider<int>((ref) => 0);
+
 /// Parameters for the in-process deniable boot, set by main() when the
 /// node-embedded dylib is loaded. Null disables it (loopback / legacy paths).
 class DeniableBootConfig {

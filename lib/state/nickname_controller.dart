@@ -204,6 +204,14 @@ const _chunkHashes = 2 * 1000 * 1000;
 /// Network timeout for resolve/claim round-trips.
 const _netTimeoutMs = 10 * 1000;
 
+// Observing the full controller also starts a network lookup. Expose just
+// the cancellable task so the battery indicator never triggers that lookup.
+final nicknameMiningProvider = StateProvider<void Function()?>((ref) {
+  ref.watch(sessionProvider);
+  ref.watch(activeIdentityProvider);
+  return null;
+});
+
 class NicknameController extends StateNotifier<NicknameState> {
   NicknameController(this._ref) : super(const NicknameState()) {
     _loadPersisted();
@@ -523,6 +531,7 @@ class NicknameController extends StateNotifier<NicknameState> {
   ) async {
     // Resume from the persisted seed cache when it matches this name.
     Uint8List seeds = await _seedCache.load(norm);
+    if (_disposed) return;
     var parts = 0;
     var caching = true;
 
@@ -533,32 +542,43 @@ class NicknameController extends StateNotifier<NicknameState> {
       miningName: norm,
       targetWeight: target,
     );
-    while (!_cancel && !_disposed) {
-      final prior = seeds;
-      final out = await veil.mineNicknameChunkAsync(
-        name: norm,
-        ownerNodeId: owner,
-        targetWeight: target,
-        maxHashes: _chunkHashes,
-        priorSeeds: prior,
-      );
-      if (_disposed) return;
-      seeds = out.seeds;
-      weight = out.weight;
-      hashesTotal += out.hashesDone;
-      state = state.copyWith(minedWeight: weight, hashesDone: hashesTotal);
-      // Persist the running best set after EVERY chunk — restart resumes.
-      // Never at the cost of the claim: see the note at the top of this file.
-      if (caching) {
-        final written = await _seedCache.save(norm, seeds, parts);
-        if (written == null) {
-          caching = false;
-        } else {
-          parts = written;
+    if (_disposed) return;
+    final task = _ref.read(nicknameMiningProvider.notifier);
+    void stop() => cancel();
+    task.state = stop;
+    try {
+      while (!_cancel && !_disposed) {
+        final prior = seeds;
+        final out = await veil.mineNicknameChunkAsync(
+          name: norm,
+          ownerNodeId: owner,
+          targetWeight: target,
+          maxHashes: _chunkHashes,
+          priorSeeds: prior,
+        );
+        if (_disposed) return;
+        seeds = out.seeds;
+        weight = out.weight;
+        hashesTotal += out.hashesDone;
+        state = state.copyWith(minedWeight: weight, hashesDone: hashesTotal);
+        // Persist the running best set after EVERY chunk — restart resumes.
+        // Never at the cost of the claim: see the note at the top of this file.
+        if (caching) {
+          final written = await _seedCache.save(norm, seeds, parts);
+          if (written == null) {
+            caching = false;
+          } else {
+            parts = written;
+          }
         }
+        if (out.hitTarget || weight >= target) break;
       }
-      if (out.hitTarget || weight >= target) break;
+    } finally {
+      if (!_disposed && task.mounted && identical(task.state, stop)) {
+        task.state = null;
+      }
     }
+    if (_disposed) return;
     if (_cancel) {
       state = state.copyWith(phase: NicknamePhase.idle);
       return;

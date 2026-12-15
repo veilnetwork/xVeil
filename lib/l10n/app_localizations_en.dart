@@ -4960,6 +4960,27 @@ class AppL10nEn extends AppL10n {
   String get settingsRecoveryUnknown => 'Could not verify the recovery method';
 
   @override
+  String get batteryWarning => 'High battery use';
+
+  @override
+  String get batteryMining =>
+      'Turn off background proof of work for this identity. The node will restart and briefly disconnect.';
+
+  @override
+  String get batteryNickname =>
+      'Stop mining for the nickname. To finish later, restart the calculation in nickname settings.';
+
+  @override
+  String get batteryOptimize => 'Optimize';
+
+  @override
+  String get batteryWaitForCall => 'Try again after the call ends.';
+
+  @override
+  String get batteryFailed =>
+      'Could not disable background computation. Please try again.';
+
+  @override
   String get settingsMiningConfirm => 'Enable background computation?';
 
   @override

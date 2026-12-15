@@ -5009,6 +5009,28 @@ class AppL10nEs extends AppL10n {
       'No se pudo verificar el método de recuperación';
 
   @override
+  String get batteryWarning => 'Consumo elevado de batería';
+
+  @override
+  String get batteryMining =>
+      'Se desactivará la prueba de trabajo en segundo plano para esta identidad. El nodo se reiniciará y se desconectará brevemente.';
+
+  @override
+  String get batteryNickname =>
+      'Se detendrá el cálculo del apodo. Para terminarlo, vuelve a iniciarlo en los ajustes del apodo.';
+
+  @override
+  String get batteryOptimize => 'Optimizar';
+
+  @override
+  String get batteryWaitForCall =>
+      'Inténtalo de nuevo cuando termine la llamada.';
+
+  @override
+  String get batteryFailed =>
+      'No se pudo desactivar el cálculo en segundo plano. Inténtalo de nuevo.';
+
+  @override
   String get settingsMiningConfirm => '¿Activar los cálculos en segundo plano?';
 
   @override

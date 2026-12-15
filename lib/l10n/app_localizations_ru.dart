@@ -4998,6 +4998,28 @@ class AppL10nRu extends AppL10n {
       'Не удалось проверить способ восстановления';
 
   @override
+  String get batteryWarning => 'Повышенный расход батареи';
+
+  @override
+  String get batteryMining =>
+      'Отключим фоновое усиление защиты этой личности. Узел перезапустится, связь ненадолго прервётся.';
+
+  @override
+  String get batteryNickname =>
+      'Остановим расчёт для никнейма. Чтобы завершить его, запустите расчёт снова в настройках никнейма.';
+
+  @override
+  String get batteryOptimize => 'Оптимизировать';
+
+  @override
+  String get batteryWaitForCall =>
+      'Дождитесь окончания звонка и повторите оптимизацию.';
+
+  @override
+  String get batteryFailed =>
+      'Не удалось отключить фоновые вычисления. Попробуйте ещё раз.';
+
+  @override
   String get settingsMiningConfirm => 'Включить фоновые вычисления?';
 
   @override
