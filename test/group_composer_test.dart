@@ -163,14 +163,31 @@ class _SwitchingApp extends _CallTestApp {
   }
 }
 
+// The messaging lanes are created in the widget test's fake clock. Drain
+// them there too, before addTearDown runs outside that clock.
+WidgetTesterCallback _withAccounts(
+  Future<void> Function(WidgetTester, _TwoAccounts) run,
+) {
+  return (tester) async {
+    final session = _TwoAccounts({
+      'home': FakeHvContainer().storage(),
+      'work': FakeHvContainer().storage(),
+    });
+    try {
+      await run(tester, session);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      for (final service in session.wires.values) {
+        await service.dispose();
+      }
+    }
+  };
+}
+
 void main() {
   testWidgets(
     'sender switch isolates drafts and sends under the selected account',
-    (tester) async {
-      final session = _TwoAccounts({
-        'home': FakeHvContainer().storage(),
-        'work': FakeHvContainer().storage(),
-      });
+    _withAccounts((tester, session) async {
       final groups = <String, GroupService>{};
       final hosts = <String, HostedIdentity>{};
       for (final label in session.labels) {
@@ -179,8 +196,7 @@ void main() {
         final id = NodeId.fromHex((label == 'home' ? '1' : '2') * 64);
         final transport = FailClosedTransport();
         addTearDown(transport.dispose);
-        final wire = session.wires[label] = MessagingService(transport, store);
-        addTearDown(wire.dispose);
+        session.wires[label] = MessagingService(transport, store);
         final svc = groups[label] = GroupService(store, _Signer(id));
         addTearDown(svc.dispose);
         final host = hosts[label] = HostedIdentity(
@@ -315,8 +331,7 @@ void main() {
       expect(await home.messagesOf(id), isEmpty);
       await select('home');
       expect(tester.widget<TextField>(field).controller!.text, 'private draft');
-      await tester.pumpWidget(const SizedBox());
-    },
+    }),
   );
 
   // The composer contract below is the one for a build that HAS a call media
