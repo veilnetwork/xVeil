@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../data/transport/fail_closed_transport.dart';
 import 'app_controller.dart';
 import 'nickname_controller.dart';
 
@@ -10,6 +11,9 @@ final selfPresentationProvider =
       final app = ref.watch(appControllerProvider);
       final claim = ref.watch(nicknameControllerProvider);
       final identity = app.identity;
+      final id = FailClosedTransport.isPlaceholder(identity?.nodeId)
+          ? null
+          : identity?.nodeId;
       final nickname = claim.ownedTakenOver ? null : claim.ownedName;
       final fallback = identity?.displayName?.trim();
       return (
@@ -17,8 +21,8 @@ final selfPresentationProvider =
             ? '@$nickname'
             : fallback != null && fallback.isNotEmpty
             ? fallback
-            : app.activeIdentity ?? identity?.nodeId.short ?? 'xVeil',
+            : app.activeIdentity ?? id?.short ?? 'xVeil',
         nickname: nickname,
-        nodeId: identity?.nodeId.hex,
+        nodeId: id?.hex,
       );
     });

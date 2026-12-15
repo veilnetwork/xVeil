@@ -142,6 +142,14 @@ String nodeFailureDetail(String? message) {
   return '\n${ErrorJournal.redact(message, maxLength: 160)}';
 }
 
+String? _nodeMessage(AppL10n l, String? message) {
+  if (message?.toLowerCase().contains('too many open files') == true ||
+      message?.contains('(os error 24)') == true) {
+    return l.networkFileLimit;
+  }
+  return message;
+}
+
 class NetworkScreen extends ConsumerWidget {
   const NetworkScreen({super.key});
 
@@ -179,7 +187,7 @@ class NetworkScreen extends ConsumerWidget {
         }
         final detail = s.identityMaterialUnavailable
             ? '\n${l.identityMaterialUnavailableDetail}'
-            : nodeFailureDetail(raw);
+            : nodeFailureDetail(_nodeMessage(l, raw));
         ScaffoldMessenger.of(context)
           ..clearSnackBars()
           ..showSnackBar(
@@ -274,8 +282,11 @@ class NetworkScreen extends ConsumerWidget {
                 phase: NodePhase.error,
                 message: shownCause(e, kind: 'node'),
               ),
-              data: (s) =>
-                  _StatusCard(phase: s.phase, peers: peers, message: s.message),
+              data: (s) => _StatusCard(
+                phase: s.phase,
+                peers: peers,
+                message: _nodeMessage(l, s.message),
+              ),
             ),
           if (status.asData?.value.phase == NodePhase.error &&
               ref.watch(nodeRuntimeFailureProvider) != null)

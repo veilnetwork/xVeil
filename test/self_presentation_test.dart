@@ -13,14 +13,35 @@ import 'support/fake_setting_storage.dart';
 final _node = NodeId(Uint8List.fromList(List.filled(32, 7)));
 
 class _App extends AppController {
+  _App([this.id]);
+  final NodeId? id;
+
   @override
   AppState build() => AppState(
     AppPhase.ready,
-    identity: Identity(nodeId: _node, displayName: 'old onboarding label'),
+    identity: Identity(
+      nodeId: id ?? _node,
+      displayName: 'old onboarding label',
+    ),
   );
 }
 
 void main() {
+  test('unavailable node never exposes the fail-closed address', () {
+    final c = ProviderContainer(
+      overrides: [
+        storageProvider.overrideWithValue(FakeSettingStorage()),
+        appControllerProvider.overrideWith(
+          () => _App(NodeId.fromHex('ff' * 32)),
+        ),
+      ],
+    );
+    addTearDown(c.dispose);
+    final profile = c.read(selfPresentationProvider);
+    expect(profile.nodeId, isNull);
+    expect(profile.label, 'old onboarding label');
+  });
+
   test(
     'a newly claimed or mirrored name updates the public header live',
     () async {

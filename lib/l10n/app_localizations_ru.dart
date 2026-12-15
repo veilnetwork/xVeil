@@ -6259,6 +6259,10 @@ class AppL10nRu extends AppL10n {
   String get networkComingLater => 'Появится в следующих версиях';
 
   @override
+  String get networkFileLimit =>
+      'Узел не запустился. xVeil достиг лимита открытых файлов и соединений. Полностью закройте приложение и откройте его снова.';
+
+  @override
   String get networkStatusError => 'Ошибка';
 
   @override

@@ -2422,6 +2422,7 @@
   "networkExtTitle": "Extensiones (Lua)",
   "networkExtSub": "Cargar complementos en un entorno aislado",
   "networkComingLater": "Llegará en una fase posterior",
+  "networkFileLimit": "No se pudo iniciar el nodo. xVeil alcanzó el límite de archivos y conexiones abiertos. Cierra la aplicación por completo y vuelve a abrirla.",
   "networkStatusError": "Error",
   "networkBackgroundTitle": "Seguir funcionando en segundo plano",
   "networkBackgroundHint": "Solo en Android. Mantiene activos el nodo, el proxy y la entrega de mensajes con la ventana cerrada. La sesión sigue en memoria y xVeil comprueba el acceso al volver a abrir la aplicación. Android muestra una notificación permanente y puede aumentar el consumo de batería.",

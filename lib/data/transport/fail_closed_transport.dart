@@ -54,6 +54,8 @@ class FailClosedTransport implements VeilTransport {
   @override
   Future<NodeId> nodeId() async => _id;
 
+  static bool isPlaceholder(NodeId? id) => id == _id;
+
   // Every egress THROWS rather than dropping silently. A caller that appears to
   // succeed writes a "sent" row into the outbox, and the UI then shows a
   // message on its way that never existed — the failure has to reach the code

@@ -2503,6 +2503,7 @@
   "networkExtTitle": "Extensions (Lua)",
   "networkExtSub": "Load sandboxed add-ons",
   "networkComingLater": "Coming in a later milestone",
+  "networkFileLimit": "The node could not start. xVeil reached its limit for open files and connections. Quit the app completely and reopen it.",
   "networkStatusError": "Error",
   "networkBackgroundTitle": "Keep running in background",
   "networkBackgroundHint": "Android only. Keep the node, proxy, and message delivery running when the window is closed. Your session stays in memory and xVeil checks sign-in when you reopen it. Android shows a persistent notification and battery use may increase.",

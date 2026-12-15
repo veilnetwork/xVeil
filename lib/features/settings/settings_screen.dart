@@ -194,7 +194,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     '/settings/profiles',
                     hint: l.profileSettingsHint,
                   ),
-                _advanced(l, waiting, identity?.nodeId.hex),
+                _advanced(l, waiting, ref.watch(selfPresentationProvider).nodeId),
                 const Divider(),
                 _sectionHeader(l.updateSectionTitle),
                 const AppUpdateTile(),

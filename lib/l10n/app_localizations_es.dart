@@ -6283,6 +6283,10 @@ class AppL10nEs extends AppL10n {
   String get networkComingLater => 'Llegará en una fase posterior';
 
   @override
+  String get networkFileLimit =>
+      'No se pudo iniciar el nodo. xVeil alcanzó el límite de archivos y conexiones abiertos. Cierra la aplicación por completo y vuelve a abrirla.';
+
+  @override
   String get networkStatusError => 'Error';
 
   @override

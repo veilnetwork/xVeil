@@ -10868,6 +10868,12 @@ abstract class AppL10n {
   /// **'Coming in a later milestone'**
   String get networkComingLater;
 
+  /// No description provided for @networkFileLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'The node could not start. xVeil reached its limit for open files and connections. Quit the app completely and reopen it.'**
+  String get networkFileLimit;
+
   /// No description provided for @networkStatusError.
   ///
   /// In en, this message translates to:

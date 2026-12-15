@@ -1,12 +1,31 @@
 import Cocoa
+import Darwin
 import IOKit.ps
 import FlutterMacOS
 import AVFoundation
+
+// Finder launches can inherit a 256-descriptor soft limit. Each embedded
+// node needs sockets plus separate Tokio IPC handles during startup.
+// Change only this process, before Flutter starts any Dart isolates.
+func prepareNodeFileLimit() {
+  var limit = rlimit()
+  guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return }
+  let target = min(rlim_t(4096), limit.rlim_max)
+  guard limit.rlim_cur < target else { return }
+  let previous = limit.rlim_cur
+  limit.rlim_cur = target
+  if setrlimit(RLIMIT_NOFILE, &limit) != 0 {
+    NSLog("xVeil: could not raise file limit from %llu (errno %d)", previous, errno)
+  } else {
+    NSLog("xVeil: file limit raised from %llu to %llu", previous, target)
+  }
+}
 
 class MainFlutterWindow: NSWindow {
   private let callActivity = CallActivity()
 
   override func awakeFromNib() {
+    prepareNodeFileLimit()
     // Forward the command line to the Dart entrypoint. The Linux and Windows
     // runners do this for free; macOS drops argv unless it is handed to the
     // Dart project explicitly, so without this `xveil --profile debug` starts

@@ -43,6 +43,22 @@ Widget _host(
     );
 
 void main() {
+  testWidgets('descriptor exhaustion gives a localized recovery action',
+      (tester) async {
+    await tester.pumpWidget(_host(
+      const NodeStatus(
+        phase: NodePhase.error,
+        message: 'connect failed: failed to create tokio runtime: '
+            'Too many open files (os error 24)',
+      ),
+      sessions: 0,
+    ));
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(NetworkScreen)));
+    expect(find.text(l.networkFileLimit), findsOneWidget);
+    expect(find.textContaining('tokio'), findsNothing);
+  });
+
   testWidgets('future credential says to correct the clock, not renew',
       (tester) async {
     await tester.pumpWidget(_host(
