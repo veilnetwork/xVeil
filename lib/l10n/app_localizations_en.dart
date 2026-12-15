@@ -8052,6 +8052,17 @@ class AppL10nEn extends AppL10n {
       'The details are in Settings → Copy error report.';
 
   @override
+  String get firstModelsTitle => 'Speech recognition and translation';
+
+  @override
+  String firstModelsBody(String settings, String data) {
+    return 'Download models to transcribe voice messages and translate chats on your device.\n\nYou can also download them later in $settings → $data.';
+  }
+
+  @override
+  String get firstModelsLater => 'Later';
+
+  @override
   String get voiceModelDownload => 'Download the speech model';
 
   @override

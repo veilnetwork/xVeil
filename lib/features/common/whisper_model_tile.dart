@@ -13,7 +13,9 @@ import '../../state/whisper_model_controller.dart';
 /// and it is stored once for the whole app rather than per profile, so this
 /// tile speaks for every profile at once.
 class WhisperModelTile extends ConsumerWidget {
-  const WhisperModelTile({super.key});
+  const WhisperModelTile({super.key, this.downloadOnly = false});
+
+  final bool downloadOnly;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -44,6 +46,12 @@ class WhisperModelTile extends ConsumerWidget {
       );
     }
     if (model.isReady) {
+      if (downloadOnly) {
+        return ListTile(
+          leading: const Icon(Icons.check_circle_outline),
+          title: Text(l.voiceModelInstalled),
+        );
+      }
       return ListTile(
         leading: const Icon(Icons.graphic_eq),
         title: Text(l.voiceModelInstalled),
@@ -82,27 +90,25 @@ class WhisperModelTile extends ConsumerWidget {
                 : l.voiceModelSize,
           ),
           trailing: const Icon(Icons.download_outlined),
-          onTap: () async {
-            final ok = await notifier.download();
-            if (ok) _tellTheRest(ref);
-          },
+          onTap: notifier.download,
         ),
         // The second way in, for a person with no usable internet: someone
         // else's copy, as a file. The bundle's hash is checked against the one
         // this build pins, so accepting it from a stranger is safe in a way
         // accepting a translation model is not.
-        ListTile(
-          leading: const Icon(Icons.folder_open),
-          title: Text(l.voiceModelImport),
-          subtitle: Text(l.voiceModelImportHint),
-          onTap: () async {
-            final targets = targetsFromWidgetRef(ref);
-            final path = await ref.read(translationBundlePickerProvider)();
-            if (path == null) return; // Dismissed; not a failure.
-            final ok = await targets.installSpeech(path);
-            if (ok && context.mounted) _tellTheRest(ref);
-          },
-        ),
+        if (!downloadOnly)
+          ListTile(
+            leading: const Icon(Icons.folder_open),
+            title: Text(l.voiceModelImport),
+            subtitle: Text(l.voiceModelImportHint),
+            onTap: () async {
+              final targets = targetsFromWidgetRef(ref);
+              final path = await ref.read(translationBundlePickerProvider)();
+              if (path == null) return; // Dismissed; not a failure.
+              final ok = await targets.installSpeech(path);
+              if (ok && context.mounted) _tellTheRest(ref);
+            },
+          ),
       ],
     );
   }

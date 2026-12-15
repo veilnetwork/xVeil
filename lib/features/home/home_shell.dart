@@ -23,6 +23,7 @@ import '../chat/signature_ask_host.dart';
 import '../groups/group_tile.dart' show showCreateGroupDialog;
 import '../network/background_permission_offer.dart'
     show maybeOfferBackgroundPermission;
+import '../onboarding/first_model_offer.dart';
 import '../onboarding/bundled_seeds_choice.dart' show maybeOfferBundledSeeds;
 import '../spaces/space_feed_screen.dart';
 import '../spaces/space_list_screen.dart';
@@ -62,13 +63,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   @override
   void initState() {
     super.initState();
-    // The speech model is fetched here, once, when the session opens: nobody
-    // should have to know it exists or go looking for it in Settings. It is a
-    // background errand — no dialog, no spinner in the way, and a failure
-    // leaves the deliberate offer in place rather than interrupting anyone.
-    //
-    // After the first frame, so a 57 MB errand cannot compete with drawing
-    // the screen someone is waiting for.
+    // Background resume requires prior consent. A fresh profile gets an
+    // explicit choice in the serialized startup dialogs below.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(
@@ -215,6 +211,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             backgroundCurrent() && ref.read(backgroundNodeProvider),
         stillCurrent: backgroundCurrent,
       );
+      if (mounted && backgroundCurrent() && controller.takeFirstModelOffer()) {
+        await showDialog<void>(
+          context: context,
+          builder: (_) => const FirstModelOffer(),
+        );
+      }
     } finally {
       _startupDialogsRunning = false;
       if (mounted && !controller.holdsIdentity(lease)) {

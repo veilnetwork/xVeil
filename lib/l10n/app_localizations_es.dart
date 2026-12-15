@@ -8152,6 +8152,17 @@ class AppL10nEs extends AppL10n {
       'Los detalles están en Ajustes → Copiar informe de errores.';
 
   @override
+  String get firstModelsTitle => 'Reconocimiento de voz y traducción';
+
+  @override
+  String firstModelsBody(String settings, String data) {
+    return 'Descarga modelos para transcribir mensajes de voz y traducir conversaciones en tu dispositivo.\n\nTambién puedes descargarlos más tarde en $settings → $data.';
+  }
+
+  @override
+  String get firstModelsLater => 'Más tarde';
+
+  @override
   String get voiceModelDownload => 'Descargar el modelo de voz';
 
   @override

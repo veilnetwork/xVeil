@@ -14084,6 +14084,24 @@ abstract class AppL10n {
   /// **'The details are in Settings → Copy error report.'**
   String get errorLoadFailedHint;
 
+  /// No description provided for @firstModelsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Speech recognition and translation'**
+  String get firstModelsTitle;
+
+  /// No description provided for @firstModelsBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Download models to transcribe voice messages and translate chats on your device.\n\nYou can also download them later in {settings} → {data}.'**
+  String firstModelsBody(String settings, String data);
+
+  /// No description provided for @firstModelsLater.
+  ///
+  /// In en, this message translates to:
+  /// **'Later'**
+  String get firstModelsLater;
+
   /// No description provided for @voiceModelDownload.
   ///
   /// In en, this message translates to:

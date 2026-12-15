@@ -730,17 +730,7 @@ class _VoiceBubble extends ConsumerWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 4),
       child: InkWell(
-        onTap: () async {
-          final ok = await ref
-              .read(whisperModelControllerProvider.notifier)
-              .download();
-          // The availability probe caches its answer, so it has to be asked
-          // again or the Transcribe button never appears.
-          if (ok) {
-            ref.invalidate(transcriptionAvailableProvider);
-            ref.invalidate(transcriptionNativeReadyProvider);
-          }
-        },
+        onTap: () => ref.read(whisperModelControllerProvider.notifier).download(),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [

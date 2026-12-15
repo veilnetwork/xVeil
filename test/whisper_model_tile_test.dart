@@ -5,6 +5,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/whisper_model_store.dart';
+import 'package:xveil/data/translation_github_catalog.dart';
+import 'package:xveil/features/common/translation_github_sheet.dart';
+import 'package:xveil/features/onboarding/first_model_offer.dart';
+import 'package:xveil/state/translation_model_controller.dart';
 import 'package:xveil/features/common/whisper_model_tile.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/whisper_model_controller.dart';
@@ -64,6 +68,46 @@ Finder downloadRow(WidgetTester tester) => find.ancestor(
 
 void main() {
   late _ScriptedStore store;
+
+  testWidgets('first offer leaves both downloads optional on a narrow phone', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    store = _ScriptedStore();
+    var listings = 0;
+    await tester.pumpWidget(ProviderScope(overrides: [
+      whisperModelStoreProvider.overrideWithValue(store),
+      translationModelsRootProvider.overrideWithValue(() async => null),
+      translationGithubCatalogProvider.overrideWithValue(TranslationGithubCatalog(fetcher: (_) async {
+        listings++;
+        return '[]';
+      })),
+    ],child: MaterialApp(
+      locale: const Locale('ru'),
+      localizationsDelegates: AppL10n.localizationsDelegates,
+      supportedLocales: AppL10n.supportedLocales,
+      home: Scaffold(body: Builder(builder: (context) => TextButton(
+        onPressed: () => showDialog<void>(context: context, builder: (_) => const FirstModelOffer()),
+        child: const Text('open'),
+      ))),
+    )));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Данные и хранилище'), findsOneWidget);
+    expect(find.textContaining('57 МБ'), findsOneWidget);
+    await tester.tap(find.text('Позже'));
+    await tester.pumpAndSettle();
+    expect(find.byType(FirstModelOffer), findsNothing);
+    expect(listings, 0);
+    expect(store.downloads, 0);
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byIcon(Icons.translate));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.translate));
+    await tester.pumpAndSettle();
+    expect(listings, greaterThan(0));
+    expect(store.downloads, 0);
+  });
 
   Future<void> pump(WidgetTester tester, {Locale? locale}) async {
     store = _ScriptedStore();

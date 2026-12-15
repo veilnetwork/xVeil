@@ -8113,6 +8113,17 @@ class AppL10nRu extends AppL10n {
       'Подробности — в Настройках, «Скопировать отчёт об ошибках».';
 
   @override
+  String get firstModelsTitle => 'Распознавание речи и перевод';
+
+  @override
+  String firstModelsBody(String settings, String data) {
+    return 'Скачайте нужные модели, чтобы превращать голосовые сообщения в текст и переводить переписку на устройстве.\n\nМодели можно скачать и позже в разделе «$settings» → «$data».';
+  }
+
+  @override
+  String get firstModelsLater => 'Позже';
+
+  @override
   String get voiceModelDownload => 'Скачать модель распознавания';
 
   @override

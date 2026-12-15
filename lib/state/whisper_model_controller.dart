@@ -10,6 +10,7 @@ import 'profile_model_work.dart';
 import 'identity_scoped_prefs.dart';
 import 'providers.dart';
 import 'whisper_ffi.dart';
+import 'transcription_controller.dart';
 
 /// Injectable so tests drive the controller without a network.
 final whisperModelStoreProvider = Provider<WhisperModelStore>(
@@ -192,6 +193,9 @@ class WhisperModelController extends Notifier<WhisperModelState> {
       // The transcriber caches the resolved path and would keep answering
       // "no model" with one sitting right there.
       WhisperTranscriber.forgetResolved();
+      // The first-run offer may already have closed while downloading.
+      ref.invalidate(transcriptionAvailableProvider);
+      ref.invalidate(transcriptionNativeReadyProvider);
       state = const WhisperModelState(phase: WhisperModelPhase.ready);
       return true;
     }

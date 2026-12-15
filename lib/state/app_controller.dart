@@ -537,6 +537,16 @@ class AppController extends Notifier<AppState> {
     return const AppState(AppPhase.bootstrapping);
   }
 
+  // Only a fresh profile enters onboarding at bootstrap. Returning to setup
+  // or switching identities in this session must not re-arm the offer.
+  bool _firstModelOfferPending = false;
+
+  bool takeFirstModelOffer() {
+    if (!_firstModelOfferPending || state.phase != AppPhase.ready) return false;
+    _firstModelOfferPending = false;
+    return true;
+  }
+
   Future<void> _bootstrap() async {
     final generation = _lifecycle;
     final prefs = await ref.read(prefsProvider.future);
@@ -558,6 +568,7 @@ class AppController extends Notifier<AppState> {
       DiagnosticEvent.startup,
       values: {DiagnosticMetric.enabled: onboarded ? 1 : 0},
     );
+    _firstModelOfferPending = !onboarded;
     state = AppState(onboarded ? AppPhase.locked : AppPhase.onboarding);
   }
 

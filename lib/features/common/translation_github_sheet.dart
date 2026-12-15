@@ -146,9 +146,8 @@ class _TranslationGithubSheetState
     final l = AppL10n.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: ListView(
+        shrinkWrap: true,
         children: [
           ListTile(
             leading: const Icon(Icons.download_outlined),
@@ -186,43 +185,41 @@ class _TranslationGithubSheetState
               if (bundles.isEmpty) {
                 return ListTile(title: Text(l.translationGithubEmpty));
               }
-              return Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  children: [
-                    for (final bundle in bundles)
-                      ListTile(
-                        title: Text(bundle.pair.replaceFirst('-', ' → ')),
-                        subtitle: Text(
-                          '${bundle.tag} · '
-                          '${(bundle.artifact.bytes / (1024 * 1024)).round()} MB',
-                        ),
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              icon: const Icon(Icons.info_outline),
-                              tooltip: l.translationGithubSourceLicense,
-                              onPressed: () => _openRelease(bundle),
-                            ),
-                            if (_downloading == bundle.name)
-                              SizedBox(
-                                width: 24,
-                                height: 24,
-                                child: CircularProgressIndicator(
-                                  value: _progress,
-                                ),
-                              )
-                            else
-                              const Icon(Icons.download_outlined),
-                          ],
-                        ),
-                        onTap: _downloading == null
-                            ? () => _download(bundle)
-                            : null,
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final bundle in bundles)
+                    ListTile(
+                      title: Text(bundle.pair.replaceFirst('-', ' → ')),
+                      subtitle: Text(
+                        '${bundle.tag} · '
+                        '${(bundle.artifact.bytes / (1024 * 1024)).round()} MB',
                       ),
-                  ],
-                ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.info_outline),
+                            tooltip: l.translationGithubSourceLicense,
+                            onPressed: () => _openRelease(bundle),
+                          ),
+                          if (_downloading == bundle.name)
+                            SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(
+                                value: _progress,
+                              ),
+                            )
+                          else
+                            const Icon(Icons.download_outlined),
+                        ],
+                      ),
+                      onTap: _downloading == null
+                          ? () => _download(bundle)
+                          : null,
+                    ),
+                ],
               );
             },
           ),

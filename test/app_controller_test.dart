@@ -101,6 +101,8 @@ void main() {
       );
       final s = c.read(appControllerProvider);
       expect(s.phase, AppPhase.ready);
+      expect(ctrl.takeFirstModelOffer(), isTrue);
+      expect(ctrl.takeFirstModelOffer(), isFalse);
       // The name the person typed is theirs; the node id is the TRANSPORT's
       // (audit XV-06). Onboarding no longer invents one, so with no real stack
       // this is the loopback stand-in's obviously-fake id — not a random value
