@@ -8,6 +8,25 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.14.9] - 2026-12-16
+
+### Added
+
+- Browse chats, communities, posts, mentions and calls across unlocked identities. Share chat folders and choose a sender in shared discussions.
+- View media and network connections across identities and open each identity’s cloud separately.
+- Set incoming call preferences independently for each identity.
+
+### Changed
+
+- Simplify sign-in, device pairing, recovery and settings. Move screen capture controls to Privacy.
+- Offer optional speech and translation downloads during setup and show a battery warning for extra proof of work.
+
+### Fixed
+
+- Register each online identity for incoming invitations and refresh the warning after registration.
+- Increase the macOS file descriptor budget before node startup and fix the incoming call identity badge.
+- Update Veil to 0.12.10 to limit discovery delays across Nostr relays.
+
 ## [0.14.8] - 2026-12-14
 
 ### Fixed
