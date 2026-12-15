@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:xveil/domain/storage_locator.dart';
 import 'package:xveil/domain/storage_protection.dart';
 
@@ -9,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/core/local_authentication.dart';
 import 'package:xveil/core/quick_unlock_vault.dart';
+import 'package:xveil/core/secure_screen.dart';
 import 'package:xveil/features/lock/lock_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/startup_unlock.dart';
@@ -76,6 +78,46 @@ void main() {
       QuickUnlockVault(store, scope, _Authentication());
   const password = 'strong fixture container password';
   setUp(() => store = _Store());
+
+  testWidgets('cancelled automatic biometric prompt keeps password usable', (
+    tester,
+  ) async {
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    SharedPreferences.setMockInitialValues({kStartupUnlockOptIn: true});
+    await vault().configure(password: password, system: true);
+    final prompt = store.pendingBio = Completer<String?>();
+    final app = _LockedApp();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appControllerProvider.overrideWith(() => app),
+          quickUnlockVaultProvider.overrideWith((ref) => vault()),
+        ],
+        child: const MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: TaskSwitcherShield(child: LockScreen()),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField).hitTestable(), findsOneWidget);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(find.byType(TextField).hitTestable(), findsNothing);
+    prompt.completeError(PlatformException(code: 'authentication_cancelled'));
+    await tester.pumpAndSettle();
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(app.submittedPassword, isNull);
+    expect(find.byType(TextField).hitTestable(), findsOneWidget);
+    await tester.enterText(find.byType(TextField), password);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(app.submittedPassword, password);
+  });
 
   for (final consent in [false, true]) {
     testWidgets(

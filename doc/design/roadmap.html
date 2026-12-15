@@ -171,14 +171,14 @@ const list=(items,cls='stack')=>`<div class="${cls}">${items.map(makeRow).join('
 const major=t=>`<div class="major">${t}</div>`;
 const bottom=items=>`<div class="bottom">${items.map(t=>`<span>${t}</span>`).join('')}</div>`;
 function login(i){
- const top=i===0?'▢':'<svg class="mark"><use href="#mark"/></svg>';
- const label=['Разблокировать xVeil','Добро пожаловать','Выберите личность','xVeil','Войти в xVeil','Кто входит?'][i];
- const pick=i===3?'':i===2?'<div class="flex"><span class="person">Л</span><span class="person">Р</span><span class="person">+</span></div>':`<div class="slot">${i===0?'Скрытое пространство':'Личная'}　⌄</div>`;
- return `<div class="mock login">${i===4?'<div class="spread"><span>⚠</span><span>•••</span></div>':''}${top}<b>${label}</b>${pick}
- ${i!==5?'<div class="field">Введите пароль</div>':''}${major(i===5?'Продолжить →':i===0||i===3?'Разблокировать':'Войти')}
- ${i===5?'':bottom(['Биометрия','Графический ключ'])}${i===0?'<small>Начать заново · Удалить все данные</small>':''}</div>`
+ const action='<div class="field">Введите пароль</div>'+major('Разблокировать');
+ if(!i)return '<div class="mock login">▢<b>Разблокировать xVeil</b><div class="slot">Скрытое пространство　⌄</div>'+action+bottom(['Биометрия','Графический ключ'])+'<small>Начать заново · Удалить все данные</small></div>';
+ const tabs=['','Пароль　 Графический ключ　 Биометрия','▣　　 ⠿　　 ◎','Пароль　 Рисунок　 Биометрия','▣ Пароль　 ⠿ Рисунок　 ◎ Биометрия','▣<br>⠿<br>◎'];
+ const t='<div class="slot" style="color:var(--accent);line-height:2">'+tabs[i]+'</div>';
+ return '<div class="mock login"><svg class="mark"><use href="#mark"/></svg><b>xVeil</b>'+
+ (i===3?action+t:i===5?'<div style="display:grid;grid-template-columns:42px 1fr;gap:8px">'+t+'<div>'+action+'</div></div>':t+action)+
+ '<small style="text-align:left;margin-top:auto">＋ Создать или восстановить<br>Удалить все данные</small></div>';
 }
-
 const shot=x=>'../../docs/screenshots/'+x.shot+'.png';
 function mock(x,i){
  if(x.login)return login(i);
@@ -267,13 +267,16 @@ const label=(x,i)=>i?x.ideas[i-1]:x.new?'Не добавлять':'Остави�
 function checked(rows){
  if(!Array.isArray(rows))throw Error();
  const result=new Map();
- for(const {id,value,comment} of rows){
+ for(const {id,value,comment,choice} of rows){
   if(!ids.has(id)||result.has(id)||!(value===null||Number.isInteger(value)&&value>=0&&value<=5)||typeof comment!=='string'||comment.length>4000)throw Error();
-  result.set(id,{value,comment});
+  // The first round used different concepts at the same indices.
+  if(ids.get(id).login && value>0 && choice!==label(ids.get(id),value)){
+   result.set(id,{value:null,comment:('Предыдущий вариант №'+value+'. '+comment).slice(0,4000)});
+  }else result.set(id,{value,comment});
  }
  return result;
 }
-const entries=()=>Array.from(store,([id,v])=>({id,...v}));
+const entries=()=>Array.from(store,([id,v])=>({id,...v,choice:v.value===null?null:label(ids.get(id),v.value)}));
 try{for(const [id,v] of checked(JSON.parse(localStorage.getItem(key)||'[]')))store.set(id,v)}catch{$('#notice').textContent='Локальные данные недоступны. Сохраните выбор в JSON.'}
 let current=ids.get(location.hash.slice(1))||screens[0];
 const value=x=>store.get(x.id)?.value??null;
@@ -361,7 +364,7 @@ $('#review').onclick=()=>{
 $('#summary').onclick=e=>{if(e.target.closest('a'))$('#dialog').close()};
 $('#close').onclick=()=>$('#dialog').close();
 $('#export').onclick=$('#save').onclick=()=>{
- const decisions=entries().map(v=>({...v,name:ids.get(v.id).name,choice:v.value===null?null:label(ids.get(v.id),v.value)}));
+ const decisions=entries().map(v=>({...v,name:ids.get(v.id).name}));
  const a=document.createElement('a');
  a.href=URL.createObjectURL(new Blob([JSON.stringify({schema:key,decisions},null,2)],{type:'application/json'}));
  a.download='xveil-review.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
