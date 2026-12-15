@@ -272,12 +272,15 @@ class _CallSurface extends ConsumerWidget {
             right: 0,
             child: IgnorePointer(
               child: Center(
-                child: Chip(
-                  avatar: const Icon(Icons.person_outline, size: 18),
-                  label: Text(
-                    owner.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Chip(
+                    avatar: const Icon(Icons.person_outline, size: 18),
+                    label: Text(
+                      owner.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
               ),
@@ -291,7 +294,15 @@ class _CallSurface extends ConsumerWidget {
           : UncontrolledProviderScope(
               key: ObjectKey(owner),
               container: owner.scope,
-              child: children,
+              // Keep the call header below the receiving identity badge.
+              child: MediaQuery(
+                data: MediaQuery.of(context).copyWith(
+                  padding:
+                      MediaQuery.paddingOf(context) +
+                      const EdgeInsets.only(top: 52),
+                ),
+                child: children,
+              ),
             ),
     );
   }

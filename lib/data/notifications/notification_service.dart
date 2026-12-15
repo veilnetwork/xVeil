@@ -363,7 +363,16 @@ class NotificationService {
         onDidReceiveBackgroundNotificationResponse:
             _notificationBackgroundHandler,
       );
-      if (initialized == false) return;
+      if (initialized == false) {
+        // macOS returns the permission request result even when the
+        // request was deferred. Check the backend without prompting.
+        if (!Platform.isMacOS) return;
+        final (enabled, _) = await _readPermissionStatus().timeout(
+          const Duration(seconds: 3),
+          onTimeout: () => (null, NotificationPermissionIssue.unavailable),
+        );
+        if (enabled == null) return;
+      }
       _ready = true;
     } catch (e) {
       devLog(() => 'xVeil[notify]: init failed: $e');

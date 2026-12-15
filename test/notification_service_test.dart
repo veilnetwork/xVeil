@@ -32,7 +32,31 @@ class _LaunchDetailsPlatform extends FlutterLocalNotificationsPlatform {
   Future<void> cancelAll() async => cancelAllCalls++;
 }
 
+class _MacBackend implements MacOSFlutterLocalNotificationsPlugin {
+  @override
+  Future<NotificationsEnabledOptions> checkPermissions() async =>
+      const NotificationsEnabledOptions(
+        isEnabled: false,
+        isSoundEnabled: false,
+        isAlertEnabled: false,
+        isBadgeEnabled: false,
+        isProvisionalEnabled: false,
+        isCriticalEnabled: false,
+        isProvidesAppNotificationSettingsEnabled: false,
+      );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _InitializationPlugin implements FlutterLocalNotificationsPlugin {
+  MacOSFlutterLocalNotificationsPlugin? mac;
+
+  @override
+  T? resolvePlatformSpecificImplementation<
+    T extends FlutterLocalNotificationsPlatform
+  >() => mac is T ? mac as T : null;
+
   final entered = Completer<void>();
   final result = Completer<bool?>();
   final clearEntered = Completer<void>();
@@ -65,6 +89,15 @@ class _InitializationPlugin implements FlutterLocalNotificationsPlugin {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('macOS deferred permissions leave the backend ready', () async {
+    final plugin = _InitializationPlugin()
+      ..mac = _MacBackend()
+      ..result.complete(false);
+    final service = NotificationService(plugin: plugin);
+    await service.init(onTap: (_) {});
+    expect(service.isReady, isTrue);
+  }, skip: !Platform.isMacOS);
 
   test(
     'failed initialization is not reported as a ready notification backend',
