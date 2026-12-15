@@ -167,6 +167,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   bool _busy = false;
 
   bool _resumingSetup = false;
+  final _setupScroll = ScrollController();
+  bool get _certificateSetup => _step == 6 && !_joinExisting;
   @override
   void initState() {
     super.initState();
@@ -183,6 +185,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   @override
   void dispose() {
     _discardPendingArchive();
+    _setupScroll.dispose();
     _passwordCtrl.dispose();
     _confirmCtrl.dispose();
     super.dispose();
@@ -204,6 +207,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   void _showStep(int step) {
     if (_step == 6 && step != 6) {
+      _trustDevice = false;
       _passwordCtrl.clear();
       _confirmCtrl.clear();
       _finishError = null;
@@ -454,7 +458,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     _phrase = const [];
     _realPhrase = false;
     _joinExisting = false;
-    _go(3);
+    _go(_resumingSetup ? 3 : 6);
   }
 
   /// Set when a password typed on the "open what is already here" step opened
@@ -622,7 +626,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     }
   }
 
-  Widget _linkSetup(BuildContext context) {
+  Widget _deviceSetup(BuildContext context) {
     final l = AppL10n.of(context);
     final managed = ref.watch(profileStorageRouterProvider) != null;
     final passwordless =
@@ -636,7 +640,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         : _mode == StorageMode.hiddenSpace
         ? l.storageHiddenTitle
         : l.storagePlainTitle;
-    return SingleChildScrollView(
+    final form = SingleChildScrollView(
+      controller: _certificateSetup ? _setupScroll : null,
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 520),
@@ -649,12 +654,28 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               onFinish: _finish,
               setupError: _finishError,
               passwordless: passwordless,
+              certificateSetup: _certificateSetup,
               linkOptions: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (_certificateSetup)
+                    SwitchListTile(
+                      key: const ValueKey('onboarding-trusted-device'),
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(l.trustedDeviceEnable),
+                      subtitle: Text(
+                        _trustDevice
+                            ? l.trustedDeviceRisk
+                            : l.trustedDeviceEnabled,
+                      ),
+                      value: _trustDevice,
+                      onChanged: (v) => setState(() => _trustDevice = v),
+                    ),
                   NetworkDiscoveryChoice(
                     summary: _useBundledSeeds
                         ? l.linkAutoHint
+                        : _certificateSetup
+                        ? l.seedsNoNodeBody
                         : l.linkManualHint,
                     value: _useBundledSeeds,
                     onChanged: (v) => setState(() => _useBundledSeeds = v),
@@ -689,6 +710,13 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         ),
       ),
     );
+    return _certificateSetup
+        ? Scrollbar(
+            controller: _setupScroll,
+            thumbVisibility: true,
+            child: form,
+          )
+        : form;
   }
 
   @override
@@ -698,7 +726,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     }
     return Scaffold(
       appBar: AppBar(
-        title: _step == 6
+        title: _certificateSetup
+            ? Text(AppL10n.of(context).linkSetupTitle)
+            : _step == 6
             ? HelpLabel(
                 title: AppL10n.of(context).linkSetupTitle,
                 help: AppL10n.of(context).onboardLinkDeviceBody,
@@ -756,29 +786,33 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               open: _openArchive,
               onIdentity: _restoreFromArchive,
             ),
-            5 => _RestoreStep(
-              onCertificate: _restoreWithCertificate,
-              check: widget.restoreCheck,
-              pick: widget.pickCertificate,
+            5 => _certificatePage(
+              _RestoreStep(
+                onCertificate: _restoreWithCertificate,
+                check: widget.restoreCheck,
+                pick: widget.pickCertificate,
+              ),
             ),
-            6 => _linkSetup(context),
-            8 => RecoveryCertificateStep(
-              mintFresh:
-                  widget.mintIdentity ??
-                  () => mintSovereignIdentity(
-                    generatePhrase: widget.generatePhrase,
-                  ),
-              save: widget.saveCertificate,
-              // Empty on the create path, which is now every create: the step
-              // mints the identity itself and its code is the only secret.
-              phrase: _realPhrase ? _phrase.join(' ') : '',
-              already: _minted,
-              alreadySaved: _certificateSaved,
-              onDone: ({required bool saved, Uint8List? credential}) {
-                _certificateSaved = saved;
-                _go(3);
-              },
-              onMinted: (minted) => _minted = minted,
+            6 => _deviceSetup(context),
+            8 => _certificatePage(
+              RecoveryCertificateStep(
+                mintFresh:
+                    widget.mintIdentity ??
+                    () => mintSovereignIdentity(
+                      generatePhrase: widget.generatePhrase,
+                    ),
+                save: widget.saveCertificate,
+                // Empty on the create path, which is now every create: the step
+                // mints the identity itself and its code is the only secret.
+                phrase: _realPhrase ? _phrase.join(' ') : '',
+                already: _minted,
+                alreadySaved: _certificateSaved,
+                onDone: ({required bool saved, Uint8List? credential}) {
+                  _certificateSaved = saved;
+                  _go(_resumingSetup ? 3 : 6);
+                },
+                onMinted: (minted) => _minted = minted,
+              ),
             ),
             3 =>
               ref.watch(profileStorageRouterProvider) != null || _resumingSetup
@@ -832,6 +866,14 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       ),
     );
   }
+
+  Widget _certificatePage(Widget child) => Align(
+    alignment: Alignment.topCenter,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 520),
+      child: child,
+    ),
+  );
 
   // FALLBACK-ONLY placeholder (loopback/test builds without the native
   // library): production builds show the REAL native phrase from
@@ -1263,9 +1305,11 @@ class _PasswordStep extends StatefulWidget {
     required this.onFinish,
     this.setupError,
     this.linkOptions,
+    this.certificateSetup = false,
     this.passwordless = false,
   });
   final Widget? linkOptions;
+  final bool certificateSetup;
   final bool passwordless;
   final TextEditingController passwordCtrl;
   final TextEditingController confirmCtrl;
@@ -1322,7 +1366,9 @@ class _PasswordStepState extends State<_PasswordStep> {
         if (!widget.passwordless) ...[
           const SizedBox(height: 8),
           Text(
-            l.onboardPasswordSubtitle,
+            widget.certificateSetup
+                ? l.onboardLocalPassword
+                : l.onboardPasswordSubtitle,
             style: Theme.of(context).textTheme.bodyMedium,
           ),
           const SizedBox(height: 24),
@@ -1362,7 +1408,9 @@ class _PasswordStepState extends State<_PasswordStep> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : Text(
-                  widget.linkOptions == null ? l.actionDone : l.actionContinue,
+                  widget.linkOptions == null || widget.certificateSetup
+                      ? l.actionDone
+                      : l.actionContinue,
                 ),
         ),
       ],

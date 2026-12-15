@@ -126,7 +126,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get onboardRestoreBody =>
-      'Сертификат возвращает эту личность — тот же адрес, который есть у ваших собеседников. Выберите файл и, если требуется, введите код восстановления или пароль сертификата.';
+      'Выберите файл сертификата или вставьте его текст.';
 
   @override
   String get onboardLinkDevice =>
@@ -6833,8 +6833,38 @@ class AppL10nRu extends AppL10n {
   String get onboardCertFreshTitle => 'Сохраните доступ к личности';
 
   @override
+  String get onboardCodeRandom => 'Случайный';
+
+  @override
+  String get onboardCodeCustom => 'Свой код';
+
+  @override
+  String get onboardCodeNone => 'Без кода';
+
+  @override
+  String get onboardCodeRepeat => 'Повторите код восстановления';
+
+  @override
+  String get onboardCodeMismatch => 'Коды не совпадают';
+
+  @override
+  String get onboardCodeRules =>
+      'Не менее 12 символов, до 256 байт. Сбросить код нельзя.';
+
+  @override
+  String get onboardCodeSaved =>
+      'Сертификат защищён вашим кодом восстановления.';
+
+  @override
+  String get onboardUseFile => 'Использовать сертификат без кода';
+
+  @override
+  String get onboardLocalPassword =>
+      'Этот пароль открывает приложение на этом устройстве.\nОн не заменяет код восстановления.';
+
+  @override
   String get onboardCertFreshWhy =>
-      'Сохраните сертификат восстановления, а выбранный секрет, если он есть, храните отдельно. Без необходимого материала восстановить личность невозможно.';
+      'Сохраните сертификат. Если выберете код восстановления, храните его отдельно от файла.';
 
   @override
   String get onboardCertFreshFailed =>
@@ -6886,7 +6916,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get onboardRestoreCertificateBody =>
-      'Сертификат возвращает тот адрес, который есть у ваших контактов. Одни 24 слова восстанавливают другую личность — берите их только если у этой личности сертификата никогда не было.';
+      'Вы вернёте прежний адрес личности. Для переноса истории чатов нужен архив или другое устройство.';
 
   @override
   String get onboardRestorePickCertificate => 'Выбрать файл сертификата';
@@ -6907,7 +6937,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get onboardRestoreCodeHint =>
-      'Код, который вы хранили отдельно от файла. Он начинается с xvrc-.';
+      'Введите свой код или код, который создал xVeil.';
 
   @override
   String get onboardRestorePasteCertificate => 'Или вставьте сертификат';
@@ -6918,7 +6948,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get onboardRestoreCodeRefused =>
-      'Секрет восстановления не открывает этот сертификат. Проверьте файл и необходимый секрет.';
+      'Код не подошёл. Проверьте код и выбранный сертификат.';
 
   @override
   String get onboardRestoreCertificateSubmit => 'Восстановить по сертификату';

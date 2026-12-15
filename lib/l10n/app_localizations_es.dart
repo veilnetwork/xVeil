@@ -126,7 +126,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get onboardRestoreBody =>
-      'El certificado devuelve esta identidad: la misma dirección que tienen tus contactos. Elige el archivo e introduce su código de recuperación o contraseña si es necesario.';
+      'Elige el archivo del certificado o pega su contenido.';
 
   @override
   String get onboardLinkDevice => 'Vincular a un dispositivo que ya usas';
@@ -6857,8 +6857,38 @@ class AppL10nEs extends AppL10n {
   String get onboardCertFreshTitle => 'Guarda el acceso a tu identidad';
 
   @override
+  String get onboardCodeRandom => 'Aleatorio';
+
+  @override
+  String get onboardCodeCustom => 'Mi código';
+
+  @override
+  String get onboardCodeNone => 'Sin código';
+
+  @override
+  String get onboardCodeRepeat => 'Repite el código de recuperación';
+
+  @override
+  String get onboardCodeMismatch => 'Los códigos no coinciden';
+
+  @override
+  String get onboardCodeRules =>
+      'Al menos 12 caracteres y hasta 256 bytes. No se puede restablecer.';
+
+  @override
+  String get onboardCodeSaved =>
+      'Tu código de recuperación protege este certificado.';
+
+  @override
+  String get onboardUseFile => 'Usar certificado sin código';
+
+  @override
+  String get onboardLocalPassword =>
+      'Esta contraseña abre la aplicación en este dispositivo.\nNo sustituye al código de recuperación.';
+
+  @override
   String get onboardCertFreshWhy =>
-      'Guarda el certificado de recuperación y, si elegiste un secreto, guárdalo por separado. Sin el material necesario no podrás recuperar esta identidad.';
+      'Guarda el certificado. Si usas un código de recuperación, guárdalo por separado.';
 
   @override
   String get onboardCertFreshFailed =>
@@ -6911,7 +6941,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get onboardRestoreCertificateBody =>
-      'El certificado recupera la dirección que tienen tus contactos. Las 24 palabras por sí solas restauran otra identidad: úsalas solo si esta identidad nunca tuvo certificado.';
+      'Tu identidad conserva su dirección. Para recuperar los chats necesitas un archivo de respaldo u otro dispositivo.';
 
   @override
   String get onboardRestorePickCertificate =>
@@ -6933,7 +6963,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get onboardRestoreCodeHint =>
-      'El código que guardaste aparte del archivo. Empieza por xvrc-.';
+      'Introduce tu propio código o el generado por xVeil.';
 
   @override
   String get onboardRestorePasteCertificate => 'O pega el certificado';
@@ -6944,7 +6974,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get onboardRestoreCodeRefused =>
-      'El secreto no abre este certificado. Comprueba el archivo y el secreto requerido.';
+      'El código no funciona. Comprueba el código y el certificado.';
 
   @override
   String get onboardRestoreCertificateSubmit =>

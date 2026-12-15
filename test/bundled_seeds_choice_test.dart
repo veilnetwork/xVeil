@@ -1485,9 +1485,7 @@ void main() {
       await tester.tap(find.text(l().onboardCreateIdentity));
       await tester.pumpAndSettle();
       await confirmRecoveryPhrase(tester, continueLabel: l().actionContinue);
-      await tester.tap(find.text(l().actionContinue));
-      await tester.pumpAndSettle();
-      expect(find.text(l().seedsChoiceTitle), findsOneWidget);
+      expect(find.text(l().linkSetupTitle), findsOneWidget);
       return l();
     }
 
@@ -1513,7 +1511,7 @@ void main() {
       final warning = tester.getRect(find.text(l.seedsNoNodeBody));
       final viewport = tester.getRect(find.byType(SingleChildScrollView));
       final button = tester.getRect(
-        find.widgetWithText(FilledButton, l.actionContinue),
+        find.widgetWithText(FilledButton, l.actionDone),
       );
 
       // Nobody scrolled after the selection: the step revealed it itself. Asserted as

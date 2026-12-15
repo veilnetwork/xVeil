@@ -249,16 +249,10 @@ void main() {
     // 2 recovery -> confirm checkbox, Continue. Both sit below word 24 in
     // the step's own scroll now, so the walk scrolls to them.
     await confirmRecoveryPhrase(tester, continueLabel: l().actionContinue);
-    // 3 storage -> Continue (default hidden space)
-    await tester.tap(find.text(l().actionContinue));
-    await tester.pumpAndSettle();
-    // 7 network entry -> Continue (default: keep the shared seed nodes)
-    await tester.tap(find.text(l().actionContinue));
-    await tester.pumpAndSettle();
-    // 4 password -> enter + repeat + Done
     final fields = find.byType(TextField);
     await tester.enterText(fields.at(0), 'test123');
     await tester.enterText(fields.at(1), 'test123');
+    await tester.ensureVisible(find.text(l().actionDone));
     await tester.tap(find.text(l().actionDone));
     // The submit button shows a spinner and (in the real app) the router
     // navigates away on ready — here we just pump bounded frames for the
@@ -370,14 +364,10 @@ void main() {
         tester,
         continueLabel: l(tester).actionContinue,
       );
-      await tester.tap(find.text(l(tester).actionContinue));
-      await tester.pumpAndSettle();
-      // 7 network entry -> Continue (default: keep the shared seed nodes)
-      await tester.tap(find.text(l(tester).actionContinue));
-      await tester.pumpAndSettle();
       final fields = find.byType(TextField);
       await tester.enterText(fields.at(0), 'test123');
       await tester.enterText(fields.at(1), 'test123');
+      await tester.ensureVisible(find.text(l(tester).actionDone));
       await tester.tap(find.text(l(tester).actionDone));
       for (var i = 0; i < 6; i++) {
         await tester.pump(const Duration(milliseconds: 50));
@@ -412,14 +402,10 @@ void main() {
         tester,
         continueLabel: l(tester).actionContinue,
       );
-      await tester.tap(find.text(l(tester).actionContinue));
-      await tester.pumpAndSettle();
-      // 7 network entry -> Continue (default: keep the shared seed nodes)
-      await tester.tap(find.text(l(tester).actionContinue));
-      await tester.pumpAndSettle();
       final fields = find.byType(TextField);
       await tester.enterText(fields.at(0), 'test123');
       await tester.enterText(fields.at(1), 'test123');
+      await tester.ensureVisible(find.text(l(tester).actionDone));
       await tester.tap(find.text(l(tester).actionDone));
       for (var i = 0; i < 6; i++) {
         await tester.pump(const Duration(milliseconds: 50));
@@ -467,11 +453,6 @@ void main() {
       await tester.tap(find.text(l().onboardCreateIdentity));
       await tester.pumpAndSettle();
       await confirmRecoveryPhrase(tester, continueLabel: l().actionContinue);
-      await tester.tap(find.text(l().actionContinue));
-      await tester.pumpAndSettle();
-      // 7 network entry -> Continue (default: keep the shared seed nodes)
-      await tester.tap(find.text(l().actionContinue));
-      await tester.pumpAndSettle();
       return container;
     }
 
@@ -479,6 +460,11 @@ void main() {
       final fields = find.byType(TextField);
       await tester.enterText(fields.at(0), pw);
       await tester.enterText(fields.at(1), repeat);
+      await tester.ensureVisible(
+        find.text(
+          AppL10n.of(tester.element(find.byType(OnboardingScreen))).actionDone,
+        ),
+      );
       await tester.tap(
         find.text(
           AppL10n.of(tester.element(find.byType(OnboardingScreen))).actionDone,
@@ -724,7 +710,7 @@ void main() {
           tester,
           continueLabel: l(tester).actionContinue,
         );
-        expect(find.text(l(tester).storageTitle), findsOneWidget);
+        expect(find.text(l(tester).linkSetupTitle), findsOneWidget);
         expect(secureCalls, [true, false]);
       },
     );

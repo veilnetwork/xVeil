@@ -49,6 +49,55 @@ Widget _host({
 );
 
 void main() {
+  testWidgets('small screen requires consent for an unprotected certificate', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('ru'),
+        localizationsDelegates: AppL10n.localizationsDelegates,
+        supportedLocales: AppL10n.supportedLocales,
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(24),
+            child: RecoveryCertificateStep(
+              mintFresh: () => _fakeMint(_phrase),
+              onDone: ({required bool saved, Uint8List? credential}) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(RecoveryCertificateStep)));
+    final save = find.text(l.devicesSaveCertificate);
+    bool enabled() =>
+        tester
+            .widget<FilledButton>(
+              find.ancestor(of: save, matching: find.byType(FilledButton)),
+            )
+            .onPressed !=
+        null;
+    await tester.tap(find.text(l.onboardCodeNone));
+    await tester.pumpAndSettle();
+    expect(enabled(), isFalse);
+    expect(find.text(l.onboardRecoveryCertificateDetails), findsNothing);
+    await tester.ensureVisible(find.byType(Checkbox));
+    await tester.tap(find.byType(Checkbox));
+    await tester.pumpAndSettle();
+    expect(enabled(), isTrue);
+    await tester.tap(find.text(l.onboardCodeCustom));
+    await tester.pumpAndSettle();
+    expect(enabled(), isFalse);
+    expect(find.byType(TextField), findsNWidgets(2));
+    await tester.tap(find.text(l.onboardCodeNone));
+    await tester.pumpAndSettle();
+    expect(enabled(), isFalse);
+  });
+
   testWidgets('collapsed certificate still requires a completed backup', (
     tester,
   ) async {

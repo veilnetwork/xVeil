@@ -149,6 +149,7 @@ void main() {
     final fields = find.byType(TextField);
     await tester.enterText(fields.at(0), 'test123');
     await tester.enterText(fields.at(1), 'test123');
+    await tester.ensureVisible(find.text(l(tester).actionDone));
     await tester.tap(find.text(l(tester).actionDone));
     for (var i = 0; i < 6; i++) {
       await tester.pump(const Duration(milliseconds: 50));
@@ -165,11 +166,6 @@ void main() {
       tester,
       continueLabel: l(tester).actionContinue,
     );
-    // storage, then network entry.
-    await tester.tap(find.text(l(tester).actionContinue));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(l(tester).actionContinue));
-    await tester.pumpAndSettle();
     await finish(tester);
 
     expect(container.read(appControllerProvider).phase, AppPhase.ready);
@@ -202,8 +198,6 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(l(tester).onboardRestoreCertificateSubmit));
     await tester.pumpAndSettle();
-    await tester.tap(find.text(l(tester).actionContinue));
-    await tester.pumpAndSettle();
     final trust = find.byKey(const ValueKey('onboarding-trusted-device'));
     await tester.ensureVisible(trust);
     await tester.pumpAndSettle();
@@ -211,8 +205,6 @@ void main() {
     await tester.tap(trust);
     await tester.pumpAndSettle();
     expect(tester.widget<SwitchListTile>(trust).value, isTrue);
-    await tester.tap(find.text(l(tester).actionContinue));
-    await tester.pumpAndSettle();
     await finish(tester);
     expect(_SpyController.seenCertificateSaved, isTrue);
     expect(_SpyController.seenTrustDevice, isTrue);
@@ -233,10 +225,6 @@ void main() {
     await tester.ensureVisible(again);
     await tester.pumpAndSettle();
     await tester.tap(again);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(l(tester).actionContinue));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(l(tester).actionContinue));
     await tester.pumpAndSettle();
     await finish(tester);
     expect(_SpyController.seenCertificateSaved, isTrue);
@@ -296,10 +284,6 @@ void main() {
       tester,
       continueLabel: l(tester).actionContinue,
     );
-    await tester.tap(find.text(l(tester).actionContinue));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(l(tester).actionContinue));
-    await tester.pumpAndSettle();
     await finish(tester);
 
     expect(container.read(appControllerProvider).phase, AppPhase.ready);

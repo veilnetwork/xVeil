@@ -107,8 +107,8 @@ void main() {
       findsNothing,
     );
     expect(supplied, isNull);
-    await tester.ensureVisible(find.text(AppL10nEn().recoveryFileOnlyUse));
-    await tester.tap(find.text(AppL10nEn().recoveryFileOnlyUse));
+    await tester.ensureVisible(find.text(AppL10nEn().onboardUseFile));
+    await tester.tap(find.text(AppL10nEn().onboardUseFile));
     await tester.pumpAndSettle();
     expect(supplied, recoveryFileOnlyConfirmation);
   });
@@ -130,7 +130,7 @@ void main() {
     await tester.tap(find.text(AppL10nEn().onboardRestorePickCertificate));
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.widgetWithText(TextField, AppL10nEn().recoveryPasswordLabel),
+      find.widgetWithText(TextField, AppL10nEn().onboardRestoreCodeLabel),
       password,
     );
     await tester.pumpAndSettle();
@@ -231,7 +231,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text(AppL10nEn().onboardRestoreCertificateBad), findsOneWidget);
-    await typeCode(tester, 'xvrc-anything');
+    expect(find.text(AppL10nEn().onboardRestoreCodeLabel), findsNothing);
     expect(
       tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
       isNull,

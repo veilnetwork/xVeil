@@ -233,7 +233,7 @@ class _CertificateRestoreInputState extends State<CertificateRestoreInput> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(l.onboardRestoreCertificateBody),
+        if (certificate == null) Text(l.onboardRestoreCertificateBody),
         const SizedBox(height: 12),
         // The two ways IN are offered only while there is nothing in hand.
         // Leaving them up beside an accepted certificate asks a question that
@@ -306,6 +306,7 @@ class _CertificateRestoreInputState extends State<CertificateRestoreInput> {
                     _bad = false;
                     _codeRefused = false;
                     _pasted.clear();
+                    _code.clear();
                   }),
             icon: const Icon(Icons.refresh, size: 16),
             label: Text(l.onboardRestoreCertificateAnother),
@@ -321,20 +322,18 @@ class _CertificateRestoreInputState extends State<CertificateRestoreInput> {
         const SizedBox(height: 12),
         if (certificate?.protection == RecoveryProtection.fileOnly)
           Text(l.recoveryFileOnlyRisk, style: TextStyle(color: scheme.error))
-        else
+        else if (certificate != null)
           TextField(
+            enabled: !_checking,
             controller: _code,
             obscureText: true,
             autocorrect: false,
             enableSuggestions: false,
             onChanged: (_) => setState(() => _codeRefused = false),
             decoration: InputDecoration(
-              labelText: certificate?.protection == RecoveryProtection.password
-                  ? l.recoveryPasswordLabel
-                  : l.onboardRestoreCodeLabel,
-              helperText: certificate?.protection == RecoveryProtection.password
-                  ? l.recoveryPasswordSaved
-                  : l.onboardRestoreCodeHint,
+              labelText: l.onboardRestoreCodeLabel,
+              helperText: l.onboardRestoreCodeHint,
+              helperMaxLines: 3,
             ),
           ),
         if (_codeRefused) ...[
@@ -349,7 +348,7 @@ class _CertificateRestoreInputState extends State<CertificateRestoreInput> {
           onPressed: ready ? () => _submit(certificate) : null,
           child: Text(
             certificate?.protection == RecoveryProtection.fileOnly
-                ? l.recoveryFileOnlyUse
+                ? l.onboardUseFile
                 : l.onboardRestoreCertificateSubmit,
           ),
         ),

@@ -275,6 +275,129 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
     super.dispose();
   }
 
+  Widget _details(AppL10n l, MintedRecovery minted) => ExpansionTile(
+    key: const ValueKey('onboarding-certificate-details'),
+    title: Text(l.onboardRecoveryCertificateDetails),
+    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+    expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+    onExpansionChanged: (open) {
+      if (open && _fresh && _dirty && _valid) unawaited(_changeProtection());
+    },
+    children: _dirty
+        ? const []
+        : [
+            Text('${l.nodeIdLabel}: ${minted.nodeId.hex}'),
+            const SizedBox(height: 12),
+            SecretText(minted.certificate, fontSize: 10),
+            SecretCopyButton(
+              label: l.devicesCopyCertificate,
+              value: () => minted.certificate,
+              copiedMessage: l.devicesCertificateCopiedClears,
+              onCopied: () {
+                if (!mounted || _dirty || _minted != minted) return;
+                setState(() {
+                  _copied = true;
+                  _password.clear();
+                  _confirmation.clear();
+                });
+              },
+            ),
+          ],
+  );
+
+  bool get _valid => validRecoveryProtection(
+    _protection,
+    _password.text,
+    _confirmation.text,
+    _fileAccepted,
+  );
+
+  bool get _dirty =>
+      _minted?.protection != _protection ||
+      (_fresh &&
+          !_kept &&
+          _protection == RecoveryProtection.password &&
+          (_password.text != _minted?.code || !_valid));
+
+  Widget _codeChoice(AppL10n l) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text(l.onboardRestoreCodeLabel, style: textTheme(context).titleMedium),
+      const SizedBox(height: 8),
+      SegmentedButton<RecoveryProtection>(
+        showSelectedIcon: false,
+        segments: [
+          ButtonSegment(
+            value: RecoveryProtection.code,
+            label: Text(l.onboardCodeRandom),
+          ),
+          ButtonSegment(
+            value: RecoveryProtection.password,
+            label: Text(l.onboardCodeCustom),
+          ),
+          ButtonSegment(
+            value: RecoveryProtection.fileOnly,
+            label: Text(l.onboardCodeNone),
+          ),
+        ],
+        selected: {_protection},
+        onSelectionChanged: _busy
+            ? null
+            : (values) {
+                setState(() {
+                  _protection = values.single;
+                  _fileAccepted = false;
+                  _nagged = _failed = false;
+                  _password.clear();
+                  _confirmation.clear();
+                });
+                if (_protection == RecoveryProtection.code && _dirty) {
+                  unawaited(_changeProtection());
+                }
+              },
+      ),
+      const SizedBox(height: 12),
+      if (_protection == RecoveryProtection.password) ...[
+        Text(l.onboardCodeRules),
+        for (final confirm in [false, true]) ...[
+          const SizedBox(height: 12),
+          TextField(
+            enabled: !_busy,
+            controller: confirm ? _confirmation : _password,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: InputDecoration(
+              labelText: confirm
+                  ? l.onboardCodeRepeat
+                  : l.onboardRestoreCodeLabel,
+              errorText:
+                  confirm &&
+                      _confirmation.text.isNotEmpty &&
+                      _confirmation.text != _password.text
+                  ? l.onboardCodeMismatch
+                  : null,
+            ),
+            onChanged: (_) => setState(() => _failed = false),
+          ),
+        ],
+      ] else if (_protection == RecoveryProtection.fileOnly) ...[
+        Text(
+          l.recoveryFileOnlyRisk,
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(l.recoveryFileOnlyAccept),
+          value: _fileAccepted,
+          onChanged: _busy
+              ? null
+              : (v) => setState(() => _fileAccepted = v == true),
+        ),
+      ],
+    ],
+  );
+
   Future<void> _changeProtection() async {
     final minted = _minted;
     if (minted == null ||
@@ -289,8 +412,10 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
       return;
     }
     final password = _password.text;
-    _password.clear();
-    _confirmation.clear();
+    if (!_fresh) {
+      _password.clear();
+      _confirmation.clear();
+    }
     setState(() {
       _busy = true;
       _failed = false;
@@ -309,8 +434,6 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
       widget.onMinted?.call(replacement);
       setState(() {
         _minted = replacement;
-        _password.clear();
-        _confirmation.clear();
       });
     } catch (_) {
       if (mounted) setState(() => _failed = true);
@@ -360,6 +483,12 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
   /// two together reconstruct the identity, so a backup carrying both is a
   /// backup of the whole capability.
   Future<void> _save() async {
+    if (_busy) return;
+    if (_fresh && !_kept) {
+      if (!_valid) return;
+      if (_dirty) await _changeProtection();
+      if (!mounted || _dirty) return;
+    }
     final minted = _minted;
     if (minted == null || _busy || minted.protection != _protection) return;
     final suggested =
@@ -377,7 +506,13 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
       // Choosing no destination is not a failure — it is a person closing a
       // dialog, and calling that "could not save" teaches them to distrust
       // the message that matters.
-      if (landed) setState(() => _saved = true);
+      if (landed) {
+        setState(() {
+          _saved = true;
+          _password.clear();
+          _confirmation.clear();
+        });
+      }
     } catch (_) {
       if (mounted) setState(() => _failed = true);
     } finally {
@@ -483,41 +618,85 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
                 Text(l.onboardCertLater, style: textTheme(context).bodySmall),
               ],
             ] else ...[
-              if (!_kept) ...[
-                RecoveryProtectionPicker(
-                  protection: _protection,
-                  onProtectionChanged: (value) => setState(() {
-                    _protection = value;
-                    _fileAccepted = false;
-                    _password.clear();
-                    _confirmation.clear();
-                  }),
-                  password: _password,
-                  confirmation: _confirmation,
-                  accepted: _fileAccepted,
-                  onAccepted: (value) => setState(() => _fileAccepted = value),
-                  onPasswordChanged: () => setState(() {}),
-                  enabled: !_busy,
-                  collectSecret: minted.protection != _protection,
-                ),
-                if (minted.protection != _protection)
-                  FilledButton(
-                    onPressed:
-                        !_busy &&
-                            validRecoveryProtection(
-                              _protection,
-                              _password.text,
-                              _confirmation.text,
-                              _fileAccepted,
-                            )
-                        ? _changeProtection
-                        : null,
-                    child: Text(l.recoveryApplyProtection),
+              if (_fresh) ...[
+                if (!_kept) _codeChoice(l),
+                if (_protection == RecoveryProtection.code && !_dirty) ...[
+                  if (_kept)
+                    Text(
+                      l.devicesRecoveryCode,
+                      style: textTheme(context).titleMedium,
+                    ),
+                  SecretText(minted.code),
+                  SecretCopyButton(
+                    label: l.devicesCopyCode,
+                    value: () => minted.code,
+                    copiedMessage: l.devicesCodeCopiedClears,
                   ),
-                const SizedBox(height: 12),
-              ],
-              if (minted.protection == _protection) ...[
-                if (!_fresh) ...[
+                  Text(
+                    l.onboardRecoveryCodeOnlyNow,
+                    style: textTheme(context).bodySmall,
+                  ),
+                ] else if (_kept)
+                  Text(
+                    _protection == RecoveryProtection.password
+                        ? l.onboardCodeSaved
+                        : l.recoveryFileOnlySaved,
+                  ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: _busy || (!_kept && !_valid) ? null : _save,
+                  icon: Icon(
+                    _saved ? Icons.check_circle_outline : Icons.save_alt,
+                  ),
+                  label: Text(l.devicesSaveCertificate),
+                ),
+                if (_kept || _valid) _details(l, minted),
+                if (_nagged && !_kept)
+                  Text(
+                    l.onboardCertFreshMustSave,
+                    style: TextStyle(color: scheme.error),
+                  ),
+                const SizedBox(height: 8),
+                FilledButton(
+                  onPressed: _busy || !_kept ? null : _continue,
+                  child: Text(l.onboardCertContinue),
+                ),
+              ] else ...[
+                if (!_kept) ...[
+                  RecoveryProtectionPicker(
+                    protection: _protection,
+                    onProtectionChanged: (value) => setState(() {
+                      _protection = value;
+                      _fileAccepted = false;
+                      _password.clear();
+                      _confirmation.clear();
+                    }),
+                    password: _password,
+                    confirmation: _confirmation,
+                    accepted: _fileAccepted,
+                    onAccepted: (value) =>
+                        setState(() => _fileAccepted = value),
+                    onPasswordChanged: () => setState(() {}),
+                    enabled: !_busy,
+                    collectSecret: minted.protection != _protection,
+                  ),
+                  if (minted.protection != _protection)
+                    FilledButton(
+                      onPressed:
+                          !_busy &&
+                              validRecoveryProtection(
+                                _protection,
+                                _password.text,
+                                _confirmation.text,
+                                _fileAccepted,
+                              )
+                          ? _changeProtection
+                          : null,
+                      child: Text(l.recoveryApplyProtection),
+                    ),
+                  const SizedBox(height: 12),
+                ],
+                if (minted.protection == _protection) ...[
                   Text(
                     minted.protection == RecoveryProtection.code
                         ? l.devicesCertificateWarning
@@ -527,71 +706,55 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
                     style: TextStyle(color: scheme.error),
                   ),
                   const SizedBox(height: 12),
-                ],
-                ExpansionTile(
-                  key: const ValueKey('onboarding-certificate-details'),
-                  title: Text(l.onboardRecoveryCertificateDetails),
-                  childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Text('${l.nodeIdLabel}: ${minted.nodeId.hex}'),
-                    const SizedBox(height: 12),
-                    SecretText(minted.certificate, fontSize: 10),
+                  _details(l, minted),
+                  FilledButton.icon(
+                    onPressed: _busy ? null : _save,
+                    icon: const Icon(Icons.save_alt),
+                    label: Text(l.devicesSaveCertificate),
+                  ),
+                  const SizedBox(height: 12),
+                  if (minted.protection == RecoveryProtection.code) ...[
+                    Text(
+                      l.devicesRecoveryCode,
+                      style: textTheme(context).titleSmall,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      l.onboardRecoveryCodeOnlyNow,
+                      style: const TextStyle(
+                        color: Color(0xffff1744),
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SecretText(minted.code),
                     SecretCopyButton(
-                      label: l.devicesCopyCertificate,
-                      value: () => minted.certificate,
-                      copiedMessage: l.devicesCertificateCopiedClears,
-                      onCopied: () => setState(() => _copied = true),
+                      label: l.devicesCopyCode,
+                      value: () => minted.code,
+                      copiedMessage: l.devicesCodeCopiedClears,
                     ),
-                  ],
-                ),
-                FilledButton.icon(
-                  onPressed: _busy ? null : _save,
-                  icon: const Icon(Icons.save_alt),
-                  label: Text(l.devicesSaveCertificate),
-                ),
-                const SizedBox(height: 12),
-                if (minted.protection == RecoveryProtection.code) ...[
-                  Text(
-                    l.devicesRecoveryCode,
-                    style: textTheme(context).titleSmall,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    l.onboardRecoveryCodeOnlyNow,
-                    style: const TextStyle(
-                      color: Color(0xffff1744),
-                      fontWeight: FontWeight.bold,
+                  ] else
+                    Text(
+                      minted.protection == RecoveryProtection.password
+                          ? l.recoveryPasswordSaved
+                          : l.recoveryFileOnlySaved,
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  SecretText(minted.code),
-                  SecretCopyButton(
-                    label: l.devicesCopyCode,
-                    value: () => minted.code,
-                    copiedMessage: l.devicesCodeCopiedClears,
-                  ),
-                ] else
-                  Text(
-                    minted.protection == RecoveryProtection.password
-                        ? l.recoveryPasswordSaved
-                        : l.recoveryFileOnlySaved,
-                  ),
-                const SizedBox(height: 12),
-                if (_nagged && !_kept)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Text(
-                      _fresh
-                          ? l.onboardCertFreshMustSave
-                          : l.onboardCertNotSavedYet,
-                      style: TextStyle(color: scheme.error),
+                  const SizedBox(height: 12),
+                  if (_nagged && !_kept)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        _fresh
+                            ? l.onboardCertFreshMustSave
+                            : l.onboardCertNotSavedYet,
+                        style: TextStyle(color: scheme.error),
+                      ),
                     ),
+                  FilledButton(
+                    onPressed: _busy ? null : _continue,
+                    child: Text(l.onboardCertContinue),
                   ),
-                FilledButton(
-                  onPressed: _busy ? null : _continue,
-                  child: Text(l.onboardCertContinue),
-                ),
+                ],
               ],
             ],
             if (_busy)
