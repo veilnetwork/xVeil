@@ -4,6 +4,7 @@
 // duration. Tapping a row opens the 1:1 chat with that peer (where the call
 // button lives), so the journal doubles as a redial surface.
 
+import '../home/identity_title.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -31,7 +32,7 @@ class _CallLogScreenState extends ConsumerState<CallLogScreen> {
     return Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
-        title: Text(l.navCalls),
+        title: IdentityTitle(l.navCalls, section: 'calls'),
       ),
       body: ValueListenableBuilder<int>(
         // FutureBuilder retains old data while its replacement is loading.

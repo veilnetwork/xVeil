@@ -1,3 +1,4 @@
+import 'package:xveil/features/spaces/space_feed_screen.dart';
 import 'dart:async';
 import 'package:xveil/features/spaces/space_list_screen.dart';
 import 'package:xveil/state/hosted_calls.dart';
@@ -132,6 +133,7 @@ Widget _host({
   List<HostedIdentity>? hosts,
   List<GroupListEntry> groups = const [],
   bool channels = false,
+  Widget? screen,
 }) {
   final stores = <String, Storage>{
     for (final e in byIdentity.entries) e.key: _Store(e.value),
@@ -180,7 +182,8 @@ Widget _host({
     child: MaterialApp(
       localizationsDelegates: AppL10n.localizationsDelegates,
       supportedLocales: AppL10n.supportedLocales,
-      home: channels ? const SpaceListScreen() : const ChatsScreen(),
+      home:
+          screen ?? (channels ? const SpaceListScreen() : const ChatsScreen()),
     ),
   );
 }
@@ -240,12 +243,14 @@ void main() {
       );
       await _settle(tester);
       expect(find.text('Shared · home, work'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('channel-picker')));
+      await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(
           const ValueKey<(String, String?)>(('channel-filter', 'work')),
         ),
       );
-      await _settle(tester);
+      await tester.pumpAndSettle();
       expect(find.text('Shared · work'), findsOneWidget);
       expect(find.text('Home channel'), findsNothing);
       expect(find.text('Work channel'), findsOneWidget);
@@ -280,7 +285,7 @@ void main() {
       await tester.tapAt(const Offset(5, 5));
       await tester.pumpAndSettle();
       await _select(tester, 'work');
-      await _settle(tester);
+      await tester.pumpAndSettle();
       expect(find.text('Shared · work'), findsOneWidget);
       expect(find.text('Home preview'), findsNothing);
       expect(find.text('Work preview'), findsOneWidget);
@@ -416,6 +421,28 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('work').last);
     await tester.pumpAndSettle();
+    expect(switcher.switched, 'work');
+  });
+
+  testWidgets('feed chooses a concrete owner without an All option', (
+    tester,
+  ) async {
+    final switcher = _Switcher();
+    await tester.pumpWidget(
+      _host(
+        switcher: switcher,
+        byIdentity: {'home': [], 'work': []},
+        screen: const SpaceFeedScreen(),
+      ),
+    );
+    await _settle(tester);
+    await tester.tap(find.byKey(const ValueKey('feed-picker')));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('All'), findsNothing);
+    await tester.tap(find.text('work'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(switcher.switched, 'work');
   });
 

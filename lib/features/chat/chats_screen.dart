@@ -1,3 +1,4 @@
+import '../home/identity_title.dart';
 import '../identity/profile_avatar.dart';
 import '../settings/account_settings_screen.dart';
 import '../../state/self_presentation.dart';
@@ -719,7 +720,7 @@ class HomeNavigationDrawer extends ConsumerWidget {
             ),
             ListTile(
               leading: const Icon(Icons.call_outlined),
-              title: Text(l.navCalls),
+              title: IdentityTitle(l.navCalls, section: 'calls'),
               onTap: () => go('/calls'),
             ),
             ListTile(
@@ -996,57 +997,21 @@ class _InboxTitle extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l = AppL10n.of(context);
-    final labels = ref.watch(unifiedInboxIdentitiesProvider);
     final filter = ref.watch(unifiedInboxFilterProvider);
-    final selected = labels.indexWhere((label) => label == filter);
     final workspace = ref.watch(workspaceFoldersProvider);
     final rows =
         (ref.watch(unifiedInboxProvider).asData?.value ??
                 const <UnifiedInboxEntry>[])
             .where((e) => workspace.includes(folder?.id, e));
     final counts = unifiedInboxUnreadByLabel(rows);
-    final title = folder?.name ?? l.navChats;
-    return PopupMenuButton<int>(
-      key: const ValueKey('inbox-picker'),
-      tooltip: l.trayIdentities,
-      onSelected: (i) => ref.read(unifiedInboxFilterProvider.notifier).state =
-          i < 0 ? null : labels[i],
-      itemBuilder: (_) {
-        PopupMenuEntry<int> item(
-          int index,
-          String? label,
-          int count,
-        ) => CheckedPopupMenuItem<int>(
-          key: ValueKey(('inbox-filter', label)),
-          checked: selected == index,
-          value: index,
-          child: Text(
-            '${label ?? l.chatsFolderAll}${count > 0 ? ' · ${unreadBadgeText(count)}' : ''}',
-            overflow: TextOverflow.ellipsis,
-          ),
-        );
-        return [
-          item(-1, null, unifiedInboxUnread(rows)),
-          for (final (i, label) in labels.indexed)
-            item(i, label, counts[label] ?? 0),
-        ];
-      },
-      child: SizedBox(
-        height: 48,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                selected < 0 ? title : '$title · $filter',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            const Icon(Icons.arrow_drop_down),
-          ],
-        ),
-      ),
+    return IdentityTitle(
+      folder?.name ?? l.navChats,
+      section: 'inbox',
+      filter: filter,
+      onFilter: (label) =>
+          ref.read(unifiedInboxFilterProvider.notifier).state = label,
+      unread: counts,
+      totalUnread: unifiedInboxUnread(rows),
     );
   }
 }

@@ -1,3 +1,4 @@
+import '../home/identity_title.dart';
 import '../common/document_export_review.dart';
 
 import 'dart:async';
@@ -20,7 +21,7 @@ import '../../domain/public_directory_pointer.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/public_directory_providers.dart';
 import '../../state/public_directory_service.dart';
-import '../../state/providers.dart' show storageProvider;
+import '../../state/providers.dart' show storageProvider, activeIdentityProvider;
 import '../../domain/chat.dart';
 import '../../domain/cloud_collection_crdt.dart';
 import '../../domain/cloud_document.dart';
@@ -129,11 +130,19 @@ Future<String?> _showCloudShareActions(
 /// Personal-cloud surface. The signed device-group log owns the logical index;
 /// this screen only selects local replication policy and asks the service to
 /// import/fetch/verify immutable content-addressed bytes.
-class CloudStorageScreen extends ConsumerStatefulWidget {
+class CloudStorageScreen extends ConsumerWidget {
   const CloudStorageScreen({super.key});
 
   @override
-  ConsumerState<CloudStorageScreen> createState() => _CloudStorageScreenState();
+  Widget build(BuildContext context, WidgetRef ref) =>
+      _CloudStorageScreenView(key: ValueKey(ref.watch(activeIdentityProvider)));
+}
+
+class _CloudStorageScreenView extends ConsumerStatefulWidget {
+  const _CloudStorageScreenView({super.key});
+
+  @override
+  ConsumerState<_CloudStorageScreenView> createState() => _CloudStorageScreenState();
 }
 
 /// Session-only document ordering. Folders always list first, name-sorted.
@@ -154,7 +163,7 @@ enum _CloudMenu {
   settings,
 }
 
-class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
+class _CloudStorageScreenState extends ConsumerState<_CloudStorageScreenView> {
   bool _busy = false;
 
   /// The flat folder currently open; null renders the root. If the folder is
@@ -1635,6 +1644,8 @@ class _CloudStorageScreenState extends ConsumerState<CloudStorageScreen> {
                   ),
                   onChanged: (value) => setState(() => _query = value),
                 )
+              : openFolder == null && !_busy
+              ? IdentityTitle(l.cloudTitle, section: 'cloud')
               : Text(openFolder?.name ?? l.cloudTitle),
           actions: [
             if (_selecting) ...[

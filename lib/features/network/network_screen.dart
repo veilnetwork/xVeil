@@ -1,3 +1,4 @@
+import '../home/identity_title.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -225,7 +226,7 @@ class NetworkScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
-        title: Text(l.networkTitle),
+        title: IdentityTitle(l.networkTitle, section: 'network'),
       ),
       body: ListView(
         children: [

@@ -1,3 +1,5 @@
+import '../../state/providers.dart' show activeIdentityProvider;
+import '../home/identity_title.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -15,14 +17,22 @@ import 'space_post_body.dart';
 import 'space_post_media.dart';
 import 'space_post_reactions.dart';
 
-class SpaceFeedScreen extends ConsumerStatefulWidget {
+class SpaceFeedScreen extends ConsumerWidget {
   const SpaceFeedScreen({super.key});
 
   @override
-  ConsumerState<SpaceFeedScreen> createState() => _SpaceFeedScreenState();
+  Widget build(BuildContext context, WidgetRef ref) =>
+      _SpaceFeedScreenView(key: ValueKey(ref.watch(activeIdentityProvider)));
 }
 
-class _SpaceFeedScreenState extends ConsumerState<SpaceFeedScreen> {
+class _SpaceFeedScreenView extends ConsumerStatefulWidget {
+  const _SpaceFeedScreenView({super.key});
+
+  @override
+  ConsumerState<_SpaceFeedScreenView> createState() => _SpaceFeedScreenState();
+}
+
+class _SpaceFeedScreenState extends ConsumerState<_SpaceFeedScreenView> {
   final _searchController = TextEditingController();
   bool _searching = false;
   String _query = '';
@@ -74,6 +84,7 @@ class _SpaceFeedScreenState extends ConsumerState<SpaceFeedScreen> {
     if (service == null) {
       return HomeSectionScaffold(
         title: l.navFeed,
+        titleWidget: IdentityTitle(l.navFeed, section: 'feed'),
         searching: _searching,
         searchController: _searchController,
         searchHint: l.searchHint,
@@ -189,6 +200,7 @@ class _SpaceFeedScreenState extends ConsumerState<SpaceFeedScreen> {
               final filtering = filter != null && !filter.isDefault;
               return HomeSectionScaffold(
                 title: l.navFeed,
+                titleWidget: IdentityTitle(l.navFeed, section: 'feed'),
                 searching: _searching,
                 searchController: _searchController,
                 searchHint: l.searchHint,

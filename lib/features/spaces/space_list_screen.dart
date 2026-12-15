@@ -1,3 +1,4 @@
+import '../home/identity_title.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
@@ -252,37 +253,6 @@ class _SpaceListScreenState extends ConsumerState<SpaceListScreen> {
       filter: filter,
     );
     final publicSubscriptions = ref.watch(publicSpaceSubscriptionListProvider);
-    Widget withFilters(Widget list) {
-      if (labels.length < 2) return list;
-      return Column(
-        children: [
-          SizedBox(
-            height: 56,
-            child: ListView(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              scrollDirection: Axis.horizontal,
-              children: [
-                for (final label in <String?>[null, ...labels])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      key: ValueKey(('channel-filter', label)),
-                      selected: label == filter,
-                      label: Text(label ?? l.chatsFolderAll),
-                      onSelected: (_) =>
-                          setState(() => _identityFilter = label),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: KeyedSubtree(key: ValueKey(filter), child: list),
-          ),
-        ],
-      );
-    }
-
     Widget content() {
       return spaces.when(
         loading: () => const Center(child: CircularProgressIndicator()),
@@ -994,6 +964,12 @@ class _SpaceListScreenState extends ConsumerState<SpaceListScreen> {
 
     return HomeSectionScaffold(
       title: l.navCommunities,
+      titleWidget: IdentityTitle(
+        l.navCommunities,
+        section: 'channel',
+        filter: filter,
+        onFilter: (label) => setState(() => _identityFilter = label),
+      ),
       searching: _searching,
       searchController: _searchController,
       searchHint: l.searchHint,
@@ -1030,7 +1006,7 @@ class _SpaceListScreenState extends ConsumerState<SpaceListScreen> {
               onPressed: () => _create(context, ref),
               child: const Icon(Icons.add),
             ),
-      body: withFilters(content()),
+      body: KeyedSubtree(key: ValueKey(filter), child: content()),
     );
   }
 }

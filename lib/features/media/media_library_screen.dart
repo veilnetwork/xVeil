@@ -1,3 +1,4 @@
+import '../home/identity_title.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -41,7 +42,10 @@ class MediaLibraryScreen extends ConsumerWidget {
       return Scaffold(
         appBar: AppBar(
           leading: const RootedBackButton(),
-          title: Text(kind == LibraryMediaKind.video ? l.navVideo : l.navMusic),
+          title: IdentityTitle(
+            kind == LibraryMediaKind.video ? l.navVideo : l.navMusic,
+            section: kind == LibraryMediaKind.video ? 'video' : 'music',
+          ),
         ),
         body: const SizedBox.shrink(),
       );
@@ -1229,7 +1233,10 @@ class _LibraryViewState extends ConsumerState<_LibraryView> {
     final scaffold = Scaffold(
       appBar: AppBar(
         leading: const RootedBackButton(),
-        title: Text(_video ? l.navVideo : l.navMusic),
+        title: IdentityTitle(
+          _video ? l.navVideo : l.navMusic,
+          section: _video ? 'video' : 'music',
+        ),
         actions: [
           if (_video)
             PopupMenuButton<String>(

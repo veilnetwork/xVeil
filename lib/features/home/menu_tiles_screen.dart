@@ -1,3 +1,4 @@
+import '../home/identity_title.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -20,6 +21,7 @@ class MenuTilesScreen extends ConsumerWidget {
     final l = AppL10n.of(context);
     return HomeSectionScaffold(
       title: l.navMenuTiles,
+      titleWidget: IdentityTitle(l.navMenuTiles, section: 'menu'),
       body: GridView.extent(
         maxCrossAxisExtent: 220,
         childAspectRatio: 1.45,
