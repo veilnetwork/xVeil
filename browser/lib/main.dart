@@ -25,6 +25,8 @@ external void loginVeil(
   JSString pin,
   JSString password,
   JSFunction callback,
+  JSString network,
+  JSString key,
 );
 @JS('findVeil')
 external void findVeil(JSString id);
@@ -212,7 +214,7 @@ class _ConnectionState extends State<Connection> {
                 : 'Зашифрованное соединение с узлом установлено.',
           'rejected' =>
             'Узел не прошёл проверку личности. Проверьте ID и поддержку доказательств сеанса.',
-          'address' => 'Для входа укажите адрес WSS доверенного узла вручную.',
+          'address' => 'Проверьте имя сети, ключ точки встречи или адрес WSS.',
           'expired' => 'Срок сеанса истёк. Войдите снова.',
           'invalid' => 'Не удалось открыть ключ. Проверьте пароль.',
           'missing' => 'Сначала создайте ключ в этом браузере.',
@@ -232,6 +234,8 @@ class _ConnectionState extends State<Connection> {
         pin.text.trim().toJS,
         password.toJS,
         callback,
+        network.text.toJS,
+        secret.text.toJS,
       );
     } else {
       startVeil(

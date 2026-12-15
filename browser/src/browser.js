@@ -7,6 +7,9 @@ const relays = [
   "wss://nos.lol",
   "wss://relay.primal.net",
 ];
+// Dedicated login workers have no sessionStorage. Revalidate cached events
+// (including the pinned node signature) before every reconnect.
+const workerCache = new Map();
 let protocol;
 async function open(url, pin, session) {
   protocol ??= import("./protocol/veil.js").then(async (module) => {
@@ -255,11 +258,13 @@ async function connect(name, key, manual, pin = "", session) {
   } catch {
     return "invalid";
   }
-  const cacheKey = "veil." + d;
+  const required = session?.credential ? pin : "";
+  if (session?.credential && !required) return "badpin";
+  const cacheKey = "veil." + d + (required ? "."+required : "");
   let cache = [];
   try {
-    const stored = JSON.parse(sessionStorage.getItem(cacheKey));
-    if (Array.isArray(stored)) cache = newest(stored.slice(0, 16), d);
+    const stored = required ? workerCache.get(cacheKey) : JSON.parse(sessionStorage.getItem(cacheKey));
+    if (Array.isArray(stored)) cache = newest(stored.slice(0, 16), d, required);
   } catch {}
   if (cache.length && (await open(cache[0].content, pin, session)))
     return pin ? "verified" : new URL(cache[0].content).host;
@@ -267,10 +272,11 @@ async function connect(name, key, manual, pin = "", session) {
   const replies = await Promise.allSettled(relays.map((r) => query(r, d, 4500, session?.signal)));
   const records = newest(
     [...replies.flatMap((r) => r.value ?? []), ...cache],
-    d,
+    d, required,
   );
   try {
-    sessionStorage.setItem(cacheKey, JSON.stringify(records));
+    if (required) workerCache.set(cacheKey,records);
+    else sessionStorage.setItem(cacheKey, JSON.stringify(records));
   } catch {}
   const urls = [...new Set(records.map((e) => e.content))].slice(0, 4);
   if (!urls.length) return "empty";
@@ -377,10 +383,10 @@ globalThis.profileCheck = (create, password) =>
 
 // Authenticated sessions are owned by one dedicated worker. Stop it on
 // replacement, manual logout, pagehide or expiration of its delegation.
-globalThis.loginVeil = (address, pin, password, notify) => {
+globalThis.loginVeil = (address, pin, password, notify, name, key) => {
   globalThis.stopVeil();
   if (!/^[a-f0-9]{64}$/i.test(pin)) return notify("badpin");
-  if (!address) return notify("address");
+  if (!address && !name) return notify("address");
   const controller = current = new AbortController();
   controller.onHide = () => notify("closed");
   const worker = new Worker("./profile-worker.js", {type:"module"});
@@ -404,5 +410,5 @@ globalThis.loginVeil = (address, pin, password, notify) => {
     if (data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
     else finish(data);
   };
-  worker.postMessage({password, login:{address,pin}});
+  worker.postMessage({password, login:{address,pin,name,key}});
 };

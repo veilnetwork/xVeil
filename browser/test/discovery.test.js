@@ -91,3 +91,27 @@ test("rotated tunnel replaces a verified endpoint, exit clears the lease", async
   stop();
   assert.ok(!existsSync(file));
 });
+
+test("login discovery requires a node signature bound to this network, time and URL",async()=>{
+  const {ed25519}=await import("@noble/curves/ed25519.js");
+  const {schnorr}=await import("@noble/curves/secp256k1.js");
+  const {blake3}=await import("@noble/hashes/blake3.js");
+  const {sha256}=await import("@noble/hashes/sha2.js");
+  const hex=b=>Buffer.from(b).toString("hex");
+  const seed=new Uint8Array(32).fill(17), account=new Uint8Array(32).fill(19);
+  const pk=ed25519.getPublicKey(seed), pin=hex(blake3(pk));
+  const now=1700000000, d=fixture.tags[0][1];
+  const sig=ed25519.sign(Buffer.from(["veil.wss.v1",d,now,fixture.content].join("\n")),seed);
+  function event(topic=d,time=now,url=fixture.content){
+    const author=hex(schnorr.getPublicKey(account));
+    const tags=[["d",topic],["expiration",String(time+300)],["veil",hex(pk),hex(sig)]];
+    const id=sha256(Buffer.from(JSON.stringify([0,author,time,30078,tags,url])));
+    return {pubkey:author,id:hex(id),created_at:time,kind:30078,tags,content:url,sig:hex(schnorr.sign(id,account))};
+  }
+  assert.ok(valid(event(),d,now,pin));
+  assert.ok(!valid(fixture,d,now,pin));
+  assert.ok(!valid(event(),d,now,"0".repeat(64)));
+  assert.ok(!valid(event("other"),"other",now,pin));
+  assert.ok(!valid(event(d,now+1),d,now,pin));
+  assert.ok(!valid(event(d,now,"wss://changed.trycloudflare.com/ws"),d,now,pin));
+});

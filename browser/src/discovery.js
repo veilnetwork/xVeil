@@ -6,6 +6,7 @@ import {
   concatBytes,
   utf8ToBytes,
 } from "@noble/hashes/utils.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { schnorr } from "@noble/curves/secp256k1.js";
 
 export function label(name, key = "") {
@@ -26,7 +27,7 @@ export function label(name, key = "") {
   return bytesToHex(blake3(input).slice(0, 16)) + ".wss.v1";
 }
 
-export function valid(e, d, now = Math.floor(Date.now() / 1000)) {
+export function valid(e, d, now = Math.floor(Date.now() / 1000), pin = "") {
   try {
     if (
       e.kind !== 30078 ||
@@ -37,13 +38,24 @@ export function valid(e, d, now = Math.floor(Date.now() / 1000)) {
       !/^wss:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com\/ws$/.test(
         e.content,
       ) ||
-      JSON.stringify(e.tags) !==
+      !Array.isArray(e.tags) || ![2,3].includes(e.tags.length) ||
+      JSON.stringify(e.tags.slice(0,2)) !==
         JSON.stringify([
           ["d", d],
           ["expiration", String(e.created_at + 300)],
         ])
     )
       return false;
+    if (pin || e.tags.length === 3) {
+      const tag=e.tags[2];
+      if (!Array.isArray(tag) || tag.length!==3 || tag[0]!=="veil" ||
+          typeof tag[1]!=="string" || typeof tag[2]!=="string" ||
+          !/^[0-9a-f]{64}$/.test(tag[1]) || !/^[0-9a-f]{128}$/.test(tag[2])) return false;
+      const pk=hexToBytes(tag[1]);
+      if (pin && bytesToHex(blake3(pk))!==pin.toLowerCase()) return false;
+      const message=utf8ToBytes(["veil.wss.v1",d,e.created_at,e.content].join("\n"));
+      if (!ed25519.verify(hexToBytes(tag[2]),message,pk,{zip215:false})) return false;
+    }
     const id = sha256(
       utf8ToBytes(
         JSON.stringify([0, e.pubkey, e.created_at, e.kind, e.tags, e.content]),
@@ -58,10 +70,10 @@ export function valid(e, d, now = Math.floor(Date.now() / 1000)) {
   }
 }
 
-export function newest(events, d) {
+export function newest(events, d, pin = "") {
   const authors = new Map();
   for (const e of events) {
-    if (valid(e, d) && (authors.get(e.pubkey)?.created_at ?? -1) < e.created_at)
+    if (valid(e, d, undefined, pin) && (authors.get(e.pubkey)?.created_at ?? -1) < e.created_at)
       authors.set(e.pubkey, e);
   }
   return [...authors.values()]

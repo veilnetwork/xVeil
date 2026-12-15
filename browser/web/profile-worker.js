@@ -55,7 +55,7 @@ self.onmessage = async ({ data: { create, password, login } }) => {
       if (typeof data?.find === "string") globalThis.findVeil(data.find);
       if (data === "publish") globalThis.publishVeil();
     };
-    globalThis.startVeil("", "", login.address, login.pin, state => {
+    globalThis.startVeil(login.name, login.key, login.address, login.pin, state => {
       if (performance.now() >= until) return expire();
       postMessage(state === "invalid" ? "address" : state);
     }, credential, db);

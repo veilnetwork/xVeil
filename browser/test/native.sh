@@ -16,7 +16,7 @@ for i in 1 2 3 4 5; do
   kill -0 "$pid"
   sleep 1
 done
-VEIL_TEST_PIN=$(awk '/^ready /{print $2}' "$log") VEIL_NATIVE_TEST=1 VEIL_NEGATIVE_TEST=1 node test/chrome.js
+VEIL_ADVERT=$(sed -n 's/^advert //p' "$log") VEIL_TEST_PIN=$(awk '/^ready /{print $2}' "$log") VEIL_NATIVE_TEST=1 VEIL_NEGATIVE_TEST=1 node test/chrome.js
 wait "$pid"
 trap - EXIT
 ! kill -0 "$pid" 2>/dev/null

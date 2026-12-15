@@ -45,7 +45,32 @@ try {
       html: "text/html",
     }[path.split(".").pop()];
     try {
-      const file = readFileSync(path === "/journal-test.js" ? "src/journal.js" : "build/web" + path);
+      let file = readFileSync(path === "/journal-test.js" ? "src/journal.js" : "build/web" + path);
+      if (path === "/profile-worker.js" && process.env.VEIL_ADVERT) {
+        const advert = JSON.parse(process.env.VEIL_ADVERT);
+        // Only substitute network endpoints. The worker verifies real
+        // Nostr and transport signatures before connecting to the stand.
+        file = `
+          const realSocket = self.WebSocket;
+          const advert = ${JSON.stringify(advert)};
+          self.WebSocket = class extends realSocket {
+            constructor(url) {
+              if (url === advert.content) return new realSocket("wss://${host}/ws");
+              if (url === "wss://${host}/ws") return new realSocket(url);
+              if (!url.includes("nos.lol")) throw Error("offline");
+              return new class {
+                constructor(){ setTimeout(()=>this.onopen?.(),0); }
+                send(data){
+                  const [,id]=JSON.parse(data);
+                  this.onmessage({data:JSON.stringify(["EVENT",id,advert])});
+                  this.onmessage({data:JSON.stringify(["EOSE",id])});
+                }
+                close(){}
+              }();
+            }
+          };
+        `+file;
+      }
       res
         .writeHead(200, { "Content-Type": type || "application/octet-stream" })
         .end(file);
@@ -271,7 +296,7 @@ try {
   assert.equal(await profile(false, "wrong-password"), "invalid");
   if (negative) {
     const login = async (password) => page.evaluate(([host,pin,password]) =>
-      new Promise(resolve=>globalThis.loginVeil("wss://"+host+"/ws",pin,password,state=>{
+      new Promise(resolve=>globalThis.loginVeil("",pin,password,state=>{
         if (state === "online") return globalThis.publishVeil();
         if (state === "published") {
           globalThis.results = [];
@@ -295,7 +320,7 @@ try {
         }
         globalThis.stopVeil();
         resolve(state);
-      })),[host,pin,password]);
+      },"testnet","ключ")),[host,pin,password]);
     assert.equal(await login("incorrect"),"invalid");
     assert.equal(attempt,8);
     assert.equal(await login("sample-test-pass"),"unconfirmed");
