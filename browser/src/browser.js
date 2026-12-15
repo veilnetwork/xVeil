@@ -1,3 +1,4 @@
+import { journal, recentPeers } from "./journal.js";
 import { conversation } from "./chat.js";
 import { label, newest, query } from "./discovery.js";
 
@@ -31,13 +32,39 @@ async function open(url, pin, session) {
     session?.signal.addEventListener("abort", stop, {once: true});
     let timer = setTimeout(stop, 8000);
     let publicationTimer, lookupTimer;
-    let targetId, chat;
+    let targetId, chat, history;
+    const now = () => BigInt(Math.floor(Date.now()/1000));
+    // Keep the transport AEAD counters in wire order while IndexedDB commits.
+    let serial = Promise.resolve(), queued = 0;
+    const frames = [], events = [];
+    function storageFailure() {
+      if (session?.credential && !session.signal.aborted) {
+        globalThis.stopVeil();
+        session.notify("storage");
+      }
+      stop();
+    }
+    function sequence(run) {
+      if (closed) return;
+      if (++queued > 128) return stop();
+      serial = serial.then(async () => {
+        queued--;
+        if (!closed) await run();
+      }).catch(storageFailure);
+    }
+    async function flush() {
+      if (!chat) return;
+      await history.commit(chat.snapshot());
+      if (closed) return;
+      for (const packet of frames.splice(0)) ws.send(packet);
+      for (const event of events.splice(0)) session.notify(event);
+    }
     function send(target, bytes) {
       if (closed || !active || lookupTimer || !session.credential ||
           !(bytes instanceof Uint8Array) || bytes.length > 4096 ||
           ws.bufferedAmount > 65536) return false;
       try {
-        ws.send(probe.send_direct(target, bytes, BigInt(Math.floor(Date.now()/1000))));
+        frames.push(probe.send_direct(target, bytes, now()));
       } catch {
         return false;
       }
@@ -104,7 +131,7 @@ async function open(url, pin, session) {
     ws.onopen = () => ws.send(request);
     const buffer = new Uint8Array(65560);
     let used = 0;
-    ws.onmessage = ({ data }) => {
+    ws.onmessage = ({ data }) => sequence(async () => {
       if (
         !(data instanceof ArrayBuffer) ||
         !data.byteLength ||
@@ -115,9 +142,16 @@ async function open(url, pin, session) {
         try {
           const waiting = probe.awaiting_ack();
           const output = probe.receive(new Uint8Array(data), BigInt(Math.floor(Date.now()/1000)));
-          let message;
-          while ((message = probe.take_direct()) !== undefined) chat?.receive(message);
           if (output.length) ws.send(output);
+          let message, received = false;
+          while ((message = probe.take_direct()) !== undefined && chat) {
+            chat.receive(message);
+            received = true;
+          }
+          if (received) {
+            try { await flush(); } catch { return storageFailure(); }
+            if (closed) return;
+          }
           if (lookupTimer) {
             const found = probe.take_contact(BigInt(Math.floor(Date.now()/1000)));
             if (found === undefined) {
@@ -127,10 +161,17 @@ async function open(url, pin, session) {
               clearTimeout(lookupTimer);
               lookupTimer = undefined;
               if (/^[0-9a-f]{64}$/.test(found) && probe.direct_ready(BigInt(Math.floor(Date.now()/1000)))) {
-                chat = conversation(targetId, send, session.notify);
+                try {
+                  history = await journal(session.db, probe, now, session.credential, targetId);
+                  if (closed) return;
+                  chat = conversation(targetId, send, e => events.push(e), history.saved);
+                } catch { return storageFailure(); }
               }
               session.notify("lookup:" + found);
-              if (chat) session.notify("chat:available");
+              if (chat) {
+                chat.present();
+                for (const event of events.splice(0)) session.notify(event);
+              }
             }
           }
           const readback = probe.take_readback();
@@ -143,18 +184,19 @@ async function open(url, pin, session) {
             if (!session) return finish(true);
             if (!active) {
               active = session.active = true;
-              session.publish = publish;
-              session.find = find;
-              session.send = (target, action, body) => {
-                if (!chat?.action(target, action, body)) session.notify("chat:failed");
-              };
+              session.publish = () => sequence(publish);
+              session.find = id => sequence(() => find(id));
+              session.send = (target, action, body) => sequence(async () => {
+                if (!chat?.action(target, action, body)) return session.notify("chat:failed");
+                await flush();
+              });
               session.pending.delete(stop);
               for (const cancel of session.pending) cancel();
               resolve(true);
             }
             if (waiting && !probe.awaiting_ack()) {
               clearTimeout(timer);
-              timer = setTimeout(heartbeat, 20000);
+              timer = setTimeout(() => sequence(heartbeat), 20000);
             }
           }
         } catch {
@@ -168,7 +210,7 @@ async function open(url, pin, session) {
       if (used < 24) return;
       const result = check_hello(buffer.subarray(0, used));
       if (result !== 0) finish(result === 1);
-    };
+    });
     ws.onerror = ws.onclose = () => finish(false);
   });
 }
@@ -246,7 +288,7 @@ globalThis.addEventListener("pagehide", () => {
   globalThis.stopVeil();
   notify?.();
 });
-globalThis.startVeil = (name, key, manual, pin, notify, credential) => {
+globalThis.startVeil = (name, key, manual, pin, notify, credential, db) => {
   globalThis.stopVeil();
   if (!pin) return notify("badpin");
   const controller = current = new AbortController();
@@ -268,7 +310,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential) => {
       notify("retrying");
       delay = Math.min(delay * 2, 60000);
     };
-    const session = { credential, notify, signal, disconnected, pending: new Set(), active: false };
+    const session = { db, credential, notify, signal, disconnected, pending: new Set(), active: false };
     let result;
     try {
       result = await connect(name, key, manual, pin, session);
@@ -287,6 +329,14 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential) => {
         controller.send = session.send;
       }
       notify("online");
+      if (credential) {
+        try {
+          const peers = await recentPeers(db, credential);
+          if (!signal.aborted && !retrying && peers.length) notify("peers:"+JSON.stringify(peers));
+        } catch {
+          if (!signal.aborted) { globalThis.stopVeil(); notify("storage"); }
+        }
+      }
     } else if (result === "invalid" || result === "badpin") {
       globalThis.stopVeil();
       notify(result);
@@ -338,7 +388,7 @@ globalThis.loginVeil = (address, pin, password, notify) => {
   worker.onmessage = ({data}) => {
     if (controller.signal.aborted) return;
     clearTimeout(deadline);
-    if (data.startsWith("chat:") || data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
+    if (data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
     else finish(data);
   };
   worker.postMessage({password, login:{address,pin}});

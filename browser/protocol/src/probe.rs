@@ -579,3 +579,110 @@ pub(crate) fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), JsError> {
     let sig = Signature::from_slice(sig).map_err(|_| invalid())?;
     key.verify_strict(msg, &sig).map_err(|_| invalid())
 }
+
+// A record is scoped to one pair of devices. The history and ratchet advance
+// together. Only authenticated ciphertext crosses the storage boundary.
+use chacha20poly1305::{
+    XChaCha20Poly1305, XNonce,
+    aead::{Aead, KeyInit, Payload},
+};
+use veil_e2e::ratchet::ConversationKey;
+const MAX_HISTORY: usize = 1024 * 1024;
+const MAX_RECORD: usize = 8 * 1024 * 1024;
+
+impl Probe {
+    fn storage(&self, now: u64) -> Result<(ConversationKey, Zeroizing<[u8; 32]>), JsError> {
+        let auth = self.delegation.as_ref().ok_or_else(invalid)?;
+        let (node, peer) = self.contact.single(now).ok_or_else(invalid)?;
+        let key = ConversationKey {
+            local_instance_id: auth.proof.device_id[..16]
+                .try_into()
+                .map_err(|_| invalid())?,
+            peer_node_id: node,
+            peer_instance_id: peer.instance_id,
+        };
+        let local = Zeroizing::new(blake3::derive_key(
+            "xveil/browser/conversation/v1",
+            self.signer.as_bytes(),
+        ));
+        Ok((key, local))
+    }
+}
+
+#[wasm_bindgen]
+impl Probe {
+    pub fn history_slot(&self, now: u64) -> Result<String, JsError> {
+        let (key, secret) = self.storage(now)?;
+        Ok(blake3::keyed_hash(&secret, &key.storage_key())
+            .to_hex()
+            .to_string())
+    }
+
+    pub fn checkpoint(&self, history: String, now: u64) -> Result<Vec<u8>, JsError> {
+        let history = Zeroizing::new(history);
+        let (key, secret) = self.storage(now)?;
+        let state = self
+            .delegation
+            .as_ref()
+            .ok_or_else(invalid)?
+            .direct
+            .store
+            .export(&key)
+            .ok_or_else(invalid)?;
+        if history.len() > MAX_HISTORY || history.len() + state.len() + 44 > MAX_RECORD {
+            return Err(invalid());
+        }
+        let mut data = Zeroizing::new(Vec::with_capacity(4 + state.len() + history.len()));
+        data.extend_from_slice(&(state.len() as u32).to_be_bytes());
+        data.extend_from_slice(&state);
+        data.extend_from_slice(history.as_bytes());
+        let mut record = vec![0; 24];
+        getrandom::getrandom(&mut record).map_err(|_| invalid())?;
+        let cipher = XChaCha20Poly1305::new((&*secret).into());
+        let body = cipher
+            .encrypt(
+                XNonce::from_slice(&record),
+                Payload {
+                    msg: &data,
+                    aad: &key.storage_key(),
+                },
+            )
+            .map_err(|_| invalid())?;
+        record.extend(body);
+        Ok(record)
+    }
+
+    pub fn resume_history(&self, record: &[u8], now: u64) -> Result<String, JsError> {
+        if !(44..=MAX_RECORD).contains(&record.len()) {
+            return Err(invalid());
+        }
+        let (key, secret) = self.storage(now)?;
+        let cipher = XChaCha20Poly1305::new((&*secret).into());
+        let data = Zeroizing::new(
+            cipher
+                .decrypt(
+                    XNonce::from_slice(&record[..24]),
+                    Payload {
+                        msg: &record[24..],
+                        aad: &key.storage_key(),
+                    },
+                )
+                .map_err(|_| invalid())?,
+        );
+        let len = u32::from_be_bytes(data[..4].try_into().map_err(|_| invalid())?) as usize;
+        let end = 4usize.checked_add(len).ok_or_else(invalid)?;
+        let history = data
+            .get(end..)
+            .filter(|s| s.len() <= MAX_HISTORY)
+            .ok_or_else(invalid)?;
+        let text = std::str::from_utf8(history).map_err(|_| invalid())?;
+        self.delegation
+            .as_ref()
+            .ok_or_else(invalid)?
+            .direct
+            .store
+            .import(&key, &data[4..end], now)
+            .map_err(|_| invalid())?;
+        Ok(text.to_owned())
+    }
+}

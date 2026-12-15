@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'profile.dart';
 import 'dart:js_interop';
 import 'package:flutter/material.dart';
@@ -69,6 +70,7 @@ class _ConnectionState extends State<Connection> {
   final draft = TextEditingController();
   String? chat;
   bool failed = false;
+  final peers = <String>{};
   final lines = <String>[];
   void resetChat() {
     chat = null;
@@ -87,6 +89,7 @@ class _ConnectionState extends State<Connection> {
 
   void clearContact() {
     resetChat();
+    peers.clear();
     signedIn = searching = false;
     contactResult = null;
     contact.clear();
@@ -122,23 +125,38 @@ class _ConnectionState extends State<Connection> {
       if (!mounted || !running) return;
       setState(() {
         final state = value.toDart;
+        if (state.startsWith('peers:')) {
+          if (signedIn) {
+            peers.addAll(
+              (jsonDecode(state.substring(6)) as List).cast<String>(),
+            );
+          }
+          return;
+        }
         if (state.startsWith('chat:')) {
           if (!signedIn || contactResult == null) return;
           final event = state.substring(5);
           failed = event == 'failed';
           if (failed) return;
-          if (event.startsWith('out:') || event.startsWith('in:')) {
+          if (event.startsWith('sent:')) {
+            if (draft.text.trim() == event.substring(5)) draft.clear();
+          } else if (event.startsWith('lines:')) {
             if (chat != 'ready') return;
-            final mine = event.startsWith('out:');
-            if (mine && draft.text.trim() == event.substring(4)) draft.clear();
-            lines.add(
-              mine
-                  ? 'Вы · ${event.substring(4)}'
-                  : 'Собеседник · ${event.substring(3)}',
-            );
-            if (lines.length > 100) lines.removeAt(0);
+            final items = jsonDecode(event.substring(6)) as List;
+            lines.clear();
+            for (final item in items.cast<Map<String, dynamic>>()) {
+              final author = item['mine'] == true
+                  ? (item['delivered'] == true
+                        ? 'Вы · доставлено'
+                        : 'Вы · без подтверждения')
+                  : 'Собеседник';
+              lines.add('$author · ${item["b"]}');
+            }
           } else {
             chat = event;
+            if (event != 'available') {
+              peers.add(contact.text.trim().toLowerCase());
+            }
           }
           return;
         }
@@ -189,7 +207,8 @@ class _ConnectionState extends State<Connection> {
           'expired' => 'Срок сеанса истёк. Войдите снова.',
           'invalid' => 'Не удалось открыть ключ. Проверьте пароль.',
           'missing' => 'Сначала создайте ключ в этом браузере.',
-          'storage' => 'Не удалось открыть хранилище браузера.',
+          'storage' =>
+            'Не удалось прочитать или сохранить данные. Закройте другие вкладки xVeil и проверьте свободное место.',
           'retrying' =>
             'Нет подтверждённого соединения. Повторяем подключение. Проверьте адрес и ID узла.',
           'badpin' =>
@@ -337,6 +356,24 @@ class _ConnectionState extends State<Connection> {
                   ),
                 if (signedIn) ...[
                   const Divider(height: 32),
+                  if (peers.isNotEmpty)
+                    ExpansionTile(
+                      title: const Text('Сохранённые диалоги'),
+                      subtitle: const Text(
+                        'Нажмите на ID, чтобы проверить ключи и открыть переписку.',
+                      ),
+                      children: [
+                        for (final id in peers)
+                          ListTile(
+                            title: Text(id),
+                            enabled: !searching,
+                            onTap: () {
+                              contact.text = id;
+                              findContact();
+                            },
+                          ),
+                      ],
+                    ),
                   TextField(
                     controller: contact,
                     enabled: !searching,
@@ -368,7 +405,7 @@ class _ConnectionState extends State<Connection> {
                   if (chat != null) ...[
                     const SizedBox(height: 12),
                     const Text(
-                      'Тестовый чат до смены контакта или отключения. История не сохраняется. Доставка не подтверждается.',
+                      'В этом браузере сохраняются последние 100 сообщений. Для продолжения переписки снова проверьте ID собеседника.',
                     ),
                     if (chat == 'ready') ...[
                       for (final line in lines)

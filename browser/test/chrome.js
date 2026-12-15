@@ -261,9 +261,12 @@ try {
           globalThis.retried = true;
           return globalThis.sendVeil(pin,"request");
         }
-        if (state === "chat:waiting" || state === "chat:out:Привет из браузера") return;
+        if (state === "chat:waiting" || state === "chat:sent:Привет из браузера") return;
         if (state === "chat:ready") return globalThis.sendVeil(pin,"message","Привет из браузера");
-        if (state === "chat:in:Ответ из Veil") state = "published";
+        if (state.startsWith("chat:lines:")) {
+          if (JSON.parse(state.slice(11)).at(-1)?.b !== "Ответ из Veil") return;
+          state = "published";
+        }
         globalThis.stopVeil();
         resolve(state);
       })),[host,pin,password]);
@@ -290,33 +293,91 @@ try {
     async function waitFor(client, event) {
       await client.waitForFunction(e => globalThis.dialog.includes(e), event, {timeout:8000});
     }
-    for (const [client,password] of [[page,"sample-test-pass"],[other,"second-test-pass"]]) {
-      await client.evaluate(([host,pin,password])=>{
-        globalThis.dialog=[];
-        globalThis.loginVeil("wss://"+host+"/ws",pin,password,s=>{
-          globalThis.dialog.push(s);
-          if(s==="online") globalThis.publishVeil();
-        });
-      },[host,pin,password]);
-      await waitFor(client,"published");
-    }
-    for (const [client,target] of [[page,otherId],[other,id]]) {
-      await client.evaluate(t=>globalThis.findVeil(t),target);
-      await waitFor(client,"chat:available");
+    async function history(client, ...texts) {
+      await client.waitForFunction(texts=>{
+        const state = globalThis.dialog.findLast(s=>s.startsWith("chat:lines:"));
+        if (!state) return false;
+        const lines=JSON.parse(state.slice(11));
+        return lines.length===texts.length && lines.every((l,i)=>l.b===texts[i] && (!l.mine || l.delivered));
+      },texts,{timeout:8000});
     }
     const send=(client,target,action,body="")=>client.evaluate(
       args=>globalThis.sendVeil(...args),[target,action,body]);
-    await send(page,otherId,"request");
-    await waitFor(other,"chat:invite");
-    await send(other,id,"accept");
-    await waitFor(page,"chat:ready");
-    await send(page,otherId,"message","Первое");
-    await waitFor(other,"chat:in:Первое");
-    await send(other,id,"message","Второе");
-    await waitFor(page,"chat:in:Второе");
-    for (const client of [page,other]) await client.evaluate(()=>globalThis.stopVeil());
+    const texts=[];
+    for (const resume of [false,true]) {
+      for (const [client,password] of [[page,"sample-test-pass"],[other,"second-test-pass"]]) {
+        if (resume) {
+          await client.reload();
+          await client.waitForSelector("flutter-view",{state:"attached"});
+        }
+        await client.evaluate(([host,pin,password,resume])=>{
+          globalThis.dialog=[];
+          globalThis.loginVeil("wss://"+host+"/ws",pin,password,s=>{
+            globalThis.dialog.push(s);
+            if(!resume && s==="online") globalThis.publishVeil();
+          });
+        },[host,pin,password,resume]);
+        await waitFor(client,resume?"online":"published");
+      }
+      for (const [client,target] of [[page,otherId],[other,id]]) {
+        if (resume) await client.waitForFunction(t=>globalThis.dialog.some(
+          s=>s.startsWith("peers:") && JSON.parse(s.slice(6)).includes(t)),target,{timeout:3000});
+        await client.evaluate(t=>globalThis.findVeil(t),target);
+        await waitFor(client,resume?"chat:ready":"chat:available");
+        if(resume) await history(client,...texts);
+      }
+      if (!resume) {
+        await send(page,otherId,"request");
+        await waitFor(other,"chat:invite");
+        await send(other,id,"accept");
+        await waitFor(page,"chat:ready");
+      }
+      for(const [client,target,text] of [[page,otherId,"Первое"],[other,id,"Второе"]]){
+        texts.push(resume ? text+" после перезапуска" : text);
+        await send(client,target,"message",texts.at(-1));
+        await Promise.all([history(page,...texts),history(other,...texts)]);
+      }
+      for (const client of [page,other]) await client.evaluate(()=>globalThis.stopVeil());
+    }
+    // Only the second context has exactly one conversation. Inspect its raw
+    // storage and corrupt the ciphertext before the next authenticated lookup.
+    await other.evaluate(async peer=>{
+      const db = await new Promise((resolve,reject)=>{
+        const req=indexedDB.open("xveil-browser-test-v1");
+        req.onsuccess=()=>resolve(req.result);
+        req.onerror=reject;
+      });
+      const tx=db.transaction("vault","readwrite");
+      const req=tx.objectStore("vault").openCursor();
+      let changed=false;
+      req.onsuccess=()=>{
+        const c=req.result;
+        if(!c) return;
+        const data=c.value;
+        const raw=c.key+new TextDecoder().decode(data);
+        if(raw.includes(peer) || raw.includes("Первое")) return tx.abort();
+        if(c.key.startsWith("chat.")){
+          data[25]^=1;
+          c.update(data);
+          changed=true;
+        }
+        c.continue();
+      };
+      await new Promise((res,rej)=>{ tx.oncomplete=res; tx.onabort=rej; });
+      db.close();
+      if(!changed) throw Error("missing conversation");
+    },id);
+    await other.evaluate(([host,pin,id])=>{
+      globalThis.dialog=[];
+      globalThis.loginVeil("wss://"+host+"/ws",pin,"second-test-pass",s=>{
+        globalThis.dialog.push(s);
+        if(s==="online") globalThis.findVeil(id);
+      });
+    },[host,pin,id]);
+    await waitFor(other,"storage");
+    assert.equal(await other.evaluate(()=>globalThis.dialog.some(s=>s.startsWith("chat:"))),false);
     await other.close();
-    assert.equal(attempt,15);
+    assert.equal(attempt,18);
     console.log("Two isolated browser identities exchanged messages through a loopback relay");
   }
   await page.context().setOffline(true);

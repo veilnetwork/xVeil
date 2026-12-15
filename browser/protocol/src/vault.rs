@@ -149,3 +149,55 @@ impl Credential {
         )
     }
 }
+
+impl Credential {
+    fn index_cipher(&self) -> XChaCha20Poly1305 {
+        let key = Zeroizing::new(blake3::derive_key(
+            "xveil/browser/peer-index/v1",
+            self.device.as_bytes(),
+        ));
+        XChaCha20Poly1305::new((&*key).into())
+    }
+}
+
+#[wasm_bindgen]
+impl Credential {
+    pub fn seal_peer(&self, id: &str, slot: &str) -> Option<Vec<u8>> {
+        let peer = blake3::Hash::from_hex(id).ok()?;
+        let mut bytes = vec![0; 24];
+        getrandom::getrandom(&mut bytes).ok()?;
+        let body = self
+            .index_cipher()
+            .encrypt(
+                XNonce::from_slice(&bytes),
+                Payload {
+                    msg: peer.as_bytes(),
+                    aad: slot.as_bytes(),
+                },
+            )
+            .ok()?;
+        bytes.extend(body);
+        Some(bytes)
+    }
+
+    pub fn open_peer(&self, bytes: &[u8], slot: &str) -> Option<String> {
+        if bytes.len() != 72 {
+            return None;
+        }
+        let plain = self
+            .index_cipher()
+            .decrypt(
+                XNonce::from_slice(&bytes[..24]),
+                Payload {
+                    msg: &bytes[24..],
+                    aad: slot.as_bytes(),
+                },
+            )
+            .ok()?;
+        Some(
+            blake3::Hash::from_bytes(plain.try_into().ok()?)
+                .to_hex()
+                .to_string(),
+        )
+    }
+}

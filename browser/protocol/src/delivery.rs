@@ -15,7 +15,7 @@ fn inbox(node: &[u8; 32]) -> [u8; 32] {
 }
 
 pub struct Direct {
-    store: RatchetStore,
+    pub(crate) store: RatchetStore,
     me: RatchetIdentity,
     device: [u8; 32],
     start: u64,
