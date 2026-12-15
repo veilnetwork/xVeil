@@ -213,7 +213,9 @@ class _SecureScreenGuardState extends State<SecureScreenGuard> {
 /// Deliberately blank apart from the app name: a cover that said "locked" would
 /// announce that there is something to unlock.
 class TaskSwitcherShield extends StatefulWidget {
-  const TaskSwitcherShield({super.key, required this.child});
+  const TaskSwitcherShield({super.key, required this.child, this.enabled = true});
+
+  final bool enabled;
 
   final Widget child;
 
@@ -223,7 +225,8 @@ class TaskSwitcherShield extends StatefulWidget {
 
 class _TaskSwitcherShieldState extends State<TaskSwitcherShield>
     with WidgetsBindingObserver {
-  bool _covered = false;
+  bool _inactive = false;
+  bool get _covered => widget.enabled && _inactive;
 
   @override
   void initState() {
@@ -248,7 +251,7 @@ class _TaskSwitcherShieldState extends State<TaskSwitcherShield>
       AppLifecycleState.hidden => true,
       AppLifecycleState.resumed || AppLifecycleState.detached => false,
     };
-    if (cover != _covered) setState(() => _covered = cover);
+    if (cover != _inactive) setState(() => _inactive = cover);
   }
 
   @override

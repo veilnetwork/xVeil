@@ -8,6 +8,7 @@ import 'data_folder_tile.dart';
 import '../../state/app_controller.dart';
 import '../../state/notifications.dart';
 import '../../state/p2p_policy_controller.dart';
+import '../../state/protected_screen_capture.dart';
 
 /// Search over Settings, for the AppBar of the settings root.
 ///
@@ -268,7 +269,20 @@ List<SettingsSearchEntry> settingsSearchCatalogue(
       detail: l.settingsCatPrivacyHint,
       route: '/settings/privacy',
       icon: Icons.lock_person_outlined,
-      synonyms: const [
+      synonyms: [
+        if (supportsFocusPreference) ...[
+          l.hideOnFocusLoss,
+          'фокус',
+          'скрытие',
+          'focus',
+          'foco',
+        ],
+        if (supportsCapturePreference) ...[
+          l.protectedScreenCaptureTitle,
+          'скриншот',
+          'screenshot',
+          'captura',
+        ],
         'privacy',
         'security',
         'protection',

@@ -428,6 +428,27 @@ void main() {
       expect(find.text('a message'), findsOneWidget);
     });
 
+    testWidgets('focus cover can change without replacing the subtree', (
+      tester,
+    ) async {
+      Widget host(bool enabled) => MaterialApp(
+        home: TaskSwitcherShield(
+          enabled: enabled,
+          child: const Scaffold(body: Text('a message')),
+        ),
+      );
+      await tester.pumpWidget(host(false));
+      final original = tester.element(find.text('a message'));
+      await lifecycle(tester, AppLifecycleState.inactive);
+      expect(find.text('xVeil'), findsNothing);
+      await tester.pumpWidget(host(true));
+      expect(find.text('xVeil'), findsOneWidget);
+      await tester.pumpWidget(host(false));
+      expect(find.text('xVeil'), findsNothing);
+      expect(tester.element(find.text('a message')), same(original));
+      await lifecycle(tester, AppLifecycleState.resumed);
+    });
+
     testWidgets('every backgrounded state is covered', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(

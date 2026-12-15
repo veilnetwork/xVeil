@@ -15696,6 +15696,30 @@ abstract class AppL10n {
   /// **'Quick unlock'**
   String get quickUnlockTitle;
 
+  /// No description provided for @hideOnFocusLoss.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide content when the window loses focus'**
+  String get hideOnFocusLoss;
+
+  /// No description provided for @hideOnFocusLossHint.
+  ///
+  /// In en, this message translates to:
+  /// **'If off, content may remain visible when switching apps. Password locking is configured separately.'**
+  String get hideOnFocusLossHint;
+
+  /// No description provided for @hideOnFocusLossError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save the window privacy setting.'**
+  String get hideOnFocusLossError;
+
+  /// No description provided for @macCaptureLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'On macOS, window protection may not prevent capture in full-screen recordings.'**
+  String get macCaptureLimit;
+
   /// No description provided for @protectedScreenCaptureTitle.
   ///
   /// In en, this message translates to:

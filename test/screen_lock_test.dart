@@ -1316,6 +1316,49 @@ void main() {
   });
 
   group('the setting in Settings -> Privacy', () {
+    testWidgets(
+      'Mac focus and capture preferences are independent',
+      (tester) async {
+        final storage = HiddenVolumeStorage(_memory());
+        await storage.open(password: 'pw', createIfMissing: true);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              storageProvider.overrideWithValue(storage),
+              appControllerProvider.overrideWith(_ReadyAppController.new),
+            ],
+            child: const MaterialApp(
+              localizationsDelegates: AppL10n.localizationsDelegates,
+              supportedLocales: AppL10n.supportedLocales,
+              home: PrivacySettingsScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final context = tester.element(find.byType(PrivacySettingsScreen));
+        final l = AppL10n.of(context);
+        final focus = find.widgetWithText(SwitchListTile, l.hideOnFocusLoss);
+        final capture = find.widgetWithText(
+          SwitchListTile,
+          l.protectedScreenCaptureTitle,
+        );
+        await tester.scrollUntilVisible(focus, 150);
+        expect(tester.widget<SwitchListTile>(focus).value, isTrue);
+        expect(tester.widget<SwitchListTile>(capture).value, isFalse);
+        await tester.tap(focus);
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(focus).value, isFalse);
+        final restarted = ProviderContainer();
+        addTearDown(restarted.dispose);
+        expect(await restarted.read(showUnfocusedProvider.future), isTrue);
+        expect(
+          await restarted.read(protectedScreenCaptureProvider.future),
+          isTrue,
+        );
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+
     testWidgets('capture defaults on and explicit choices survive restart', (
       tester,
     ) async {

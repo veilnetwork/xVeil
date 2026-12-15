@@ -9150,6 +9150,21 @@ class AppL10nRu extends AppL10n {
   String get quickUnlockTitle => 'Быстрая разблокировка';
 
   @override
+  String get hideOnFocusLoss => 'Скрывать содержимое при потере фокуса';
+
+  @override
+  String get hideOnFocusLossHint =>
+      'Если выключить, содержимое окна может быть видно при переключении приложений. Блокировка по паролю настраивается отдельно.';
+
+  @override
+  String get hideOnFocusLossError =>
+      'Не удалось сохранить настройку скрытия окна.';
+
+  @override
+  String get macCaptureLimit =>
+      'На macOS защита окна не гарантирует, что его содержимое не попадёт в запись всего экрана.';
+
+  @override
   String get protectedScreenCaptureTitle =>
       'Запретить снимки и запись защищённых экранов';
 

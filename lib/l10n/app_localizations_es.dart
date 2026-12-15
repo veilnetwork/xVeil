@@ -9186,6 +9186,21 @@ class AppL10nEs extends AppL10n {
   String get quickUnlockTitle => 'Desbloqueo rápido';
 
   @override
+  String get hideOnFocusLoss => 'Ocultar contenido al perder el foco';
+
+  @override
+  String get hideOnFocusLossHint =>
+      'Si se desactiva, el contenido puede verse al cambiar de aplicación. El bloqueo con contraseña se configura por separado.';
+
+  @override
+  String get hideOnFocusLossError =>
+      'No se pudo guardar la preferencia de privacidad de la ventana.';
+
+  @override
+  String get macCaptureLimit =>
+      'En macOS, el contenido protegido puede aparecer en grabaciones de toda la pantalla.';
+
+  @override
   String get protectedScreenCaptureTitle =>
       'Bloquear capturas y grabaciones de pantallas protegidas';
 

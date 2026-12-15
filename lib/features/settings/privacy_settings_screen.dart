@@ -194,8 +194,8 @@ class PrivacySettingsScreen extends ConsumerWidget {
               ),
             ),
           ),
-          if (defaultTargetPlatform == TargetPlatform.android)
-            const _ProtectedScreenCaptureSwitch(),
+          if (supportsCapturePreference) const _ProtectedScreenCaptureSwitch(),
+          if (supportsFocusPreference) const _FocusShieldSwitch(),
           ExpansionTile(
             key: const ValueKey('privacy-peer-details'),
             initiallyExpanded: showDetails,
@@ -499,6 +499,30 @@ class _ApiSwitchState extends ConsumerState<_ApiSwitch> {
   }
 }
 
+class _FocusShieldSwitch extends ConsumerWidget {
+  const _FocusShieldSwitch();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = AppL10n.of(context);
+    final allowed = ref.watch(showUnfocusedProvider).asData?.value;
+    return SwitchListTile(
+      secondary: const Icon(Icons.visibility_off_outlined),
+      title: Text(l.hideOnFocusLoss),
+      subtitle: Text(l.hideOnFocusLossHint),
+      value: allowed != true,
+      onChanged: allowed == null ? null : (hide) async {
+        final saved = await ref.read(showUnfocusedProvider.notifier).set(!hide);
+        if (!saved && context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(l.hideOnFocusLossError)),
+          );
+        }
+      },
+    );
+  }
+}
+
 class _ProtectedScreenCaptureSwitch extends ConsumerStatefulWidget {
   const _ProtectedScreenCaptureSwitch();
 
@@ -563,6 +587,9 @@ class _ProtectedScreenCaptureSwitchState
     return SwitchListTile(
       secondary: const Icon(Icons.screenshot_outlined),
       title: Text(l.protectedScreenCaptureTitle),
+      subtitle: defaultTargetPlatform == TargetPlatform.macOS
+          ? Text(l.macCaptureLimit)
+          : null,
       value: allowed != true,
       onChanged: _busy || allowed == null ? null : (block) => _change(!block),
     );

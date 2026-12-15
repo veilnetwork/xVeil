@@ -9072,6 +9072,21 @@ class AppL10nEn extends AppL10n {
   String get quickUnlockTitle => 'Quick unlock';
 
   @override
+  String get hideOnFocusLoss => 'Hide content when the window loses focus';
+
+  @override
+  String get hideOnFocusLossHint =>
+      'If off, content may remain visible when switching apps. Password locking is configured separately.';
+
+  @override
+  String get hideOnFocusLossError =>
+      'Could not save the window privacy setting.';
+
+  @override
+  String get macCaptureLimit =>
+      'On macOS, window protection may not prevent capture in full-screen recordings.';
+
+  @override
   String get protectedScreenCaptureTitle =>
       'Block screenshots and recordings on protected screens';
 

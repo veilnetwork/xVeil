@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -43,9 +42,11 @@ class XVeilApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final router = ref.watch(routerProvider);
-    final capture = defaultTargetPlatform == TargetPlatform.android
+    final capture = supportsCapturePreference
         ? ref.watch(protectedScreenCaptureProvider)
         : null;
+    final hideOnBlur = !supportsFocusPreference ||
+        ref.watch(showUnfocusedProvider).asData?.value != true;
     final allowProtectedCapture =
         capture != null && !capture.isLoading && capture.asData?.value == true;
     return MaterialApp.router(
@@ -76,6 +77,7 @@ class XVeilApp extends ConsumerWidget {
       builder: (context, child) => ProtectedScreenCapturePolicy(
         allowed: allowProtectedCapture,
         child: TaskSwitcherShield(
+          enabled: hideOnBlur,
           child: ScreenLockHost(
             child: Stack(
               children: [
