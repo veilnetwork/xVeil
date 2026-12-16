@@ -403,6 +403,9 @@ class CloudDocumentReplicationService {
   /// the answer is unknown this device does not host at all (report20
   /// XV20-M9).
   Future<int?> Function()? memberProviderSlot;
+
+  Future<void> Function(NodeId, Uint8List, Uint8List, Uint8List, Uint8List)?
+  learnEditorDocument;
   final int _memberHostLimit;
   final Duration _memberFetchTimeout;
   final Duration _memberHostLifetime;
@@ -3877,6 +3880,26 @@ class CloudDocumentReplicationService {
         }
       }
       if (grant.blocked) return false;
+      final evidence = incoming.editorDocument;
+      if (evidence != null &&
+          incoming.root.recordHash == existing.root.recordHash &&
+          oldFold.epochs[latestEpoch]!.roleOf(sender) ==
+              CloudDocumentRole.editor) {
+        final edit = incoming.operations
+            .where(
+              (o) => o.author == sender && o.membershipEpoch == latestEpoch,
+            )
+            .lastOrNull;
+        if (edit != null) {
+          await learnEditorDocument?.call(
+            sender,
+            edit.authorPubKey,
+            edit.canonicalBytes(),
+            edit.signature,
+            evidence,
+          );
+        }
+      }
       final merged = _merge(existingFrame, incoming);
       final fold = merged == null ? null : _fold(merged);
       if (merged == null || fold == null || !_completeAndValid(merged, fold)) {

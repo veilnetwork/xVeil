@@ -161,7 +161,9 @@ test("owner edits are monotonic, re-grants require a fresh offer and a full cach
 test("only an editor can append and retry reuses the saved encrypted delta",async t=>{
   const {conversation}=await import("../src/chat.js");
   const events=[];
-  const dialog=saved=>conversation(owner,()=>true,e=>events.push(e),saved,{},me,null,null,{canWrite:true});
+  let proof=1;
+  const dialog=saved=>conversation(owner,()=>true,e=>events.push(e),saved,{},me,null,null,
+    {canWrite:true,document:()=>new Uint8Array([proof,2,3])});
   let signatures=0;
   globalThis.xveilCloud=async data=>{
     const {frame,draft}=JSON.parse(data);
@@ -185,6 +187,10 @@ test("only an editor can append and retry reuses the saved encrypted delta",asyn
   const sent=await editor.appendNote(draft);
   assert.equal(sent[0].packets.length,2);
   assert.doesNotMatch(editor.snapshot(),/private draft/);
+  const assemble=snapshots(owner,{cloud:true});
+  const update=sent[0].packets.map(bytes=>assemble(JSON.parse(new TextDecoder().decode(bytes)))).at(-1);
+  assert.equal(update.editorDocument,"AQID");
+  proof=4;
   const restored=dialog(JSON.parse(editor.snapshot()));
   await restored.present();
   assert.match(events.at(-1),/waiting/);

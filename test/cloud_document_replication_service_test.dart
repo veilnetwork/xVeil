@@ -215,6 +215,31 @@ _sealedOperation({
 }
 
 void main() {
+  test('editor evidence is bounded and confined to v2 deltas', () async {
+    final fixture = await _fixture();
+    final frame = CloudDocumentFrame(
+      kind: CloudDocumentFrameKind.delta,
+      root: fixture.bundle.root,
+      controls: fixture.bundle.controls,
+      operations: fixture.bundle.operations,
+      envelopes: fixture.bundle.envelopes,
+      payloads: fixture.bundle.payloads,
+      editorDocument: _bytes(9, 16384),
+    );
+    final decoded = CloudDocumentFrame.decode(frame.encode())!;
+    expect(decoded.editorDocument, orderedEquals(frame.editorDocument!));
+    for (final invalid in [
+      {'kind': 'invite'},
+      {'v': 1},
+      {'editorDocument': null},
+      {'editorDocument': ''},
+      {'editorDocument': '#'},
+      {'editorDocument': base64Encode(_bytes(1, 16385))},
+    ]) {
+      expect(CloudDocumentFrame.fromJson({...frame.toJson(), ...invalid}), isNull);
+    }
+  });
+
   test('quiescence frame codec is versioned, bounded and root-bound', () async {
     final fixture = await _fixture();
     final ack = CloudDocumentQuiescenceAck(

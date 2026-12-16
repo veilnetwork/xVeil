@@ -9051,7 +9051,10 @@ class GroupService implements ArchiveGroups {
 
   /// File the documents a snapshot carried, each under the identity it names.
   @visibleForTesting
-  Future<void> learnPeerDocuments(Object? raw) async {
+  Future<void> learnPeerDocuments(
+    Object? raw, {
+    bool onlyMissing = false,
+  }) async {
     if (raw is! Map || raw.isEmpty) return;
     await loadPeerDocuments();
     var changed = false;
@@ -9078,6 +9081,9 @@ class GroupService implements ArchiveGroups {
       // someone else sent under this key is not this key's document.
       if (named.hex != key) continue;
       final held = _peerDocuments[key];
+      if (onlyMissing && (held != null || identityDocumentFor(named) != null)) {
+        continue;
+      }
       if (held != null && _listEquals(held, bytes)) continue;
       if (held == null && _peerDocuments.length >= _maxPeerDocuments) {
         _peerDocuments.remove(_peerDocuments.keys.first);
@@ -9112,6 +9118,41 @@ class GroupService implements ArchiveGroups {
             'document(s) — held for this run only: $caught',
       );
     }
+  }
+
+  // Learn only the sending editor's own binding, after verification of
+  // both its signed delegation and the actual operation. A supplied
+  // document can never override an already known revocation.
+  Future<void> learnEditorDocument(
+    NodeId author,
+    Uint8List key,
+    Uint8List message,
+    Uint8List signature,
+    Uint8List document,
+  ) async {
+    if (_disposed || author == selfId || _signer is! NativeGroupSigner) return;
+    await loadPeerDocuments();
+    if (_disposed ||
+        !_peerDocumentsLoaded ||
+        peerDocument(author) != null ||
+        identityDocumentFor(author) != null ||
+        NodeId(blake3Hash(key)) == author) {
+      return;
+    }
+    if (!verifyLiveDeviceSignature(
+      author: author,
+      publicKey: key,
+      message: message,
+      signature: signature,
+      fallbackDocument: document,
+      publicationTime: _signer.publicationTime,
+      lib: _signer.lib,
+    )) {
+      return;
+    }
+    await learnPeerDocuments({
+      author.hex: base64Encode(document),
+    }, onlyMissing: true);
   }
 
   /// The documents a receiver needs to verify [signers] — only for authors

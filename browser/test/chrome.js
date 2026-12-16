@@ -468,6 +468,30 @@ try {
     await send("offer",JSON.stringify({name:"browser-large.bin",data:large.toString("base64")}));
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") &&
       JSON.parse(e.slice(11)).some(l=>l.b==="browser-large.bin" && l.delivered)));
+    writeFileSync(process.env.PAIR_ID+".note","ok");
+    for(let i=0;i<240 && !existsSync(process.env.PAIR_ID+".deltaStored");i++) await page.waitForTimeout(100);
+    assert.ok(existsSync(process.env.PAIR_ID+".deltaStored"));
+    await expectEvent(page,"chat:documents:[]");
+    await page.evaluate(id=>globalThis.findVeil(id),target);
+    await page.waitForFunction(()=>globalThis.events.filter(e=>e==="chat:documents:[]").length>=2);
+    assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") && JSON.parse(e.slice(15)).length)),false);
+    writeFileSync(process.env.PAIR_ID+".checkedNote","ok");
+    const noteVisible=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") &&
+      JSON.parse(e.slice(15)).some(n=>n.text==="Заметка из xVeil 🔒 + правка")),null,{timeout:16000});
+    await noteVisible();
+    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
+    await noteVisible();
+    console.log("Verified native encrypted note invitation and history");
+    await page.evaluate(()=>globalThis.events=[]);
+    await send("note",JSON.stringify({id:"d".repeat(64),body:"Из браузера"}));
+    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") &&
+      JSON.parse(e.slice(15)).some(n=>n.text==="Заметка из xVeil 🔒 + правка\nИз браузера" && !n.waiting)),null,{timeout:16000});
+    console.log("Verified note edit and native transport receipt");
+    writeFileSync(process.env.PAIR_ID+".noteOpened","ok");
+    await expectEvent(page,"chat:documents:[]");
+    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
+    await expectEvent(page,"chat:documents:[]");
+    console.log("Verified signed note revocation survives reload of dialog");
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(r=>r.name==="Тест №2" && r.channels.map(c=>c.name).join()==="general")),null,{timeout:42000});
     assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
@@ -561,30 +585,6 @@ try {
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
     await receivedDirect();
     console.log("Verified direct member delivery to owner channel and durable history");
-    writeFileSync(process.env.PAIR_ID+".note","ok");
-    for(let i=0;i<240 && !existsSync(process.env.PAIR_ID+".deltaStored");i++) await page.waitForTimeout(100);
-    assert.ok(existsSync(process.env.PAIR_ID+".deltaStored"));
-    await expectEvent(page,"chat:documents:[]");
-    await page.evaluate(id=>globalThis.findVeil(id),target);
-    await page.waitForFunction(()=>globalThis.events.filter(e=>e==="chat:documents:[]").length>=2);
-    assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") && JSON.parse(e.slice(15)).length)),false);
-    writeFileSync(process.env.PAIR_ID+".checkedNote","ok");
-    const noteVisible=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") &&
-      JSON.parse(e.slice(15)).some(n=>n.text==="Заметка из xVeil 🔒 + правка")),null,{timeout:16000});
-    await noteVisible();
-    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
-    await noteVisible();
-    console.log("Verified native encrypted note invitation and history");
-    await page.evaluate(()=>globalThis.events=[]);
-    await send("note",JSON.stringify({id:"d".repeat(64),body:"Из браузера"}));
-    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") &&
-      JSON.parse(e.slice(15)).some(n=>n.text==="Заметка из xVeil 🔒 + правка\nИз браузера" && !n.waiting)),null,{timeout:16000});
-    console.log("Verified note edit and native transport receipt");
-    writeFileSync(process.env.PAIR_ID+".noteOpened","ok");
-    await expectEvent(page,"chat:documents:[]");
-    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
-    await expectEvent(page,"chat:documents:[]");
-    console.log("Verified signed note revocation survives reload of dialog");
     const sibling=await browser.newPage({ignoreHTTPSErrors:true});
     await sibling.goto(page.url());
     await sibling.waitForSelector("flutter-view",{state:"attached"});

@@ -329,6 +329,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
   // two sovereign devices from registering as the same provider. The device
   // list only exists here, and the replication service cannot read it back
   // (it is built BEFORE this provider, which watches it), so install it now.
+  replication?.learnEditorDocument = service.learnEditorDocument;
   replication?.memberProviderSlot = () async =>
       cloudProviderSlotFor(service.selfId, await service.deviceMembers());
   service.startSpaceLifecycleMaintenance();

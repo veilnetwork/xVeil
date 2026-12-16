@@ -104,6 +104,7 @@ int? debugDocumentLookupBytes(NodeId identity) =>
 /// Require current authority for a device, independent of any timestamp
 /// provided by the author. A configured witness with no interval fails closed.
 bool verifyLiveDeviceSignature({
+  Uint8List? fallbackDocument,
   required NodeId author,
   required Uint8List publicKey,
   required Uint8List message,
@@ -111,6 +112,7 @@ bool verifyLiveDeviceSignature({
   GroupPublicationTime? publicationTime,
   DynamicLibrary? lib,
 }) => _verifyAuthored(
+  fallbackDocument: fallbackDocument,
   author: author,
   publicKey: publicKey,
   message: message,
@@ -135,6 +137,7 @@ bool verifyLiveDeviceSignature({
 /// (report27 V02). The hash-binding path never consults a window: there is no
 /// document, no delegation and therefore nothing that can lapse.
 bool _verifyAuthored({
+  Uint8List? fallbackDocument,
   required NodeId author,
   required Uint8List publicKey,
   required Uint8List message,
@@ -151,6 +154,7 @@ bool _verifyAuthored({
   // would take the whole log down with one bad row.
   try {
     return _verifyAuthoredCached(
+      fallbackDocument: fallbackDocument,
       author: author,
       publicKey: publicKey,
       message: message,
@@ -166,6 +170,7 @@ bool _verifyAuthored({
 }
 
 bool _verifyAuthoredCached({
+  Uint8List? fallbackDocument,
   required NodeId author,
   required Uint8List publicKey,
   required Uint8List message,
@@ -183,7 +188,9 @@ bool _verifyAuthoredCached({
   if (clock != null && interval == null) return false;
   final witnessed = interval != null;
   final checksLiveKey = liveDevice || atUnixSecs > 0;
-  final document = hashBound ? null : _lookupIdentityDocument(author);
+  final document = hashBound
+      ? null
+      : _lookupIdentityDocument(author) ?? fallbackDocument;
   final key = _verdictKey(
     author: author,
     publicKey: publicKey,

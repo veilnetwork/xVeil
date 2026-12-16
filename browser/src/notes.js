@@ -99,6 +99,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     const held=documents.find(d=>d.out===id);
     if(!held) return false;
     delete held.out;
+    delete held.outDocument;
     show();
     return true;
   }
@@ -120,12 +121,20 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     }
     const updated=await read(frame);
     if(!updated || updated.revoked || !covers(updated,old)) return false;
-    const wires=groupFrames(frame,peer,true);
+    // Keep the exact public delegation with the pending transfer: regenerating
+    // it after a login would change the content digest and receipt ID.
+    let outDocument=held.outDocument;
+    if(!outDocument){
+      const doc=signer.document?.();
+      if(!doc?.length || doc.length>16384) return false;
+      outDocument=btoa(String.fromCharCode(...doc));
+    }
+    const wires=groupFrames({...frame,editorDocument:outDocument},peer,true);
     const out=wires.length===1 ? wires[0].fid : "doca:"+JSON.parse(wires[0].b).tid;
     if(held.out && held.out!==out) return false;
-    const next=documents.map(d=>d===held ? {...d,frame,out} : d);
+    const next=documents.map(d=>d===held ? {...d,frame,out,outDocument} : d);
     if(encoder.encode(JSON.stringify(next)).length>48000) return false;
-    Object.assign(held,{frame,out});
+    Object.assign(held,{frame,out,outDocument});
     notes.set(held.id,updated);
     show();
     return [{id:peer,packets:wires.map(w=>encoder.encode(JSON.stringify(w)))}];

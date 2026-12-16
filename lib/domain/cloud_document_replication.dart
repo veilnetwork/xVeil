@@ -160,6 +160,7 @@ class CloudDocumentFrame {
     required List<CloudDocumentOperation> operations,
     required List<CloudDocumentEpochEnvelopeBundle> envelopes,
     List<CloudDocumentEncryptedPayload> payloads = const [],
+    this.editorDocument,
     this.quiescenceAck,
     this.quiescenceId,
   }) : controls = List.unmodifiable(controls),
@@ -173,6 +174,10 @@ class CloudDocumentFrame {
   final List<CloudDocumentOperation> operations;
   final List<CloudDocumentEpochEnvelopeBundle> envelopes;
   final List<CloudDocumentEncryptedPayload> payloads;
+
+  /// Optional public delegation from the authenticated editor. Never
+  /// forwarded in a merged snapshot or used to select the sender.
+  final Uint8List? editorDocument;
   final CloudDocumentQuiescenceAck? quiescenceAck;
   final String? quiescenceId;
 
@@ -188,6 +193,7 @@ class CloudDocumentFrame {
     'operations': operations.map((entry) => entry.toJson()).toList(),
     'envelopes': envelopes.map((entry) => entry.toJson()).toList(),
     'payloads': payloads.map((entry) => entry.toJson()).toList(),
+    if (editorDocument != null) 'editorDocument': base64Encode(editorDocument!),
     if (quiescenceAck != null) 'ack': quiescenceAck!.toJson(),
     if (quiescenceId != null) 'qid': quiescenceId,
   };
@@ -290,7 +296,29 @@ class CloudDocumentFrame {
           payload.nonce.length + payload.cipherText.length + payload.mac.length;
       if (payloadBytes > maxCloudDocumentFramePayloadBytes) return null;
     }
+    Uint8List? editorDocument;
+    if (value.containsKey('editorDocument')) {
+      final encoded = value['editorDocument'];
+      if (version != 2 ||
+          kind != CloudDocumentFrameKind.delta ||
+          encoded is! String ||
+          encoded.isEmpty ||
+          encoded.length > 21848) {
+        return null;
+      }
+      try {
+        editorDocument = base64Decode(encoded);
+      } on FormatException {
+        return null;
+      }
+      if (editorDocument.isEmpty ||
+          editorDocument.length > 16384 ||
+          base64Encode(editorDocument) != encoded) {
+        return null;
+      }
+    }
     return CloudDocumentFrame(
+      editorDocument: editorDocument,
       kind: kind,
       root: root,
       controls: controls,
