@@ -407,9 +407,10 @@ try {
           globalThis.loginVeil("wss://"+host+"/ws",pin,password,s=>{
             globalThis.dialog.push(s);
             if(!resume && s==="online") globalThis.publishVeil();
-          });
+          },"testnet","",id=>globalThis.ownIdentity=id);
         },[host,pin,password,resume]);
         await waitFor(client,resume?"online":"published");
+        assert.equal(await client.evaluate(()=>globalThis.ownIdentity),client===page?id:otherId);
       }
       for (const [client,target] of [[page,otherId],[other,id]]) {
         if (!resume && process.env.VEIL_CLI_TEST && client===other) continue;
@@ -430,6 +431,15 @@ try {
         await waitFor(other,"chat:invite");
         await send(other,id,"accept");
         await waitFor(page,"chat:ready");
+      }
+      if (resume && process.env.VEIL_CLI_TEST) {
+        for (const client of [page,other]) await client.evaluate(()=>{globalThis.dialog=[];});
+        for (const socket of wss.clients) socket.terminate();
+        for (const client of [page,other]) {
+          await waitFor(client,"retrying");
+          await waitFor(client,"chat:ready");
+          await history(client,...texts);
+        }
       }
       for(const [client,target,text] of [[page,otherId,"Первое"],[other,id,"Второе"]]){
         texts.push(resume ? text+" после перезапуска" : text);

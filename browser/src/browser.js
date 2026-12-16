@@ -296,6 +296,7 @@ globalThis.checkVeil = (name, key, manual, pin) => connect(name, key, manual, pi
 
 let current;
 globalThis.sendVeil = (target, action, body) => current?.send?.(target, action, body);
+globalThis.clearVeilSelection = () => current?.clearSelection?.();
 globalThis.findVeil = id => current?.find?.(id);
 globalThis.publishVeil = () => current?.publish?.();
 globalThis.stopVeil = () => {
@@ -383,16 +384,22 @@ globalThis.profileCheck = (create, password) =>
 
 // Authenticated sessions are owned by one dedicated worker. Stop it on
 // replacement, manual logout, pagehide or expiration of its delegation.
-globalThis.loginVeil = (address, pin, password, notify, name, key) => {
+globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) => {
   globalThis.stopVeil();
   if (!/^[a-f0-9]{64}$/i.test(pin)) return notify("badpin");
   if (!address && !name) return notify("address");
   const controller = current = new AbortController();
   controller.onHide = () => notify("closed");
   const worker = new Worker("./profile-worker.js", {type:"module"});
+  let selected, online = false;
   controller.publish = () => worker.postMessage("publish");
   controller.send = (target, action, body) => worker.postMessage({target,action,body});
-  controller.find = id => worker.postMessage({find:id});
+  controller.clearSelection = () => { selected = undefined; };
+  controller.find = id => {
+    if (!online) return;
+    selected = /^[a-f0-9]{64}$/i.test(id) ? id : undefined;
+    worker.postMessage({find:id});
+  };
   const deadline = setTimeout(() => finish("storage"), 30000);
   controller.signal.addEventListener("abort", () => {
     clearTimeout(deadline);
@@ -407,6 +414,12 @@ globalThis.loginVeil = (address, pin, password, notify, name, key) => {
   worker.onmessage = ({data}) => {
     if (controller.signal.aborted) return;
     clearTimeout(deadline);
+    if (data.startsWith("identity:")) return onIdentity?.(data.slice(9));
+    if (data === "retrying") online = false;
+    if (data === "online") {
+      online = true;
+      if (selected) worker.postMessage({find:selected});
+    }
     if (data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
     else finish(data);
   };

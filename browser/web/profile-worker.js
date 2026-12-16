@@ -57,6 +57,7 @@ self.onmessage = async ({ data: { create, password, login } }) => {
     };
     globalThis.startVeil(login.name, login.key, login.address, login.pin, state => {
       if (performance.now() >= until) return expire();
+      if (state === "online") postMessage("identity:"+id);
       postMessage(state === "invalid" ? "address" : state);
     }, credential, db);
     db = null; // Held by the session until worker termination.

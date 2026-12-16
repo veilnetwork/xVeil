@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'profile.dart';
 import 'dart:js_interop';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 @JS('checkVeil')
 external JSPromise<JSString> checkVeil(
@@ -27,7 +28,10 @@ external void loginVeil(
   JSFunction callback,
   JSString network,
   JSString key,
+  JSFunction onIdentity,
 );
+@JS('clearVeilSelection')
+external void clearVeilSelection();
 @JS('findVeil')
 external void findVeil(JSString id);
 @JS('sendVeil')
@@ -74,7 +78,10 @@ class _ConnectionState extends State<Connection> {
   bool failed = false;
   final pending = <String>{};
   final peers = <String>{};
-  final lines = <String>[];
+  String? myId;
+  String? selected;
+  final lines = <Map<String, dynamic>>[];
+  final scroll = ScrollController();
   void resetChat() {
     chat = null;
     lines.clear();
@@ -91,6 +98,7 @@ class _ConnectionState extends State<Connection> {
   }
 
   void clearContact() {
+    myId = selected = null;
     resetChat();
     pending.clear();
     peers.clear();
@@ -102,7 +110,11 @@ class _ConnectionState extends State<Connection> {
   void findContact() {
     if (searching || !signedIn) return;
     setState(() {
-      resetChat();
+      final next = contact.text.trim().toLowerCase();
+      if (selected != next) resetChat();
+      selected = RegExp(r'^[a-f0-9]{64}$').hasMatch(next) ? next : null;
+      chat = null;
+      lines.clear();
       searching = true;
       contactResult = null;
     });
@@ -155,14 +167,12 @@ class _ConnectionState extends State<Connection> {
             if (chat != 'ready') return;
             final items = jsonDecode(event.substring(6)) as List;
             lines.clear();
-            for (final item in items.cast<Map<String, dynamic>>()) {
-              final author = item['mine'] == true
-                  ? (item['delivered'] == true
-                        ? 'Вы · доставлено'
-                        : 'Вы · без подтверждения')
-                  : 'Собеседник';
-              lines.add('$author · ${item["b"]}');
-            }
+            lines.addAll(items.cast<Map<String, dynamic>>());
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted && scroll.hasClients) {
+                scroll.jumpTo(scroll.position.maxScrollExtent);
+              }
+            });
           } else {
             chat = event;
             if (event != 'available') {
@@ -192,6 +202,12 @@ class _ConnectionState extends State<Connection> {
         }
         if (authenticated && state == 'online') {
           signedIn = true;
+          searching = selected != null;
+        } else if (authenticated && state == 'retrying') {
+          signedIn = searching = false;
+          chat = contactResult = null;
+          lines.clear();
+          pending.clear();
         } else if (state != 'published' && state != 'unconfirmed') {
           clearContact();
         }
@@ -236,6 +252,9 @@ class _ConnectionState extends State<Connection> {
         callback,
         network.text.toJS,
         secret.text.toJS,
+        ((JSString id) {
+          if (mounted && running) setState(() => myId = id.toDart);
+        }).toJS,
       );
     } else {
       startVeil(
@@ -256,6 +275,7 @@ class _ConnectionState extends State<Connection> {
     network.dispose();
     secret.dispose();
     endpoint.dispose();
+    scroll.dispose();
     draft.dispose();
     contact.dispose();
     pin.dispose();
@@ -315,44 +335,72 @@ class _ConnectionState extends State<Connection> {
                   style: Theme.of(context).textTheme.headlineMedium,
                 ),
                 const SizedBox(height: 8),
-                const Text('Подключение к узлу Veil'),
-                const SizedBox(height: 24),
-                TextField(
-                  controller: network,
-                  enabled: !busy && !running,
-                  decoration: const InputDecoration(labelText: 'Имя сети'),
-                ),
-                TextField(
-                  controller: secret,
-                  enabled: !busy && !running,
-                  obscureText: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Ключ точки встречи (если есть)',
+                if (!signedIn) ...[
+                  const Text('Подключение к узлу Veil'),
+                  const SizedBox(height: 24),
+                  TextField(
+                    controller: network,
+                    enabled: !busy && !running,
+                    decoration: const InputDecoration(labelText: 'Имя сети'),
                   ),
-                ),
-                TextField(
-                  controller: endpoint,
-                  enabled: !busy && !running,
-                  decoration: const InputDecoration(
-                    labelText: 'Адрес WSS вручную',
-                    hintText: 'wss://example.org/ws',
+                  TextField(
+                    controller: secret,
+                    enabled: !busy && !running,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Ключ точки встречи (если есть)',
+                    ),
                   ),
-                ),
-                TextField(
-                  controller: pin,
-                  enabled: !busy && !running,
-                  decoration: const InputDecoration(
-                    labelText: 'ID узла',
-                    helperText:
-                        'Получите ID у владельца узла. Без него проверяется только доступность.',
-                    helperMaxLines: 3,
+                  TextField(
+                    controller: endpoint,
+                    enabled: !busy && !running,
+                    decoration: const InputDecoration(
+                      labelText: 'Адрес WSS вручную',
+                      hintText: 'wss://example.org/ws',
+                    ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Если адрес пуст, браузер запросит узлы у публичных реле Nostr. Они увидят ваш IP-адрес.',
-                ),
-                const SizedBox(height: 20),
+                  TextField(
+                    controller: pin,
+                    enabled: !busy && !running,
+                    decoration: const InputDecoration(
+                      labelText: 'ID узла',
+                      helperText:
+                          'Получите ID у владельца узла. Без него проверяется только доступность.',
+                      helperMaxLines: 3,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Если адрес пуст, браузер запросит узлы у публичных реле Nostr. Они увидят ваш IP-адрес.',
+                  ),
+                  const SizedBox(height: 20),
+                ] else if (myId case final id?)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.account_circle_outlined),
+                    title: const Text('Мой ID'),
+                    subtitle: Text(
+                      '${id.substring(0, 12)}…${id.substring(56)}',
+                    ),
+                    trailing: IconButton(
+                      tooltip: 'Скопировать полный ID',
+                      icon: const Icon(Icons.copy),
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        var message = 'ID скопирован';
+                        try {
+                          await Clipboard.setData(ClipboardData(text: id));
+                        } catch (_) {
+                          message = 'Не удалось скопировать ID';
+                        }
+                        if (mounted) {
+                          messenger.showSnackBar(
+                            SnackBar(content: Text(message)),
+                          );
+                        }
+                      },
+                    ),
+                  ),
                 FilledButton(
                   onPressed: busy ? null : toggle,
                   child: Text(running ? 'Отключиться' : 'Подключиться'),
@@ -414,7 +462,8 @@ class _ConnectionState extends State<Connection> {
                     enableSuggestions: false,
                     onSubmitted: (_) => findContact(),
                     onChanged: (_) => setState(() {
-                      contactResult = null;
+                      selected = contactResult = null;
+                      clearVeilSelection();
                       resetChat();
                     }),
                     decoration: const InputDecoration(
@@ -441,11 +490,17 @@ class _ConnectionState extends State<Connection> {
                       'В этом браузере сохраняются последние 100 сообщений. Для продолжения переписки снова проверьте ID собеседника.',
                     ),
                     if (chat == 'ready') ...[
-                      for (final line in lines)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8),
-                          child: SelectableText(line),
+                      SizedBox(
+                        height: (MediaQuery.sizeOf(context).height * .4).clamp(
+                          180.0,
+                          420.0,
                         ),
+                        child: ListView.builder(
+                          controller: scroll,
+                          itemCount: lines.length,
+                          itemBuilder: (_, index) => _Bubble(lines[index]),
+                        ),
+                      ),
                       TextField(
                         controller: draft,
                         maxLength: 800,
@@ -499,4 +554,58 @@ class _ConnectionState extends State<Connection> {
       ),
     ),
   );
+}
+
+class _Bubble extends StatelessWidget {
+  const _Bubble(this.line);
+  final Map<String, dynamic> line;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final mine = line['mine'] == true;
+    final delivered = line['delivered'] == true;
+    final time = TimeOfDay.fromDateTime(
+      DateTime.fromMillisecondsSinceEpoch(line['s'] as int),
+    );
+    return Align(
+      alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 330),
+        margin: const EdgeInsets.symmetric(vertical: 3),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 14),
+        decoration: BoxDecoration(
+          color: mine ? colors.primaryContainer : colors.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            SelectableText(line['b'] as String),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  MaterialLocalizations.of(
+                    context,
+                  ).formatTimeOfDay(time, alwaysUse24HourFormat: true),
+                  style: Theme.of(context).textTheme.labelSmall,
+                ),
+                if (mine) ...[
+                  const SizedBox(width: 4),
+                  Icon(
+                    delivered ? Icons.done_all : Icons.done,
+                    size: 16,
+                    semanticLabel: delivered
+                        ? 'Доставлено'
+                        : 'Без подтверждения',
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
