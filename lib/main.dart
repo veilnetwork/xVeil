@@ -69,6 +69,7 @@ import 'state/providers.dart';
 import 'state/device_delegation_health.dart';
 import 'state/translate_ffi.dart' show kRequiredSymbols, openTranslateLibrary;
 import 'state/storage_preferences.dart';
+import 'package:xveil/core/descriptor_budget.dart';
 import 'package:xveil/core/error_journal.dart';
 import 'package:xveil/core/diagnostic_journal.dart';
 import 'package:xveil/core/log.dart';
@@ -88,6 +89,13 @@ List<String> launchArguments = const [];
 
 Future<void> main([List<String> args = const []]) async {
   launchArguments = args;
+  // Before any node exists: the descriptor ceiling decides how many identities
+  // this device can hold online (~80 descriptors each, measured). macOS raises
+  // it in its runner too; Android and Linux inherit theirs, which is why the
+  // same roster failed there with "Too many open files". See
+  // lib/core/descriptor_budget.dart for the measurements.
+  final descriptors = raiseDescriptorLimitForNodes();
+  devLog(() => 'xVeil[boot]: descriptor ceiling $descriptors');
   // Root-zone safety net. The app does heavy lifecycle churn (unlock,
   // identity-switch, storage-compaction all tear the session down and reopen),
   // and the FFI boundary (hidden_volume / veil_flutter) throws. Without a

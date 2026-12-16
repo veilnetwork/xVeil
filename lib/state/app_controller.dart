@@ -4470,11 +4470,19 @@ class AppController extends Notifier<AppState> {
     _activeLabel = label;
     ref.read(activeIdentityProvider.notifier).state = label;
     final bootFailure = session.bootFailureFor(label);
+    // A refusal from the descriptor ceiling is the one boot failure whose
+    // remedy belongs to the user rather than to the node, so it is said in
+    // those terms instead of as an opaque errno from inside the transport.
+    final exhausted = bootFailure == null
+        ? null
+        : describeDescriptorExhaustion(bootFailure);
     ref.read(nodeBootStateProvider.notifier).state = bootFailure == null
         ? null
         : NodeStatus(
             phase: NodePhase.error,
-            message: 'node failed to start: $bootFailure',
+            message: exhausted == null
+                ? 'node failed to start: $bootFailure'
+                : 'node failed to start: $exhausted',
             identityMaterialUnavailable:
                 bootFailure is IdentityMaterialUnavailable ||
                 bootFailure is SovereignRestoreRefused,

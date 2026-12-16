@@ -903,6 +903,34 @@ String describeBootFailure({
       '[runtime dir: ${names.isEmpty ? '<empty>' : names.join(', ')}]';
 }
 
+/// A boot failure that means the PROCESS ran out of descriptors, in words a
+/// user can act on, or null when the failure is something else.
+///
+/// Measured, not theorised: one embedded identity costs about 76-99 descriptors
+/// and 24 threads. Booting three identities under a 256 ceiling failed on the
+/// third with `Too many open files (os error 24)` — sometimes from the
+/// transport's connect, sometimes from creating its runtime — and passed
+/// unchanged at 512, 1024 and 4096. Two identities online was therefore the
+/// device's whole capacity, and nothing in the message said so.
+///
+/// This is deliberately a recogniser over the failure the transport already
+/// reports rather than a pre-emptive guess from a descriptor count: the count
+/// that matters is the one at the moment of the refusal, and the refusal is
+/// authoritative.
+String? describeDescriptorExhaustion(Object failure) {
+  final text = failure.toString();
+  final exhausted =
+      text.contains('Too many open files') ||
+      text.contains('os error 24') ||
+      text.contains('EMFILE');
+  if (!exhausted) return null;
+  return 'the system refused another file or socket (its descriptor limit is '
+      'reached). Each identity online needs about 80 of them, so this device '
+      'cannot hold more identities online at once. Take one identity offline '
+      'and try again; if it keeps happening with only one identity, restart '
+      'the app — descriptors from an earlier session may still be held.';
+}
+
 /// The names in [runtimeDir], for [describeBootFailure].
 ///
 /// Never throws: this runs on the failure path, and a diagnosis that can itself
