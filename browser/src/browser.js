@@ -149,7 +149,7 @@ async function open(url, pin, session) {
         if (!dialog || !usable(id,dialog) || !probe.select_contact(id,now())) continue;
         let message, received = false, changed = false;
         while ((message = probe.take_direct(now())) !== undefined) {
-          if (dialog.chat.receive(message)) changed = true;
+          if (await dialog.chat.receive(message)) changed = true;
           received = true;
         }
         if (received) await flush(id,dialog,changed);
@@ -281,7 +281,7 @@ async function open(url, pin, session) {
                   const history = await journal(session.db, probe, now, session.credential, targetId);
                   if (closed) return;
                   const chat = conversation(targetId, send, e => events.push(e), history.saved,history,
-                    session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()));
+                    session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()),blob=>probe.open_group_key(blob,now()));
                   await history.markRead();
                   if (closed) return;
                   const dialog = {chat,history};
@@ -293,7 +293,8 @@ async function open(url, pin, session) {
               if (!chat) probe.forget_contact(targetId);
               session.notify("lookup:" + found);
               if (chat) {
-                chat.present();
+                await chat.present();
+                if(closed)return;
                 for (const event of events.splice(0)) session.notify(event);
               }
             }

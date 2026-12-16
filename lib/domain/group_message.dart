@@ -11,7 +11,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as crypto;
 
 import '../core/ids.dart';
-import 'chat.dart' show kMessageClockSkew;
+import 'message_clock_skew.dart';
 import 'group_payload.dart';
 import 'inline_custom_emoji.dart';
 import 'media_object.dart';

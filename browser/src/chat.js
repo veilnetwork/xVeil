@@ -1,4 +1,4 @@
-import { snapshots, spaceRoot, signedChannels } from "./spaces.js";
+import { snapshots, spaceRoot, readChannel, signedChannels } from "./spaces.js";
 import { catalog } from "./media.js";
 import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
@@ -15,19 +15,20 @@ const validReaction = value => typeof value === "string" &&
   /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value) &&
   [...new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(value)].length === 1));
 
-export function conversation(peer, send, notify, saved = {}, history, recipient, authorized) {
+export function conversation(peer, send, notify, saved = {}, history, recipient, authorized, open) {
   const {lines = [], seen: ids = [], pending: request, invitation: offer} = saved;
   let pending = request, invitation = offer, accepted = saved.accepted === true;
   const seen = new Set(ids);
   const receiveFile = receiver();
   const snapshot=snapshots(recipient);
   const roots=[];
-  function remember(m,c){
+  const previews=new Map();
+  async function remember({m,c,g,ke}){
     const root=spaceRoot(m,peer,authorized);
     if(!root) return false;
     const existing=roots.find(entry=>entry.m.gid===root.gid);
     if(existing && (existing.m.msig!==root.msig || !Array.isArray(c) ||
-       c.length<=existing.c.length || existing.c.some((row,i)=>row.sig!==c[i]?.sig))) return false;
+       c.length<existing.c.length || existing.c.some((row,i)=>row.sig!==c[i]?.sig))) return false;
     if(!existing && roots.length>=16) return false;
     const candidate={m:root,c:[]};
     const fits=()=>encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),candidate])).length<=24000;
@@ -36,14 +37,24 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(!fits() || !signedChannels(root,c,authorized)) candidate.c=[];
     }
     if(!fits() || (existing && !candidate.c.length)) return false;
-    if(existing) existing.c=candidate.c;
+    let messages;
+    if(candidate.c.length && Array.isArray(g) && g.length && g.length<=32 && Array.isArray(ke) && ke.length===1){
+      candidate.g=g;
+      candidate.ke=ke;
+      if(fits()) messages=await readChannel({...candidate,ke:ke[0]},recipient,authorized,open);
+      if(!messages){delete candidate.g;delete candidate.ke;}
+    }
+    if(existing && existing.c.length===c.length &&
+       (!messages || messages.length<=(existing.g?.length??0) ||
+        existing.g?.some((row,i)=>row.sig!==g[i]?.sig))) return false;
+    if(existing) roots[roots.indexOf(existing)]=candidate;
     else roots.push(candidate);
+    previews.set(root.gid,messages??[]);
     return true;
   }
-  for(const entry of saved.roots??[]) remember(entry.m,entry.c);
   function showRoots(){
     if(roots.length) notify("chat:spaces:"+JSON.stringify(roots.map(({m,c})=>
-      ({gid:m.gid,name:m.name,desc:m.desc,channels:signedChannels(m,c,authorized)??[]}))));
+      ({gid:m.gid,name:m.name,desc:m.desc,channels:signedChannels(m,c,authorized)??[],messages:previews.get(m.gid)}))));
   }
   function write(frame) {
     const bytes = encoder.encode(JSON.stringify(frame));
@@ -98,7 +109,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     snapshot() {
       return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen], ...(roots.length?{roots}:{})});
     },
-    present() {
+    async present() {
+      if(accepted) for(const entry of saved.roots??[]) await remember(entry);
       notify("chat:"+(accepted ? "ready" : invitation ? "invite" : pending ? "waiting" : "available"));
       if (lines.length) show();
       if (accepted) showRoots();
@@ -149,9 +161,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if (typeof m?.b !== "string") return;
       if ((m.t===24 || m.t===25) && accepted) {
         const bundle=snapshot(m);
-        if(!bundle || !remember(bundle.m,bundle.c)) return false;
-        showRoots();
-        return true;
+        if(!bundle) return false;
+        return remember(bundle).then(changed=>{if(changed) showRoots();return changed;});
       }
       if (m.t === rtcKind && accepted) {
         const rtc = parseRtc(m.b);

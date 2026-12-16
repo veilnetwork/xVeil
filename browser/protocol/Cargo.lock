@@ -1320,6 +1320,7 @@ dependencies = [
  "veil-proto",
  "veil-types",
  "veil-util",
+ "web-time",
  "x25519-dalek",
  "zeroize",
 ]
@@ -1583,6 +1584,7 @@ dependencies = [
  "getrandom 0.3.4",
  "getrandom 0.4.4",
  "js-sys",
+ "sha2 0.10.9",
  "subtle",
  "veil-crypto",
  "veil-e2e",

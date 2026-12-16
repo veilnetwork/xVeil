@@ -624,7 +624,7 @@ class _ConnectionState extends State<Connection> {
                         ExpansionTile(
                           title: const Text('Сообщества собеседника'),
                           subtitle: const Text(
-                            'Подписанные сведения при создании. Для участия откройте приложение xVeil.',
+                            'Здесь видны сведения о каналах и доступные сообщения владельца. Для ответа откройте приложение xVeil.',
                           ),
                           children: [
                             for (final space in spaces)
@@ -636,6 +636,8 @@ class _ConnectionState extends State<Connection> {
                                       space['desc'],
                                     for (final channel in space['channels'])
                                       '#$channel',
+                                    for (final msg in space['messages'] ?? [])
+                                      "#${msg['channel']} · ${msg['body']}",
                                     space['gid'],
                                   ].join('\n'),
                                 ),

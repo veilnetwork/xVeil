@@ -317,6 +317,42 @@ impl Probe {
     fn current_contact(&self) -> Option<&crate::contacts::Contact> {
         self.verified.get(&self.selected?)
     }
+    // Open only the native group-key endpoint. Do not expose a general
+    // decapsulation interface or accept a document supplied by the envelope.
+    pub fn open_group_key(&self, blob: &[u8], now: u64) -> Option<Vec<u8>> {
+        use sha2::{Digest, Sha256};
+        let p = &self.delegation.as_ref()?.proof;
+        if !self.direct_ready(now)
+            || blob.len() > 65536
+            || !(p.key_valid_from_unix..p.key_valid_until_unix).contains(&now)
+        {
+            return None;
+        }
+        let contact = self.current_contact()?;
+        let doc = contact.document.as_ref()?;
+        let seed = veil_crypto::identity::derive_mlkem_dk_seed_epoch(self.signer.as_bytes(), 0);
+        let mut auth = veil_identity::mailbox_seal::open_mailbox_blob(
+            blob,
+            p.device_id[..16].try_into().ok()?,
+            &p.node_id,
+            &doc.node_id,
+            &seed,
+            1,
+            doc,
+            now,
+            7 * 86400,
+        )
+        .ok()?;
+        let data = Zeroizing::new(std::mem::take(&mut auth.data));
+        let key = doc.identity_keys.get(auth.sig_key_idx as usize)?;
+        let app: [u8; 32] = Sha256::digest(b"xveil.group-epoch-key.app.v1").into();
+        if auth.endpoint_id != 63 || auth.app_id != app || !contact.active_signer(&key.pubkey, now)
+        {
+            return None;
+        }
+        Some(data.to_vec())
+    }
+
     pub fn active_contact_signer(&self, peer: &str, key: &[u8], now: u64) -> bool {
         self.direct_ready(now)
             && self

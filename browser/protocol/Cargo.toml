@@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 web-time = "1"
+sha2 = "0.10"
 veil-e2e = { path = "../../third_party/veil/crates/veil-e2e" }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 veil-identity = { path = "../../third_party/veil/crates/veil-identity" }

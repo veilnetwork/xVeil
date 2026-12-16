@@ -456,6 +456,12 @@ try {
     await send("offer",JSON.stringify({name:"browser-large.bin",data:large.toString("base64")}));
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") &&
       JSON.parse(e.slice(11)).some(l=>l.b==="browser-large.bin" && l.delivered)));
+    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(r=>r.name==="Тест №2" && r.channels.join()==="general")),null,{timeout:42000});
+    assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(r=>r.messages?.length))),false);
+    writeFileSync(process.env.PAIR_ID+".checked","ok");
+    console.log("Corrupt second channel signature suppressed both messages");
     const complete=process.env.PAIR_ID+".complete";
     for(let i=0;i<420 && !existsSync(complete);i++) await new Promise(resolve=>setTimeout(resolve,100));
     assert.ok(existsSync(complete));
@@ -464,16 +470,16 @@ try {
       if(!latest) return false;
       const roots=JSON.parse(latest.slice(12));
       return roots.every(r=>r.channels.join()==="general") && roots.some(r=>r.name==="Тест №1" && r.desc==="Короткий") &&
-        roots.some(r=>r.name==="Тест №2" && r.desc==="Длинный 🌍".repeat(220));
+        roots.some(r=>r.name==="Тест №2" && r.desc==="Длинный 🌍".repeat(220) && r.messages.map(row=>row.body).join()==="Первое 🔐,Второе");
     },null,{timeout:17000});
-    console.log("Verified native Space signatures and channel policy for single and chunked frames");
+    console.log("Verified native Space signatures, policy and decrypted two channel messages");
     await page.evaluate(id=>{
       globalThis.events=[];
       globalThis.clearVeilSelection();
       globalThis.findVeil(id);
     },target);
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
-      JSON.parse(e.slice(12)).filter(r=>r.channels.join()==="general").length===2),null,{timeout:10000});
+      JSON.parse(e.slice(12)).some(r=>r.messages?.[1]?.body==="Второе")),null,{timeout:10000});
     console.log("Reopened signed channel profiles after rechecking contact");
     const sibling=await browser.newPage({ignoreHTTPSErrors:true});
     await sibling.goto(page.url());

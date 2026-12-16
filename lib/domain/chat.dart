@@ -3,6 +3,9 @@ import '../core/boot_session_clock_native.dart' show BootElapsedStamp;
 import 'clear_policy.dart';
 import 'inline_custom_emoji.dart';
 import 'p2p_policy.dart';
+import 'message_clock_skew.dart';
+
+export 'message_clock_skew.dart';
 
 /// Relationship state with a peer — gates messaging so strangers can't write
 /// without consent.
@@ -333,14 +336,6 @@ enum MessageSignature { none, requested, verified, refused, failed }
 /// (default); [auto] signs silently; [refuse] declines every request. A pure
 /// author-side choice — it never affects our ability to REQUEST signatures.
 enum SignaturePolicy { ask, auto, refuse }
-
-/// How far ahead of the RECEIVING device's own clock a message may claim to
-/// have been sent and still be stored at its own word.
-///
-/// Five minutes is the tolerance the rest of the project already applies to a
-/// stranger's stamp (`kSpacePublicClockSkew`, and `kDeviceSyncClockSkew` after
-/// it) — one skew convention here, not a third one.
-const Duration kMessageClockSkew = Duration(minutes: 5);
 
 /// The timestamp a message claiming [claimedMs] is STORED under when it is
 /// received at [nowMs]: its own word, unless that word is further ahead than

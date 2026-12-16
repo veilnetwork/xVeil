@@ -98,3 +98,21 @@ export function signedChannels(m,c,authorized) {
   } catch { return; }
   finally { delete globalThis.xveilVerifyEntry; }
 }
+
+// Called only inside the serialized, authenticated dialog queue. Unwrap the
+// epoch in the worker, then discard it. Only ciphertext enters the journal.
+export async function readChannel({m,c,g,ke},me,authorized,open) {
+  if(!globalThis.xveilRead || !open || !g?.length) return;
+  try {
+    globalThis.xveilVerifyEntry=(pk,msg,sig)=>
+      pk.length===32 && sig.length===64 && authorized(m.owner,pk) &&
+      ed25519.verify(sig,msg,pk,{zip215:false});
+    const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,me}),blob=>{
+      const raw=open(blob);
+      if(!raw) throw Error("epoch");
+      return raw;
+    });
+    if(result) return JSON.parse(result);
+  } catch { return; }
+  finally { delete globalThis.xveilVerifyEntry; }
+}

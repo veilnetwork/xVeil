@@ -1,3 +1,7 @@
+import 'package:xveil/state/group_epoch_service.dart';
+import 'package:xveil/domain/group_message.dart';
+import 'package:xveil/domain/group_payload.dart';
+import 'dart:math';
 import 'package:xveil/domain/space_channel.dart';
 import 'dart:convert';
 import 'package:xveil/domain/group.dart';
@@ -260,13 +264,107 @@ void main() {
             channel: channel,
           ),
         );
+        final controls = [control];
+        final extra = <String, dynamic>{};
+        if (n == 2) {
+          final random = Random.secure();
+          final key = Uint8List.fromList(
+            List.generate(32, (_) => random.nextInt(256)),
+          );
+          final sealed = await GroupEpochService(transport.mailboxCrypto())
+              .sealEpoch(
+                groupId: gid,
+                epoch: 1,
+                epochKey: key,
+                recipients: [id, peer],
+              );
+          for (final adding in [true, false]) {
+            controls.add(
+              signControlEntry(
+                identityToml: identity,
+                lib: DynamicLibrary.open(path),
+                unsigned: ControlEntry(
+                  version: 2,
+                  groupId: gid,
+                  author: id,
+                  seq: controls.length,
+                  prevHash: controlEntryHash(controls.last),
+                  op: adding ? ControlOp.addMember : ControlOp.rotateEpoch,
+                  target: adding ? peer : null,
+                  role: adding ? GroupRole.member : null,
+                  policyVersion: 0,
+                  createdAtMs: manifest.createdAtMs + controls.length,
+                  signature: Uint8List(0),
+                  epochDescriptor: adding ? null : sealed.descriptor,
+                ),
+              ),
+            );
+          }
+          final rows = <GroupMessage>[];
+          for (final text in ['Первое 🔐', 'Второе']) {
+            final prev = rows.isEmpty ? '' : groupMessageHash(rows.last);
+            final ts = manifest.createdAtMs + 3 + rows.length;
+            final encrypted = await encryptGroupPayload(
+              groupId: gid,
+              membershipEpoch: 1,
+              author: id,
+              seq: rows.length,
+              prevHash: prev,
+              policyVersion: 0,
+              createdAtMs: ts,
+              clearText: GroupMessageCleartext(body: text).encode(),
+              epochKey: key,
+            );
+            rows.add(
+              signGroupMessage(
+                identityToml: identity,
+                lib: DynamicLibrary.open(path),
+                unsigned: GroupMessage(
+                  groupId: gid,
+                  channelId: channel.channelId,
+                  author: id,
+                  seq: rows.length,
+                  prevHash: prev,
+                  body: '',
+                  version: 2,
+                  membershipEpoch: 1,
+                  encryptedPayload: encrypted,
+                  policyVersion: 0,
+                  createdAtMs: ts,
+                  signature: Uint8List(0),
+                ),
+              ),
+            );
+          }
+          key.fillRange(0, key.length, 0);
+          extra['g'] = rows.map((r) => r.toJson()).toList();
+          extra['ke'] = [sealed.envelopeFor(peer)!.toJson()];
+        }
+        if (n == 2) {
+          final corrupt = jsonDecode(jsonEncode(extra)) as Map;
+          corrupt['g'][1]['sig'] = base64Encode(Uint8List(64));
+          await messaging.sendGroupSnapshot(
+            peer,
+            gid.hex,
+            jsonEncode({
+              'm': manifest.toJson(),
+              'c': controls.map((r) => r.toJson()).toList(),
+              ...corrupt,
+            }),
+          );
+          await until(
+            'invalid channel chain rejected',
+            () => File('${target.path}.checked').exists(),
+          );
+        }
         await messaging.sendGroupSnapshot(
           peer,
           gid.hex,
           jsonEncode({
             'm': manifest.toJson(),
-            'c': [control.toJson()],
+            'c': controls.map((r) => r.toJson()).toList(),
             'g': [],
+            ...extra,
           }),
         );
       }

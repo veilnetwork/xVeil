@@ -17,7 +17,7 @@ use veil_proto::{
 
 #[derive(Default)]
 pub struct Contact {
-    document: Option<IdentityDocument>,
+    pub(crate) document: Option<IdentityDocument>,
     registry: Option<InstanceRegistry>,
     keys: Vec<VerifiedMlkemCert>,
     pub storage_anchor: [u8; 16],
