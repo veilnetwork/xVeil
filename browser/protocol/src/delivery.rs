@@ -1,4 +1,4 @@
-//! Single-device xVeil inbox. Only route frames for the currently verified peer.
+//! Per-device xVeil inbox. Only route frames for the currently verified peer.
 use crate::contacts::Contact;
 use std::sync::Arc;
 use veil_e2e::ratchet::{self, PeerDeviceKeys, PeerRatchetKeys, RatchetIdentity, RatchetStore};
@@ -57,49 +57,53 @@ impl Direct {
         data: &[u8],
         now: u64,
         hop: [u8; 32],
-    ) -> Option<Vec<u8>> {
+    ) -> Option<Vec<Vec<u8>>> {
         if !(self.start..self.end).contains(&now) || !(1..=6144).contains(&data.len()) {
             return None;
         }
-        let (node, key) = contact.single(now)?;
+        let (node, keys) = contact.devices(now)?;
         if target != node || node == self.me.local_node_id {
             return None;
         }
-        // Use the certified device for routing, as in native ordinary delivery.
-        // The ratchet and app addresses still belong to the sovereign identity.
-        let recipient = Recipient::specific(key.device_id?, key.instance_id);
-        let mut content_id = [0; 32];
-        getrandom::getrandom(&mut content_id).ok()?;
-        let peer = PeerRatchetKeys {
-            node_id: &node,
-            instance_id: &key.instance_id,
-            mlkem_ek: &key.mlkem_pubkey,
-            ratchet_pk: &key.ratchet_x25519_pubkey,
-            authorized_until_unix: key.valid_until_unix,
-        };
-        let (payload, _) = ratchet::seal(&self.store, &self.me, peer, data, now).ok()?;
-        Some(
-            ForwardPayload {
-                next_hop_node_id: hop,
-                envelope: DeliveryEnvelope {
-                    recipient,
-                    sender_node_id: self.me.local_node_id,
-                    src_app_id: inbox(&self.me.local_node_id),
-                    app_id: inbox(&node),
-                    endpoint_id: 0,
-                    content_id,
-                    created_at: now,
-                    ttl_secs: 30,
-                    payload,
-                    trace_id: 0,
-                    require_ack: false,
-                },
-                relay_hops: 0,
-                delivery_attempt: None,
-                traffic_class: None,
-            }
-            .encode(),
-        )
+        keys.iter()
+            .map(|key| {
+                // Use the certified device for routing, as in native ordinary delivery.
+                // The ratchet and app addresses still belong to the sovereign identity.
+                let recipient = Recipient::specific(key.device_id?, key.instance_id);
+                let mut content_id = [0; 32];
+                getrandom::getrandom(&mut content_id).ok()?;
+                let peer = PeerRatchetKeys {
+                    node_id: &node,
+                    instance_id: &key.instance_id,
+                    mlkem_ek: &key.mlkem_pubkey,
+                    ratchet_pk: &key.ratchet_x25519_pubkey,
+                    authorized_until_unix: key.valid_until_unix,
+                };
+                let (payload, _) = ratchet::seal(&self.store, &self.me, peer, data, now).ok()?;
+                Some(
+                    ForwardPayload {
+                        next_hop_node_id: hop,
+                        envelope: DeliveryEnvelope {
+                            recipient,
+                            sender_node_id: self.me.local_node_id,
+                            src_app_id: inbox(&self.me.local_node_id),
+                            app_id: inbox(&node),
+                            endpoint_id: 0,
+                            content_id,
+                            created_at: now,
+                            ttl_secs: 30,
+                            payload,
+                            trace_id: 0,
+                            require_ack: false,
+                        },
+                        relay_hops: 0,
+                        delivery_attempt: None,
+                        traffic_class: None,
+                    }
+                    .encode(),
+                )
+            })
+            .collect()
     }
 
     pub fn pending(&self, body: &[u8], now: u64, fragments: &mut Fragments) -> Option<Pending> {
@@ -143,7 +147,7 @@ impl Direct {
     }
 
     pub fn receive(&self, contact: &Contact, pending: Pending, now: u64) -> Option<Vec<u8>> {
-        let (node, key) = contact.single(now)?;
+        let (node, keys) = contact.devices(now)?;
         if pending.sender != node
             || !(self.start..self.end).contains(&now)
             || pending.expires <= web_time::Instant::now()
@@ -152,12 +156,14 @@ impl Direct {
         }
 
         let mut devices = PeerDeviceKeys::default();
-        devices.remember_verified_device(
-            key.instance_id,
-            key.ratchet_x25519_pubkey,
-            key.valid_from_unix..=key.valid_until_unix,
-            key.device_id,
-        );
+        for key in keys {
+            devices.remember_verified_device(
+                key.instance_id,
+                key.ratchet_x25519_pubkey,
+                key.valid_from_unix..=key.valid_until_unix,
+                key.device_id,
+            );
+        }
         let opened = ratchet::open(
             &self.store,
             &self.me,
@@ -168,7 +174,9 @@ impl Direct {
         )
         .ok()?;
         (opened.authenticated
-            && opened.sender_device_id == key.device_id
+            && keys
+                .iter()
+                .any(|key| opened.sender_device_id == key.device_id)
             && (1..=6144).contains(&opened.plaintext.len()))
         .then_some(opened.plaintext)
     }

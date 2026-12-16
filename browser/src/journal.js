@@ -1,7 +1,56 @@
-// One encrypted checkpoint per device pair. Compare the previous ciphertext
+// One encrypted checkpoint per chat. Compare the previous ciphertext
 // within the same read/write transaction, so two open tabs cannot both send
 // using the same persisted chain position.
+// A new chat uses the peer identity, independent of registry order. For an
+// old chat retain its original AAD and encrypted files without copying them.
+// The encrypted pointer remains usable after a device leaves the registry.
+async function selectArchive(db, probe, now, credential) {
+  const zero = "0".repeat(64);
+  probe.use_archive_anchor(zero);
+  const stable = probe.history_slot(now());
+  const pointer = "anchor." + stable;
+  const candidates = new Map();
+  for (const id of new Set(probe.legacy_devices().split(",").filter(Boolean))) {
+    probe.use_archive_anchor(id);
+    candidates.set(probe.history_slot(now()), id);
+  }
+  probe.use_archive_anchor(zero);
+  candidates.delete(stable);
+  const anchor = await new Promise((resolve, reject) => {
+    const tx = db.transaction("vault", "readwrite");
+    const store = tx.objectStore("vault");
+    const saved = store.get(pointer);
+    const current = store.getKey("chat." + stable);
+    let chosen = zero;
+    current.onsuccess = () => {
+      if (saved.result !== undefined) {
+        if (!(saved.result instanceof Uint8Array) || current.result !== undefined)
+          return tx.abort();
+        chosen = credential.open_peer(saved.result, pointer);
+        if (!chosen) return tx.abort();
+      } else if (current.result === undefined) {
+        for (const [hash, id] of candidates) {
+          const req = store.getKey("chat." + hash);
+          req.onsuccess = () => {
+            if (req.result === undefined) return;
+            if (chosen !== zero) return tx.abort();
+            chosen = id;
+            const bytes = credential.seal_peer(id, pointer);
+            if (!bytes) return tx.abort();
+            store.add(bytes, pointer);
+          };
+        }
+      }
+    };
+    tx.oncomplete = () => resolve(chosen);
+    tx.onabort = () => reject(Error("archive"));
+  });
+  probe.use_archive_anchor(anchor);
+  return anchor !== zero;
+}
+
 export async function journal(db, probe, now, credential, peer) {
+  const legacy = await selectArchive(db, probe, now, credential);
   const slot = "chat." + probe.history_slot(now());
   const index = "peer." + slot.slice(5);
   // Use two AAD domains for the same fixed-size peer record. Legacy
@@ -23,6 +72,7 @@ export async function journal(db, probe, now, credential, peer) {
       tx.onabort = () => reject(Error("read"));
     },
   );
+  if (legacy && record === undefined) throw Error("missing archive");
   const fileSlot = id => "file."+slot.slice(5)+"."+id;
   let current = record;
   const files = new Map();

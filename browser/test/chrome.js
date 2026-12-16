@@ -186,6 +186,7 @@ try {
     });
     const handles = await Promise.all([open(),open()]);
     const fake = {
+      use_archive_anchor:()=>{}, legacy_devices:()=>"",
       history_slot:()=>"pair", seal_peer:()=>new Uint8Array(72),
       checkpoint:s=>new TextEncoder().encode(s),
       resume_history:b=>new TextDecoder().decode(b),
@@ -195,6 +196,22 @@ try {
       const pair = await Promise.all(handles.map(db=>journal(db,fake,()=>0,fake,"peer")));
       const attempts=await Promise.allSettled(pair.map((j,i)=>j.commit(String(n+i))));
       results.push(attempts.map(a=>a.status).sort());
+    }
+    const first="1".repeat(64), second="2".repeat(64);
+    let anchor, devices=[second,first];
+    const moved={...fake,
+      legacy_devices:()=>devices.join(","),
+      history_slot:()=>anchor,
+      use_archive_anchor:id=>{anchor=id;},
+      open_peer:b=>new TextDecoder().decode(b),
+      seal_peer:id=>new TextEncoder().encode(id),
+    };
+    const db=handles[0];
+    db.transaction("vault","readwrite").objectStore("vault").put(fake.checkpoint("42"),"chat."+first);
+    for(const list of [[second,first],[second]]) {
+      devices=list;
+      const j=await journal(db,moved,()=>0,moved,"peer");
+      if(j.saved!==42 || anchor!==first) throw Error("lost legacy archive");
     }
     handles.forEach(db=>db.close());
     return results;

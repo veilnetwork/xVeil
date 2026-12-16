@@ -204,6 +204,13 @@ impl Probe {
                 if self.verified.len() >= 8 {
                     return Some("capacity".into());
                 }
+                // Reload only chains authorized by the new registry.
+                if let Some(auth) = &self.delegation {
+                    let store = &auth.direct.store;
+                    for key in store.keys().into_iter().filter(|k| k.peer_node_id == node) {
+                        store.forget(&key);
+                    }
+                }
                 self.verified
                     .insert(node, std::mem::take(&mut self.candidate));
                 self.selected = Some(node);
@@ -250,14 +257,19 @@ impl Probe {
             && self.delegation.is_some()
             && self
                 .current_contact()
-                .and_then(|c| c.single(now))
+                .and_then(|c| c.devices(now))
                 .is_some_and(|(node, _)| {
                     self.delegation
                         .as_ref()
                         .is_some_and(|auth| node != auth.proof.node_id)
                 })
     }
-    pub fn send_direct(&mut self, target: &str, data: &[u8], now: u64) -> Result<Vec<u8>, JsError> {
+    pub fn send_direct(
+        &mut self,
+        target: &str,
+        data: &[u8],
+        now: u64,
+    ) -> Result<js_sys::Array, JsError> {
         if !self.confirmed() {
             return Err(invalid());
         }
@@ -282,7 +294,12 @@ impl Probe {
             veil_proto::family::DeliveryMsg::Forward as u16,
         );
         h.set_priority(veil_proto::priority::INTERACTIVE);
-        self.seal(h, &body)
+        let frames = js_sys::Array::new();
+        for packet in body {
+            let frame = self.seal(h.clone(), &packet)?;
+            frames.push(&js_sys::Uint8Array::from(frame.as_slice()));
+        }
+        Ok(frames)
     }
     pub fn pending_senders(&mut self) -> String {
         let now = web_time::Instant::now();
@@ -296,7 +313,7 @@ impl Probe {
             .join(",")
     }
     pub fn take_direct(&mut self, now: u64) -> Option<Vec<u8>> {
-        let (node, _) = self.current_contact()?.single(now)?;
+        let (node, _) = self.current_contact()?.devices(now)?;
         let contact = self.verified.get(&node)?;
         let auth = self.delegation.as_ref()?;
         while let Some(pos) = self.inbox.iter().position(|p| p.sender == node) {
@@ -652,7 +669,7 @@ pub(crate) fn verify(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), JsError> {
     key.verify_strict(msg, &sig).map_err(|_| invalid())
 }
 
-// A record is scoped to one pair of devices. The history and ratchet advance
+// A record is scoped to a local device and a remote identity. The history and ratchet advance
 // together. Only authenticated ciphertext crosses the storage boundary.
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
@@ -665,16 +682,19 @@ const MAX_RECORD: usize = 8 * 1024 * 1024;
 impl Probe {
     fn storage(&self, now: u64) -> Result<(ConversationKey, Zeroizing<[u8; 32]>), JsError> {
         let auth = self.delegation.as_ref().ok_or_else(invalid)?;
-        let (node, peer) = self
+        let (node, _) = self
             .current_contact()
-            .and_then(|c| c.single(now))
+            .and_then(|c| c.devices(now))
             .ok_or_else(invalid)?;
         let key = ConversationKey {
             local_instance_id: auth.proof.device_id[..16]
                 .try_into()
                 .map_err(|_| invalid())?,
             peer_node_id: node,
-            peer_instance_id: peer.instance_id,
+            peer_instance_id: self
+                .current_contact()
+                .map(|c| c.storage_anchor)
+                .ok_or_else(invalid)?,
         };
         let local = Zeroizing::new(blake3::derive_key(
             "xveil/browser/conversation/v1",
@@ -691,6 +711,27 @@ impl Probe {
         Ok(blake3::keyed_hash(&secret, &key.storage_key())
             .to_hex()
             .to_string())
+    }
+
+    // Older builds stored a dialogue under the remote device. This
+    // affects local encryption only, never the list of authorized recipients.
+    pub fn legacy_devices(&self) -> String {
+        self.current_contact()
+            .into_iter()
+            .flat_map(|c| c.legacy_devices())
+            .map(|id| blake3::Hash::from_bytes(id).to_hex().to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn use_archive_anchor(&mut self, device: &str) -> Result<(), JsError> {
+        let id = blake3::Hash::from_hex(device).map_err(|_| invalid())?;
+        let contact = self
+            .verified
+            .get_mut(&self.selected.ok_or_else(invalid)?)
+            .ok_or_else(invalid)?;
+        contact.storage_anchor.copy_from_slice(&id.as_bytes()[..16]);
+        Ok(())
     }
 
     // File keys are isolated from the ratchet checkpoint, other conversations
@@ -737,14 +778,13 @@ impl Probe {
     pub fn checkpoint(&self, history: String, now: u64) -> Result<Vec<u8>, JsError> {
         let history = Zeroizing::new(history);
         let (key, secret) = self.storage(now)?;
-        let state = self
-            .delegation
-            .as_ref()
+        let store = &self.delegation.as_ref().ok_or_else(invalid)?.direct.store;
+        let peers = self
+            .current_contact()
+            .and_then(|c| c.devices(now))
             .ok_or_else(invalid)?
-            .direct
-            .store
-            .export(&key)
-            .ok_or_else(invalid)?;
+            .1;
+        let state = export_states(store, key, peers).ok_or_else(invalid)?;
         if history.len() > MAX_HISTORY || history.len() + state.len() + 44 > MAX_RECORD {
             return Err(invalid());
         }
@@ -792,13 +832,81 @@ impl Probe {
             .filter(|s| s.len() <= MAX_HISTORY)
             .ok_or_else(invalid)?;
         let text = std::str::from_utf8(history).map_err(|_| invalid())?;
-        self.delegation
-            .as_ref()
+        let store = &self.delegation.as_ref().ok_or_else(invalid)?.direct.store;
+        let peers = self
+            .current_contact()
+            .and_then(|c| c.devices(now))
             .ok_or_else(invalid)?
-            .direct
-            .store
-            .import(&key, &data[4..end], now)
-            .map_err(|_| invalid())?;
+            .1;
+        import_states(store, key, peers, &data[4..end], now).ok_or_else(invalid)?;
         Ok(text.to_owned())
     }
 }
+
+// One CAS-protected record per chat, including each independent device chain.
+// The first version stored a single unframed entry for the original device.
+const MULTI: &[u8] = b"XVRS2";
+fn export_states(
+    store: &veil_e2e::ratchet::RatchetStore,
+    base: ConversationKey,
+    devices: &[veil_identity::mlkem_fanout::VerifiedMlkemCert],
+) -> Option<Zeroizing<Vec<u8>>> {
+    let mut out = Zeroizing::new(MULTI.to_vec());
+    for peer in devices {
+        let key = ConversationKey {
+            peer_instance_id: peer.instance_id,
+            ..base
+        };
+        if let Some(state) = store.export(&key) {
+            if state.len() + 20 + out.len() > MAX_RECORD {
+                return None;
+            }
+            out.extend_from_slice(&peer.instance_id);
+            out.extend_from_slice(&(state.len() as u32).to_be_bytes());
+            out.extend_from_slice(&state);
+        }
+    }
+    (out.len() > MULTI.len()).then_some(out)
+}
+
+fn import_states(
+    store: &veil_e2e::ratchet::RatchetStore,
+    base: ConversationKey,
+    devices: &[veil_identity::mlkem_fanout::VerifiedMlkemCert],
+    bytes: &[u8],
+    now: u64,
+) -> Option<()> {
+    let mut states = std::collections::BTreeMap::new();
+    if let Some(mut buf) = bytes.strip_prefix(MULTI) {
+        while !buf.is_empty() {
+            if states.len() >= veil_identity::mlkem_fanout::MAX_FANOUT_CERTS {
+                return None;
+            }
+            let id: [u8; 16] = buf.get(..16)?.try_into().ok()?;
+            let len = u32::from_be_bytes(buf.get(16..20)?.try_into().ok()?) as usize;
+            let (entry, rest) = buf.get(20..)?.split_at_checked(len)?;
+            if entry.is_empty() || states.insert(id, entry).is_some() {
+                return None;
+            }
+            buf = rest;
+        }
+    } else {
+        states.insert(base.peer_instance_id, bytes);
+    }
+    if states.is_empty() {
+        return None;
+    }
+    for peer in devices {
+        let key = ConversationKey {
+            peer_instance_id: peer.instance_id,
+            ..base
+        };
+        if let Some(entry) = states.get(&peer.instance_id) {
+            store.import(&key, entry, now).ok()?;
+        }
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests;

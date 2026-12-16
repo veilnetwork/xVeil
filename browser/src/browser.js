@@ -74,7 +74,13 @@ async function open(url, pin, session) {
         pumpTimer=undefined;
         for(const [id,d] of dialogs){
           if(closed) return;
-          if(!d.chat.active() || !probe.select_contact(id,now())) continue;
+          if (!d.chat.active()) continue;
+          if (!probe.select_contact(id,now())) {
+            dialogs.delete(id);
+            probe.forget_contact(id);
+            if (id === targetId) session.notify("lookup:expired");
+            continue;
+          }
           if(await d.chat.pump()) await flush(id,d);
         }
         schedulePump();
@@ -113,8 +119,9 @@ async function open(url, pin, session) {
           !(bytes instanceof Uint8Array) || bytes.length > 6144 ||
           ws.bufferedAmount > 65536) return false;
       try {
-        frames.push(probe.send_direct(target, bytes, now()));
+        frames.push(...probe.send_direct(target, bytes, now()));
       } catch {
+        stop();
         return false;
       }
       return true;

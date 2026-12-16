@@ -20,6 +20,7 @@ pub struct Contact {
     document: Option<IdentityDocument>,
     registry: Option<InstanceRegistry>,
     keys: Vec<VerifiedMlkemCert>,
+    pub storage_anchor: [u8; 16],
 }
 
 pub enum Progress {
@@ -89,7 +90,11 @@ impl Contact {
                     .identity_keys
                     .get(entry.bound_identity_key_idx as usize)
                     .ok_or("registry")?;
-                if key.device_id[..16] != entry.instance_id
+                if doc
+                    .revoked_devices
+                    .iter()
+                    .any(|r| r.device_id == key.device_id)
+                    || key.device_id[..16] != entry.instance_id
                     || reg.instances[..i]
                         .iter()
                         .any(|other| other.instance_id == entry.instance_id)
@@ -181,18 +186,39 @@ pub fn records(
 }
 
 impl Contact {
-    pub fn single(&self, now: u64) -> Option<([u8; 32], &VerifiedMlkemCert)> {
+    // A Contact is immutable after all signatures have been verified in accept.
+    // Recheck the time bounds on every use, including inactive sibling keys.
+    pub fn devices(&self, now: u64) -> Option<([u8; 32], &[VerifiedMlkemCert])> {
         let doc = self.document.as_ref()?;
-        let [key] = self.keys.as_slice() else {
-            return None;
-        };
-        if self.registry.as_ref()?.instances.len() != 1
-            || !(key.valid_from_unix..key.valid_until_unix).contains(&now)
-            || key.device_id? != verify_identity_document(doc, now).ok()?.active_device_id
+        let registry = self.registry.as_ref()?;
+        if self.keys.is_empty()
+            || registry.instances.len() != self.keys.len()
+            || !(doc.issued_at_unix..doc.valid_until_unix).contains(&now)
         {
             return None;
         }
-        Some((doc.node_id, key))
+        for (entry, cert) in registry.instances.iter().zip(&self.keys) {
+            let device = doc
+                .identity_keys
+                .get(entry.bound_identity_key_idx as usize)?;
+            if !(device.valid_from_unix..device.valid_until_unix).contains(&now)
+                || !(cert.valid_from_unix..cert.valid_until_unix).contains(&now)
+                || cert.device_id != Some(device.device_id)
+                || cert.instance_id != entry.instance_id
+            {
+                return None;
+            }
+        }
+        Some((doc.node_id, &self.keys))
+    }
+
+    pub fn legacy_devices(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
+        self.document.iter().flat_map(|doc| {
+            doc.identity_keys
+                .iter()
+                .map(|k| k.device_id)
+                .chain(doc.revoked_devices.iter().map(|k| k.device_id))
+        })
     }
 }
 

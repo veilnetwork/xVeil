@@ -1,0 +1,173 @@
+use super::*;
+use crate::{
+    contacts::{Contact, Progress, records},
+    delivery::{Direct, Fragments},
+};
+use veil_proto::{
+    instance_registry::{INSTANCE_REGISTRY_SIG_CONTEXT, InstanceRegistry},
+    mlkem_cert::MlKemKeyCert,
+};
+const NOW: u64 = 1_800_000_000;
+
+fn family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>) {
+    let master = SigningKey::from_bytes(&[root; 32]);
+    let pk = master.verifying_key().to_bytes();
+    let node = compute_node_id(&pk);
+    let mut doc = IdentityDocument {
+        node_id: node,
+        master_algo: ALGO_ED25519,
+        master_pubkey: pk.to_vec(),
+        issued_at_unix: NOW,
+        valid_until_unix: NOW + 3600,
+        sig_key_idx: 0,
+        identity_keys: vec![],
+        revoked_devices: vec![],
+        document_sig: vec![],
+    };
+    let mut members = vec![];
+    let mut certs = vec![];
+    let mut reg: Option<InstanceRegistry> = None;
+    for (i, id) in ids.iter().enumerate() {
+        let sk = SigningKey::from_bytes(&[*id; 32]);
+        let public = sk.verifying_key().to_bytes();
+        let device = compute_node_id(&public);
+        let proof = IdentityProof {
+            node_id: node,
+            master_algo: ALGO_ED25519,
+            master_pubkey: pk.to_vec(),
+            identity_algo: ALGO_ED25519,
+            identity_pubkey: public.to_vec(),
+            device_id: device,
+            key_valid_from_unix: NOW,
+            key_valid_until_unix: NOW + 3600,
+            master_sig: master
+                .sign(&certify_message(
+                    &node,
+                    ALGO_ED25519,
+                    &public,
+                    &device,
+                    NOW,
+                    NOW + 3600,
+                ))
+                .to_bytes()
+                .to_vec(),
+            proof_valid_until_unix: 0,
+            freshness_hour: 0,
+            ephemeral_x25519_pk: [0; 32],
+            ephemeral_sig: vec![],
+        };
+        members.push(Direct::new(&proof, &sk).unwrap());
+        doc.identity_keys.push(IdentityKey {
+            algo: ALGO_ED25519,
+            pubkey: public.to_vec(),
+            device_id: device,
+            valid_from_unix: NOW,
+            valid_until_unix: NOW + 3600,
+            master_sig: proof.master_sig,
+        });
+        let mut one = doc.clone();
+        one.identity_keys = vec![doc.identity_keys[i].clone()];
+        let values = records(&one, &sk).unwrap();
+        let mut entry = InstanceRegistry::decode(&values[1].1).unwrap();
+        let mut cert = MlKemKeyCert::decode(&values[2].1).unwrap();
+        if let Some(reg) = reg.as_mut() {
+            entry.instances[0].bound_identity_key_idx = i as u16;
+            reg.instances.push(entry.instances.remove(0));
+            cert.signing_identity_key_idx = i as u16;
+            cert.sig = sk.sign(&cert.signing_message()).to_bytes().to_vec();
+        } else {
+            reg = Some(entry);
+        }
+        certs.push(cert.encode());
+    }
+    let signer = SigningKey::from_bytes(&[ids[0]; 32]);
+    let mut reg = reg.unwrap();
+    let mut msg = INSTANCE_REGISTRY_SIG_CONTEXT.to_vec();
+    msg.extend(reg.canonical_signing_bytes());
+    reg.sig = signer.sign(&msg).to_bytes().to_vec();
+    let mut msg = DOC_SIG_CONTEXT.to_vec();
+    msg.extend(doc.canonical_signing_bytes());
+    doc.document_sig = signer.sign(&msg).to_bytes().to_vec();
+    let mut contact = Contact::default();
+    for (idx, bytes) in [doc.encode(), reg.encode()]
+        .into_iter()
+        .chain(certs)
+        .enumerate()
+    {
+        let body = FindValueResponse::Value(bytes).encode();
+        let progress = contact.accept(node, &body, NOW).unwrap();
+        assert_eq!(matches!(progress, Progress::Ready(_)), idx == ids.len() + 1);
+        if idx < ids.len() + 1 {
+            assert!(contact.devices(NOW).is_none());
+        }
+    }
+    (contact, members)
+}
+
+fn decrypt(receiver: &Direct, sender: &Contact, packet: &[u8]) -> Option<Vec<u8>> {
+    let pending = receiver.pending(packet, NOW, &mut Fragments::default())?;
+    receiver.receive(sender, pending, NOW)
+}
+
+#[test]
+fn one_dialog_two_authenticated_device_chains_survive_restart() {
+    let (alice, a) = family(1, &[2]);
+    let (bob, b) = family(3, &[4, 5]);
+    let (node, devices) = bob.devices(NOW).unwrap();
+    let local = alice.devices(NOW).unwrap();
+    let key = ConversationKey {
+        local_instance_id: local.1[0].instance_id,
+        peer_node_id: node,
+        peer_instance_id: devices[0].instance_id,
+    };
+    let frames = a[0].send(&bob, node, b"hi", NOW, [9; 32]).unwrap();
+    assert_eq!(frames.len(), 2);
+    assert!(decrypt(&b[0], &alice, &frames[1]).is_none());
+    let mut replies = vec![];
+    for (n, device) in b.iter().enumerate() {
+        assert_eq!(decrypt(device, &alice, &frames[n]).unwrap(), b"hi");
+        replies.push(
+            device
+                .send(&alice, local.0, &[n as u8], NOW, [9; 32])
+                .unwrap()
+                .remove(0),
+        );
+    }
+    let saved = export_states(&a[0].store, key, devices).unwrap();
+    let (_, fresh) = family(1, &[2]);
+    import_states(&fresh[0].store, key, devices, &saved, NOW).unwrap();
+    for n in [1, 0] {
+        assert_eq!(decrypt(&fresh[0], &bob, &replies[n]).unwrap(), [n as u8]);
+        assert!(decrypt(&fresh[0], &bob, &replies[n]).is_none());
+    }
+    assert!(
+        fresh[0]
+            .send(&bob, node, b"late", NOW + 3600, [9; 32])
+            .is_none()
+    );
+    let (remaining, _) = family(3, &[4]);
+    let (_, restored) = family(1, &[2]);
+    import_states(
+        &restored[0].store,
+        key,
+        remaining.devices(NOW).unwrap().1,
+        &saved,
+        NOW,
+    )
+    .unwrap();
+    assert!(
+        restored[0]
+            .store
+            .export(&ConversationKey {
+                peer_instance_id: devices[1].instance_id,
+                ..key
+            })
+            .is_none()
+    );
+    assert!(decrypt(&restored[0], &remaining, &replies[1]).is_none());
+    assert_eq!(decrypt(&restored[0], &remaining, &replies[0]).unwrap(), [0]);
+    let legacy = a[0].store.export(&key).unwrap();
+    let (_, old) = family(1, &[2]);
+    import_states(&old[0].store, key, devices, &legacy, NOW).unwrap();
+    assert_eq!(decrypt(&old[0], &bob, &replies[0]).unwrap(), [0]);
+}
