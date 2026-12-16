@@ -101,18 +101,39 @@ export function signedChannels(m,c,authorized) {
 
 // Called only inside the serialized, authenticated dialog queue. Unwrap the
 // epoch in the worker, then discard it. Only ciphertext enters the journal.
-export async function readChannel({m,c,g,ke},me,authorized,open) {
-  if(!globalThis.xveilRead || !open || !g?.length) return;
+export async function readChannel({m,c,g,ke,own=[]},me,authorized,open,signer,draft) {
+  if(!globalThis.xveilRead || !open || !Array.isArray(g)) return;
   try {
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>
       pk.length===32 && sig.length===64 && authorized(m.owner,pk) &&
       ed25519.verify(sig,msg,pk,{zip215:false});
-    const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,me}),blob=>{
+    globalThis.xveilVerifyOwn=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
+      pk.every((b,i)=>signer.pk[i]===b) && ed25519.verify(sig,msg,pk,{zip215:false});
+    globalThis.xveilSignRow=data=>signer.sign(data);
+    const pk=signer && btoa(String.fromCharCode(...signer.pk));
+    const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,me,own,pk,draft}),blob=>{
       const raw=open(blob);
       if(!raw) throw Error("epoch");
       return raw;
     });
     if(result) return JSON.parse(result);
   } catch { return; }
-  finally { delete globalThis.xveilVerifyEntry; }
+  finally {
+    delete globalThis.xveilVerifyEntry;
+    delete globalThis.xveilVerifyOwn;
+    delete globalThis.xveilSignRow;
+  }
+}
+
+export function groupFrames(bundle,peer){
+  const b=JSON.stringify(bundle), payload=utf8ToBytes(b), id=bundle.m.gid;
+  const sum=sha256.create().update(utf8ToBytes("xveil.replication.group-snapshot.v1\0"+id+"\0")).update(payload).digest();
+  const tid="grp:"+id+":"+bytesToHex(sum)+":"+peer;
+  const n=Math.ceil(payload.length/chunkSize);
+  if(n>maxParts) throw Error("snapshot size");
+  if(n===1) return [{t:24,b,fid:tid}];
+  return Array.from({length:n},(_,i)=>{
+    const d=btoa(String.fromCharCode(...payload.subarray(i*chunkSize,(i+1)*chunkSize)));
+    return {t:25,b:JSON.stringify({tid,i,n,d}),fid:"grpc:"+tid+":"+i};
+  });
 }

@@ -481,6 +481,18 @@ try {
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(r=>r.messages?.[1]?.body==="Второе")),null,{timeout:10000});
     console.log("Reopened signed channel profiles after rechecking contact");
+    for(const body of ["Ответ из Chrome","Ещё один"]){
+      const gid=await page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.write).gid);
+      await send("channel",JSON.stringify({gid,body}));
+      await page.waitForFunction(body=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).some(s=>s.messages.some(m=>m.mine && m.body===body)),body,{timeout:8000});
+      await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
+      await page.waitForFunction(body=>globalThis.events.some(e=>e.startsWith("chat:spaces:") && JSON.parse(e.slice(12)).some(s=>s.messages.some(m=>m.mine && m.body===body))),body,{timeout:8000});
+    }
+    console.log("Signed and reopened two channel replies");
+    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(s=>s.messages.length===5 && s.messages.filter(m=>m.mine).length===2 &&
+        s.messages.some(m=>!m.mine && m.body==="Принято"))),null,{timeout:16000});
+    console.log("Merged native return snapshot without duplicating local channel replies");
     const sibling=await browser.newPage({ignoreHTTPSErrors:true});
     await sibling.goto(page.url());
     await sibling.waitForSelector("flutter-view",{state:"attached"});

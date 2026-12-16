@@ -1,3 +1,4 @@
+import 'package:xveil/state/group_service.dart';
 import 'package:xveil/state/group_epoch_service.dart';
 import 'package:xveil/domain/group_message.dart';
 import 'package:xveil/domain/group_payload.dart';
@@ -219,6 +220,26 @@ void main() {
         Uint8List.fromList([1]),
         lib: DynamicLibrary.open(path),
       ).publicKey;
+      final groups = GroupService(
+        storage,
+        NativeGroupSigner(
+          identityToml: identity,
+          selfId: id,
+          selfPubKey: genesis,
+          lib: DynamicLibrary.open(path),
+        ),
+        epochService: GroupEpochService(transport.mailboxCrypto()),
+      );
+      addTearDown(groups.dispose);
+      final ownerDoc = await stack.refreshSovereignDocument(storage);
+      addTearDown(
+        registerIdentityDocumentLookup(
+          (who) => who == id ? ownerDoc : groups.peerDocument(who),
+        ),
+      );
+      messaging.onGroupEntry = (sender, json) =>
+          groups.receiveGroupFrame(sender, json, fromStranger: false);
+      late NodeId replyId;
       for (final n in [1, 2]) {
         final gid = NodeId(Uint8List(32)..fillRange(0, 32, n));
         final manifest = signSpaceGenesisManifest(
@@ -339,6 +360,21 @@ void main() {
           key.fillRange(0, key.length, 0);
           extra['g'] = rows.map((r) => r.toJson()).toList();
           extra['ke'] = [sealed.envelopeFor(peer)!.toJson()];
+          replyId = gid;
+          expect(
+            await groups.ingestSnapshot(
+              jsonEncode({
+                'm': manifest.toJson(),
+                'c': controls.map((r) => r.toJson()).toList(),
+                ...extra,
+                'ke': [
+                  sealed.envelopeFor(id)!.toJson(),
+                  sealed.envelopeFor(peer)!.toJson(),
+                ],
+              }),
+            ),
+            isTrue,
+          );
         }
         if (n == 2) {
           final corrupt = jsonDecode(jsonEncode(extra)) as Map;
@@ -369,6 +405,34 @@ void main() {
         );
       }
       await File('${target.path}.complete').writeAsString('ok');
+      await until(
+        'browser channel reply',
+        () async =>
+            (await groups.messagesOf(
+                  replyId,
+                  channelId: defaultSpaceChannelId(replyId),
+                ))
+                .where((msg) => msg.author == peer)
+                .map((msg) => msg.body)
+                .join(',') ==
+            'Ответ из Chrome,Ещё один',
+      );
+      expect(
+        await groups.postMessage(
+          replyId,
+          'Принято',
+          channelId: defaultSpaceChannelId(replyId),
+          broadcast: false,
+        ),
+        isTrue,
+      );
+      final updated = groups.snapshotJson(
+        (await groups.load(replyId))!,
+        recipient: peer,
+      );
+      expect(jsonDecode(updated)['g'], hasLength(5));
+      expect(jsonDecode(updated)['ke'], isNull);
+      await messaging.sendGroupSnapshot(peer, replyId.hex, updated);
       final request = File('${target.path}.request');
       await until('device link request', () async => request.exists());
       final device = DeviceLinkInvite.parse(await request.readAsString());

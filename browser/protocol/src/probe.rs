@@ -151,27 +151,7 @@ impl Probe {
             // A linked browser cannot replace the family document or registry.
             vec![crate::contacts::certificate(doc, &self.signer, *idx).ok_or_else(invalid)?]
         } else {
-            let mut doc = IdentityDocument {
-                node_id: p.node_id,
-                master_algo: p.master_algo,
-                master_pubkey: p.master_pubkey.clone(),
-                issued_at_unix: p.key_valid_from_unix,
-                valid_until_unix: p.key_valid_until_unix,
-                sig_key_idx: 0,
-                identity_keys: vec![IdentityKey {
-                    algo: p.identity_algo,
-                    pubkey: p.identity_pubkey.clone(),
-                    device_id: p.device_id,
-                    valid_from_unix: p.key_valid_from_unix,
-                    valid_until_unix: p.key_valid_until_unix,
-                    master_sig: p.master_sig.clone(),
-                }],
-                revoked_devices: vec![],
-                document_sig: vec![],
-            };
-            let mut message = DOC_SIG_CONTEXT.to_vec();
-            message.extend(doc.canonical_signing_bytes());
-            doc.document_sig = self.signer.sign(&message).to_bytes().to_vec();
+            let doc = self.group_document_inner(now).ok_or_else(invalid)?;
             crate::contacts::records(&doc, &self.signer).ok_or_else(invalid)?
         };
         let mut nonce = [0; 4];
@@ -317,6 +297,77 @@ impl Probe {
     fn current_contact(&self) -> Option<&crate::contacts::Contact> {
         self.verified.get(&self.selected?)
     }
+    fn group_document_inner(&self, now: u64) -> Option<IdentityDocument> {
+        let auth = self.delegation.as_ref()?;
+        let p = &auth.proof;
+        if !(p.key_valid_from_unix..p.key_valid_until_unix).contains(&now) {
+            return None;
+        }
+        if auth.linked_since.is_some() {
+            let (doc, _) = auth.latest.as_ref()?;
+            return (now < doc.valid_until_unix).then(|| doc.clone());
+        }
+        let mut doc = IdentityDocument {
+            node_id: p.node_id,
+            master_algo: p.master_algo,
+            master_pubkey: p.master_pubkey.clone(),
+            issued_at_unix: p.key_valid_from_unix,
+            valid_until_unix: p.key_valid_until_unix,
+            sig_key_idx: 0,
+            identity_keys: vec![IdentityKey {
+                algo: p.identity_algo,
+                pubkey: p.identity_pubkey.clone(),
+                device_id: p.device_id,
+                valid_from_unix: p.key_valid_from_unix,
+                valid_until_unix: p.key_valid_until_unix,
+                master_sig: p.master_sig.clone(),
+            }],
+            revoked_devices: vec![],
+            document_sig: vec![],
+        };
+        let mut message = DOC_SIG_CONTEXT.to_vec();
+        message.extend(doc.canonical_signing_bytes());
+        doc.document_sig = self.signer.sign(&message).to_bytes().to_vec();
+        Some(doc)
+    }
+
+    pub fn channel_document(&self, now: u64) -> Option<Vec<u8>> {
+        if !self.direct_ready(now) {
+            return None;
+        }
+        Some(self.group_document_inner(now)?.encode())
+    }
+
+    pub fn channel_public_key(&self) -> Vec<u8> {
+        self.signer.verifying_key().as_bytes().to_vec()
+    }
+
+    // Only canonical encrypted GroupMessage v2 data from the worker.
+    // The device signer is also used for identity proofs and DHT records.
+    pub fn sign_channel_message(&self, data: &[u8], now: u64) -> Option<Vec<u8>> {
+        if !self.direct_ready(now) || data.len() > 4096 {
+            return None;
+        }
+        let doc = self.group_document_inner(now)?;
+        let text = std::str::from_utf8(data).ok()?;
+        let author = blake3::Hash::from(doc.node_id).to_hex();
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        let gid = value["gid"].as_str()?;
+        let channel = value["channel"].as_str()?;
+        blake3::Hash::from_hex(gid).ok()?;
+        blake3::Hash::from_hex(channel).ok()?;
+        let prefix =
+            format!(r#"{{"v":2,"gid":"{gid}","channel":"{channel}","author":"{author}","seq":"#);
+        if !text.starts_with(&prefix)
+            || value["author"] != author.as_str()
+            || !value["enc"]["ct"].is_string()
+            || value["epoch"].as_u64()? == 0
+        {
+            return None;
+        }
+        Some(self.signer.sign(data).to_bytes().to_vec())
+    }
+
     // Open only the native group-key endpoint. Do not expose a general
     // decapsulation interface or accept a document supplied by the envelope.
     pub fn open_group_key(&self, blob: &[u8], now: u64) -> Option<Vec<u8>> {

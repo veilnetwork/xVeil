@@ -1,4 +1,4 @@
-import { snapshots, spaceRoot, readChannel, signedChannels } from "./spaces.js";
+import { groupFrames, snapshots, spaceRoot, readChannel, signedChannels } from "./spaces.js";
 import { catalog } from "./media.js";
 import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
@@ -15,7 +15,7 @@ const validReaction = value => typeof value === "string" &&
   /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value) &&
   [...new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(value)].length === 1));
 
-export function conversation(peer, send, notify, saved = {}, history, recipient, authorized, open) {
+export function conversation(peer, send, notify, saved = {}, history, recipient, authorized, open, signer) {
   const {lines = [], seen: ids = [], pending: request, invitation: offer} = saved;
   let pending = request, invitation = offer, accepted = saved.accepted === true;
   const seen = new Set(ids);
@@ -23,29 +23,44 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   const snapshot=snapshots(recipient);
   const roots=[];
   const previews=new Map();
-  async function remember({m,c,g,ke}){
+  async function remember({m,c,g,ke},local=[]){
     const root=spaceRoot(m,peer,authorized);
     if(!root) return false;
     const existing=roots.find(entry=>entry.m.gid===root.gid);
     if(existing && (existing.m.msig!==root.msig || !Array.isArray(c) ||
        c.length<existing.c.length || existing.c.some((row,i)=>row.sig!==c[i]?.sig))) return false;
     if(!existing && roots.length>=16) return false;
-    const candidate={m:root,c:[]};
+    const candidate={m:root,c:[],own:existing?.own??local};
     const fits=()=>encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),candidate])).length<=24000;
     if(Array.isArray(c) && c.length<=64){
       candidate.c=c;
       if(!fits() || !signedChannels(root,c,authorized)) candidate.c=[];
     }
     if(!fits() || (existing && !candidate.c.length)) return false;
+    // A native follow-up may omit a key already delivered. The signed
+    // policy must match exactly. readChannel rechecks the inclusion proof.
+    if(ke===undefined && existing && candidate.c.length===existing.c.length) ke=existing.ke;
     let messages;
-    if(candidate.c.length && Array.isArray(g) && g.length && g.length<=32 && Array.isArray(ke) && ke.length===1){
+    if(candidate.c.length && Array.isArray(g) && g.length<=32 && Array.isArray(ke) && ke.length===1){
+      // An owner can echo our rows. Keep only the locally committed copy,
+      // never import a new chain for this author from a remote snapshot.
+      if(g.some(row=>row?.author===recipient && (!Number.isSafeInteger(row.seq) ||
+          !row.sig || candidate.own[row.seq]?.sig!==row.sig))) return false;
+      g=g.filter(row=>row?.author!==recipient);
       candidate.g=g;
       candidate.ke=ke;
-      if(fits()) messages=await readChannel({...candidate,ke:ke[0]},recipient,authorized,open);
+      if(fits()) messages=await readChannel({...candidate,ke:ke[0]},recipient,authorized,open,signer);
       if(!messages){delete candidate.g;delete candidate.ke;}
     }
+    if(candidate.own.length && !messages){
+      if(!existing || c.length===existing.c.length) return false;
+      // A newer signed policy supersedes prior write access even if the
+      // new epoch cannot be opened. Preserve our chain but hide the preview.
+      delete candidate.g;
+      delete candidate.ke;
+    }
     if(existing && existing.c.length===c.length &&
-       (!messages || messages.length<=(existing.g?.length??0) ||
+       (!messages || g.length<=(existing.g?.length??-1) ||
         existing.g?.some((row,i)=>row.sig!==g[i]?.sig))) return false;
     if(existing) roots[roots.indexOf(existing)]=candidate;
     else roots.push(candidate);
@@ -53,8 +68,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     return true;
   }
   function showRoots(){
-    if(roots.length) notify("chat:spaces:"+JSON.stringify(roots.map(({m,c})=>
-      ({gid:m.gid,name:m.name,desc:m.desc,channels:signedChannels(m,c,authorized)??[],messages:previews.get(m.gid)}))));
+    if(roots.length) notify("chat:spaces:"+JSON.stringify(roots.filter(e=>previews.has(e.m.gid)).map(({m,c})=>
+      ({gid:m.gid,name:m.name,desc:m.desc,channels:signedChannels(m,c,authorized)??[],messages:previews.get(m.gid)?.messages??[],write:signer?.canWrite ? previews.get(m.gid)?.write : undefined}))));
   }
   function write(frame) {
     const bytes = encoder.encode(JSON.stringify(frame));
@@ -110,10 +125,35 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen], ...(roots.length?{roots}:{})});
     },
     async present() {
-      if(accepted) for(const entry of saved.roots??[]) await remember(entry);
+      if(accepted && !roots.length) for(const entry of saved.roots??[]){
+        if(!await remember(entry,entry.own) && entry.own?.length) roots.push(entry);
+      }
       notify("chat:"+(accepted ? "ready" : invitation ? "invite" : pending ? "waiting" : "available"));
       if (lines.length) show();
       if (accepted) showRoots();
+    },
+    async reply(input){
+      if(!accepted || !signer?.canWrite) return false;
+      let request;
+      try {request=JSON.parse(input);} catch {return false;}
+      const entry=roots.find(e=>e.m.gid===request?.gid);
+      if(!entry?.ke || !previews.get(entry.m.gid)?.write || typeof request.body!=="string") return false;
+      const read=(own,draft)=>readChannel({...entry,ke:entry.ke[0],own},recipient,authorized,open,signer,draft);
+      const signed=await read(entry.own,request.body);
+      if(!signed?.row) return false;
+      const own=[...entry.own,signed.row];
+      if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?{...r,own}:r))).length>24000) return false;
+      const view=await read(own);
+      const doc=signer.document();
+      if(!view || !doc?.length) return false;
+      const docs={[recipient]:btoa(String.fromCharCode(...doc))};
+      for(const frame of groupFrames({m:entry.m,c:entry.c,g:own,docs},peer)){
+        if(!write(frame)) throw Error("incomplete channel send");
+      }
+      entry.own=own;
+      previews.set(entry.m.gid,view);
+      showRoots();
+      return true;
     },
     action(target, action, body) {
       if (target !== peer) return false;

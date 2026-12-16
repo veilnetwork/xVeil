@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { snapshots, spaceRoot } from "../src/spaces.js";
+import { groupFrames, snapshots, spaceRoot } from "../src/spaces.js";
 
 const owner="1".repeat(64),gid="2".repeat(64),me="3".repeat(64);
 const {privateKey,publicKey}=generateKeyPairSync("ed25519");
@@ -38,4 +38,15 @@ test("snapshot digest, destination and chunk metadata bind reassembly",()=>{
   assert.deepEqual(read(chunk(0)),bundle);
   assert.equal(read(chunk(0,{d:"A".repeat(2400)})),undefined);
   for(let i=1;i<n;i++) assert.equal(read(chunk(i)),undefined);
+});
+
+test("outbound community frames round trip across UTF-8 boundaries",()=>{
+  for(const desc of ["short","🌍".repeat(2200)]){
+    const bundle={m:{...m,desc},c:[],g:[{author:me}],docs:{[me]:"abc"}};
+    const frames=groupFrames(bundle,owner);
+    const read=snapshots(owner);
+    assert.equal(frames[0].t,desc==="short"?24:25);
+    for(const frame of frames.slice(1).reverse()) assert.equal(read(frame),undefined);
+    assert.deepEqual(read(frames[0]),bundle);
+  }
 });

@@ -281,7 +281,12 @@ async function open(url, pin, session) {
                   const history = await journal(session.db, probe, now, session.credential, targetId);
                   if (closed) return;
                   const chat = conversation(targetId, send, e => events.push(e), history.saved,history,
-                    session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()),blob=>probe.open_group_key(blob,now()));
+                    session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()),blob=>probe.open_group_key(blob,now()),{
+                      canWrite:!session.credential.linked(),
+                      pk:probe.channel_public_key(),
+                      sign:data=>probe.sign_channel_message(data,now()),
+                      document:()=>probe.channel_document(now())
+                    });
                   await history.markRead();
                   if (closed) return;
                   const dialog = {chat,history};
@@ -339,7 +344,7 @@ async function open(url, pin, session) {
                   else if(!closed) session.notify("chat:failed");
                   return;
                 }
-                if (!dialog.chat.action(target, action, body)) return session.notify("chat:failed");
+                if (!(action==="channel" ? await dialog.chat.reply(body) : dialog.chat.action(target, action, body))) return session.notify("chat:failed");
                 await flush(target,dialog);
               });
               session.pending.delete(stop);

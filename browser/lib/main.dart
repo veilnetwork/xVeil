@@ -103,6 +103,46 @@ class _ConnectionState extends State<Connection> {
     draft.clear();
   }
 
+  Future<void> replyToChannel(Map<String, dynamic> space) async {
+    final peer = selected;
+    if (peer == null || chat != 'ready') return;
+    var text = '';
+    final answer = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text("${space['name']} · #${space['write']}"),
+        scrollable: true,
+        content: TextField(
+          autofocus: true,
+          maxLength: 240,
+          maxLines: 4,
+          decoration: const InputDecoration(labelText: 'Ответ в канале'),
+          onChanged: (value) => text = value,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (text.trim().isNotEmpty) Navigator.pop(context, text.trim());
+            },
+            child: const Text('Отправить'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || selected != peer || chat != 'ready' || answer == null) {
+      return;
+    }
+    sendVeil(
+      peer.toJS,
+      'channel'.toJS,
+      jsonEncode({'gid': space['gid'], 'body': answer}).toJS,
+    );
+  }
+
   Future<void> attach() async {
     final target = selected;
     if (target == null) return;
@@ -624,12 +664,20 @@ class _ConnectionState extends State<Connection> {
                         ExpansionTile(
                           title: const Text('Сообщества собеседника'),
                           subtitle: const Text(
-                            'Здесь видны сведения о каналах и доступные сообщения владельца. Для ответа откройте приложение xVeil.',
+                            'Ответы доступны в текстовых каналах с двумя участниками.',
                           ),
                           children: [
                             for (final space in spaces)
                               ListTile(
                                 title: Text(space['name']),
+                                trailing: space['write'] == null
+                                    ? null
+                                    : IconButton(
+                                        onPressed: () => replyToChannel(space),
+                                        tooltip:
+                                            "Ответить в #${space['write']}",
+                                        icon: const Icon(Icons.reply),
+                                      ),
                                 subtitle: SelectableText(
                                   [
                                     if ((space['desc'] as String).isNotEmpty)
@@ -637,7 +685,7 @@ class _ConnectionState extends State<Connection> {
                                     for (final channel in space['channels'])
                                       '#$channel',
                                     for (final msg in space['messages'] ?? [])
-                                      "#${msg['channel']} · ${msg['body']}",
+                                      "#${msg['channel']} · ${msg['mine'] == true ? 'Вы · ' : ''}${msg['body']}",
                                     space['gid'],
                                   ].join('\n'),
                                 ),

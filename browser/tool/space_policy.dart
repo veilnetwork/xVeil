@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:js_interop';
 
 import 'package:cryptography/cryptography.dart';
@@ -75,7 +76,17 @@ JSString evaluate(JSString data) {
 @JS('xveilRead')
 external set read(JSFunction value);
 
-// Keep the preview to owner messages in an uninterrupted journal. Do not
+@JS('xveilVerifyOwn')
+external JSBoolean verifyOwn(
+  JSUint8Array pk,
+  JSUint8Array bytes,
+  JSUint8Array sig,
+);
+
+@JS('xveilSignRow')
+external JSUint8Array signRow(JSUint8Array bytes);
+
+// Verify both participants' independent chains from their first rows. Do not
 // interpret lifecycle changes, deletions, ACLs or protected channel epochs
 // as ordinary messages.
 Future<JSString> preview(JSString data, JSFunction open) async {
@@ -116,54 +127,145 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           key.keyCommitment != descriptor.keyCommitment) {
         return ''.toJS;
       }
-      final texts = <Map<String, String>>[];
-      var prev = '';
-      for (final row in bundle['g'] as List) {
-        final msg = GroupMessage.fromJson(row)!;
-        final channel = state.channels[msg.channelId!.hex]!;
-        if (msg.version != 2 ||
-            msg.groupId != manifest.groupId ||
-            msg.author != manifest.owner ||
-            channel.archived ||
-            channel.kind != SpaceChannelKind.text ||
-            channel.access != SpaceChannelAccess.space ||
-            msg.seq != texts.length ||
-            msg.prevHash != prev ||
-            msg.membershipEpoch != state.epoch ||
-            msg.policyVersion != state.policyVersion ||
-            msg.createdAtMs < entries.last.createdAtMs ||
-            !verify(
-              msg.authorPubKey.toJS,
-              msg.canonicalBytes().toJS,
-              msg.signature.toJS,
-            ).toDart) {
-          return ''.toJS;
-        }
-        final clear = await decryptGroupPayload(
-          groupId: msg.groupId,
-          membershipEpoch: state.epoch,
-          author: msg.author,
-          seq: msg.seq,
-          prevHash: msg.prevHash,
-          policyVersion: msg.policyVersion,
-          createdAtMs: msg.createdAtMs,
-          payload: msg.encryptedPayload!,
-          epochKey: key.key,
-        );
-        try {
-          final content = GroupMessageCleartext.decode(clear)!;
-          if (content.deleteOf != null ||
-              content.editOf != null ||
-              content.attachment != null) {
+      final texts = <Map<String, dynamic>>[];
+      final own = bundle['own'] as List;
+      final rows = bundle['g'] as List;
+      if (rows.length + own.length > 32) return ''.toJS;
+      final acl = SpaceAcl(state);
+      final writable =
+          state.members.length == 2 &&
+          state.channels.length == 1 &&
+          !rows.any((e) => e['author'] != manifest.owner.hex) &&
+          state.channels.values.single.kind == SpaceChannelKind.text &&
+          state.channels.values.single.access == SpaceChannelAccess.space &&
+          !state.channels.values.single.archived &&
+          acl.allows(
+            sealed.recipient,
+            SpacePermission.publishMessages,
+            channelId: state.channels.values.single.channelId,
+          );
+
+      for (final mine in [false, true]) {
+        if (mine && own.isNotEmpty && !writable) return ''.toJS;
+        var seq = 0;
+        final previous = <String, String>{};
+        for (final row in mine ? own : rows) {
+          final msg = GroupMessage.fromJson(row)!;
+          final channel = state.channels[msg.channelId!.hex]!;
+          final pk = msg.authorPubKey.toJS;
+          final payload = msg.canonicalBytes().toJS;
+          final sig = msg.signature.toJS;
+          if (msg.version != 2 ||
+              msg.groupId != manifest.groupId ||
+              msg.author != (mine ? sealed.recipient : manifest.owner) ||
+              !acl.allows(
+                msg.author,
+                SpacePermission.publishMessages,
+                channelId: msg.channelId,
+              ) ||
+              channel.archived ||
+              channel.kind != SpaceChannelKind.text ||
+              channel.access != SpaceChannelAccess.space ||
+              msg.seq != seq ||
+              msg.prevHash != (previous[msg.channelId!.hex] ?? '') ||
+              msg.membershipEpoch != state.epoch ||
+              msg.policyVersion != state.policyVersion ||
+              (!mine && msg.createdAtMs < entries.last.createdAtMs) ||
+              !(mine ? verifyOwn(pk, payload, sig) : verify(pk, payload, sig))
+                  .toDart) {
             return ''.toJS;
           }
-          texts.add({'channel': channel.name, 'body': content.body});
-          prev = groupMessageHash(msg);
-        } finally {
-          clear.fillRange(0, clear.length, 0);
+          final clear = await decryptGroupPayload(
+            groupId: msg.groupId,
+            membershipEpoch: state.epoch,
+            author: msg.author,
+            seq: msg.seq,
+            prevHash: msg.prevHash,
+            policyVersion: msg.policyVersion,
+            createdAtMs: msg.createdAtMs,
+            payload: msg.encryptedPayload!,
+            epochKey: key.key,
+          );
+          try {
+            final content = GroupMessageCleartext.decode(clear)!;
+            if (content.deleteOf != null ||
+                content.editOf != null ||
+                content.attachment != null) {
+              return ''.toJS;
+            }
+
+            seq++;
+            texts.add({
+              'channel': channel.name,
+              'body': content.body,
+              'mine': mine,
+              'ts': msg.createdAtMs,
+            });
+            previous[msg.channelId!.hex] = groupMessageHash(msg);
+          } finally {
+            clear.fillRange(0, clear.length, 0);
+          }
         }
       }
-      return jsonEncode(texts).toJS;
+      texts.sort((a, b) => (a['ts'] as int).compareTo(b['ts'] as int));
+      final result = <String, dynamic>{'messages': texts};
+      if (writable && texts.length < 32) {
+        final channel = state.channels.values.single;
+        result['write'] = channel.name;
+        if (bundle['draft'] != null) {
+          final text = (bundle['draft'] as String).trim();
+          if (text.isEmpty || utf8.encode(text).length > 1024) return ''.toJS;
+          final seq = own.length;
+          final prev = seq == 0
+              ? ''
+              : groupMessageHash(GroupMessage.fromJson(own.last)!);
+          final now = DateTime.now().millisecondsSinceEpoch;
+          final clear = GroupMessageCleartext(body: text).encode();
+          try {
+            final encrypted = await encryptGroupPayload(
+              groupId: manifest.groupId,
+              membershipEpoch: state.epoch,
+              author: sealed.recipient,
+              seq: seq,
+              prevHash: prev,
+              policyVersion: state.policyVersion,
+              createdAtMs: now,
+              clearText: clear,
+              epochKey: key.key,
+            );
+            final unsigned = GroupMessage(
+              groupId: manifest.groupId,
+              channelId: channel.channelId,
+              author: sealed.recipient,
+              seq: seq,
+              prevHash: prev,
+              body: '',
+              version: 2,
+              membershipEpoch: state.epoch,
+              encryptedPayload: encrypted,
+              policyVersion: state.policyVersion,
+              createdAtMs: now,
+              signature: Uint8List(0),
+            );
+            final signature = signRow(unsigned.canonicalBytes().toJS).toDart;
+            final signed = unsigned.withSignature(
+              signature,
+              base64Decode(bundle['pk']),
+            );
+            if (!verifyOwn(
+              signed.authorPubKey.toJS,
+              signed.canonicalBytes().toJS,
+              signed.signature.toJS,
+            ).toDart) {
+              return ''.toJS;
+            }
+            result['row'] = signed.toJson();
+          } finally {
+            clear.fillRange(0, clear.length, 0);
+          }
+        }
+      }
+      return jsonEncode(result).toJS;
     } finally {
       key.key.fillRange(0, key.key.length, 0);
     }
