@@ -1,3 +1,4 @@
+import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
 import { outgoing, receiver } from "./files.js";
 // WireEnvelope v1 subset. The caller commits the snapshot before flushing
@@ -71,6 +72,9 @@ export function conversation(peer, send, notify, saved = {}, history) {
       if (target !== peer) return false;
       const i = crypto.randomUUID();
       const s = Date.now();
+      if (action === "rtc") {
+        return accepted && !!parseRtc(body) && write({t:rtcKind,b:body});
+      }
       if (action === "request" && !accepted && !invitation) {
         const cr = pending ?? crypto.randomUUID();
         if (!write({t:0,b:"",cr,i,s,fid:"request:"+i})) return false;
@@ -108,6 +112,11 @@ export function conversation(peer, send, notify, saved = {}, history) {
       let m, changed = false;
       try { m = JSON.parse(decoder.decode(bytes)); } catch { return; }
       if (typeof m?.b !== "string") return;
+      if (m.t === rtcKind && accepted) {
+        const rtc = parseRtc(m.b);
+        if (rtc) notify({rtc,peer});
+        return false;
+      }
       if (m.t === 1 && pending && pending === m.cr) {
         if (!accepted) {
           accepted = true;

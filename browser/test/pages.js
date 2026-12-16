@@ -14,6 +14,7 @@ const site = createServer((req, res) => {
     mjs: "text/javascript",
     wasm: "application/wasm",
     html: "text/html",
+    css: "text/css",
     webmanifest: "application/manifest+json",
   }[file.split(".").pop()];
   try {

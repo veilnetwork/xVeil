@@ -1,0 +1,10 @@
+.xv-call{color-scheme:dark;box-sizing:border-box;width:min(94vw,620px);max-height:92dvh;background:#142522;color:#e5efeb;border:1px solid #37524e;border-radius:22px;padding:24px;font:16px/1.45 system-ui,sans-serif;overflow:auto}
+.xv-call::backdrop{background:#010a09be}
+.xv-call small,.xv-call code{color:#97cfc5;overflow-wrap:anywhere}
+.xv-call h2{margin:8px 0}
+.xv-call video{max-width:100%;max-height:42dvh;border-radius:12px;background:#081412;margin-top:8px}
+.xv-call video+video{max-width:25%;max-height:13dvh}
+.xv-call div{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
+.xv-call button{cursor:pointer;background:#82d8c8;color:#063730;border:0;border-radius:18px;padding:12px 16px;font:inherit}
+.xv-call .exit{background:#743636;color:#ffefeb;order:1}
+.xv-call button:hover{filter:brightness(1.1)}

@@ -1,3 +1,4 @@
+import { testCalls } from "./rtc.js";
 import { signedEndpoint } from "./rotation.js";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
@@ -12,7 +13,7 @@ import assert from "node:assert/strict";
 import WebSocket, { WebSocketServer } from "ws";
 
 const dir = mkdtempSync(tmpdir() + "/veil-test-");
-const browser = await chromium.launch({ channel: "chrome", headless: true });
+const browser = await chromium.launch({ channel: "chrome", headless: true, args:process.env.VEIL_CLI_TEST ? ["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--mute-audio"] : [] });
 let server, site;
 try {
   execFileSync(
@@ -45,6 +46,7 @@ try {
       mjs: "application/javascript",
       js: "application/javascript",
       html: "text/html",
+      css: "text/css",
     }[path.split(".").pop()];
     try {
       let file = readFileSync(path === "/journal-test.js" ? "src/journal.js" : "build/web" + path);
@@ -585,6 +587,7 @@ try {
         await waitFor(other,"chat:invite");
         await send(other,id,"accept");
         await waitFor(page,"chat:ready");
+        if(process.env.VEIL_CLI_TEST) await testCalls(page,other,otherId);
       }
       if (resume && process.env.VEIL_CLI_TEST) {
         for (const client of [page,other]) await client.evaluate(()=>{globalThis.dialog=[];});

@@ -36,6 +36,8 @@ external void clearVeilSelection();
 external JSString veilContactId(JSString value);
 @JS('findVeil')
 external void findVeil(JSString id);
+@JS('dialVeil')
+external void dialVeil(JSString target, JSBoolean video);
 @JS('sendVeil')
 external void sendVeil(JSString target, JSString action, JSString body);
 @JS('pickVeilFile')
@@ -574,6 +576,26 @@ class _ConnectionState extends State<Connection> {
                       'В этом браузере сохраняются последние 100 сообщений. Для продолжения переписки снова проверьте ID собеседника.',
                     ),
                     if (chat == 'ready') ...[
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 12,
+                        children: [
+                          for (final video in [false, true])
+                            OutlinedButton.icon(
+                              onPressed: () {
+                                if (selected case final id?) {
+                                  dialVeil(id.toJS, video.toJS);
+                                }
+                              },
+                              icon: Icon(
+                                video
+                                    ? Icons.videocam_outlined
+                                    : Icons.call_outlined,
+                              ),
+                              label: Text(video ? 'Видео' : 'Позвонить'),
+                            ),
+                        ],
+                      ),
                       SizedBox(
                         height: (MediaQuery.sizeOf(context).height * .4).clamp(
                           180.0,

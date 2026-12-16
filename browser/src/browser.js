@@ -1,3 +1,4 @@
+import { webCalls } from "./web-calls.js";
 import { contactId } from "./invite.js";
 import { journal, recentPeers } from "./journal.js";
 import { conversation } from "./chat.js";
@@ -433,6 +434,7 @@ globalThis.veilContactId = contactId;
 globalThis.checkVeil = (name, key, manual, pin) => connect(name, key, manual, pin);
 
 let current;
+globalThis.dialVeil = (peer,video) => current?.dial?.(peer,video);
 globalThis.sendVeil = (target, action, body) => current?.send?.(target, action, body);
 globalThis.clearVeilSelection = () => current?.clearSelection?.();
 globalThis.findVeil = id => current?.find?.(id);
@@ -536,14 +538,22 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   let selected, online = false;
   controller.publish = () => worker.postMessage("publish");
   controller.send = (target, action, body) => worker.postMessage({target,action,body});
-  controller.clearSelection = () => { selected = undefined; worker.postMessage("clearSelection"); };
+  const calls = webCalls((peer, signal) => {
+    if (peer === selected && online) controller.send(peer,"rtc",JSON.stringify(signal));
+  });
+  controller.dial = (peer,video) => {
+    if (online && peer === selected) calls.dial(peer,video);
+  };
+  controller.clearSelection = () => { calls.reset(); selected = undefined; worker.postMessage("clearSelection"); };
   controller.find = id => {
     if (!online) return;
+    calls.reset();
     selected = /^[a-f0-9]{64}$/i.test(id) ? id : undefined;
     worker.postMessage({find:id});
   };
   const deadline = setTimeout(() => finish("storage"), 30000);
   controller.signal.addEventListener("abort", () => {
+    calls.reset();
     clearTimeout(deadline);
     worker.terminate();
   }, {once:true});
@@ -556,6 +566,11 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   worker.onmessage = ({data}) => {
     if (controller.signal.aborted) return;
     clearTimeout(deadline);
+    if (data?.rtc) {
+      if (online && data.peer === selected) calls.receive(data.peer,data.rtc);
+      return;
+    }
+    if (["retrying","lookup:expired","lookup:changed","chat:failed"].includes(data)) calls.reset();
     if (data?.file) {
       if (data.target===selected && online) globalThis.saveVeilFile(data.file.name,data.file.bytes);
       return;
