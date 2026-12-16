@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'profile.dart';
+import 'communities.dart';
 import 'dart:js_interop';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -103,14 +104,14 @@ class _ConnectionState extends State<Connection> {
     draft.clear();
   }
 
-  Future<void> replyToChannel(Map<String, dynamic> space) async {
+  Future<void> replyToChannel(Map<String, dynamic> space, Map channel) async {
     final peer = selected;
     if (peer == null || chat != 'ready') return;
     var text = '';
     final answer = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text("${space['name']} · #${space['write']}"),
+        title: Text("${space['name']} · ${channelLabel(space, channel)}"),
         scrollable: true,
         content: TextField(
           autofocus: true,
@@ -139,7 +140,11 @@ class _ConnectionState extends State<Connection> {
     sendVeil(
       peer.toJS,
       'channel'.toJS,
-      jsonEncode({'gid': space['gid'], 'body': answer}).toJS,
+      jsonEncode({
+        'gid': space['gid'],
+        'channel': channel['id'],
+        'body': answer,
+      }).toJS,
     );
   }
 
@@ -661,45 +666,7 @@ class _ConnectionState extends State<Connection> {
                         ],
                       ),
                       if (spaces.isNotEmpty)
-                        ExpansionTile(
-                          title: const Text('Сообщества собеседника'),
-
-                          children: [
-                            for (final space in spaces)
-                              ListTile(
-                                title: Text(space['name']),
-                                trailing: space['write'] == null
-                                    ? null
-                                    : IconButton(
-                                        onPressed: () => replyToChannel(space),
-                                        tooltip:
-                                            "Ответить в #${space['write']}",
-                                        icon: const Icon(Icons.reply),
-                                      ),
-                                subtitle: SelectableText(
-                                  [
-                                    if ((space['desc'] as String).isNotEmpty)
-                                      space['desc'],
-                                    for (final channel in space['channels'])
-                                      '#$channel',
-                                    for (final msg in space['messages'] ?? [])
-                                      "#${msg['channel']} · ${msg['mine'] == true
-                                          ? 'Вы'
-                                          : msg['owner'] == true
-                                          ? 'Владелец'
-                                          : (msg['author'] as String).substring(0, 12)} · ${msg['body']}",
-                                    if ((space['missing'] as List?)
-                                            ?.isNotEmpty ==
-                                        true) ...[
-                                      'Чтобы ответить, откройте чаты с этими участниками и вернитесь к владельцу.',
-                                      for (final id in space['missing']) id,
-                                    ],
-                                    space['gid'],
-                                  ].join('\n'),
-                                ),
-                              ),
-                          ],
-                        ),
+                        Communities(spaces: spaces, onReply: replyToChannel),
                       SizedBox(
                         height: (MediaQuery.sizeOf(context).height * .4).clamp(
                           180.0,

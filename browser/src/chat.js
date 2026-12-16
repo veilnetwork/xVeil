@@ -195,9 +195,9 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       let request;
       try {request=JSON.parse(input);} catch {return false;}
       const entry=roots.find(e=>e.m.gid===request?.gid);
-      if(!entry?.ke || !previews.get(entry.m.gid)?.write || typeof request.body!=="string") return false;
+      if(!entry?.ke || !previews.get(entry.m.gid)?.write?.includes(request.channel) || typeof request.body!=="string") return false;
       const read=(own,draft)=>readChannel({...entry,ke:entry.ke[0],own},recipient,authorized,open,signer,draft);
-      const signed=await read(entry.own,request.body);
+      const signed=await read(entry.own,{channel:request.channel,body:request.body});
       if(!signed?.row || !canReach(signed)) return false;
       const own=[...entry.own,signed.row];
       if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?{...r,own}:r))).length>48000) return false;

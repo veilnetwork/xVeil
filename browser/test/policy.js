@@ -19,7 +19,7 @@ const channel={v:1,sid:gid,cid,kind:"text",name:"general",desc:"",position:0,def
 const entry={v:2,gid,author:owner,seq:0,prev:"",op:"createChannel",channel,pv:0,ts:1};
 const signed=e=>({...e,sig:signature(e),apk:gpk});
 const bound=(id,k)=>owner===id && key.equals(k);
-assert.deepEqual(signedChannels(m,[signed(entry)],bound),["general"]);
+assert.deepEqual(signedChannels(m,[signed(entry)],bound),[{id:cid,name:"general"}]);
 assert.equal(signedChannels(m,[signed(entry)],()=>false),undefined);
 assert.equal(signedChannels(m,[{...signed(entry),channel:{...channel,name:"fake"}}],bound),undefined);
 assert.equal(signedChannels(m,[signed({...entry,seq:3})],bound),undefined);

@@ -66,7 +66,7 @@ JSString evaluate(JSString data) {
     return jsonEncode([
       for (final channel in state.channels.values)
         if (!channel.archived && channel.access == SpaceChannelAccess.space)
-          channel.name,
+          {'id': channel.channelId.hex, 'name': channel.name},
     ]).toJS;
   } catch (_) {
     return ''.toJS;
@@ -140,21 +140,22 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       final rows = bundle['g'] as List;
       if (rows.length + own.length > 32) return ''.toJS;
       final acl = SpaceAcl(state);
-      final writable =
-          state.members.length >= 2 &&
-          state.members.length <= 9 &&
-          state.channels.length == 1 &&
-          state.channels.values.single.kind == SpaceChannelKind.text &&
-          state.channels.values.single.access == SpaceChannelAccess.space &&
-          !state.channels.values.single.archived &&
-          acl.allows(
-            sealed.recipient,
-            SpacePermission.publishMessages,
-            channelId: state.channels.values.single.channelId,
-          );
+      final writable = {
+        if (state.members.length >= 2 && state.members.length <= 9)
+          for (final channel in state.channels.values)
+            if (channel.kind == SpaceChannelKind.text &&
+                channel.access == SpaceChannelAccess.space &&
+                !channel.archived &&
+                acl.allows(
+                  sealed.recipient,
+                  SpacePermission.publishMessages,
+                  channelId: channel.channelId,
+                ))
+              channel.channelId.hex: channel,
+      };
+      final ownPrevious = <String, String>{};
 
       for (final mine in [false, true]) {
-        if (mine && own.isNotEmpty && !writable) return ''.toJS;
         final sequences = <String, int>{};
         final previous = <String, String>{};
         for (final row in mine ? own : rows) {
@@ -169,6 +170,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           if (msg.version != 2 ||
               msg.groupId != manifest.groupId ||
               (msg.author == sealed.recipient) != mine ||
+              (mine && !writable.containsKey(channel.channelId.hex)) ||
               !state.isMember(msg.author) ||
               !acl.allows(
                 msg.author,
@@ -212,7 +214,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
 
             sequences[author] = seq + 1;
             texts.add({
-              'channel': channel.name,
+              'channel': channel.channelId.hex,
               'body': content.body,
               'mine': mine,
               'author': author,
@@ -220,6 +222,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               'ts': msg.createdAtMs,
             });
             previous[scope] = groupMessageHash(msg);
+            if (mine) ownPrevious[channel.channelId.hex] = previous[scope]!;
           } finally {
             clear.fillRange(0, clear.length, 0);
           }
@@ -227,19 +230,19 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       }
       texts.sort((a, b) => (a['ts'] as int).compareTo(b['ts'] as int));
       final result = <String, dynamic>{'messages': texts};
-      if (writable && texts.length < 32) {
-        final channel = state.channels.values.single;
-        result['write'] = channel.name;
+      if (writable.isNotEmpty && texts.length < 32) {
+        result['write'] = writable.keys.toList();
         result['targets'] = state.members.keys
             .where((id) => id != sealed.recipient.hex)
             .toList();
         if (bundle['draft'] != null) {
-          final text = (bundle['draft'] as String).trim();
+          final draft = bundle['draft'] as Map;
+          final channel = writable[draft['channel']]!;
+          final text = (draft['body'] as String).trim();
           if (text.isEmpty || utf8.encode(text).length > 1024) return ''.toJS;
           final seq = own.length;
-          final prev = seq == 0
-              ? ''
-              : groupMessageHash(GroupMessage.fromJson(own.last)!);
+          // The author sequence spans all channels, the hash chain does not.
+          final prev = ownPrevious[channel.channelId.hex] ?? '';
           final now = DateTime.now().millisecondsSinceEpoch;
           final clear = GroupMessageCleartext(body: text).encode();
           try {

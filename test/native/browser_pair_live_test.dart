@@ -328,6 +328,7 @@ void main() {
       final (member, memberDoc, memberIdentity) = await startMember();
       late NodeId replyId;
       late NodeId tripleId;
+      final extraChannelId = NodeId(Uint8List(32)..fillRange(0, 32, 99));
       late String memberDelta;
       late String directDelta;
       for (final n in [1, 2, 3]) {
@@ -376,6 +377,41 @@ void main() {
           ),
         );
         final controls = [control];
+        if (n == 3) {
+          final created = manifest.createdAtMs + 1;
+          controls.add(
+            signControlEntry(
+              identityToml: identity,
+              lib: DynamicLibrary.open(path),
+              unsigned: ControlEntry(
+                version: 2,
+                groupId: gid,
+                author: id,
+                seq: 1,
+                prevHash: controlEntryHash(control),
+                op: ControlOp.createChannel,
+                target: null,
+                role: null,
+                policyVersion: 0,
+                createdAtMs: created,
+                signature: Uint8List(0),
+                channel: SpaceChannel(
+                  spaceId: gid,
+                  channelId: extraChannelId,
+                  kind: SpaceChannelKind.text,
+                  name: 'дизайн',
+                  description: '',
+                  position: 1,
+                  isDefault: false,
+                  archived: false,
+                  history: SpaceChannelHistory.fromJoin,
+                  createdBy: id,
+                  createdAtMs: created,
+                ),
+              ),
+            ),
+          );
+        }
         final extra = <String, dynamic>{};
         if (n >= 2) {
           final random = Random.secure();
@@ -648,10 +684,16 @@ void main() {
       for (final receiver in [groups, memberGroups]) {
         await until(
           'group reply delivered to ${receiver == groups ? "owner" : "member"}',
-          () async => (await receiver.messagesOf(
-            tripleId,
-            channelId: defaultSpaceChannelId(tripleId),
-          )).any((m) => m.author == peer && m.body == 'Ответ всей группе'),
+          () async {
+            Future<String> inChannel(NodeId cid) async =>
+                (await receiver.messagesOf(
+                  tripleId,
+                  channelId: cid,
+                )).where((m) => m.author == peer).map((m) => m.body).join(',');
+            return await inChannel(defaultSpaceChannelId(tripleId)) ==
+                    'Ответ всей группе' &&
+                await inChannel(extraChannelId) == 'Эскиз,Макет';
+          },
         );
       }
       final corruptDirect = jsonDecode(directDelta);

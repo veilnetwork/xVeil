@@ -469,13 +469,13 @@ try {
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") &&
       JSON.parse(e.slice(11)).some(l=>l.b==="browser-large.bin" && l.delivered)));
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
-      JSON.parse(e.slice(12)).some(r=>r.name==="Тест №2" && r.channels.join()==="general")),null,{timeout:42000});
+      JSON.parse(e.slice(12)).some(r=>r.name==="Тест №2" && r.channels.map(c=>c.name).join()==="general")),null,{timeout:42000});
     assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(r=>r.messages?.length))),false);
     writeFileSync(process.env.PAIR_ID+".checked","ok");
     console.log("Corrupt second channel signature suppressed both messages");
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
-      JSON.parse(e.slice(12)).some(r=>r.name==="Тест №3" && r.channels.join()==="general")),null,{timeout:35000});
+      JSON.parse(e.slice(12)).some(r=>r.name==="Тест №3" && r.channels.map(c=>c.name).join()==="general,дизайн")),null,{timeout:35000});
     assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(r=>r.name==="Тест №3" && r.messages.length))),false);
     writeFileSync(process.env.PAIR_ID+".wrongMember","ok");
@@ -486,7 +486,7 @@ try {
       const latest=globalThis.events.findLast(e=>e.startsWith("chat:spaces:"));
       if(!latest) return false;
       const roots=JSON.parse(latest.slice(12));
-      return roots.every(r=>r.channels.join()==="general") && roots.some(r=>r.name==="Тест №1" && r.desc==="Короткий") &&
+      return roots.every(r=>r.channels[0].name==="general") && roots.some(r=>r.name==="Тест №1" && r.desc==="Короткий") &&
         roots.some(r=>r.name==="Тест №2" && r.desc==="Длинный 🌍".repeat(220) && r.messages.map(row=>row.body).join()==="Первое 🔐,Второе");
     },null,{timeout:17000});
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
@@ -503,8 +503,8 @@ try {
       JSON.parse(e.slice(12)).some(r=>r.messages?.[1]?.body==="Второе")),null,{timeout:10000});
     console.log("Reopened signed channel profiles after rechecking contact");
     for(const body of ["Ответ из Chrome","Ещё один"]){
-      const gid=await page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.write).gid);
-      await send("channel",JSON.stringify({gid,body}));
+      const {gid,write:[channel]}=await page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.write));
+      await send("channel",JSON.stringify({gid,channel,body}));
       await page.waitForFunction(body=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).some(s=>s.messages.some(m=>m.mine && m.body===body)),body,{timeout:8000});
       await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
       await page.waitForFunction(body=>globalThis.events.some(e=>e.startsWith("chat:spaces:") && JSON.parse(e.slice(12)).some(s=>s.messages.some(m=>m.mine && m.body===body))),body,{timeout:8000});
@@ -531,7 +531,7 @@ try {
     const tripleStatus=()=>page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №3"));
     const locked=await tripleStatus();
     assert.deepEqual(locked.missing,[member]);
-    await send("channel",JSON.stringify({gid:locked.gid,body:"Нет согласия"}));
+    await send("channel",JSON.stringify({gid:locked.gid,channel:locked.channels[0].id,body:"Нет согласия"}));
     await wait("chat:failed");
     assert.equal((await tripleStatus()).messages.length,5);
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},member);
@@ -542,13 +542,20 @@ try {
     await memberUpdate();
     const triple=await tripleStatus();
     assert.deepEqual(triple.missing,[]);
-    assert.equal(triple.write,"general");
-    await send("channel",JSON.stringify({gid:triple.gid,body:"Ответ всей группе"}));
-    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
-      JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.some(m=>m.mine && m.body==="Ответ всей группе"))));
-    console.log("Sent encrypted reply to two native recipients");
+    const [main,design]=triple.channels.map(c=>c.id);
+    assert.deepEqual(triple.write,[main,design]);
+    assert.notEqual(main,design);
+    await page.evaluate(()=>{globalThis.events=[];});
+    await send("channel",JSON.stringify({gid:triple.gid,channel:"a".repeat(64),body:"Неверный канал"}));
+    await wait("chat:failed");
+    for(const [channel,body] of [[design,"Эскиз"],[main,"Ответ всей группе"],[design,"Макет"]]){
+      await send("channel",JSON.stringify({gid:triple.gid,channel,body}));
+      await page.waitForFunction(([channel,body])=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+        JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.some(m=>m.mine && m.body===body && m.channel===channel))),[channel,body],{timeout:8000});
+    }
+    console.log("Sent encrypted replies across two channels to two native recipients");
     const receivedDirect=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
-      JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.length===7 &&
+      JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.length===9 &&
         s.messages.some(m=>!m.owner && !m.mine && m.body==="Напрямую от участника"))),null,{timeout:16000});
     await receivedDirect();
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
