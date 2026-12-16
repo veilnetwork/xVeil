@@ -446,6 +446,70 @@ try {
         await send(client,target,"message",texts.at(-1));
         await Promise.all([history(page,...texts),history(other,...texts)]);
       }
+      if (resume && process.env.VEIL_CLI_TEST) {
+        const third = await browser.newPage({ignoreHTTPSErrors:true});
+        await third.goto(page.url());
+        await third.waitForSelector("flutter-view",{state:"attached"});
+        const thirdId = await third.evaluate(([host,pin])=> (async()=>{
+          const password="third-test-pass";
+          const identity=await globalThis.profileCheck(true,password);
+          globalThis.dialog=[];
+          globalThis.loginVeil("wss://"+host+"/ws",pin,password,s=>{
+            globalThis.dialog.push(s);
+            if (s==="online") globalThis.publishVeil();
+          });
+          return identity;
+        })(),[host,pin]);
+        await waitFor(third,"published");
+        const select = (client,target)=>client.evaluate(id=>{
+          globalThis.dialog=[];
+          globalThis.findVeil(id);
+        },target);
+        await select(page,thirdId);
+        await waitFor(page,"chat:available");
+        await select(third,id);
+        await waitFor(third,"chat:available");
+        await send(third,id,"request");
+        await waitFor(page,"chat:invite");
+        await send(page,thirdId,"accept");
+        await waitFor(third,"chat:ready");
+        await send(other,id,"message","Фоновое");
+        await waitFor(page,"unread:"+otherId);
+        await history(other,...texts,"Фоновое");
+        await send(page,thirdId,"message","Активное");
+        await history(page,"Активное");
+        await history(third,"Активное");
+        assert.ok(!await page.evaluate(()=>globalThis.dialog.some(s=>s.includes("Фоновое"))));
+        await select(page,otherId);
+        await history(page,...texts,"Фоновое");
+        await send(third,id,"message","Ещё одно");
+        await waitFor(page,"unread:"+thirdId);
+        await history(third,"Активное","Ещё одно");
+        await send(page,otherId,"message","Ответ");
+        await history(other,...texts,"Фоновое","Ответ");
+        await history(page,...texts,"Фоновое","Ответ");
+        async function reopen() {
+          await page.reload();
+          await page.waitForSelector("flutter-view",{state:"attached"});
+          await page.evaluate(([host,pin])=>{
+            globalThis.dialog=[];
+            globalThis.loginVeil("wss://"+host+"/ws",pin,"sample-test-pass",s=>globalThis.dialog.push(s));
+          },[host,pin]);
+          await page.waitForFunction(()=>globalThis.dialog.some(e=>e.startsWith("peers:")),null,{timeout:15000});
+        }
+        await reopen();
+        await waitFor(page,"unread:"+thirdId);
+        assert.equal(await page.evaluate(()=>globalThis.dialog.filter(s=>s.startsWith("unread:")).length),1);
+        await select(page,thirdId);
+        await history(page,"Активное","Ещё одно");
+        await reopen();
+        await select(page,thirdId);
+        await history(page,"Активное","Ещё одно");
+        assert.equal(await page.evaluate(()=>globalThis.dialog.some(s=>s.startsWith("unread:"))),false);
+        await third.evaluate(()=>globalThis.stopVeil());
+        await third.close();
+        console.log("Three profiles: background messages persisted and acknowledged in both chats");
+      }
       for (const client of [page,other]) await client.evaluate(()=>globalThis.stopVeil());
     }
     // Only the second context has exactly one conversation. Inspect its raw

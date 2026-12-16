@@ -35,7 +35,8 @@ async function open(url, pin, session) {
     session?.signal.addEventListener("abort", stop, {once: true});
     let timer = setTimeout(stop, 8000);
     let publicationTimer, lookupTimer;
-    let targetId, chat, history;
+    let targetId;
+    const dialogs = new Map();
     let pending = "", pendingTimer;
     function refreshPending() {
       if (!active || !session.credential) return;
@@ -66,15 +67,35 @@ async function open(url, pin, session) {
         if (!closed) await run();
       }).catch(storageFailure);
     }
-    async function flush() {
-      if (!chat) return;
-      await history.commit(chat.snapshot());
+    async function flush(id, {history,chat}, changed=false) {
+      await history.commit(chat.snapshot(),changed && id!==targetId);
       if (closed) return;
       for (const packet of frames.splice(0)) ws.send(packet);
-      for (const event of events.splice(0)) session.notify(event);
+      const updates = events.splice(0);
+      if (id === targetId) {
+        for (const event of updates) session.notify(event);
+      } else if (changed) {
+        session.notify("unread:"+id);
+      }
+    }
+    // A single transport cipher covers all chats. The serial queue holds
+    // the selected WASM peer through decryption, checkpoint and ACK.
+    async function drain() {
+      if (!dialogs.size) return;
+      for (const id of probe.pending_senders().split(",")) {
+        const dialog = dialogs.get(id);
+        if (!dialog || !probe.select_contact(id,now())) continue;
+        let message, received = false, changed = false;
+        while ((message = probe.take_direct(now())) !== undefined) {
+          if (dialog.chat.receive(message)) changed = true;
+          received = true;
+        }
+        if (received) await flush(id,dialog,changed);
+        if (closed) return;
+      }
     }
     function send(target, bytes) {
-      if (closed || !active || lookupTimer || !session.credential ||
+      if (closed || !active || !session.credential ||
           !(bytes instanceof Uint8Array) || bytes.length > 4096 ||
           ws.bufferedAmount > 65536) return false;
       try {
@@ -86,11 +107,16 @@ async function open(url, pin, session) {
     }
     function find(id) {
       if (closed || !active || lookupTimer || !session.credential) return;
-      chat = undefined;
       targetId = id.toLowerCase();
       if (!/^[0-9a-f]{64}$/i.test(id)) return session.notify("lookup:badid");
       try {
-        ws.send(probe.find_contact(id.toLowerCase()));
+        dialogs.delete(targetId);
+        if (dialogs.size >= 8) {
+          const oldest = dialogs.keys().next().value;
+          dialogs.delete(oldest);
+          probe.forget_contact(oldest);
+        }
+        ws.send(probe.find_contact(targetId));
         lookupTimer = setTimeout(() => {
           lookupTimer = undefined;
           probe.cancel_lookup();
@@ -168,11 +194,16 @@ async function open(url, pin, session) {
               lookupTimer = undefined;
               if (/^[0-9a-f]{64}$/.test(found) && probe.direct_ready(BigInt(Math.floor(Date.now()/1000)))) {
                 try {
-                  history = await journal(session.db, probe, now, session.credential, targetId);
+                  const history = await journal(session.db, probe, now, session.credential, targetId);
                   if (closed) return;
-                  chat = conversation(targetId, send, e => events.push(e), history.saved);
+                  const chat = conversation(targetId, send, e => events.push(e), history.saved);
+                  await history.markRead();
+                  if (closed) return;
+                  dialogs.set(targetId,{chat,history});
                 } catch { return storageFailure(); }
               }
+              const chat = dialogs.get(targetId)?.chat;
+              if (!chat) probe.forget_contact(targetId);
               session.notify("lookup:" + found);
               if (chat) {
                 chat.present();
@@ -180,15 +211,8 @@ async function open(url, pin, session) {
               }
             }
           }
-          let message, received = false;
-          while (chat && (message = probe.take_direct(now())) !== undefined) {
-            chat.receive(message);
-            received = true;
-          }
-          if (received) {
-            try { await flush(); } catch { return storageFailure(); }
-            if (closed) return;
-          }
+          try { await drain(); } catch { return storageFailure(); }
+          if (closed) return;
           refreshPending();
           const readback = probe.take_readback();
           if (readback !== undefined && publicationTimer) {
@@ -202,9 +226,12 @@ async function open(url, pin, session) {
               active = session.active = true;
               session.publish = () => sequence(publish);
               session.find = id => sequence(() => find(id));
+              session.clearSelection = () => sequence(() => { targetId = undefined; });
               session.send = (target, action, body) => sequence(async () => {
-                if (!chat?.action(target, action, body)) return session.notify("chat:failed");
-                await flush();
+                const dialog = dialogs.get(target);
+                if (target !== targetId || !dialog || !probe.select_contact(target,now()) ||
+                    !dialog.chat.action(target, action, body)) return session.notify("chat:failed");
+                await flush(target,dialog);
               });
               session.pending.delete(stop);
               for (const cancel of session.pending) cancel();
@@ -346,13 +373,17 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db) => {
       if (credential) {
         controller.publish = session.publish;
         controller.find = session.find;
+        controller.clearSelection = session.clearSelection;
         controller.send = session.send;
       }
       notify("online");
       if (credential) {
         try {
-          const peers = await recentPeers(db, credential);
-          if (!signal.aborted && !retrying && peers.length) notify("peers:"+JSON.stringify(peers));
+          const {peers,unread} = await recentPeers(db, credential);
+          if (!signal.aborted && !retrying && peers.length) {
+            notify("peers:"+JSON.stringify(peers));
+            for (const id of unread) notify("unread:"+id);
+          }
         } catch {
           if (!signal.aborted) { globalThis.stopVeil(); notify("storage"); }
         }
@@ -394,7 +425,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   let selected, online = false;
   controller.publish = () => worker.postMessage("publish");
   controller.send = (target, action, body) => worker.postMessage({target,action,body});
-  controller.clearSelection = () => { selected = undefined; };
+  controller.clearSelection = () => { selected = undefined; worker.postMessage("clearSelection"); };
   controller.find = id => {
     if (!online) return;
     selected = /^[a-f0-9]{64}$/i.test(id) ? id : undefined;
@@ -420,7 +451,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       online = true;
       if (selected) worker.postMessage({find:selected});
     }
-    if (data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
+    if (data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
     else finish(data);
   };
   worker.postMessage({password, login:{address,pin,name,key}});

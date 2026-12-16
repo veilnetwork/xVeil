@@ -78,6 +78,7 @@ class _ConnectionState extends State<Connection> {
   bool failed = false;
   final pending = <String>{};
   final peers = <String>{};
+  final unread = <String>{};
   String? myId;
   String? selected;
   final lines = <Map<String, dynamic>>[];
@@ -102,6 +103,7 @@ class _ConnectionState extends State<Connection> {
     resetChat();
     pending.clear();
     peers.clear();
+    unread.clear();
     signedIn = searching = false;
     contactResult = null;
     contact.clear();
@@ -141,6 +143,10 @@ class _ConnectionState extends State<Connection> {
       if (!mounted || !running) return;
       setState(() {
         final state = value.toDart;
+        if (state.startsWith('unread:')) {
+          if (signedIn) unread.add(state.substring(7));
+          return;
+        }
         if (state.startsWith('pending:')) {
           pending.clear();
           if (signedIn && state.length > 8) {
@@ -175,6 +181,7 @@ class _ConnectionState extends State<Connection> {
             });
           } else {
             chat = event;
+            unread.remove(selected);
             if (event != 'available') {
               peers.add(contact.text.trim().toLowerCase());
             }
@@ -437,14 +444,27 @@ class _ConnectionState extends State<Connection> {
                       ),
                     const Divider(),
                   ],
-                  if (peers.isNotEmpty)
+                  for (final id in unread)
+                    ListTile(
+                      leading: const Icon(Icons.mark_chat_unread_outlined),
+                      title: Text('${id.substring(0, 12)}…${id.substring(56)}'),
+                      subtitle: const Text('Новая активность в диалоге'),
+                      enabled: !searching,
+                      onTap: () {
+                        contact.text = id;
+                        findContact();
+                      },
+                    ),
+                  if (peers.any((id) => !unread.contains(id)))
                     ExpansionTile(
                       title: const Text('Сохранённые диалоги'),
                       subtitle: const Text(
                         'Нажмите на ID, чтобы проверить ключи и открыть переписку.',
                       ),
                       children: [
-                        for (final id in peers)
+                        for (final id in peers.where(
+                          (id) => !unread.contains(id),
+                        ))
                           ListTile(
                             title: Text(id),
                             enabled: !searching,

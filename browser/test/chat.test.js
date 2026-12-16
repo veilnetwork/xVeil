@@ -17,8 +17,8 @@ test("contact consent is bound to the peer and request, messages deduplicate", (
   receive(m);
   assert.deepEqual(events,["chat:waiting"]);
   receive({t:1,b:"",cr:sent[0].cr});
-  receive(m);
-  receive(m);
+  assert.equal(receive(m),true);
+  assert.equal(receive(m),false);
   assert.equal(c.action("alice","message","а".repeat(4096)),false);
   assert.ok(c.action("alice","message","hello"));
   assert.deepEqual(sent.slice(1).map(f=>f.t),[5,5,2]);
@@ -26,7 +26,7 @@ test("contact consent is bound to the peer and request, messages deduplicate", (
   assert.deepEqual(events.map(e=>e.split(":")[1]),["waiting","ready","lines","sent","lines"]);
   receive({t:5,b:"",i:m.i});
   assert.equal(JSON.parse(c.snapshot()).lines[1].delivered,false);
-  receive({t:5,b:"",i:sent[3].i});
+  assert.equal(receive({t:5,b:"",i:sent[3].i}),false);
   const saved=JSON.parse(c.snapshot());
   assert.equal(saved.lines[1].delivered,true);
   const resumed=conversation("alice",()=>true,()=>{},saved);

@@ -52,7 +52,9 @@ pub struct Probe {
     lookup: Option<(u32, [u8; 32])>,
     answer: Option<([u8; 32], Vec<u8>)>,
     inbox: std::collections::VecDeque<crate::delivery::Pending>,
-    contact: crate::contacts::Contact,
+    candidate: crate::contacts::Contact,
+    verified: std::collections::BTreeMap<[u8; 32], crate::contacts::Contact>,
+    selected: Option<[u8; 32]>,
     next_query: Option<([u8; 32], [u8; 32])>,
     readback: Option<bool>,
     ciphers: Option<(SessionCipher, SessionCipher)>,
@@ -87,7 +89,9 @@ impl Probe {
             lookup: None,
             answer: None,
             inbox: Default::default(),
-            contact: Default::default(),
+            candidate: Default::default(),
+            verified: Default::default(),
+            selected: None,
             next_query: None,
             readback: None,
             ciphers: None,
@@ -160,6 +164,8 @@ impl Probe {
             .map_err(|_| invalid())?
             .as_bytes();
         self.cancel_lookup();
+        self.verified.remove(&node);
+        self.selected = None;
         self.next_query = Some((node, IdentityDocument::dht_key(&node)));
         self.next_lookup()
     }
@@ -181,18 +187,26 @@ impl Probe {
         self.lookup = None;
         self.answer = None;
 
-        self.contact = Default::default();
+        self.candidate = Default::default();
         self.next_query = None;
     }
     pub fn take_contact(&mut self, now: u64) -> Option<String> {
         use crate::contacts::Progress;
         let (node, body) = self.answer.take()?;
-        match self.contact.accept(node, &body, now) {
+        match self.candidate.accept(node, &body, now) {
             Ok(Progress::Query(key)) => {
                 self.next_query = Some((node, key));
                 None
             }
-            Ok(Progress::Ready(id)) => Some(id),
+            Ok(Progress::Ready(id)) => {
+                if self.verified.len() >= 8 {
+                    return Some("capacity".into());
+                }
+                self.verified
+                    .insert(node, std::mem::take(&mut self.candidate));
+                self.selected = Some(node);
+                Some(id)
+            }
             Err(reason) => {
                 self.cancel_lookup();
                 Some(reason.into())
@@ -212,14 +226,34 @@ impl Probe {
         self.awaiting = true;
         self.control(ControlMsg::Keepalive)
     }
+    // Only completed DHT lookups enter this set. A partially verified
+    // candidate cannot replace the keys used by a different conversation.
+    pub fn forget_contact(&mut self, id: &str) {
+        if let Ok(hash) = blake3::Hash::from_hex(id) {
+            self.verified.remove(hash.as_bytes());
+            if self.selected.as_ref() == Some(hash.as_bytes()) {
+                self.selected = None;
+            }
+        }
+    }
+    pub fn select_contact(&mut self, id: &str, now: u64) -> bool {
+        self.selected = blake3::Hash::from_hex(id).ok().map(|hash| *hash.as_bytes());
+        self.direct_ready(now)
+    }
+    fn current_contact(&self) -> Option<&crate::contacts::Contact> {
+        self.verified.get(&self.selected?)
+    }
     pub fn direct_ready(&self, now: u64) -> bool {
         self.confirmed()
             && self.delegation.is_some()
-            && self.contact.single(now).is_some_and(|(node, _)| {
-                self.delegation
-                    .as_ref()
-                    .is_some_and(|auth| node != auth.proof.node_id)
-            })
+            && self
+                .current_contact()
+                .and_then(|c| c.single(now))
+                .is_some_and(|(node, _)| {
+                    self.delegation
+                        .as_ref()
+                        .is_some_and(|auth| node != auth.proof.node_id)
+                })
     }
     pub fn send_direct(&mut self, target: &str, data: &[u8], now: u64) -> Result<Vec<u8>, JsError> {
         if !self.confirmed() {
@@ -233,7 +267,13 @@ impl Probe {
             .as_ref()
             .ok_or_else(invalid)?
             .direct
-            .send(&self.contact, node, data, now, self.pin)
+            .send(
+                self.current_contact().ok_or_else(invalid)?,
+                node,
+                data,
+                now,
+                self.pin,
+            )
             .ok_or_else(invalid)?;
         let mut h = FrameHeader::new(
             FrameFamily::Delivery as u8,
@@ -254,13 +294,11 @@ impl Probe {
             .join(",")
     }
     pub fn take_direct(&mut self, now: u64) -> Option<Vec<u8>> {
-        let (node, _) = self.contact.single(now)?;
+        let (node, _) = self.current_contact()?.single(now)?;
+        let contact = self.verified.get(&node)?;
         let auth = self.delegation.as_ref()?;
         while let Some(pos) = self.inbox.iter().position(|p| p.sender == node) {
-            if let Some(data) = auth
-                .direct
-                .receive(&self.contact, self.inbox.remove(pos)?, now)
-            {
+            if let Some(data) = auth.direct.receive(contact, self.inbox.remove(pos)?, now) {
                 return Some(data);
             }
         }
@@ -625,7 +663,10 @@ const MAX_RECORD: usize = 8 * 1024 * 1024;
 impl Probe {
     fn storage(&self, now: u64) -> Result<(ConversationKey, Zeroizing<[u8; 32]>), JsError> {
         let auth = self.delegation.as_ref().ok_or_else(invalid)?;
-        let (node, peer) = self.contact.single(now).ok_or_else(invalid)?;
+        let (node, peer) = self
+            .current_contact()
+            .and_then(|c| c.single(now))
+            .ok_or_else(invalid)?;
         let key = ConversationKey {
             local_instance_id: auth.proof.device_id[..16]
                 .try_into()

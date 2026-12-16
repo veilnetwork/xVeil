@@ -48,12 +48,13 @@ export function conversation(peer, send, notify, saved = {}) {
       return true;
     },
     receive(bytes) {
-      let m;
+      let m, changed = false;
       try { m = JSON.parse(decoder.decode(bytes)); } catch { return; }
       if (typeof m?.b !== "string") return;
       if (m.t === 1 && pending && pending === m.cr) {
         if (!accepted) {
           accepted = true;
+          changed = true;
           notify("chat:ready");
         }
         if (typeof m.fid === "string" && /^accept:[0-9a-f]{64}:/.test(m.fid) &&
@@ -61,12 +62,14 @@ export function conversation(peer, send, notify, saved = {}) {
       } else if (m.t === 0 && !accepted && !invitation &&
                  typeof m.cr === "string" && uuid.test(m.cr)) {
         invitation = m.cr;
+        changed = true;
         notify("chat:invite");
       } else if (m.t === 0 && accepted && invitation && m.cr === invitation) {
         write({t:1,b:"",cr:invitation,fid:"accept:"+peer+":"+crypto.randomUUID()});
       } else if (m.t === 2 && accepted && typeof m.i === "string" && m.i.length &&
                  m.i.length <= 128 && m.b.trim()) {
         if (!seen.has(m.i)) {
+          changed = true;
           seen.add(m.i);
           if (seen.size > 512) seen.delete(seen.values().next().value);
           append({i:m.i,s:Date.now(),b:m.b,mine:false});
@@ -82,6 +85,7 @@ export function conversation(peer, send, notify, saved = {}) {
       if (m.t === 0 && invitation && invitation === m.cr &&
           typeof m.i === "string" && uuid.test(m.i) && m.fid === "request:"+m.i)
         write({t:5,b:"",i:m.fid});
+      return changed;
     },
   };
 }

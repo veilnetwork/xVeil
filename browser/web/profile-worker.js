@@ -53,6 +53,7 @@ self.onmessage = async ({ data: { create, password, login } }) => {
       if (performance.now() >= until) return expire();
       if (typeof data?.target === "string") globalThis.sendVeil(data.target, data.action, data.body);
       if (typeof data?.find === "string") globalThis.findVeil(data.find);
+      if (data === "clearSelection") globalThis.clearVeilSelection();
       if (data === "publish") globalThis.publishVeil();
     };
     globalThis.startVeil(login.name, login.key, login.address, login.pin, state => {
