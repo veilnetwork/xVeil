@@ -84,6 +84,44 @@ Uint8List? _lookupIdentityDocument(NodeId identity) {
   return null;
 }
 
+/// Whether a document arriving with an editor's row may REPLACE the one held.
+///
+/// The rule a browser editor's renewal lives or dies by. A device certificate
+/// lasts seven days and is re-issued at half-validity, so the document on file
+/// goes stale while the editor keeps writing; refusing every replacement made
+/// the editor silently read-only after a week. Accepting any replacement would
+/// let a peer argue away a revocation we already know.
+///
+/// All four must hold, and the order matters — the cheap refusals come first:
+///   * something is held, and the newcomer differs from it,
+///   * the held document does not revoke this device (a known revocation is
+///     never overridden by a peer's word),
+///   * the newcomer does not revoke it either,
+///   * the newcomer endorses this key AT THIS MOMENT, not merely lists it.
+///
+/// The predicates are injected so the decision can be tested without a native
+/// library, and so an unreadable document is a refusal rather than a default.
+bool editorDocumentRenewalAllowed({
+  required Uint8List? held,
+  required Uint8List supplied,
+  required bool Function(Uint8List document) revokesDevice,
+  required bool Function(Uint8List document) endorsesNow,
+}) {
+  if (held == null || supplied.isEmpty) return false;
+  if (held.length == supplied.length) {
+    var same = true;
+    for (var i = 0; i < held.length; i++) {
+      if (held[i] != supplied[i]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return false;
+  }
+  if (revokesDevice(held) || revokesDevice(supplied)) return false;
+  return endorsesNow(supplied);
+}
+
 /// The document the installed lookup holds for [identity] — this identity's
 /// own, or a peer's learned from a group snapshot. Null when none.
 ///

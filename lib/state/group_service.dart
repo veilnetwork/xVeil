@@ -9120,9 +9120,24 @@ class GroupService implements ArchiveGroups {
     }
   }
 
-  // Learn only the sending editor's own binding, after verification of
-  // both its signed delegation and the actual operation. A supplied
-  // document can never override an already known revocation.
+  // Learn the sending editor's own binding, after verification of both its
+  // signed delegation and the actual operation.
+  //
+  // A document already held used to end this outright, which is why a browser
+  // editor could not outlive its delegation: the device certificate is valid
+  // for seven days, the owner's node re-issues it at half-validity, and the
+  // renewed document arriving with the next edit was dropped because an older
+  // one was on file. Every later edit then failed its window check and the
+  // editor was silently read-only until the owner happened to re-send.
+  //
+  // So a known document may now be REPLACED, and only under all of these:
+  //   * the newcomer is not byte-identical (nothing to learn),
+  //   * neither the held document nor the newcomer revokes this device — a
+  //     revocation we already know is never argued away by a peer's word,
+  //   * the newcomer endorses this key AT THIS MOMENT, not merely lists it.
+  // A stale document therefore cannot resurrect a withdrawn device, and a
+  // renewal cannot be used to widen anything: the same live-window rule every
+  // other authored row is judged by decides it here too.
   Future<void> learnEditorDocument(
     NodeId author,
     Uint8List key,
@@ -9134,11 +9149,11 @@ class GroupService implements ArchiveGroups {
     await loadPeerDocuments();
     if (_disposed ||
         !_peerDocumentsLoaded ||
-        peerDocument(author) != null ||
-        identityDocumentFor(author) != null ||
         NodeId(blake3Hash(key)) == author) {
       return;
     }
+    final held = peerDocument(author) ?? identityDocumentFor(author);
+    if (held != null && _listEquals(held, document)) return;
     if (!verifyLiveDeviceSignature(
       author: author,
       publicKey: key,
@@ -9150,9 +9165,40 @@ class GroupService implements ArchiveGroups {
     )) {
       return;
     }
+    if (held != null) {
+      final lib = _signer.lib;
+      bool revoked(Uint8List doc) {
+        try {
+          return EmbeddedNode.identityDocumentDeviceRevoked(
+            document: doc,
+            nodeId: author.bytes,
+            deviceId: Uint8List.fromList(blake3Hash(key)),
+            lib: lib,
+          );
+        } catch (_) {
+          // Unreadable is not "not revoked": refuse the replacement.
+          return true;
+        }
+      }
+
+      if (!editorDocumentRenewalAllowed(
+        held: held,
+        supplied: document,
+        revokesDevice: revoked,
+        endorsesNow: (doc) => EmbeddedNode.identityDocumentAuthorizedAt(
+          document: doc,
+          nodeId: author.bytes,
+          publicKey: key,
+          atUnixSecs: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+          lib: lib,
+        ),
+      )) {
+        return;
+      }
+    }
     await learnPeerDocuments({
       author.hex: base64Encode(document),
-    }, onlyMissing: true);
+    }, onlyMissing: held == null);
   }
 
   /// The documents a receiver needs to verify [signers] — only for authors
