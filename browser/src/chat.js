@@ -1,3 +1,4 @@
+import { catalog } from "./media.js";
 import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
 import { outgoing, receiver } from "./files.js";
@@ -55,6 +56,13 @@ export function conversation(peer, send, notify, saved = {}, history) {
   return {
     active:transfer.active,
     pump:transfer.pump,
+    catalog:()=>catalog(lines),
+    async preview(id) {
+      const line=lines.find(l=>(l.slot || l.data) && l.i===id);
+      if(!line) return;
+      if(line.slot) return this.save(id);
+      return {name:line.b,bytes:Uint8Array.from(atob(line.data),c=>c.charCodeAt(0))};
+    },
     async save(id) {
       const line=lines.find(l=>l.slot && l.i===id);
       if(!line) return;

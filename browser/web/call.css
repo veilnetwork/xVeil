@@ -8,3 +8,11 @@
 .xv-call button{cursor:pointer;background:#82d8c8;color:#063730;border:0;border-radius:18px;padding:12px 16px;font:inherit}
 .xv-call .exit{background:#743636;color:#ffefeb;order:1}
 .xv-call button:hover{filter:brightness(1.1)}
+.xv-library header{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.xv-library strong,.xv-library nav button{display:block;overflow-wrap:anywhere}
+.xv-library strong{margin:14px 0 6px}
+.xv-library section img,.xv-library section video,.xv-library audio{display:block;width:100%;max-height:36dvh;object-fit:contain}
+.xv-library nav{max-height:32dvh;overflow:auto;margin-top:12px}
+.xv-library button{background:#263e3a;color:#ecfaf9;padding:10px 12px}
+.xv-library nav button{text-align:left;width:100%;margin-bottom:5px;border-radius:10px}
+.xv-library [aria-current=true],.xv-library [aria-pressed=true]{background:#82d8c8;color:#063730}

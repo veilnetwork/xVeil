@@ -1,3 +1,4 @@
+import { testMedia } from "./media.js";
 import { testCalls } from "./rtc.js";
 import { signedEndpoint } from "./rotation.js";
 import { existsSync } from "node:fs";
@@ -663,6 +664,7 @@ try {
         await select(page,thirdId);
         await history(page,"Активное","Ещё одно");
         assert.equal(await page.evaluate(()=>globalThis.dialog.some(s=>s.startsWith("unread:"))),false);
+        await testMedia(page,third,id,thirdId,send,reopen,select);
         await third.evaluate(()=>globalThis.stopVeil());
         await third.close();
         console.log("Three profiles: background messages persisted and acknowledged in both chats");

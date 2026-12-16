@@ -36,6 +36,8 @@ external void clearVeilSelection();
 external JSString veilContactId(JSString value);
 @JS('findVeil')
 external void findVeil(JSString id);
+@JS('openVeilMedia')
+external void openVeilMedia(JSString peer);
 @JS('dialVeil')
 external void dialVeil(JSString target, JSBoolean video);
 @JS('sendVeil')
@@ -580,6 +582,15 @@ class _ConnectionState extends State<Connection> {
                         alignment: WrapAlignment.center,
                         spacing: 12,
                         children: [
+                          OutlinedButton.icon(
+                            onPressed: () {
+                              if (selected case final id?) {
+                                openVeilMedia(id.toJS);
+                              }
+                            },
+                            icon: const Icon(Icons.perm_media_outlined),
+                            label: const Text('Медиа чата'),
+                          ),
                           for (final video in [false, true])
                             OutlinedButton.icon(
                               onPressed: () {
