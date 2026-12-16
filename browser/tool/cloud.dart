@@ -14,6 +14,8 @@ Future<JSString> note(JSString input, JSFunction open) async {
     final data = jsonDecode(input.toDart);
     final me = NodeId.fromHex(data['me']);
     final frame = CloudDocumentFrame.fromJson(data['frame'])!;
+    // Do not receipt extensions this client does not understand.
+    if (frame.encode() != jsonEncode(data['frame'])) return empty;
     final root = frame.root;
     if (root.owner.hex != data['peer'] ||
         root.owner == me ||
@@ -46,7 +48,13 @@ Future<JSString> note(JSString input, JSFunction open) async {
     }
     final state =
         result.epochs[root.baseEpoch + result.acceptedControls.length]!;
+    var grant = state.epoch;
+    while (grant > root.baseEpoch &&
+        result.epochs[grant - 1]!.roleOf(me) != null) {
+      grant--;
+    }
     final info = {
+      'grant': grant,
       'id': root.documentId.hex,
       'root': root.recordHash,
       'log': [for (final c in result.acceptedControls) c.recordHash],

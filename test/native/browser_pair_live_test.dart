@@ -837,21 +837,75 @@ void main() {
         envelopes: [initial, shared],
         payloads: [originalPayload, payload],
       );
-      payload.cipherText.first ^= 1;
-      await messaging.sendCloudDocumentFrame(
-        peer,
-        did.hex,
-        noteInvite.encode(),
+      Future<bool> pendingNote(String wire) async {
+        final hash = crypto.sha256.convert(
+          utf8.encode(
+            'xveil.replication.cloud-document.v1\u0000${did.hex}\u0000$wire',
+          ),
+        );
+        final tid = 'doc:${did.hex}:$hash:${peer.hex}';
+        return (await storage.pendingOutboxFrames()).any(
+          (f) => f.frameId == tid || f.frameId.startsWith('docc:$tid:'),
+        );
+      }
+
+      final update = CloudDocumentOperation(
+        documentId: did,
+        membershipEpoch: 1,
+        author: id,
+        seq: 2,
+        prevAuthorHash: operation.recordHash,
+        operationId: '6' * 64,
+        parentOperationIds: [operation.operationId],
+        opType: cloudRichTextOperationType,
+        payloadHash: 'f' * 64,
+        createdAtMs: ts + 3,
+        authorPubKey: Uint8List(32),
+        signature: Uint8List(64),
+      );
+      final edit = await encryptCloudDocumentPayload(
+        operation: update,
+        clearText: CloudRichTextEdit.insert(
+          afterAtomId:
+              '${operation.operationId}:${'Заметка из xVeil 🔒'.runes.length - 1}',
+          text: ' + правка',
+        ).encode(),
+        epochKey: noteKey,
+      );
+      final signedEdit = signer.signOperation(
+        update.withPayloadHash(edit.payloadHash),
+      );
+      final deltaNote = CloudDocumentFrame(
+        kind: CloudDocumentFrameKind.delta,
+        root: noteRoot,
+        controls: noteInvite.controls,
+        operations: [...noteInvite.operations, signedEdit],
+        envelopes: noteInvite.envelopes,
+        payloads: [...noteInvite.payloads, edit],
       );
       payload.cipherText.first ^= 1;
+      final damagedNote = noteInvite.encode();
+      payload.cipherText.first ^= 1;
+      await messaging.sendCloudDocumentFrame(peer, did.hex, damagedNote);
+      await messaging.sendCloudDocumentFrame(peer, did.hex, deltaNote.encode());
+      await until(
+        'provisional note update committed',
+        () async => !await pendingNote(deltaNote.encode()),
+      );
+      await File('${target.path}.deltaStored').writeAsString('ok');
       await until(
         'damaged note rejected',
         () => File('${target.path}.checkedNote').exists(),
       );
+      expect(await pendingNote(damagedNote), isTrue);
       await messaging.sendCloudDocumentFrame(
         peer,
         did.hex,
         noteInvite.encode(),
+      );
+      await until(
+        'delayed invitation acknowledged',
+        () async => !await pendingNote(noteInvite.encode()),
       );
       await until(
         'note opened',
@@ -878,7 +932,10 @@ void main() {
           epochKeyCommitment: closed.keyCommitment,
           epochEnvelopeHash: closed.bundleHash,
           closedEpochFrontier: {
-            id.hex: CloudDocumentAuthorHead(seq: 1, hash: operation.recordHash),
+            id.hex: CloudDocumentAuthorHead(
+              seq: 2,
+              hash: signedEdit.recordHash,
+            ),
           },
           createdAtMs: ts + 3,
           authorPubKey: Uint8List(32),
@@ -889,9 +946,9 @@ void main() {
         kind: CloudDocumentFrameKind.snapshot,
         root: noteRoot,
         controls: [noteGrant, revokeNote],
-        operations: noteInvite.operations,
+        operations: deltaNote.operations,
         envelopes: [initial, shared, closed],
-        payloads: noteInvite.payloads,
+        payloads: deltaNote.payloads,
       );
       await messaging.sendCloudDocumentFrame(
         peer,

@@ -1,4 +1,5 @@
-import { readNote, extendChannel, groupFrames, snapshots, spaceRoot, readChannel, signedChannels } from "./spaces.js";
+import { sharedNotes } from "./notes.js";
+import { extendChannel, groupFrames, snapshots, spaceRoot, readChannel, signedChannels } from "./spaces.js";
 import { catalog } from "./media.js";
 import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
@@ -21,47 +22,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   const seen = new Set(ids);
   const receiveFile = receiver();
   const snapshot=snapshots(recipient);
-  const cloud=snapshots(recipient,{cloud:true});
-  // Persist only authenticated, encrypted native snapshots. Rebuild the
-  // clear view on every lookup, with the current device authorizations.
   const documents=saved.documents??[];
-  const notes=new Map();
-  const read=frame=>readNote(frame,peer,recipient,authorized,signer?.openCloud);
-  function showNotes(){
-    notify("chat:documents:"+JSON.stringify([...notes.values()].filter(n=>n.text)
-      .map(({id,text})=>({id,text}))));
-  }
-  async function receiveNote(frame){
-    if(!frame || !["invite","snapshot","delta"].includes(frame.kind)) return false;
-    const note=await read(frame);
-    if(!note) return false;
-    const index=documents.findIndex(d=>d.id===note.id);
-    const old=notes.get(note.id);
-    if(index<0){
-      if(frame.kind!=="invite" || note.revoked || documents.length>=8) return false;
-    }else if(documents[index].revoked){
-      // A fresh grant must extend the chain that withdrew access. The
-      // fence is local journal state, never parsed from the sender's JSON.
-      const fence=documents[index];
-      if(frame.kind!=="invite" || note.revoked || note.root!==fence.root ||
-         note.log.length<=fence.count || note.log[fence.count-1]!==fence.last) return false;
-    }else{
-      if(!old || old.root!==note.root || old.log.some((v,i)=>note.log[i]!==v) ||
-         (!note.revoked && old.ops.some(v=>!note.ops.includes(v))) ||
-         (old.log.length===note.log.length && old.ops.length===note.ops.length)) return false;
-    }
-    const next=documents.slice();
-    // A revocation always frees space, even with a full cache.
-    next[index<0?next.length:index]=note.revoked ?
-      {id:note.id,revoked:true,root:note.root,count:note.log.length,last:note.log.at(-1)} :
-      {id:note.id,frame};
-    if(encoder.encode(JSON.stringify(next)).length>48000) return false;
-    documents.splice(0,documents.length,...next);
-    if(note.revoked) notes.delete(note.id);
-    else notes.set(note.id,note);
-    showNotes();
-    return true;
-  }
+  const notes=sharedNotes(documents,peer,recipient,authorized,signer?.openCloud,write,notify);
   const roots=[];
   const previews=new Map();
   async function remember({m,c,g,ke,docs},local=[],restoring=false){
@@ -229,15 +191,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       notify("chat:"+(accepted ? "ready" : invitation ? "invite" : pending ? "waiting" : "available"));
       if (lines.length) show();
       if (accepted) showRoots();
-      if(accepted && documents.length){
-        notes.clear();
-        for(const {frame,revoked} of documents){
-          if(revoked) continue;
-          const note=await read(frame);
-          if(note) notes.set(note.id,note);
-        }
-        showNotes();
-      }
+      if(accepted) await notes.present();
     },
     get accepted(){return accepted;},
     async reply(input){
@@ -307,7 +261,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       let m, changed = false;
       try { m = JSON.parse(decoder.decode(bytes)); } catch { return; }
       if (typeof m?.b !== "string") return;
-      if ((m.t===28 || m.t===29) && accepted) return receiveNote(cloud(m));
+      if ((m.t===28 || m.t===29) && accepted) return notes.receive(m);
       if ((m.t===24 || m.t===25) && accepted) {
         const bundle=snapshot(m);
         if(!bundle) return false;

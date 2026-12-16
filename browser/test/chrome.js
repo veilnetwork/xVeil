@@ -562,11 +562,15 @@ try {
     await receivedDirect();
     console.log("Verified direct member delivery to owner channel and durable history");
     writeFileSync(process.env.PAIR_ID+".note","ok");
-    await page.waitForTimeout(2000);
+    for(let i=0;i<240 && !existsSync(process.env.PAIR_ID+".deltaStored");i++) await page.waitForTimeout(100);
+    assert.ok(existsSync(process.env.PAIR_ID+".deltaStored"));
+    await expectEvent(page,"chat:documents:[]");
+    await page.evaluate(id=>globalThis.findVeil(id),target);
+    await page.waitForFunction(()=>globalThis.events.filter(e=>e==="chat:documents:[]").length>=2);
     assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") && JSON.parse(e.slice(15)).length)),false);
     writeFileSync(process.env.PAIR_ID+".checkedNote","ok");
     const noteVisible=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") &&
-      JSON.parse(e.slice(15)).some(n=>n.text==="Заметка из xVeil 🔒")),null,{timeout:16000});
+      JSON.parse(e.slice(15)).some(n=>n.text==="Заметка из xVeil 🔒 + правка")),null,{timeout:16000});
     await noteVisible();
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
     await noteVisible();

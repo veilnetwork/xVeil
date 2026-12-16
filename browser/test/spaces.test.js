@@ -117,3 +117,43 @@ test("revoked notes release ciphertext and reject replay until an extending gran
   assert.ok(await reopened.receive(event(["grant","revoke","new"])));
   assert.match(events.at(-1),/shared/);
 });
+
+test("owner edits are monotonic, re-grants require a fresh offer and a full cache withholds ACK",async t=>{
+  const {conversation}=await import("../src/chat.js");
+  const events=[],acks=[];
+  const dialog=saved=>conversation(owner,(_,data)=>acks.push(JSON.parse(new TextDecoder().decode(data))),
+    e=>events.push(e),saved,{},me);
+  globalThis.xveilCloud=async data=>JSON.stringify(JSON.parse(data).frame.verified);
+  t.after(()=>delete globalThis.xveilCloud);
+  function frame(kind,ops,grant=1,id=gid){
+    const log=grant===1?["allow"]:["allow","remove","restore"];
+    const b=JSON.stringify({v:2,kind,root:{did:id},verified:{id,root:"same",ops,log,grant,text:ops.join(" ")}});
+    const digest=createHash("sha256").update("xveil.replication.cloud-document.v1\0"+id+"\0"+b).digest("hex");
+    return Buffer.from(JSON.stringify({t:28,fid:"doc:"+id+":"+digest+":"+me,b}));
+  }
+  const chat=dialog({accepted:true});
+  assert.equal(await chat.receive(frame("delta",["v1","v2"])),false);
+  assert.equal(events.at(-1),"chat:documents:[]");
+  assert.equal(acks.length,1);
+  const resumed=dialog(JSON.parse(chat.snapshot()));
+  await resumed.present();
+  assert.equal(events.at(-1),"chat:documents:[]");
+  assert.ok(await resumed.receive(frame("invite",["v1"])));
+  assert.match(events.at(-1),/v1 v2/);
+  assert.equal(await resumed.receive(frame("delta",["v1","fork"])),false);
+  assert.equal(acks.length,2);
+  assert.ok(await resumed.receive(frame("delta",["v1","v2","v3"])));
+  assert.match(events.at(-1),/v1 v2 v3/);
+  assert.equal(await resumed.receive(frame("delta",["v1","v2","v3"])),false);
+  assert.equal(acks.length,4);
+  assert.ok(await resumed.receive(frame("delta",["v1","v2","v3","v4"],3)));
+  assert.equal(events.at(-1),"chat:documents:[]");
+  assert.equal(await resumed.receive(frame("invite",["v1"])),false);
+  assert.equal(events.at(-1),"chat:documents:[]");
+  assert.equal(acks.length,5);
+  assert.ok(await resumed.receive(frame("invite",["v1","v2","v3","v4"],3)));
+  assert.match(events.at(-1),/v4/);
+  for(const id of "456789a") assert.ok(await resumed.receive(frame("invite",["a"],1,id.repeat(64))));
+  assert.equal(await resumed.receive(frame("invite",["a"],1,"b".repeat(64))),false);
+  assert.equal(acks.length,13);
+});
