@@ -663,9 +663,7 @@ class _ConnectionState extends State<Connection> {
                       if (spaces.isNotEmpty)
                         ExpansionTile(
                           title: const Text('Сообщества собеседника'),
-                          subtitle: const Text(
-                            'Ответы доступны в текстовых каналах с двумя участниками.',
-                          ),
+
                           children: [
                             for (final space in spaces)
                               ListTile(
@@ -690,6 +688,12 @@ class _ConnectionState extends State<Connection> {
                                           : msg['owner'] == true
                                           ? 'Владелец'
                                           : (msg['author'] as String).substring(0, 12)} · ${msg['body']}",
+                                    if ((space['missing'] as List?)
+                                            ?.isNotEmpty ==
+                                        true) ...[
+                                      'Чтобы ответить, откройте чаты с этими участниками и вернитесь к владельцу.',
+                                      for (final id in space['missing']) id,
+                                    ],
                                     space['gid'],
                                   ].join('\n'),
                                 ),

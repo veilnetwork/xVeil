@@ -141,9 +141,9 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       if (rows.length + own.length > 32) return ''.toJS;
       final acl = SpaceAcl(state);
       final writable =
-          state.members.length == 2 &&
+          state.members.length >= 2 &&
+          state.members.length <= 9 &&
           state.channels.length == 1 &&
-          !rows.any((e) => e['author'] != manifest.owner.hex) &&
           state.channels.values.single.kind == SpaceChannelKind.text &&
           state.channels.values.single.access == SpaceChannelAccess.space &&
           !state.channels.values.single.archived &&
@@ -230,6 +230,9 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       if (writable && texts.length < 32) {
         final channel = state.channels.values.single;
         result['write'] = channel.name;
+        result['targets'] = state.members.keys
+            .where((id) => id != sealed.recipient.hex)
+            .toList();
         if (bundle['draft'] != null) {
           final text = (bundle['draft'] as String).trim();
           if (text.isEmpty || utf8.encode(text).length > 1024) return ''.toJS;

@@ -180,7 +180,7 @@ try {
   // Two independent connections reading the same checkpoint can only
   // advance the chain once, even if both submit before the first commit.
   const writers = await page.evaluate(async () => {
-    const {journal} = await import("/journal-test.js");
+    const {journal,commitAll} = await import("/journal-test.js");
     const open = () => new Promise((resolve,reject)=>{
       const req = indexedDB.open("journal-conflict");
       req.onupgradeneeded = ()=>req.result.createObjectStore("vault");
@@ -200,6 +200,18 @@ try {
       const attempts=await Promise.allSettled(pair.map((j,i)=>j.commit(String(n+i))));
       results.push(attempts.map(a=>a.status).sort());
     }
+    const independent={...fake,history_slot:()=>"other"};
+    const other=await journal(handles[0],independent,()=>0,fake,"other");
+    const stale=await journal(handles[0],fake,()=>0,fake,"peer");
+    const winner=await journal(handles[1],fake,()=>0,fake,"peer");
+    await winner.commit("88");
+    const conflict=await Promise.allSettled([commitAll(handles[0],[other.prepare("77"),stale.prepare("55")])]);
+    if(conflict[0].status!=="rejected") throw Error("expected multi-writer conflict");
+    const recovered=await journal(handles[0],independent,()=>0,fake,"other");
+    if(Object.keys(recovered.saved).length || typeof recovered.saved!=="object") throw Error("partial group commit");
+    await commitAll(handles[1],[other.prepare("77"),winner.prepare("66")]);
+    if((await journal(handles[0],independent,()=>0,fake,"other")).saved!==77 ||
+       (await journal(handles[0],fake,()=>0,fake,"peer")).saved!==66) throw Error("incomplete group commit");
     const first="1".repeat(64), second="2".repeat(64);
     let anchor, devices=[second,first];
     const moved={...fake,
@@ -515,6 +527,26 @@ try {
     await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
     await memberUpdate();
     console.log("Verified third participant delta and reopened encrypted history");
+    const member=readFileSync(process.env.PAIR_ID+".member","utf8");
+    const tripleStatus=()=>page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №3"));
+    const locked=await tripleStatus();
+    assert.deepEqual(locked.missing,[member]);
+    await send("channel",JSON.stringify({gid:locked.gid,body:"Нет согласия"}));
+    await wait("chat:failed");
+    assert.equal((await tripleStatus()).messages.length,5);
+    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},member);
+    await wait("chat:available");
+    await page.evaluate(id=>globalThis.sendVeil(id,"request",""),member);
+    await wait("chat:ready");
+    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
+    await memberUpdate();
+    const triple=await tripleStatus();
+    assert.deepEqual(triple.missing,[]);
+    assert.equal(triple.write,"general");
+    await send("channel",JSON.stringify({gid:triple.gid,body:"Ответ всей группе"}));
+    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.some(m=>m.mine && m.body==="Ответ всей группе"))));
+    console.log("Sent encrypted reply to two native recipients");
     const sibling=await browser.newPage({ignoreHTTPSErrors:true});
     await sibling.goto(page.url());
     await sibling.waitForSelector("flutter-view",{state:"attached"});

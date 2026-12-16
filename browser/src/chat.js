@@ -101,9 +101,22 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     }
     return changed;
   }
+  function canReach(view){
+    return signer?.canWrite && view?.targets?.includes(peer) &&
+      view.targets.every(id=>id===peer || signer.available(id));
+  }
   function showRoots(){
-    if(roots.length) notify("chat:spaces:"+JSON.stringify(roots.filter(e=>previews.has(e.m.gid)).map(({m,c})=>
-      ({gid:m.gid,name:m.name,desc:m.desc,channels:signedChannels(m,c,authorized)??[],messages:previews.get(m.gid)?.messages??[],write:signer?.canWrite ? previews.get(m.gid)?.write : undefined}))));
+    if(!roots.length) return;
+    const visible=roots.filter(e=>previews.has(e.m.gid)).map(({m,c})=>{
+      const view=previews.get(m.gid);
+      return {
+        gid:m.gid,name:m.name,desc:m.desc,
+        channels:signedChannels(m,c,authorized)??[],messages:view?.messages??[],
+        write:canReach(view) ? view.write : undefined,
+        missing:signer?.canWrite ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
+      };
+    });
+    notify("chat:spaces:"+JSON.stringify(visible));
   }
   function write(frame) {
     const bytes = encoder.encode(JSON.stringify(frame));
@@ -166,6 +179,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if (lines.length) show();
       if (accepted) showRoots();
     },
+    get accepted(){return accepted;},
     async reply(input){
       if(!accepted || !signer?.canWrite) return false;
       let request;
@@ -174,20 +188,20 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(!entry?.ke || !previews.get(entry.m.gid)?.write || typeof request.body!=="string") return false;
       const read=(own,draft)=>readChannel({...entry,ke:entry.ke[0],own},recipient,authorized,open,signer,draft);
       const signed=await read(entry.own,request.body);
-      if(!signed?.row) return false;
+      if(!signed?.row || !canReach(signed)) return false;
       const own=[...entry.own,signed.row];
       if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?{...r,own}:r))).length>48000) return false;
       const view=await read(own);
       const doc=signer.document();
       if(!view || !doc?.length) return false;
       const docs={[recipient]:btoa(String.fromCharCode(...doc))};
-      for(const frame of groupFrames({m:entry.m,c:entry.c,g:own,docs},peer)){
-        if(!write(frame)) throw Error("incomplete channel send");
-      }
+      const bundle={m:entry.m,c:entry.c,g:own,docs};
+      const deliveries=signed.targets.map(id=>({id,packets:groupFrames(bundle,id)
+        .map(frame=>encoder.encode(JSON.stringify(frame)))}));
       entry.own=own;
       previews.set(entry.m.gid,view);
       showRoots();
-      return true;
+      return deliveries;
     },
     action(target, action, body) {
       if (target !== peer) return false;

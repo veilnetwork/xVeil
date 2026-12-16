@@ -127,41 +127,59 @@ export async function journal(db, probe, now, credential, peer) {
       });
     },
     async commit(state, unread = false) {
+      await commitAll(db, [this.prepare(state, unread)]);
+    },
+    prepare(state, unread = false) {
       if ("chat." + probe.history_slot(now()) !== slot)
         throw Error("conversation changed");
       const marker =
         unread || current === undefined ? entry(unread) : undefined;
       const sealed = probe.checkpoint(state, now());
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction("vault", "readwrite", {
-          durability: "strict",
-        });
-        const store = tx.objectStore("vault");
-        const get = store.get(slot);
-        get.onsuccess = () => {
-          const old = get.result;
-          if (
-            current === undefined
-              ? old !== undefined
-              : !(old instanceof Uint8Array) ||
-                old.length !== current.length ||
-                !old.every((b, i) => b === current[i])
-          )
-            return tx.abort();
-          for (const [id,bytes] of files) {
-            if (bytes) store.put(bytes,fileSlot(id));
-            else store.delete(fileSlot(id));
-          }
-          store.put(sealed, slot);
-          if (marker) store.put(marker, index);
-        };
-        tx.oncomplete = () => resolve();
-        tx.onabort = () => reject(Error("write"));
-      });
-      files.clear();
-      current = sealed;
+      return {
+        stage(store) {
+          const get = store.get(slot);
+          get.onsuccess = () => {
+            const old = get.result;
+            if (
+              current === undefined
+                ? old !== undefined
+                : !(old instanceof Uint8Array) ||
+                  old.length !== current.length ||
+                  !old.every((b, i) => b === current[i])
+            )
+              return store.transaction.abort();
+            for (const [id,bytes] of files) {
+              if (bytes) store.put(bytes,fileSlot(id));
+              else store.delete(fileSlot(id));
+            }
+            store.put(sealed, slot);
+            if (marker) store.put(marker, index);
+          };
+        },
+        finish() {
+          files.clear();
+          current = sealed;
+        },
+      };
     },
   };
+}
+
+// A group send advances several independent ratchets. Commit every
+// participant's checkpoint and the new author chain before sending any bytes.
+export async function commitAll(db, changes) {
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction("vault", "readwrite", {durability: "strict"});
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(Error("write"));
+    try {
+      const store = tx.objectStore("vault");
+      for (const change of changes) change.stage(store);
+    } catch {
+      tx.abort();
+    }
+  });
+  for (const change of changes) change.finish();
 }
 
 export function recentPeers(db, credential) {

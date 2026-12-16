@@ -1,7 +1,7 @@
 import { library } from "./media.js";
 import { webCalls } from "./web-calls.js";
 import { contactId } from "./invite.js";
-import { journal, recentPeers } from "./journal.js";
+import { commitAll, journal, recentPeers } from "./journal.js";
 import { conversation } from "./chat.js";
 import { label, newest, query } from "./discovery.js";
 
@@ -130,6 +130,9 @@ async function open(url, pin, session) {
     }
     async function flush(id, {history,chat}, changed=false) {
       await history.commit(chat.snapshot(),changed && id!==targetId);
+      releaseFrames(id,changed);
+    }
+    function releaseFrames(id,changed){
       if (closed) return;
       for (const packet of frames.splice(0)) ws.send(packet);
       schedulePump();
@@ -282,6 +285,10 @@ async function open(url, pin, session) {
                   if (closed) return;
                   const chat = conversation(targetId, send, e => events.push(e), history.saved,history,
                     session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()),blob=>probe.open_group_key(blob,now()),{
+                      available:id=>{
+                        const d=dialogs.get(id);
+                        return d?.chat.accepted && performance.now()<d.until;
+                      },
                       member:(author,key,doc)=>probe.channel_member_signer(author,key,doc,now()),
                       canWrite:!session.credential.linked(),
                       pk:probe.channel_public_key(),
@@ -345,7 +352,23 @@ async function open(url, pin, session) {
                   else if(!closed) session.notify("chat:failed");
                   return;
                 }
-                if (!(action==="channel" ? await dialog.chat.reply(body) : dialog.chat.action(target, action, body))) return session.notify("chat:failed");
+                if(action==="channel"){
+                  const deliveries=await dialog.chat.reply(body);
+                  if(!deliveries) return session.notify("chat:failed");
+                  const changes=[];
+                  for(const {id,packets} of deliveries){
+                    const d=dialogs.get(id);
+                    if(!d?.chat.accepted || !usable(id,d) || !probe.select_contact(id,now()))
+                      throw Error("channel recipient unavailable");
+                    for(const bytes of packets){
+                      if(!send(id,bytes)) throw Error("incomplete channel send");
+                    }
+                    changes.push(d.history.prepare(d.chat.snapshot()));
+                  }
+                  await commitAll(session.db,changes);
+                  return releaseFrames(target,false);
+                }
+                if (!dialog.chat.action(target, action, body)) return session.notify("chat:failed");
                 await flush(target,dialog);
               });
               session.pending.delete(stop);

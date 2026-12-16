@@ -245,6 +245,9 @@ void main() {
       );
       messaging.onGroupEntry = (sender, json) =>
           groups.receiveGroupFrame(sender, json, fromStranger: false);
+      late GroupService memberGroups;
+      late MessagingService memberMessaging;
+      late HiddenVolumeStorage memberStorage;
       Future<(NodeId, Uint8List, String)> startMember() async {
         final storage = HiddenVolumeStorage.async(
           workerSpaceOpener('${root.path}/member.hv'),
@@ -288,7 +291,37 @@ void main() {
           'second native participant',
           () async => (await transport.peers()).any((p) => p.isActive),
         );
-        return (stack.myInvite.nodeId, memberDoc, memberIdentity);
+        memberStorage = storage;
+        final member = stack.myInvite.nodeId;
+        memberMessaging = MessagingService(transport, storage, anonymous: false)
+          ..ratchet = ratchetPersistenceFor(stack, storage)
+          ..selfIdentityHex = () async => member.hex;
+        memberGroups = GroupService(
+          storage,
+          NativeGroupSigner(
+            identityToml: memberIdentity,
+            selfId: member,
+            selfPubKey: EmbeddedNode.signMessage(
+              memberIdentity,
+              Uint8List.fromList([1]),
+              lib: DynamicLibrary.open(path),
+            ).publicKey,
+            lib: DynamicLibrary.open(path),
+          ),
+          epochService: GroupEpochService(transport.mailboxCrypto()),
+          send: (_, _, _) async {},
+        );
+        addTearDown(memberGroups.dispose);
+        addTearDown(
+          registerIdentityDocumentLookup(
+            (who) => who == member ? memberDoc : memberGroups.peerDocument(who),
+          ),
+        );
+        memberMessaging.onGroupEntry = (sender, json) =>
+            memberGroups.receiveGroupFrame(sender, json, fromStranger: false);
+        memberMessaging.start();
+        addTearDown(memberMessaging.dispose);
+        return (member, memberDoc, memberIdentity);
       }
 
       final (member, memberDoc, memberIdentity) = await startMember();
@@ -436,6 +469,18 @@ void main() {
           extra['ke'] = [sealed.envelopeFor(peer)!.toJson()];
           if (n == 3) {
             extra['docs'] = {member.hex: base64Encode(memberDoc)};
+            final triple = jsonEncode({
+              'm': manifest.toJson(),
+              'c': controls.map((r) => r.toJson()).toList(),
+              ...extra,
+              'ke': [
+                for (final who in [id, peer, member])
+                  sealed.envelopeFor(who)!.toJson(),
+              ],
+            });
+            expect(await groups.ingestSnapshot(triple), isTrue);
+            expect(await memberGroups.ingestSnapshot(triple), isTrue);
+            await File('${target.path}.member').writeAsString(member.hex);
             await messaging.sendGroupSnapshot(
               peer,
               gid.hex,
@@ -579,6 +624,22 @@ void main() {
         'member channel delta acknowledged',
         () async => !await pendingDelta(memberDelta, tripleId),
       );
+      await until(
+        'member invitation',
+        () async =>
+            (await memberStorage.getContact(peer))?.status ==
+            ContactStatus.pendingIncoming,
+      );
+      await memberMessaging.acceptContact(peer);
+      for (final receiver in [groups, memberGroups]) {
+        await until(
+          'group reply delivered to ${receiver == groups ? "owner" : "member"}',
+          () async => (await receiver.messagesOf(
+            tripleId,
+            channelId: defaultSpaceChannelId(tripleId),
+          )).any((m) => m.author == peer && m.body == 'Ответ всей группе'),
+        );
+      }
       final request = File('${target.path}.request');
       await until('device link request', () async => request.exists());
       final device = DeviceLinkInvite.parse(await request.readAsString());
