@@ -32,6 +32,8 @@ external void loginVeil(
 );
 @JS('clearVeilSelection')
 external void clearVeilSelection();
+@JS('veilContactId')
+external JSString veilContactId(JSString value);
 @JS('findVeil')
 external void findVeil(JSString id);
 @JS('sendVeil')
@@ -83,7 +85,7 @@ class _ConnectionState extends State<Connection> {
   final pending = <String>{};
   final peers = <String>{};
   final unread = <String>{};
-  String? myId;
+  String? myId, myInvite;
   String? selected;
   final lines = <Map<String, dynamic>>[];
   final scroll = ScrollController();
@@ -126,7 +128,7 @@ class _ConnectionState extends State<Connection> {
   }
 
   void clearContact() {
-    myId = selected = null;
+    myId = myInvite = selected = null;
     resetChat();
     pending.clear();
     peers.clear();
@@ -136,10 +138,22 @@ class _ConnectionState extends State<Connection> {
     contact.clear();
   }
 
+  Future<void> copyContact(String value, String success) async {
+    final messenger = ScaffoldMessenger.of(context);
+    var message = success;
+    try {
+      await Clipboard.setData(ClipboardData(text: value));
+    } catch (_) {
+      message = 'Не удалось скопировать';
+    }
+    if (mounted) messenger.showSnackBar(SnackBar(content: Text(message)));
+  }
+
   void findContact() {
     if (searching || !signedIn) return;
     setState(() {
-      final next = contact.text.trim().toLowerCase();
+      final next = veilContactId(contact.text.trim().toJS).toDart;
+      if (next.isNotEmpty) contact.text = next;
       if (selected != next) resetChat();
       selected = RegExp(r'^[a-f0-9]{64}$').hasMatch(next) ? next : null;
       chat = null;
@@ -147,7 +161,7 @@ class _ConnectionState extends State<Connection> {
       searching = true;
       contactResult = null;
     });
-    findVeil(contact.text.trim().toJS);
+    findVeil((selected ?? '').toJS);
   }
 
   void toggle([String? password]) {
@@ -224,11 +238,16 @@ class _ConnectionState extends State<Connection> {
           return;
         }
         if (state.startsWith('lookup:')) {
-          if (!signedIn || !searching) return;
-          searching = false;
           final result = state.substring(7);
+          if (!signedIn || (!searching && result != 'expired')) return;
+          if (result == 'expired') {
+            chat = null;
+            lines.clear();
+          }
+          searching = false;
           contactResult = switch (result) {
-            'badid' => 'Введите полный ID из 64 шестнадцатеричных символов.',
+            'badid' =>
+              'Вставьте приглашение xVeil или полный ID из 64 символов.',
             'missing' => 'На этом узле нет документа. Попробуйте другой узел.',
             'registry' => 'Не удалось проверить список устройств собеседника.',
             'expired' => 'Срок действия ключей истёк. Проверьте их ещё раз.',
@@ -295,8 +314,13 @@ class _ConnectionState extends State<Connection> {
         callback,
         network.text.toJS,
         secret.text.toJS,
-        ((JSString id) {
-          if (mounted && running) setState(() => myId = id.toDart);
+        ((JSString id, JSString invite) {
+          if (mounted && running) {
+            setState(() {
+              myId = id.toDart;
+              myInvite = invite.toDart;
+            });
+          }
         }).toJS,
       );
     } else {
@@ -428,21 +452,15 @@ class _ConnectionState extends State<Connection> {
                     trailing: IconButton(
                       tooltip: 'Скопировать полный ID',
                       icon: const Icon(Icons.copy),
-                      onPressed: () async {
-                        final messenger = ScaffoldMessenger.of(context);
-                        var message = 'ID скопирован';
-                        try {
-                          await Clipboard.setData(ClipboardData(text: id));
-                        } catch (_) {
-                          message = 'Не удалось скопировать ID';
-                        }
-                        if (mounted) {
-                          messenger.showSnackBar(
-                            SnackBar(content: Text(message)),
-                          );
-                        }
-                      },
+                      onPressed: () => copyContact(id, 'ID скопирован'),
                     ),
+                  ),
+                if (myInvite case final String invite when signedIn)
+                  TextButton.icon(
+                    onPressed: () =>
+                        copyContact(invite, 'Приглашение скопировано'),
+                    icon: const Icon(Icons.person_add_alt),
+                    label: const Text('Скопировать приглашение'),
                   ),
                 FilledButton(
                   onPressed: busy ? null : toggle,
@@ -523,7 +541,7 @@ class _ConnectionState extends State<Connection> {
                       resetChat();
                     }),
                     decoration: const InputDecoration(
-                      labelText: 'ID собеседника',
+                      labelText: 'Приглашение или ID собеседника',
                     ),
                   ),
                   const Text(

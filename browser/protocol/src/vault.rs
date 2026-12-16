@@ -136,6 +136,10 @@ impl Profile {
 }
 #[wasm_bindgen]
 impl Credential {
+    pub fn contact_public_key(&self) -> Vec<u8> {
+        self.proof.master_pubkey.clone()
+    }
+
     pub fn session(&self, pin: &str, now: u64) -> Result<crate::probe::Probe, JsError> {
         if now < self.proof.key_valid_from_unix || now >= self.proof.key_valid_until_unix {
             return Err(JsError::new("expired"));

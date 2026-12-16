@@ -10,6 +10,7 @@ import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/hv_native.dart';
+import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/transport/veil_native.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
@@ -99,6 +100,7 @@ void main() {
         workingDirectory: 'browser',
         environment: {
           'PAIR_TARGET': id.hex,
+          'PAIR_INVITE': stack.myInvite.toUri(),
           'PAIR_ID': '${root.path}/browser-id',
           'VEIL_NATIVE_TEST': '1',
         },
@@ -116,6 +118,12 @@ void main() {
         () async => await target.exists() && await target.length() == 64,
       );
       final peer = NodeId.fromHex(await target.readAsString());
+      final invite = BootstrapInvite.parse(
+        await File('${target.path}.invite').readAsString(),
+      );
+      expect(invite.nodeId, peer);
+      expect(invite.transport, isNull);
+      expect(invite.nonce, isEmpty);
       await until(
         'invitation',
         () async =>

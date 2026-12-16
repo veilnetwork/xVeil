@@ -390,13 +390,18 @@ try {
       globalThis.loginVeil("wss://"+host+"/ws",pin,"sample-test-pass",s=>{
         globalThis.events.push(s);
         if(s==="online") globalThis.publishVeil();
-      });
+      }, "", "", (id,invite)=>{globalThis.share={id,invite};});
     },[host,pin]);
     const wait = async event=>{
       try { await page.waitForFunction(e=>globalThis.events.includes(e),event,{timeout:15000}); }
       catch {throw Error("Expected "+event+"; got "+await page.evaluate(()=>globalThis.events.map(s=>s.slice(0,22))));}
     };
     await wait("published");
+    const share=await page.evaluate(()=>globalThis.share);
+    assert.equal(share.id,id);
+    const resolved=await page.evaluate(uri=>globalThis.veilContactId(uri),process.env.PAIR_INVITE);
+    assert.equal(resolved,target);
+    writeFileSync(process.env.PAIR_ID+".invite",share.invite,{flag:"wx"});
     writeFileSync(process.env.PAIR_ID,id,{flag:"wx"});
     await page.evaluate(t=>globalThis.findVeil(t),target);
     await wait("chat:available");

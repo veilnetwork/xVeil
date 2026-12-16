@@ -1,3 +1,4 @@
+import { contactId } from "./invite.js";
 import { journal, recentPeers } from "./journal.js";
 import { conversation } from "./chat.js";
 import { label, newest, query } from "./discovery.js";
@@ -251,7 +252,12 @@ async function open(url, pin, session) {
               session.clearSelection = () => sequence(() => { targetId = undefined; });
               session.send = (target, action, body) => sequence(async () => {
                 const dialog = dialogs.get(target);
-                if (target !== targetId || !dialog || !probe.select_contact(target,now())) return session.notify("chat:failed");
+                if (target !== targetId || !dialog) return session.notify("chat:failed");
+                if (!probe.select_contact(target,now())) {
+                  dialogs.delete(target);
+                  probe.forget_contact(target);
+                  return session.notify("lookup:expired");
+                }
                 if(action==="save"){
                   const file=await dialog.chat.save(body);
                   if(file && !closed) session.notify({file,target});
@@ -350,6 +356,7 @@ async function connect(name, key, manual, pin = "", session) {
   }
 }
 
+globalThis.veilContactId = contactId;
 globalThis.checkVeil = (name, key, manual, pin) => connect(name, key, manual, pin);
 
 let current;
@@ -480,7 +487,10 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       if (data.target===selected && online) globalThis.saveVeilFile(data.file.name,data.file.bytes);
       return;
     }
-    if (data.startsWith("identity:")) return onIdentity?.(data.slice(9));
+    if (data?.invite) {
+      if (!data.id || contactId(data.invite) !== data.id) return finish("invalid");
+      return onIdentity?.(data.id, data.invite);
+    }
     if (data === "retrying") online = false;
     if (data === "online") {
       online = true;
