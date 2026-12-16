@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { probe, supervise } from "../src/tunnel.js";
+import { resolve4, resolve6, resolveNs, Resolver } from "node:dns/promises";
 import { mkdtempSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
@@ -47,9 +49,39 @@ site.listen(0, "127.0.0.1");
 await once(site, "listening");
 const tmp = mkdtempSync(tmpdir() + "/veil-tunnel-");
 const file = tmp + "/endpoint";
-const child = spawn(process.execPath, ["src/tunnel.js"], {
-  env: { ...process.env, HOME: tmp, VEIL_WSS_ENDPOINT_FILE: file },
-  stdio: "inherit",
+// Compare the local resolver with an authoritative server for the
+// assigned host. No addresses from these diagnostics enter discovery.
+async function diagnose(url) {
+  const name = new URL(url).hostname;
+  const report = async (label, lookup) => {
+    try {
+      console.log(label, (await lookup()).length, "records");
+    } catch (e) {
+      console.log(label, e.code);
+    }
+  };
+  await Promise.all([
+    report("DNS A", () => resolve4(name)),
+    report("DNS AAAA", () => resolve6(name)),
+    report("Authoritative A", async () => {
+      const [ns] = await resolveNs("trycloudflare.com");
+      const resolver = new Resolver({ timeout: 3000, tries: 1 });
+      resolver.setServers(await resolve4(ns));
+      return resolver.resolve4(name);
+    }),
+  ]);
+}
+let child;
+const stop = supervise(file, {
+  start: (cmd, args, opts) => {
+    child = spawn(cmd, args, { ...opts, env: { ...process.env, HOME: tmp } });
+    return child;
+  },
+  verify: async (url) => {
+    const verified = await probe(url);
+    if (!verified) await diagnose(url);
+    return verified;
+  },
 });
 let browser;
 try {
@@ -67,7 +99,7 @@ try {
   console.log("Chrome passed a HELLO through Quick Tunnel");
 } finally {
   if (child.exitCode === null) {
-    child.kill();
+    stop();
     await once(child, "exit");
   }
   await browser?.close();

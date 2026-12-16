@@ -115,3 +115,38 @@ test("login discovery requires a node signature bound to this network, time and 
   assert.ok(!valid(event(d,now+1),d,now,pin));
   assert.ok(!valid(event(d,now,"wss://changed.trycloudflare.com/ws"),d,now,pin));
 });
+
+test("failed DNS checks withdraw a previously reachable tunnel and stop its child", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/veil-failed-lease-");
+  const file = dir + "/wss";
+  const child = Object.assign(new EventEmitter(), {
+    stderr: new PassThrough(),
+    stdout: new PassThrough(),
+    kill(signal) {
+      this.emit("exit", signal);
+    },
+  });
+  let attempts = 0;
+  let withdrawal;
+  const exited = new Promise((resolve) => child.once("exit",resolve));
+  const stop = supervise(file, {
+    start: () => child,
+    verify: async () => {
+      attempts++;
+      if (attempts === 2) withdrawal = existsSync(file);
+      if (attempts === 3) withdrawal &&= !existsSync(file);
+      return attempts === 1;
+    },
+    interval: 8,
+    initialDelay: 0,
+  });
+  t.after(() => {
+    stop();
+    rmSync(dir, { recursive: true });
+  });
+  child.stderr.write("https://sample-host.trycloudflare.com\n");
+  assert.equal(await exited,"SIGTERM");
+  assert.equal(attempts,11);
+  assert.ok(withdrawal);
+  assert.ok(!existsSync(file));
+});
