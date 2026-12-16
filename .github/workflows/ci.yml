@@ -132,6 +132,12 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
       - run: flutter pub get
+      # The browser is a separate package. Without resolving it, `flutter
+      # analyze` walks browser/test and cannot resolve package:xveil_browser,
+      # reporting a missing library that is present in the tree.
+      - name: Resolve the browser package
+        working-directory: browser
+        run: flutter pub get
       - run: flutter analyze
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
         with:
