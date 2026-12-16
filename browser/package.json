@@ -9,6 +9,7 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "dependencies": {
+    "@expo-google-fonts/roboto": "0.4.3",
     "@noble/curves": "^2.5.0",
     "@noble/hashes": "^2.5.0",
     "ws": "^8.23.2"

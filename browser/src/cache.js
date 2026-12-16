@@ -14,6 +14,25 @@ copyFileSync(
   "../macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_512.png",
   "build/web/512.png",
 );
+// Flutter's default web font is fetched remotely even with a local renderer.
+// Include the regular and medium faces and their license in the immutable asset cache.
+const manifestPath = "build/web/assets/FontManifest.json";
+const manifest = JSON.parse(readFileSync(manifestPath));
+const fonts = [];
+const roboto = "node_modules/@expo-google-fonts/roboto/";
+for (const face of ["400Regular", "500Medium"]) {
+  const name = "Roboto_" + face + ".ttf";
+  copyFileSync(roboto + face + "/" + name, "build/web/assets/" + name);
+  fonts.push({ asset: name, weight: parseInt(face, 10) });
+}
+copyFileSync(roboto + "LICENSE_FONT", "build/web/assets/Roboto-LICENSE.txt");
+writeFileSync(
+  manifestPath,
+  JSON.stringify([
+    ...manifest.filter((f) => f.family !== "Roboto"),
+    { family: "Roboto", fonts },
+  ]),
+);
 process.chdir("build/web");
 const files = readdirSync(".", { recursive: true, withFileTypes: true })
   .filter((e) => e.isFile())
