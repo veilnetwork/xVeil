@@ -280,7 +280,8 @@ async function open(url, pin, session) {
                 try {
                   const history = await journal(session.db, probe, now, session.credential, targetId);
                   if (closed) return;
-                  const chat = conversation(targetId, send, e => events.push(e), history.saved,history);
+                  const chat = conversation(targetId, send, e => events.push(e), history.saved,history,
+                    session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()));
                   await history.markRead();
                   if (closed) return;
                   const dialog = {chat,history};

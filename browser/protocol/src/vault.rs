@@ -167,6 +167,9 @@ impl Credential {
     pub fn expires(&self) -> u64 {
         self.proof.key_valid_until_unix
     }
+    pub fn identity_hex(&self) -> String {
+        blake3::Hash::from(self.proof.node_id).to_hex().to_string()
+    }
     pub fn contact_public_key(&self) -> Vec<u8> {
         self.proof.master_pubkey.clone()
     }

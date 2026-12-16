@@ -1,3 +1,4 @@
+import { snapshots, spaceRoot, signedChannels } from "./spaces.js";
 import { catalog } from "./media.js";
 import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
@@ -14,11 +15,36 @@ const validReaction = value => typeof value === "string" &&
   /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value) &&
   [...new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(value)].length === 1));
 
-export function conversation(peer, send, notify, saved = {}, history) {
+export function conversation(peer, send, notify, saved = {}, history, recipient, authorized) {
   const {lines = [], seen: ids = [], pending: request, invitation: offer} = saved;
   let pending = request, invitation = offer, accepted = saved.accepted === true;
   const seen = new Set(ids);
   const receiveFile = receiver();
+  const snapshot=snapshots(recipient);
+  const roots=[];
+  function remember(m,c){
+    const root=spaceRoot(m,peer,authorized);
+    if(!root) return false;
+    const existing=roots.find(entry=>entry.m.gid===root.gid);
+    if(existing && (existing.m.msig!==root.msig || !Array.isArray(c) ||
+       c.length<=existing.c.length || existing.c.some((row,i)=>row.sig!==c[i]?.sig))) return false;
+    if(!existing && roots.length>=16) return false;
+    const candidate={m:root,c:[]};
+    const fits=()=>encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),candidate])).length<=24000;
+    if(Array.isArray(c) && c.length<=64){
+      candidate.c=c;
+      if(!fits() || !signedChannels(root,c,authorized)) candidate.c=[];
+    }
+    if(!fits() || (existing && !candidate.c.length)) return false;
+    if(existing) existing.c=candidate.c;
+    else roots.push(candidate);
+    return true;
+  }
+  for(const entry of saved.roots??[]) remember(entry.m,entry.c);
+  function showRoots(){
+    if(roots.length) notify("chat:spaces:"+JSON.stringify(roots.map(({m,c})=>
+      ({gid:m.gid,name:m.name,desc:m.desc,channels:signedChannels(m,c,authorized)??[]}))));
+  }
   function write(frame) {
     const bytes = encoder.encode(JSON.stringify(frame));
     return bytes.length <= ([4,14,16].includes(frame.t) ? 6144 : 4096) && !!send(peer, bytes);
@@ -70,11 +96,12 @@ export function conversation(peer, send, notify, saved = {}, history) {
       if(bytes) return {name:line.b,bytes};
     },
     snapshot() {
-      return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen]});
+      return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen], ...(roots.length?{roots}:{})});
     },
     present() {
       notify("chat:"+(accepted ? "ready" : invitation ? "invite" : pending ? "waiting" : "available"));
       if (lines.length) show();
+      if (accepted) showRoots();
     },
     action(target, action, body) {
       if (target !== peer) return false;
@@ -120,6 +147,12 @@ export function conversation(peer, send, notify, saved = {}, history) {
       let m, changed = false;
       try { m = JSON.parse(decoder.decode(bytes)); } catch { return; }
       if (typeof m?.b !== "string") return;
+      if ((m.t===24 || m.t===25) && accepted) {
+        const bundle=snapshot(m);
+        if(!bundle || !remember(bundle.m,bundle.c)) return false;
+        showRoots();
+        return true;
+      }
       if (m.t === rtcKind && accepted) {
         const rtc = parseRtc(m.b);
         if (rtc) notify({rtc,peer});

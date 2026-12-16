@@ -317,6 +317,16 @@ impl Probe {
     fn current_contact(&self) -> Option<&crate::contacts::Contact> {
         self.verified.get(&self.selected?)
     }
+    pub fn active_contact_signer(&self, peer: &str, key: &[u8], now: u64) -> bool {
+        self.direct_ready(now)
+            && self
+                .selected
+                .is_some_and(|id| blake3::Hash::from(id).to_hex().as_str() == peer)
+            && self
+                .current_contact()
+                .is_some_and(|c| c.active_signer(key, now))
+    }
+
     pub fn direct_ready(&self, now: u64) -> bool {
         self.confirmed()
             && self.delegation.is_some()

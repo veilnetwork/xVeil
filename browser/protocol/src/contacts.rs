@@ -198,6 +198,19 @@ impl Contact {
         Some((doc.node_id, &self.keys))
     }
 
+    pub fn active_signer(&self, key: &[u8], now: u64) -> bool {
+        let Some((_, certs)) = self.devices(now) else {
+            return false;
+        };
+        self.document.as_ref().is_some_and(|doc| {
+            doc.identity_keys.iter().any(|entry| {
+                entry.pubkey == key
+                    && entry.algo == ALGO_ED25519
+                    && certs.iter().any(|c| c.device_id == Some(entry.device_id))
+            })
+        })
+    }
+
     pub fn legacy_devices(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
         self.document.iter().flat_map(|doc| {
             doc.identity_keys

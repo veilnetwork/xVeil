@@ -18,3 +18,5 @@ export CARGO_ENCODED_RUSTFLAGS="$flags"
 cargo build --manifest-path protocol/Cargo.toml --locked --release --target wasm32-unknown-unknown
 wasm-bindgen --target web --out-dir web/protocol --out-name veil \
   "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/xveil_browser_protocol.wasm"
+
+dart compile wasm --no-source-maps -o web/protocol/space.wasm tool/space_policy.dart

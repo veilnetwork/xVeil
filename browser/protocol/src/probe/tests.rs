@@ -118,6 +118,10 @@ fn authorization_requires_current_signed_document_and_own_key() {
     let (_, _, changed) = signed_family(3, &[4]);
     assert!(!contact.matches_document(&FindValueResponse::Value(changed.encode()).encode(), NOW));
     let key = SigningKey::from_bytes(&[5; 32]);
+    let pk = key.verifying_key();
+    assert!(contact.active_signer(pk.as_bytes(), NOW));
+    assert!(!contact.active_signer(pk.as_bytes(), NOW + 3600));
+    assert!(!contact.active_signer(&[0; 32], NOW));
     let check = crate::vault::authorized;
     assert_eq!(check(&doc, &key, NOW), Some(1));
     assert_eq!(check(&doc, &SigningKey::from_bytes(&[7; 32]), NOW), None);

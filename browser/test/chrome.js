@@ -459,6 +459,22 @@ try {
     const complete=process.env.PAIR_ID+".complete";
     for(let i=0;i<420 && !existsSync(complete);i++) await new Promise(resolve=>setTimeout(resolve,100));
     assert.ok(existsSync(complete));
+    await page.waitForFunction(()=>{
+      const latest=globalThis.events.findLast(e=>e.startsWith("chat:spaces:"));
+      if(!latest) return false;
+      const roots=JSON.parse(latest.slice(12));
+      return roots.every(r=>r.channels.join()==="general") && roots.some(r=>r.name==="Тест №1" && r.desc==="Короткий") &&
+        roots.some(r=>r.name==="Тест №2" && r.desc==="Длинный 🌍".repeat(220));
+    },null,{timeout:17000});
+    console.log("Verified native Space signatures and channel policy for single and chunked frames");
+    await page.evaluate(id=>{
+      globalThis.events=[];
+      globalThis.clearVeilSelection();
+      globalThis.findVeil(id);
+    },target);
+    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).filter(r=>r.channels.join()==="general").length===2),null,{timeout:10000});
+    console.log("Reopened signed channel profiles after rechecking contact");
     const sibling=await browser.newPage({ignoreHTTPSErrors:true});
     await sibling.goto(page.url());
     await sibling.waitForSelector("flutter-view",{state:"attached"});

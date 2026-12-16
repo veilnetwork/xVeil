@@ -58,6 +58,13 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair } }) =>
     } catch { return postMessage("delegation"); }
     profile.free();
     profile = null;
+    // Keep native group policy independent of Flutter rendering and FFI.
+    // On browsers without WasmGC, ordinary encrypted chats still work.
+    try {
+      const policy = await import("./protocol/space.mjs");
+      const app = await policy.compileStreaming(fetch("./protocol/space.wasm"));
+      (await app.instantiate({})).invokeMain();
+    } catch { /* No signed channel preview without native policy. */ }
     await import("./discovery.js");
     const sessionMs = Math.min(3600000, Number(credential.expires())*1000 - Date.now());
     const until = performance.now() + sessionMs;

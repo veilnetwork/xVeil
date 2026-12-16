@@ -1,3 +1,7 @@
+import 'package:xveil/domain/space_channel.dart';
+import 'dart:convert';
+import 'package:xveil/domain/group.dart';
+import 'package:xveil/state/group_crypto.dart';
 import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
@@ -205,6 +209,67 @@ void main() {
         () async => storage.hasFile(cid!),
       );
       expect(await storage.loadFile(cid!), orderedEquals(large));
+      final identity = (await storage.loadNodeConfig())!;
+      final genesis = EmbeddedNode.signMessage(
+        identity,
+        Uint8List.fromList([1]),
+        lib: DynamicLibrary.open(path),
+      ).publicKey;
+      for (final n in [1, 2]) {
+        final gid = NodeId(Uint8List(32)..fillRange(0, 32, n));
+        final manifest = signSpaceGenesisManifest(
+          identityToml: identity,
+          lib: DynamicLibrary.open(path),
+          unsigned: SpaceManifest.space(
+            spaceId: gid,
+            owner: id,
+            genesisPubKey: genesis,
+            name: 'Тест №$n',
+            createdAtMs: DateTime.now().millisecondsSinceEpoch,
+            description: n == 1 ? 'Короткий' : 'Длинный 🌍' * 220,
+          ),
+        );
+        final channel = SpaceChannel(
+          spaceId: gid,
+          channelId: defaultSpaceChannelId(gid),
+          kind: SpaceChannelKind.text,
+          name: 'general',
+          description: '',
+          position: 0,
+          isDefault: true,
+          archived: false,
+          history: SpaceChannelHistory.fromJoin,
+          createdBy: id,
+          createdAtMs: manifest.createdAtMs,
+        );
+        final control = signControlEntry(
+          identityToml: identity,
+          lib: DynamicLibrary.open(path),
+          unsigned: ControlEntry(
+            version: 2,
+            groupId: gid,
+            author: id,
+            seq: 0,
+            prevHash: '',
+            op: ControlOp.createChannel,
+            target: null,
+            role: null,
+            policyVersion: 0,
+            createdAtMs: manifest.createdAtMs,
+            signature: Uint8List(0),
+            channel: channel,
+          ),
+        );
+        await messaging.sendGroupSnapshot(
+          peer,
+          gid.hex,
+          jsonEncode({
+            'm': manifest.toJson(),
+            'c': [control.toJson()],
+            'g': [],
+          }),
+        );
+      }
       await File('${target.path}.complete').writeAsString('ok');
       final request = File('${target.path}.request');
       await until('device link request', () async => request.exists());

@@ -1,0 +1,100 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
+
+const hash=/^[0-9a-f]{64}$/;
+const bytes=body=>Uint8Array.from(atob(body),c=>c.charCodeAt(0));
+const decoder=new TextDecoder("utf-8",{fatal:true});
+const chunkSize=1800;
+const maxParts=256;
+
+// Scope partial transfers to one verified dialog. The digest covers the exact
+// UTF-8 bytes, including any code point that crosses a native chunk boundary.
+export function snapshots(recipient) {
+  const transfers=new Map();
+  return frame=>{
+    try {
+      if(![24,25].includes(frame.t) || typeof frame.b!=="string" || frame.b.length>3200) return;
+      const part=frame.t===25 ? JSON.parse(frame.b) : null;
+      const tid=frame.t===25 ? part.tid : frame.fid;
+      if(typeof tid!=="string" || tid.length!==198) return;
+      const [tag,id,digest,dst]=tid.split(":");
+      if(tag!=="grp" || !hash.test(id) || !hash.test(digest) || !hash.test(dst) || dst!==recipient) return;
+      let payload;
+      if(frame.t===24){
+        payload=utf8ToBytes(frame.b);
+        if(payload.length>chunkSize) return;
+      } else {
+        const {i,n,d,a}=part;
+        if(!Number.isInteger(n) || n<2 || n>maxParts || !Number.isInteger(i) ||
+           i<0 || i>=n || frame.fid!=="grpc:"+tid+":"+i || (a!==undefined && a!==1) ||
+           typeof d!=="string" || d.length>2400) return;
+        const slice=bytes(d);
+        if(!slice.length || slice.length>chunkSize || (i<n-1 && slice.length!==chunkSize)) return;
+        const now=performance.now();
+        for(const [key,value] of transfers) if(now-value.start>90000) transfers.delete(key);
+        if(!transfers.has(tid)){
+          if(transfers.size>=2) return;
+          transfers.set(tid,{start:now,n,a,parts:new Map()});
+        }
+        const item=transfers.get(tid);
+        if(item.n!==n || item.a!==a) return;
+        if(item.parts.has(i)){
+          const previous=item.parts.get(i);
+          if(previous.length!==slice.length || previous.some((b,j)=>b!==slice[j])) transfers.delete(tid);
+          return;
+        }
+        item.parts.set(i,slice);
+        if(item.parts.size!==n) return;
+        transfers.delete(tid);
+        payload=new Uint8Array((n-1)*chunkSize+item.parts.get(n-1).length);
+        for(const [index,data] of item.parts) payload.set(data,index*chunkSize);
+      }
+      const sum=sha256.create().update(utf8ToBytes("xveil.replication.group-snapshot.v1\0"+id+"\0")).update(payload).digest();
+      if(bytesToHex(sum)!==digest) return;
+      const bundle=JSON.parse(decoder.decode(payload));
+      if(bundle?.m?.gid===id && Array.isArray(bundle.c) && Array.isArray(bundle.g)) return bundle;
+    } catch { return; }
+  };
+}
+
+// Only the immutable public profile signed by the direct contact is exposed.
+// Never treat the transport digest as authorization to render rows or join.
+export function spaceRoot(m,peer,authorized) {
+  try {
+    if(m?.v!==3 || m.kind!=="xveil.space" || !hash.test(m.gid) ||
+       m.owner!==peer || m.alg!=="ed25519" || !Number.isSafeInteger(m.ts) ||
+       typeof m.name!=="string" || !m.name.trim() || m.name.length>160 ||
+       typeof m.desc!=="string" || m.desc.length>4096 ||
+       !["public","private","secret"].includes(m.visibility) ||
+       typeof m.discoverable!=="boolean" || (m.visibility==="secret" && m.discoverable) ||
+       typeof m.gpk!=="string" || m.gpk.length!==44 ||
+       typeof m.msig!=="string" || m.msig.length!==88) return;
+    const pk=bytes(m.gpk), sig=bytes(m.msig);
+    if(pk.length!==32 || sig.length!==64 || !authorized(peer,pk)) return;
+    const root={v:3,kind:m.kind,gid:m.gid,owner:m.owner,gpk:m.gpk,name:m.name,ts:m.ts,alg:m.alg,desc:m.desc};
+    for(const key of ["avatar","cover"]) if(key in m){
+      if(typeof m[key]!=="string" || m[key].length>512) return;
+      root[key]=m[key];
+    }
+    root.visibility=m.visibility;
+    root.discoverable=m.discoverable;
+    if(Object.keys(m).length!==Object.keys(root).length+1) return;
+    if(!ed25519.verify(sig,utf8ToBytes(JSON.stringify(root)),pk,{zip215:false})) return;
+    return {...root,msig:m.msig};
+  } catch { return; }
+}
+
+// Verify the complete owner-authored log through the same deterministic fold
+// as xVeil. Do not silently drop unsupported signers or incomplete entries.
+export function signedChannels(m,c,authorized) {
+  if(!Array.isArray(c) || !c.length || c.length>64 || !globalThis.xveilFold) return;
+  try {
+    globalThis.xveilVerifyEntry=(pk,msg,sig)=>
+      pk.length===32 && sig.length===64 && authorized(m.owner,pk) &&
+      ed25519.verify(sig,msg,pk,{zip215:false});
+    const result=globalThis.xveilFold(JSON.stringify({m,c}));
+    if(result) return JSON.parse(result);
+  } catch { return; }
+  finally { delete globalThis.xveilVerifyEntry; }
+}

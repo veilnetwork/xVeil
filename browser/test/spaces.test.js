@@ -1,0 +1,41 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { snapshots, spaceRoot } from "../src/spaces.js";
+
+const owner="1".repeat(64),gid="2".repeat(64),me="3".repeat(64);
+const {privateKey,publicKey}=generateKeyPairSync("ed25519");
+const key=publicKey.export({format:"der",type:"spki"}).subarray(-32);
+const m={v:3,kind:"xveil.space",gid,owner,gpk:key.toString("base64"),name:"Первый",ts:1,alg:"ed25519",desc:"🌍".repeat(970),visibility:"private",discoverable:false};
+m.msig=sign(null,Buffer.from(JSON.stringify(m)),privateKey).toString("base64");
+
+test("Space manifests bind canonical fields, active device and direct contact",()=>{
+  const check=(id,k)=>id===owner && key.equals(k);
+  assert.deepEqual(spaceRoot(m,owner,check),m);
+  assert.equal(spaceRoot(m,me,check),undefined);
+  assert.equal(spaceRoot(m,owner,()=>false),undefined);
+  for(const field of [{name:"other"},{desc:"edited"},{v:1},{msig:"A".repeat(88)},{extra:1}]){
+    assert.equal(spaceRoot({...m,...field},owner,check),undefined);
+  }
+});
+
+test("snapshot digest, destination and chunk metadata bind reassembly",()=>{
+  const bundle={m,c:[],g:[]};
+  const b=Buffer.from(JSON.stringify(bundle));
+  const digest=createHash("sha256").update("xveil.replication.group-snapshot.v1\0"+gid+"\0").update(b).digest("hex");
+  const tid="grp:"+gid+":"+digest+":"+me;
+  const n=Math.ceil(b.length/1800);
+  const chunk=(i,change={})=>({t:25,fid:"grpc:"+tid+":"+i,b:JSON.stringify({
+    i,n,tid,a:1,d:b.subarray(i*1800,(i+1)*1800).toString("base64"),...change})});
+  const read=snapshots(me);
+  const other=snapshots(owner);
+  for(let i=n-1;i>=0;i--) assert.equal(other(chunk(i)),undefined);
+  assert.equal(read(chunk(0,{n:999})),undefined);
+  assert.equal(read({...chunk(0),fid:"grpc:"+tid+":1"}),undefined);
+  assert.equal(read(chunk(0)),undefined);
+  assert.equal(read(chunk(0,{d:"A".repeat(2400)})),undefined);
+  for(let i=n-1;i>0;i--) assert.equal(read(chunk(i)),undefined);
+  assert.deepEqual(read(chunk(0)),bundle);
+  assert.equal(read(chunk(0,{d:"A".repeat(2400)})),undefined);
+  for(let i=1;i<n;i++) assert.equal(read(chunk(i)),undefined);
+});

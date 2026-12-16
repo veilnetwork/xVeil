@@ -92,10 +92,12 @@ class _ConnectionState extends State<Connection> {
   final unread = <String>{};
   String? myId, myInvite;
   String? selected;
+  final spaces = <Map<String, dynamic>>[];
   final lines = <Map<String, dynamic>>[];
   final scroll = ScrollController();
   void resetChat() {
     chat = null;
+    spaces.clear();
     lines.clear();
     failed = false;
     draft.clear();
@@ -163,6 +165,7 @@ class _ConnectionState extends State<Connection> {
       if (selected != next) resetChat();
       selected = RegExp(r'^[a-f0-9]{64}$').hasMatch(next) ? next : null;
       chat = null;
+      spaces.clear();
       lines.clear();
       searching = true;
       contactResult = null;
@@ -216,6 +219,14 @@ class _ConnectionState extends State<Connection> {
           if (failed) return;
           if (event.startsWith('sent:')) {
             if (draft.text.trim() == event.substring(5)) draft.clear();
+          } else if (event.startsWith('spaces:')) {
+            if (chat != 'ready') return;
+            spaces
+              ..clear()
+              ..addAll(
+                (jsonDecode(event.substring(7)) as List)
+                    .cast<Map<String, dynamic>>(),
+              );
           } else if (event.startsWith('lines:')) {
             if (chat != 'ready') return;
             final items = jsonDecode(event.substring(6)) as List;
@@ -249,6 +260,7 @@ class _ConnectionState extends State<Connection> {
           if (!signedIn || (!searching && !stale)) return;
           if (stale) {
             chat = null;
+            spaces.clear();
             lines.clear();
           }
           searching = false;
@@ -277,6 +289,7 @@ class _ConnectionState extends State<Connection> {
         } else if (authenticated && state == 'retrying') {
           signedIn = searching = false;
           chat = contactResult = null;
+          spaces.clear();
           lines.clear();
           pending.clear();
         } else if (state != 'published' && state != 'unconfirmed') {
@@ -607,6 +620,28 @@ class _ConnectionState extends State<Connection> {
                             ),
                         ],
                       ),
+                      if (spaces.isNotEmpty)
+                        ExpansionTile(
+                          title: const Text('Сообщества собеседника'),
+                          subtitle: const Text(
+                            'Подписанные сведения при создании. Для участия откройте приложение xVeil.',
+                          ),
+                          children: [
+                            for (final space in spaces)
+                              ListTile(
+                                title: Text(space['name']),
+                                subtitle: SelectableText(
+                                  [
+                                    if ((space['desc'] as String).isNotEmpty)
+                                      space['desc'],
+                                    for (final channel in space['channels'])
+                                      '#$channel',
+                                    space['gid'],
+                                  ].join('\n'),
+                                ),
+                              ),
+                          ],
+                        ),
                       SizedBox(
                         height: (MediaQuery.sizeOf(context).height * .4).clamp(
                           180.0,
