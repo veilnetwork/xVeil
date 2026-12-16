@@ -67,10 +67,24 @@ async function open(url, pin, session) {
         if (!closed) await run();
       }).catch(storageFailure);
     }
+    let pumpTimer;
+    function schedulePump() {
+      if(closed || pumpTimer || ![...dialogs.values()].some(d=>d.chat.active())) return;
+      pumpTimer=setTimeout(()=>sequence(async()=>{
+        pumpTimer=undefined;
+        for(const [id,d] of dialogs){
+          if(closed) return;
+          if(!d.chat.active() || !probe.select_contact(id,now())) continue;
+          if(await d.chat.pump()) await flush(id,d);
+        }
+        schedulePump();
+      }),40);
+    }
     async function flush(id, {history,chat}, changed=false) {
       await history.commit(chat.snapshot(),changed && id!==targetId);
       if (closed) return;
       for (const packet of frames.splice(0)) ws.send(packet);
+      schedulePump();
       const updates = events.splice(0);
       if (id === targetId) {
         for (const event of updates) session.notify(event);
@@ -152,6 +166,7 @@ async function open(url, pin, session) {
     function finish(ok) {
       if (closed) return;
       closed = true;
+      clearTimeout(pumpTimer);
       clearTimeout(pendingTimer);
       clearTimeout(lookupTimer);
       clearTimeout(publicationTimer);
@@ -196,7 +211,7 @@ async function open(url, pin, session) {
                 try {
                   const history = await journal(session.db, probe, now, session.credential, targetId);
                   if (closed) return;
-                  const chat = conversation(targetId, send, e => events.push(e), history.saved);
+                  const chat = conversation(targetId, send, e => events.push(e), history.saved,history);
                   await history.markRead();
                   if (closed) return;
                   dialogs.set(targetId,{chat,history});
@@ -229,8 +244,14 @@ async function open(url, pin, session) {
               session.clearSelection = () => sequence(() => { targetId = undefined; });
               session.send = (target, action, body) => sequence(async () => {
                 const dialog = dialogs.get(target);
-                if (target !== targetId || !dialog || !probe.select_contact(target,now()) ||
-                    !dialog.chat.action(target, action, body)) return session.notify("chat:failed");
+                if (target !== targetId || !dialog || !probe.select_contact(target,now())) return session.notify("chat:failed");
+                if(action==="save"){
+                  const file=await dialog.chat.save(body);
+                  if(file && !closed) session.notify({file,target});
+                  else if(!closed) session.notify("chat:failed");
+                  return;
+                }
+                if (!dialog.chat.action(target, action, body)) return session.notify("chat:failed");
                 await flush(target,dialog);
               });
               session.pending.delete(stop);
@@ -445,6 +466,10 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   worker.onmessage = ({data}) => {
     if (controller.signal.aborted) return;
     clearTimeout(deadline);
+    if (data?.file) {
+      if (data.target===selected && online) globalThis.saveVeilFile(data.file.name,data.file.bytes);
+      return;
+    }
     if (data.startsWith("identity:")) return onIdentity?.(data.slice(9));
     if (data === "retrying") online = false;
     if (data === "online") {

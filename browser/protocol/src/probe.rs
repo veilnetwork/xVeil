@@ -693,6 +693,47 @@ impl Probe {
             .to_string())
     }
 
+    // File keys are isolated from the ratchet checkpoint, other conversations
+    // and other content IDs. Only the encrypted record goes to IndexedDB.
+    pub fn file_record(
+        &self,
+        cid: &str,
+        data: &[u8],
+        seal: bool,
+        now: u64,
+    ) -> Result<Vec<u8>, JsError> {
+        if cid.len() != 36 || !cid.bytes().all(|b| b.is_ascii_hexdigit() || b == 45) {
+            return Err(invalid());
+        }
+        let (key, secret) = self.storage(now)?;
+        let mut h = blake3::Hasher::new_keyed(&secret);
+        h.update(b"xveil/browser/attachment/v1")
+            .update(&key.storage_key())
+            .update(cid.as_bytes());
+        let file_key = Zeroizing::new(*h.finalize().as_bytes());
+        let cipher = XChaCha20Poly1305::new((&*file_key).into());
+        const LIMIT: usize = 16 * 1024 * 1024;
+        if seal {
+            if !(1..=LIMIT).contains(&data.len()) {
+                return Err(invalid());
+            }
+            let mut out = vec![0; 24];
+            getrandom::getrandom(&mut out).map_err(|_| invalid())?;
+            let body = cipher
+                .encrypt(XNonce::from_slice(&out), data)
+                .map_err(|_| invalid())?;
+            out.extend(body);
+            Ok(out)
+        } else {
+            if !(41..=LIMIT + 40).contains(&data.len()) {
+                return Err(invalid());
+            }
+            cipher
+                .decrypt(XNonce::from_slice(&data[..24]), &data[24..])
+                .map_err(|_| invalid())
+        }
+    }
+
     pub fn checkpoint(&self, history: String, now: u64) -> Result<Vec<u8>, JsError> {
         let history = Zeroizing::new(history);
         let (key, secret) = self.storage(now)?;

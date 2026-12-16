@@ -23,7 +23,9 @@ export async function journal(db, probe, now, credential, peer) {
       tx.onabort = () => reject(Error("read"));
     },
   );
+  const fileSlot = id => "file."+slot.slice(5)+"."+id;
   let current = record;
+  const files = new Map();
   if (
     current !== undefined &&
     (!(current instanceof Uint8Array) || current.length > 8388608)
@@ -34,6 +36,19 @@ export async function journal(db, probe, now, credential, peer) {
       current === undefined
         ? {}
         : JSON.parse(probe.resume_history(current, now())),
+    stageFile(id, data) {
+      files.set(id,data ? probe.file_record(id,data,true,now()) : null);
+    },
+    async readFile(id) {
+      const sealed = await new Promise((resolve,reject)=>{
+        const req=db.transaction("vault").objectStore("vault").get(fileSlot(id));
+        req.onsuccess=()=>resolve(req.result);
+        req.onerror=()=>reject(Error("read file"));
+      });
+      if (!(sealed instanceof Uint8Array) || sealed.length>16777256 ||
+          "chat."+probe.history_slot(now())!==slot) return;
+      return probe.file_record(id,sealed,false,now());
+    },
     async markRead() {
       if (
         !current ||
@@ -83,12 +98,17 @@ export async function journal(db, probe, now, credential, peer) {
                 !old.every((b, i) => b === current[i])
           )
             return tx.abort();
+          for (const [id,bytes] of files) {
+            if (bytes) store.put(bytes,fileSlot(id));
+            else store.delete(fileSlot(id));
+          }
           store.put(sealed, slot);
           if (marker) store.put(marker, index);
         };
         tx.oncomplete = () => resolve();
         tx.onabort = () => reject(Error("write"));
       });
+      files.clear();
       current = sealed;
     },
   };

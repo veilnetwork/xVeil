@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
 import { createServer } from "node:https";
 import { createServer as local } from "node:http";
@@ -378,6 +379,25 @@ try {
         lines.some(m=>!m.mine && m.b==="native.bin" && m.data===data);
     },sample,{timeout:30000});
     console.log("File bytes and delivery receipts matched");
+    const large=Buffer.from(Array.from({length:280017},(_,i)=>i%251));
+    const findOffer = async ready => (await page.waitForFunction(ready=>{
+      const latest=globalThis.events.findLast(e=>e.startsWith("chat:lines:"));
+      return JSON.parse(latest.slice(11)).find(l=>l.b==="native-large.bin" && (!ready || l.available))?.i;
+    },ready,{timeout:35000})).jsonValue();
+    const mid=await findOffer(false);
+    await send("fetch",mid);
+    assert.equal(await findOffer(true),mid);
+    const download=page.waitForEvent("download");
+    await send("save",mid);
+    assert.deepEqual(readFileSync(await (await download).path()),large);
+    console.log("Browser verified native content");
+    await send("offer",JSON.stringify({name:"browser-large.bin",data:large.toString("base64")}));
+    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") &&
+      JSON.parse(e.slice(11)).some(l=>l.b==="browser-large.bin" && l.delivered)));
+    const complete=process.env.PAIR_ID+".complete";
+    for(let i=0;i<420 && !existsSync(complete);i++) await new Promise(resolve=>setTimeout(resolve,100));
+    assert.ok(existsSync(complete));
+
     await page.evaluate(()=>globalThis.stopVeil());
   }
   if (negative || process.env.VEIL_CLI_TEST) {

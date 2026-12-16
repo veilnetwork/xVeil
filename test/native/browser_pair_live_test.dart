@@ -158,6 +158,25 @@ void main() {
               m.fileName == 'native.bin' && m.status == MessageStatus.delivered,
         ),
       );
+      final large = Uint8List.fromList(List.generate(280017, (i) => i % 251));
+      await messaging.sendFile(peer, large, 'native-large.bin');
+      String? cid;
+      await until('browser manifest', () async {
+        for (final m in await storage.loadMessages(peer.hex)) {
+          if (m.fileName == 'browser-large.bin')
+            cid = m.fileContentId ?? m.fileId;
+        }
+        return cid != null;
+      });
+      if (!await storage.hasFile(cid!)) {
+        await messaging.downloadContent(peer, cid!);
+      }
+      await until(
+        'verified browser content',
+        () async => storage.hasFile(cid!),
+      );
+      expect(await storage.loadFile(cid!), orderedEquals(large));
+      await File('${target.path}.complete').writeAsString('ok');
       expect(await done.timeout(const Duration(seconds: 45)), 0);
     },
     skip: env['XVEIL_WEB_PAIR'] != '1',

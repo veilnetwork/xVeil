@@ -1,3 +1,4 @@
+import { content } from "./content.js";
 import { outgoing, receiver } from "./files.js";
 // WireEnvelope v1 subset. The caller commits the snapshot before flushing
 // the staged ciphertext (including delivery receipts) or UI events.
@@ -5,19 +6,35 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", {fatal:true});
 
-export function conversation(peer, send, notify, saved = {}) {
+export function conversation(peer, send, notify, saved = {}, history) {
   const {lines = [], seen: ids = [], pending: request, invitation: offer} = saved;
   let pending = request, invitation = offer, accepted = saved.accepted === true;
   const seen = new Set(ids);
   const receiveFile = receiver();
   function write(frame) {
     const bytes = encoder.encode(JSON.stringify(frame));
-    return bytes.length <= (frame.t === 4 ? 6144 : 4096) && !!send(peer, bytes);
+    return bytes.length <= ([4,14,16].includes(frame.t) ? 6144 : 4096) && !!send(peer, bytes);
   }
-  function show() { notify("chat:lines:"+JSON.stringify(lines)); }
-  function append(item) {
+  const transfer=content(lines,history,write,append,show,notify);
+  function show() {
+    const progress=transfer.progress();
+    notify("chat:lines:"+JSON.stringify(lines.map(l=>l.manifest ?
+      {i:l.i,b:l.b,mine:l.mine,s:l.s,size:l.manifest.size,available:!!l.slot,delivered:l.delivered,
+       percent:l.i===progress?.id ? progress.percent : undefined} : l)));
+  }
+  function append(item,display=true) {
     lines.push(item);
-    if (lines.length > 100) lines.shift();
+    if (lines.length > 100) transfer.clean(lines.shift());
+    // Bound serialized text and manifests separately from inline attachments.
+    // Leave room for 512 escaped message IDs and the envelope under 1 MiB.
+    let metadata = 440000;
+    for (let n=lines.length-1;n>=0;n--) {
+      const size = encoder.encode(JSON.stringify({...lines[n],data:undefined})).length;
+      if ((metadata -= size) < 0) {
+        while (n-- >= 0) transfer.clean(lines.shift());
+        break;
+      }
+    }
     let budget = 480000;
     for (let n=lines.length-1;n>=0;n--) {
       const line = lines[n];
@@ -26,9 +43,17 @@ export function conversation(peer, send, notify, saved = {}) {
         line.expired = true;
       }
     }
-    show();
+    if(display) show();
   }
   return {
+    active:transfer.active,
+    pump:transfer.pump,
+    async save(id) {
+      const line=lines.find(l=>l.slot && l.i===id);
+      if(!line) return;
+      const bytes=await history.readFile(line.slot);
+      if(bytes) return {name:line.b,bytes};
+    },
     snapshot() {
       return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen]});
     },
@@ -49,6 +74,8 @@ export function conversation(peer, send, notify, saved = {}) {
         if (!write({t:1,b:"",cr:invitation,fid:"accept:"+peer+":"+i})) return false;
         accepted = true;
         notify("chat:ready");
+      } else if (accepted && ["fetch","cancel","offer"].includes(action)) {
+        return transfer.action(action,body,i,s);
       } else if (action === "file" && accepted) {
         const file = outgoing(body,i,s,write);
         if (!file) return false;
@@ -81,7 +108,8 @@ export function conversation(peer, send, notify, saved = {}) {
       } else if (m.t === 0 && accepted && invitation && m.cr === invitation) {
         write({t:1,b:"",cr:invitation,fid:"accept:"+peer+":"+crypto.randomUUID()});
       } else if (m.t === 2 && accepted && typeof m.i === "string" && m.i.length &&
-                 m.i.length <= 128 && m.b.trim() && bytes.length <= 4096) {
+                 encoder.encode(JSON.stringify(m.i)).length <= 200 && m.i.length <= 128 &&
+                 !lines.some(l=>l.i===m.i && (l.mine || l.manifest)) && m.b.trim() && bytes.length <= 4096) {
         if (!seen.has(m.i)) {
           changed = true;
           seen.add(m.i);
@@ -89,10 +117,12 @@ export function conversation(peer, send, notify, saved = {}) {
           append({i:m.i,s:Date.now(),b:m.b,mine:false});
         }
         write({t:5,b:"",i:m.i});
+      } else if (accepted && [14,15,16].includes(m.t)) {
+        return transfer.receive(m);
       } else if (accepted && (m.t === 3 || m.t === 4)) {
         const ack = i => { write({t:5,b:"",i}); };
         const file = receiveFile(m,seen,ack);
-        if (!file || seen.has(file.i)) return false;
+        if (!file || seen.has(file.i) || lines.some(l=>l.i===file.i)) return false;
         changed = true;
         seen.add(file.i);
         if (seen.size > 512) seen.delete(seen.values().next().value);

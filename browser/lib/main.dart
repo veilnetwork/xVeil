@@ -103,7 +103,8 @@ class _ConnectionState extends State<Connection> {
         return;
       }
       if (result != 'size') {
-        sendVeil(target.toJS, 'file'.toJS, result.toJS);
+        final large = jsonDecode(result)['large'] == true;
+        sendVeil(target.toJS, (large ? 'offer' : 'file').toJS, result.toJS);
         return;
       }
     } catch (_) {
@@ -111,7 +112,7 @@ class _ConnectionState extends State<Connection> {
     }
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('Выберите доступный файл от 1 байта до 128 КиБ.'),
+        content: Text('Выберите доступный файл от 1 байта до 16 МиБ.'),
       ),
     );
   }
@@ -544,7 +545,14 @@ class _ConnectionState extends State<Connection> {
                         child: ListView.builder(
                           controller: scroll,
                           itemCount: lines.length,
-                          itemBuilder: (_, index) => _Bubble(lines[index]),
+                          itemBuilder: (_, index) => _Bubble(lines[index], (
+                            action,
+                            id,
+                          ) {
+                            if (selected != null) {
+                              sendVeil(selected!.toJS, action.toJS, id.toJS);
+                            }
+                          }),
                         ),
                       ),
                       TextField(
@@ -555,7 +563,7 @@ class _ConnectionState extends State<Connection> {
                           labelText: 'Сообщение',
                           suffixIcon: IconButton(
                             onPressed: attach,
-                            tooltip: 'Прикрепить файл до 128 КиБ',
+                            tooltip: 'Прикрепить файл до 16 МиБ',
                             icon: const Icon(Icons.attach_file),
                           ),
                         ),
@@ -608,7 +616,8 @@ class _ConnectionState extends State<Connection> {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble(this.line);
+  const _Bubble(this.line, this.onFile);
+  final void Function(String, String) onFile;
   final Map<String, dynamic> line;
 
   @override
@@ -632,7 +641,28 @@ class _Bubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            if (line['data'] case final String data)
+            if (line['size'] case final int size) ...[
+              Text('${line['b']} · ${(size / 1024).ceil()} КиБ'),
+              if (line['available'] == true)
+                TextButton.icon(
+                  onPressed: () => onFile('save', line['i']),
+                  icon: const Icon(Icons.download),
+                  label: const Text('Сохранить файл'),
+                )
+              else if (!mine && line['percent'] != null)
+                TextButton(
+                  onPressed: () => onFile('cancel', line['i']),
+                  child: Text('Загрузка ${line['percent']}% · Отменить'),
+                )
+              else if (!mine)
+                TextButton(
+                  onPressed: () => onFile('fetch', line['i']),
+                  child: const Text('Загрузить'),
+                )
+              else
+                const Text('Файл больше не хранится в браузере'),
+              if (mine && delivered) const Text('Предложение доставлено'),
+            ] else if (line['data'] case final String data)
               TextButton.icon(
                 onPressed: () =>
                     saveVeilFile((line['b'] as String).toJS, data.toJS),

@@ -2,11 +2,11 @@ const limit = 128 * 1024;
 const chunk = 4000;
 const validId = /^[a-zA-Z0-9_-]{1,128}$/;
 const validSize = n => Number.isInteger(n) && n > 0 && n <= limit;
-const filename = name => typeof name === "string" && name.length <= 180 &&
+export const filename = name => typeof name === "string" && name.length <= 180 &&
   !/[\x00-\x1f\x7f/\\:\u202a-\u202e\u2066-\u2069]/.test(name) &&
   name.trim() && !/^\.+$/.test(name) ? name : "attachment.bin";
 
-function encode(bytes) {
+export function encode(bytes) {
   let binary = "";
   for (let offset=0; offset<bytes.length; offset+=chunk)
     binary += String.fromCharCode(...bytes.subarray(offset,offset+chunk));
@@ -78,11 +78,11 @@ if (typeof document !== "undefined") {
       input.click();
     });
     if (!file) return "";
-    if (!validSize(file.size)) return "size";
-    return JSON.stringify({name:filename(file.name),data:encode(new Uint8Array(await file.arrayBuffer()))});
+    if (!file.size || file.size > 16*1024*1024) return "size";
+    return JSON.stringify({large:file.size>limit,name:filename(file.name),data:encode(new Uint8Array(await file.arrayBuffer()))});
   };
   globalThis.saveVeilFile = (name,data) => {
-    const bytes = Uint8Array.from(atob(data), c=>c.charCodeAt(0));
+    const bytes = data instanceof Uint8Array ? data : Uint8Array.from(atob(data), c=>c.charCodeAt(0));
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([bytes],{type:"application/octet-stream"}));
     a.download = filename(name);
