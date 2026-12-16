@@ -55,8 +55,11 @@ class TimedGroupService extends GroupService {
       _time('group.load', () => super.load(groupId));
 
   @override
-  Future<void> learnPeerDocuments(Object? raw) =>
-      _time('group.documents', () => super.learnPeerDocuments(raw));
+  Future<void> learnPeerDocuments(Object? raw, {bool onlyMissing = false}) =>
+      _time(
+        'group.documents',
+        () => super.learnPeerDocuments(raw, onlyMissing: onlyMissing),
+      );
 
   @override
   Future<bool> ingestSnapshot(

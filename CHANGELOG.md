@@ -8,6 +8,23 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.14.11] - 2026-12-16
+
+### Added
+
+- Run xVeil in a browser: pair a web device with a native identity, exchange invitations, messages, attachments, reactions and shared notes, and hold audio, video and screen calls with consent.
+- Discover signed WSS entry points across Nostr epochs and follow a rotated tunnel address by its node signer, so a changing address stays tied to one seed.
+
+### Changed
+
+- Raise the process descriptor ceiling before any node boots on every host, not only macOS, so more identities can be online at once.
+- Update Veil to 0.12.11 for signed browser WSS seed advertisement and WebAssembly verification paths.
+
+### Fixed
+
+- Explain a refused descriptor allocation as a capacity limit instead of an opaque system error.
+- Let a browser editor keep writing after its device delegation is renewed, without ever overriding a known revocation.
+
 ## [0.14.10] - 2026-12-16
 
 ### Added
