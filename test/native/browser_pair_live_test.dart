@@ -191,8 +191,9 @@ void main() {
       String? cid;
       await until('browser manifest', () async {
         for (final m in await storage.loadMessages(peer.hex)) {
-          if (m.fileName == 'browser-large.bin')
+          if (m.fileName == 'browser-large.bin') {
             cid = m.fileContentId ?? m.fileId;
+          }
         }
         return cid != null;
       });

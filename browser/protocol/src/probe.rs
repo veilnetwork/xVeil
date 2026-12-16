@@ -57,6 +57,7 @@ pub struct Probe {
     fragments: crate::delivery::Fragments,
     inbox: std::collections::VecDeque<crate::delivery::Pending>,
     candidate: crate::contacts::Contact,
+    refresh: std::collections::BTreeMap<u32, [u8; 32]>,
     verified: std::collections::BTreeMap<[u8; 32], crate::contacts::Contact>,
     selected: Option<[u8; 32]>,
     next_query: Option<([u8; 32], [u8; 32])>,
@@ -95,6 +96,7 @@ impl Probe {
             fragments: Default::default(),
             inbox: Default::default(),
             candidate: Default::default(),
+            refresh: Default::default(),
             verified: Default::default(),
             selected: None,
             next_query: None,
@@ -122,7 +124,7 @@ impl Probe {
         let mut nonce = [0; 4];
         getrandom::getrandom(&mut nonce).map_err(|_| invalid())?;
         let mut h = FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::FindValue as u16);
-        h.request_id = (u32::from_be_bytes(nonce) | 0x80000000) & !1;
+        h.request_id = (u32::from_be_bytes(nonce) & 0x3fff_fffe) | 0x8000_0000;
         auth.checking = Some(h.request_id);
         let key = IdentityDocument::dht_key(&auth.proof.node_id);
         self.seal(h, &FindValuePayload { key }.encode())
@@ -200,6 +202,7 @@ impl Probe {
             .map_err(|_| invalid())?
             .as_bytes();
         self.cancel_lookup();
+        self.refresh.retain(|_, id| *id != node);
         self.verified.remove(&node);
         self.selected = None;
         self.next_query = Some((node, IdentityDocument::dht_key(&node)));
@@ -271,8 +274,36 @@ impl Probe {
     }
     // Only completed DHT lookups enter this set. A partially verified
     // candidate cannot replace the keys used by a different conversation.
+    pub fn refresh_contact(&mut self, id: &str) -> Result<Vec<u8>, JsError> {
+        let node = *blake3::Hash::from_hex(id)
+            .map_err(|_| invalid())?
+            .as_bytes();
+        if !self.confirmed()
+            || !self.verified.contains_key(&node)
+            || self.refresh.values().any(|k| k == &node)
+        {
+            return Err(invalid());
+        }
+        let mut nonce = [0; 4];
+        getrandom::getrandom(&mut nonce).map_err(|_| invalid())?;
+        let mut h = FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::FindValue as u16);
+        // High bits 11 distinguish dialog refresh from own link (10),
+        // contact lookup (0x), and publication (odd).
+        h.request_id = (u32::from_be_bytes(nonce) & !1) | 0xc000_0000;
+        if self.refresh.contains_key(&h.request_id) {
+            return Err(invalid());
+        }
+        self.refresh.insert(h.request_id, node);
+        let key = IdentityDocument::dht_key(&node);
+        self.seal(h, &FindValuePayload { key }.encode())
+    }
+    pub fn refreshing(&self, id: &str) -> bool {
+        blake3::Hash::from_hex(id)
+            .is_ok_and(|hash| self.refresh.values().any(|k| k == hash.as_bytes()))
+    }
     pub fn forget_contact(&mut self, id: &str) {
         if let Ok(hash) = blake3::Hash::from_hex(id) {
+            self.refresh.retain(|_, id| id != hash.as_bytes());
             self.verified.remove(hash.as_bytes());
             if self.selected.as_ref() == Some(hash.as_bytes()) {
                 self.selected = None;
@@ -384,6 +415,16 @@ impl Probe {
                 let step = std::mem::replace(&mut self.step, u16::MAX);
                 let (_, rx) = self.ciphers.as_mut().ok_or_else(invalid)?;
                 let plain = rx.open(&body, &frame_aad(&h)).map_err(|_| invalid())?;
+                if h.family == FrameFamily::Discovery as u8
+                    && h.msg_type == DiscoveryMsg::FindValueResponse as u16
+                    && let Some(node) = self.refresh.remove(&h.request_id)
+                    && !self
+                        .verified
+                        .get(&node)
+                        .is_some_and(|c| c.matches_document(&plain, now))
+                {
+                    self.verified.remove(&node);
+                }
                 if h.family == FrameFamily::Discovery as u8
                     && h.msg_type == DiscoveryMsg::FindValueResponse as u16
                     && let Some(auth) = &mut self.delegation

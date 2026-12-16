@@ -60,7 +60,7 @@ try {
   );
   const click = (name) =>
     page.getByRole("button", { name, exact: true }).evaluate((e) => e.click());
-  const enter = async (name) => {
+  const enter = async (name,value="pages-test-password") => {
     const field = page.getByRole("textbox", { name, exact: true });
     await field.evaluate((e) => e.focus());
     await page.evaluate(
@@ -69,7 +69,7 @@ try {
           requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
         ),
     );
-    await page.keyboard.type("pages-test-password", { delay: 25 });
+    await page.keyboard.type(value, { delay: 25 });
   };
   await page.context().setOffline(true);
   await page.reload();
@@ -80,6 +80,13 @@ try {
     return response.ok && font.status === "loaded";
   }));
   await click("Локальный ключ личности");
+  await click("Привязать");
+  await enter("Приглашение или ID своей личности","a".repeat(64));
+  await click("Получить код устройства");
+  await page.getByRole("button",{name:"Скопировать код устройства"}).waitFor({state:"attached"});
+  await click("Отмена");
+  assert.equal(await page.evaluate(()=>globalThis.finishVeilPairing("","")),"expired");
+  console.log("Offline pairing form and temporary key cancellation passed");
   await click("Создать");
   await page
     .getByRole("button", { name: "Создать ключ" })

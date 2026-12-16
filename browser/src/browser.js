@@ -38,6 +38,7 @@ async function open(url, pin, session) {
     let publicationTimer, lookupTimer, linkTimer;
     const linked = session?.credential?.linked();
     let checked = !linked, checkingAgain = false;
+    let linkUntil = Infinity;
     function checkLink() {
       if (closed) return;
       checkingAgain = true;
@@ -73,8 +74,39 @@ async function open(url, pin, session) {
       if (++queued > 128) return stop();
       serial = serial.then(async () => {
         queued--;
+        // A suspended tab may resume with a pending action before its timer.
+        // Reconnect and verify the link before processing queued work.
+        if (!closed && performance.now() >= linkUntil) return stop();
         if (!closed) await run();
       }).catch(storageFailure);
+    }
+    function removeDialog(id) {
+      clearTimeout(dialogs.get(id)?.refreshTimer);
+      dialogs.delete(id);
+      probe.forget_contact(id);
+    }
+    function stale(id) {
+      removeDialog(id);
+      if (targetId === id) session.notify("lookup:changed");
+    }
+    function watch(id,dialog) {
+      clearTimeout(dialog.refreshTimer);
+      dialog.checking = false;
+      dialog.until = performance.now() + 68000;
+      dialog.refreshTimer = setTimeout(()=>sequence(()=>{
+        if (dialogs.get(id)!==dialog) return;
+        dialog.checking = true;
+        try { ws.send(probe.refresh_contact(id)); }
+        catch { return stop(); }
+        dialog.refreshTimer = setTimeout(()=>sequence(()=>{
+          if (dialogs.get(id)===dialog && dialog.checking) stale(id);
+        }),8000);
+      }),60000);
+    }
+    function usable(id,dialog) {
+      if (performance.now() < dialog.until) return true;
+      stale(id);
+      return false;
     }
     let pumpTimer;
     function schedulePump() {
@@ -83,10 +115,9 @@ async function open(url, pin, session) {
         pumpTimer=undefined;
         for(const [id,d] of dialogs){
           if(closed) return;
-          if (!d.chat.active()) continue;
+          if (!d.chat.active() || !usable(id,d)) continue;
           if (!probe.select_contact(id,now())) {
-            dialogs.delete(id);
-            probe.forget_contact(id);
+            removeDialog(id);
             if (id === targetId) session.notify("lookup:expired");
             continue;
           }
@@ -113,7 +144,7 @@ async function open(url, pin, session) {
       if (!dialogs.size) return;
       for (const id of probe.pending_senders().split(",")) {
         const dialog = dialogs.get(id);
-        if (!dialog || !probe.select_contact(id,now())) continue;
+        if (!dialog || !usable(id,dialog) || !probe.select_contact(id,now())) continue;
         let message, received = false, changed = false;
         while ((message = probe.take_direct(now())) !== undefined) {
           if (dialog.chat.receive(message)) changed = true;
@@ -140,11 +171,10 @@ async function open(url, pin, session) {
       targetId = id.toLowerCase();
       if (!/^[0-9a-f]{64}$/i.test(id)) return session.notify("lookup:badid");
       try {
-        dialogs.delete(targetId);
+        removeDialog(targetId);
         if (dialogs.size >= 8) {
           const oldest = dialogs.keys().next().value;
-          dialogs.delete(oldest);
-          probe.forget_contact(oldest);
+          removeDialog(oldest);
         }
         ws.send(probe.find_contact(targetId));
         lookupTimer = setTimeout(() => {
@@ -183,6 +213,7 @@ async function open(url, pin, session) {
       if (closed) return;
       closed = true;
       clearTimeout(linkTimer);
+      for (const dialog of dialogs.values()) clearTimeout(dialog.refreshTimer);
       clearTimeout(pumpTimer);
       clearTimeout(pendingTimer);
       clearTimeout(lookupTimer);
@@ -223,11 +254,17 @@ async function open(url, pin, session) {
             }
             if (!probe.link_pending() && (!checked || checkingAgain)) {
               checked = true;
+              linkUntil = performance.now() + 68000;
               checkingAgain = false;
               clearTimeout(linkTimer);
               linkTimer = setTimeout(()=>sequence(checkLink),60000);
             }
             if (!checked) return;
+          }
+          for (const [id,dialog] of dialogs) {
+            if (!dialog.checking || probe.refreshing(id)) continue;
+            if (probe.select_contact(id,now())) watch(id,dialog);
+            else stale(id);
           }
           if (lookupTimer) {
             const found = probe.take_contact(BigInt(Math.floor(Date.now()/1000)));
@@ -244,7 +281,9 @@ async function open(url, pin, session) {
                   const chat = conversation(targetId, send, e => events.push(e), history.saved,history);
                   await history.markRead();
                   if (closed) return;
-                  dialogs.set(targetId,{chat,history});
+                  const dialog = {chat,history};
+                  dialogs.set(targetId,dialog);
+                  watch(targetId,dialog);
                 } catch { return storageFailure(); }
               }
               const chat = dialogs.get(targetId)?.chat;
@@ -279,9 +318,9 @@ async function open(url, pin, session) {
               session.send = (target, action, body) => sequence(async () => {
                 const dialog = dialogs.get(target);
                 if (target !== targetId || !dialog) return session.notify("chat:failed");
+                if (!usable(target,dialog)) return;
                 if (!probe.select_contact(target,now())) {
-                  dialogs.delete(target);
-                  probe.forget_contact(target);
+                  removeDialog(target);
                   return session.notify("lookup:expired");
                 }
                 if(action==="save"){

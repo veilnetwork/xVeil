@@ -241,8 +241,9 @@ class _ConnectionState extends State<Connection> {
         }
         if (state.startsWith('lookup:')) {
           final result = state.substring(7);
-          if (!signedIn || (!searching && result != 'expired')) return;
-          if (result == 'expired') {
+          final stale = result == 'expired' || result == 'changed';
+          if (!signedIn || (!searching && !stale)) return;
+          if (stale) {
             chat = null;
             lines.clear();
           }
@@ -252,6 +253,8 @@ class _ConnectionState extends State<Connection> {
               'Вставьте приглашение xVeil или полный ID из 64 символов.',
             'missing' => 'На этом узле нет документа. Попробуйте другой узел.',
             'registry' => 'Не удалось проверить список устройств собеседника.',
+            'changed' =>
+              'Не удалось подтвердить прежний список устройств. Проверьте ключ собеседника ещё раз.',
             'expired' => 'Срок действия ключей истёк. Проверьте их ещё раз.',
             'certificate' => 'Не удалось проверить ключ шифрования устройства.',
             'incomplete' => 'На узле нет полного набора ключей собеседника.',

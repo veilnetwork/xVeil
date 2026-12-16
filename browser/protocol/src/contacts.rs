@@ -29,6 +29,14 @@ pub enum Progress {
 }
 
 impl Contact {
+    // Exact equality with the verified bytes is sufficient for a refresh.
+    // Even a legitimately amended document requires a new registry lookup.
+    pub fn matches_document(&self, body: &[u8], now: u64) -> bool {
+        matches!(FindValueResponse::decode(body), Ok(FindValueResponse::Value(v))
+            if self.document.as_ref().is_some_and(|doc| doc.encode() == v)
+                && self.devices(now).is_some())
+    }
+
     pub fn accept(
         &mut self,
         node: [u8; 32],

@@ -111,7 +111,12 @@ fn signed_family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>, IdentityDocumen
 
 #[test]
 fn authorization_requires_current_signed_document_and_own_key() {
-    let (_, _, mut doc) = signed_family(3, &[4, 5]);
+    let (contact, _, mut doc) = signed_family(3, &[4, 5]);
+    let response = FindValueResponse::Value(doc.encode()).encode();
+    assert!(contact.matches_document(&response, NOW));
+    assert!(!contact.matches_document(&response, NOW + 3600));
+    let (_, _, changed) = signed_family(3, &[4]);
+    assert!(!contact.matches_document(&FindValueResponse::Value(changed.encode()).encode(), NOW));
     let key = SigningKey::from_bytes(&[5; 32]);
     let check = crate::vault::authorized;
     assert_eq!(check(&doc, &key, NOW), Some(1));

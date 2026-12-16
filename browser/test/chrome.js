@@ -513,12 +513,15 @@ try {
     await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") &&
       JSON.parse(e.slice(11)).some(l=>!l.mine && l.b==="Second device")),null,{timeout:8000});
     console.log("New contact reached linked browser");
-    await visitor.evaluate(()=>globalThis.stopVeil());
     writeFileSync(process.env.PAIR_ID+".revoke","ok");
     try {
       await sibling.waitForFunction(()=>globalThis.events.includes("delegation"),null,{timeout:78000});
     } catch {throw Error("Revocation: "+await sibling.evaluate(()=>globalThis.events.map(e=>e.split(":")[0])));}
-    console.log("Browser observed signed native revocation");
+    await visitor.waitForFunction(()=>globalThis.events.includes("lookup:changed"),null,{timeout:13000});
+    await visitor.evaluate(t=>globalThis.sendVeil(t,"message","Must not send"),target);
+    await expectEvent(visitor,"chat:failed");
+    await visitor.evaluate(()=>globalThis.stopVeil());
+    console.log("Browser observed signed native revocation and sender stopped using old recipient list");
     await sibling.evaluate(()=>globalThis.stopVeil());
     await page.evaluate(()=>globalThis.stopVeil());
   }
