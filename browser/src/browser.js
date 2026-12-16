@@ -326,8 +326,11 @@ async function connect(name, key, manual, pin = "", session) {
     if (required) workerCache.set(cacheKey,records);
     else sessionStorage.setItem(cacheKey, JSON.stringify(records));
   } catch {}
-  const urls = [...new Set(records.map((e) => e.content))].slice(0, 4);
-  if (!urls.length) return "empty";
+  // The cached endpoint already failed during this attempt. Do not retry
+  // the same dead tunnel twice or let it occupy a fallback slot.
+  const urls = [...new Set(records.map((e) => e.content))]
+    .filter(url => url !== cache[0]?.content).slice(0, 4);
+  if (!urls.length) return cache.length ? (pin ? "unverified" : "offline") : "empty";
   try {
     return await Promise.any(
       urls.map(async (url) => {
@@ -386,7 +389,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db) => {
       return disconnected();
     }
     if (signal.aborted || retrying) return;
-    if (session.rejected) {
+    if (session.rejected && result !== "verified") {
       globalThis.stopVeil();
       notify("rejected");
     } else if (result === "verified") {

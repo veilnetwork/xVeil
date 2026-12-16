@@ -73,8 +73,15 @@ export function valid(e, d, now = Math.floor(Date.now() / 1000), pin = "") {
 export function newest(events, d, pin = "") {
   const authors = new Map();
   for (const e of events) {
-    if (valid(e, d, undefined, pin) && (authors.get(e.pubkey)?.created_at ?? -1) < e.created_at)
-      authors.set(e.pubkey, e);
+    if (!valid(e, d, undefined, pin)) continue;
+    // The Nostr author rotates by epoch. Group authenticated endpoints by
+    // the key that signed the address, even when relays rewrap the event.
+    const node = e.tags[2] ? "veil:" + e.tags[2][1] : "nostr:" + e.pubkey;
+    const previous = authors.get(node);
+    if (!previous || previous.created_at < e.created_at ||
+        (previous.created_at === e.created_at && previous.id > e.id)) {
+      authors.set(node, e);
+    }
   }
   return [...authors.values()]
     .sort((a, b) => b.created_at - a.created_at)

@@ -150,3 +150,16 @@ test("failed DNS checks withdraw a previously reachable tunnel and stop its chil
   assert.ok(withdrawal);
   assert.ok(!existsSync(file));
 });
+
+import { signedEndpoint } from "./rotation.js";
+import { newest } from "../src/discovery.js";
+test("rotating Nostr authors cannot reintroduce a superseded Veil address", () => {
+  const now = Math.floor(Date.now()/1000);
+  const old = signedEndpoint("original", 1, now - 60);
+  const rotated = signedEndpoint("replacement", 2, now);
+  const replay = signedEndpoint("original", 3, now - 60);
+  const d = old.tags[0][1];
+  assert.deepEqual(newest([old, rotated, replay], d), [rotated]);
+  assert.deepEqual(newest([rotated, old, replay], d), [rotated]);
+  assert.deepEqual(newest([old, {...rotated,content:old.content}], d), [old]);
+});

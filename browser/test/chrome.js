@@ -1,3 +1,4 @@
+import { signedEndpoint } from "./rotation.js";
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
 import { createServer } from "node:https";
@@ -228,7 +229,7 @@ try {
       ),
     ]),
   );
-  let queries = 0;
+  let queries = 0, adverts = [fixture];
   await page.routeWebSocket(
     /^wss:\/\/(relay\.damus\.io|nos\.lol|relay\.primal\.net)\//,
     (socket) => {
@@ -236,7 +237,7 @@ try {
         queries++;
         if (!socket.url().includes("nos.lol")) return socket.close();
         const [, id] = JSON.parse(message);
-        socket.send(JSON.stringify(["EVENT", id, fixture]));
+        for (const advert of adverts) socket.send(JSON.stringify(["EVENT", id, advert]));
         socket.send(JSON.stringify(["EOSE", id]));
       });
     },
@@ -268,6 +269,32 @@ try {
       negative ? "verified" : new URL(fixture.content).host,
     );
     assert.equal(queries, 3);
+  }
+  if (!pin) {
+    const first = signedEndpoint("before-restart", 1);
+    const second = signedEndpoint("after-restart", 2);
+    const attempts = [];
+    let rotated = false;
+    await page.routeWebSocket(/^wss:\/\/(before|after)-restart\.trycloudflare\.com\/ws$/, socket => {
+      attempts.push(socket.url());
+      if (rotated && socket.url() === first.content) return socket.close();
+      socket.onMessage(message => {
+        const reply = Buffer.from(message);
+        reply.fill(4,26,58);
+        socket.send(reply);
+      });
+    });
+    await page.evaluate(() => sessionStorage.clear());
+    const discover = () => page.evaluate(() => globalThis.checkVeil("testnet", "ключ", ""));
+    adverts = [first];
+    assert.equal(await discover(),new URL(first.content).host);
+    rotated = true;
+    adverts = [second,first];
+    assert.equal(await discover(),new URL(second.content).host);
+    assert.equal(await discover(),new URL(second.content).host);
+    assert.equal(queries,9);
+    assert.deepEqual(attempts,[first.content,first.content,second.content,second.content]);
+    console.log("Chrome refreshed the cached tunnel after a seed restart");
   }
   if (negative) {
     await page.evaluate(([host,pin])=>{
