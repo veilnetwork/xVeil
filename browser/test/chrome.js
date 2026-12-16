@@ -493,6 +493,12 @@ try {
       JSON.parse(e.slice(12)).some(s=>s.messages.length===5 && s.messages.filter(m=>m.mine).length===2 &&
         s.messages.some(m=>!m.mine && m.body==="Принято"))),null,{timeout:16000});
     console.log("Merged native return snapshot without duplicating local channel replies");
+    writeFileSync(process.env.PAIR_ID+".merged","ok");
+    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(s=>s.messages.length===7 &&
+        s.messages.some(m=>m.body==="Отдельное сообщение") &&
+        s.messages.some(m=>m.body==="Длинная запись "+"я".repeat(950)))),null,{timeout:24000});
+    console.log("Verified native compact and chunked channel deltas");
     const sibling=await browser.newPage({ignoreHTTPSErrors:true});
     await sibling.goto(page.url());
     await sibling.waitForSelector("flutter-view",{state:"attached"});

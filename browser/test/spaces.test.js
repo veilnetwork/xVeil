@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { groupFrames, snapshots, spaceRoot } from "../src/spaces.js";
+import { extendChannel, groupFrames, snapshots, spaceRoot } from "../src/spaces.js";
 
 const owner="1".repeat(64),gid="2".repeat(64),me="3".repeat(64);
 const {privateKey,publicKey}=generateKeyPairSync("ed25519");
@@ -49,4 +49,26 @@ test("outbound community frames round trip across UTF-8 boundaries",()=>{
     for(const frame of frames.slice(1).reverse()) assert.equal(read(frame),undefined);
     assert.deepEqual(read(frames[0]),bundle);
   }
+});
+
+test("compact channel updates require the exact manifest, author and contiguous rows",()=>{
+  const row=seq=>({author:owner,gid,seq,v:2,sig:"s"+seq});
+  const held={m,ke:[{}],c:[{}],g:[row(0)]};
+  const mh=createHash("sha256").update(JSON.stringify(m)).digest("hex").slice(0,32);
+  const delta={mid:gid,mh,c:[],g:[row(1)]};
+  const read=snapshots(me);
+  const bundle=read(groupFrames(delta,me)[0]);
+  assert.deepEqual(bundle,delta);
+  const merged=extendChannel(held,bundle);
+  assert.deepEqual(merged.g,[row(0),row(1)]);
+  assert.deepEqual(extendChannel(held,{m,c:[],g:[row(1)]}),merged);
+  assert.equal(extendChannel(held,{m:{...m,name:"fake"},c:[],g:[row(1)]}),undefined);
+  assert.deepEqual(extendChannel(merged,delta),merged);
+  assert.deepEqual(held.g,[row(0)]);
+  for(const field of [{mid:owner},{mh:"0".repeat(32)},{c:[{}]},{g:[row(2)]},
+      {g:[{...row(1),author:me}]},{g:[{...row(0),sig:"other"}]}]){
+    assert.equal(extendChannel(held,{...delta,...field}),undefined);
+  }
+  assert.equal(extendChannel(undefined,delta),undefined);
+  assert.equal(read(groupFrames({...delta,m},me)[0]),undefined);
 });

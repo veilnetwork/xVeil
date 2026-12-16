@@ -53,7 +53,10 @@ export function snapshots(recipient) {
       const sum=sha256.create().update(utf8ToBytes("xveil.replication.group-snapshot.v1\0"+id+"\0")).update(payload).digest();
       if(bytesToHex(sum)!==digest) return;
       const bundle=JSON.parse(decoder.decode(payload));
-      if(bundle?.m?.gid===id && Array.isArray(bundle.c) && Array.isArray(bundle.g)) return bundle;
+      if(!Array.isArray(bundle?.c) || !Array.isArray(bundle.g)) return;
+      if(bundle.m?.gid===id && !("mid" in bundle) && !("mh" in bundle)) return bundle;
+      if(!("m" in bundle) && bundle.mid===id && /^[0-9a-f]{32}$/.test(bundle.mh) &&
+          !bundle.c.length && bundle.g.length) return bundle;
     } catch { return; }
   };
 }
@@ -126,7 +129,7 @@ export async function readChannel({m,c,g,ke,own=[]},me,authorized,open,signer,dr
 }
 
 export function groupFrames(bundle,peer){
-  const b=JSON.stringify(bundle), payload=utf8ToBytes(b), id=bundle.m.gid;
+  const b=JSON.stringify(bundle), payload=utf8ToBytes(b), id=bundle.m?.gid??bundle.mid;
   const sum=sha256.create().update(utf8ToBytes("xveil.replication.group-snapshot.v1\0"+id+"\0")).update(payload).digest();
   const tid="grp:"+id+":"+bytesToHex(sum)+":"+peer;
   const n=Math.ceil(payload.length/chunkSize);
@@ -136,4 +139,24 @@ export function groupFrames(bundle,peer){
     const d=btoa(String.fromCharCode(...payload.subarray(i*chunkSize,(i+1)*chunkSize)));
     return {t:25,b:JSON.stringify({tid,i,n,d}),fid:"grpc:"+tid+":"+i};
   });
+}
+
+// Match GroupService.manifestHash against the canonical, already verified
+// manifest. This is only a reference. readChannel still verifies each row.
+export function extendChannel(entry,bundle){
+  if(!entry?.ke || !entry.c.length || bundle.c.length || !bundle.g.length || bundle.g.length>32) return;
+  if(bundle.m){
+    if(bundle.mid!==undefined || bundle.mh!==undefined ||
+       JSON.stringify(bundle.m)!==JSON.stringify(entry.m)) return;
+  } else if(entry.m.gid!==bundle.mid ||
+      bundle.mh!==bytesToHex(sha256(utf8ToBytes(JSON.stringify(entry.m)))).slice(0,32)) return;
+  const g=entry.g.slice();
+  for(const row of bundle.g){
+    if(row?.gid!==entry.m.gid || row.author!==entry.m.owner ||
+       !Number.isSafeInteger(row.seq) || row.seq<0 || row.seq>g.length ||
+       row.seq>=32 || row.v!==2) return;
+    if(row.seq===g.length) g.push(row);
+    else if(JSON.stringify(g[row.seq])!==JSON.stringify(row)) return;
+  }
+  return {...entry,g};
 }

@@ -1,3 +1,4 @@
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:xveil/state/group_service.dart';
 import 'package:xveil/state/group_epoch_service.dart';
 import 'package:xveil/domain/group_message.dart';
@@ -220,6 +221,7 @@ void main() {
         Uint8List.fromList([1]),
         lib: DynamicLibrary.open(path),
       ).publicKey;
+      final deltas = <String>[];
       final groups = GroupService(
         storage,
         NativeGroupSigner(
@@ -229,6 +231,10 @@ void main() {
           lib: DynamicLibrary.open(path),
         ),
         epochService: GroupEpochService(transport.mailboxCrypto()),
+        send: (dst, gid, json) async {
+          if (dst == peer && jsonDecode(json)['mid'] == gid.hex)
+            deltas.add(json);
+        },
       );
       addTearDown(groups.dispose);
       final ownerDoc = await stack.refreshSovereignDocument(storage);
@@ -433,6 +439,54 @@ void main() {
       expect(jsonDecode(updated)['g'], hasLength(5));
       expect(jsonDecode(updated)['ke'], isNull);
       await messaging.sendGroupSnapshot(peer, replyId.hex, updated);
+      await until(
+        'return snapshot read',
+        () => File('${target.path}.merged').exists(),
+      );
+      Future<bool> pendingDelta(String wire) async {
+        final hash = crypto.sha256.convert(
+          utf8.encode(
+            'xveil.replication.group-snapshot.v1\u0000${replyId.hex}\u0000$wire',
+          ),
+        );
+        final tid = 'grp:${replyId.hex}:$hash:${peer.hex}';
+        return (await storage.pendingOutboxFrames()).any(
+          (f) => f.frameId == tid || f.frameId.startsWith('grpc:$tid:'),
+        );
+      }
+
+      for (final body in [
+        'Отдельное сообщение',
+        'Длинная запись ' + 'я' * 950,
+      ]) {
+        final count = deltas.length;
+        expect(
+          await groups.postMessage(
+            replyId,
+            body,
+            channelId: defaultSpaceChannelId(replyId),
+          ),
+          isTrue,
+        );
+        await until('native channel delta', () async => deltas.length > count);
+        final wire = deltas.last;
+        final delta = jsonDecode(wire);
+        expect(delta['c'], isEmpty);
+        expect(delta['g'], hasLength(1));
+        final forged = jsonDecode(wire);
+        forged['g'].single['sig'] = base64Encode(Uint8List(64));
+        await messaging.sendGroupSnapshot(
+          peer,
+          replyId.hex,
+          jsonEncode(forged),
+        );
+        await messaging.sendGroupSnapshot(peer, replyId.hex, wire);
+        await until(
+          'channel delta acknowledged',
+          () async => !await pendingDelta(wire),
+        );
+        expect(await pendingDelta(jsonEncode(forged)), isTrue);
+      }
       final request = File('${target.path}.request');
       await until('device link request', () async => request.exists());
       final device = DeviceLinkInvite.parse(await request.readAsString());

@@ -1,4 +1,4 @@
-import { groupFrames, snapshots, spaceRoot, readChannel, signedChannels } from "./spaces.js";
+import { extendChannel, groupFrames, snapshots, spaceRoot, readChannel, signedChannels } from "./spaces.js";
 import { catalog } from "./media.js";
 import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
@@ -66,6 +66,30 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     else roots.push(candidate);
     previews.set(root.gid,messages??[]);
     return true;
+  }
+  async function delta(bundle,frame){
+    const gid=bundle.mid??bundle.m.gid;
+    const held=roots.find(r=>r.m.gid===gid);
+    const candidate=extendChannel(held,bundle);
+    if(!candidate || !previews.has(gid)) return false;
+    const changed=candidate.g.length>held.g.length;
+    if(changed){
+      if(!await remember(candidate)) return false;
+      showRoots();
+    } else if(!previews.get(gid)?.messages ||
+        !spaceRoot(held.m,peer,authorized) ||
+        !await readChannel({...held,ke:held.ke[0]},recipient,authorized,open,signer)) return false;
+    // A receipt applies to the whole transfer, including any non-message
+    // records. Only acknowledge the supported, fully committed subset.
+    if(Object.keys(bundle).every(k=>["m","mid","mh","c","g","docs","ov","rcpt","r"].includes(k)) &&
+        (bundle.r===undefined || (Array.isArray(bundle.r) && !bundle.r.length))){
+      if(frame.t===24) write({t:5,b:"",i:frame.fid});
+      else {
+        const part=JSON.parse(frame.b);
+        if(part.a===1) write({t:5,b:"",i:"grpa:"+part.tid});
+      }
+    }
+    return changed;
   }
   function showRoots(){
     if(roots.length) notify("chat:spaces:"+JSON.stringify(roots.filter(e=>previews.has(e.m.gid)).map(({m,c})=>
@@ -202,6 +226,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if ((m.t===24 || m.t===25) && accepted) {
         const bundle=snapshot(m);
         if(!bundle) return false;
+        if(!bundle.c.length && bundle.g.length) return delta(bundle,m);
         return remember(bundle).then(changed=>{if(changed) showRoots();return changed;});
       }
       if (m.t === rtcKind && accepted) {
