@@ -17,6 +17,7 @@ import 'cloud_document_crypto.dart';
 import 'cloud_document_envelope_service.dart';
 import 'cloud_document_replication_service.dart';
 import 'cloud_document_store.dart';
+import 'group_crypto.dart' show GroupPublicationTime;
 import 'messaging.dart';
 import 'cloud_capability_service.dart' show cloudProviderSlotFor;
 import 'device_group_reader.dart';
@@ -91,10 +92,21 @@ final cloudDocumentReplicationServiceProvider =
         required Storage storage,
         required VeilMailboxCrypto crypto,
         required VeilFlutterTransport? transport,
+        GroupPublicationTime? publicationTime,
         CloudDocumentSigner? signer,
       }) {
         final service = CloudDocumentReplicationService(
           localNodeId: nodeId,
+          verifyRoot: (r) =>
+              verifyCloudDocumentRoot(r, publicationTime: publicationTime),
+          verifyControl: (c) =>
+              verifyCloudDocumentControl(c, publicationTime: publicationTime),
+          verifyOperation: (o) =>
+              verifyCloudDocumentOperation(o, publicationTime: publicationTime),
+          verifyQuiescenceAck: (a) => verifyCloudDocumentQuiescenceAck(
+            a,
+            publicationTime: publicationTime,
+          ),
           // Runtime publishes the active per-instance ML-KEM cert as v1.
           ourCertVersion: 1,
           store: CloudDocumentStore(storage),
@@ -189,6 +201,11 @@ final cloudDocumentReplicationServiceProvider =
               : LoopbackMailboxCrypto(senderForOpen: stack.myInvite.nodeId);
           final service = attach(
             nodeId: stack.myInvite.nodeId,
+            publicationTime: stack.allowsDirectPublicationTime
+                ? () => (
+                    interval: stack.embeddedNode?.publicationVerificationTime,
+                  )
+                : null,
             messaging: messaging,
             storage: storage,
             crypto: crypto,
@@ -202,7 +219,12 @@ final cloudDocumentReplicationServiceProvider =
       } else {
         final messaging = ref.read(messagingServiceProvider);
         final transport = ref.watch(veilTransportProvider);
+        final stack = ref.watch(realStackProvider);
         selected = attach(
+          publicationTime: stack != null && stack.allowsDirectPublicationTime
+              ? () =>
+                    (interval: stack.embeddedNode?.publicationVerificationTime)
+              : null,
           nodeId: self,
           messaging: messaging,
           storage: ref.watch(storageProvider),

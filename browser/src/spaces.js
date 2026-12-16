@@ -142,16 +142,17 @@ export async function readChannel({m,c,g,ke,own=[],docs={}},me,authorized,open,s
   }
 }
 
-export function groupFrames(bundle,peer){
-  const b=JSON.stringify(bundle), payload=utf8ToBytes(b), id=bundle.m?.gid??bundle.mid;
-  const sum=sha256.create().update(utf8ToBytes("xveil.replication.group-snapshot.v1\0"+id+"\0")).update(payload).digest();
-  const tid="grp:"+id+":"+bytesToHex(sum)+":"+peer;
+export function groupFrames(bundle,peer,cloud=false){
+  const tag=cloud?"doc":"grp", domain=cloud?"cloud-document":"group-snapshot";
+  const b=JSON.stringify(bundle), payload=utf8ToBytes(b), id=cloud?bundle.root.did:bundle.m?.gid??bundle.mid;
+  const sum=sha256.create().update(utf8ToBytes("xveil.replication."+domain+".v1\0"+id+"\0")).update(payload).digest();
+  const tid=tag+":"+id+":"+bytesToHex(sum)+":"+peer;
   const n=Math.ceil(payload.length/chunkSize);
   if(n>maxParts) throw Error("snapshot size");
-  if(n===1) return [{t:24,b,fid:tid}];
+  if(n===1) return [{t:cloud?28:24,b,fid:tid}];
   return Array.from({length:n},(_,i)=>{
     const d=btoa(String.fromCharCode(...payload.subarray(i*chunkSize,(i+1)*chunkSize)));
-    return {t:25,b:JSON.stringify({tid,i,n,d}),fid:"grpc:"+tid+":"+i};
+    return {t:cloud?29:25,b:JSON.stringify({tid,i,n,d,...(cloud?{a:1}:{})}),fid:tag+"c:"+tid+":"+i};
   });
 }
 
@@ -178,12 +179,16 @@ export function extendChannel(entry,bundle){
 
 // Call only from the serialized worker queue. The device signer must be
 // authorized by the contact we actually authenticated, even after reload.
-export async function readNote(frame,peer,me,authorized,open){
+export async function readNote(frame,peer,me,authorized,open,signer,draft){
   try{
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
       authorized(peer,pk) && ed25519.verify(sig,msg,pk,{zip215:false});
-    const result=await globalThis.xveilCloud(JSON.stringify({frame,me,peer}),open);
+    globalThis.xveilVerifyOwn=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
+      pk.every((b,i)=>signer.pk[i]===b) && ed25519.verify(sig,msg,pk,{zip215:false});
+    globalThis.xveilSignRow=data=>signer.signNote(data);
+    const pk=signer?.pk && btoa(String.fromCharCode(...signer.pk));
+    const result=await globalThis.xveilCloud(JSON.stringify({frame,me,peer,pk,draft}),open);
     if(result) return JSON.parse(result);
   }catch{return;}
-  finally{delete globalThis.xveilVerifyEntry;}
+  finally{delete globalThis.xveilVerifyEntry;delete globalThis.xveilVerifyOwn;delete globalThis.xveilSignRow;}
 }

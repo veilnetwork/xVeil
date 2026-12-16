@@ -787,7 +787,7 @@ void main() {
           nextEpoch: 1,
           op: CloudDocumentControlOp.grant,
           target: peer,
-          role: CloudDocumentRole.viewer,
+          role: CloudDocumentRole.editor,
           epochKeyCommitment: shared.keyCommitment,
           epochEnvelopeHash: shared.bundleHash,
           closedEpochFrontier: {
@@ -884,6 +884,38 @@ void main() {
         payloads: [...noteInvite.payloads, edit],
       );
       payload.cipherText.first ^= 1;
+      final library = DynamicLibrary.open(path);
+      expect(verifyCloudDocumentRoot(noteRoot, lib: library), isTrue);
+      expect(
+        verifyCloudDocumentRoot(
+          noteRoot,
+          lib: library,
+          publicationTime: () => (interval: null),
+        ),
+        isFalse,
+      );
+      expect(verifyCloudDocumentControl(noteGrant, lib: library), isTrue);
+      expect(verifyCloudDocumentOperation(signedEdit, lib: library), isTrue);
+      expect(
+        verifyCloudDocumentOperation(
+          signedEdit.withSignature(Uint8List(64), signedEdit.authorPubKey),
+          lib: library,
+        ),
+        isFalse,
+      );
+      CloudDocumentFrame? browserDelta;
+      messaging.onCloudDocumentFrame = (from, wire) async {
+        final update = CloudDocumentFrame.decode(wire);
+        if (from != peer ||
+            update == null ||
+            update.root.recordHash != noteRoot.recordHash ||
+            update.kind != CloudDocumentFrameKind.delta ||
+            update.operations.length != 4) {
+          return false;
+        }
+        browserDelta = update;
+        return true;
+      };
       final damagedNote = noteInvite.encode();
       payload.cipherText.first ^= 1;
       await messaging.sendCloudDocumentFrame(peer, did.hex, damagedNote);
@@ -917,6 +949,29 @@ void main() {
         epochKey: Uint8List.fromList(List.filled(32, 42)),
         recipients: [id],
       );
+      await until('browser note delta', () async => browserDelta != null);
+      final received = browserDelta!;
+      final folded = foldCloudDocumentLog(
+        root: received.root,
+        controls: received.controls,
+        operations: received.operations,
+        verifyRoot: (r) => verifyCloudDocumentRoot(r, lib: library),
+        verifyControl: (c) => verifyCloudDocumentControl(c, lib: library),
+        verifyOperation: (o) => verifyCloudDocumentOperation(o, lib: library),
+      );
+      expect(folded.acceptedOperations, hasLength(4));
+      final browserRow = folded.acceptedOperations.singleWhere(
+        (o) => o.author == peer,
+      );
+      final decoded = await decryptCloudDocumentPayload(
+        operation: browserRow,
+        payload: received.payloads.singleWhere(
+          (p) => p.operationId == browserRow.operationId,
+        ),
+        epochKey: noteKey,
+      );
+      expect(CloudRichTextEdit.decode(decoded)!.text, '\nИз браузера');
+      expect(browserRow.parentOperationIds, [signedEdit.operationId]);
       final revokeNote = signer.signControl(
         CloudDocumentControlEntry(
           documentId: did,
@@ -932,6 +987,10 @@ void main() {
           epochKeyCommitment: closed.keyCommitment,
           epochEnvelopeHash: closed.bundleHash,
           closedEpochFrontier: {
+            peer.hex: CloudDocumentAuthorHead(
+              seq: 0,
+              hash: browserRow.recordHash,
+            ),
             id.hex: CloudDocumentAuthorHead(
               seq: 2,
               hash: signedEdit.recordHash,
@@ -946,9 +1005,9 @@ void main() {
         kind: CloudDocumentFrameKind.snapshot,
         root: noteRoot,
         controls: [noteGrant, revokeNote],
-        operations: deltaNote.operations,
+        operations: received.operations,
         envelopes: [initial, shared, closed],
-        payloads: deltaNote.payloads,
+        payloads: received.payloads,
       );
       await messaging.sendCloudDocumentFrame(
         peer,

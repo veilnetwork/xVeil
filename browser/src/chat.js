@@ -23,7 +23,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   const receiveFile = receiver();
   const snapshot=snapshots(recipient);
   const documents=saved.documents??[];
-  const notes=sharedNotes(documents,peer,recipient,authorized,signer?.openCloud,write,notify);
+  const notes=sharedNotes(documents,peer,recipient,authorized,signer?.openCloud,write,notify,signer);
   const roots=[];
   const previews=new Map();
   async function remember({m,c,g,ke,docs},local=[],restoring=false){
@@ -194,6 +194,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(accepted) await notes.present();
     },
     get accepted(){return accepted;},
+    appendNote(input){return accepted && notes.append(input);},
     async reply(input){
       if(!accepted || !signer?.canWrite) return false;
       let request;
@@ -324,6 +325,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         if (typeof m.fid === "string" && m.fid.startsWith(prefix) &&
             uuid.test(m.fid.slice(prefix.length))) write({t:5,b:"",i:m.fid});
       } else if (m.t === 5 && accepted) {
+        if(notes.confirm(m.i)) return false;
         const item = lines.find(line=>line.mine && line.i===m.i);
         if (item && !item.delivered) {
           item.delivered = true;

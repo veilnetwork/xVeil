@@ -3,7 +3,7 @@ part of 'space_policy.dart';
 @JS('xveilCloud')
 external set cloud(JSFunction value);
 
-// A read-only view of a complete owner snapshot. Never materialize partial
+// An authenticated view of a complete owner snapshot. Never materialize partial
 // operations or reuse a key after an access change.
 Future<JSString> note(JSString input, JSFunction open) async {
   final clear = <String, Uint8List>{};
@@ -35,9 +35,14 @@ Future<JSString> note(JSString input, JSFunction open) async {
       verifyControl: (c) =>
           c.author == root.owner &&
           signed(c.authorPubKey, c.canonicalBytes(), c.signature),
-      verifyOperation: (o) =>
-          o.author == root.owner &&
-          signed(o.authorPubKey, o.canonicalBytes(), o.signature),
+      verifyOperation: (o) => o.author == me
+          ? verifyOwn(
+              o.authorPubKey.toJS,
+              o.canonicalBytes().toJS,
+              o.signature.toJS,
+            ).toDart
+          : o.author == root.owner &&
+                signed(o.authorPubKey, o.canonicalBytes(), o.signature),
     );
     if (!result.rootValid ||
         result.rejectedControls.isNotEmpty ||
@@ -128,7 +133,71 @@ Future<JSString> note(JSString input, JSFunction open) async {
         view.hasConcurrentRecovery) {
       return empty;
     }
-    return jsonEncode({...info, 'text': view.text}).toJS;
+    final editable =
+        state.roleOf(me) == CloudDocumentRole.editor &&
+        state.members.length == 2 &&
+        ops.length < 32;
+    final draft = data['draft'];
+    if (draft == null) {
+      return jsonEncode({
+        ...info,
+        'text': view.text,
+        'editable': editable,
+      }).toJS;
+    }
+    if (!editable ||
+        draft is! String ||
+        draft.trim().isEmpty ||
+        utf8.encode(draft).length > 1024) {
+      return empty;
+    }
+    final mine = ops.where((o) => o.author == me).toList()
+      ..sort((a, b) => a.seq.compareTo(b.seq));
+    final last = mine.lastOrNull;
+    final base = root.baseAuthorFrontier[me.hex];
+    final parents = ops.map((o) => o.operationId).toSet()
+      ..removeAll(ops.expand((o) => o.parentOperationIds));
+    final random = Random.secure();
+    final op = CloudDocumentOperation(
+      documentId: root.documentId,
+      membershipEpoch: state.epoch,
+      author: me,
+      seq: (last?.seq ?? base?.seq ?? -1) + 1,
+      prevAuthorHash: last?.recordHash ?? base?.hash ?? '',
+      operationId: List.generate(
+        32,
+        (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ).join(),
+      parentOperationIds: parents.toList()..sort(),
+      opType: cloudRichTextOperationType,
+      payloadHash: '0' * 64,
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+      authorPubKey: Uint8List(32),
+      signature: Uint8List(64),
+    );
+    final change = clear[op.operationId] = CloudRichTextEdit.insert(
+      afterAtomId: view.atoms.lastOrNull?.id,
+      text: view.text.isEmpty ? draft : '\n$draft',
+    ).encode();
+    final encrypted = await encryptCloudDocumentPayload(
+      operation: op,
+      clearText: change,
+      epochKey: key.key,
+    );
+    final unsigned = op.withPayloadHash(encrypted.payloadHash);
+    final row = unsigned.withSignature(
+      signRow(unsigned.canonicalBytes().toJS).toDart,
+      base64Decode(data['pk']),
+    );
+    final delta = CloudDocumentFrame(
+      kind: CloudDocumentFrameKind.delta,
+      root: root,
+      controls: frame.controls,
+      operations: [...frame.operations, row],
+      envelopes: frame.envelopes,
+      payloads: [...frame.payloads, encrypted],
+    );
+    return jsonEncode({'delta': delta.toJson()}).toJS;
   } catch (_) {
     return empty;
   } finally {

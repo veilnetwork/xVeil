@@ -1,4 +1,4 @@
-import {readNote, snapshots} from "./spaces.js";
+import {groupFrames, readNote, snapshots} from "./spaces.js";
 
 const encoder = new TextEncoder();
 const covers = (latest, prior) => latest.root === prior.root &&
@@ -7,16 +7,20 @@ const covers = (latest, prior) => latest.root === prior.root &&
 
 // Only full owner frames enter this cache. Native delta messages currently
 // include the complete signed history. An update can arrive before consent.
-export function sharedNotes(documents, peer, recipient, authorized, open, write, notify) {
+export function sharedNotes(documents, peer, recipient, authorized, open, write, notify, signer) {
   const assemble = snapshots(recipient, {cloud:true});
   const notes = new Map();
-  const read = frame => readNote(frame, peer, recipient, authorized, open);
+  const read = (frame,draft) => readNote(frame, peer, recipient, authorized, open, signer,draft);
 
   function show() {
     const visible = [];
     for (const entry of documents) {
       const note = notes.get(entry.id);
-      if (!entry.pending && note?.text) visible.push({id:entry.id, text:note.text});
+      if (!entry.pending && note && !note.revoked) visible.push({
+        id:entry.id, text:note.text,
+        ...(signer?.canWrite && note.editable ? {editable:true} : {}),
+        ...(entry.out ? {waiting:true} : {})
+      });
     }
     notify("chat:documents:" + JSON.stringify(visible));
   }
@@ -60,7 +64,10 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
         receipt(wire);
         return !!activate;
       }
-      if (!covers(note,old)) return false;
+      // A signed withdrawal takes precedence even if the
+      // owner never received our last local operation.
+      if (!covers(note,old) && !(note.revoked && note.log.length>old.log.length &&
+          old.log.every((hash,i)=>note.log[i]===hash))) return false;
     }
 
     const next = documents.slice();
@@ -87,5 +94,41 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     }
     show();
   }
-  return {present, receive};
+  function confirm(id){
+    if(typeof id!=="string") return false;
+    const held=documents.find(d=>d.out===id);
+    if(!held) return false;
+    delete held.out;
+    show();
+    return true;
+  }
+
+  async function append(input){
+    if(!signer?.canWrite) return false;
+    let request;
+    try{request=JSON.parse(input);}catch{return false;}
+    const held=documents.find(d=>d.id===request?.id);
+    const old=notes.get(request?.id);
+    if(!old || !held?.frame || held.pending || held.revoked) return false;
+    let frame=held.frame;
+    if(held.out){
+      if(request.retry!==true || request.body!==undefined) return false;
+    }else{
+      if(!old.editable || typeof request.body!=="string" || !request.body.trim()) return false;
+      frame=(await read(frame,request.body))?.delta;
+      if(!frame) return false;
+    }
+    const updated=await read(frame);
+    if(!updated || updated.revoked || !covers(updated,old)) return false;
+    const wires=groupFrames(frame,peer,true);
+    const out=wires.length===1 ? wires[0].fid : "doca:"+JSON.parse(wires[0].b).tid;
+    if(held.out && held.out!==out) return false;
+    const next=documents.map(d=>d===held ? {...d,frame,out} : d);
+    if(encoder.encode(JSON.stringify(next)).length>48000) return false;
+    Object.assign(held,{frame,out});
+    notes.set(held.id,updated);
+    show();
+    return [{id:peer,packets:wires.map(w=>encoder.encode(JSON.stringify(w)))}];
+  }
+  return {present, receive, append, confirm};
 }

@@ -101,6 +101,26 @@ Uint8List? identityDocumentFor(NodeId identity) =>
 int? debugDocumentLookupBytes(NodeId identity) =>
     _lookupIdentityDocument(identity)?.length;
 
+/// Require current authority for a device, independent of any timestamp
+/// provided by the author. A configured witness with no interval fails closed.
+bool verifyLiveDeviceSignature({
+  required NodeId author,
+  required Uint8List publicKey,
+  required Uint8List message,
+  required Uint8List signature,
+  GroupPublicationTime? publicationTime,
+  DynamicLibrary? lib,
+}) => _verifyAuthored(
+  author: author,
+  publicKey: publicKey,
+  message: message,
+  signature: signature,
+  atUnixSecs: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+  liveDevice: true,
+  publicationTime: publicationTime,
+  lib: lib,
+);
+
 /// The one place a signature is bound to an author.
 ///
 /// Two ways to be authentic, tried in that order: the key IS the author (hash

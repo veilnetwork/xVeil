@@ -106,20 +106,31 @@ class _ConnectionState extends State<Connection> {
     draft.clear();
   }
 
-  Future<void> replyToChannel(Map<String, dynamic> space, Map channel) async {
+  Future<void> replyToChannel(Map<String, dynamic> space, Map channel) =>
+      composeShared(space, channel: channel);
+
+  Future<void> composeShared(Map<String, dynamic> space, {Map? channel}) async {
     final peer = selected;
     if (peer == null || chat != 'ready') return;
     var text = '';
     final answer = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text("${space['name']} · ${channelLabel(space, channel)}"),
+        title: Text(
+          channel == null
+              ? 'Добавить строку в заметку'
+              : "${space['name']} · ${channelLabel(space, channel)}",
+        ),
         scrollable: true,
         content: TextField(
           autofocus: true,
           maxLength: 240,
           maxLines: 4,
-          decoration: const InputDecoration(labelText: 'Ответ в канале'),
+          decoration: InputDecoration(
+            labelText: channel == null
+                ? 'Текст для владельца заметки'
+                : 'Ответ в канале',
+          ),
           onChanged: (value) => text = value,
         ),
         actions: [
@@ -141,10 +152,14 @@ class _ConnectionState extends State<Connection> {
     }
     sendVeil(
       peer.toJS,
-      'channel'.toJS,
+      (channel == null ? 'note' : 'channel').toJS,
       jsonEncode({
-        'gid': space['gid'],
-        'channel': channel['id'],
+        if (channel == null)
+          'id': space['id']
+        else ...{
+          'gid': space['gid'],
+          'channel': channel['id'],
+        },
         'body': answer,
       }).toJS,
     );
@@ -683,12 +698,43 @@ class _ConnectionState extends State<Connection> {
                           key: ValueKey(selected),
                           leading: const Icon(Icons.cloud_outlined),
                           title: const Text('Общие заметки'),
-                          subtitle: const Text('Предпросмотр приглашений'),
+
                           children: [
                             for (final doc in documents)
                               ListTile(
                                 key: ValueKey(doc['id']),
-                                title: SelectableText(doc['text'] as String),
+                                title: SelectableText(
+                                  doc['text'] == ''
+                                      ? 'Пустая заметка'
+                                      : doc['text'] as String,
+                                ),
+                                subtitle: doc['waiting'] == true
+                                    ? TextButton.icon(
+                                        icon: const Icon(Icons.refresh),
+                                        label: const Text(
+                                          'Нет подтверждения · Повторить',
+                                        ),
+                                        onPressed: () {
+                                          final peer = selected;
+                                          if (peer != null && chat == 'ready') {
+                                            sendVeil(
+                                              peer.toJS,
+                                              'note'.toJS,
+                                              jsonEncode({
+                                                'id': doc['id'],
+                                                'retry': true,
+                                              }).toJS,
+                                            );
+                                          }
+                                        },
+                                      )
+                                    : doc['editable'] == true
+                                    ? TextButton.icon(
+                                        onPressed: () => composeShared(doc),
+                                        icon: const Icon(Icons.add),
+                                        label: const Text('Добавить строку'),
+                                      )
+                                    : null,
                               ),
                           ],
                         ),

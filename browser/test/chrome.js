@@ -576,6 +576,10 @@ try {
     await noteVisible();
     console.log("Verified native encrypted note invitation and history");
     await page.evaluate(()=>globalThis.events=[]);
+    await send("note",JSON.stringify({id:"d".repeat(64),body:"Из браузера"}));
+    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") &&
+      JSON.parse(e.slice(15)).some(n=>n.text==="Заметка из xVeil 🔒 + правка\nИз браузера" && !n.waiting)),null,{timeout:16000});
+    console.log("Verified note edit and native transport receipt");
     writeFileSync(process.env.PAIR_ID+".noteOpened","ok");
     await expectEvent(page,"chat:documents:[]");
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);

@@ -327,6 +327,7 @@ async function open(url, pin, session) {
                       member:(author,key,doc)=>probe.channel_member_signer(author,key,doc,now()),
                       canWrite:!session.credential.linked(),
                       pk:probe.channel_public_key(),
+                      signNote:data=>probe.sign_note_edit(data,now()),
                       sign:data=>probe.sign_channel_message(data,now()),
                       document:()=>probe.channel_document(now())
                     });
@@ -387,8 +388,8 @@ async function open(url, pin, session) {
                   else if(!closed) session.notify("chat:failed");
                   return;
                 }
-                if(action==="channel"){
-                  const deliveries=await dialog.chat.reply(body);
+                if(action==="channel" || action==="note"){
+                  const deliveries=action==="note" ? await dialog.chat.appendNote(body) : await dialog.chat.reply(body);
                   if(!deliveries) return session.notify("chat:failed");
                   const changes=[];
                   for(const {id,packets} of deliveries){

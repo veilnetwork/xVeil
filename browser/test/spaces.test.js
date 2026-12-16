@@ -157,3 +157,41 @@ test("owner edits are monotonic, re-grants require a fresh offer and a full cach
   assert.equal(await resumed.receive(frame("invite",["a"],1,"b".repeat(64))),false);
   assert.equal(acks.length,13);
 });
+
+test("only an editor can append and retry reuses the saved encrypted delta",async t=>{
+  const {conversation}=await import("../src/chat.js");
+  const events=[];
+  const dialog=saved=>conversation(owner,()=>true,e=>events.push(e),saved,{},me,null,null,{canWrite:true});
+  let signatures=0;
+  globalThis.xveilCloud=async data=>{
+    const {frame,draft}=JSON.parse(data);
+    if(!draft) return JSON.stringify(frame.verified);
+    signatures++;
+    return JSON.stringify({delta:{...frame,kind:"delta",ciphertext:"x".repeat(2300),
+      verified:{...frame.verified,ops:["base","edit"]}}});
+  };
+  t.after(()=>delete globalThis.xveilCloud);
+  const grant=(editable,revoked=false)=>({v:2,kind:revoked?"snapshot":"invite",root:{did:gid},
+    verified:{id:gid,root:"same",ops:["base"],log:revoked?["allow","remove"]:["allow"],
+      editable,revoked,text:"visible"}});
+  const wire=frame=>Buffer.from(JSON.stringify(groupFrames(frame,me,true)[0]));
+  const draft=JSON.stringify({id:gid,body:"private draft"});
+  const reader=dialog({accepted:true});
+  await reader.receive(wire(grant(false)));
+  assert.equal(await reader.appendNote(draft),false);
+  assert.equal(signatures,0);
+  const editor=dialog({accepted:true});
+  await editor.receive(wire(grant(true)));
+  const sent=await editor.appendNote(draft);
+  assert.equal(sent[0].packets.length,2);
+  assert.doesNotMatch(editor.snapshot(),/private draft/);
+  const restored=dialog(JSON.parse(editor.snapshot()));
+  await restored.present();
+  assert.match(events.at(-1),/waiting/);
+  assert.equal(await restored.appendNote(draft),false);
+  assert.deepEqual(await restored.appendNote(JSON.stringify({id:gid,retry:true})),sent);
+  assert.equal(signatures,1);
+  await restored.receive(wire(grant(false,true)));
+  assert.equal(events.at(-1),"chat:documents:[]");
+  assert.equal(await restored.appendNote(JSON.stringify({id:gid,retry:true})),false);
+});

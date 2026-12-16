@@ -4,6 +4,7 @@ import '../core/ids.dart';
 import '../data/node/embedded_node.dart';
 import '../domain/cloud_document.dart';
 import '../domain/cloud_document_replication.dart';
+import 'group_crypto.dart' show GroupPublicationTime, verifyLiveDeviceSignature;
 
 abstract interface class CloudDocumentSigner {
   NodeId get selfId;
@@ -75,13 +76,18 @@ CloudDocumentRoot signCloudDocumentRoot({
   return unsigned.withSignature(result.signature, result.publicKey);
 }
 
-bool verifyCloudDocumentRoot(CloudDocumentRoot root, {DynamicLibrary? lib}) {
+bool verifyCloudDocumentRoot(
+  CloudDocumentRoot root, {
+  GroupPublicationTime? publicationTime,
+  DynamicLibrary? lib,
+}) {
   if (root.ownerPubKey.length != 32 || root.signature.length != 64) {
     return false;
   }
   try {
-    return EmbeddedNode.verifyMessage(
-      nodeId: root.owner.bytes,
+    return verifyLiveDeviceSignature(
+      publicationTime: publicationTime,
+      author: root.owner,
       publicKey: root.ownerPubKey,
       message: root.canonicalBytes(),
       signature: root.signature,
@@ -107,14 +113,16 @@ CloudDocumentControlEntry signCloudDocumentControl({
 
 bool verifyCloudDocumentControl(
   CloudDocumentControlEntry entry, {
+  GroupPublicationTime? publicationTime,
   DynamicLibrary? lib,
 }) {
   if (entry.authorPubKey.length != 32 || entry.signature.length != 64) {
     return false;
   }
   try {
-    return EmbeddedNode.verifyMessage(
-      nodeId: entry.author.bytes,
+    return verifyLiveDeviceSignature(
+      publicationTime: publicationTime,
+      author: entry.author,
       publicKey: entry.authorPubKey,
       message: entry.canonicalBytes(),
       signature: entry.signature,
@@ -140,14 +148,16 @@ CloudDocumentOperation signCloudDocumentOperation({
 
 bool verifyCloudDocumentOperation(
   CloudDocumentOperation operation, {
+  GroupPublicationTime? publicationTime,
   DynamicLibrary? lib,
 }) {
   if (operation.authorPubKey.length != 32 || operation.signature.length != 64) {
     return false;
   }
   try {
-    return EmbeddedNode.verifyMessage(
-      nodeId: operation.author.bytes,
+    return verifyLiveDeviceSignature(
+      publicationTime: publicationTime,
+      author: operation.author,
       publicKey: operation.authorPubKey,
       message: operation.canonicalBytes(),
       signature: operation.signature,
@@ -173,14 +183,16 @@ CloudDocumentQuiescenceAck signCloudDocumentQuiescenceAck({
 
 bool verifyCloudDocumentQuiescenceAck(
   CloudDocumentQuiescenceAck ack, {
+  GroupPublicationTime? publicationTime,
   DynamicLibrary? lib,
 }) {
   if (ack.authorPubKey.length != 32 || ack.signature.length != 64) {
     return false;
   }
   try {
-    return EmbeddedNode.verifyMessage(
-      nodeId: ack.author.bytes,
+    return verifyLiveDeviceSignature(
+      publicationTime: publicationTime,
+      author: ack.author,
       publicKey: ack.authorPubKey,
       message: ack.canonicalBytes(),
       signature: ack.signature,

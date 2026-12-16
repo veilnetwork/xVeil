@@ -368,6 +368,43 @@ impl Probe {
         Some(self.signer.sign(data).to_bytes().to_vec())
     }
 
+    pub fn sign_note_edit(&self, data: &[u8], now: u64) -> Option<Vec<u8>> {
+        if !self.direct_ready(now) || data.len() > 4096 {
+            return None;
+        }
+        let doc = self.group_document_inner(now)?;
+        let author = blake3::Hash::from(doc.node_id).to_hex();
+        let v: serde_json::Value = serde_json::from_slice(data).ok()?;
+        let did = v["did"].as_str()?;
+        let epoch = v["epoch"].as_u64()?;
+        let seq = v["seq"].as_u64()?;
+        let prev = v["prev"].as_str()?;
+        let id = v["id"].as_str()?;
+        let parents = v["parents"].as_array()?;
+        let payload = v["payload"].as_str()?;
+        let ts = v["ts"].as_u64()?;
+        if epoch == 0 || parents.len() > 32 || (seq == 0) != prev.is_empty() {
+            return None;
+        }
+        for field in [did, id, payload] {
+            blake3::Hash::from_hex(field).ok()?;
+        }
+        if seq > 0 {
+            blake3::Hash::from_hex(prev).ok()?;
+        }
+        for parent in parents {
+            blake3::Hash::from_hex(parent.as_str()?).ok()?;
+        }
+        let parents = serde_json::to_string(parents).ok()?;
+        let canonical = format!(
+            r#"{{"v":1,"did":"{did}","epoch":{epoch},"author":"{author}","seq":{seq},"prev":"{prev}","id":"{id}","parents":{parents},"op":"rt.v1","payload":"{payload}","ts":{ts}}}"#
+        );
+        if data != canonical.as_bytes() {
+            return None;
+        }
+        Some(self.signer.sign(data).to_bytes().to_vec())
+    }
+
     // Open only the native group and document key endpoints. Do not expose a general
     // decapsulation interface or accept a document supplied by the envelope.
     pub fn open_group_key(&self, blob: &[u8], now: u64) -> Option<Vec<u8>> {
