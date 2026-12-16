@@ -3,7 +3,10 @@ use crate::contacts::Contact;
 use std::sync::Arc;
 use veil_e2e::ratchet::{self, PeerDeviceKeys, PeerRatchetKeys, RatchetIdentity, RatchetStore};
 use veil_proto::{
-    delivery::{DeliveryEnvelope, ForwardPayload},
+    delivery::{
+        CHUNKED_ENVELOPE_MARKER, ChunkContentCommitment, ChunkedEnvelopePayload, DeliveryEnvelope,
+        ForwardPayload,
+    },
     identity_proof::IdentityProof,
     recipient::Recipient,
 };
@@ -55,7 +58,7 @@ impl Direct {
         now: u64,
         hop: [u8; 32],
     ) -> Option<Vec<u8>> {
-        if !(self.start..self.end).contains(&now) || !(1..=4096).contains(&data.len()) {
+        if !(self.start..self.end).contains(&now) || !(1..=6144).contains(&data.len()) {
             return None;
         }
         let (node, key) = contact.single(now)?;
@@ -99,7 +102,7 @@ impl Direct {
         )
     }
 
-    pub fn pending(&self, body: &[u8], now: u64) -> Option<Pending> {
+    pub fn pending(&self, body: &[u8], now: u64, fragments: &mut Fragments) -> Option<Pending> {
         if !(self.start..self.end).contains(&now) || body.len() > 16384 {
             return None;
         }
@@ -128,10 +131,14 @@ impl Direct {
         if ttl.is_zero() {
             return None;
         }
+        let expires = web_time::Instant::now().checked_add(ttl)?;
+        if env.payload.first() == Some(&CHUNKED_ENVELOPE_MARKER) {
+            return fragments.push(env, expires);
+        }
         Some(Pending {
             sender: node,
-            expires: web_time::Instant::now().checked_add(ttl)?,
-            body: body.to_vec(),
+            expires,
+            body: env.payload,
         })
     }
 
@@ -143,7 +150,7 @@ impl Direct {
         {
             return None;
         }
-        let env = ForwardPayload::decode(&pending.body).ok()?.envelope;
+
         let mut devices = PeerDeviceKeys::default();
         devices.remember_verified_device(
             key.instance_id,
@@ -155,14 +162,96 @@ impl Direct {
             &self.store,
             &self.me,
             &node,
-            &env.payload,
+            &pending.body,
             Some(&devices),
             now,
         )
         .ok()?;
         (opened.authenticated
             && opened.sender_device_id == key.device_id
-            && (1..=4096).contains(&opened.plaintext.len()))
+            && (1..=6144).contains(&opened.plaintext.len()))
         .then_some(opened.plaintext)
+    }
+}
+
+// Native Veil can segment a single ratchet packet before forwarding it.
+// Bound this unauthenticated cache independently of the complete inbox.
+#[derive(Default)]
+pub struct Fragments(std::collections::BTreeMap<([u8; 32], [u8; 16]), Partial>);
+struct Partial {
+    expires: web_time::Instant,
+    address: (Recipient, [u8; 32]),
+    content: [u8; 32],
+    committed: bool,
+    size: usize,
+    buffered: usize,
+    pieces: Vec<Option<Vec<u8>>>,
+}
+impl Fragments {
+    fn push(&mut self, env: DeliveryEnvelope, expires: web_time::Instant) -> Option<Pending> {
+        let part = ChunkedEnvelopePayload::decode(&env.payload).ok()?;
+        let committed = ChunkedEnvelopePayload::commits_content(&env.payload);
+        let count = part.chunk_count as usize;
+        let size = part.total_size as usize;
+        let sender = env.sender_node_id;
+        if !(1..=16).contains(&count) || !(count..=16384).contains(&size) || part.data.is_empty() {
+            return None;
+        }
+        let instant = web_time::Instant::now();
+        self.0.retain(|_, p| p.expires > instant);
+        let key = (sender, part.transfer_id);
+        if !self.0.contains_key(&key)
+            && (self.0.len() >= 32 || self.0.keys().filter(|k| k.0 == sender).count() >= 8)
+        {
+            return None;
+        }
+        let address = (env.recipient, env.app_id);
+        let item = self.0.entry(key).or_insert_with(|| Partial {
+            expires,
+            address,
+            content: part.orig_content_id,
+            committed,
+            size,
+            buffered: 0,
+            pieces: vec![None; count],
+        });
+        if item.address != address
+            || item.content != part.orig_content_id
+            || item.committed != committed
+            || item.size != size
+            || item.pieces.len() != count
+            || item.buffered + part.data.len() > size
+        {
+            return None;
+        }
+        let slot = item.pieces.get_mut(part.chunk_index as usize)?;
+        if slot.is_some() {
+            return None;
+        }
+        item.expires = item.expires.min(expires);
+        item.buffered += part.data.len();
+        *slot = Some(part.data);
+        if item.buffered != size {
+            return None;
+        }
+        let item = self.0.remove(&key)?;
+        let mut digest =
+            ChunkContentCommitment::new(&env, part.transfer_id, part.chunk_count, part.total_size);
+        let mut body = Vec::with_capacity(size);
+        for bytes in item.pieces {
+            let bytes = bytes?;
+            if committed {
+                digest.append(ChunkContentCommitment::leaf(&bytes));
+            }
+            body.extend(bytes);
+        }
+        if committed && digest.content_id() != item.content {
+            return None;
+        }
+        Some(Pending {
+            sender,
+            expires: item.expires,
+            body,
+        })
     }
 }

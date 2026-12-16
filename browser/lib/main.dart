@@ -36,6 +36,10 @@ external void clearVeilSelection();
 external void findVeil(JSString id);
 @JS('sendVeil')
 external void sendVeil(JSString target, JSString action, JSString body);
+@JS('pickVeilFile')
+external JSPromise<JSString> pickVeilFile();
+@JS('saveVeilFile')
+external void saveVeilFile(JSString name, JSString data);
 @JS('publishVeil')
 external void publishVeil();
 @JS('stopVeil')
@@ -88,6 +92,28 @@ class _ConnectionState extends State<Connection> {
     lines.clear();
     failed = false;
     draft.clear();
+  }
+
+  Future<void> attach() async {
+    final target = selected;
+    if (target == null) return;
+    try {
+      final result = (await pickVeilFile().toDart).toDart;
+      if (!mounted || selected != target || chat != 'ready' || result.isEmpty) {
+        return;
+      }
+      if (result != 'size') {
+        sendVeil(target.toJS, 'file'.toJS, result.toJS);
+        return;
+      }
+    } catch (_) {
+      if (!mounted) return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Выберите доступный файл от 1 байта до 128 КиБ.'),
+      ),
+    );
   }
 
   void send(String action) {
@@ -525,8 +551,13 @@ class _ConnectionState extends State<Connection> {
                         controller: draft,
                         maxLength: 800,
                         onSubmitted: (_) => send('message'),
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                           labelText: 'Сообщение',
+                          suffixIcon: IconButton(
+                            onPressed: attach,
+                            tooltip: 'Прикрепить файл до 128 КиБ',
+                            icon: const Icon(Icons.attach_file),
+                          ),
                         ),
                       ),
                       FilledButton(
@@ -601,7 +632,17 @@ class _Bubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            SelectableText(line['b'] as String),
+            if (line['data'] case final String data)
+              TextButton.icon(
+                onPressed: () =>
+                    saveVeilFile((line['b'] as String).toJS, data.toJS),
+                icon: const Icon(Icons.download),
+                label: Text('Скачать ${line['b']}'),
+              )
+            else if (line['expired'] == true)
+              Text('${line['b']} · файл больше не хранится в браузере')
+            else
+              SelectableText(line['b'] as String),
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [

@@ -51,6 +51,7 @@ pub struct Probe {
     publication: Vec<(u32, Vec<u8>)>,
     lookup: Option<(u32, [u8; 32])>,
     answer: Option<([u8; 32], Vec<u8>)>,
+    fragments: crate::delivery::Fragments,
     inbox: std::collections::VecDeque<crate::delivery::Pending>,
     candidate: crate::contacts::Contact,
     verified: std::collections::BTreeMap<[u8; 32], crate::contacts::Contact>,
@@ -88,6 +89,7 @@ impl Probe {
             publication: Vec::new(),
             lookup: None,
             answer: None,
+            fragments: Default::default(),
             inbox: Default::default(),
             candidate: Default::default(),
             verified: Default::default(),
@@ -358,7 +360,7 @@ impl Probe {
                 if h.family == FrameFamily::Delivery as u8
                     && h.msg_type == veil_proto::family::DeliveryMsg::Forward as u16
                     && let Some(auth) = &self.delegation
-                    && let Some(data) = auth.direct.pending(&plain, now)
+                    && let Some(data) = auth.direct.pending(&plain, now, &mut self.fragments)
                 {
                     let instant = web_time::Instant::now();
                     self.inbox.retain(|p| p.expires > instant);

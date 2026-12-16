@@ -104,6 +104,21 @@ try {
     id,
   );
   console.log("Pages subdirectory, offline profile creation and unlock passed");
+  const sample = Buffer.from([0,1,127,128,255]);
+  const chooser = page.waitForEvent("filechooser");
+  const picked = page.evaluate(() => globalThis.pickVeilFile());
+  await (await chooser).setFiles({
+    name: "test.bin", mimeType: "application/octet-stream", buffer: sample,
+  });
+  const file = JSON.parse(await picked);
+  assert.equal(file.name, "test.bin");
+  assert.deepEqual(Buffer.from(file.data,"base64"), sample);
+  const download = page.waitForEvent("download");
+  await page.evaluate(({name,data})=>globalThis.saveVeilFile(name,data),file);
+  const received = await download;
+  assert.equal(received.suggestedFilename(),file.name);
+  assert.deepEqual(readFileSync(await received.path()),sample);
+  console.log("Offline attachment picker and download passed");
   assert.deepEqual(failures, []);
 } finally {
   await browser.close();

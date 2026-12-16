@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/core/log.dart';
@@ -137,6 +138,24 @@ void main() {
           (m) =>
               m.body == 'Hello from native' &&
               m.status == MessageStatus.delivered,
+        ),
+      );
+      final sample = Uint8List.fromList(List.generate(131072, (i) => i % 256));
+      await until('browser file', () async {
+        for (final m in await storage.loadMessages(peer.hex)) {
+          if (m.fileName == 'browser.bin' && m.fileId != null) {
+            expect(await storage.loadFile(m.fileId!), orderedEquals(sample));
+            return true;
+          }
+        }
+        return false;
+      });
+      await messaging.sendFile(peer, sample, 'native.bin');
+      await until(
+        'file receipt',
+        () async => (await storage.loadMessages(peer.hex)).any(
+          (m) =>
+              m.fileName == 'native.bin' && m.status == MessageStatus.delivered,
         ),
       );
       expect(await done.timeout(const Duration(seconds: 45)), 0);

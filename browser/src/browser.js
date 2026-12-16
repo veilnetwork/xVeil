@@ -96,7 +96,7 @@ async function open(url, pin, session) {
     }
     function send(target, bytes) {
       if (closed || !active || !session.credential ||
-          !(bytes instanceof Uint8Array) || bytes.length > 4096 ||
+          !(bytes instanceof Uint8Array) || bytes.length > 6144 ||
           ws.bufferedAmount > 65536) return false;
       try {
         frames.push(probe.send_direct(target, bytes, now()));

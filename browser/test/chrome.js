@@ -369,6 +369,15 @@ try {
         JSON.parse(v.slice(11)).map(m=>[m.mine,m.delivered,m.b.length]):v.slice(0,14))));
       throw e;
     });
+    const sample = Buffer.from(Array.from({length:131072},(_,i)=>i%256)).toString("base64");
+    await send("file", JSON.stringify({name:"browser.bin",data:sample}));
+    await page.waitForFunction(data=>{
+      const latest=globalThis.events.findLast(e=>e.startsWith("chat:lines:"));
+      const lines=JSON.parse(latest.slice(11));
+      return lines.some(m=>m.mine && m.delivered && m.b==="browser.bin") &&
+        lines.some(m=>!m.mine && m.b==="native.bin" && m.data===data);
+    },sample,{timeout:30000});
+    console.log("File bytes and delivery receipts matched");
     await page.evaluate(()=>globalThis.stopVeil());
   }
   if (negative || process.env.VEIL_CLI_TEST) {

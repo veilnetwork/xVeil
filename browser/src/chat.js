@@ -1,3 +1,4 @@
+import { outgoing, receiver } from "./files.js";
 // WireEnvelope v1 subset. The caller commits the snapshot before flushing
 // the staged ciphertext (including delivery receipts) or UI events.
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -8,14 +9,23 @@ export function conversation(peer, send, notify, saved = {}) {
   const {lines = [], seen: ids = [], pending: request, invitation: offer} = saved;
   let pending = request, invitation = offer, accepted = saved.accepted === true;
   const seen = new Set(ids);
+  const receiveFile = receiver();
   function write(frame) {
     const bytes = encoder.encode(JSON.stringify(frame));
-    return bytes.length <= 4096 && !!send(peer, bytes);
+    return bytes.length <= (frame.t === 4 ? 6144 : 4096) && !!send(peer, bytes);
   }
   function show() { notify("chat:lines:"+JSON.stringify(lines)); }
   function append(item) {
     lines.push(item);
     if (lines.length > 100) lines.shift();
+    let budget = 480000;
+    for (let n=lines.length-1;n>=0;n--) {
+      const line = lines[n];
+      if (line.data && (budget -= line.data.length) < 0) {
+        delete line.data;
+        line.expired = true;
+      }
+    }
     show();
   }
   return {
@@ -39,6 +49,10 @@ export function conversation(peer, send, notify, saved = {}) {
         if (!write({t:1,b:"",cr:invitation,fid:"accept:"+peer+":"+i})) return false;
         accepted = true;
         notify("chat:ready");
+      } else if (action === "file" && accepted) {
+        const file = outgoing(body,i,s,write);
+        if (!file) return false;
+        append(file);
       } else if (action === "message" && accepted && typeof body === "string" &&
                  body.trim() && !body.trim().startsWith("xveil:space-recommendation:v1:")) {
         if (!write({t:2,b:body.trim(),i,s})) return false;
@@ -67,7 +81,7 @@ export function conversation(peer, send, notify, saved = {}) {
       } else if (m.t === 0 && accepted && invitation && m.cr === invitation) {
         write({t:1,b:"",cr:invitation,fid:"accept:"+peer+":"+crypto.randomUUID()});
       } else if (m.t === 2 && accepted && typeof m.i === "string" && m.i.length &&
-                 m.i.length <= 128 && m.b.trim()) {
+                 m.i.length <= 128 && m.b.trim() && bytes.length <= 4096) {
         if (!seen.has(m.i)) {
           changed = true;
           seen.add(m.i);
@@ -75,6 +89,15 @@ export function conversation(peer, send, notify, saved = {}) {
           append({i:m.i,s:Date.now(),b:m.b,mine:false});
         }
         write({t:5,b:"",i:m.i});
+      } else if (accepted && (m.t === 3 || m.t === 4)) {
+        const ack = i => { write({t:5,b:"",i}); };
+        const file = receiveFile(m,seen,ack);
+        if (!file || seen.has(file.i)) return false;
+        changed = true;
+        seen.add(file.i);
+        if (seen.size > 512) seen.delete(seen.values().next().value);
+        append(file);
+        ack(file.i);
       } else if (m.t === 5 && accepted) {
         const item = lines.find(line=>line.mine && line.i===m.i);
         if (item && !item.delivered) {
