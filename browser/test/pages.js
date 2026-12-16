@@ -17,7 +17,7 @@ const site = createServer((req, res) => {
     webmanifest: "application/manifest+json",
   }[file.split(".").pop()];
   try {
-    const bytes = readFileSync("build/web/" + file);
+    const bytes = readFileSync((process.env.XVEIL_WEB_ROOT || "build/web") + "/" + file);
     res
       .writeHead(200, { "Content-Type": type || "application/octet-stream" })
       .end(bytes);
