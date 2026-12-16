@@ -10,6 +10,9 @@ use veil_proto::{
     identity_document::{DOC_SIG_CONTEXT, IdentityDocument, IdentityKey},
 };
 struct Delegation {
+    linked_since: Option<u64>,
+    latest: Option<(IdentityDocument, usize)>,
+    checking: Option<u32>,
     direct: std::rc::Rc<crate::delivery::Direct>,
     proof: IdentityProof,
     now: u64,
@@ -108,6 +111,27 @@ impl Probe {
     pub fn awaiting_ack(&self) -> bool {
         self.awaiting
     }
+    pub fn check_link(&mut self) -> Result<Vec<u8>, JsError> {
+        if !self.confirmed() {
+            return Err(invalid());
+        }
+        let auth = self.delegation.as_mut().ok_or_else(invalid)?;
+        if auth.linked_since.is_none() || auth.checking.is_some() {
+            return Err(invalid());
+        }
+        let mut nonce = [0; 4];
+        getrandom::getrandom(&mut nonce).map_err(|_| invalid())?;
+        let mut h = FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::FindValue as u16);
+        h.request_id = (u32::from_be_bytes(nonce) | 0x80000000) & !1;
+        auth.checking = Some(h.request_id);
+        let key = IdentityDocument::dht_key(&auth.proof.node_id);
+        self.seal(h, &FindValuePayload { key }.encode())
+    }
+    pub fn link_pending(&self) -> bool {
+        self.delegation
+            .as_ref()
+            .is_some_and(|auth| auth.checking.is_some())
+    }
     pub fn publish(&mut self, now: u64) -> Result<Vec<u8>, JsError> {
         if !self.confirmed() || !self.publication.is_empty() {
             return Err(invalid());
@@ -116,28 +140,38 @@ impl Probe {
         if now < p.key_valid_from_unix || now >= p.key_valid_until_unix {
             return Err(invalid());
         }
-        let mut doc = IdentityDocument {
-            node_id: p.node_id,
-            master_algo: p.master_algo,
-            master_pubkey: p.master_pubkey.clone(),
-            issued_at_unix: p.key_valid_from_unix,
-            valid_until_unix: p.key_valid_until_unix,
-            sig_key_idx: 0,
-            identity_keys: vec![IdentityKey {
-                algo: p.identity_algo,
-                pubkey: p.identity_pubkey.clone(),
-                device_id: p.device_id,
-                valid_from_unix: p.key_valid_from_unix,
+        let auth = self.delegation.as_ref().ok_or_else(invalid)?;
+        let records = if auth.linked_since.is_some() {
+            let (doc, idx) = auth.latest.as_ref().ok_or_else(invalid)?;
+            if now >= doc.valid_until_unix {
+                return Err(invalid());
+            }
+            // A linked browser cannot replace the family document or registry.
+            vec![crate::contacts::certificate(doc, &self.signer, *idx).ok_or_else(invalid)?]
+        } else {
+            let mut doc = IdentityDocument {
+                node_id: p.node_id,
+                master_algo: p.master_algo,
+                master_pubkey: p.master_pubkey.clone(),
+                issued_at_unix: p.key_valid_from_unix,
                 valid_until_unix: p.key_valid_until_unix,
-                master_sig: p.master_sig.clone(),
-            }],
-            revoked_devices: vec![],
-            document_sig: vec![],
+                sig_key_idx: 0,
+                identity_keys: vec![IdentityKey {
+                    algo: p.identity_algo,
+                    pubkey: p.identity_pubkey.clone(),
+                    device_id: p.device_id,
+                    valid_from_unix: p.key_valid_from_unix,
+                    valid_until_unix: p.key_valid_until_unix,
+                    master_sig: p.master_sig.clone(),
+                }],
+                revoked_devices: vec![],
+                document_sig: vec![],
+            };
+            let mut message = DOC_SIG_CONTEXT.to_vec();
+            message.extend(doc.canonical_signing_bytes());
+            doc.document_sig = self.signer.sign(&message).to_bytes().to_vec();
+            crate::contacts::records(&doc, &self.signer).ok_or_else(invalid)?
         };
-        let mut message = DOC_SIG_CONTEXT.to_vec();
-        message.extend(doc.canonical_signing_bytes());
-        doc.document_sig = self.signer.sign(&message).to_bytes().to_vec();
-        let records = crate::contacts::records(&doc, &self.signer).ok_or_else(invalid)?;
         let mut nonce = [0; 4];
         getrandom::getrandom(&mut nonce).map_err(|_| invalid())?;
         let mut request_id = u32::from_be_bytes(nonce) | 1;
@@ -179,7 +213,7 @@ impl Probe {
         getrandom::getrandom(&mut nonce).map_err(|_| invalid())?;
         // Reserve odd correlation IDs for publication readbacks.
         let mut h = FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::FindValue as u16);
-        h.request_id = (u32::from_be_bytes(nonce) & !1).max(2);
+        h.request_id = (u32::from_be_bytes(nonce) & 0x7fff_fffe).max(2);
         let request_id = h.request_id;
         let wire = self.seal(h, &FindValuePayload { key }.encode())?;
         self.lookup = Some((request_id, node));
@@ -352,6 +386,27 @@ impl Probe {
                 let plain = rx.open(&body, &frame_aad(&h)).map_err(|_| invalid())?;
                 if h.family == FrameFamily::Discovery as u8
                     && h.msg_type == DiscoveryMsg::FindValueResponse as u16
+                    && let Some(auth) = &mut self.delegation
+                    && auth.checking == Some(h.request_id)
+                {
+                    let Ok(FindValueResponse::Value(bytes)) = FindValueResponse::decode(&plain)
+                    else {
+                        return Err(invalid());
+                    };
+                    let doc = IdentityDocument::decode(&bytes).map_err(|_| invalid())?;
+                    if doc.node_id != auth.proof.node_id
+                        || doc.issued_at_unix < auth.linked_since.ok_or_else(invalid)?
+                    {
+                        return Err(invalid());
+                    }
+                    let idx =
+                        crate::vault::authorized(&doc, &self.signer, now).ok_or_else(invalid)?;
+                    auth.linked_since = Some(doc.issued_at_unix);
+                    auth.latest = Some((doc, idx));
+                    auth.checking = None;
+                }
+                if h.family == FrameFamily::Discovery as u8
+                    && h.msg_type == DiscoveryMsg::FindValueResponse as u16
                     && let Some(index) = self
                         .publication
                         .iter()
@@ -444,11 +499,15 @@ impl Probe {
         proof: IdentityProof,
         now: u64,
         direct: std::rc::Rc<crate::delivery::Direct>,
+        linked_since: Option<u64>,
     ) -> Result<Self, JsError> {
         let mut session = Self::new(pin)?;
         session.local = proof.device_id;
         session.signer = signer;
         session.delegation = Some(Delegation {
+            linked_since,
+            latest: None,
+            checking: None,
             direct,
             proof,
             now,

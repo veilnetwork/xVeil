@@ -35,7 +35,15 @@ async function open(url, pin, session) {
     const stop = () => finish(false);
     session?.signal.addEventListener("abort", stop, {once: true});
     let timer = setTimeout(stop, 8000);
-    let publicationTimer, lookupTimer;
+    let publicationTimer, lookupTimer, linkTimer;
+    const linked = session?.credential?.linked();
+    let checked = !linked, checkingAgain = false;
+    function checkLink() {
+      if (closed) return;
+      checkingAgain = true;
+      ws.send(probe.check_link());
+      linkTimer = setTimeout(stop, 8000);
+    }
     let targetId;
     const dialogs = new Map();
     let pending = "", pendingTimer;
@@ -174,6 +182,7 @@ async function open(url, pin, session) {
     function finish(ok) {
       if (closed) return;
       closed = true;
+      clearTimeout(linkTimer);
       clearTimeout(pumpTimer);
       clearTimeout(pendingTimer);
       clearTimeout(lookupTimer);
@@ -207,6 +216,19 @@ async function open(url, pin, session) {
           const waiting = probe.awaiting_ack();
           const output = probe.receive(new Uint8Array(data), BigInt(Math.floor(Date.now()/1000)));
           if (output.length) ws.send(output);
+          if (linked && probe.confirmed()) {
+            if (!linkTimer) {
+              checkLink();
+              return;
+            }
+            if (!probe.link_pending() && (!checked || checkingAgain)) {
+              checked = true;
+              checkingAgain = false;
+              clearTimeout(linkTimer);
+              linkTimer = setTimeout(()=>sequence(checkLink),60000);
+            }
+            if (!checked) return;
+          }
           if (lookupTimer) {
             const found = probe.take_contact(BigInt(Math.floor(Date.now()/1000)));
             if (found === undefined) {
@@ -246,6 +268,10 @@ async function open(url, pin, session) {
           if (probe.confirmed()) {
             if (!session) return finish(true);
             if (!active) {
+              if (linked) {
+                clearTimeout(timer);
+                timer = setTimeout(() => sequence(heartbeat), 20000);
+              }
               active = session.active = true;
               session.publish = () => sequence(publish);
               session.find = id => sequence(() => find(id));
@@ -277,6 +303,14 @@ async function open(url, pin, session) {
             }
           }
         } catch {
+          if (linked && checkingAgain) {
+            session.linkRejected = true;
+            if (active) {
+              globalThis.stopVeil();
+              session.notify("delegation");
+              return;
+            }
+          }
           if (session?.credential) session.rejected=true;
           finish(false);
         }
@@ -405,7 +439,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db) => {
     if (signal.aborted || retrying) return;
     if (session.rejected && result !== "verified") {
       globalThis.stopVeil();
-      notify("rejected");
+      notify(session.linkRejected ? "delegation" : "rejected");
     } else if (result === "verified") {
       delay = 1000;
       if (credential) {
@@ -489,7 +523,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
     }
     if (data?.invite) {
       if (!data.id || contactId(data.invite) !== data.id) return finish("invalid");
-      return onIdentity?.(data.id, data.invite);
+      return onIdentity?.(data.id, data.invite, data.linked);
     }
     if (data === "retrying") online = false;
     if (data === "online") {
@@ -500,4 +534,46 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
     else finish(data);
   };
   worker.postMessage({password, login:{address,pin,name,key}});
+};
+
+import { linkDocument } from "./invite.js";
+let pairing;
+globalThis.cancelVeilPairing = () => pairing?.close();
+globalThis.beginVeilPairing = source => {
+  globalThis.cancelVeilPairing();
+  const expected = contactId(source);
+  if (!expected) return Promise.resolve("invalid");
+  const worker = new Worker("./profile-worker.js", {type:"module"});
+  const deadline = performance.now() + 1800000;
+  let resolvePending;
+  const close = () => {
+    clearTimeout(timer);
+    worker.terminate();
+    if (pairing?.worker === worker) pairing = undefined;
+    resolvePending?.("expired");
+  };
+  const timer = setTimeout(close,1800000);
+  function run(data) {
+    return new Promise(resolve => {
+      if(resolvePending) return resolve("busy");
+      resolvePending=resolve;
+      worker.postMessage(data);
+    });
+  }
+  pairing = {worker, close, expected, deadline, run};
+  worker.onmessage = ({data}) => {
+    const resolve=resolvePending;
+    resolvePending=undefined;
+    if (!data.startsWith("veil:device?") && data !== "invalid") close();
+    resolve?.(data);
+  };
+  worker.onerror = close;
+  return run({prepare:true});
+};
+globalThis.finishVeilPairing = (token,password) => {
+  if (!pairing || performance.now() >= pairing.deadline) return Promise.resolve("expired");
+  const {expected,run} = pairing;
+  const document = linkDocument(token.trim(),expected);
+  if (!document) return Promise.resolve("invalid");
+  return run({pair:{expected,document},password});
 };

@@ -30,14 +30,17 @@ pub fn create_profile(password: String) -> Option<Vec<u8>> {
     }
     let mut seed = Zeroizing::new([0u8; 32]);
     getrandom::getrandom(&mut *seed).ok()?;
+    seal_profile(&password, MAGIC, &*seed)
+}
+fn seal_profile(password: &str, kind: &[u8; 4], bytes: &[u8]) -> Option<Vec<u8>> {
     let mut record = vec![0; HEADER];
-    record[..4].copy_from_slice(MAGIC);
+    record[..4].copy_from_slice(kind);
     getrandom::getrandom(&mut record[4..]).ok()?;
     let sealed = cipher(password.as_bytes(), &record[4..20])?
         .encrypt(
             XNonce::from_slice(&record[20..HEADER]),
             Payload {
-                msg: &*seed,
+                msg: bytes,
                 aad: &record,
             },
         )
@@ -48,11 +51,15 @@ pub fn create_profile(password: String) -> Option<Vec<u8>> {
 
 #[wasm_bindgen]
 pub struct Profile {
+    linked: Option<IdentityDocument>,
     seed: Zeroizing<[u8; 32]>,
 }
 #[wasm_bindgen]
 impl Profile {
     pub fn id(&self) -> Vec<u8> {
+        if let Some(doc) = &self.linked {
+            return doc.node_id.to_vec();
+        }
         let sk = SigningKey::from_bytes(&derive_master_sk_ed25519(&self.seed));
         compute_node_id(sk.verifying_key().as_bytes()).to_vec()
     }
@@ -61,7 +68,10 @@ impl Profile {
 #[wasm_bindgen]
 pub fn unlock_profile(password: String, record: &[u8]) -> Option<Profile> {
     let password = Zeroizing::new(password);
-    if record.len() != LEN || !record.starts_with(MAGIC) {
+    let linked = record.starts_with(LINKED);
+    if !(linked && (LEN + 1..=LEN + 16384).contains(&record.len())
+        || record.starts_with(MAGIC) && record.len() == LEN)
+    {
         return None;
     }
     let plain = Zeroizing::new(
@@ -76,8 +86,13 @@ pub fn unlock_profile(password: String, record: &[u8]) -> Option<Profile> {
             .ok()?,
     );
     let mut seed = Zeroizing::new([0; 32]);
-    seed.copy_from_slice(&plain);
-    Some(Profile { seed })
+    seed.copy_from_slice(&plain[..32]);
+    let linked = if linked {
+        Some(IdentityDocument::decode(&plain[32..]).ok()?)
+    } else {
+        None
+    };
+    Some(Profile { seed, linked })
 }
 
 use ed25519_dalek::Signer;
@@ -89,6 +104,7 @@ use veil_proto::identity_proof::IdentityProof;
 // root key for transport or give JS a copy of the signing secret.
 #[wasm_bindgen]
 pub struct Credential {
+    issued: Option<u64>,
     direct: std::rc::Rc<crate::delivery::Direct>,
     device: SigningKey,
     proof: IdentityProof,
@@ -97,6 +113,11 @@ pub struct Credential {
 #[wasm_bindgen]
 impl Profile {
     pub fn delegate(&self, now: u64) -> Result<Credential, JsError> {
+        if let Some(doc) = &self.linked {
+            return self
+                .linked_credential(doc, now)
+                .ok_or_else(|| JsError::new("delegation"));
+        }
         let master = SigningKey::from_bytes(&derive_master_sk_ed25519(&self.seed));
         let device_seed = Zeroizing::new(blake3::derive_key(
             "xveil/browser/device-ed25519/v1",
@@ -128,6 +149,7 @@ impl Profile {
             crate::delivery::Direct::new(&proof, &device).ok_or_else(|| JsError::new("key"))?,
         );
         Ok(Credential {
+            issued: None,
             device,
             proof,
             direct,
@@ -136,6 +158,15 @@ impl Profile {
 }
 #[wasm_bindgen]
 impl Credential {
+    pub fn linked(&self) -> bool {
+        self.issued.is_some()
+    }
+    pub fn master_algo(&self) -> u8 {
+        self.proof.master_algo
+    }
+    pub fn expires(&self) -> u64 {
+        self.proof.key_valid_until_unix
+    }
     pub fn contact_public_key(&self) -> Vec<u8> {
         self.proof.master_pubkey.clone()
     }
@@ -150,6 +181,7 @@ impl Credential {
             self.proof.clone(),
             now,
             self.direct.clone(),
+            self.issued,
         )
     }
 }
@@ -203,5 +235,106 @@ impl Credential {
                 .to_hex()
                 .to_string(),
         )
+    }
+}
+const LINKED: &[u8; 4] = b"XVW2";
+
+// Only a fresh per-device seed exists during pairing. It never leaves WASM.
+#[wasm_bindgen]
+pub struct Pairing {
+    seed: Zeroizing<[u8; 32]>,
+}
+
+#[wasm_bindgen]
+impl Pairing {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Result<Pairing, JsError> {
+        let mut seed = Zeroizing::new([0; 32]);
+        getrandom::getrandom(&mut *seed).map_err(|_| JsError::new("random"))?;
+        Ok(Self { seed })
+    }
+
+    pub fn public_key(&self) -> Vec<u8> {
+        SigningKey::from_bytes(&self.seed)
+            .verifying_key()
+            .to_bytes()
+            .to_vec()
+    }
+
+    pub fn complete(
+        &self,
+        password: String,
+        expected: &str,
+        bytes: &[u8],
+        now: u64,
+    ) -> Option<Vec<u8>> {
+        let password = Zeroizing::new(password);
+        if password.chars().count() < 12 || bytes.len() > 16384 {
+            return None;
+        }
+        let doc = IdentityDocument::decode(bytes).ok()?;
+        if doc.node_id != *blake3::Hash::from_hex(expected).ok()?.as_bytes() {
+            return None;
+        }
+        let device = SigningKey::from_bytes(&self.seed);
+        let index = authorized(&doc, &device, now)?;
+        if index == doc.sig_key_idx as usize {
+            return None;
+        }
+        let mut plain = Zeroizing::new(self.seed.to_vec());
+        plain.extend_from_slice(bytes);
+        seal_profile(&password, LINKED, &plain)
+    }
+}
+
+use veil_proto::identity_document::IdentityDocument;
+pub(crate) fn authorized(doc: &IdentityDocument, device: &SigningKey, now: u64) -> Option<usize> {
+    let pk = device.verifying_key().to_bytes();
+    let id = compute_node_id(&pk);
+    let idx = doc.identity_keys.iter().position(|k| k.device_id == id)?;
+    let key = veil_identity::verify::authorize_device_key_at(doc, idx, now).ok()?;
+    if key.algo != ALGO_ED25519
+        || key.pubkey != pk
+        || !(key.valid_from_unix..key.valid_until_unix).contains(&now)
+        || !(doc.issued_at_unix..doc.valid_until_unix).contains(&now)
+        || doc.revoked_devices.iter().any(|r| r.device_id == id)
+        || doc
+            .identity_keys
+            .iter()
+            .filter(|k| k.device_id == id)
+            .count()
+            != 1
+    {
+        return None;
+    }
+    Some(idx)
+}
+
+impl Profile {
+    fn linked_credential(&self, doc: &IdentityDocument, now: u64) -> Option<Credential> {
+        let device = SigningKey::from_bytes(&self.seed);
+        let k = &doc.identity_keys[authorized(doc, &device, now)?];
+        let proof = IdentityProof {
+            node_id: doc.node_id,
+            master_algo: doc.master_algo,
+            master_pubkey: doc.master_pubkey.clone(),
+            identity_algo: k.algo,
+            identity_pubkey: k.pubkey.clone(),
+            device_id: k.device_id,
+            key_valid_from_unix: k.valid_from_unix,
+            key_valid_until_unix: k.valid_until_unix,
+            master_sig: k.master_sig.clone(),
+            proof_valid_until_unix: 0,
+            freshness_hour: 0,
+            ephemeral_x25519_pk: [0; 32],
+            ephemeral_sig: vec![],
+        };
+        let direct = std::rc::Rc::new(crate::delivery::Direct::new(&proof, &device)?);
+        Some(Credential {
+            device,
+            proof,
+            direct,
+            issued: Some(doc.issued_at_unix),
+        })
     }
 }

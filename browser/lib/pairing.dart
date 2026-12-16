@@ -1,0 +1,183 @@
+import 'dart:js_interop';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+@JS('beginVeilPairing')
+external JSPromise<JSString> _begin(JSString id);
+
+@JS('cancelVeilPairing')
+external void _cancel();
+
+@JS('finishVeilPairing')
+external JSPromise<JSString> _finish(JSString token, JSString password);
+
+class PairBrowser extends StatefulWidget {
+  const PairBrowser({super.key});
+  @override
+  State<PairBrowser> createState() => _PairBrowserState();
+}
+
+class _PairBrowserState extends State<PairBrowser> {
+  final id = TextEditingController();
+  final token = TextEditingController();
+  final password = TextEditingController();
+  final confirm = TextEditingController();
+  bool busy = false;
+  bool done = false;
+  String? code;
+  String? status;
+
+  @override
+  void dispose() {
+    _cancel();
+    for (final c in [id, token, password, confirm]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> run() async {
+    if (busy) return;
+    if (code != null &&
+        (password.text.runes.length < 12 || password.text != confirm.text)) {
+      setState(
+        () => status = 'Введите одинаковый пароль длиной от 12 символов.',
+      );
+      return;
+    }
+    setState(() {
+      busy = true;
+      status = null;
+    });
+    try {
+      final result =
+          (await (code == null
+                      ? _begin(id.text.trim().toJS)
+                      : _finish(token.text.toJS, password.text.toJS))
+                  .toDart)
+              .toDart;
+      if (!mounted) return;
+      if (result.startsWith('veil:device?')) {
+        code = result;
+        return;
+      }
+      done = result == 'linked';
+      status = switch (result) {
+        'linked' =>
+          'Устройство добавлено. Выберите «Войти» и введите пароль браузера.',
+        'exists' =>
+          'В этом браузере уже есть ключ. Для теста откройте отдельный профиль браузера.',
+        'expired' => 'Время ожидания истекло. Создайте новый код.',
+        'invalid' =>
+          code == null
+              ? 'Проверьте ID или приглашение.'
+              : 'Проверьте ответ основного устройства, выбранную личность и срок действия кода.',
+        _ => 'Не удалось сохранить ключ в этом браузере.',
+      };
+      if (result != 'invalid') {
+        code = null;
+        token.clear();
+      }
+    } catch (_) {
+      if (mounted) {
+        status = 'Не удалось завершить привязку. Попробуйте ещё раз.';
+      }
+    } finally {
+      if (mounted) {
+        password.clear();
+        confirm.clear();
+        setState(() => busy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (!done) ...[
+        const Text(
+          'Только для тестовой личности. Браузер получит доступ к новым сообщениям. История с других устройств пока не переносится.',
+        ),
+        TextField(
+          controller: id,
+          enabled: !busy && code == null,
+          autocorrect: false,
+          decoration: const InputDecoration(
+            labelText: 'Приглашение или ID своей личности',
+          ),
+        ),
+        if (code case final value?) ...[
+          const Text(
+            'На основном устройстве откройте «Мои устройства» → «Связать новое устройство». Выберите ручную привязку и вставьте этот код.',
+          ),
+          SelectableText(value),
+          TextButton.icon(
+            icon: const Icon(Icons.copy),
+            label: const Text('Скопировать код устройства'),
+            onPressed: () async {
+              try {
+                await Clipboard.setData(ClipboardData(text: value));
+              } catch (_) {
+                if (mounted) {
+                  setState(() => status = 'Выделите и скопируйте код вручную.');
+                }
+              }
+            },
+          ),
+          TextField(
+            controller: token,
+            enabled: !busy,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: const InputDecoration(
+              labelText: 'Ответ основного устройства',
+            ),
+          ),
+          const Text(
+            'Задайте отдельный пароль для этого браузера. Не вводите код восстановления.',
+          ),
+          TextField(
+            controller: password,
+            enabled: !busy,
+            obscureText: true,
+            decoration: const InputDecoration(labelText: 'Пароль браузера'),
+          ),
+          TextField(
+            controller: confirm,
+            enabled: !busy,
+            obscureText: true,
+            decoration: const InputDecoration(labelText: 'Повторите пароль'),
+          ),
+        ],
+        FilledButton(
+          onPressed: busy ? null : run,
+          child: Text(
+            busy
+                ? 'Подождите…'
+                : code == null
+                ? 'Получить код устройства'
+                : 'Привязать браузер',
+          ),
+        ),
+        if (code != null)
+          TextButton(
+            onPressed: busy
+                ? null
+                : () {
+                    _cancel();
+                    setState(() {
+                      code = status = null;
+                      token.clear();
+                      password.clear();
+                      confirm.clear();
+                    });
+                  },
+            child: const Text('Отмена'),
+          ),
+      ],
+      if (status case final text?)
+        Semantics(liveRegion: true, child: Text(text)),
+    ],
+  );
+}

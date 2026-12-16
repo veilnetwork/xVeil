@@ -34,3 +34,22 @@ export function contactId(input) {
     return "";
   }
 }
+
+// Manual v1 only. A v2 offer requires the native online challenge.
+// The signed document, not the URI fields, authorizes this device in WASM.
+export function linkDocument(token, expected, now = Date.now()) {
+  if (!expected || typeof token !== "string" || token.length > 30038 ||
+      !token.startsWith("veil:xveil-device?") || token.includes("#")) return;
+  const p = new URLSearchParams(token.slice(token.indexOf("?")+1));
+  if (new Set(p.keys()).size !== p.size || p.get("v") !== "1" ||
+      ["pk","to","n"].some(k => p.has(k)) || p.get("src") !== expected ||
+      contactId(p.get("invite")) !== expected ||
+      !/^[0-9a-f]{64}$/.test(p.get("gid") ?? "") ||
+      !/^[a-zA-Z0-9_-]{43}$/.test(p.get("mh") ?? "") ||
+      !/^\d{13}$/.test(p.get("exp") ?? "") || Number(p.get("exp")) <= now) return;
+  const doc = p.get("doc");
+  if (!doc || doc.length > 21846 || !/^[a-zA-Z0-9_-]+$/.test(doc)) return;
+  try {
+    return Uint8Array.from(atob(doc.replaceAll("-", "+").replaceAll("_", "/")), c=>c.charCodeAt(0));
+  } catch { return; }
+}

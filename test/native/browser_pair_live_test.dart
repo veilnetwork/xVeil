@@ -16,6 +16,8 @@ import 'package:xveil/data/transport/veil_native.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/data/transport/device_link_invite.dart';
+import 'package:xveil/domain/device_link.dart';
 import 'package:xveil/state/messaging_core.dart';
 import 'package:xveil/state/ratchet_persistence.dart';
 
@@ -60,12 +62,13 @@ void main() {
       );
       final number = port.port;
       port.close();
+      final phrase = veilGeneratePhrase()!;
       final stack = await RealVeilStack.startDeniable(
         storage: storage,
         runtimeDirBase: '${root.path}/runtime',
         lib: DynamicLibrary.open(path),
         listenPort: number,
-        identityPhrase: veilGeneratePhrase()!,
+        identityPhrase: phrase,
         useBundledSeeds: false,
         meetingPoints: const [],
         bootstrapPeers: [
@@ -202,7 +205,48 @@ void main() {
       );
       expect(await storage.loadFile(cid!), orderedEquals(large));
       await File('${target.path}.complete').writeAsString('ok');
-      expect(await done.timeout(const Duration(seconds: 45)), 0);
+      final request = File('${target.path}.request');
+      await until('device link request', () async => request.exists());
+      final device = DeviceLinkInvite.parse(await request.readAsString());
+      expect(device.namesTheDevice, isTrue);
+      expect(device.device.publicKey.length, 32);
+      final result = await RealVeilStack.delegateDeviceIntoDocument(
+        storage,
+        secret: phrase,
+        devicePubkey: device.device.publicKey,
+        stagingBase: root.path,
+      );
+      expect(result.documentNamesDevice, isTrue);
+      final signed = await stack.refreshSovereignDocument(storage);
+      expect(signed, isNotNull);
+      // The browser uses only the signed delegation, not group history.
+      final token = DeviceLinkToken(
+        groupId: device.nodeId,
+        source: id,
+        manifestHash: Uint8List(32),
+        sourceInvite: stack.myInvite,
+        expiresAtMs: DateTime.now()
+            .add(const Duration(minutes: 30))
+            .millisecondsSinceEpoch,
+        document: signed,
+      );
+      final grant = File('${target.path}.grant');
+      final staged = File('${grant.path}.tmp');
+      await staged.writeAsString(token.toUri());
+      await staged.rename(grant.path);
+      await until(
+        'browser certificate published',
+        () async => File('${target.path}.revoke').exists(),
+      );
+      final revoked = await RealVeilStack.revokeDeviceFromDocument(
+        storage,
+        secret: phrase,
+        deviceId: device.nodeId.bytes,
+        stagingBase: root.path,
+      );
+      expect(revoked, DocumentRevocation.tombstoned);
+      expect(await stack.refreshSovereignDocument(storage), isNotNull);
+      expect(await done.timeout(const Duration(seconds: 90)), 0);
     },
     skip: env['XVEIL_WEB_PAIR'] != '1',
     timeout: const Timeout(Duration(minutes: 4)),

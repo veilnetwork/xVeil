@@ -1,3 +1,4 @@
+import 'pairing.dart';
 import 'dart:js_interop';
 import 'package:flutter/material.dart';
 
@@ -14,7 +15,8 @@ class LocalProfile extends StatefulWidget {
 class _LocalProfileState extends State<LocalProfile> {
   final password = TextEditingController();
   final confirmation = TextEditingController();
-  bool create = false;
+  int mode = 0;
+  bool get create => mode == 1;
   bool busy = false;
   String? status;
 
@@ -71,57 +73,63 @@ class _LocalProfileState extends State<LocalProfile> {
         'Только для теста. Ключ хранится в этом браузере и исчезнет при очистке данных сайта. Для входа укажите ID доверенного узла. Оставьте адрес пустым для поиска по подписи узла. Узел увидит постоянный ID устройства. Сеанс действует один час.',
       ),
       const SizedBox(height: 12),
-      SegmentedButton<bool>(
+      SegmentedButton<int>(
         segments: const [
-          ButtonSegment(value: false, label: Text('Войти')),
-          ButtonSegment(value: true, label: Text('Создать')),
+          ButtonSegment(value: 0, label: Text('Войти')),
+          ButtonSegment(value: 1, label: Text('Создать')),
+          ButtonSegment(value: 2, label: Text('Привязать')),
         ],
-        selected: {create},
+        showSelectedIcon: false,
+        selected: {mode},
         onSelectionChanged: busy
             ? null
             : (s) => setState(() {
-                create = s.single;
+                mode = s.single;
                 status = null;
                 password.clear();
                 confirmation.clear();
               }),
       ),
-      TextField(
-        controller: password,
-        obscureText: true,
-        enabled: !busy,
-        decoration: const InputDecoration(labelText: 'Тестовый пароль'),
-      ),
-      if (create)
+      if (mode == 2)
+        const PairBrowser()
+      else ...[
         TextField(
-          controller: confirmation,
+          controller: password,
           obscureText: true,
           enabled: !busy,
-          decoration: const InputDecoration(labelText: 'Повторите пароль'),
+          decoration: const InputDecoration(labelText: 'Тестовый пароль'),
         ),
-      const SizedBox(height: 12),
-      if (!create)
-        FilledButton(
-          onPressed: busy
-              ? null
-              : () {
-                  final value = password.text;
-                  password.clear();
-                  widget.onLogin(value);
-                },
-          child: const Text('Войти с этой личностью'),
+        if (create)
+          TextField(
+            controller: confirmation,
+            obscureText: true,
+            enabled: !busy,
+            decoration: const InputDecoration(labelText: 'Повторите пароль'),
+          ),
+        const SizedBox(height: 12),
+        if (!create)
+          FilledButton(
+            onPressed: busy
+                ? null
+                : () {
+                    final value = password.text;
+                    password.clear();
+                    widget.onLogin(value);
+                  },
+            child: const Text('Войти с этой личностью'),
+          ),
+        TextButton(
+          onPressed: busy ? null : run,
+          child: Text(
+            busy
+                ? 'Подождите…'
+                : create
+                ? 'Создать ключ'
+                : 'Проверить пароль',
+          ),
         ),
-      TextButton(
-        onPressed: busy ? null : run,
-        child: Text(
-          busy
-              ? 'Подождите…'
-              : create
-              ? 'Создать ключ'
-              : 'Проверить пароль',
-        ),
-      ),
-      if (status != null) SelectableText(status!),
+        if (status != null) SelectableText(status!),
+      ],
     ],
   );
 }

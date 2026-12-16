@@ -74,6 +74,7 @@ class _ConnectionState extends State<Connection> {
   bool busy = false;
   bool running = false;
   bool canPublish = false;
+  bool linked = false;
   bool signedIn = false;
   bool searching = false;
   String? contactResult;
@@ -128,6 +129,7 @@ class _ConnectionState extends State<Connection> {
   }
 
   void clearContact() {
+    linked = false;
     myId = myInvite = selected = null;
     resetChat();
     pending.clear();
@@ -282,7 +284,9 @@ class _ConnectionState extends State<Connection> {
             state == 'published';
         status = switch (state) {
           'published' =>
-            'Узел подтвердил документ личности, список устройств и ключи шифрования.',
+            linked
+                ? 'Узел подтвердил ключ шифрования браузера.'
+                : 'Узел подтвердил документ личности, список устройств и ключи шифрования.',
           'unconfirmed' =>
             'Узел не подтвердил публикацию. Можно повторить попытку.',
           'closed' => 'Соединение закрыто.',
@@ -293,6 +297,8 @@ class _ConnectionState extends State<Connection> {
           'rejected' =>
             'Узел не прошёл проверку личности. Проверьте ID и поддержку доказательств сеанса.',
           'address' => 'Проверьте имя сети, ключ точки встречи или адрес WSS.',
+          'delegation' =>
+            'Не удалось подтвердить привязку. Проверьте срок действия ключа и список устройств на основном устройстве.',
           'expired' => 'Срок сеанса истёк. Войдите снова.',
           'invalid' => 'Не удалось открыть ключ. Проверьте пароль.',
           'missing' => 'Сначала создайте ключ в этом браузере.',
@@ -314,11 +320,12 @@ class _ConnectionState extends State<Connection> {
         callback,
         network.text.toJS,
         secret.text.toJS,
-        ((JSString id, JSString invite) {
+        ((JSString id, JSString invite, JSBoolean paired) {
           if (mounted && running) {
             setState(() {
               myId = id.toDart;
               myInvite = invite.toDart;
+              linked = paired.toDart;
             });
           }
         }).toJS,
@@ -617,8 +624,10 @@ class _ConnectionState extends State<Connection> {
                 ],
                 if (canPublish) ...[
                   const SizedBox(height: 16),
-                  const Text(
-                    'Будут опубликованы постоянный ID, список устройств и открытые ключи. Другие узлы смогут получить и сохранить его.',
+                  Text(
+                    linked
+                        ? 'Будет опубликован открытый ключ шифрования браузера. Список устройств обновляется на основном устройстве.'
+                        : 'Будут опубликованы постоянный ID, список устройств и открытые ключи. Другие узлы смогут получить и сохранить его.',
                   ),
                   OutlinedButton(
                     onPressed: () {

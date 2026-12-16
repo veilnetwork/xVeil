@@ -10,6 +10,11 @@ use veil_proto::{
 const NOW: u64 = 1_800_000_000;
 
 fn family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>) {
+    let (contact, members, _) = signed_family(root, ids);
+    (contact, members)
+}
+
+fn signed_family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>, IdentityDocument) {
     let master = SigningKey::from_bytes(&[root; 32]);
     let pk = master.verifying_key().to_bytes();
     let node = compute_node_id(&pk);
@@ -101,7 +106,20 @@ fn family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>) {
             assert!(contact.devices(NOW).is_none());
         }
     }
-    (contact, members)
+    (contact, members, doc)
+}
+
+#[test]
+fn authorization_requires_current_signed_document_and_own_key() {
+    let (_, _, mut doc) = signed_family(3, &[4, 5]);
+    let key = SigningKey::from_bytes(&[5; 32]);
+    let check = crate::vault::authorized;
+    assert_eq!(check(&doc, &key, NOW), Some(1));
+    assert_eq!(check(&doc, &SigningKey::from_bytes(&[7; 32]), NOW), None);
+    assert_eq!(check(&doc, &key, NOW - 1), None);
+    assert_eq!(check(&doc, &key, NOW + 3600), None);
+    doc.document_sig[0] ^= 1;
+    assert_eq!(check(&doc, &key, NOW), None);
 }
 
 fn decrypt(receiver: &Direct, sender: &Contact, packet: &[u8]) -> Option<Vec<u8>> {

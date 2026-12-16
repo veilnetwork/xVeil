@@ -456,7 +456,70 @@ try {
     const complete=process.env.PAIR_ID+".complete";
     for(let i=0;i<420 && !existsSync(complete);i++) await new Promise(resolve=>setTimeout(resolve,100));
     assert.ok(existsSync(complete));
-
+    const sibling=await browser.newPage({ignoreHTTPSErrors:true});
+    await sibling.goto(page.url());
+    await sibling.waitForSelector("flutter-view",{state:"attached"});
+    const request=await sibling.evaluate(id=>globalThis.beginVeilPairing(id),target);
+    assert.ok(request.startsWith("veil:device?"));
+    const grantFile=process.env.PAIR_ID+".grant";
+    writeFileSync(process.env.PAIR_ID+".request",request);
+    for(let i=0;i<320 && !existsSync(grantFile);i++) await new Promise(resolve=>setTimeout(resolve,100));
+    const grant=readFileSync(grantFile,"utf8");
+    const link=token=>sibling.evaluate(t=>globalThis.finishVeilPairing(t,"linked-test-password"),token);
+    assert.equal(await link(grant.replace("v=1","v=2")),"invalid");
+    assert.equal(await link(grant.replace(/doc=([a-zA-Z0-9_-])/,(_,c)=>"doc="+(c==="A"?"B":"A"))),"invalid");
+    assert.equal(await link(grant),"linked");
+    await sibling.reload();
+    assert.equal(await sibling.evaluate(()=>globalThis.profileCheck(false,"linked-test-password")),target);
+    await sibling.evaluate(([host,pin])=>{
+      globalThis.events=[];
+      globalThis.loginVeil("wss://"+host+"/ws",pin,"linked-test-password",s=>{
+        globalThis.events.push(s);
+        if(s==="online") globalThis.publishVeil();
+      },"","",(id,invite,linked)=>globalThis.linked={id,linked});
+    },[host,pin]);
+    try {
+      await sibling.waitForFunction(()=>globalThis.events.includes("published"),null,{timeout:16000});
+    }catch{throw Error("Linked session: "+await sibling.evaluate(()=>globalThis.events.map(e=>e.split(":")[0])));}
+    assert.deepEqual(await sibling.evaluate(()=>globalThis.linked),{id:target,linked:true});
+    console.log("Browser linked to native identity and published device certificate");
+    const visitor=await browser.newPage({ignoreHTTPSErrors:true});
+    await visitor.goto(page.url());
+    await visitor.waitForSelector("flutter-view",{state:"attached"});
+    const visitorId=await visitor.evaluate(([host,pin])=>{
+      globalThis.events=[];
+      return globalThis.profileCheck(true,"visitor-password").then(id=>{
+        globalThis.loginVeil("wss://"+host+"/ws",pin,"visitor-password",s=>{
+          globalThis.events.push(s);
+          if(s==="online") globalThis.publishVeil();
+        },"","",()=>{});
+        return id;
+      });
+    },[host,pin]);
+    async function expectEvent(client,event) {
+      try { await client.waitForFunction(e=>globalThis.events.includes(e),event,{timeout:10000}); }
+      catch {throw Error("Expected "+event+"; got "+await client.evaluate(()=>globalThis.events.map(s=>s.slice(0,20))));}
+    }
+    await expectEvent(visitor,"published");
+    for (const [client,other] of [[visitor,target],[sibling,visitorId]]) {
+      await client.evaluate(t=>globalThis.findVeil(t),other);
+      await expectEvent(client,"chat:available");
+    }
+    await visitor.evaluate(t=>globalThis.sendVeil(t,"request",""),target);
+    await expectEvent(sibling,"chat:invite");
+    await sibling.evaluate(t=>globalThis.sendVeil(t,"accept",""),visitorId);
+    await expectEvent(visitor,"chat:ready");
+    await visitor.evaluate(t=>globalThis.sendVeil(t,"message","Second device"),target);
+    await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") &&
+      JSON.parse(e.slice(11)).some(l=>!l.mine && l.b==="Second device")),null,{timeout:8000});
+    console.log("New contact reached linked browser");
+    await visitor.evaluate(()=>globalThis.stopVeil());
+    writeFileSync(process.env.PAIR_ID+".revoke","ok");
+    try {
+      await sibling.waitForFunction(()=>globalThis.events.includes("delegation"),null,{timeout:78000});
+    } catch {throw Error("Revocation: "+await sibling.evaluate(()=>globalThis.events.map(e=>e.split(":")[0])));}
+    console.log("Browser observed signed native revocation");
+    await sibling.evaluate(()=>globalThis.stopVeil());
     await page.evaluate(()=>globalThis.stopVeil());
   }
   if (negative || process.env.VEIL_CLI_TEST) {

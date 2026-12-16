@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { contactId } from "../src/invite.js";
+import { contactId, linkDocument } from "../src/invite.js";
 import { blake3 } from "@noble/hashes/blake3.js";
 
 test("identity-only invites preserve raw + and ignore transport hints", () => {
@@ -16,4 +16,22 @@ test("identity-only invites preserve raw + and ignore transport hints", () => {
       invite+"&a=ed25519",invite+"!!",invite.replace("pk=","pk=AB"),invite+"&t="+"x".repeat(4096)])
       assert.equal(contactId(bad),"");
   }
+});
+
+test("manual grants bind both identity fields and expire at the deadline", () => {
+  const invite = "veil:bootstrap?pk="+Buffer.alloc(32,251).toString("base64")+"&a=ed25519&nc=";
+  const id = contactId(invite);
+  const other = "a".repeat(64);
+  const params = new URLSearchParams({v:"1", gid:other, src:id, invite,
+    mh:"A".repeat(43), exp:"1800000000000", doc:"AQI"});
+  const token = "veil:xveil-device?"+params;
+  const now = 1799999999999;
+  assert.deepEqual(linkDocument(token,id,now),Uint8Array.of(1,2));
+  assert.equal(linkDocument(token,id,now+1),undefined);
+  assert.equal(linkDocument(token,other,now),undefined);
+  for(const bad of [token+"&doc=AQI",token+"&to="+id,token.replace("v=1","v=2"),
+    token.replace("src="+id,"src="+other),token.replace("doc=AQI","doc="+ "A".repeat(21847))])
+    assert.equal(linkDocument(bad,id,now),undefined);
+  params.set("src",other);
+  assert.equal(linkDocument("veil:xveil-device?"+params,other,now),undefined);
 });

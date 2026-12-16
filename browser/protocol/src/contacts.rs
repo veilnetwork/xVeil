@@ -138,12 +138,7 @@ pub fn records(
     signer: &ed25519_dalek::SigningKey,
 ) -> Option<Vec<([u8; 32], Vec<u8>)>> {
     use ed25519_dalek::Signer;
-    use veil_crypto::{
-        identity::{derive_mlkem_dk_seed_epoch, derive_ratchet_x25519_sk},
-        x3dh::PreparedDecapsulator,
-    };
-    use veil_proto::{instance_registry::InstanceEntry, prekey_bundle::ALGO_ML_KEM_768};
-    use x25519_dalek::{PublicKey, StaticSecret};
+    use veil_proto::instance_registry::InstanceEntry;
     let node_id = doc.node_id;
     let instance_id = doc.identity_keys.first()?.device_id[..16].try_into().ok()?;
     let mut registry = InstanceRegistry {
@@ -161,27 +156,10 @@ pub fn records(
     let mut message = INSTANCE_REGISTRY_SIG_CONTEXT.to_vec();
     message.extend(registry.canonical_signing_bytes());
     registry.sig = signer.sign(&message).to_bytes().to_vec();
-    let seed = derive_mlkem_dk_seed_epoch(signer.as_bytes(), 0);
-    let secret = StaticSecret::from(*derive_ratchet_x25519_sk(&seed));
-    let mut cert = MlKemKeyCert {
-        node_id,
-        instance_id,
-        mlkem_algo: ALGO_ML_KEM_768,
-        mlkem_pubkey: PreparedDecapsulator::from_seed(&seed)
-            .ok()?
-            .encapsulation_key_bytes(),
-        ratchet_x25519_pubkey: PublicKey::from(&secret).to_bytes(),
-        valid_from_unix: doc.issued_at_unix,
-        valid_until_unix: doc.valid_until_unix,
-        cert_version: 1,
-        signing_identity_key_idx: 0,
-        sig: vec![],
-    };
-    cert.sig = signer.sign(&cert.signing_message()).to_bytes().to_vec();
     Some(vec![
         (IdentityDocument::dht_key(&node_id), doc.encode()),
         (InstanceRegistry::dht_key(&node_id), registry.encode()),
-        (MlKemKeyCert::dht_key(&node_id, &instance_id), cert.encode()),
+        certificate(doc, signer, 0)?,
     ])
 }
 
@@ -230,4 +208,42 @@ fn supported(algo: u8) -> bool {
         algo,
         ALGO_ED25519 | ALGO_ED25519_FALCON512_HYBRID | ALGO_ED25519_FALCON1024_HYBRID
     )
+}
+
+pub fn certificate(
+    doc: &IdentityDocument,
+    signer: &ed25519_dalek::SigningKey,
+    idx: usize,
+) -> Option<([u8; 32], Vec<u8>)> {
+    use ed25519_dalek::Signer;
+    use veil_crypto::{
+        identity::{derive_mlkem_dk_seed_epoch, derive_ratchet_x25519_sk},
+        x3dh::PreparedDecapsulator,
+    };
+    use veil_proto::prekey_bundle::ALGO_ML_KEM_768;
+    use x25519_dalek::{PublicKey, StaticSecret};
+    let key = doc.identity_keys.get(idx)?;
+    if signer.verifying_key().as_bytes().as_slice() != key.pubkey {
+        return None;
+    }
+    let node_id = doc.node_id;
+    let instance_id = key.device_id[..16].try_into().ok()?;
+    let seed = derive_mlkem_dk_seed_epoch(signer.as_bytes(), 0);
+    let secret = StaticSecret::from(*derive_ratchet_x25519_sk(&seed));
+    let mut cert = MlKemKeyCert {
+        node_id,
+        instance_id,
+        mlkem_algo: ALGO_ML_KEM_768,
+        mlkem_pubkey: PreparedDecapsulator::from_seed(&seed)
+            .ok()?
+            .encapsulation_key_bytes(),
+        ratchet_x25519_pubkey: PublicKey::from(&secret).to_bytes(),
+        valid_from_unix: doc.issued_at_unix.max(key.valid_from_unix),
+        valid_until_unix: doc.valid_until_unix.min(key.valid_until_unix),
+        cert_version: 1,
+        signing_identity_key_idx: idx.try_into().ok()?,
+        sig: vec![],
+    };
+    cert.sig = signer.sign(&cert.signing_message()).to_bytes().to_vec();
+    Some((MlKemKeyCert::dht_key(&node_id, &instance_id), cert.encode()))
 }
