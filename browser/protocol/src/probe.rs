@@ -368,9 +368,23 @@ impl Probe {
         Some(self.signer.sign(data).to_bytes().to_vec())
     }
 
-    // Open only the native group-key endpoint. Do not expose a general
+    // Open only the native group and document key endpoints. Do not expose a general
     // decapsulation interface or accept a document supplied by the envelope.
     pub fn open_group_key(&self, blob: &[u8], now: u64) -> Option<Vec<u8>> {
+        self.open_epoch_key(blob, now, 63, b"xveil.group-epoch-key.app.v1")
+    }
+
+    pub fn open_cloud_key(&self, blob: &[u8], now: u64) -> Option<Vec<u8>> {
+        self.open_epoch_key(blob, now, 62, b"xveil.cloud-document-key.app.v1")
+    }
+
+    fn open_epoch_key(
+        &self,
+        blob: &[u8],
+        now: u64,
+        endpoint: u32,
+        domain: &[u8],
+    ) -> Option<Vec<u8>> {
         use sha2::{Digest, Sha256};
         let p = &self.delegation.as_ref()?.proof;
         if !self.direct_ready(now)
@@ -396,8 +410,10 @@ impl Probe {
         .ok()?;
         let data = Zeroizing::new(std::mem::take(&mut auth.data));
         let key = doc.identity_keys.get(auth.sig_key_idx as usize)?;
-        let app: [u8; 32] = Sha256::digest(b"xveil.group-epoch-key.app.v1").into();
-        if auth.endpoint_id != 63 || auth.app_id != app || !contact.active_signer(&key.pubkey, now)
+        let app: [u8; 32] = Sha256::digest(domain).into();
+        if auth.endpoint_id != endpoint
+            || auth.app_id != app
+            || !contact.active_signer(&key.pubkey, now)
         {
             return None;
         }

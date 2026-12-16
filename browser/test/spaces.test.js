@@ -74,3 +74,46 @@ test("compact channel updates require the exact manifest, author and contiguous 
   assert.equal(extendChannel(undefined,delta),undefined);
   assert.equal(read(groupFrames({...delta,m},me)[0]),undefined);
 });
+
+test("native note envelopes are scoped to document digest, recipient and kind",()=>{
+  const bundle={v:2,kind:"invite",root:{did:gid},controls:[],operations:[]};
+  const b=JSON.stringify(bundle);
+  const sum=(id,domain="cloud-document")=>createHash("sha256")
+    .update("xveil.replication."+domain+".v1\0"+id+"\0"+b).digest("hex");
+  const frame={t:28,fid:"doc:"+gid+":"+sum(gid)+":"+me,b};
+  const read=snapshots(me,{cloud:true});
+  assert.deepEqual(read(frame),bundle);
+  assert.equal(snapshots(me)(frame),undefined);
+  assert.equal(snapshots(owner,{cloud:true})(frame),undefined);
+  assert.equal(read({...frame,t:24}),undefined);
+  assert.equal(read({...frame,b:b+" "}),undefined);
+  assert.equal(read({...frame,fid:"doc:"+owner+":"+sum(owner)+":"+me}),undefined);
+  assert.equal(read({...frame,fid:"doc:"+gid+":"+sum(gid,"group-snapshot")+":"+me}),undefined);
+});
+
+test("revoked notes release ciphertext and reject replay until an extending grant",async t=>{
+  const {conversation}=await import("../src/chat.js");
+  const events=[];
+  const dialog=saved=>conversation(owner,()=>true,e=>events.push(e),saved,{},me);
+  globalThis.xveilCloud=async data=>JSON.stringify(JSON.parse(data).frame.verified);
+  t.after(()=>delete globalThis.xveilCloud);
+  const event=(log,revoked=false,pad=0)=>{
+    const b=JSON.stringify({v:2,kind:revoked?"snapshot":"invite",root:{did:gid},
+      verified:{id:gid,root:"original",log,ops:[],revoked,text:revoked?null:"shared"},
+      payload:"A".repeat(pad)});
+    const digest=createHash("sha256").update("xveil.replication.cloud-document.v1\0"+gid+"\0"+b).digest("hex");
+    return Buffer.from(JSON.stringify({t:28,fid:"doc:"+gid+":"+digest+":"+me,b}));
+  };
+  const chat=dialog({accepted:true});
+  assert.ok(await chat.receive(event(["grant"])));
+  assert.ok(await chat.receive(event(["grant","revoke"],true,900)));
+  assert.equal(events.at(-1),"chat:documents:[]");
+  assert.doesNotMatch(chat.snapshot(),/payload|shared/);
+  const reopened=dialog(JSON.parse(chat.snapshot()));
+  await reopened.present();
+  assert.equal(events.at(-1),"chat:documents:[]");
+  assert.equal(await reopened.receive(event(["grant"])),false);
+  assert.equal(await reopened.receive(event(["grant","fork","new"])),false);
+  assert.ok(await reopened.receive(event(["grant","revoke","new"])));
+  assert.match(events.at(-1),/shared/);
+});

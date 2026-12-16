@@ -561,6 +561,22 @@ try {
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
     await receivedDirect();
     console.log("Verified direct member delivery to owner channel and durable history");
+    writeFileSync(process.env.PAIR_ID+".note","ok");
+    await page.waitForTimeout(2000);
+    assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") && JSON.parse(e.slice(15)).length)),false);
+    writeFileSync(process.env.PAIR_ID+".checkedNote","ok");
+    const noteVisible=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") &&
+      JSON.parse(e.slice(15)).some(n=>n.text==="Заметка из xVeil 🔒")),null,{timeout:16000});
+    await noteVisible();
+    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
+    await noteVisible();
+    console.log("Verified native encrypted note invitation and history");
+    await page.evaluate(()=>globalThis.events=[]);
+    writeFileSync(process.env.PAIR_ID+".noteOpened","ok");
+    await expectEvent(page,"chat:documents:[]");
+    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
+    await expectEvent(page,"chat:documents:[]");
+    console.log("Verified signed note revocation survives reload of dialog");
     const sibling=await browser.newPage({ignoreHTTPSErrors:true});
     await sibling.goto(page.url());
     await sibling.waitForSelector("flutter-view",{state:"attached"});

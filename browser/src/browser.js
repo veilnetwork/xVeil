@@ -318,6 +318,7 @@ async function open(url, pin, session) {
                   if (closed) return;
                   const chat = conversation(targetId, send, e => events.push(e), history.saved,history,
                     session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()),blob=>probe.open_group_key(blob,now()),{
+                      openCloud:blob=>probe.open_cloud_key(blob,now()),
                       route,
                       available:id=>{
                         const d=dialogs.get(id);

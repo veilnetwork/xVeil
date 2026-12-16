@@ -21,6 +21,21 @@ import '../../lib/domain/group_policy.dart';
 // ignore: avoid_relative_lib_imports
 import '../../lib/domain/space_channel.dart';
 
+// ignore: avoid_relative_lib_imports
+import '../../lib/core/ids.dart';
+// ignore: avoid_relative_lib_imports
+import '../../lib/domain/cloud_document.dart';
+// ignore: avoid_relative_lib_imports
+import '../../lib/domain/cloud_document_replication.dart';
+// ignore: avoid_relative_lib_imports
+import '../../lib/domain/cloud_document_envelope.dart';
+// ignore: avoid_relative_lib_imports
+import '../../lib/domain/cloud_document_payload.dart';
+// ignore: avoid_relative_lib_imports
+import '../../lib/domain/cloud_rich_text_crdt.dart';
+
+part 'cloud.dart';
+
 @JS('xveilFold')
 external set fold(JSFunction value);
 
@@ -303,5 +318,6 @@ void main() {
   // backend probes window.isSecureContext, even for ChaCha20-Poly1305.
   Cryptography.instance = DartCryptography.defaultInstance;
   read = ((JSString data, JSFunction open) => preview(data, open).toJS).toJS;
+  cloud = ((JSString data, JSFunction open) => note(data, open).toJS).toJS;
   fold = evaluate.toJS;
 }

@@ -1,3 +1,9 @@
+import 'package:xveil/domain/cloud_document.dart';
+import 'package:xveil/domain/cloud_document_replication.dart';
+import 'package:xveil/domain/cloud_document_payload.dart';
+import 'package:xveil/domain/cloud_rich_text_crdt.dart';
+import 'package:xveil/state/cloud_document_crypto.dart';
+import 'package:xveil/state/cloud_document_envelope_service.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:xveil/state/group_service.dart';
 import 'package:xveil/state/group_epoch_service.dart';
@@ -706,6 +712,192 @@ void main() {
         () async => !await pendingDelta(directDelta, tripleId, memberStorage),
       );
       expect(await pendingDelta(badDirect, tripleId, memberStorage), isTrue);
+      await until(
+        'browser ready for note',
+        () => File('${target.path}.note').exists(),
+      );
+      final signer = NativeCloudDocumentSigner(
+        identityToml: identity,
+        selfId: id,
+        lib: DynamicLibrary.open(path),
+      );
+      final service = CloudDocumentEnvelopeService(transport.mailboxCrypto());
+      final did = NodeId.fromHex('d' * 64);
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      final initial = await service.sealEpoch(
+        documentId: did,
+        epoch: 0,
+        epochKey: Uint8List(32),
+        recipients: [id],
+      );
+      final noteRoot = signer.signRoot(
+        CloudDocumentRoot(
+          documentId: did,
+          owner: id,
+          ownerPubKey: Uint8List(32),
+          kind: CloudDocumentKind.note,
+          codec: cloudRichTextCodecV1,
+          epochKeyCommitment: initial.keyCommitment,
+          epochEnvelopeHash: initial.bundleHash,
+          controlLogRoot: 'a' * 64,
+          createdAtMs: ts,
+          signature: Uint8List(64),
+        ),
+      );
+      final noteKey = Uint8List.fromList(List.generate(32, (i) => i + 1));
+      final shared = await service.sealEpoch(
+        documentId: did,
+        epoch: 1,
+        epochKey: noteKey,
+        recipients: [id, peer],
+      );
+      final original = CloudDocumentOperation(
+        documentId: did,
+        membershipEpoch: 0,
+        author: id,
+        seq: 0,
+        prevAuthorHash: '',
+        operationId: '9' * 64,
+        parentOperationIds: [],
+        opType: cloudRichTextOperationType,
+        payloadHash: 'f' * 64,
+        createdAtMs: ts,
+        authorPubKey: Uint8List(32),
+        signature: Uint8List(64),
+      );
+      final originalPayload = await encryptCloudDocumentPayload(
+        operation: original,
+        clearText: CloudRichTextEdit.insert(
+          afterAtomId: null,
+          text: 'Заметка из xVeil 🔒',
+        ).encode(),
+        epochKey: Uint8List(32),
+      );
+      final originalEdit = signer.signOperation(
+        original.withPayloadHash(originalPayload.payloadHash),
+      );
+      final noteGrant = signer.signControl(
+        CloudDocumentControlEntry(
+          documentId: did,
+          author: id,
+          seq: 0,
+          prevControlHash: noteRoot.baseControlHash,
+          controlId: 'b' * 64,
+          membershipEpoch: 0,
+          nextEpoch: 1,
+          op: CloudDocumentControlOp.grant,
+          target: peer,
+          role: CloudDocumentRole.viewer,
+          epochKeyCommitment: shared.keyCommitment,
+          epochEnvelopeHash: shared.bundleHash,
+          closedEpochFrontier: {
+            id.hex: CloudDocumentAuthorHead(
+              seq: 0,
+              hash: originalEdit.recordHash,
+            ),
+          },
+          createdAtMs: ts + 1,
+          authorPubKey: Uint8List(32),
+          signature: Uint8List(64),
+        ),
+      );
+      final unsigned = CloudDocumentOperation(
+        documentId: did,
+        membershipEpoch: 1,
+        author: id,
+        seq: 1,
+        prevAuthorHash: originalEdit.recordHash,
+        operationId: 'e' * 64,
+        parentOperationIds: [originalEdit.operationId],
+        opType: cloudRichTextOperationType,
+        payloadHash: 'f' * 64,
+        createdAtMs: ts + 2,
+        authorPubKey: Uint8List(32),
+        signature: Uint8List(64),
+      );
+      final payload = await encryptCloudDocumentPayload(
+        operation: unsigned,
+        clearText: CloudRichTextEdit.checkpoint(
+          styles: List.filled(
+            'Заметка из xVeil 🔒'.runes.length,
+            const CloudRichTextStyle(),
+          ),
+          text: 'Заметка из xVeil 🔒',
+        ).encode(),
+        epochKey: noteKey,
+      );
+      final operation = signer.signOperation(
+        unsigned.withPayloadHash(payload.payloadHash),
+      );
+      final noteInvite = CloudDocumentFrame(
+        kind: CloudDocumentFrameKind.invite,
+        root: noteRoot,
+        controls: [noteGrant],
+        operations: [originalEdit, operation],
+        envelopes: [initial, shared],
+        payloads: [originalPayload, payload],
+      );
+      payload.cipherText.first ^= 1;
+      await messaging.sendCloudDocumentFrame(
+        peer,
+        did.hex,
+        noteInvite.encode(),
+      );
+      payload.cipherText.first ^= 1;
+      await until(
+        'damaged note rejected',
+        () => File('${target.path}.checkedNote').exists(),
+      );
+      await messaging.sendCloudDocumentFrame(
+        peer,
+        did.hex,
+        noteInvite.encode(),
+      );
+      await until(
+        'note opened',
+        () => File('${target.path}.noteOpened').exists(),
+      );
+      final closed = await service.sealEpoch(
+        documentId: did,
+        epoch: 2,
+        epochKey: Uint8List.fromList(List.filled(32, 42)),
+        recipients: [id],
+      );
+      final revokeNote = signer.signControl(
+        CloudDocumentControlEntry(
+          documentId: did,
+          author: id,
+          seq: 1,
+          prevControlHash: noteGrant.recordHash,
+          controlId: 'c' * 64,
+          membershipEpoch: 1,
+          nextEpoch: 2,
+          op: CloudDocumentControlOp.revoke,
+          target: peer,
+          role: null,
+          epochKeyCommitment: closed.keyCommitment,
+          epochEnvelopeHash: closed.bundleHash,
+          closedEpochFrontier: {
+            id.hex: CloudDocumentAuthorHead(seq: 1, hash: operation.recordHash),
+          },
+          createdAtMs: ts + 3,
+          authorPubKey: Uint8List(32),
+          signature: Uint8List(64),
+        ),
+      );
+      final revokedNote = CloudDocumentFrame(
+        kind: CloudDocumentFrameKind.snapshot,
+        root: noteRoot,
+        controls: [noteGrant, revokeNote],
+        operations: noteInvite.operations,
+        envelopes: [initial, shared, closed],
+        payloads: noteInvite.payloads,
+      );
+      await messaging.sendCloudDocumentFrame(
+        peer,
+        did.hex,
+        revokedNote.encode(),
+      );
       final request = File('${target.path}.request');
       await until('device link request', () async => request.exists());
       final device = DeviceLinkInvite.parse(await request.readAsString());

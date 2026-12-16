@@ -93,11 +93,13 @@ class _ConnectionState extends State<Connection> {
   final unread = <String>{};
   String? myId, myInvite;
   String? selected;
+  final documents = <Map<String, dynamic>>[];
   final spaces = <Map<String, dynamic>>[];
   final lines = <Map<String, dynamic>>[];
   final scroll = ScrollController();
   void resetChat() {
     chat = null;
+    documents.clear();
     spaces.clear();
     lines.clear();
     failed = false;
@@ -210,6 +212,7 @@ class _ConnectionState extends State<Connection> {
       if (selected != next) resetChat();
       selected = RegExp(r'^[a-f0-9]{64}$').hasMatch(next) ? next : null;
       chat = null;
+      documents.clear();
       spaces.clear();
       lines.clear();
       searching = true;
@@ -264,6 +267,14 @@ class _ConnectionState extends State<Connection> {
           if (failed) return;
           if (event.startsWith('sent:')) {
             if (draft.text.trim() == event.substring(5)) draft.clear();
+          } else if (event.startsWith('documents:')) {
+            if (chat != 'ready') return;
+            documents
+              ..clear()
+              ..addAll(
+                (jsonDecode(event.substring(10)) as List)
+                    .cast<Map<String, dynamic>>(),
+              );
           } else if (event.startsWith('spaces:')) {
             if (chat != 'ready') return;
             spaces
@@ -305,6 +316,7 @@ class _ConnectionState extends State<Connection> {
           if (!signedIn || (!searching && !stale)) return;
           if (stale) {
             chat = null;
+            documents.clear();
             spaces.clear();
             lines.clear();
           }
@@ -334,6 +346,7 @@ class _ConnectionState extends State<Connection> {
         } else if (authenticated && state == 'retrying') {
           signedIn = searching = false;
           chat = contactResult = null;
+          documents.clear();
           spaces.clear();
           lines.clear();
           pending.clear();
@@ -665,6 +678,20 @@ class _ConnectionState extends State<Connection> {
                             ),
                         ],
                       ),
+                      if (documents.isNotEmpty)
+                        ExpansionTile(
+                          key: ValueKey(selected),
+                          leading: const Icon(Icons.cloud_outlined),
+                          title: const Text('Общие заметки'),
+                          subtitle: const Text('Предпросмотр приглашений'),
+                          children: [
+                            for (final doc in documents)
+                              ListTile(
+                                key: ValueKey(doc['id']),
+                                title: SelectableText(doc['text'] as String),
+                              ),
+                          ],
+                        ),
                       if (spaces.isNotEmpty)
                         Communities(spaces: spaces, onReply: replyToChannel),
                       SizedBox(

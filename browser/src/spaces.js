@@ -10,24 +10,26 @@ const maxParts=256;
 
 // Scope partial transfers to one verified dialog. The digest covers the exact
 // UTF-8 bytes, including any code point that crosses a native chunk boundary.
-export function snapshots(recipient) {
+export function snapshots(recipient,{cloud=false}={}) {
+  const kind=cloud?28:24, prefix=cloud?"doc":"grp";
+  const domain=cloud?"xveil.replication.cloud-document.v1":"xveil.replication.group-snapshot.v1";
   const transfers=new Map();
   return frame=>{
     try {
-      if(![24,25].includes(frame.t) || typeof frame.b!=="string" || frame.b.length>3200) return;
-      const part=frame.t===25 ? JSON.parse(frame.b) : null;
-      const tid=frame.t===25 ? part.tid : frame.fid;
+      if(![kind,kind+1].includes(frame.t) || typeof frame.b!=="string" || frame.b.length>3200) return;
+      const part=frame.t===kind+1 ? JSON.parse(frame.b) : null;
+      const tid=frame.t===kind+1 ? part.tid : frame.fid;
       if(typeof tid!=="string" || tid.length!==198) return;
       const [tag,id,digest,dst]=tid.split(":");
-      if(tag!=="grp" || !hash.test(id) || !hash.test(digest) || !hash.test(dst) || dst!==recipient) return;
+      if(tag!==prefix || !hash.test(id) || !hash.test(digest) || !hash.test(dst) || dst!==recipient) return;
       let payload;
-      if(frame.t===24){
+      if(frame.t===kind){
         payload=utf8ToBytes(frame.b);
         if(payload.length>chunkSize) return;
       } else {
         const {i,n,d,a}=part;
         if(!Number.isInteger(n) || n<2 || n>maxParts || !Number.isInteger(i) ||
-           i<0 || i>=n || frame.fid!=="grpc:"+tid+":"+i || (a!==undefined && a!==1) ||
+           i<0 || i>=n || frame.fid!==prefix+"c:"+tid+":"+i || (a!==undefined && a!==1) ||
            typeof d!=="string" || d.length>2400) return;
         const slice=bytes(d);
         if(!slice.length || slice.length>chunkSize || (i<n-1 && slice.length!==chunkSize)) return;
@@ -50,9 +52,10 @@ export function snapshots(recipient) {
         payload=new Uint8Array((n-1)*chunkSize+item.parts.get(n-1).length);
         for(const [index,data] of item.parts) payload.set(data,index*chunkSize);
       }
-      const sum=sha256.create().update(utf8ToBytes("xveil.replication.group-snapshot.v1\0"+id+"\0")).update(payload).digest();
+      const sum=sha256.create().update(utf8ToBytes(domain+"\0"+id+"\0")).update(payload).digest();
       if(bytesToHex(sum)!==digest) return;
       const bundle=JSON.parse(decoder.decode(payload));
+      if(cloud) return payload.length<=48000 && bundle?.v===2 && bundle.root?.did===id ? bundle : undefined;
       if(!Array.isArray(bundle?.c) || !Array.isArray(bundle.g)) return;
       if(bundle.m?.gid===id && !("mid" in bundle) && !("mh" in bundle)) return bundle;
       if(!("m" in bundle) && bundle.mid===id && /^[0-9a-f]{32}$/.test(bundle.mh) &&
@@ -171,4 +174,16 @@ export function extendChannel(entry,bundle){
     else if(JSON.stringify(chain[row.seq])!==JSON.stringify(row)) return;
   }
   return {...entry,g,docs:bundle.docs??entry.docs};
+}
+
+// Call only from the serialized worker queue. The device signer must be
+// authorized by the contact we actually authenticated, even after reload.
+export async function readNote(frame,peer,me,authorized,open){
+  try{
+    globalThis.xveilVerifyEntry=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
+      authorized(peer,pk) && ed25519.verify(sig,msg,pk,{zip215:false});
+    const result=await globalThis.xveilCloud(JSON.stringify({frame,me,peer}),open);
+    if(result) return JSON.parse(result);
+  }catch{return;}
+  finally{delete globalThis.xveilVerifyEntry;}
 }
