@@ -10,6 +10,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/descriptor_budget.dart';
 
 void main() {
+  test('the resource id is per-platform, not a shared constant', () {
+    // Darwin sys/resource.h: RLIMIT_NOFILE 8.
+    expect(rlimitNoFileFor(isDarwin: true), 8);
+    // Linux/Android asm-generic/resource.h: RLIMIT_NOFILE 7, and 8 there is
+    // RLIMIT_MEMLOCK — raising that instead would fix nothing.
+    expect(rlimitNoFileFor(isDarwin: false), 7);
+    expect(rlimitNoFileFor(isDarwin: false), isNot(8));
+  });
+
   test('the ceiling can be read', () {
     if (Platform.isWindows) {
       expect(currentDescriptorLimit(), isNull);

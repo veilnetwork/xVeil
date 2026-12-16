@@ -29,10 +29,20 @@ import 'dart:io';
 
 import 'package:ffi/ffi.dart' show calloc;
 
-/// RLIMIT_NOFILE is 8 on both Linux/Android and Darwin (9 is FreeBSD's, which
-/// is not a host here). Verified against the running host by
-/// `test/descriptor_budget_test.dart`, not assumed from a header.
-const int _rlimitNoFile = 8;
+/// The `RLIMIT_NOFILE` resource id, which is NOT the same number everywhere.
+///
+/// Read out of the SDK headers rather than recalled:
+///   Darwin  `sys/resource.h`        `#define RLIMIT_NOFILE 8`
+///   Linux/Android `asm-generic/resource.h` `#define RLIMIT_NOFILE 7`
+///
+/// On Linux/Android 8 is `RLIMIT_MEMLOCK`. Passing 8 there would silently raise
+/// the locked-memory limit and leave the descriptor ceiling untouched — the
+/// exact failure this file exists to prevent, dressed as a fix. Hence the
+/// explicit branch and a test for both sides.
+int rlimitNoFileFor({required bool isDarwin}) => isDarwin ? 8 : 7;
+
+int get _rlimitNoFile =>
+    rlimitNoFileFor(isDarwin: Platform.isMacOS || Platform.isIOS);
 
 /// `struct rlimit { rlim_t rlim_cur; rlim_t rlim_max; }`.
 ///
