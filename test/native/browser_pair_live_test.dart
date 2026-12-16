@@ -232,8 +232,9 @@ void main() {
         ),
         epochService: GroupEpochService(transport.mailboxCrypto()),
         send: (dst, gid, json) async {
-          if (dst == peer && jsonDecode(json)['mid'] == gid.hex)
+          if (dst == peer && jsonDecode(json)['mid'] == gid.hex) {
             deltas.add(json);
+          }
         },
       );
       addTearDown(groups.dispose);
@@ -328,6 +329,7 @@ void main() {
       late NodeId replyId;
       late NodeId tripleId;
       late String memberDelta;
+      late String directDelta;
       for (final n in [1, 2, 3]) {
         final gid = NodeId(Uint8List(32)..fillRange(0, 32, n));
         final manifest = signSpaceGenesisManifest(
@@ -417,6 +419,7 @@ void main() {
             'Второе',
             if (n == 3) 'Ещё от участника',
             if (n == 3) 'Обновление участника',
+            if (n == 3) 'Напрямую от участника',
           ]) {
             final other = text.contains('участника');
             final author = other ? member : id;
@@ -458,6 +461,12 @@ void main() {
           key.fillRange(0, key.length, 0);
           if (n == 3) {
             tripleId = gid;
+            directDelta = jsonEncode({
+              'mid': gid.hex,
+              'mh': GroupService.manifestHash(manifest),
+              'c': [],
+              'g': [rows.removeLast().toJson()],
+            });
             memberDelta = jsonEncode({
               'mid': gid.hex,
               'mh': GroupService.manifestHash(manifest),
@@ -574,7 +583,11 @@ void main() {
         'return snapshot read',
         () => File('${target.path}.merged').exists(),
       );
-      Future<bool> pendingDelta(String wire, [NodeId? groupId]) async {
+      Future<bool> pendingDelta(
+        String wire, [
+        NodeId? groupId,
+        HiddenVolumeStorage? senderStorage,
+      ]) async {
         final gid = groupId ?? replyId;
         final hash = crypto.sha256.convert(
           utf8.encode(
@@ -582,14 +595,15 @@ void main() {
           ),
         );
         final tid = 'grp:${gid.hex}:$hash:${peer.hex}';
-        return (await storage.pendingOutboxFrames()).any(
+        final source = senderStorage ?? storage;
+        return (await source.pendingOutboxFrames()).any(
           (f) => f.frameId == tid || f.frameId.startsWith('grpc:$tid:'),
         );
       }
 
       for (final body in [
         'Отдельное сообщение',
-        'Длинная запись ' + 'я' * 950,
+        'Длинная запись ${'я' * 950}',
       ]) {
         final count = deltas.length;
         expect(
@@ -640,6 +654,16 @@ void main() {
           )).any((m) => m.author == peer && m.body == 'Ответ всей группе'),
         );
       }
+      final corruptDirect = jsonDecode(directDelta);
+      corruptDirect['g'].single['sig'] = base64Encode(Uint8List(64));
+      final badDirect = jsonEncode(corruptDirect);
+      await memberMessaging.sendGroupSnapshot(peer, tripleId.hex, badDirect);
+      await memberMessaging.sendGroupSnapshot(peer, tripleId.hex, directDelta);
+      await until(
+        'direct member update acknowledged',
+        () async => !await pendingDelta(directDelta, tripleId, memberStorage),
+      );
+      expect(await pendingDelta(badDirect, tripleId, memberStorage), isTrue);
       final request = File('${target.path}.request');
       await until('device link request', () async => request.exists());
       final device = DeviceLinkInvite.parse(await request.readAsString());

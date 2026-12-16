@@ -547,6 +547,13 @@ try {
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.some(m=>m.mine && m.body==="Ответ всей группе"))));
     console.log("Sent encrypted reply to two native recipients");
+    const receivedDirect=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.length===7 &&
+        s.messages.some(m=>!m.owner && !m.mine && m.body==="Напрямую от участника"))),null,{timeout:16000});
+    await receivedDirect();
+    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
+    await receivedDirect();
+    console.log("Verified direct member delivery to owner channel and durable history");
     const sibling=await browser.newPage({ignoreHTTPSErrors:true});
     await sibling.goto(page.url());
     await sibling.waitForSelector("flutter-view",{state:"attached"});

@@ -77,18 +77,26 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     previews.set(root.gid,messages??[]);
     return true;
   }
-  async function delta(bundle,frame){
+  async function applyDelta(bundle){
     const gid=bundle.mid??bundle.m.gid;
     const held=roots.find(r=>r.m.gid===gid);
     const candidate=extendChannel(held,bundle);
-    if(!candidate || bundle.g.some(r=>r.author===recipient) || !previews.has(gid)) return false;
+    if(!candidate || bundle.g.some(r=>r.author===recipient) || !previews.has(gid)) return;
     const changed=candidate.g.length>held.g.length;
     if(changed){
-      if(!await remember(candidate)) return false;
+      if(!await remember(candidate)) return;
       showRoots();
     } else if(!previews.get(gid)?.messages ||
         !spaceRoot(held.m,peer,authorized) ||
-        !await readChannel({...held,ke:held.ke[0]},recipient,authorized,open,signer)) return false;
+        !await readChannel({...held,ke:held.ke[0]},recipient,authorized,open,signer)) return;
+    return changed;
+  }
+  async function delta(bundle,frame){
+    const gid=bundle.mid??bundle.m.gid;
+    const local=roots.some(r=>r.m.gid===gid);
+    if(!local && !bundle.g.every(row=>row?.author===peer)) return false;
+    const changed=local ? await applyDelta(bundle) : await signer?.route?.(peer,gid,bundle);
+    if(changed===undefined) return false;
     // A receipt applies to the whole transfer, including any non-message
     // records. Only acknowledge the supported, fully committed subset.
     if(Object.keys(bundle).every(k=>["m","mid","mh","c","g","docs","ov","rcpt","r"].includes(k)) &&
@@ -99,7 +107,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         if(part.a===1) write({t:5,b:"",i:"grpa:"+part.tid});
       }
     }
-    return changed;
+    return local && changed;
   }
   function canReach(view){
     return signer?.canWrite && view?.targets?.includes(peer) &&
@@ -153,6 +161,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     if(display) show();
   }
   return {
+    ownsSpace:gid=>accepted && previews.has(gid),
+    applyDelta,
     active:transfer.active,
     pump:transfer.pump,
     catalog:()=>catalog(lines),

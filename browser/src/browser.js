@@ -145,6 +145,27 @@ async function open(url, pin, session) {
     }
     // A single transport cipher covers all chats. The serial queue holds
     // the selected WASM peer through decryption, checkpoint and ACK.
+    // A member sends directly, but the verified epoch and group history
+    // belong to the owner's dialog. Restore the sender before sealing ACKs.
+    const routed=new Map();
+    async function route(sender,gid,bundle){
+      const owners=[...dialogs].filter(([id,d])=>id!==sender &&
+        d.chat.ownsSpace(gid) && performance.now()<d.until);
+      if(owners.length!==1) return;
+      const [owner,d]=owners[0];
+      const start=events.length;
+      try{
+        if(!probe.select_contact(owner,now())) return;
+        const changed=await d.chat.applyDelta(bundle);
+        if(changed){
+          const change=d.history.prepare(d.chat.snapshot(),owner!==targetId);
+          routed.set(owner,{change,updates:events.splice(start)});
+        }
+        return changed;
+      } finally {
+        if(!probe.select_contact(sender,now())) throw Error("sender expired");
+      }
+    }
     async function drain() {
       if (!dialogs.size) return;
       for (const id of probe.pending_senders().split(",")) {
@@ -155,7 +176,19 @@ async function open(url, pin, session) {
           if (await dialog.chat.receive(message)) changed = true;
           received = true;
         }
-        if (received) await flush(id,dialog,changed);
+        if(routed.size){
+          const changes=[dialog.history.prepare(dialog.chat.snapshot(),changed && id!==targetId)];
+          for(const {change} of routed.values()) changes.push(change);
+          await commitAll(session.db,changes);
+          if(closed) return;
+          releaseFrames(id,changed);
+          for(const [owner,{updates}] of routed){
+            if(owner===targetId){
+              for(const event of updates) session.notify(event);
+            } else session.notify("unread:"+owner);
+          }
+          routed.clear();
+        } else if (received) await flush(id,dialog,changed);
         if (closed) return;
       }
     }
@@ -285,6 +318,7 @@ async function open(url, pin, session) {
                   if (closed) return;
                   const chat = conversation(targetId, send, e => events.push(e), history.saved,history,
                     session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()),blob=>probe.open_group_key(blob,now()),{
+                      route,
                       available:id=>{
                         const d=dialogs.get(id);
                         return d?.chat.accepted && performance.now()<d.until;
