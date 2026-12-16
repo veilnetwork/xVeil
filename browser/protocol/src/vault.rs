@@ -292,12 +292,19 @@ impl Pairing {
 
 use veil_proto::identity_document::IdentityDocument;
 pub(crate) fn authorized(doc: &IdentityDocument, device: &SigningKey, now: u64) -> Option<usize> {
-    let pk = device.verifying_key().to_bytes();
-    let id = compute_node_id(&pk);
+    authorized_public_key(doc, &device.verifying_key().to_bytes(), now)
+}
+
+pub(crate) fn authorized_public_key(
+    doc: &IdentityDocument,
+    pk: &[u8; 32],
+    now: u64,
+) -> Option<usize> {
+    let id = compute_node_id(pk);
     let idx = doc.identity_keys.iter().position(|k| k.device_id == id)?;
     let key = veil_identity::verify::authorize_device_key_at(doc, idx, now).ok()?;
     if key.algo != ALGO_ED25519
-        || key.pubkey != pk
+        || key.pubkey.as_slice() != pk
         || !(key.valid_from_unix..key.valid_until_unix).contains(&now)
         || !(doc.issued_at_unix..doc.valid_until_unix).contains(&now)
         || doc.revoked_devices.iter().any(|r| r.device_id == id)

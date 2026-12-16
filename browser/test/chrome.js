@@ -462,6 +462,11 @@ try {
       JSON.parse(e.slice(12)).some(r=>r.messages?.length))),false);
     writeFileSync(process.env.PAIR_ID+".checked","ok");
     console.log("Corrupt second channel signature suppressed both messages");
+    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(r=>r.name==="Тест №3" && r.channels.join()==="general")),null,{timeout:35000});
+    assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(r=>r.name==="Тест №3" && r.messages.length))),false);
+    writeFileSync(process.env.PAIR_ID+".wrongMember","ok");
     const complete=process.env.PAIR_ID+".complete";
     for(let i=0;i<420 && !existsSync(complete);i++) await new Promise(resolve=>setTimeout(resolve,100));
     assert.ok(existsSync(complete));
@@ -472,6 +477,10 @@ try {
       return roots.every(r=>r.channels.join()==="general") && roots.some(r=>r.name==="Тест №1" && r.desc==="Короткий") &&
         roots.some(r=>r.name==="Тест №2" && r.desc==="Длинный 🌍".repeat(220) && r.messages.map(row=>row.body).join()==="Первое 🔐,Второе");
     },null,{timeout:17000});
+    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(r=>r.name==="Тест №3" && !r.write && r.messages.length===4 &&
+        new Set(r.messages.map(m=>m.author)).size===2 && r.messages.filter(m=>!m.owner && !m.mine).map(m=>m.body).join()==="От участника,Ещё от участника")),null,{timeout:12000});
+    console.log("Verified two native authors with independent message chains");
     console.log("Verified native Space signatures, policy and decrypted two channel messages");
     await page.evaluate(id=>{
       globalThis.events=[];
@@ -499,6 +508,13 @@ try {
         s.messages.some(m=>m.body==="Отдельное сообщение") &&
         s.messages.some(m=>m.body==="Длинная запись "+"я".repeat(950)))),null,{timeout:24000});
     console.log("Verified native compact and chunked channel deltas");
+    const memberUpdate=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.length===5 &&
+        s.messages.some(m=>!m.owner && !m.mine && m.body==="Обновление участника"))),null,{timeout:16000});
+    await memberUpdate();
+    await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
+    await memberUpdate();
+    console.log("Verified third participant delta and reopened encrypted history");
     const sibling=await browser.newPage({ignoreHTTPSErrors:true});
     await sibling.goto(page.url());
     await sibling.waitForSelector("flutter-view",{state:"attached"});

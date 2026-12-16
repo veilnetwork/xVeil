@@ -685,7 +685,11 @@ class _ConnectionState extends State<Connection> {
                                     for (final channel in space['channels'])
                                       '#$channel',
                                     for (final msg in space['messages'] ?? [])
-                                      "#${msg['channel']} · ${msg['mine'] == true ? 'Вы · ' : ''}${msg['body']}",
+                                      "#${msg['channel']} · ${msg['mine'] == true
+                                          ? 'Вы'
+                                          : msg['owner'] == true
+                                          ? 'Владелец'
+                                          : (msg['author'] as String).substring(0, 12)} · ${msg['body']}",
                                     space['gid'],
                                   ].join('\n'),
                                 ),

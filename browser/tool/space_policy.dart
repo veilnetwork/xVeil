@@ -83,6 +83,14 @@ external JSBoolean verifyOwn(
   JSUint8Array sig,
 );
 
+@JS('xveilVerifyMember')
+external JSBoolean verifyMember(
+  JSString author,
+  JSUint8Array pk,
+  JSUint8Array bytes,
+  JSUint8Array sig,
+);
+
 @JS('xveilSignRow')
 external JSUint8Array signRow(JSUint8Array bytes);
 
@@ -147,17 +155,21 @@ Future<JSString> preview(JSString data, JSFunction open) async {
 
       for (final mine in [false, true]) {
         if (mine && own.isNotEmpty && !writable) return ''.toJS;
-        var seq = 0;
+        final sequences = <String, int>{};
         final previous = <String, String>{};
         for (final row in mine ? own : rows) {
           final msg = GroupMessage.fromJson(row)!;
           final channel = state.channels[msg.channelId!.hex]!;
+          final author = msg.author.hex;
+          final seq = sequences[author] ?? 0;
+          final scope = '$author/${msg.channelId!.hex}';
           final pk = msg.authorPubKey.toJS;
           final payload = msg.canonicalBytes().toJS;
           final sig = msg.signature.toJS;
           if (msg.version != 2 ||
               msg.groupId != manifest.groupId ||
-              msg.author != (mine ? sealed.recipient : manifest.owner) ||
+              (msg.author == sealed.recipient) != mine ||
+              !state.isMember(msg.author) ||
               !acl.allows(
                 msg.author,
                 SpacePermission.publishMessages,
@@ -167,11 +179,15 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               channel.kind != SpaceChannelKind.text ||
               channel.access != SpaceChannelAccess.space ||
               msg.seq != seq ||
-              msg.prevHash != (previous[msg.channelId!.hex] ?? '') ||
+              msg.prevHash != (previous[scope] ?? '') ||
               msg.membershipEpoch != state.epoch ||
               msg.policyVersion != state.policyVersion ||
               (!mine && msg.createdAtMs < entries.last.createdAtMs) ||
-              !(mine ? verifyOwn(pk, payload, sig) : verify(pk, payload, sig))
+              !(mine
+                      ? verifyOwn(pk, payload, sig)
+                      : msg.author == manifest.owner
+                      ? verify(pk, payload, sig)
+                      : verifyMember(author.toJS, pk, payload, sig))
                   .toDart) {
             return ''.toJS;
           }
@@ -194,14 +210,16 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               return ''.toJS;
             }
 
-            seq++;
+            sequences[author] = seq + 1;
             texts.add({
               'channel': channel.name,
               'body': content.body,
               'mine': mine,
+              'author': author,
+              'owner': msg.author == manifest.owner,
               'ts': msg.createdAtMs,
             });
-            previous[msg.channelId!.hex] = groupMessageHash(msg);
+            previous[scope] = groupMessageHash(msg);
           } finally {
             clear.fillRange(0, clear.length, 0);
           }

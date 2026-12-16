@@ -23,7 +23,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   const snapshot=snapshots(recipient);
   const roots=[];
   const previews=new Map();
-  async function remember({m,c,g,ke},local=[]){
+  async function remember({m,c,g,ke,docs},local=[],restoring=false){
     const root=spaceRoot(m,peer,authorized);
     if(!root) return false;
     const existing=roots.find(entry=>entry.m.gid===root.gid);
@@ -31,7 +31,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
        c.length<existing.c.length || existing.c.some((row,i)=>row.sig!==c[i]?.sig))) return false;
     if(!existing && roots.length>=16) return false;
     const candidate={m:root,c:[],own:existing?.own??local};
-    const fits=()=>encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),candidate])).length<=24000;
+    const fits=()=>encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),candidate])).length<=48000;
     if(Array.isArray(c) && c.length<=64){
       candidate.c=c;
       if(!fits() || !signedChannels(root,c,authorized)) candidate.c=[];
@@ -47,10 +47,19 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(g.some(row=>row?.author===recipient && (!Number.isSafeInteger(row.seq) ||
           !row.sig || candidate.own[row.seq]?.sig!==row.sig))) return false;
       g=g.filter(row=>row?.author!==recipient);
+      const members={};
+      for(const row of g){
+        const id=row?.author;
+        if(!/^[a-f0-9]{64}$/.test(id)) return false;
+        if(id===peer) continue;
+        const proof=existing?.docs?.[id]??docs?.[id];
+        if(typeof proof==="string") members[id]=proof;
+      }
+      if(Object.keys(members).length) candidate.docs=members;
       candidate.g=g;
       candidate.ke=ke;
       if(fits()) messages=await readChannel({...candidate,ke:ke[0]},recipient,authorized,open,signer);
-      if(!messages){delete candidate.g;delete candidate.ke;}
+      if(!messages){delete candidate.g;delete candidate.ke;delete candidate.docs;}
     }
     if(candidate.own.length && !messages){
       if(!existing || c.length===existing.c.length) return false;
@@ -61,7 +70,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     }
     if(existing && existing.c.length===c.length &&
        (!messages || g.length<=(existing.g?.length??-1) ||
-        existing.g?.some((row,i)=>row.sig!==g[i]?.sig))) return false;
+        existing.g?.some(row=>!g.some(r=>r.author===row.author && r.seq===row.seq && r.sig===row.sig)))) return false;
+    if(restoring && (candidate.c.length!==c.length || (g?.length && !messages))) return false;
     if(existing) roots[roots.indexOf(existing)]=candidate;
     else roots.push(candidate);
     previews.set(root.gid,messages??[]);
@@ -71,7 +81,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     const gid=bundle.mid??bundle.m.gid;
     const held=roots.find(r=>r.m.gid===gid);
     const candidate=extendChannel(held,bundle);
-    if(!candidate || !previews.has(gid)) return false;
+    if(!candidate || bundle.g.some(r=>r.author===recipient) || !previews.has(gid)) return false;
     const changed=candidate.g.length>held.g.length;
     if(changed){
       if(!await remember(candidate)) return false;
@@ -111,7 +121,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     if (lines.length > 100) transfer.clean(lines.shift());
     // Bound serialized text and manifests separately from inline attachments.
     // Leave room for 512 escaped message IDs and the envelope under 1 MiB.
-    let metadata = 410000;
+    let metadata = 386000;
     for (let n=lines.length-1;n>=0;n--) {
       const size = encoder.encode(JSON.stringify({...lines[n],data:undefined})).length;
       if ((metadata -= size) < 0) {
@@ -150,7 +160,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     },
     async present() {
       if(accepted && !roots.length) for(const entry of saved.roots??[]){
-        if(!await remember(entry,entry.own) && entry.own?.length) roots.push(entry);
+        if(!await remember(entry,entry.own,true)) roots.push(entry);
       }
       notify("chat:"+(accepted ? "ready" : invitation ? "invite" : pending ? "waiting" : "available"));
       if (lines.length) show();
@@ -166,7 +176,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const signed=await read(entry.own,request.body);
       if(!signed?.row) return false;
       const own=[...entry.own,signed.row];
-      if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?{...r,own}:r))).length>24000) return false;
+      if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?{...r,own}:r))).length>48000) return false;
       const view=await read(own);
       const doc=signer.document();
       if(!view || !doc?.length) return false;

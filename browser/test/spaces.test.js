@@ -60,6 +60,8 @@ test("compact channel updates require the exact manifest, author and contiguous 
   const bundle=read(groupFrames(delta,me)[0]);
   assert.deepEqual(bundle,delta);
   const merged=extendChannel(held,bundle);
+  const other={...row(0),author:me};
+  assert.deepEqual(extendChannel(held,{...delta,g:[other,row(1)]}).g,[row(0),other,row(1)]);
   assert.deepEqual(merged.g,[row(0),row(1)]);
   assert.deepEqual(extendChannel(held,{m,c:[],g:[row(1)]}),merged);
   assert.equal(extendChannel(held,{m:{...m,name:"fake"},c:[],g:[row(1)]}),undefined);

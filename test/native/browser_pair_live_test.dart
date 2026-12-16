@@ -245,8 +245,57 @@ void main() {
       );
       messaging.onGroupEntry = (sender, json) =>
           groups.receiveGroupFrame(sender, json, fromStranger: false);
+      Future<(NodeId, Uint8List, String)> startMember() async {
+        final storage = HiddenVolumeStorage.async(
+          workerSpaceOpener('${root.path}/member.hv'),
+        );
+        addTearDown(storage.close);
+        expect(
+          await storage.open(
+            password: 'browser-pair-test',
+            createIfMissing: true,
+          ),
+          isTrue,
+        );
+        final port = await RawDatagramSocket.bind(
+          InternetAddress.loopbackIPv4,
+          0,
+        );
+        final number = port.port;
+        port.close();
+        final phrase = veilGeneratePhrase()!;
+        final stack = await RealVeilStack.startDeniable(
+          storage: storage,
+          runtimeDirBase: '${root.path}/member-runtime',
+          lib: DynamicLibrary.open(path),
+          listenPort: number,
+          identityPhrase: phrase,
+          useBundledSeeds: false,
+          meetingPoints: const [],
+          bootstrapPeers: [
+            BootstrapPeerCfg(
+              transport: 'ws://127.0.0.1:18088/ws',
+              publicKey: env['PAIR_PK']!,
+              nonce: env['PAIR_NONCE']!,
+            ),
+          ],
+        );
+        addTearDown(stack.dispose);
+        final transport = stack.transport as VeilFlutterTransport;
+        final memberDoc = (await stack.refreshSovereignDocument(storage))!;
+        final memberIdentity = (await storage.loadNodeConfig())!;
+        await until(
+          'second native participant',
+          () async => (await transport.peers()).any((p) => p.isActive),
+        );
+        return (stack.myInvite.nodeId, memberDoc, memberIdentity);
+      }
+
+      final (member, memberDoc, memberIdentity) = await startMember();
       late NodeId replyId;
-      for (final n in [1, 2]) {
+      late NodeId tripleId;
+      late String memberDelta;
+      for (final n in [1, 2, 3]) {
         final gid = NodeId(Uint8List(32)..fillRange(0, 32, n));
         final manifest = signSpaceGenesisManifest(
           identityToml: identity,
@@ -257,7 +306,7 @@ void main() {
             genesisPubKey: genesis,
             name: 'Тест №$n',
             createdAtMs: DateTime.now().millisecondsSinceEpoch,
-            description: n == 1 ? 'Короткий' : 'Длинный 🌍' * 220,
+            description: n != 2 ? 'Короткий' : 'Длинный 🌍' * 220,
           ),
         );
         final channel = SpaceChannel(
@@ -293,7 +342,7 @@ void main() {
         );
         final controls = [control];
         final extra = <String, dynamic>{};
-        if (n == 2) {
+        if (n >= 2) {
           final random = Random.secure();
           final key = Uint8List.fromList(
             List.generate(32, (_) => random.nextInt(256)),
@@ -303,9 +352,10 @@ void main() {
                 groupId: gid,
                 epoch: 1,
                 epochKey: key,
-                recipients: [id, peer],
+                recipients: [id, peer, if (n == 3) member],
               );
-          for (final adding in [true, false]) {
+          for (final newMember in [peer, if (n == 3) member, null]) {
+            final adding = newMember != null;
             controls.add(
               signControlEntry(
                 identityToml: identity,
@@ -317,7 +367,7 @@ void main() {
                   seq: controls.length,
                   prevHash: controlEntryHash(controls.last),
                   op: adding ? ControlOp.addMember : ControlOp.rotateEpoch,
-                  target: adding ? peer : null,
+                  target: newMember,
                   role: adding ? GroupRole.member : null,
                   policyVersion: 0,
                   createdAtMs: manifest.createdAtMs + controls.length,
@@ -328,14 +378,23 @@ void main() {
             );
           }
           final rows = <GroupMessage>[];
-          for (final text in ['Первое 🔐', 'Второе']) {
-            final prev = rows.isEmpty ? '' : groupMessageHash(rows.last);
-            final ts = manifest.createdAtMs + 3 + rows.length;
+          for (final text in [
+            'Первое 🔐',
+            if (n == 3) 'От участника',
+            'Второе',
+            if (n == 3) 'Ещё от участника',
+            if (n == 3) 'Обновление участника',
+          ]) {
+            final other = text.contains('участника');
+            final author = other ? member : id;
+            final chain = rows.where((r) => r.author == author).toList();
+            final prev = chain.isEmpty ? '' : groupMessageHash(chain.last);
+            final ts = manifest.createdAtMs + controls.length + rows.length;
             final encrypted = await encryptGroupPayload(
               groupId: gid,
               membershipEpoch: 1,
-              author: id,
-              seq: rows.length,
+              author: author,
+              seq: chain.length,
               prevHash: prev,
               policyVersion: 0,
               createdAtMs: ts,
@@ -344,13 +403,13 @@ void main() {
             );
             rows.add(
               signGroupMessage(
-                identityToml: identity,
+                identityToml: other ? memberIdentity : identity,
                 lib: DynamicLibrary.open(path),
                 unsigned: GroupMessage(
                   groupId: gid,
                   channelId: channel.channelId,
-                  author: id,
-                  seq: rows.length,
+                  author: author,
+                  seq: chain.length,
                   prevHash: prev,
                   body: '',
                   version: 2,
@@ -364,23 +423,50 @@ void main() {
             );
           }
           key.fillRange(0, key.length, 0);
+          if (n == 3) {
+            tripleId = gid;
+            memberDelta = jsonEncode({
+              'mid': gid.hex,
+              'mh': GroupService.manifestHash(manifest),
+              'c': [],
+              'g': [rows.removeLast().toJson()],
+            });
+          }
           extra['g'] = rows.map((r) => r.toJson()).toList();
           extra['ke'] = [sealed.envelopeFor(peer)!.toJson()];
-          replyId = gid;
-          expect(
-            await groups.ingestSnapshot(
+          if (n == 3) {
+            extra['docs'] = {member.hex: base64Encode(memberDoc)};
+            await messaging.sendGroupSnapshot(
+              peer,
+              gid.hex,
               jsonEncode({
                 'm': manifest.toJson(),
                 'c': controls.map((r) => r.toJson()).toList(),
                 ...extra,
-                'ke': [
-                  sealed.envelopeFor(id)!.toJson(),
-                  sealed.envelopeFor(peer)!.toJson(),
-                ],
+                'docs': {member.hex: base64Encode(ownerDoc!)},
               }),
-            ),
-            isTrue,
-          );
+            );
+            await until(
+              'wrong member document rejected',
+              () => File('${target.path}.wrongMember').exists(),
+            );
+          } else {
+            replyId = gid;
+            expect(
+              await groups.ingestSnapshot(
+                jsonEncode({
+                  'm': manifest.toJson(),
+                  'c': controls.map((r) => r.toJson()).toList(),
+                  ...extra,
+                  'ke': [
+                    sealed.envelopeFor(id)!.toJson(),
+                    sealed.envelopeFor(peer)!.toJson(),
+                  ],
+                }),
+              ),
+              isTrue,
+            );
+          }
         }
         if (n == 2) {
           final corrupt = jsonDecode(jsonEncode(extra)) as Map;
@@ -443,13 +529,14 @@ void main() {
         'return snapshot read',
         () => File('${target.path}.merged').exists(),
       );
-      Future<bool> pendingDelta(String wire) async {
+      Future<bool> pendingDelta(String wire, [NodeId? groupId]) async {
+        final gid = groupId ?? replyId;
         final hash = crypto.sha256.convert(
           utf8.encode(
-            'xveil.replication.group-snapshot.v1\u0000${replyId.hex}\u0000$wire',
+            'xveil.replication.group-snapshot.v1\u0000${gid.hex}\u0000$wire',
           ),
         );
-        final tid = 'grp:${replyId.hex}:$hash:${peer.hex}';
+        final tid = 'grp:${gid.hex}:$hash:${peer.hex}';
         return (await storage.pendingOutboxFrames()).any(
           (f) => f.frameId == tid || f.frameId.startsWith('grpc:$tid:'),
         );
@@ -487,6 +574,11 @@ void main() {
         );
         expect(await pendingDelta(jsonEncode(forged)), isTrue);
       }
+      await messaging.sendGroupSnapshot(peer, tripleId.hex, memberDelta);
+      await until(
+        'member channel delta acknowledged',
+        () async => !await pendingDelta(memberDelta, tripleId),
+      );
       final request = File('${target.path}.request');
       await until('device link request', () async => request.exists());
       final device = DeviceLinkInvite.parse(await request.readAsString());

@@ -404,6 +404,41 @@ impl Probe {
         Some(data.to_vec())
     }
 
+    // A group member may sign with a device key. Never let a document
+    // relayed by the owner override our own contact lookup.
+    pub fn channel_member_signer(
+        &self,
+        author: &str,
+        key: &[u8],
+        document: &[u8],
+        now: u64,
+    ) -> bool {
+        let (Ok(id), Ok(pk)) = (blake3::Hash::from_hex(author), <&[u8; 32]>::try_from(key)) else {
+            return false;
+        };
+        if !self.direct_ready(now)
+            || document.len() > 32768
+            || self.selected == Some(*id.as_bytes())
+            || self
+                .delegation
+                .as_ref()
+                .is_some_and(|d| d.proof.node_id == *id.as_bytes())
+        {
+            return false;
+        }
+        if let Some(known) = self.verified.get(id.as_bytes()) {
+            return known.active_signer(key, now);
+        }
+        if compute_node_id(pk) == *id.as_bytes() {
+            return true;
+        }
+        let Ok(doc) = IdentityDocument::decode(document) else {
+            return false;
+        };
+        doc.node_id == *id.as_bytes()
+            && crate::vault::authorized_public_key(&doc, pk, now).is_some()
+    }
+
     pub fn active_contact_signer(&self, peer: &str, key: &[u8], now: u64) -> bool {
         self.direct_ready(now)
             && self

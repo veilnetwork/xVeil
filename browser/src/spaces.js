@@ -104,7 +104,7 @@ export function signedChannels(m,c,authorized) {
 
 // Called only inside the serialized, authenticated dialog queue. Unwrap the
 // epoch in the worker, then discard it. Only ciphertext enters the journal.
-export async function readChannel({m,c,g,ke,own=[]},me,authorized,open,signer,draft) {
+export async function readChannel({m,c,g,ke,own=[],docs={}},me,authorized,open,signer,draft) {
   if(!globalThis.xveilRead || !open || !Array.isArray(g)) return;
   try {
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>
@@ -112,6 +112,16 @@ export async function readChannel({m,c,g,ke,own=[]},me,authorized,open,signer,dr
       ed25519.verify(sig,msg,pk,{zip215:false});
     globalThis.xveilVerifyOwn=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
       pk.every((b,i)=>signer.pk[i]===b) && ed25519.verify(sig,msg,pk,{zip215:false});
+    const verified=new Set();
+    globalThis.xveilVerifyMember=(author,pk,msg,sig)=>{
+      if(!hash.test(author) || pk.length!==32 || sig.length!==64) return false;
+      const id=author+":"+bytesToHex(pk);
+      if(!verified.has(id)){
+        if(!signer?.member(author,pk,bytes(docs[author]??""))) return false;
+        verified.add(id);
+      }
+      return ed25519.verify(sig,msg,pk,{zip215:false});
+    };
     globalThis.xveilSignRow=data=>signer.sign(data);
     const pk=signer && btoa(String.fromCharCode(...signer.pk));
     const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,me,own,pk,draft}),blob=>{
@@ -123,6 +133,7 @@ export async function readChannel({m,c,g,ke,own=[]},me,authorized,open,signer,dr
   } catch { return; }
   finally {
     delete globalThis.xveilVerifyEntry;
+    delete globalThis.xveilVerifyMember;
     delete globalThis.xveilVerifyOwn;
     delete globalThis.xveilSignRow;
   }
@@ -152,11 +163,12 @@ export function extendChannel(entry,bundle){
       bundle.mh!==bytesToHex(sha256(utf8ToBytes(JSON.stringify(entry.m)))).slice(0,32)) return;
   const g=entry.g.slice();
   for(const row of bundle.g){
-    if(row?.gid!==entry.m.gid || row.author!==entry.m.owner ||
+    if(row?.gid!==entry.m.gid || !hash.test(row.author) ||
        !Number.isSafeInteger(row.seq) || row.seq<0 || row.seq>g.length ||
        row.seq>=32 || row.v!==2) return;
-    if(row.seq===g.length) g.push(row);
-    else if(JSON.stringify(g[row.seq])!==JSON.stringify(row)) return;
+    const chain=g.filter(r=>r.author===row.author);
+    if(row.seq===chain.length) g.push(row);
+    else if(JSON.stringify(chain[row.seq])!==JSON.stringify(row)) return;
   }
-  return {...entry,g};
+  return {...entry,g,docs:bundle.docs??entry.docs};
 }
