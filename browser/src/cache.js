@@ -26,11 +26,16 @@ for (const face of ["400Regular", "500Medium"]) {
   fonts.push({ asset: name, weight: parseInt(face, 10) });
 }
 copyFileSync(roboto + "LICENSE_FONT", "build/web/assets/Roboto-LICENSE.txt");
+const emoji = "node_modules/@expo-google-fonts/noto-emoji/";
+const emojiFile = "NotoEmoji_400Regular.ttf";
+copyFileSync(emoji + "400Regular/" + emojiFile, "build/web/assets/" + emojiFile);
+copyFileSync(emoji + "LICENSE_FONT", "build/web/assets/NotoEmoji-LICENSE.txt");
 writeFileSync(
   manifestPath,
   JSON.stringify([
-    ...manifest.filter((f) => f.family !== "Roboto"),
+    ...manifest.filter((f) => !["Roboto","NotoEmoji"].includes(f.family)),
     { family: "Roboto", fonts },
+    { family: "NotoEmoji", fonts: [{asset:emojiFile,weight:400}] },
   ]),
 );
 process.chdir("build/web");

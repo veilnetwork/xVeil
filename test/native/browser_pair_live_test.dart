@@ -140,6 +140,23 @@ void main() {
               m.status == MessageStatus.delivered,
         ),
       );
+      final messageId = (await storage.loadMessages(
+        peer.hex,
+      )).firstWhere((m) => m.body == 'Hello from native').id;
+      await until(
+        'browser reaction',
+        () async =>
+            (await messaging.loadReactions(peer.hex))[messageId]?[peer.hex] ==
+            '🔥',
+      );
+      await messaging.sendReaction(peer, messageId, '👍');
+      await until(
+        'browser reaction removal',
+        () async =>
+            (await messaging.loadReactions(peer.hex))[messageId]?[peer.hex] ==
+            null,
+      );
+      await messaging.sendReaction(peer, messageId, '');
       final sample = Uint8List.fromList(List.generate(131072, (i) => i % 256));
       await until('browser file', () async {
         for (final m in await storage.loadMessages(peer.hex)) {

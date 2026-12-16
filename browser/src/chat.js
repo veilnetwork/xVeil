@@ -6,6 +6,12 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", {fatal:true});
 
+const validReaction = value => typeof value === "string" &&
+  (value === "" || (encoder.encode(value).length <= 64 &&
+  !/[\p{Cc}\p{Bidi_Control}]/u.test(value) &&
+  /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value) &&
+  [...new Intl.Segmenter(undefined,{granularity:"grapheme"}).segment(value)].length === 1));
+
 export function conversation(peer, send, notify, saved = {}, history) {
   const {lines = [], seen: ids = [], pending: request, invitation: offer} = saved;
   let pending = request, invitation = offer, accepted = saved.accepted === true;
@@ -19,7 +25,7 @@ export function conversation(peer, send, notify, saved = {}, history) {
   function show() {
     const progress=transfer.progress();
     notify("chat:lines:"+JSON.stringify(lines.map(l=>l.manifest ?
-      {i:l.i,b:l.b,mine:l.mine,s:l.s,size:l.manifest.size,available:!!l.slot,delivered:l.delivered,
+      {i:l.i,b:l.b,mine:l.mine,s:l.s,size:l.manifest.size,ownEmoji:l.ownEmoji,peerEmoji:l.peerEmoji,available:!!l.slot,delivered:l.delivered,
        percent:l.i===progress?.id ? progress.percent : undefined} : l)));
   }
   function append(item,display=true) {
@@ -27,7 +33,7 @@ export function conversation(peer, send, notify, saved = {}, history) {
     if (lines.length > 100) transfer.clean(lines.shift());
     // Bound serialized text and manifests separately from inline attachments.
     // Leave room for 512 escaped message IDs and the envelope under 1 MiB.
-    let metadata = 440000;
+    let metadata = 410000;
     for (let n=lines.length-1;n>=0;n--) {
       const size = encoder.encode(JSON.stringify({...lines[n],data:undefined})).length;
       if ((metadata -= size) < 0) {
@@ -76,6 +82,16 @@ export function conversation(peer, send, notify, saved = {}, history) {
         notify("chat:ready");
       } else if (accepted && ["fetch","cancel","offer"].includes(action)) {
         return transfer.action(action,body,i,s);
+      } else if (action === "react" && accepted) {
+        let input;
+        try { input = JSON.parse(body); } catch { return false; }
+        const target = lines.find(line => line.i === input?.id);
+        if (!target || !validReaction(input.emoji)) return false;
+        const stamp = Math.max(s, (target.ownStamp ?? 0) + 1);
+        if (!write({t:23,b:input.emoji,i:target.i,s:stamp,fid:"rx:"+target.i+":"+i})) return false;
+        target.ownStamp = stamp;
+        target.ownEmoji = input.emoji;
+        show();
       } else if (action === "file" && accepted) {
         const file = outgoing(body,i,s,write);
         if (!file) return false;
@@ -128,6 +144,20 @@ export function conversation(peer, send, notify, saved = {}, history) {
         if (seen.size > 512) seen.delete(seen.values().next().value);
         append(file);
         ack(file.i);
+      } else if (m.t === 23 && accepted && typeof m.i === "string" &&
+                 m.i.length <= 128 && Number.isSafeInteger(m.s) && validReaction(m.b)) {
+        const line = lines.find(l => l.i === m.i);
+        // Match MessagingLocalChat's per-reactor ordering, including removals.
+        if (line && (line.peerStamp == null || m.s > line.peerStamp ||
+            (m.s === line.peerStamp && JSON.stringify({e:m.b}) > JSON.stringify({e:line.peerEmoji})))) {
+          line.peerStamp = m.s;
+          line.peerEmoji = m.b;
+          changed = true;
+          show();
+        }
+        const prefix = "rx:" + m.i + ":";
+        if (typeof m.fid === "string" && m.fid.startsWith(prefix) &&
+            uuid.test(m.fid.slice(prefix.length))) write({t:5,b:"",i:m.fid});
       } else if (m.t === 5 && accepted) {
         const item = lines.find(line=>line.mine && line.i===m.i);
         if (item && !item.delivered) {

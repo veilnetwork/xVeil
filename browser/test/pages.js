@@ -74,6 +74,11 @@ try {
   await page.context().setOffline(true);
   await page.reload();
   await page.locator("flt-semantics-placeholder").evaluate((e) => e.click());
+  assert.ok(await page.evaluate(async () => {
+    const response = await fetch("./assets/NotoEmoji_400Regular.ttf");
+    const font = await new FontFace("NotoEmoji", await response.arrayBuffer()).load();
+    return response.ok && font.status === "loaded";
+  }));
   await click("Локальный ключ личности");
   await click("Создать");
   await page

@@ -397,6 +397,16 @@ try {
         JSON.parse(v.slice(11)).map(m=>[m.mine,m.delivered,m.b.length]):v.slice(0,14))));
       throw e;
     });
+    const nativeText = () => JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:lines:")).slice(11)).find(l=>l.b==="Hello from native");
+    const textId = (await page.evaluate(nativeText)).i;
+    for (const [emoji, expected] of [["🔥","👍"],["",""]]) {
+      await send("react", JSON.stringify({id:textId,emoji}));
+      await page.waitForFunction(([id,own,peer])=>{
+        const lines=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:lines:")).slice(11));
+        return lines.some(l=>l.i===id && l.ownEmoji===own && l.peerEmoji===peer);
+      },[textId,emoji,expected],{timeout:20000});
+    }
+    console.log("Both peers added and removed reactions");
     const sample = Buffer.from(Array.from({length:131072},(_,i)=>i%256)).toString("base64");
     await send("file", JSON.stringify({name:"browser.bin",data:sample}));
     await page.waitForFunction(data=>{

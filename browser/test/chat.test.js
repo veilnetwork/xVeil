@@ -63,3 +63,29 @@ test("receipt for a native handshake is bound to the admitted request",()=>{
   incoming.receive(new TextEncoder().encode(JSON.stringify(sent[0])));
   assert.deepEqual(sent.at(-1),{t:5,b:"",i:sent[0].fid});
 });
+
+test("reactions are per author, reversible and ordered across reloads", () => {
+  const sent = [];
+  const create = state => conversation("alice",(_,bytes)=>sent.push(JSON.parse(new TextDecoder().decode(bytes))),()=>{},state);
+  const id = crypto.randomUUID();
+  let c = create({accepted:true,lines:[{i:id,b:"message",mine:true}]});
+  const react = emoji=>c.action("alice","react",JSON.stringify({id,emoji}));
+  const receive = (b,s)=>c.receive(new TextEncoder().encode(JSON.stringify({
+    t:23,i:id,b,s,fid:"rx:"+id+":"+crypto.randomUUID(),
+  })));
+  assert.equal(react("not an emoji"),false);
+  assert.equal(react("👋👋"),false);
+  assert.ok(react("👨‍👩‍👧"));
+  assert.equal(sent[0].t,23);
+  assert.equal(receive("🔥",10),true);
+  assert.equal(sent.at(-1).t,5);
+  assert.equal(receive("👍",9),false);
+  assert.equal(receive("",11),true);
+  c = create(JSON.parse(c.snapshot()));
+  assert.equal(receive("🔥",10),false);
+  const line = JSON.parse(c.snapshot()).lines[0];
+  assert.equal(line.peerEmoji,"");
+  assert.equal(line.ownEmoji,"👨‍👩‍👧");
+  assert.ok(react(""));
+  assert.ok(sent.at(-1).s > sent[0].s);
+});
