@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
-import init, { HybridIdentity } from "../web/protocol/veil.js";
+import init, { HybridIdentity, FalconLevel } from "../web/protocol/veil.js";
 
 await init({
   module_or_path: await readFile(new URL("../web/protocol/veil_bg.wasm", import.meta.url)),
@@ -54,4 +54,20 @@ test("a short seed is refused rather than padded into a weak key", () => {
   const id = HybridIdentity.generate(new Uint8Array(48).fill(7));
   assert.throws(() => id.sign(new Uint8Array(4), new Uint8Array(8)));
   id.free();
+});
+
+test("FN-DSA-1024 is offered with its own sizes, not 512 sizes reused", () => {
+  const id = HybridIdentity.generate_level(new Uint8Array(48).fill(8), FalconLevel.Ten24);
+  // 32 ed + 1793 falcon, from the native producer's fixed layout.
+  assert.equal(id.public_key().length, 32 + 1793);
+  const sig = id.sign(new TextEncoder().encode("veil 1024"), new Uint8Array(48).fill(9));
+  const falLen = sig[64] | (sig[65] << 8);
+  assert.equal(sig.length, 66 + falLen);
+  assert.ok(falLen <= 1462, "must stay under the native 1024 cap");
+  assert.ok(falLen > 666, "1024 signatures are larger than 512 ones");
+  // The same seed at the two levels must not give the same key.
+  const small = HybridIdentity.generate(new Uint8Array(48).fill(8));
+  assert.notDeepEqual(small.public_key(), id.public_key());
+  id.free();
+  small.free();
 });

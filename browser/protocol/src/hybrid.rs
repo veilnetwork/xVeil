@@ -44,6 +44,49 @@ const ED_SIG: usize = 64;
 /// comfortably under it; anything larger is refused before it is emitted.
 pub const MAX_FALCON_SIG_BYTES: usize = 768;
 
+/// FN-DSA-1024 sizes, from the same native producer (signature.rs:15, 420).
+/// Offered because the network accepts it and a person may want the larger
+/// margin; it is not the default, since the key and signature are twice as big.
+const FAL1024_PK: usize = 1793;
+pub const MAX_FALCON1024_SIG_BYTES: usize = 1462;
+
+/// Which post-quantum half a hybrid identity carries.
+#[wasm_bindgen]
+#[derive(Clone, Copy)]
+pub enum FalconLevel {
+    /// FN-DSA-512: pk 897, sig 666. The network's usual hybrid.
+    Five12 = 512,
+    /// FN-DSA-1024: pk 1793, sig up to 1462.
+    Ten24 = 1024,
+}
+
+impl FalconLevel {
+    fn logn(self) -> u32 {
+        match self {
+            FalconLevel::Five12 => 9,
+            FalconLevel::Ten24 => 10,
+        }
+    }
+    fn pk_len(self) -> usize {
+        match self {
+            FalconLevel::Five12 => FAL_PK,
+            FalconLevel::Ten24 => FAL1024_PK,
+        }
+    }
+    fn sig_cap(self) -> usize {
+        match self {
+            FalconLevel::Five12 => MAX_FALCON_SIG_BYTES,
+            FalconLevel::Ten24 => MAX_FALCON1024_SIG_BYTES,
+        }
+    }
+    fn domain(self) -> &'static str {
+        match self {
+            FalconLevel::Five12 => "veil/browser/hybrid/falcon512/v1",
+            FalconLevel::Ten24 => "veil/browser/hybrid/falcon1024/v1",
+        }
+    }
+}
+
 /// A hybrid identity the browser generated itself.
 #[wasm_bindgen]
 pub struct HybridIdentity {
@@ -51,6 +94,7 @@ pub struct HybridIdentity {
     falcon: FnDsaKeyPair,
     pk: Vec<u8>,
     sk: Vec<u8>,
+    level: FalconLevel,
 }
 
 #[wasm_bindgen]
@@ -60,6 +104,11 @@ impl HybridIdentity {
     /// material the person already holds rather than from OS entropy that a
     /// browser tab cannot be trusted to have.
     pub fn generate(seed: &[u8]) -> Result<HybridIdentity, JsError> {
+        HybridIdentity::generate_level(seed, FalconLevel::Five12)
+    }
+
+    /// As `generate`, choosing the post-quantum level explicitly.
+    pub fn generate_level(seed: &[u8], level: FalconLevel) -> Result<HybridIdentity, JsError> {
         if seed.len() < 48 {
             return Err(JsError::new("seed must be at least 48 bytes"));
         }
@@ -68,16 +117,16 @@ impl HybridIdentity {
         let ed_seed: [u8; 32] = blake3::derive_key("veil/browser/hybrid/ed25519/v1", seed)
             .try_into()
             .expect("32");
-        let fal_seed = Zeroizing::new(blake3::derive_key("veil/browser/hybrid/falcon512/v1", seed));
+        let fal_seed = Zeroizing::new(blake3::derive_key(level.domain(), seed));
         let ed = SigningKey::from_bytes(&ed_seed);
-        let falcon = FnDsaKeyPair::generate_deterministic(&*fal_seed, 9)
+        let falcon = FnDsaKeyPair::generate_deterministic(&*fal_seed, level.logn())
             .map_err(|_| JsError::new("falcon keygen"))?;
         let fal_pk = falcon.public_key().to_vec();
         let fal_sk = Zeroizing::new(falcon.private_key().to_vec());
-        if fal_pk.len() != FAL_PK {
+        if fal_pk.len() != level.pk_len() {
             return Err(JsError::new("falcon public key size changed"));
         }
-        let mut pk = Vec::with_capacity(ED_PK + FAL_PK);
+        let mut pk = Vec::with_capacity(ED_PK + fal_pk.len());
         pk.extend_from_slice(&ed.verifying_key().to_bytes());
         pk.extend_from_slice(&fal_pk);
         let mut sk = Zeroizing::new(Vec::with_capacity(ED_PK + 2 + fal_sk.len()));
@@ -89,6 +138,7 @@ impl HybridIdentity {
             falcon,
             pk,
             sk: sk.to_vec(),
+            level,
         })
     }
 
@@ -114,9 +164,9 @@ impl HybridIdentity {
         i_shake256_init(&mut rng);
         i_shake256_inject(&mut rng, nonce_seed);
         i_shake256_flip(&mut rng);
-        let mut fal_sig = vec![0u8; MAX_FALCON_SIG_BYTES];
+        let mut fal_sig = vec![0u8; self.level.sig_cap()];
         let mut fal_len = fal_sig.len();
-        let mut tmp = Zeroizing::new(vec![0u8; falcon_tmpsize_signdyn(9)]);
+        let mut tmp = Zeroizing::new(vec![0u8; falcon_tmpsize_signdyn(self.level.logn())]);
         let r = falcon_sign_dyn(
             &mut rng,
             &mut fal_sig,
@@ -126,7 +176,7 @@ impl HybridIdentity {
             message,
             &mut tmp,
         );
-        if r != 0 || fal_len == 0 || fal_len > MAX_FALCON_SIG_BYTES {
+        if r != 0 || fal_len == 0 || fal_len > self.level.sig_cap() {
             return Err(JsError::new("falcon sign"));
         }
         fal_sig.truncate(fal_len);
@@ -182,6 +232,31 @@ mod tests {
             &broken,
         )
         .is_err());
+    }
+
+    /// FN-DSA-1024 must also be accepted by the native hybrid verifier, with its
+    /// own sizes. Offering a level the network refuses would be worse than not
+    /// offering it.
+    #[test]
+    fn the_native_verifier_accepts_falcon1024_too() {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let id = HybridIdentity::generate_level(&[8u8; 48], FalconLevel::Ten24).unwrap();
+        let pk = id.public_key();
+        assert_eq!(pk.len(), ED_PK + FAL1024_PK);
+        let msg = b"veil hybrid 1024 probe";
+        let sig = id.sign(msg, &[9u8; 48]).expect("sign");
+        let fal_len = u16::from_le_bytes([sig[ED_SIG], sig[ED_SIG + 1]]) as usize;
+        assert!(fal_len <= MAX_FALCON1024_SIG_BYTES);
+        veil_crypto::verify_message(
+            SignatureAlgorithm::Ed25519Falcon1024Hybrid,
+            &b64.encode(&pk),
+            msg,
+            &sig,
+        )
+        .expect("native hybrid 1024 verify");
+        // The two levels must not produce the same key from the same seed.
+        let small = HybridIdentity::generate(&[8u8; 48]).unwrap();
+        assert_ne!(small.public_key(), pk);
     }
 
     /// The same seed gives the same identity, so a person who holds the seed
