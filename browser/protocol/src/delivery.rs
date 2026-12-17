@@ -130,20 +130,61 @@ impl Direct {
     }
 
     pub fn new(proof: &IdentityProof, signer: &ed25519_dalek::SigningKey) -> Option<Self> {
-        let seed = veil_crypto::identity::derive_mlkem_dk_seed_epoch(signer.as_bytes(), 0);
+        Self::new_at_epoch(proof, signer, 0)
+    }
+
+    /// Build with the mailbox key of [epoch] rather than epoch 0.
+    ///
+    /// The epoch comes from the device-local checkpoint (`epoch_clock`), which
+    /// advances only on observed monotonic elapsed time. Passing 0 keeps the
+    /// historical behaviour, so an existing profile is not re-keyed by this change.
+    pub fn new_at_epoch(
+        proof: &IdentityProof,
+        signer: &ed25519_dalek::SigningKey,
+        epoch: u64,
+    ) -> Option<Self> {
+        let seed = veil_crypto::identity::derive_mlkem_dk_seed_epoch(signer.as_bytes(), epoch);
         let ek = veil_e2e::keypair_from_dk_seed(&seed).ok()?.0;
         Some(Self {
             store: RatchetStore::new(),
             me: RatchetIdentity {
                 local_node_id: proof.node_id,
                 local_instance_id: proof.device_id[..16].try_into().ok()?,
-                seed_ring: Arc::new(veil_e2e::MlKemSeedRing::new(0, *seed, ek)),
+                seed_ring: Arc::new(veil_e2e::MlKemSeedRing::new(epoch, *seed, ek)),
             },
             device: proof.device_id,
             start: proof.key_valid_from_unix,
             end: proof.key_valid_until_unix,
             unconfirmed: Vec::new(),
         })
+    }
+
+    /// Rotate the mailbox key to [epoch], keeping the outgoing one decrypt-capable
+    /// for [overlap_secs].
+    ///
+    /// The ring enforces the rules, not this wrapper: an epoch that does not advance
+    /// is rejected, and an overlap under the native floor is rejected rather than
+    /// clamped. Keeping the predecessor is what lets a blob sealed to the old key
+    /// still open across the boundary — dropping it would lose mail in flight.
+    pub fn rotate_mailbox(
+        &self,
+        signer: &ed25519_dalek::SigningKey,
+        epoch: u64,
+        overlap_secs: u64,
+    ) -> bool {
+        let seed = veil_crypto::identity::derive_mlkem_dk_seed_epoch(signer.as_bytes(), epoch);
+        let Ok((ek, _)) = veil_e2e::keypair_from_dk_seed(&seed) else {
+            return false;
+        };
+        self.me
+            .seed_ring
+            .rotate(epoch, *seed, ek, overlap_secs)
+            .is_ok()
+    }
+
+    /// The epoch the mailbox key currently belongs to.
+    pub fn mailbox_epoch(&self) -> u64 {
+        self.me.seed_ring.epoch()
     }
 
     pub fn send(
@@ -457,6 +498,104 @@ impl Fragments {
             expires: item.expires,
             body,
         })
+    }
+}
+
+#[cfg(test)]
+mod mailbox_rotation_tests {
+    use super::*;
+    use crate::epoch_clock::{Checkpoint, PERIOD_SECS};
+    use veil_e2e::MLKEM_SEED_MIN_OVERLAP_SECS;
+
+    fn signer() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[7u8; 32])
+    }
+
+    fn proof() -> IdentityProof {
+        let s = signer();
+        let pk = s.verifying_key().to_bytes();
+        IdentityProof {
+            node_id: veil_crypto::identity::compute_node_id(&pk),
+            master_algo: veil_proto::identity_document::ALGO_ED25519,
+            master_pubkey: pk.to_vec(),
+            identity_algo: veil_proto::identity_document::ALGO_ED25519,
+            identity_pubkey: pk.to_vec(),
+            device_id: [3u8; 32],
+            key_valid_from_unix: 0,
+            key_valid_until_unix: u64::MAX,
+            master_sig: vec![],
+            proof_valid_until_unix: 0,
+            freshness_hour: 0,
+            ephemeral_x25519_pk: [0; 32],
+            ephemeral_sig: vec![],
+        }
+    }
+
+    /// The default path must not re-key an existing profile: it stays at epoch 0
+    /// and derives the same key it always did.
+    #[test]
+    fn the_default_stays_at_epoch_zero() {
+        let p = proof();
+        let s = signer();
+        let plain = Direct::new(&p, &s).expect("plain");
+        let explicit = Direct::new_at_epoch(&p, &s, 0).expect("explicit");
+        assert_eq!(plain.mailbox_epoch(), 0);
+        assert_eq!(plain.mlkem_ek(), explicit.mlkem_ek());
+    }
+
+    /// A later epoch gives a different mailbox key, so a leaked seed no longer
+    /// covers the whole history.
+    #[test]
+    fn a_later_epoch_derives_a_different_key() {
+        let p = proof();
+        let s = signer();
+        let first = Direct::new_at_epoch(&p, &s, 0).unwrap();
+        let later = Direct::new_at_epoch(&p, &s, 5).unwrap();
+        assert_eq!(later.mailbox_epoch(), 5);
+        assert_ne!(first.mlkem_ek(), later.mlkem_ek());
+    }
+
+    /// Rotation advances the advertised key and refuses to go backwards or to
+    /// stand still. The ring enforces this; the wrapper must not soften it.
+    #[test]
+    fn rotation_advances_and_never_goes_backwards() {
+        let p = proof();
+        let s = signer();
+        let d = Direct::new(&p, &s).unwrap();
+        let before = d.mlkem_ek();
+        assert!(d.rotate_mailbox(&s, 1, MLKEM_SEED_MIN_OVERLAP_SECS));
+        assert_eq!(d.mailbox_epoch(), 1);
+        assert_ne!(d.mlkem_ek(), before);
+        // Same epoch and a lower one are both refused.
+        assert!(!d.rotate_mailbox(&s, 1, MLKEM_SEED_MIN_OVERLAP_SECS));
+        assert!(!d.rotate_mailbox(&s, 0, MLKEM_SEED_MIN_OVERLAP_SECS));
+        assert_eq!(d.mailbox_epoch(), 1);
+    }
+
+    /// An overlap under the native floor is refused rather than clamped: too short
+    /// an overlap would lose mail sealed to the outgoing key.
+    #[test]
+    fn a_short_overlap_is_refused() {
+        let p = proof();
+        let s = signer();
+        let d = Direct::new(&p, &s).unwrap();
+        assert!(!d.rotate_mailbox(&s, 1, 60));
+        assert_eq!(d.mailbox_epoch(), 0);
+    }
+
+    /// The checkpoint and the ring agree: the epoch a checkpoint selects is the one
+    /// the mailbox key is derived for, so the two cannot drift apart.
+    #[test]
+    fn the_checkpoint_epoch_is_the_one_the_key_uses() {
+        let p = proof();
+        let s = signer();
+        let c = Checkpoint::first(0, 0, PERIOD_SECS)
+            .unwrap()
+            .advance(PERIOD_SECS * 2 + 10, PERIOD_SECS)
+            .unwrap();
+        let d = Direct::new_at_epoch(&p, &s, c.epoch).unwrap();
+        assert_eq!(d.mailbox_epoch(), c.epoch);
+        assert_eq!(c.epoch, 2);
     }
 }
 
