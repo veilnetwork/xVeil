@@ -37,7 +37,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     const fits=()=>encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),candidate])).length<=48000;
     if(Array.isArray(c) && c.length<=64){
       candidate.c=c;
-      if(!fits() || !signedChannels(root,c,authorized)) candidate.c=[];
+      if(!fits() || !signedChannels(root,c,authorized,recipient)) candidate.c=[];
     }
     if(!fits() || (existing && !candidate.c.length)) return false;
     // A native follow-up may omit a key already delivered. The signed
@@ -122,7 +122,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const view=previews.get(m.gid);
       return {
         gid:m.gid,name:m.name,desc:m.desc,
-        channels:signedChannels(m,c,authorized)??[],messages:view?.messages??[],
+        channels:signedChannels(m,c,authorized,recipient)??[],messages:view?.messages??[],
         write:canReach(view) ? view.write : undefined,
         missing:signer?.canWrite ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
       };
