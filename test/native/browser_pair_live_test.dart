@@ -818,7 +818,27 @@ void main() {
               prevHash: prev,
               policyVersion: 0,
               createdAtMs: ts,
-              clearText: GroupMessageCleartext(body: text).encode(),
+              clearText: GroupMessageCleartext(
+                body: text,
+                // An INLINE attachment on an EXISTING row, not an extra one: a new
+                // row would shift the message counts later stages assert.
+                //
+                // It must be IMAGE-shaped. The legacy inline shape requires positive
+                // width and height (media_object.dart:77-83); a file with no
+                // dimensions encodes as v=1 + att with w=0,h=0 and the decoder
+                // refuses it, which fails the WHOLE channel read. That is why the
+                // first attempt at this stage broke reading.
+                attachment: n == 2 && text == 'Второе'
+                    ? MediaObject(
+                        kind: 'image',
+                        name: 'pic.png',
+                        mimeType: 'image/png',
+                        width: 2,
+                        height: 2,
+                        inlinePreviewB64: base64Encode([1, 2, 3, 4]),
+                      )
+                    : null,
+              ).encode(),
               epochKey: key,
             );
             rows.add(

@@ -549,6 +549,14 @@ try {
         shown.some(r=>r.name==="Тест №1" && r.desc==="Короткий") &&
         shown.some(r=>r.name==="Тест №2" && r.desc==="Длинный 🌍".repeat(220) && r.messages.map(row=>row.body).join()==="Первое 🔐,Второе");
     },null,{timeout:17000});
+    // An INLINE channel attachment must reach the page with its bytes. It has to be
+    // image-shaped: the legacy inline shape requires positive dimensions, and a file
+    // without them is refused by the native decoder, failing the whole channel read.
+    await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(r=>r.messages.some(m=>m.body==="Второе" &&
+        m.attachment && m.attachment.name==="pic.png" && m.attachment.size===4 &&
+        m.attachment.data==="AQIDBA=="))),null,{timeout:17000});
+    console.log("PASS inline channel attachment reached the browser");
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(r=>r.name==="Тест №3" && !r.write && r.messages.length===4 &&
         new Set(r.messages.map(m=>m.author)).size===2 && r.messages.filter(m=>!m.owner && !m.mine).map(m=>m.body).join()==="От участника,Ещё от участника")),null,{timeout:12000});
