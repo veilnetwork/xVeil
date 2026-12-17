@@ -39,7 +39,7 @@ async function read(op) {
   globalThis.xveilSignRow = (bytes) => bytes;
   try {
     return await globalThis.xveilRead(
-      JSON.stringify({ m: b.m, c: b.c, g: [], ke: b.ke, me: b.me, own: [], pk: b.m.gpk }),
+      JSON.stringify({ m: b.m, c: b.c, g: b.g ?? [], ke: b.ke, me: b.me, own: [], pk: b.m.gpk }),
       () => payload,
     );
   } finally {
@@ -63,4 +63,19 @@ test("a log containing setRole is read, not refused", async () => {
 test("an operation that clears the epoch grant is still refused", async () => {
   const out = await read("removeMember");
   assert.ok(!out, "the withdrawn member must not read");
+});
+
+test("a REFERENCE attachment leaves the row readable and claims no bytes", async () => {
+  const out = await read("none");
+  assert.ok(out, "the channel must still read");
+  const rows = JSON.parse(out).messages ?? [];
+  const ref = rows.find((r) => r.body === "Со ссылкой");
+  assert.ok(rows.some((r) => r.body === "Простое"), "the plain row is present");
+  assert.ok(ref, "the reference row is present rather than dropping the channel");
+  assert.equal(ref.attachment.reference, true);
+  assert.equal(ref.attachment.name, "ref.bin");
+  assert.match(ref.attachment.cid, /^[0-9a-f]{64}$/);
+  // No bytes are claimed: a fetch has not happened.
+  assert.equal("data" in ref.attachment, false);
+  assert.equal("size" in ref.attachment, false);
 });

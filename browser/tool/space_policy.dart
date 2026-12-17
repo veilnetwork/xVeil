@@ -129,6 +129,16 @@ JSString _channels(JSString data, String? viewer) {
 @JS('xveilRead')
 external set read(JSFunction value);
 
+/// Why the last read refused, or '' if it did not. Diagnostic only: it reports the
+/// values the single decision in `preview` already used, so it cannot disagree with it.
+/// A `print` inside the dart2wasm build is not visible through the node harness, which
+/// is what left an earlier refusal undiagnosed.
+@JS('xveilReadRefusal')
+external set readRefusal(JSFunction value);
+
+/// Set at each row refusal; read by the export above.
+String? lastReadRefusal;
+
 @JS('xveilVerifyOwn')
 external JSBoolean verifyOwn(
   JSUint8Array pk,
@@ -192,7 +202,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         ) ||
         entries.last.op != ControlOp.rotateEpoch ||
         !verifyGroupEpochEnvelope(descriptor: descriptor, envelope: sealed)) {
-      return ''.toJS;
+      lastReadRefusal = 'preview refusal #1';
+      { lastReadRefusal = 'inline refusal #1'; return ''.toJS; }
     }
     final raw = open.callAsFunction(null, sealed.sealed.toJS) as JSUint8Array;
     GroupOpenedEpochKey? key;
@@ -202,17 +213,18 @@ Future<JSString> preview(JSString data, JSFunction open) async {
     } finally {
       bytes.fillRange(0, bytes.length, 0);
     }
-    if (key == null) return ''.toJS;
+    if (key == null) { lastReadRefusal = 'inline refusal #2'; return ''.toJS; }
     try {
       if (key.groupId != manifest.groupId ||
           key.epoch != state.epoch ||
           key.keyCommitment != descriptor.keyCommitment) {
-        return ''.toJS;
+        lastReadRefusal = 'preview refusal #2';
+        { lastReadRefusal = 'inline refusal #3'; return ''.toJS; }
       }
       final texts = <Map<String, dynamic>>[];
       final own = bundle['own'] as List;
       final rows = bundle['g'] as List;
-      if (rows.length + own.length > 32) return ''.toJS;
+      if (rows.length + own.length > 32) { lastReadRefusal = 'inline refusal #4'; return ''.toJS; }
       final acl = SpaceAcl(state);
       final writable = {
         if (state.members.length >= 2 && state.members.length <= 9)
@@ -233,6 +245,10 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         final sequences = <String, int>{};
         final previous = <String, String>{};
         for (final row in mine ? own : rows) {
+          // Why a row was refused, for the diagnostic export below. Reporting values
+          // is not a second copy of the check: the condition below stays the only
+          // decision. A `print` here is invisible through the node harness, which is
+          // what left an earlier refusal undiagnosed.
           final msg = GroupMessage.fromJson(row)!;
           final channel = state.channels[msg.channelId!.hex]!;
           final author = msg.author.hex;
@@ -265,7 +281,17 @@ Future<JSString> preview(JSString data, JSFunction open) async {
                       ? verify(pk, payload, sig)
                       : verifyMember(author.toJS, pk, payload, sig))
                   .toDart) {
-            return ''.toJS;
+            lastReadRefusal = 'row v=${msg.version} gid=${msg.groupId == manifest.groupId} '
+                'mine=$mine authorIsRecipient=${msg.author == sealed.recipient} '
+                'member=${state.isMember(msg.author)} '
+                'acl=${acl.allows(msg.author, SpacePermission.publishMessages, channelId: msg.channelId)} '
+                'archived=${channel.archived} kind=${channel.kind} access=${channel.access} '
+                'seq=${msg.seq}/$seq prev=${msg.prevHash == (previous[scope] ?? '')} '
+                'mep=${msg.membershipEpoch}/${state.epoch} pv=${msg.policyVersion}/${state.policyVersion} '
+                'ts=${msg.createdAtMs}/${entries.last.createdAtMs} '
+                'sig=${(mine ? verifyOwn(pk, payload, sig) : msg.author == manifest.owner ? verify(pk, payload, sig) : verifyMember(author.toJS, pk, payload, sig)).toDart}';
+            lastReadRefusal = 'preview refusal #3';
+            { lastReadRefusal = 'inline refusal #5'; return ''.toJS; }
           }
           final clear = await decryptGroupPayload(
             groupId: msg.groupId,
@@ -287,7 +313,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             // is `deleteSpacePostComment`. No native peer emits one here, so
             // accepting it would invent semantics nobody produces.
             if (content.deleteOf != null || content.editOf != null) {
-              return ''.toJS;
+              lastReadRefusal = 'preview refusal #4';
+              { lastReadRefusal = 'inline refusal #6'; return ''.toJS; }
             }
             // An INLINE attachment carries its own bytes, so it needs no media
             // path and can be shown. A REFERENCE attachment names external bytes
@@ -314,21 +341,50 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             if (content.attachment != null) {
               final media = content.attachment!;
               final inline = media.inlinePreviewB64;
-              if (inline == null || inline.isEmpty) return ''.toJS;
-              if (inline.length > 4 * (128 * 1024 ~/ 3) + 4) return ''.toJS;
-              final Uint8List bytes;
-              try {
-                bytes = base64.decode(inline);
-              } catch (_) {
-                return ''.toJS;
+              if (inline == null || inline.isEmpty) {
+                // A REFERENCE attachment: the bytes are external. The row stays
+                // readable and the reference is surfaced as a descriptor, because
+                // dropping the row hid the whole channel. No bytes are claimed -
+                // 'data' is absent until a fetch actually completes, and the
+                // admission half of that fetch is src/group-content.js.
+                final cid = media.contentId;
+                if (cid == null || !RegExp(r'^[0-9a-f]{64}$').hasMatch(cid)) {
+                  lastReadRefusal = 'reference attachment without a valid content id';
+                  lastReadRefusal = 'preview refusal #5';
+                  { lastReadRefusal = 'inline refusal #7'; return ''.toJS; }
+                }
+                attachment = {
+                  'name': media.name ?? 'attachment.bin',
+                  'mime': media.mimeType ?? 'application/octet-stream',
+                  'cid': cid,
+                  'reference': true,
+                };
+              } else {
+                if (inline.length > 4 * (128 * 1024 ~/ 3) + 4) {
+                  lastReadRefusal = 'inline attachment base64 too long';
+                  lastReadRefusal = 'preview refusal #6';
+                  { lastReadRefusal = 'inline refusal #8'; return ''.toJS; }
+                }
+                final Uint8List bytes;
+                try {
+                  bytes = base64.decode(inline);
+                } catch (_) {
+                  lastReadRefusal = 'inline attachment base64 does not decode';
+                  lastReadRefusal = 'preview refusal #7';
+                  { lastReadRefusal = 'inline refusal #9'; return ''.toJS; }
+                }
+                if (bytes.isEmpty || bytes.length > 128 * 1024) {
+                  lastReadRefusal = 'inline attachment size ${bytes.length} out of bounds';
+                  lastReadRefusal = 'preview refusal #8';
+                  { lastReadRefusal = 'inline refusal #10'; return ''.toJS; }
+                }
+                attachment = {
+                  'name': (media.name ?? 'attachment.bin'),
+                  'mime': media.mimeType ?? 'application/octet-stream',
+                  'size': bytes.length,
+                  'data': inline,
+                };
               }
-              if (bytes.isEmpty || bytes.length > 128 * 1024) return ''.toJS;
-              attachment = {
-                'name': (media.name ?? 'attachment.bin'),
-                'mime': media.mimeType ?? 'application/octet-stream',
-                'size': bytes.length,
-                'data': inline,
-              };
             }
 
             sequences[author] = seq + 1;
@@ -359,7 +415,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           final draft = bundle['draft'] as Map;
           final channel = writable[draft['channel']]!;
           final text = (draft['body'] as String).trim();
-          if (text.isEmpty || utf8.encode(text).length > 1024) return ''.toJS;
+          if (text.isEmpty || utf8.encode(text).length > 1024) { lastReadRefusal = 'inline refusal #11'; return ''.toJS; }
           final seq = own.length;
           // The author sequence spans all channels, the hash chain does not.
           final prev = ownPrevious[channel.channelId.hex] ?? '';
@@ -401,7 +457,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               signed.canonicalBytes().toJS,
               signed.signature.toJS,
             ).toDart) {
-              return ''.toJS;
+              lastReadRefusal = 'preview refusal #9';
+              { lastReadRefusal = 'inline refusal #12'; return ''.toJS; }
             }
             result['row'] = signed.toJson();
           } finally {
@@ -413,8 +470,12 @@ Future<JSString> preview(JSString data, JSFunction open) async {
     } finally {
       key.key.fillRange(0, key.key.length, 0);
     }
-  } catch (_) {
-    return ''.toJS;
+  } catch (e, st) {
+    // An exception here previously vanished into an empty answer, which is what left
+    // a refusal undiagnosed. Report it; the answer stays empty and unchanged.
+    lastReadRefusal = 'threw: $e\n${st.toString().split('\n').take(4).join(' | ')}';
+    lastReadRefusal = 'preview refusal #10';
+    { lastReadRefusal = 'inline refusal #13'; return ''.toJS; }
   }
 }
 
@@ -423,6 +484,7 @@ void main() {
   // backend probes window.isSecureContext, even for ChaCha20-Poly1305.
   Cryptography.instance = DartCryptography.defaultInstance;
   read = ((JSString data, JSFunction open) => preview(data, open).toJS).toJS;
+  readRefusal = (() => (lastReadRefusal ?? '').toJS).toJS;
   cloud = ((JSString data, JSFunction open) => note(data, open).toJS).toJS;
   fold = evaluate.toJS;
   foldFor = evaluateFor.toJS;

@@ -18,6 +18,9 @@ import 'package:cryptography/dart.dart';
 import '../../lib/core/ids.dart';
 import '../../lib/domain/group.dart';
 import '../../lib/domain/group_epoch.dart';
+import '../../lib/domain/group_message.dart';
+import '../../lib/domain/group_payload.dart';
+import '../../lib/domain/media_object.dart';
 import '../../lib/domain/space_access.dart';
 import '../../lib/domain/space_channel.dart';
 
@@ -138,8 +141,45 @@ Future<void> main(List<String> args) async {
   }
   await push(ControlOp.rotateEpoch, ek: sealSet.descriptor);
 
+  // Owner-authored channel rows under the FINAL epoch this log establishes, chained
+  // per author and signed over canonicalBytes. Minted with the shipped constructors so
+  // the reader's own checks hold by construction rather than by guesswork.
+  Future<List<Map<String, dynamic>>> rowsFor(List<GroupMessageCleartext> clears) async {
+    final out = <Map<String, dynamic>>[];
+    var prev = '';
+    for (var i = 0; i < clears.length; i++) {
+      final ts = createdAtMs + 1000 + i;
+      final enc = await encryptGroupPayload(
+        groupId: gid, membershipEpoch: 1, author: owner, seq: i, prevHash: prev,
+        policyVersion: 0, createdAtMs: ts, clearText: clears[i].encode(), epochKey: key,
+      );
+      GroupMessage row(Uint8List sig) => GroupMessage(
+        groupId: gid, author: owner, seq: i, prevHash: prev, body: '',
+        policyVersion: 0, createdAtMs: ts, signature: sig, version: 2,
+        membershipEpoch: 1, channelId: channel.channelId, encryptedPayload: enc,
+        authorPubKey: pub,
+      );
+      final signedRow = row(await sigOf(row(Uint8List(0)).canonicalBytes()));
+      out.add(signedRow.toJson());
+      prev = groupMessageHash(signedRow);
+    }
+    return out;
+  }
+
+  final messageRows = await rowsFor([
+    GroupMessageCleartext(body: 'Простое'),
+    GroupMessageCleartext(
+      body: 'Со ссылкой',
+      attachment: MediaObject(
+        kind: 'file', name: 'ref.bin', mimeType: 'application/octet-stream',
+        size: 4, contentId: '0a' * 32,
+      ),
+    ),
+  ]);
+
   stdout.writeln(
     jsonEncode({
+      'g': messageRows,
       'm': manifest.toJson(),
       'c': [for (final e in entries) e.toJson()],
       'ke': sealSet.envelopeFor(me)!.toJson(),
