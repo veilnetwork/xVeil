@@ -3,6 +3,7 @@ import { extendChannel, groupFrames, snapshots, spaceRoot, readChannel, signedCh
 import { catalog } from "./media.js";
 import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
+import { groupPullScope } from "./group-content.js";
 import { outgoing, receiver } from "./files.js";
 // WireEnvelope v1 subset. The caller commits the snapshot before flushing
 // the staged ciphertext (including delivery receipts) or UI events.
@@ -120,6 +121,13 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     if(!roots.length) return;
     const visible=roots.filter(e=>previews.has(e.m.gid)).map(({m,c})=>{
       const view=previews.get(m.gid);
+      // Reference content ids seen in VERIFIED channel rows. Only these are gated by
+      // the pull scope below; a direct-message offer is not in this set and keeps its
+      // existing behaviour.
+      for(const row of view?.messages??[]){
+        const a=row?.attachment;
+        if(a?.reference && typeof a.cid==="string") groupRefs.add(a.cid);
+      }
       return {
         gid:m.gid,name:m.name,desc:m.desc,
         channels:signedChannels(m,c,authorized,recipient)??[],messages:view?.messages??[],
@@ -133,7 +141,14 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     const bytes = encoder.encode(JSON.stringify(frame));
     return bytes.length <= ([4,14,16].includes(frame.t) ? 6144 : 4096) && !!send(peer, bytes);
   }
-  const transfer=content(lines,history,write,append,show,notify);
+  // A group reference's bytes are admitted only inside a pull scope this side opened.
+  // Anything not known as a group reference takes the unchanged direct-message path.
+  // The send half that opens the scope is src/group-content.js; until it is driven from
+  // here, a group reference is simply never admitted, which is fail-closed.
+  const groupRefs=new Set();
+  const pullScope=groupPullScope();
+  const admit=(m)=>!groupRefs.has(m.id) || pullScope.allowed(peer,m.id,Date.now());
+  const transfer=content(lines,history,write,append,show,notify,admit);
   function show() {
     const progress=transfer.progress();
     notify("chat:lines:"+JSON.stringify(lines.map(l=>l.manifest ?
