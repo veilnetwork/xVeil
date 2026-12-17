@@ -22,8 +22,21 @@ CARGO_TARGET_DIR="$native_test_veil_target" cargo build --release --locked \
   -p veilclient-ffi \
   --features node-embedded,packet-tunnel,allow-empty-seeds,test-low-difficulty
 
+# The multi-device harness drives real nodes through veil-cli, so the deploy
+# gate needs the CLI from the SAME build as the library above, not whatever a
+# runner happens to have on PATH.
+CARGO_TARGET_DIR="$native_test_veil_target" cargo build --release --locked \
+  --manifest-path "$native_test_root/third_party/veil/Cargo.toml" \
+  -p veil-cli \
+  --features allow-empty-seeds,test-low-difficulty
+
 export XVEIL_HV_DYLIB="$native_test_hv_target/release/libhidden_volume_ffi.so"
 export VEIL_FFI_DYLIB="$native_test_veil_target/release/libveilclient_ffi.so"
+export HIDDEN_VOLUME_FFI_DYLIB="$XVEIL_HV_DYLIB"
+export XVEIL_E2E_VEIL_CLI="$native_test_veil_target/release/veil-cli"
+# Fresh isolates resolve sonames too; explicit test handles alone do not make
+# glibc RTLD_LOCAL symbols global.
+export LD_LIBRARY_PATH="$native_test_veil_target/release:$native_test_hv_target/release${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 # Actually load both libraries and check entrypoints used by storage workers
 # and the embedded node. File presence alone misses wrong/stale build outputs.
@@ -50,6 +63,7 @@ for variable, symbols in {
 PY
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then
-  printf 'XVEIL_HV_DYLIB=%s\nVEIL_FFI_DYLIB=%s\n' \
-    "$XVEIL_HV_DYLIB" "$VEIL_FFI_DYLIB" >> "$GITHUB_ENV"
+  printf 'XVEIL_HV_DYLIB=%s\nVEIL_FFI_DYLIB=%s\nHIDDEN_VOLUME_FFI_DYLIB=%s\nXVEIL_E2E_VEIL_CLI=%s\nLD_LIBRARY_PATH=%s\n' \
+    "$XVEIL_HV_DYLIB" "$VEIL_FFI_DYLIB" "$HIDDEN_VOLUME_FFI_DYLIB" \
+    "$XVEIL_E2E_VEIL_CLI" "$LD_LIBRARY_PATH" >> "$GITHUB_ENV"
 fi

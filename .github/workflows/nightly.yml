@@ -155,10 +155,15 @@ jobs:
       # night for something already known — which is how a nightly stops being
       # read. Put it back the moment the diagnosis closes.
       #
+      # Case 7 is the file leg: A sends a real file to C and an online B must end
+      # up holding the same bytes, then the offline leg repeats it with C down.
+      # It runs at DEPLOY time in release.yml too — a chat that cannot deliver a
+      # file is a broken release, and this has regressed more than once.
       - name: the harness, the cases that pass
         run: |
           set -euo pipefail
           flutter test test/e2e/multi_device_e2e_test.dart --plain-name "case 3/8"
+          flutter test test/e2e/multi_device_e2e_test.dart --plain-name "case 7"
           flutter test test/e2e/multi_device_e2e_test.dart --plain-name "case 20"
 
       # Runs, but does not gate. This is the one case here that leaves the

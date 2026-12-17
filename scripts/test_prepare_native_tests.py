@@ -34,6 +34,13 @@ with open(os.environ['COMMAND_LOG'], 'a') as out:
 mode = os.environ.get('PROBE_FAILURE')
 if mode == 'build': sys.exit(23)
 if mode == 'missing': sys.exit(0)
+if package == 'veil-cli':
+    # The harness spawns this binary; it is not a library to dlopen.
+    binary = target / 'release' / 'veil-cli'
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text('#!/bin/sh\\nexit 0\\n')
+    binary.chmod(0o755)
+    sys.exit(0)
 symbols = {
     'hidden-volume-ffi': ['uniffi_hidden_volume_ffi_fn_constructor_spacehandle_open',
                          'uniffi_hidden_volume_ffi_fn_constructor_spacehandle_create_with_padding'],
@@ -64,9 +71,11 @@ subprocess.run([os.environ['TEST_CC'], '-shared', '-fPIC', str(source), '-o', st
         result = self.run_preparation()
         self.assertEqual(result.returncode, 0, result.stderr)
         commands = [json.loads(row) for row in (self.root / 'commands.jsonl').read_text().splitlines()]
-        self.assertEqual(len(commands), 2)
+        self.assertEqual(len(commands), 3)
         self.assertNotEqual(commands[0]['target'], commands[1]['target'])
-        for command, package in zip(commands, ['hidden-volume-ffi', 'veilclient-ffi']):
+        # The CLI must come from the SAME target as the library it drives.
+        self.assertEqual(commands[1]['target'], commands[2]['target'])
+        for command, package in zip(commands, ['hidden-volume-ffi', 'veilclient-ffi', 'veil-cli']):
             args = command['args']
             self.assertEqual(args[:3], ['build', '--release', '--locked'])
             self.assertEqual(args[args.index('-p') + 1], package)
@@ -75,8 +84,12 @@ subprocess.run([os.environ['TEST_CC'], '-shared', '-fPIC', str(source), '-o', st
         self.assertIn('packet-tunnel', features)
         self.assertIn('allow-empty-seeds', features)
         exports = dict(row.split('=', 1) for row in (self.root / 'github-env').read_text().splitlines())
-        self.assertEqual(set(exports), {'XVEIL_HV_DYLIB', 'VEIL_FFI_DYLIB'})
-        self.assertTrue(all(Path(p).is_absolute() and Path(p).is_file() for p in exports.values()))
+        self.assertEqual(set(exports), {
+            'XVEIL_HV_DYLIB', 'VEIL_FFI_DYLIB', 'HIDDEN_VOLUME_FFI_DYLIB',
+            'XVEIL_E2E_VEIL_CLI', 'LD_LIBRARY_PATH',
+        })
+        for name in ('XVEIL_HV_DYLIB', 'VEIL_FFI_DYLIB', 'HIDDEN_VOLUME_FFI_DYLIB', 'XVEIL_E2E_VEIL_CLI'):
+            self.assertTrue(Path(exports[name]).is_absolute() and Path(exports[name]).is_file(), name)
         self.assertEqual(result.stdout.count('load/entrypoints OK; sha256='), 2)
 
     def test_failed_build_or_unloadable_contract_never_exports_success(self):
