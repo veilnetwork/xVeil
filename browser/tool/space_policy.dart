@@ -161,15 +161,42 @@ external JSUint8Array signRow(JSUint8Array bytes);
 // interpret lifecycle changes, deletions, ACLs or protected channel epochs
 // as ordinary messages.
 Future<JSString> preview(JSString data, JSFunction open) async {
+  // Cleared at entry: a stale reason from an earlier refused read must not be reported
+  // after a later successful one. The declaration promises '' when nothing refused.
+  lastReadRefusal = null;
   try {
     final bundle = jsonDecode(data.toDart) as Map;
-    final state = verified(bundle)!;
-    final manifest = SpaceManifest.fromJson(bundle['m'])!;
-    final entries = (bundle['c'] as List)
-        .map((e) => ControlEntry.fromJson(e)!)
+    // These were bare `!` operators: a null here threw and the answer was empty with
+    // no reason, which is what left a refusal undiagnosed. Each now says which input
+    // was unusable. The decision is unchanged - an unusable input still refuses.
+    final state = verified(bundle);
+    if (state == null) {
+      lastReadRefusal = 'control log did not verify';
+      return ''.toJS;
+    }
+    final manifest = SpaceManifest.fromJson(bundle['m']);
+    if (manifest == null) {
+      lastReadRefusal = 'manifest did not parse';
+      return ''.toJS;
+    }
+    final parsed = (bundle['c'] as List)
+        .map((e) => ControlEntry.fromJson(e))
         .toList();
-    final sealed = GroupEpochRecipientEnvelope.fromJson(bundle['ke'])!;
-    final descriptor = state.epochDescriptor!;
+    if (parsed.isEmpty || parsed.any((e) => e == null)) {
+      lastReadRefusal = 'a control entry did not parse';
+      return ''.toJS;
+    }
+    final entries = parsed.cast<ControlEntry>();
+    final sealed = GroupEpochRecipientEnvelope.fromJson(bundle['ke']);
+    if (sealed == null) {
+      lastReadRefusal = 'epoch envelope did not parse';
+      return ''.toJS;
+    }
+    final descriptor = state.epochDescriptor;
+    if (descriptor == null) {
+      lastReadRefusal = 'the verified log establishes no epoch';
+      return ''.toJS;
+    }
     // These control operations are admitted here, and the last row must
     // establish the epoch.
     //
@@ -202,8 +229,12 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         ) ||
         entries.last.op != ControlOp.rotateEpoch ||
         !verifyGroupEpochEnvelope(descriptor: descriptor, envelope: sealed)) {
-      lastReadRefusal = 'preview refusal #1';
-      { lastReadRefusal = 'inline refusal #1'; return ''.toJS; }
+      lastReadRefusal = 'admission: recipient=${sealed.recipient.hex == bundle['me']} '
+          'member=${state.isMember(sealed.recipient)} '
+          'ops=${entries.map((e) => e.op.name).join(',')} '
+          'lastIsRotate=${entries.last.op == ControlOp.rotateEpoch} '
+          'envelope=${verifyGroupEpochEnvelope(descriptor: descriptor, envelope: sealed)}';
+      return ''.toJS;
     }
     final raw = open.callAsFunction(null, sealed.sealed.toJS) as JSUint8Array;
     GroupOpenedEpochKey? key;
@@ -213,18 +244,17 @@ Future<JSString> preview(JSString data, JSFunction open) async {
     } finally {
       bytes.fillRange(0, bytes.length, 0);
     }
-    if (key == null) { lastReadRefusal = 'inline refusal #2'; return ''.toJS; }
+    if (key == null) return ''.toJS;
     try {
       if (key.groupId != manifest.groupId ||
           key.epoch != state.epoch ||
           key.keyCommitment != descriptor.keyCommitment) {
-        lastReadRefusal = 'preview refusal #2';
-        { lastReadRefusal = 'inline refusal #3'; return ''.toJS; }
+        return ''.toJS;
       }
       final texts = <Map<String, dynamic>>[];
       final own = bundle['own'] as List;
       final rows = bundle['g'] as List;
-      if (rows.length + own.length > 32) { lastReadRefusal = 'inline refusal #4'; return ''.toJS; }
+      if (rows.length + own.length > 32) return ''.toJS;
       final acl = SpaceAcl(state);
       final writable = {
         if (state.members.length >= 2 && state.members.length <= 9)
@@ -290,8 +320,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
                 'mep=${msg.membershipEpoch}/${state.epoch} pv=${msg.policyVersion}/${state.policyVersion} '
                 'ts=${msg.createdAtMs}/${entries.last.createdAtMs} '
                 'sig=${(mine ? verifyOwn(pk, payload, sig) : msg.author == manifest.owner ? verify(pk, payload, sig) : verifyMember(author.toJS, pk, payload, sig)).toDart}';
-            lastReadRefusal = 'preview refusal #3';
-            { lastReadRefusal = 'inline refusal #5'; return ''.toJS; }
+            return ''.toJS;
           }
           final clear = await decryptGroupPayload(
             groupId: msg.groupId,
@@ -313,8 +342,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             // is `deleteSpacePostComment`. No native peer emits one here, so
             // accepting it would invent semantics nobody produces.
             if (content.deleteOf != null || content.editOf != null) {
-              lastReadRefusal = 'preview refusal #4';
-              { lastReadRefusal = 'inline refusal #6'; return ''.toJS; }
+              return ''.toJS;
             }
             // An INLINE attachment carries its own bytes, so it needs no media
             // path and can be shown. A REFERENCE attachment names external bytes
@@ -350,8 +378,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
                 final cid = media.contentId;
                 if (cid == null || !RegExp(r'^[0-9a-f]{64}$').hasMatch(cid)) {
                   lastReadRefusal = 'reference attachment without a valid content id';
-                  lastReadRefusal = 'preview refusal #5';
-                  { lastReadRefusal = 'inline refusal #7'; return ''.toJS; }
+                  return ''.toJS;
                 }
                 attachment = {
                   'name': media.name ?? 'attachment.bin',
@@ -362,21 +389,18 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               } else {
                 if (inline.length > 4 * (128 * 1024 ~/ 3) + 4) {
                   lastReadRefusal = 'inline attachment base64 too long';
-                  lastReadRefusal = 'preview refusal #6';
-                  { lastReadRefusal = 'inline refusal #8'; return ''.toJS; }
+                  return ''.toJS;
                 }
                 final Uint8List bytes;
                 try {
                   bytes = base64.decode(inline);
                 } catch (_) {
                   lastReadRefusal = 'inline attachment base64 does not decode';
-                  lastReadRefusal = 'preview refusal #7';
-                  { lastReadRefusal = 'inline refusal #9'; return ''.toJS; }
+                  return ''.toJS;
                 }
                 if (bytes.isEmpty || bytes.length > 128 * 1024) {
                   lastReadRefusal = 'inline attachment size ${bytes.length} out of bounds';
-                  lastReadRefusal = 'preview refusal #8';
-                  { lastReadRefusal = 'inline refusal #10'; return ''.toJS; }
+                  return ''.toJS;
                 }
                 attachment = {
                   'name': (media.name ?? 'attachment.bin'),
@@ -415,7 +439,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           final draft = bundle['draft'] as Map;
           final channel = writable[draft['channel']]!;
           final text = (draft['body'] as String).trim();
-          if (text.isEmpty || utf8.encode(text).length > 1024) { lastReadRefusal = 'inline refusal #11'; return ''.toJS; }
+          if (text.isEmpty || utf8.encode(text).length > 1024) return ''.toJS;
           final seq = own.length;
           // The author sequence spans all channels, the hash chain does not.
           final prev = ownPrevious[channel.channelId.hex] ?? '';
@@ -457,8 +481,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               signed.canonicalBytes().toJS,
               signed.signature.toJS,
             ).toDart) {
-              lastReadRefusal = 'preview refusal #9';
-              { lastReadRefusal = 'inline refusal #12'; return ''.toJS; }
+              return ''.toJS;
             }
             result['row'] = signed.toJson();
           } finally {
@@ -474,8 +497,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
     // An exception here previously vanished into an empty answer, which is what left
     // a refusal undiagnosed. Report it; the answer stays empty and unchanged.
     lastReadRefusal = 'threw: $e\n${st.toString().split('\n').take(4).join(' | ')}';
-    lastReadRefusal = 'preview refusal #10';
-    { lastReadRefusal = 'inline refusal #13'; return ''.toJS; }
+    return ''.toJS;
   }
 }
 

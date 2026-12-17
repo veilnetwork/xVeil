@@ -63,6 +63,19 @@ test("a log containing setRole is read, not refused", async () => {
 test("an operation that clears the epoch grant is still refused", async () => {
   const out = await read("removeMember");
   assert.ok(!out, "the withdrawn member must not read");
+  // Emptiness alone left the refusal undiagnosed before. Assert the reason actually
+  // reported: the shared fold rejects this log, so the reader never reaches its own
+  // admission gate. Saying "member=false" here would have been a claim about a gate
+  // that was not reached.
+  const why = globalThis.xveilReadRefusal();
+  assert.equal(why, "control log did not verify");
+});
+
+test("a successful read reports no refusal, even after a refused one", async () => {
+  await read("removeMember");
+  const out = await read("none");
+  assert.ok(out, "the plain log reads");
+  assert.equal(globalThis.xveilReadRefusal(), "", "a stale reason must not survive success");
 });
 
 test("a REFERENCE attachment leaves the row readable and claims no bytes", async () => {
