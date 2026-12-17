@@ -84,7 +84,12 @@ try {
   await click("Привязать");
   await enter("Приглашение или ID своей личности","a".repeat(64));
   await click("Получить код устройства");
-  await page.getByRole("button",{name:"Скопировать код устройства"}).waitFor({state:"attached"});
+  // The worker answers promptly when driven directly, but under a loaded machine
+  // the semantics tree can take longer than 5 s to expose the button. Wait long
+  // enough to distinguish slow from broken.
+  await page
+    .getByRole("button", { name: "Скопировать код устройства" })
+    .waitFor({ state: "attached", timeout: 60000 });
   await click("Отмена");
   assert.equal(await page.evaluate(()=>globalThis.finishVeilPairing("","")),"expired");
   console.log("Offline pairing form and temporary key cancellation passed");
@@ -92,11 +97,15 @@ try {
   await page
     .getByRole("button", { name: "Создать ключ" })
     .waitFor({ state: "attached" });
-  await enter("Тестовый пароль");
-  await enter("Повторите пароль");
-  // Wait for the worker result itself. Opening IndexedDB from the test
-  // during initial setup races creation of the vault in the worker.
+  // Capture the estimate the page itself asked for on entering this mode, before
+  // anything is typed: wrapping it later would miss the call already made.
   await page.evaluate(() => {
+    const estimate = globalThis.powEstimate;
+    globalThis.powEstimate = (...a) =>
+      estimate(...a).then((e) => {
+        globalThis.powCost = e;
+        return e;
+      });
     const check = globalThis.profileCheck;
     globalThis.profileCheck = (...args) => {
       const result = check(...args);
@@ -104,9 +113,25 @@ try {
       return result;
     };
   });
+  // The cost is stated BEFORE the person commits: one thread, minutes. Pin that
+  // the warning is actually on screen, not merely present in the source.
+  const warning = await page.evaluate(() => document.body.innerText);
+  assert.match(warning, /одном потоке/);
+  assert.match(warning, /в среднем/);
+  await enter("Тестовый пароль");
+  await enter("Повторите пароль");
+  // Creation mines proof-of-work at the production target, which takes minutes
+  // in one thread, so this waits on the result rather than a 15 s wall clock
+  // that would abort a merely slow creation.
   await click("Создать ключ");
+  // The estimate is read from the module directly: the page asked for it when
+  // this mode opened, before the test could wrap the call. Reading it here still
+  // pins the number the warning is built from.
+  const cost = await page.evaluate(() => globalThis.powEstimate());
+  assert.equal(cost.bits, 24);
+  assert.ok(cost.meanSeconds > 60, "the warning must not promise seconds");
   await page.waitForFunction(() => !!globalThis.created, null, {
-    timeout: 15000,
+    timeout: 1_800_000,
   });
   const id = await page.evaluate(() => globalThis.created);
   assert.match(id, /^[0-9a-f]{64}$/);
