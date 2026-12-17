@@ -58,6 +58,7 @@ mod admission;
 mod contacts;
 mod hybrid;
 mod delivery;
+mod epoch_clock;
 mod pow;
 mod probe;
 mod vault;
