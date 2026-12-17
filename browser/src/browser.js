@@ -369,6 +369,12 @@ async function open(url, pin, session) {
                       pk:probe.channel_public_key(),
                       signNote:data=>probe.sign_note_edit(data,now()),
                       sign:data=>probe.sign_channel_message(data,now()),
+                      // A content request is signed over its own canonical bytes with
+                      // no channel-message prefix, so it needs its own entry point.
+                      signRequest:data=>probe.sign_content_request(data,now()),
+                      // The canonical bytes come from the same wasm module, so the
+                      // conversation never assembles them itself.
+                      requestBytes:async(...a)=>(await protocol).content_request(...a),
                       document:()=>probe.channel_document(now())
                     });
                   await history.markRead();

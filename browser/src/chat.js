@@ -3,7 +3,7 @@ import { extendChannel, groupFrames, snapshots, spaceRoot, readChannel, signedCh
 import { catalog } from "./media.js";
 import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
-import { groupPullScope } from "./group-content.js";
+import { groupPullScope, requestGroupContent } from "./group-content.js";
 import { outgoing, receiver } from "./files.js";
 // WireEnvelope v1 subset. The caller commits the snapshot before flushing
 // the staged ciphertext (including delivery receipts) or UI events.
@@ -126,7 +126,12 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       // existing behaviour.
       for(const row of view?.messages??[]){
         const a=row?.attachment;
-        if(a?.reference && typeof a.cid==="string") groupRefs.add(a.cid);
+        if(a?.reference && typeof a.cid==="string") {
+          groupRefs.add(a.cid);
+          // A scoped request must name the group, channel and epoch the reference was
+          // published under. Kept from the verified row, never from an arriving frame.
+          refWhere.set(a.cid,{gid:m.gid,channel:row.channel,epoch:row.epoch});
+        }
       }
       return {
         gid:m.gid,name:m.name,desc:m.desc,
@@ -146,6 +151,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   // The send half that opens the scope is src/group-content.js; until it is driven from
   // here, a group reference is simply never admitted, which is fail-closed.
   const groupRefs=new Set();
+  const refWhere=new Map();
   const pullScope=groupPullScope();
   const admit=(m)=>!groupRefs.has(m.id) || pullScope.allowed(peer,m.id,Date.now());
   const transfer=content(lines,history,write,append,show,notify,admit);
@@ -198,6 +204,48 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     },
     snapshot() {
       return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen], ...(documents.length?{documents}:{}), ...(roots.length?{roots}:{})});
+    },
+    // Ask a holder for the bytes behind a reference attachment. The scope is opened by
+    // requestGroupContent BEFORE the frame leaves, so the answer is admissible on
+    // arrival; a refused send rolls the scope back. Nothing here claims to have fetched
+    // bytes - it only asks, and the receive gate decides what may be appended.
+    async fetchReference(cid) {
+      const where=refWhere.get(cid);
+      if(!where || !accepted || !signer?.signRequest || !signer?.requestBytes || !signer?.pk) return false;
+      const pk=signer.pk;
+      if(!(pk instanceof Uint8Array) || pk.length!==32) return false;
+      const requester=recipient;
+      if(typeof requester!=="string" || !/^[0-9a-f]{64}$/.test(requester)) return false;
+      // A fresh nonce per ask: the authorizer refuses a replayed one.
+      const raw=new Uint8Array(12);
+      crypto.getRandomValues(raw);
+      const nonce=[...raw].map(b=>b.toString(16).padStart(2,"0")).join("");
+      let canonical;
+      try {
+        canonical=await signer.requestBytes(
+          where.gid,cid,requester,nonce,BigInt(Date.now()),
+          where.channel,BigInt(where.epoch),pk,
+        );
+      } catch { return false; }
+      if(typeof canonical!=="string") return false;
+      return requestGroupContent({
+        gid:where.gid,
+        cid,
+        requester,
+        nonce,
+        tsMs:BigInt(Date.now()),
+        channelId:where.channel,
+        channelEpoch:BigInt(where.epoch),
+        pubKey:pk,
+        // Already produced by the wasm module above; pass it through unchanged rather
+        // than assembling it a second time here.
+        canonical:()=>canonical,
+        sign:bytes=>signer.signRequest(new TextEncoder().encode(bytes)),
+        holder:peer,
+        scope:pullScope,
+        write,
+        now:Date.now(),
+      });
     },
     async present() {
       if(accepted && !roots.length) for(const entry of saved.roots??[]){

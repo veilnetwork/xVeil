@@ -414,6 +414,10 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             sequences[author] = seq + 1;
             texts.add({
               'channel': channel.channelId.hex,
+              // The row's membership epoch. A scoped content request must name the
+              // epoch the reference was published under, and the caller cannot guess
+              // it from the channel id alone.
+              'epoch': msg.membershipEpoch,
               'body': content.body,
               'mine': mine,
               'author': author,
