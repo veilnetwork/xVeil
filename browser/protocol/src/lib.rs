@@ -54,6 +54,7 @@ pub fn check_hello(bytes: &[u8]) -> i32 {
         -1
     }
 }
+mod admission;
 mod contacts;
 mod hybrid;
 mod delivery;

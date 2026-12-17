@@ -63,6 +63,11 @@ pub struct Probe {
     /// and the id is reported so the page can look the contact up again without
     /// asking the person to retype an address.
     amended: Vec<[u8; 32]>,
+    /// Private-network admission, configured by the person: (network id, owner
+    /// algorithm discriminant, owner public key). None means this browser is not
+    /// configured for a private network, and a HELLO carrying a certificate is
+    /// refused — the owner key cannot be taken from the peer being checked.
+    admission: Option<([u8; 32], u8, Vec<u8>)>,
     candidate: crate::contacts::Contact,
     refresh: std::collections::BTreeMap<u32, [u8; 32]>,
     verified: std::collections::BTreeMap<[u8; 32], crate::contacts::Contact>,
@@ -104,6 +109,7 @@ impl Probe {
             inbox: Default::default(),
             confirmed_delivery: Vec::new(),
             amended: Vec::new(),
+            admission: None,
             candidate: Default::default(),
             refresh: Default::default(),
             verified: Default::default(),
@@ -572,6 +578,27 @@ impl Probe {
             .collect::<Vec<_>>()
             .join(",")
     }
+    /// Configure private-network admission from the person's own settings.
+    ///
+    /// The owner key is the AUTHORITY for admission, so it must come from here and
+    /// never from the peer. `algo` is the certificate wire discriminant (Ed25519
+    /// is 1), not the identity-document numbering.
+    pub fn set_admission(
+        &mut self,
+        network_id: &[u8],
+        owner_algo: u8,
+        owner_pubkey: &[u8],
+    ) -> bool {
+        let Ok(network) = <[u8; 32]>::try_from(network_id) else {
+            return false;
+        };
+        if owner_pubkey.is_empty() || owner_pubkey.len() > 1825 {
+            return false;
+        }
+        self.admission = Some((network, owner_algo, owner_pubkey.to_vec()));
+        true
+    }
+
     /// Contacts whose document changed and were therefore dropped, hex, comma
     /// separated. Drained so each is reported once. The page re-looks them up;
     /// without this a revoked contact stayed dropped until the person noticed and
@@ -864,11 +891,27 @@ impl Probe {
         match msg {
             SessionMsg::Hello => {
                 let h = HelloPayload::decode(b).map_err(|_| invalid())?;
-                if h.node_id != self.pin
-                    || h.ovl1_major != VERSION as u16
-                    || h.membership_cert_blob.is_some()
-                {
+                if h.node_id != self.pin || h.ovl1_major != VERSION as u16 {
                     return Err(invalid());
+                }
+                // A private network presents an admission certificate. Verify it
+                // against the CONFIGURED owner key and network, and require that
+                // it names this peer. Without configuration there is no authority
+                // to check against, so it is refused rather than waved through.
+                if let Some(blob) = &h.membership_cert_blob {
+                    let Some((network, algo, owner)) = &self.admission else {
+                        return Err(invalid());
+                    };
+                    let now = web_time::SystemTime::now()
+                        .duration_since(web_time::UNIX_EPOCH)
+                        .map_err(|_| invalid())?
+                        .as_secs();
+                    if crate::admission::verify_admission(
+                        blob, network, *algo, owner, &h.node_id, now,
+                    ) != crate::admission::Admission::Admitted
+                    {
+                        return Err(invalid());
+                    }
                 }
                 Ok(IdentityPayload {
                     algo,
