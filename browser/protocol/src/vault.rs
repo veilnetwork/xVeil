@@ -190,7 +190,7 @@ use veil_proto::identity_proof::IdentityProof;
 #[wasm_bindgen]
 pub struct Credential {
     issued: Option<u64>,
-    direct: std::rc::Rc<crate::delivery::Direct>,
+    direct: std::rc::Rc<std::cell::RefCell<crate::delivery::Direct>>,
     device: SigningKey,
     proof: IdentityProof,
 }
@@ -230,9 +230,9 @@ impl Profile {
             ephemeral_x25519_pk: [0; 32],
             ephemeral_sig: vec![],
         };
-        let direct = std::rc::Rc::new(
+        let direct = std::rc::Rc::new(std::cell::RefCell::new(
             crate::delivery::Direct::new(&proof, &device).ok_or_else(|| JsError::new("key"))?,
-        );
+        ));
         Ok(Credential {
             issued: None,
             device,
@@ -424,7 +424,7 @@ impl Profile {
             ephemeral_x25519_pk: [0; 32],
             ephemeral_sig: vec![],
         };
-        let direct = std::rc::Rc::new(crate::delivery::Direct::new(&proof, &device)?);
+        let direct = std::rc::Rc::new(std::cell::RefCell::new(crate::delivery::Direct::new(&proof, &device)?));
         Some(Credential {
             device,
             proof,

@@ -13,7 +13,7 @@ struct Delegation {
     linked_since: Option<u64>,
     latest: Option<(IdentityDocument, usize)>,
     checking: Option<u32>,
-    direct: std::rc::Rc<crate::delivery::Direct>,
+    direct: std::rc::Rc<std::cell::RefCell<crate::delivery::Direct>>,
     proof: IdentityProof,
     now: u64,
     challenge: [u8; 32],
@@ -56,6 +56,8 @@ pub struct Probe {
     answer: Option<([u8; 32], Vec<u8>)>,
     fragments: crate::delivery::Fragments,
     inbox: std::collections::VecDeque<crate::delivery::Pending>,
+    /// Content ids whose delivery a genuine recipient receipt has proven.
+    confirmed_delivery: Vec<[u8; 32]>,
     candidate: crate::contacts::Contact,
     refresh: std::collections::BTreeMap<u32, [u8; 32]>,
     verified: std::collections::BTreeMap<[u8; 32], crate::contacts::Contact>,
@@ -95,6 +97,7 @@ impl Probe {
             answer: None,
             fragments: Default::default(),
             inbox: Default::default(),
+            confirmed_delivery: Vec::new(),
             candidate: Default::default(),
             refresh: Default::default(),
             verified: Default::default(),
@@ -223,7 +226,7 @@ impl Probe {
                 }
                 // Reload only chains authorized by the new registry.
                 if let Some(auth) = &self.delegation {
-                    let store = &auth.direct.store;
+                    let store = &auth.direct.borrow().store;
                     for key in store.keys().into_iter().filter(|k| k.peer_node_id == node) {
                         store.forget(&key);
                     }
@@ -531,6 +534,7 @@ impl Probe {
             .as_ref()
             .ok_or_else(invalid)?
             .direct
+            .borrow_mut()
             .send(
                 self.current_contact().ok_or_else(invalid)?,
                 node,
@@ -562,12 +566,63 @@ impl Probe {
             .collect::<Vec<_>>()
             .join(",")
     }
+    /// Content ids proven delivered since the last call, hex, comma separated.
+    /// Drained so the page reports each confirmation once.
+    pub fn take_delivered(&mut self) -> String {
+        self.confirmed_delivery
+            .drain(..)
+            .map(|id| blake3::Hash::from_bytes(id).to_hex().to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// Sends that have waited `wait_secs` without a receipt, hex, comma
+    /// separated. The page retransmits these and gives up after a few tries;
+    /// without this a lost message stayed lost until the person noticed.
+    pub fn overdue_delivery(&mut self, now: u64, wait_secs: u64) -> String {
+        let Some(auth) = &mut self.delegation else {
+            return String::new();
+        };
+        auth.direct
+            .borrow_mut()
+            .overdue(now, wait_secs)
+            .into_iter()
+            .map(|id| blake3::Hash::from_bytes(id).to_hex().to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// Count a retransmission, returning how many attempts this send has had.
+    pub fn note_retry(&mut self, id: &str) -> u32 {
+        let Ok(hash) = blake3::Hash::from_hex(id) else {
+            return 0;
+        };
+        let Some(auth) = &mut self.delegation else {
+            return 0;
+        };
+        auth.direct
+            .borrow_mut()
+            .retried(hash.as_bytes())
+            .unwrap_or(0)
+    }
+
+    /// Stop awaiting a receipt for a send the page has given up on.
+    pub fn abandon_delivery(&mut self, id: &str) -> bool {
+        let Ok(hash) = blake3::Hash::from_hex(id) else {
+            return false;
+        };
+        let Some(auth) = &mut self.delegation else {
+            return false;
+        };
+        auth.direct.borrow_mut().abandon(hash.as_bytes())
+    }
+
     pub fn take_direct(&mut self, now: u64) -> Option<Vec<u8>> {
         let (node, _) = self.current_contact()?.devices(now)?;
         let contact = self.verified.get(&node)?;
         let auth = self.delegation.as_ref()?;
         while let Some(pos) = self.inbox.iter().position(|p| p.sender == node) {
-            if let Some(data) = auth.direct.receive(contact, self.inbox.remove(pos)?, now) {
+            if let Some(data) = auth.direct.borrow_mut().receive(contact, self.inbox.remove(pos)?, now) {
                 return Some(data);
             }
         }
@@ -658,7 +713,7 @@ impl Probe {
                 if h.family == FrameFamily::Delivery as u8
                     && h.msg_type == veil_proto::family::DeliveryMsg::Forward as u16
                     && let Some(auth) = &self.delegation
-                    && let Some(data) = auth.direct.pending(&plain, now, &mut self.fragments)
+                    && let Some(data) = auth.direct.borrow().pending(&plain, now, &mut self.fragments)
                 {
                     let instant = web_time::Instant::now();
                     self.inbox.retain(|p| p.expires > instant);
@@ -672,6 +727,17 @@ impl Probe {
                     {
                         self.inbox.push_back(data);
                     }
+                }
+                // A delivery receipt. Accepted only if its MAC proves the real
+                // recipient saw this content id; a relay cannot forge it. The
+                // confirmed id is handed to the page so "sent" can become
+                // "delivered" instead of staying a guess.
+                if h.family == FrameFamily::Delivery as u8
+                    && h.msg_type == veil_proto::family::DeliveryMsg::DeliveryStatus as u16
+                    && let Some(auth) = &self.delegation
+                    && let Some(id) = auth.direct.borrow_mut().confirm(&plain)
+                {
+                    self.confirmed_delivery.push(id);
                 }
                 if h.family == FrameFamily::Control as u8 {
                     if h.msg_type == ControlMsg::Keepalive as u16 {
@@ -724,7 +790,7 @@ impl Probe {
         signer: SigningKey,
         proof: IdentityProof,
         now: u64,
-        direct: std::rc::Rc<crate::delivery::Direct>,
+        direct: std::rc::Rc<std::cell::RefCell<crate::delivery::Direct>>,
         linked_since: Option<u64>,
     ) -> Result<Self, JsError> {
         let mut session = Self::new(pin)?;
@@ -1063,7 +1129,7 @@ impl Probe {
     pub fn checkpoint(&self, history: String, now: u64) -> Result<Vec<u8>, JsError> {
         let history = Zeroizing::new(history);
         let (key, secret) = self.storage(now)?;
-        let store = &self.delegation.as_ref().ok_or_else(invalid)?.direct.store;
+        let store = &self.delegation.as_ref().ok_or_else(invalid)?.direct.borrow().store;
         let peers = self
             .current_contact()
             .and_then(|c| c.devices(now))
@@ -1117,7 +1183,7 @@ impl Probe {
             .filter(|s| s.len() <= MAX_HISTORY)
             .ok_or_else(invalid)?;
         let text = std::str::from_utf8(history).map_err(|_| invalid())?;
-        let store = &self.delegation.as_ref().ok_or_else(invalid)?.direct.store;
+        let store = &self.delegation.as_ref().ok_or_else(invalid)?.direct.borrow().store;
         let peers = self
             .current_contact()
             .and_then(|c| c.devices(now))

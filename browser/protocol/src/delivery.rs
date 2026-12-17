@@ -31,9 +31,95 @@ pub struct Direct {
     device: [u8; 32],
     start: u64,
     end: u64,
+    /// Envelopes sent with `require_ack`, awaiting a receipt only the real
+    /// recipient can produce. Bounded: a receipt that never comes must not keep
+    /// growing this, and an old entry must not be confirmable forever.
+    unconfirmed: Vec<Unconfirmed>,
+}
+
+/// One send whose delivery is not yet proven.
+///
+/// The ack key comes from `ratchet::seal` and is derived from the E2E ML-KEM
+/// shared secret, so an on-path relay cannot forge a DELIVERED receipt: it never
+/// learns that secret. Keeping it is what makes "delivered" mean something.
+pub struct Unconfirmed {
+    pub content_id: [u8; 32],
+    ack_key: [u8; 32],
+    /// When the send was made, so the caller can retransmit and give up.
+    pub sent_at: u64,
+    pub attempts: u32,
+    expires: web_time::Instant,
+}
+
+/// How long a receipt is still accepted, and how many sends may await one.
+const RECEIPT_WINDOW_SECS: u64 = 120;
+const MAX_UNCONFIRMED: usize = 256;
+
+/// The MAC a genuine recipient puts on a DELIVERED receipt
+/// (`veil-dispatcher/src/relay_delivery_ack.rs` `receipt_mac`, non-relayed arm).
+pub(crate) fn delivered_mac(ack_key: &[u8; 32], content_id: &[u8; 32]) -> [u8; 32] {
+    *blake3::keyed_hash(ack_key, content_id).as_bytes()
+}
+
+/// The separate domain used for a receipt that came back over the reverse path.
+pub(crate) fn relayed_mac(ack_key: &[u8; 32], content_id: &[u8; 32]) -> [u8; 32] {
+    let mut mac = blake3::Hasher::new_keyed(ack_key);
+    mac.update(b"veil/pnet/relayed-delivered/v1");
+    mac.update(content_id);
+    *mac.finalize().as_bytes()
+}
+
+fn ct_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 impl Direct {
+    #[cfg(test)]
+    pub(crate) fn for_test(ack_key: [u8; 32]) -> Direct {
+        // The same derivation production uses, so the ring is a real one rather
+        // than a shape that merely type-checks.
+        let signer = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let seed = veil_crypto::identity::derive_mlkem_dk_seed_epoch(signer.as_bytes(), 0);
+        let ek = veil_e2e::keypair_from_dk_seed(&seed).expect("ek").0;
+        Direct {
+            store: RatchetStore::new(),
+            me: RatchetIdentity {
+                local_node_id: [0; 32],
+                local_instance_id: [0; 16],
+                seed_ring: std::sync::Arc::new(veil_e2e::seed_ring::MlKemSeedRing::new(
+                    0, *seed, ek,
+                )),
+            },
+            device: [0; 32],
+            start: 0,
+            end: u64::MAX,
+            unconfirmed: vec![Unconfirmed {
+                content_id: [0; 32],
+                ack_key,
+                sent_at: 0,
+                attempts: 1,
+                expires: web_time::Instant::now() + std::time::Duration::from_secs(3600),
+            }],
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn track_for_test(&mut self, content_id: [u8; 32], sent_at: u64) {
+        let ack_key = self.unconfirmed[0].ack_key;
+        self.unconfirmed.clear();
+        self.unconfirmed.push(Unconfirmed {
+            content_id,
+            ack_key,
+            sent_at,
+            attempts: 1,
+            expires: web_time::Instant::now() + std::time::Duration::from_secs(3600),
+        });
+    }
+
     pub fn new(proof: &IdentityProof, signer: &ed25519_dalek::SigningKey) -> Option<Self> {
         let seed = veil_crypto::identity::derive_mlkem_dk_seed_epoch(signer.as_bytes(), 0);
         let ek = veil_e2e::keypair_from_dk_seed(&seed).ok()?.0;
@@ -47,11 +133,12 @@ impl Direct {
             device: proof.device_id,
             start: proof.key_valid_from_unix,
             end: proof.key_valid_until_unix,
+            unconfirmed: Vec::new(),
         })
     }
 
     pub fn send(
-        &self,
+        &mut self,
         contact: &Contact,
         target: [u8; 32],
         data: &[u8],
@@ -79,7 +166,26 @@ impl Direct {
                     ratchet_pk: &key.ratchet_x25519_pubkey,
                     authorized_until_unix: key.valid_until_unix,
                 };
-                let (payload, _) = ratchet::seal(&self.store, &self.me, peer, data, now).ok()?;
+                let (payload, ack_key) =
+                    ratchet::seal(&self.store, &self.me, peer, data, now).ok()?;
+                // Ask for a receipt, and remember the key that can prove one.
+                // Without this the sender could only ever say "sent".
+                if ack_key != [0; 32] {
+                    let instant = web_time::Instant::now();
+                    self.unconfirmed
+                        .retain(|u| u.expires > instant && u.content_id != content_id);
+                    if self.unconfirmed.len() >= MAX_UNCONFIRMED {
+                        self.unconfirmed.remove(0);
+                    }
+                    self.unconfirmed.push(Unconfirmed {
+                        content_id,
+                        ack_key,
+                        sent_at: now,
+                        attempts: 1,
+                        expires: instant
+                            + std::time::Duration::from_secs(RECEIPT_WINDOW_SECS),
+                    });
+                }
                 Some(
                     ForwardPayload {
                         next_hop_node_id: hop,
@@ -94,7 +200,7 @@ impl Direct {
                             ttl_secs: 30,
                             payload,
                             trace_id: 0,
-                            require_ack: false,
+                            require_ack: ack_key != [0; 32],
                         },
                         relay_hops: 0,
                         delivery_attempt: None,
@@ -104,6 +210,87 @@ impl Direct {
                 )
             })
             .collect()
+    }
+
+    /// Accept a receipt already parsed from a `DeliveryStatus` frame.
+    ///
+    /// Split from the frame handling so the MAC rule can be tested without a
+    /// live session: what makes a receipt trustworthy is this check, not the
+    /// plumbing around it.
+    pub fn confirm_status(&mut self, status: &veil_proto::delivery::DeliveryStatusPayload) -> Option<[u8; 32]> {
+        use veil_proto::delivery::delivery_status as code;
+        let relayed = match status.status {
+            code::DELIVERED => false,
+            code::RELAYED_DELIVERED => true,
+            _ => return None,
+        };
+        let instant = web_time::Instant::now();
+        self.unconfirmed.retain(|u| u.expires > instant);
+        let index = self
+            .unconfirmed
+            .iter()
+            .position(|u| u.content_id == status.content_id)?;
+        let expected = if relayed {
+            relayed_mac(&self.unconfirmed[index].ack_key, &status.content_id)
+        } else {
+            delivered_mac(&self.unconfirmed[index].ack_key, &status.content_id)
+        };
+        if !ct_eq(&expected, &status.mac) {
+            return None;
+        }
+        Some(self.unconfirmed.remove(index).content_id)
+    }
+
+    /// Accept a DELIVERED receipt only if its MAC proves the real recipient saw
+    /// this content id. Returns the confirmed content id, or None.
+    ///
+    /// A relay cannot produce this MAC: the ack key derives from the E2E ML-KEM
+    /// shared secret it never learns. Anything else — a wrong MAC, an unknown
+    /// content id, a status that is not a delivery — confirms nothing.
+    pub fn confirm(&mut self, body: &[u8]) -> Option<[u8; 32]> {
+        let status = veil_proto::delivery::DeliveryStatusPayload::decode(body).ok()?;
+        self.confirm_status(&status)
+    }
+
+    /// Sends still unproven after `wait_secs`, oldest first, for retransmission.
+    /// Bounded by the receipt window: past it the caller should give up rather
+    /// than retry forever.
+    ///
+    /// These are TRANSPORT envelopes, identified by a fresh random content id
+    /// per send (`send` draws it from getrandom). They are not application
+    /// message ids: the chat's own delivery flag comes from its `t:5` receipt.
+    /// So this reports which envelopes went unacknowledged — a signal that the
+    /// path is not carrying traffic — and does not by itself resend an
+    /// application message, which would need the app to re-emit it.
+    pub fn overdue(&mut self, now: u64, wait_secs: u64) -> Vec<[u8; 32]> {
+        let instant = web_time::Instant::now();
+        self.unconfirmed.retain(|u| u.expires > instant);
+        self.unconfirmed
+            .iter()
+            .filter(|u| now.saturating_sub(u.sent_at) >= wait_secs)
+            .map(|u| u.content_id)
+            .collect()
+    }
+
+    /// Note that a retransmission went out, so the caller can stop after a limit.
+    pub fn retried(&mut self, content_id: &[u8; 32]) -> Option<u32> {
+        let entry = self
+            .unconfirmed
+            .iter_mut()
+            .find(|u| &u.content_id == content_id)?;
+        entry.attempts = entry.attempts.saturating_add(1);
+        Some(entry.attempts)
+    }
+
+    /// Stop awaiting a receipt for this send (given up, or cancelled).
+    pub fn abandon(&mut self, content_id: &[u8; 32]) -> bool {
+        let before = self.unconfirmed.len();
+        self.unconfirmed.retain(|u| &u.content_id != content_id);
+        self.unconfirmed.len() != before
+    }
+
+    pub fn unconfirmed_len(&self) -> usize {
+        self.unconfirmed.len()
     }
 
     pub fn pending(&self, body: &[u8], now: u64, fragments: &mut Fragments) -> Option<Pending> {
@@ -261,5 +448,86 @@ impl Fragments {
             expires: item.expires,
             body,
         })
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+    use veil_proto::delivery::{delivery_status as code, DeliveryStatusPayload};
+
+    fn status(content_id: [u8; 32], status: u8, mac: [u8; 32]) -> DeliveryStatusPayload {
+        DeliveryStatusPayload { content_id, status, mac }
+    }
+
+    /// The MAC domains are the ones the native recipient uses, so a receipt it
+    /// sends is accepted here rather than merely one we invent ourselves.
+    #[test]
+    fn the_two_domains_differ_and_match_the_native_ones() {
+        let key = [9u8; 32];
+        let id = [4u8; 32];
+        assert_eq!(delivered_mac(&key, &id), *blake3::keyed_hash(&key, &id).as_bytes());
+        let mut h = blake3::Hasher::new_keyed(&key);
+        h.update(b"veil/pnet/relayed-delivered/v1");
+        h.update(&id);
+        assert_eq!(relayed_mac(&key, &id), *h.finalize().as_bytes());
+        assert_ne!(delivered_mac(&key, &id), relayed_mac(&key, &id));
+    }
+
+    /// A receipt whose MAC does not prove the recipient must confirm nothing,
+    /// and must not consume the pending entry either.
+    #[test]
+    fn a_forged_or_mismatched_receipt_confirms_nothing() {
+        let id = [1u8; 32];
+        let key = [2u8; 32];
+        let mut direct = Direct::for_test(key);
+        direct.track_for_test(id, 100);
+        // Right content id, wrong MAC: an on-path relay's guess.
+        assert!(direct.confirm_status(&status(id, code::DELIVERED, [0u8; 32])).is_none());
+        // A status that is not a delivery is not a confirmation.
+        let good = delivered_mac(&key, &id);
+        assert!(direct.confirm_status(&status(id, code::QUEUED, good)).is_none());
+        assert!(direct.confirm_status(&status(id, code::ACCEPTED, good)).is_none());
+        // An unknown content id confirms nothing even with a valid-looking MAC.
+        let other = [7u8; 32];
+        assert!(direct.confirm_status(&status(other, code::DELIVERED, delivered_mac(&key, &other))).is_none());
+        // Still pending: none of the refusals above ate the entry.
+        assert_eq!(direct.unconfirmed_len(), 1);
+        // The genuine receipt does confirm, and consumes it exactly once.
+        assert_eq!(direct.confirm_status(&status(id, code::DELIVERED, good)), Some(id));
+        assert_eq!(direct.unconfirmed_len(), 0);
+        assert!(direct.confirm_status(&status(id, code::DELIVERED, good)).is_none());
+    }
+
+    /// A relayed receipt is accepted in its own domain and refused in the other.
+    #[test]
+    fn a_relayed_receipt_uses_its_own_domain() {
+        let id = [3u8; 32];
+        let key = [5u8; 32];
+        let mut direct = Direct::for_test(key);
+        direct.track_for_test(id, 100);
+        assert!(direct
+            .confirm_status(&status(id, code::RELAYED_DELIVERED, delivered_mac(&key, &id)))
+            .is_none());
+        assert_eq!(
+            direct.confirm_status(&status(id, code::RELAYED_DELIVERED, relayed_mac(&key, &id))),
+            Some(id)
+        );
+    }
+
+    /// Retransmission is offered for what is overdue, counts attempts, and can be
+    /// abandoned; nothing is offered before the wait has elapsed.
+    #[test]
+    fn overdue_retransmission_is_bounded_and_countable() {
+        let id = [6u8; 32];
+        let mut direct = Direct::for_test([8u8; 32]);
+        direct.track_for_test(id, 100);
+        assert!(direct.overdue(105, 10).is_empty());
+        assert_eq!(direct.overdue(110, 10), vec![id]);
+        assert_eq!(direct.retried(&id), Some(2));
+        assert_eq!(direct.retried(&id), Some(3));
+        assert!(direct.abandon(&id));
+        assert!(direct.overdue(200, 10).is_empty());
+        assert_eq!(direct.retried(&id), None);
     }
 }

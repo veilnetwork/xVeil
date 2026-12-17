@@ -138,8 +138,8 @@ fn decrypt(receiver: &Direct, sender: &Contact, packet: &[u8]) -> Option<Vec<u8>
 
 #[test]
 fn one_dialog_two_authenticated_device_chains_survive_restart() {
-    let (alice, a) = family(1, &[2]);
-    let (bob, b) = family(3, &[4, 5]);
+    let (alice, mut a) = family(1, &[2]);
+    let (bob, mut b) = family(3, &[4, 5]);
     let (node, devices) = bob.devices(NOW).unwrap();
     let local = alice.devices(NOW).unwrap();
     let key = ConversationKey {
@@ -151,7 +151,7 @@ fn one_dialog_two_authenticated_device_chains_survive_restart() {
     assert_eq!(frames.len(), 2);
     assert!(decrypt(&b[0], &alice, &frames[1]).is_none());
     let mut replies = vec![];
-    for (n, device) in b.iter().enumerate() {
+    for (n, device) in b.iter_mut().enumerate() {
         assert_eq!(decrypt(device, &alice, &frames[n]).unwrap(), b"hi");
         replies.push(
             device
@@ -161,7 +161,7 @@ fn one_dialog_two_authenticated_device_chains_survive_restart() {
         );
     }
     let saved = export_states(&a[0].store, key, devices).unwrap();
-    let (_, fresh) = family(1, &[2]);
+    let (_, mut fresh) = family(1, &[2]);
     import_states(&fresh[0].store, key, devices, &saved, NOW).unwrap();
     for n in [1, 0] {
         assert_eq!(decrypt(&fresh[0], &bob, &replies[n]).unwrap(), [n as u8]);
