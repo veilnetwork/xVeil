@@ -198,6 +198,20 @@ pub struct Credential {
 #[wasm_bindgen]
 impl Profile {
     pub fn delegate(&self, now: u64) -> Result<Credential, JsError> {
+        self.delegate_at_epoch(now, 0)
+    }
+
+    /// The key that seals this profile's epoch checkpoint. Derived from the profile
+    /// seed under its own domain, so a checkpoint from one profile cannot be
+    /// replayed into another and the page never sees the seed itself.
+    pub fn checkpoint_key(&self) -> Vec<u8> {
+        blake3::derive_key("xveil/browser/epoch-checkpoint/v1", self.seed.as_slice()).to_vec()
+    }
+
+    /// Delegate with the mailbox key of [epoch], the epoch a stored checkpoint
+    /// selects. Passing 0 is exactly `delegate`, so a profile with no checkpoint
+    /// behaves as it always did.
+    pub fn delegate_at_epoch(&self, now: u64, epoch: u64) -> Result<Credential, JsError> {
         if let Some(doc) = &self.linked {
             return self
                 .linked_credential(doc, now)
@@ -227,7 +241,8 @@ impl Profile {
             ephemeral_sig: vec![],
         };
         let direct = std::rc::Rc::new(std::cell::RefCell::new(
-            crate::delivery::Direct::new(&proof, &device).ok_or_else(|| JsError::new("key"))?,
+            crate::delivery::Direct::new_at_epoch(&proof, &device, epoch)
+                .ok_or_else(|| JsError::new("key"))?,
         ));
         Ok(Credential {
             issued: None,
@@ -341,6 +356,25 @@ impl Credential {
     }
     pub fn expires(&self) -> u64 {
         self.proof.key_valid_until_unix
+    }
+
+    /// The epoch this credential's mailbox key belongs to.
+    pub fn mailbox_epoch(&self) -> u64 {
+        self.direct.borrow().mailbox_epoch()
+    }
+
+    /// The mailbox encapsulation key a peer may seal to, for the current epoch.
+    pub fn mailbox_ek(&self) -> Vec<u8> {
+        self.direct.borrow().mlkem_ek()
+    }
+
+    /// Rotate the mailbox key to [epoch], keeping the outgoing one decrypt-capable
+    /// for [overlap_secs]. Returns false when the ring refuses — an epoch that does
+    /// not advance, or an overlap under the native floor — rather than softening it.
+    pub fn rotate_mailbox(&self, epoch: u64, overlap_secs: u64) -> bool {
+        self.direct
+            .borrow()
+            .rotate_mailbox(&self.device, epoch, overlap_secs)
     }
     pub fn identity_hex(&self) -> String {
         blake3::Hash::from(self.proof.node_id).to_hex().to_string()
@@ -608,6 +642,82 @@ mod mined_roundtrip_tests {
         assert!(unlock_profile("correct horse battery".into(), &record).is_some());
         // The two magics must stay distinct, or this regresses silently.
         assert_ne!(MINED, LINKED);
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_wiring_tests {
+    use super::*;
+    use crate::epoch_clock::{Checkpoint, PERIOD_SECS};
+    use veil_e2e::MLKEM_SEED_MIN_OVERLAP_SECS;
+
+    fn profile() -> Profile {
+        let record = create_profile("correct horse battery".into()).expect("seal");
+        unlock_profile("correct horse battery".into(), &record).expect("open")
+    }
+
+    /// A profile with no checkpoint must behave exactly as before: epoch 0 and the
+    /// same mailbox key. Otherwise this change would silently re-key everyone.
+    #[test]
+    fn no_checkpoint_means_epoch_zero_and_the_same_key() {
+        let p = profile();
+        let now = 1_700_000_000;
+        let plain = p.delegate(now).unwrap();
+        let explicit = p.delegate_at_epoch(now, 0).unwrap();
+        assert_eq!(plain.mailbox_epoch(), 0);
+        assert_eq!(plain.mailbox_ek(), explicit.mailbox_ek());
+    }
+
+    /// The checkpoint key is profile-specific: another profile must not be able to
+    /// open this one's checkpoint, so a stored record cannot be moved between them.
+    #[test]
+    fn the_checkpoint_key_is_profile_specific() {
+        let a = profile();
+        let b = profile();
+        assert_ne!(a.checkpoint_key(), b.checkpoint_key());
+        assert_eq!(a.checkpoint_key().len(), 32);
+        let key: [u8; 32] = a.checkpoint_key().try_into().unwrap();
+        let sealed = Checkpoint::first(0, 0, PERIOD_SECS).unwrap().seal(&key);
+        assert!(Checkpoint::open(&sealed, &key).is_some());
+        let other: [u8; 32] = b.checkpoint_key().try_into().unwrap();
+        assert!(Checkpoint::open(&sealed, &other).is_none());
+    }
+
+    /// The epoch a checkpoint selects is the epoch the credential's mailbox key is
+    /// derived for, and rotation on a live credential moves it forward.
+    #[test]
+    fn a_checkpoint_epoch_drives_the_credential_and_rotation() {
+        let p = profile();
+        let now = 1_700_000_000;
+        let key: [u8; 32] = p.checkpoint_key().try_into().unwrap();
+        let c = Checkpoint::first(0, 0, PERIOD_SECS)
+            .unwrap()
+            .advance(PERIOD_SECS * 2 + 7, PERIOD_SECS)
+            .unwrap();
+        let sealed = c.seal(&key);
+        let selected = Checkpoint::open(&sealed, &key).unwrap().epoch;
+        let cred = p.delegate_at_epoch(now, selected).unwrap();
+        assert_eq!(cred.mailbox_epoch(), selected);
+        let before = cred.mailbox_ek();
+        assert!(cred.rotate_mailbox(selected + 1, MLKEM_SEED_MIN_OVERLAP_SECS));
+        assert_eq!(cred.mailbox_epoch(), selected + 1);
+        assert_ne!(cred.mailbox_ek(), before);
+        // Neither standing still nor going backwards is allowed, and a short
+        // overlap is refused rather than clamped.
+        assert!(!cred.rotate_mailbox(selected + 1, MLKEM_SEED_MIN_OVERLAP_SECS));
+        assert!(!cred.rotate_mailbox(selected, MLKEM_SEED_MIN_OVERLAP_SECS));
+        assert!(!cred.rotate_mailbox(selected + 2, 60));
+        assert_eq!(cred.mailbox_epoch(), selected + 1);
+    }
+
+    /// A linked profile keeps the native identity's master, so the local epoch path
+    /// must not be reachable for it. Asserted on the field the guard reads rather
+    /// than on a method that does not exist here.
+    #[test]
+    fn an_unlinked_profile_is_the_one_the_epoch_path_serves() {
+        let p = profile();
+        assert!(p.linked.is_none());
+        assert!(p.delegate_at_epoch(1_700_000_000, 3).is_ok());
     }
 }
 
