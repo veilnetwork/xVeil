@@ -96,4 +96,42 @@ test("a verified reference row makes the group gate decide, and the ask opens th
   const lines = JSON.parse(a.chat.snapshot()).lines;
   assert.equal(lines.length, 1);
   assert.equal(lines[0].manifest.id, M.id);
+
+  // And the GROUP case must finish, not merely be admitted. Drive the holder's answers
+  // back through the app's own receive and pump until the transfer settles, then read
+  // the bytes the way the person would. Without this the group leg would stop at
+  // admission while only the direct-message case had ever assembled anything.
+  assert.equal(a.chat.action("01".repeat(32), "fetch", lines[0].i), true);
+  assert.equal(a.chat.active(), true);
+  const serve = (f) => {
+    if (f.t !== 15) return [];
+    const req = JSON.parse(f.b);
+    const p = Number(Object.keys(req.bm)[0]);
+    const raw = Uint8Array.from(atob(req.bm[p]), (ch) => ch.charCodeAt(0));
+    const n = Math.ceil(Math.min(PS, PAYLOAD.length - p * PS) / CB);
+    const out = [];
+    for (let c = 0; c < n; c++) {
+      if (!(raw[c >> 3] & (1 << (c & 7)))) continue;
+      const off = p * PS + c * CB;
+      const slice = PAYLOAD.subarray(off, Math.min(off + CB, PAYLOAD.length));
+      out.push({
+        t: 16,
+        v: 2,
+        b: JSON.stringify({ cid: M.id, p, c, n, d: btoa(String.fromCharCode(...slice)) }),
+      });
+    }
+    return out;
+  };
+  for (let i = 0; i < 800 && a.chat.active(); i++) {
+    for (const f of a.written.splice(0)) {
+      for (const answer of serve(f)) a.chat.receive(frame(answer));
+    }
+    await a.chat.pump();
+  }
+  assert.equal(a.chat.active(), false, "the group transfer must finish through the app");
+  const after = JSON.parse(a.chat.snapshot()).lines[0];
+  assert.ok(after.slot, "the app must stage the assembled group bytes");
+  const saved = await a.chat.save(after.i);
+  assert.ok(saved, "the person must be able to save what arrived");
+  assert.deepEqual(new Uint8Array(saved.bytes), PAYLOAD);
 });
