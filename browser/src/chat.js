@@ -220,10 +220,14 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const raw=new Uint8Array(12);
       crypto.getRandomValues(raw);
       const nonce=[...raw].map(b=>b.toString(16).padStart(2,"0")).join("");
+      // ONE timestamp for the whole ask. Reading Date.now() separately for the signed
+      // bytes and for the body would sign a different ts than the one sent, and the
+      // holder verifies the signature over the body it receives.
+      const ts=Date.now();
       let canonical;
       try {
         canonical=await signer.requestBytes(
-          where.gid,cid,requester,nonce,BigInt(Date.now()),
+          where.gid,cid,requester,nonce,BigInt(ts),
           where.channel,BigInt(where.epoch),pk,
         );
       } catch { return false; }
@@ -233,7 +237,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         cid,
         requester,
         nonce,
-        tsMs:BigInt(Date.now()),
+        tsMs:BigInt(ts),
         channelId:where.channel,
         channelEpoch:BigInt(where.epoch),
         pubKey:pk,
@@ -244,7 +248,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         holder:peer,
         scope:pullScope,
         write,
-        now:Date.now(),
+        now:ts,
       });
     },
     async present() {

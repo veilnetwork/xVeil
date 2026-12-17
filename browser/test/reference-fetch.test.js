@@ -53,6 +53,25 @@ test("a refused signature sends nothing", async () => {
   assert.equal(frames.length, 0);
 });
 
+test("the ask signs the same timestamp it sends", async () => {
+  // The signed bytes and the body must carry ONE ts. Reading Date.now() twice would
+  // sign a different ts than the holder receives, and its verify is over the body.
+  const src = readFileSync(new URL("../src/chat.js", import.meta.url), "utf8");
+  const body = src.slice(src.indexOf("async fetchReference(cid)"), src.indexOf("async present()"));
+  assert.ok(body.length > 0, "fetchReference is present");
+  // Count clock readings in CODE, not in the comment that explains the rule.
+  const code = body.replace(/\/\/[^\n]*/g, "");
+  assert.equal(
+    (code.match(/Date\.now\(\)/g) ?? []).length,
+    1,
+    "exactly one clock reading may feed the ask",
+  );
+  assert.match(body, /const ts=Date\.now\(\)/);
+  assert.match(body, /BigInt\(ts\)/);
+  assert.match(body, /tsMs:BigInt\(ts\)/);
+  assert.match(body, /now:ts/);
+});
+
 test("the wiring takes its scope from the verified row and opens it before sending", () => {
   // Pin the WIRING: a unit test of requestGroupContent alone would pass with the
   // conversation left unwired, which is how earlier increments went wrong.
