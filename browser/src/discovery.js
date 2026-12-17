@@ -70,6 +70,38 @@ export function valid(e, d, now = Math.floor(Date.now() / 1000), pin = "") {
   }
 }
 
+// The newest record seen per signing node, kept across queries in this document.
+//
+// `newest` already refuses an older record WITHIN one batch, and the caller merges
+// its cache into the batch - but that cache is a Map that dies with the worker, and
+// the unpinned one lives in sessionStorage. A relay that replays an older record
+// after the cache is gone therefore faces nothing to compare against. This floor
+// closes that: once a newer record has been seen for a node, an older one is refused
+// even in a later query.
+//
+// It is a floor on created_at, not a claim about truth: a record must still pass
+// `valid`, including the transport signature and the pin. Bounded so a long session
+// cannot grow it without limit.
+const seenFloor = new Map();
+const SEEN_FLOOR_MAX = 256;
+
+function floorFor(node) {
+  return seenFloor.get(node) ?? -Infinity;
+}
+
+function raiseFloor(node, createdAt) {
+  if (createdAt <= floorFor(node)) return;
+  if (seenFloor.size >= SEEN_FLOOR_MAX && !seenFloor.has(node)) {
+    seenFloor.delete(seenFloor.keys().next().value);
+  }
+  seenFloor.set(node, createdAt);
+}
+
+// Exported for tests: forget the floors, so a case starts from a clean slate.
+export function resetSeenFloors() {
+  seenFloor.clear();
+}
+
 export function newest(events, d, pin = "") {
   const authors = new Map();
   for (const e of events) {
@@ -77,12 +109,16 @@ export function newest(events, d, pin = "") {
     // The Nostr author rotates by epoch. Group authenticated endpoints by
     // the key that signed the address, even when relays rewrap the event.
     const node = e.tags[2] ? "veil:" + e.tags[2][1] : "nostr:" + e.pubkey;
+    // A record older than one already seen for this node is a replay, even if it
+    // arrives in a later query with the cache gone.
+    if (e.created_at < floorFor(node)) continue;
     const previous = authors.get(node);
     if (!previous || previous.created_at < e.created_at ||
         (previous.created_at === e.created_at && previous.id > e.id)) {
       authors.set(node, e);
     }
   }
+  for (const [node, e] of authors) raiseFloor(node, e.created_at);
   return [...authors.values()]
     .sort((a, b) => b.created_at - a.created_at)
     .slice(0, 16);

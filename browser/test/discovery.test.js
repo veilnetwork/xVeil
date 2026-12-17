@@ -152,14 +152,36 @@ test("failed DNS checks withdraw a previously reachable tunnel and stop its chil
 });
 
 import { signedEndpoint } from "./rotation.js";
-import { newest } from "../src/discovery.js";
+import { newest, resetSeenFloors } from "../src/discovery.js";
 test("rotating Nostr authors cannot reintroduce a superseded Veil address", () => {
+  // Each assertion is its own scenario: the cross-query floor deliberately remembers
+  // what was seen, so a case that means to start fresh must say so.
+  resetSeenFloors();
   const now = Math.floor(Date.now()/1000);
   const old = signedEndpoint("original", 1, now - 60);
   const rotated = signedEndpoint("replacement", 2, now);
   const replay = signedEndpoint("original", 3, now - 60);
   const d = old.tags[0][1];
   assert.deepEqual(newest([old, rotated, replay], d), [rotated]);
+  resetSeenFloors();
   assert.deepEqual(newest([rotated, old, replay], d), [rotated]);
+  resetSeenFloors();
   assert.deepEqual(newest([old, {...rotated,content:old.content}], d), [old]);
+});
+
+test("a replay in a LATER query is refused even with the cache gone", () => {
+  resetSeenFloors();
+  const now = Math.floor(Date.now()/1000);
+  const fresh = signedEndpoint("replacement", 2, now);
+  const stale = signedEndpoint("original", 1, now - 60);
+  const d = fresh.tags[0][1];
+  // First query sees the newer record.
+  assert.deepEqual(newest([fresh], d), [fresh]);
+  // A later query offering only the older one must not resurrect it: the floor
+  // survives the batch, which is what the caller's cache could not guarantee.
+  assert.deepEqual(newest([stale], d), []);
+  // A genuinely newer record still gets through.
+  const newer = signedEndpoint("third", 4, now + 1);
+  assert.deepEqual(newest([newer], d), [newer]);
+  resetSeenFloors();
 });
