@@ -294,6 +294,17 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             // this reader cannot fetch (there is no media path for spaces), so it
             // is refused rather than shown as a row with nothing behind it.
             //
+            // NOT DEMONSTRATED ON THE WIRE, and the reason is now known: the native
+            // encoder writes an attachment-bearing channel row as v=2 with the
+            // reference spelling 'media', while its decoder REFUSES v=2 carrying the
+            // legacy 'att' (group_message.dart:156-173). An inline-only MediaObject
+            // has no contentId, so it encodes as v=2 + 'att' and the native decoder
+            // rejects it. A stand stage that attached bytes to a channel row broke
+            // the whole channel read for exactly this reason. So this branch admits
+            // a shape the native producer may not validly emit; it is harmless but
+            // unproven, and is kept only because removing it would also remove the
+            // bounds below should the encoding be fixed.
+            //
             // Bounded here as well as by the row limit: 128 KiB decoded, matching
             // the direct-message file ceiling, and the base64 must decode to what
             // it claims. A hostile row must not be able to make this allocate on
