@@ -93,13 +93,23 @@ export function spaceRoot(m,peer,authorized) {
 
 // Verify the complete owner-authored log through the same deterministic fold
 // as xVeil. Do not silently drop unsupported signers or incomplete entries.
-export function signedChannels(m,c,authorized) {
+// With no `viewer` this answers "which channels exist", as it always did.
+// With a `viewer` it answers "which may THIS member see", so a role change or a
+// removal changes the answer. The id is passed through as given: the shared policy
+// refuses a malformed one rather than falling back to the unfiltered list.
+export function signedChannels(m,c,authorized,viewer) {
   if(!Array.isArray(c) || !c.length || c.length>64 || !globalThis.xveilFold) return;
   try {
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>
       pk.length===32 && sig.length===64 && authorized(m.owner,pk) &&
       ed25519.verify(sig,msg,pk,{zip215:false});
-    const result=globalThis.xveilFold(JSON.stringify({m,c}));
+    const data=JSON.stringify({m,c});
+    // The viewer-aware form is a SEPARATE export: an optional Dart parameter does
+    // not survive toJS, so passing a second argument to xveilFold was silently
+    // dropped and every viewer got the unfiltered list.
+    const result=viewer===undefined
+      ? globalThis.xveilFold(data)
+      : (globalThis.xveilFoldFor && globalThis.xveilFoldFor(data,String(viewer)));
     if(result) return JSON.parse(result);
   } catch { return; }
   finally { delete globalThis.xveilVerifyEntry; }

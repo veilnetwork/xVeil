@@ -40,6 +40,14 @@ part 'cloud.dart';
 @JS('xveilFold')
 external set fold(JSFunction value);
 
+/// The viewer-aware form. A SEPARATE export with two required arguments: an
+/// optional Dart parameter does not survive `toJS`, so a second JS argument was
+/// silently dropped and every viewer got the unfiltered list. Measured before
+/// this split: a removed member still saw the channel, and a malformed id was
+/// accepted.
+@JS('xveilFoldFor')
+external set foldFor(JSFunction value);
+
 @JS('xveilVerifyEntry')
 external JSBoolean verify(
   JSUint8Array pk,
@@ -75,13 +83,42 @@ GroupState? verified(Map bundle) {
   return result.state;
 }
 
-JSString evaluate(JSString data) {
+/// The channels a caller may see.
+///
+/// This form answers "which channels exist" and is kept unchanged for existing
+/// callers. It is deliberately viewer-independent.
+JSString evaluate(JSString data) => _channels(data, null);
+
+/// The channels THIS member may see, so a role change or a removal changes the
+/// answer. The viewer must be a current member and must hold `view` on the
+/// channel. A malformed id is refused rather than treated as "no viewer": falling
+/// back to the unfiltered list would hand a caller everything because it typo'd.
+JSString evaluateFor(JSString data, JSString viewer) {
+  final hex = viewer.toDart;
+  if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(hex)) return ''.toJS;
+  return _channels(data, hex);
+}
+
+JSString _channels(JSString data, String? viewer) {
   try {
     final state = verified(jsonDecode(data.toDart) as Map);
     if (state == null) return ''.toJS;
+    NodeId? who;
+    if (viewer != null) {
+      who = NodeId.fromHex(viewer);
+      if (!state.isMember(who)) return ''.toJS;
+    }
+    final acl = who == null ? null : SpaceAcl(state);
     return jsonEncode([
       for (final channel in state.channels.values)
-        if (!channel.archived && channel.access == SpaceChannelAccess.space)
+        if (!channel.archived &&
+            channel.access == SpaceChannelAccess.space &&
+            (acl == null ||
+                acl.allows(
+                  who!,
+                  SpacePermission.view,
+                  channelId: channel.channelId,
+                )))
           {'id': channel.channelId.hex, 'name': channel.name},
     ]).toJS;
   } catch (_) {
@@ -367,4 +404,5 @@ void main() {
   read = ((JSString data, JSFunction open) => preview(data, open).toJS).toJS;
   cloud = ((JSString data, JSFunction open) => note(data, open).toJS).toJS;
   fold = evaluate.toJS;
+  foldFor = evaluateFor.toJS;
 }
