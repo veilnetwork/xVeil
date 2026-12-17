@@ -1,0 +1,152 @@
+// Mint a reading bundle with the SHIPPED constructors, so structural validity is
+// guaranteed by construction rather than by guessing the version gates.
+//
+// The earlier attempt wrote the JSON by hand and was refused even at baseline; this
+// builds ControlEntry / SpaceManifest / SpaceChannel objects and takes toJson(), the
+// same path group_service.dart:10020-10090 uses.
+//
+// Emits {m, c, ke, me, open} on stdout. `open` is the epoch key payload the reader's
+// open(blob) callback returns.
+//
+// ignore_for_file: avoid_relative_lib_imports
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:cryptography/dart.dart';
+
+import '../../lib/core/ids.dart';
+import '../../lib/domain/group.dart';
+import '../../lib/domain/group_epoch.dart';
+import '../../lib/domain/space_access.dart';
+import '../../lib/domain/space_channel.dart';
+
+NodeId id(int byte) => NodeId.fromHex(
+  List.filled(32, byte).map((v) => v.toRadixString(16).padLeft(2, '0')).join(),
+);
+
+Future<void> main(List<String> args) async {
+  final extraOp = args.isEmpty ? 'setRole' : args.first;
+  final seed = Uint8List.fromList(List.filled(32, 7));
+  final algo = DartEd25519();
+  final pair = await algo.newKeyPairFromSeed(seed);
+  final pub = Uint8List.fromList((await pair.extractPublicKey()).bytes);
+  Future<Uint8List> sigOf(List<int> b) async =>
+      Uint8List.fromList((await algo.sign(b, keyPair: pair)).bytes);
+
+  final owner = id(1);
+  final gid = id(2);
+  final me = id(3);
+  const createdAtMs = 1700000000000;
+  final key = Uint8List.fromList(List.generate(32, (i) => i));
+
+  final unsigned = SpaceManifest.space(
+    spaceId: gid,
+    owner: owner,
+    genesisPubKey: pub,
+    name: 'Community',
+    createdAtMs: createdAtMs,
+    visibility: SpaceVisibility.private,
+  );
+  final manifest = unsigned.withSignature(await sigOf(unsigned.canonicalBytes()));
+  if (!manifest.isSpace) {
+    stderr.writeln('manifest not a valid space');
+    exit(2);
+  }
+
+  final channel = SpaceChannel(
+    spaceId: gid,
+    channelId: defaultSpaceChannelId(gid),
+    kind: SpaceChannelKind.text,
+    name: 'general',
+    description: '',
+    position: 0,
+    isDefault: true,
+    archived: false,
+    history: SpaceChannelHistory.fromJoin,
+    createdBy: owner,
+    createdAtMs: createdAtMs,
+  );
+
+  final commitment = groupEpochKeyCommitment(groupId: gid, epoch: 1, key: key);
+  final sealSet = buildGroupEpochSealSet(
+    groupId: gid,
+    epoch: 1,
+    keyCommitment: commitment,
+    // Seal to every member, as the native producer does: a set that omits a member
+    // is not a rotation the fold will accept.
+    entries: [
+      (recipient: owner, sealed: Uint8List.fromList([8, 8, 8])),
+      (recipient: me, sealed: Uint8List.fromList([9, 9, 9])),
+    ],
+  );
+
+  final entries = <ControlEntry>[];
+  Future<void> push(
+    ControlOp op, {
+    NodeId? target,
+    GroupRole? role,
+    SpaceChannel? ch,
+    GroupEpochDescriptor? ek,
+  }) async {
+    final prev = entries.isEmpty ? '' : controlEntryHash(entries.last);
+    final unsignedRow = ControlEntry(
+      version: 2,
+      groupId: gid,
+      author: owner,
+      seq: entries.length,
+      prevHash: prev,
+      op: op,
+      target: target,
+      role: role,
+      policyVersion: 0,
+      createdAtMs: createdAtMs + entries.length,
+      signature: Uint8List(0),
+      channel: ch,
+      epochDescriptor: ek,
+    );
+    if (!unsignedRow.isStructurallyValid) {
+      stderr.writeln('row ${op.name} not structurally valid');
+      exit(3);
+    }
+    entries.add(
+      ControlEntry(
+        version: 2,
+        groupId: gid,
+        author: owner,
+        seq: unsignedRow.seq,
+        prevHash: prev,
+        op: op,
+        target: target,
+        role: role,
+        policyVersion: 0,
+        createdAtMs: unsignedRow.createdAtMs,
+        signature: await sigOf(unsignedRow.canonicalBytes()),
+        authorPubKey: pub,
+        channel: ch,
+        epochDescriptor: ek,
+      ),
+    );
+  }
+
+  await push(ControlOp.createChannel, ch: channel);
+  await push(ControlOp.addMember, target: me, role: GroupRole.admin);
+  if (extraOp == 'setRole') {
+    await push(ControlOp.setRole, target: me, role: GroupRole.member);
+  } else if (extraOp == 'removeMember') {
+    await push(ControlOp.removeMember, target: me);
+  }
+  await push(ControlOp.rotateEpoch, ek: sealSet.descriptor);
+
+  stdout.writeln(
+    jsonEncode({
+      'm': manifest.toJson(),
+      'c': [for (final e in entries) e.toJson()],
+      'ke': sealSet.envelopeFor(me)!.toJson(),
+      'me': me.hex,
+      'open': base64.encode(
+        encodeGroupEpochKeyPayload(groupId: gid, epoch: 1, key: key),
+      ),
+    }),
+  );
+}

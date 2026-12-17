@@ -1,0 +1,66 @@
+// Exercise the channel READING path with a bundle minted by the SHIPPED constructors.
+// The earlier hand-written JSON was refused even at baseline; building ControlEntry
+// objects and taking toJson() makes structural validity hold by construction.
+//
+// Pins the change under test: a log containing setRole is read, while an operation
+// that clears the epoch grant is still refused.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { compile } from "../build/web/protocol/space.mjs";
+import { ed25519 } from "@noble/curves/ed25519.js";
+
+const app = await compile(readFileSync(new URL("../build/web/protocol/space.wasm", import.meta.url)));
+(await app.instantiate({})).invokeMain();
+
+const root = new URL("..", import.meta.url).pathname;
+function mint(op) {
+  const out = execFileSync("dart", ["run", "tool/mint_read_bundle.dart", op], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, TMPDIR: "/private/tmp" },
+  });
+  const line = out.split("\n").find((l) => l.startsWith("{"));
+  assert.ok(line, "minter produced a bundle for " + op);
+  return JSON.parse(line);
+}
+
+async function read(op) {
+  const b = mint(op);
+  const ownerPk = new Uint8Array(Buffer.from(b.m.gpk, "base64"));
+  const payload = new Uint8Array(Buffer.from(b.open, "base64"));
+  globalThis.xveilVerifyEntry = (pk, msg, sig) =>
+    pk.length === 32 && sig.length === 64 &&
+    Buffer.from(pk).equals(Buffer.from(ownerPk)) &&
+    ed25519.verify(sig, msg, pk, { zip215: false });
+  globalThis.xveilVerifyOwn = () => false;
+  globalThis.xveilVerifyMember = () => false;
+  globalThis.xveilSignRow = (bytes) => bytes;
+  try {
+    return await globalThis.xveilRead(
+      JSON.stringify({ m: b.m, c: b.c, g: [], ke: b.ke, me: b.me, own: [], pk: b.m.gpk }),
+      () => payload,
+    );
+  } finally {
+    delete globalThis.xveilVerifyEntry;
+    delete globalThis.xveilVerifyOwn;
+    delete globalThis.xveilVerifyMember;
+    delete globalThis.xveilSignRow;
+  }
+}
+
+test("a plain log is read, so the harness itself is sound", async () => {
+  const out = await read("none");
+  assert.ok(out, "baseline reading must work before anything else is claimed");
+});
+
+test("a log containing setRole is read, not refused", async () => {
+  const out = await read("setRole");
+  assert.ok(out, "one role change must not hide the whole channel");
+});
+
+test("an operation that clears the epoch grant is still refused", async () => {
+  const out = await read("removeMember");
+  assert.ok(!out, "removeMember must stay refused by the reader");
+});
