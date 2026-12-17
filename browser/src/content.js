@@ -86,7 +86,13 @@ function* requested(m, req) {
   }
 }
 
-export function content(lines, history, write, append, show, notify) {
+// `admit` is optional and applies only to an UNSOLICITED manifest (t=14 with no
+// existing line). Omitting it preserves the current behaviour exactly. A caller that
+// knows group context supplies it so a group answer is admitted only inside a pull
+// scope it opened itself - the native receiver checks _groupPullSourceAllowed(peer, cid)
+// before parsing the manifest (messaging_content_receive.dart:220-240). Without such a
+// predicate an unsolicited manifest from anyone would still be appended.
+export function content(lines, history, write, append, show, notify, admit) {
   let download,
     upload,
     cache,
@@ -192,6 +198,7 @@ export function content(lines, history, write, append, show, notify) {
       if (!m) return false;
       const old = lines.find((l) => l.i === m.mid);
       if (old && (old.mine || old.manifest?.id !== m.id)) return false;
+      if (!old && admit && !admit(m)) return false;
       if (!old)
         append({
           i: m.mid,
