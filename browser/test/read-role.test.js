@@ -62,5 +62,5 @@ test("a log containing setRole is read, not refused", async () => {
 
 test("an operation that clears the epoch grant is still refused", async () => {
   const out = await read("removeMember");
-  assert.ok(!out, "removeMember must stay refused by the reader");
+  assert.ok(!out, "the withdrawn member must not read");
 });

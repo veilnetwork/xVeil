@@ -167,18 +167,19 @@ Future<JSString> preview(JSString data, JSFunction open) async {
     // the epoch key. Checked in the native grant tracker, not assumed: a grant is
     // established by addMember/unmute and cleared by mute/removeMember/ban/leave,
     // while `setRole` falls through with no effect on it
-    // (group_service.dart:15740-15773 and 15824). So a demotion leaves the
-    // entitlement to the epoch already delivered untouched.
+    // (group_service.dart:15740-15773 and 15824).
     //
     // Correcting an earlier wording here: a demotion does NOT change
     // `publishMessages`. That permission is role-independent
-    // (group_policy.dart:404-410 denies it only for mute or moderation); role rank
-    // gates `managePosts`/`manageMembers`. The load-bearing fact is the untouched
-    // grant, not a publish restriction.
+    // (group_policy.dart:404-410); role rank gates `managePosts`/`manageMembers`.
     //
-    // The operations that DO clear the grant stay refused. Admitting one into a
-    // path that also decrypts rows would need the grant handling that goes with
-    // it; without that a withdrawn member could keep reading.
+    // The grant-CLEARING operations stay refused. An attempt to admit
+    // `removeMember` was made and could not be demonstrated: the property that
+    // matters is that the REMAINING members still read after a withdrawal, and the
+    // minted log for that case was rejected by the fold before the reader saw it.
+    // Adding a member appears to require re-sealing the epoch to the larger roster,
+    // which the minter does not model. Without a log that reaches the reader there
+    // is no evidence, so the list is left as it was rather than widened on a guess.
     if (sealed.recipient.hex != bundle['me'] ||
         !state.isMember(sealed.recipient) ||
         entries.any(
