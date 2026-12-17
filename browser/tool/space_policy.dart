@@ -167,9 +167,14 @@ Future<JSString> preview(JSString data, JSFunction open) async {
     // the epoch key. Checked in the native grant tracker, not assumed: a grant is
     // established by addMember/unmute and cleared by mute/removeMember/ban/leave,
     // while `setRole` falls through with no effect on it
-    // (group_service.dart:15740-15773 and 15824). So a demotion changes what a
-    // member may PUBLISH — which SpaceAcl decides per row below — without
-    // touching their entitlement to the epoch already delivered to them.
+    // (group_service.dart:15740-15773 and 15824). So a demotion leaves the
+    // entitlement to the epoch already delivered untouched.
+    //
+    // Correcting an earlier wording here: a demotion does NOT change
+    // `publishMessages`. That permission is role-independent
+    // (group_policy.dart:404-410 denies it only for mute or moderation); role rank
+    // gates `managePosts`/`manageMembers`. The load-bearing fact is the untouched
+    // grant, not a publish restriction.
     //
     // The operations that DO clear the grant stay refused. Admitting one into a
     // path that also decrypts rows would need the grant handling that goes with
