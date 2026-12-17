@@ -587,17 +587,43 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db) => {
 };
 
 // No key handles survive this local round-trip check.
-globalThis.profileCheck = (create, password) =>
+//
+// Creating an identity mines its proof-of-work, and that is slow here by
+// construction: the shipped miner is compiled out for wasm and drives
+// std::thread, so this runs in ONE thread inside the profile worker. Measured
+// in real Chrome: 64 798 candidates/s against 128 970 native, so the production
+// target of 24 bits means ~259 s on average and a p99 near 20 minutes. The
+// caller is told this before it starts (powEstimate) and gets progress while it
+// runs, instead of a frozen page and a 30 s timeout that would kill it.
+globalThis.powEstimate = () => {
+  const rate = 64798; // measured, see browser/protocol/src/pow.rs
+  return import("./protocol/veil.js").then(async (m) => {
+    await m.default();
+    const bits = m.pow_target();
+    const mean = Math.pow(2, bits) / rate;
+    return { bits, meanSeconds: Math.round(mean), p99Seconds: Math.round(-mean * Math.log(0.01)) };
+  });
+};
+
+globalThis.profileCheck = (create, password, onProgress) =>
   new Promise((resolve) => {
     const worker = new Worker("./profile-worker.js", { type: "module" });
-    const timer = setTimeout(() => finish("storage"), 30000);
+    // Mining is bounded by the person, not by a wall clock: a short timeout
+    // would abort a creation that is merely slow, which is the normal case.
+    const timer = create ? null : setTimeout(() => finish("storage"), 30000);
     function finish(result) {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       worker.terminate();
       resolve(result);
     }
     worker.onerror = () => finish("storage");
-    worker.onmessage = ({ data }) => finish(data);
+    worker.onmessage = ({ data }) => {
+      if (data && typeof data === "object" && data.pow) {
+        if (onProgress) onProgress(data);
+        return;
+      }
+      finish(data);
+    };
     worker.postMessage({ create, password });
   });
 

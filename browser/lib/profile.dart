@@ -3,7 +3,14 @@ import 'dart:js_interop';
 import 'package:flutter/material.dart';
 
 @JS('profileCheck')
-external JSPromise<JSString> _check(JSBoolean create, JSString password);
+external JSPromise<JSString> _check(
+  JSBoolean create,
+  JSString password,
+  JSFunction onProgress,
+);
+
+@JS('powEstimate')
+external JSPromise<JSObject> _estimate();
 
 class LocalProfile extends StatefulWidget {
   const LocalProfile({super.key, required this.onLogin});
@@ -19,6 +26,43 @@ class _LocalProfileState extends State<LocalProfile> {
   bool get create => mode == 1;
   bool busy = false;
   String? status;
+
+  /// What creating a key costs here, read from the module rather than copied.
+  int? targetBits;
+  int? meanSeconds;
+  int? p99Seconds;
+
+  /// Live progress while the single-threaded search runs.
+  int? tried;
+  int? bestBits;
+  int? elapsed;
+
+  @override
+  void initState() {
+    super.initState();
+    _readEstimate();
+  }
+
+  Future<void> _readEstimate() async {
+    try {
+      final e = (await _estimate().toDart).dartify() as Map;
+      if (!mounted) return;
+      setState(() {
+        targetBits = (e['bits'] as num).toInt();
+        meanSeconds = (e['meanSeconds'] as num).toInt();
+        p99Seconds = (e['p99Seconds'] as num).toInt();
+      });
+    } catch (_) {
+      // Without the module the warning below still says it is slow and single
+      // threaded; only the numbers are missing.
+    }
+  }
+
+  String _minutes(int seconds) {
+    if (seconds < 90) return '$seconds с';
+    final m = (seconds / 60).round();
+    return '$m мин';
+  }
 
   @override
   void dispose() {
@@ -39,11 +83,23 @@ class _LocalProfileState extends State<LocalProfile> {
     setState(() {
       busy = true;
       status = null;
+      tried = null;
+      bestBits = null;
+      elapsed = null;
     });
     try {
       final result = (await _check(
         create.toJS,
         password.text.toJS,
+        ((JSObject progress) {
+          final p = progress.dartify() as Map;
+          if (!mounted) return;
+          setState(() {
+            tried = (p['tried'] as num).toInt();
+            bestBits = (p['bestBits'] as num).toInt();
+            elapsed = (p['seconds'] as num).toInt();
+          });
+        }).toJS,
       ).toDart).toDart;
       if (!mounted) return;
       status = switch (result) {
@@ -105,6 +161,36 @@ class _LocalProfileState extends State<LocalProfile> {
             obscureText: true,
             enabled: !busy,
             decoration: const InputDecoration(labelText: 'Повторите пароль'),
+          ),
+        // Said before the person commits, not after a frozen page. The search is
+        // single threaded because the shipped miner is compiled out for wasm and
+        // drives std::thread; the numbers come from the module and a measurement
+        // in real Chrome, not from a guess.
+        if (create)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(
+              targetBits == null
+                  ? 'Создание ключа выполняет доказательство работы в одном потоке '
+                        'и займёт минуты. Вкладка останется отзывчивой; ход поиска '
+                        'виден ниже.'
+                  : 'Создание ключа выполняет доказательство работы ($targetBits бит) '
+                        'в одном потоке: в среднем ${_minutes(meanSeconds!)}, '
+                        'в худшем случае до ${_minutes(p99Seconds!)}. Это ограничение '
+                        'браузера, а не сети. Вкладка останется отзывчивой, ход поиска '
+                        'виден ниже; закрыть страницу — значит начать заново.',
+              style: TextStyle(
+                color: Theme.of(context).colorScheme.tertiary,
+              ),
+            ),
+          ),
+        if (create && busy && tried != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(
+              'Проверено $tried вариантов, лучше $bestBits из $targetBits бит, '
+              'прошло ${_minutes(elapsed!)}.',
+            ),
           ),
         const SizedBox(height: 12),
         if (!create)

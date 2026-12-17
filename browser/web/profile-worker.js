@@ -1,4 +1,37 @@
-import init, { Pairing, create_profile, unlock_profile } from "./protocol/veil.js";
+import init, { Pairing, Miner, create_profile, create_profile_for_seed, pow_target, unlock_profile } from "./protocol/veil.js";
+
+// Creating an identity mines proof-of-work over its master key first, in ONE
+// thread and in bounded chunks: the shipped miner is compiled out for wasm and
+// drives std::thread. Measured in real Chrome, 64 798 candidates/s, so the
+// production target of 24 bits averages ~259 s. The person is warned before this
+// starts (powEstimate) and sees progress while it runs; the seed is generated
+// here and only the sealed record leaves this function.
+async function createMined(password) {
+  const seed = crypto.getRandomValues(new Uint8Array(32));
+  const miner = Miner.for_seed(seed, pow_target());
+  const started = performance.now();
+  try {
+    while (!miner.found()) {
+      miner.step(20000);
+      postMessage({
+        pow: true,
+        tried: miner.tried(),
+        bestBits: miner.best_bits(),
+        target: miner.target(),
+        seconds: Math.round((performance.now() - started) / 1000),
+      });
+      // Yield so the worker stays responsive and the page keeps painting.
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const nonce = miner.nonce();
+    const record = create_profile_for_seed(password, seed, nonce);
+    if (!(record instanceof Uint8Array)) throw Error("seal");
+    return record;
+  } finally {
+    miner.free();
+    seed.fill(0);
+  }
+}
 
 function database() {
   return new Promise((resolve, reject) => {
@@ -42,11 +75,11 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair } }) =>
     }
     if (create && old !== undefined) return postMessage("exists");
     if (!create && old === undefined) return postMessage("missing");
-    const record = create ? create_profile(password) : old;
+    const record = create ? await createMined(password) : old;
     if (!(record instanceof Uint8Array) || record.length > 16476)
-      return postMessage("invalid");
+      return postMessage("invalid:record");
     profile = unlock_profile(password, record);
-    if (!profile) return postMessage("invalid");
+    if (!profile) return postMessage("invalid:unlock");
     const id = Array.from(profile.id(), (b) =>
       b.toString(16).padStart(2, "0"),
     ).join("");

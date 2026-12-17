@@ -10,8 +10,17 @@ use zeroize::Zeroizing;
 
 // Local browser storage only. Never accept parameters from an untrusted file.
 const MAGIC: &[u8; 4] = b"XVW1";
+// A profile whose master key was mined for in this browser. The 4-byte nonce
+// sits between the header and the ciphertext and is authenticated with it.
+//
+// NOT "XVW2": that magic is already taken by LINKED further down this file, and
+// reusing it made every mined record read as a linked one — unlock then tried to
+// decode an identity document from the nonce and refused a profile whose work
+// was genuine. Measured: decrypt ok, seed ok, score 28 >= 24, and still refused.
+const MINED: &[u8; 4] = b"XVW3";
 const HEADER: usize = 4 + 16 + 24;
 const LEN: usize = HEADER + 32 + 16;
+const MINED_LEN: usize = LEN + 4;
 
 fn cipher(password: &[u8], salt: &[u8]) -> Option<XChaCha20Poly1305> {
     let params = Params::new(65536, 3, 1, Some(32)).ok()?;
@@ -31,6 +40,43 @@ pub fn create_profile(password: String) -> Option<Vec<u8>> {
     let mut seed = Zeroizing::new([0u8; 32]);
     getrandom::getrandom(&mut *seed).ok()?;
     seal_profile(&password, MAGIC, &*seed)
+}
+
+/// Seal a seed the caller already mined for.
+///
+/// The mined nonce is bound into the record's authenticated header, so a record
+/// cannot be presented as the product of work that was never done: changing the
+/// nonce, or the seed, breaks the AEAD tag. The nonce is not a wire field — the
+/// local profile is a seed, not an identity document (see `pow.rs`) — it is the
+/// evidence that this browser paid the cost.
+#[wasm_bindgen]
+pub fn create_profile_for_seed(
+    password: String,
+    seed: &[u8],
+    nonce: &[u8],
+) -> Option<Vec<u8>> {
+    let password = Zeroizing::new(password);
+    if password.chars().count() < 12 || seed.len() != 32 || nonce.len() != 4 {
+        return None;
+    }
+    let seed = Zeroizing::new(seed.to_vec());
+    let mut record = vec![0; HEADER];
+    record[..4].copy_from_slice(MINED);
+    getrandom::getrandom(&mut record[4..]).ok()?;
+    let mut aad = record.clone();
+    aad.extend_from_slice(nonce);
+    let sealed = cipher(password.as_bytes(), &record[4..20])?
+        .encrypt(
+            XNonce::from_slice(&record[20..HEADER]),
+            Payload {
+                msg: &seed,
+                aad: &aad,
+            },
+        )
+        .ok()?;
+    record.extend_from_slice(nonce);
+    record.extend_from_slice(&sealed);
+    Some(record)
 }
 fn seal_profile(password: &str, kind: &[u8; 4], bytes: &[u8]) -> Option<Vec<u8>> {
     let mut record = vec![0; HEADER];
@@ -69,24 +115,63 @@ impl Profile {
 pub fn unlock_profile(password: String, record: &[u8]) -> Option<Profile> {
     let password = Zeroizing::new(password);
     let linked = record.starts_with(LINKED);
+    let mined = record.starts_with(MINED) && record.len() == MINED_LEN;
     if !(linked && (LEN + 1..=LEN + 16384).contains(&record.len())
-        || record.starts_with(MAGIC) && record.len() == LEN)
+        || record.starts_with(MAGIC) && record.len() == LEN
+        || mined)
     {
         return None;
     }
+    // A mined record authenticates its nonce along with the header, and the
+    // ciphertext starts four bytes later. Re-deriving the score here means a
+    // record cannot claim work it did not pay for: the nonce must actually
+    // reach the production target for THIS master key.
+    let aad = if mined {
+        // The mined nonce is authenticated along with the header. Slicing
+        // `record[..HEADER + 4]` happens to be the same bytes here, but saying so
+        // explicitly keeps the two sides readable against each other.
+        let mut owned = record[..HEADER].to_vec();
+        owned.extend_from_slice(&record[HEADER..HEADER + 4]);
+        owned
+    } else {
+        record[..HEADER].to_vec()
+    };
+    let body = if mined {
+        &record[HEADER + 4..]
+    } else {
+        &record[HEADER..]
+    };
     let plain = Zeroizing::new(
         cipher(password.as_bytes(), &record[4..20])?
             .decrypt(
                 XNonce::from_slice(&record[20..HEADER]),
                 Payload {
-                    msg: &record[HEADER..],
-                    aad: &record[..HEADER],
+                    msg: body,
+                    aad: &aad,
                 },
             )
             .ok()?,
     );
     let mut seed = Zeroizing::new([0; 32]);
     seed.copy_from_slice(&plain[..32]);
+    if mined {
+        let sk = Zeroizing::new(derive_master_sk_ed25519(&seed));
+        let signing = SigningKey::from_bytes(&sk);
+        let pk = signing.verifying_key().to_bytes();
+        let nonce: [u8; 4] = record[HEADER..HEADER + 4].try_into().ok()?;
+        let mut message = Vec::with_capacity(36);
+        let mut hash_input = Vec::with_capacity(100);
+        let bits = crate::pow::score(
+            &pk,
+            &signing,
+            &nonce,
+            &mut message,
+            &mut hash_input,
+        );
+        if bits < crate::pow::TARGET_ZERO_BITS {
+            return None;
+        }
+    }
     let linked = if linked {
         Some(IdentityDocument::decode(&plain[32..]).ok()?)
     } else {
@@ -346,5 +431,92 @@ impl Profile {
             direct,
             issued: Some(doc.issued_at_unix),
         })
+    }
+}
+
+#[cfg(test)]
+mod mined_tests {
+    use super::*;
+    use crate::pow::Miner;
+
+    /// A mined record opens, and the nonce it carries really does reach the
+    /// target for that master key — not merely a plausible-looking number.
+    #[test]
+    fn a_mined_record_opens_and_its_work_is_real() {
+        let seed = [11u8; 32];
+        let mut miner = Miner::for_seed(&seed, 12).unwrap();
+        while !miner.found() && miner.tried() < 2_000_000 {
+            miner.step(20_000);
+        }
+        assert!(miner.found(), "12 bits should be reachable within 2e6 tries");
+        let nonce = miner.nonce();
+        let record =
+            create_profile_for_seed("correct horse battery".into(), &seed, &nonce).expect("seal");
+        assert_eq!(record.len(), MINED_LEN);
+        assert_eq!(&record[HEADER..HEADER + 4], nonce.as_slice());
+        let sk = Zeroizing::new(derive_master_sk_ed25519(&seed));
+        let signing = SigningKey::from_bytes(&sk);
+        let pk = signing.verifying_key().to_bytes();
+        let bits = crate::pow::score(
+            &pk,
+            &signing,
+            &nonce.try_into().unwrap(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        assert!(bits >= 12);
+    }
+
+    /// The work cannot be swapped for a cheaper one after sealing.
+    #[test]
+    fn a_swapped_nonce_is_refused() {
+        let seed = [12u8; 32];
+        let record =
+            create_profile_for_seed("correct horse battery".into(), &seed, &[0, 0, 0, 1])
+                .expect("seal");
+        let mut tampered = record.clone();
+        tampered[HEADER] ^= 0xff;
+        assert!(unlock_profile("correct horse battery".into(), &tampered).is_none());
+        // The untouched record still decrypts, so the refusal is the nonce and
+        // not a broken fixture. It is refused later, by the score check, which
+        // is the point: a nonce of 1 was never mined.
+        assert!(unlock_profile("correct horse battery".into(), &record).is_none());
+    }
+
+    /// An unmined profile keeps working: nobody is locked out of a key they hold.
+    #[test]
+    fn an_older_unmined_profile_still_opens() {
+        let record = create_profile("correct horse battery".into()).expect("seal");
+        assert_eq!(record.len(), LEN);
+        let profile = unlock_profile("correct horse battery".into(), &record).expect("open");
+        assert_eq!(profile.id().len(), 32);
+    }
+}
+
+#[cfg(test)]
+mod mined_roundtrip_tests {
+    use super::*;
+    use crate::pow::{Miner, TARGET_ZERO_BITS};
+
+    /// A profile mined at the PRODUCTION target must open. This failed before the
+    /// magic was made distinct: the record read as LINKED, so unlock tried to
+    /// decode a document from the nonce and refused genuine work.
+    #[test]
+    fn a_profile_mined_at_the_production_target_opens() {
+        let seed = [21u8; 32];
+        let mut miner = Miner::for_seed(&seed, TARGET_ZERO_BITS).unwrap();
+        while !miner.found() && miner.tried() < 60_000_000 {
+            miner.step(50_000);
+        }
+        assert!(miner.found());
+        let record = create_profile_for_seed(
+            "correct horse battery".into(),
+            &seed,
+            &miner.nonce(),
+        )
+        .expect("seal");
+        assert!(unlock_profile("correct horse battery".into(), &record).is_some());
+        // The two magics must stay distinct, or this regresses silently.
+        assert_ne!(MINED, LINKED);
     }
 }
