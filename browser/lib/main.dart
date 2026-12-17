@@ -88,6 +88,9 @@ class _ConnectionState extends State<Connection> {
   final draft = TextEditingController();
   String? chat;
   bool failed = false;
+  /// The transport got no receipt after a few tries: the message may not have
+  /// arrived. Distinct from `failed`, which means it could not be sent at all.
+  bool unconfirmed = false;
   final pending = <String>{};
   final peers = <String>{};
   final unread = <String>{};
@@ -103,6 +106,7 @@ class _ConnectionState extends State<Connection> {
     spaces.clear();
     lines.clear();
     failed = false;
+    unconfirmed = false;
     draft.clear();
   }
 
@@ -280,7 +284,15 @@ class _ConnectionState extends State<Connection> {
           final event = state.substring(5);
           failed = event == 'failed';
           if (failed) return;
+          // The transport could not get a receipt for what was sent, after a few
+          // tries. Said plainly instead of leaving the person watching a spinner:
+          // the message may not have arrived, and only they can decide to resend.
+          if (event == 'unconfirmed') {
+            unconfirmed = true;
+            return;
+          }
           if (event.startsWith('sent:')) {
+            unconfirmed = false;
             if (draft.text.trim() == event.substring(5)) draft.clear();
           } else if (event.startsWith('documents:')) {
             if (chat != 'ready') return;
@@ -788,6 +800,14 @@ class _ConnectionState extends State<Connection> {
                     if (failed)
                       const Text(
                         'Отправить не удалось. Проверьте ключи и подключение.',
+                      ),
+                    if (unconfirmed && !failed)
+                      Text(
+                        'Подтверждения доставки нет. Сообщение могло не дойти — '
+                        'отправьте его ещё раз, если оно важно.',
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.tertiary,
+                        ),
                       ),
                   ],
                 ],

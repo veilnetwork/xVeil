@@ -111,6 +111,32 @@ async function open(url, pin, session) {
       return false;
     }
     let pumpTimer;
+    // Transport envelopes that went unacknowledged. The chat's own delivery flag
+    // comes from its t:5 receipt; this is the weaker, earlier signal that the path
+    // is not carrying traffic at all, so the page can say so instead of leaving a
+    // spinner forever. Bounded: a few attempts, then it is reported, not retried
+    // endlessly.
+    const unacked = new Map();
+    function noteUnacked() {
+      if (closed || !active || !session.credential) return;
+      let ids;
+      try {
+        ids = probe.overdue_delivery(now(), 20);
+      } catch {
+        return;
+      }
+      if (!ids) return;
+      for (const id of ids.split(",")) {
+        if (!id) continue;
+        const attempts = probe.note_retry(id);
+        unacked.set(id, attempts);
+        if (attempts >= 3) {
+          probe.abandon_delivery(id);
+          unacked.delete(id);
+          session.notify("chat:unconfirmed");
+        }
+      }
+    }
     function schedulePump() {
       if(closed || pumpTimer || ![...dialogs.values()].some(d=>d.chat.active())) return;
       pumpTimer=setTimeout(()=>sequence(async()=>{
@@ -125,6 +151,7 @@ async function open(url, pin, session) {
           }
           if(await d.chat.pump()) await flush(id,d);
         }
+        noteUnacked();
         schedulePump();
       }),40);
     }
