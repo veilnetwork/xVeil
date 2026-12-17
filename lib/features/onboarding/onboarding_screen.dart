@@ -123,7 +123,18 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   /// there was a question — so someone who walks through without reading has
   /// the app that works, and only a deliberate tap takes it off the network.
   bool _useBundledSeeds = kBundledSeedsDefault;
-  bool _trustDevice = false;
+  /// Whether this device may renew its certificate without the person typing
+  /// the recovery secret again. Defaults to yes: a certificate lasts a week,
+  /// and a device left to itself past that stops being able to prove it belongs
+  /// to the identity — the person then sees "could not verify the device
+  /// certificate" and has to go find a secret they were told to keep offline.
+  /// Someone who walks through without reading gets the device that keeps
+  /// working; only a deliberate tap takes that away.
+  ///
+  /// The cost is stated next to the switch, not hidden: the recovery secret is
+  /// stored encrypted with its key in the OS keystore, so whoever controls this
+  /// unlocked device may be able to recover the identity.
+  bool _trustDevice = true;
 
   /// Whether the ceremony's certificate step actually put a copy on disk.
   ///
@@ -207,7 +218,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   void _showStep(int step) {
     if (_step == 6 && step != 6) {
-      _trustDevice = false;
+      _trustDevice = true;
       _passwordCtrl.clear();
       _confirmCtrl.clear();
       _finishError = null;
@@ -254,7 +265,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     _phrase = const [];
     _realPhrase = false;
     _certificateSaved = false;
-    _trustDevice = false;
+    _trustDevice = true;
   }
 
   void _startCreate() {

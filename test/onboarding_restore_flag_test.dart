@@ -172,7 +172,10 @@ void main() {
     // False, not null: null would mean the wizard never called through, and
     // then the flag below proves nothing.
     expect(_SpyController.seenRestoring, isFalse);
-    expect(_SpyController.seenTrustDevice, isFalse);
+    // On by default: a certificate lasts a week, and a device that cannot renew
+    // it stops proving it belongs to the identity. Walking through without
+    // reading must leave the device working.
+    expect(_SpyController.seenTrustDevice, isTrue);
     expect(_SpyController.seenCertificateSaved, isTrue);
   });
 
@@ -201,13 +204,14 @@ void main() {
     final trust = find.byKey(const ValueKey('onboarding-trusted-device'));
     await tester.ensureVisible(trust);
     await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(trust).value, isFalse);
+    // Offered already on, and a deliberate tap is what takes it off.
+    expect(tester.widget<SwitchListTile>(trust).value, isTrue);
     await tester.tap(trust);
     await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(trust).value, isTrue);
+    expect(tester.widget<SwitchListTile>(trust).value, isFalse);
     await finish(tester);
     expect(_SpyController.seenCertificateSaved, isTrue);
-    expect(_SpyController.seenTrustDevice, isTrue);
+    expect(_SpyController.seenTrustDevice, isFalse);
   });
 
   testWidgets('going back after saving keeps the certificate marked saved', (
