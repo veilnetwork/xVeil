@@ -152,6 +152,19 @@ async function open(url, pin, session) {
           if(await d.chat.pump()) await flush(id,d);
         }
         noteUnacked();
+        // A contact whose published document changed was dropped immediately: an
+        // amendment may revoke a device, and keeping the old keys would leave a
+        // withdrawn device usable. Look it up again here so the person does not
+        // have to retype an address to recover the conversation.
+        let amended = "";
+        try {
+          amended = probe.take_amended();
+        } catch {}
+        for (const id of amended.split(",")) {
+          if (!id || closed || lookupTimer) continue;
+          dialogs.delete(id);
+          find(id);
+        }
         schedulePump();
       }),40);
     }

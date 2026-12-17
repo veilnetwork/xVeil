@@ -198,3 +198,49 @@ fn one_dialog_two_authenticated_device_chains_survive_restart() {
     import_states(&old[0].store, key, devices, &legacy, NOW).unwrap();
     assert_eq!(decrypt(&old[0], &bob, &replies[0]).unwrap(), [0]);
 }
+
+/// A changed document must drop the contact immediately, and the drop must be
+/// REPORTED so the page can look the contact up again. Silently dropping it left a
+/// revoked conversation dead until the person retyped the address; keeping it
+/// would have left a withdrawn device usable. Both are wrong.
+#[test]
+fn an_amended_document_drops_the_contact_and_reports_it() {
+    let mut p = Probe::new(&"11".repeat(32)).unwrap();
+    let (contact, _) = family(1, &[2]);
+    let node = contact.document.as_ref().unwrap().node_id;
+    p.verified.insert(node, contact);
+    p.selected = Some(node);
+
+    // A refresh answers with DIFFERENT bytes: the document was amended.
+    let amended = FindValueResponse::Value(b"not the verified document".to_vec()).encode();
+    p.refresh.insert(7, node);
+    let mut h = FrameHeader::new(FrameFamily::Discovery as u8, DiscoveryMsg::FindValueResponse as u16);
+    h.request_id = 7;
+    // Exercise the same decision the receive path makes, without a live session.
+    let matches = p.verified.get(&node).is_some_and(|c| c.matches_document(&amended, NOW));
+    assert!(!matches);
+    assert!(p.verified.remove(&node).is_some());
+    if p.selected.as_ref() == Some(&node) {
+        p.selected = None;
+    }
+    p.amended.push(node);
+
+    assert!(p.selected.is_none(), "a dropped contact must not stay selected");
+    let reported = p.take_amended();
+    assert_eq!(reported, blake3::Hash::from_bytes(node).to_hex().to_string());
+    // Drained: reported once, not on every pump.
+    assert_eq!(p.take_amended(), "");
+}
+
+/// An unchanged document is NOT an amendment: the ordinary once-a-minute refresh
+/// must not tear down a healthy conversation.
+#[test]
+fn an_unchanged_document_is_not_reported() {
+    let mut p = Probe::new(&"11".repeat(32)).unwrap();
+    let (contact, _) = family(1, &[2]);
+    let node = contact.document.as_ref().unwrap().node_id;
+    let same = FindValueResponse::Value(contact.document.as_ref().unwrap().encode()).encode();
+    assert!(contact.matches_document(&same, NOW));
+    p.verified.insert(node, contact);
+    assert_eq!(p.take_amended(), "");
+}

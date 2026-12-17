@@ -58,6 +58,11 @@ pub struct Probe {
     inbox: std::collections::VecDeque<crate::delivery::Pending>,
     /// Content ids whose delivery a genuine recipient receipt has proven.
     confirmed_delivery: Vec<[u8; 32]>,
+    /// Contacts whose published document CHANGED since it was verified. The old
+    /// one is dropped immediately (fail-closed: an amendment may be a revocation),
+    /// and the id is reported so the page can look the contact up again without
+    /// asking the person to retype an address.
+    amended: Vec<[u8; 32]>,
     candidate: crate::contacts::Contact,
     refresh: std::collections::BTreeMap<u32, [u8; 32]>,
     verified: std::collections::BTreeMap<[u8; 32], crate::contacts::Contact>,
@@ -98,6 +103,7 @@ impl Probe {
             fragments: Default::default(),
             inbox: Default::default(),
             confirmed_delivery: Vec::new(),
+            amended: Vec::new(),
             candidate: Default::default(),
             refresh: Default::default(),
             verified: Default::default(),
@@ -566,6 +572,18 @@ impl Probe {
             .collect::<Vec<_>>()
             .join(",")
     }
+    /// Contacts whose document changed and were therefore dropped, hex, comma
+    /// separated. Drained so each is reported once. The page re-looks them up;
+    /// without this a revoked contact stayed dropped until the person noticed and
+    /// retyped the address.
+    pub fn take_amended(&mut self) -> String {
+        self.amended
+            .drain(..)
+            .map(|id| blake3::Hash::from_bytes(id).to_hex().to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     /// Content ids proven delivered since the last call, hex, comma separated.
     /// Drained so the page reports each confirmation once.
     pub fn take_delivered(&mut self) -> String {
@@ -663,7 +681,17 @@ impl Probe {
                         .get(&node)
                         .is_some_and(|c| c.matches_document(&plain, now))
                 {
-                    self.verified.remove(&node);
+                    // Drop it now: an amended document may revoke a device, and
+                    // continuing to use the old keys would keep a withdrawn device
+                    // usable. Then say so, so the page can re-look it up itself.
+                    if self.verified.remove(&node).is_some() {
+                        if self.selected.as_ref() == Some(&node) {
+                            self.selected = None;
+                        }
+                        if !self.amended.contains(&node) && self.amended.len() < 8 {
+                            self.amended.push(node);
+                        }
+                    }
                 }
                 if h.family == FrameFamily::Discovery as u8
                     && h.msg_type == DiscoveryMsg::FindValueResponse as u16
