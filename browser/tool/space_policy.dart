@@ -160,24 +160,27 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         .toList();
     final sealed = GroupEpochRecipientEnvelope.fromJson(bundle['ke'])!;
     final descriptor = state.epochDescriptor!;
-    // Only these three control operations are admitted here, and the last row
-    // must establish the epoch. Widening this list is not a one-line change: a
-    // role change or a removal changes who may hold the epoch key, so admitting
-    // one into a path that ALSO decrypts rows requires the epoch-key handling
-    // that goes with it. Without that, a withdrawn member could keep reading.
+    // These control operations are admitted here, and the last row must
+    // establish the epoch.
     //
-    // Rights changes are NOT reflected anywhere in this browser yet. An earlier
-    // comment here claimed the channel-list path already applied them; that was
-    // wrong. `evaluate` takes no viewer, member or role argument and filters only
-    // on `archived` and `access`, so its output is viewer-independent and cannot
-    // change when a role changes. `SpaceAcl` is consulted only in this reading
-    // path, which refuses `setRole`. The gap is real and remains open.
+    // `setRole` is admitted because a role change does NOT change who may hold
+    // the epoch key. Checked in the native grant tracker, not assumed: a grant is
+    // established by addMember/unmute and cleared by mute/removeMember/ban/leave,
+    // while `setRole` falls through with no effect on it
+    // (group_service.dart:15740-15773 and 15824). So a demotion changes what a
+    // member may PUBLISH — which SpaceAcl decides per row below — without
+    // touching their entitlement to the epoch already delivered to them.
+    //
+    // The operations that DO clear the grant stay refused. Admitting one into a
+    // path that also decrypts rows would need the grant handling that goes with
+    // it; without that a withdrawn member could keep reading.
     if (sealed.recipient.hex != bundle['me'] ||
         !state.isMember(sealed.recipient) ||
         entries.any(
           (e) => !{
             ControlOp.createChannel,
             ControlOp.addMember,
+            ControlOp.setRole,
             ControlOp.rotateEpoch,
           }.contains(e.op),
         ) ||
