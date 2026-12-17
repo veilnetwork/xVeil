@@ -17213,6 +17213,30 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'Could not read the saved meeting point. Public discovery is not enabled on a guess.'**
   String get rendezvousReadFailed;
+
+  /// In-place restore of the current identity from its recovery certificate.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore'**
+  String get identityRestoreAction;
+
+  /// In-place restore of the current identity from its recovery certificate.
+  ///
+  /// In en, this message translates to:
+  /// **'Restore this identity'**
+  String get identityRestoreTitle;
+
+  /// In-place restore of the current identity from its recovery certificate.
+  ///
+  /// In en, this message translates to:
+  /// **'This identity holds a recovery certificate but no key material, so its node will not start under an address anyone knows. Choose the certificate and enter its recovery code; the identity comes back at the same address.'**
+  String get identityRestoreBody;
+
+  /// In-place restore of the current identity from its recovery certificate.
+  ///
+  /// In en, this message translates to:
+  /// **'The certificate or its code did not open this identity.'**
+  String get identityRestoreFailed;
 }
 
 class _AppL10nDelegate extends LocalizationsDelegate<AppL10n> {

@@ -14,7 +14,13 @@
   "loginAuto": "Find network automatically",
   "loginOwn": "Use only my nodes",
   "loginStage": "Step {step} of 3",
-  "@loginStage": {"placeholders":{"step":{"type":"int"}}},
+  "@loginStage": {
+    "placeholders": {
+      "step": {
+        "type": "int"
+      }
+    }
+  },
   "appName": "xVeil",
   "actionContinue": "Continue",
   "actionBack": "Back",
@@ -118,8 +124,23 @@
   "startupAclFilesystemUnavailable": "xVeil could not open or read part of the profile path. Check the drive and your account’s access.",
   "startupAclLockInvalid": "The profile coordination file is invalid. Close other instances of xVeil. If the problem persists, copy a report for your administrator.",
   "startupAclStorageRoleUnavailable": "xVeil could not open the profile’s storage records. Check that the storage drive is available and copy a report if the problem persists.",
-  "@startupAclGrant": {"placeholders": {"account": {"type": "String"}, "rights": {"type": "String"}}},
-  "@startupAclOwner": {"placeholders": {"account": {"type": "String"}}},
+  "@startupAclGrant": {
+    "placeholders": {
+      "account": {
+        "type": "String"
+      },
+      "rights": {
+        "type": "String"
+      }
+    }
+  },
+  "@startupAclOwner": {
+    "placeholders": {
+      "account": {
+        "type": "String"
+      }
+    }
+  },
   "startupProfileChoiceUnreadable": "xVeil could not read the saved profile choice. Check the drive and your account’s access, then reopen xVeil.",
   "startupProfileChoiceInvalid": "The saved profile choice contains an invalid profile name. Select an existing profile at launch or ask your administrator to correct the saved choice.",
   "startupAclApprovalFailed": "Could not save your choice. You can try again or close xVeil.",
@@ -932,7 +953,9 @@
   "chatHeldWhileBlocked": "{count, plural, =1{1 message arrived while this contact was blocked} other{{count} messages arrived while this contact was blocked}}",
   "@chatHeldWhileBlocked": {
     "placeholders": {
-      "count": {"type": "int"}
+      "count": {
+        "type": "int"
+      }
     }
   },
   "chatHeldShow": "Show",
@@ -1140,7 +1163,13 @@
   "mediaAddedToQueue": "Added to queue",
   "mediaQueueSelected": "Selected item",
   "mediaQueueLimit": "Choose up to {number} items for one queue. Narrow the selection or use a playlist.",
-  "@mediaQueueLimit": {"placeholders": {"number": {"type": "int"}}},
+  "@mediaQueueLimit": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
   "mediaCreatorStudio": "Creator studio",
   "mediaPublishVideo": "Publish video",
   "mediaCreatorAdvanced": "Advanced video options",
@@ -1168,8 +1197,20 @@
   "mediaOpenChannel": "Open channel",
   "mediaAllTopics": "All topics",
   "mediaVideoDetails": "Video details",
-  "@mediaSubtitleTrackCount": {"placeholders": {"number": {"type": "int"}}},
-  "@mediaTrackNumber": {"placeholders": {"number": {"type": "int"}}},
+  "@mediaSubtitleTrackCount": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "@mediaTrackNumber": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
   "navMenuTiles": "Menu",
   "cloudTitle": "Personal cloud",
   "cloudUnavailable": "Cloud sync is unavailable until the node is ready",
@@ -1583,7 +1624,13 @@
   "chatDeleteForEveryoneBody": "It is erased here and a delete request is sent to the other person — but they may already have seen or copied it.",
   "chatDeleteConfirm": "Delete",
   "chatDeleteIncomplete": "Could not confirm completion of {count} deletions. Local copies may already be removed; cleanup or synchronization may be incomplete.",
-  "@chatDeleteIncomplete": {"placeholders": {"count": {"type": "int"}}},
+  "@chatDeleteIncomplete": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "chatEditUnconfirmed": "Could not confirm the edit was saved and queued. Check the current message before trying again.",
   "chatEdited": "edited",
   "chatMenuRetention": "Auto-delete",
@@ -1761,7 +1808,19 @@
   "chatFileLabel": "File",
   "chatForwarded": "Forwarded",
   "chatForwardResult": "Saved {retained} of {total} in the destination chat. Network submission unconfirmed: {unconfirmed}.",
-  "@chatForwardResult": {"placeholders": {"retained": {"type": "int"}, "total": {"type": "int"}, "unconfirmed": {"type": "int"}}},
+  "@chatForwardResult": {
+    "placeholders": {
+      "retained": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "unconfirmed": {
+        "type": "int"
+      }
+    }
+  },
   "chatForwardPrepareFailed": "Could not prepare forwarding. Nothing was forwarded.",
   "chatYou": "you",
   "@chatForwardedFrom": {
@@ -1902,7 +1961,13 @@
   "settingsAppearance": "Appearance",
   "settingsAbout": "About",
   "chatSenderIdentity": "Sending as · {name}",
-  "@chatSenderIdentity": {"placeholders":{"name":{"type":"String"}}},
+  "@chatSenderIdentity": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "settingsConnectionTitle": "Connection",
   "settingsConnectionHint": "Network status, peer discovery and routing",
   "settingsLocalSection": "On this device",
@@ -2759,7 +2824,16 @@
   "devicesPairCannotReach": "Device unreachable. Check Veil or local network connectivity and scan the QR code again.",
   "devicesPairQrExpires": "This code expires in 10 minutes. Reopen this screen if it expires.",
   "devicesPairRequest": "Phone {device} requests access. Comparison code: {code}",
-  "@devicesPairRequest": {"placeholders": {"device": {"type": "String"}, "code": {"type": "String"}}},
+  "@devicesPairRequest": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "code": {
+        "type": "String"
+      }
+    }
+  },
   "devicesPairCompare": "Compare the codes on both devices. If they match, approve the link.",
   "devicesPairCodesMatch": "The codes on both devices match",
   "devicesPairTabShow": "Show QR",
@@ -2771,7 +2845,13 @@
   "devicesPairScanHint": "On your other device open\nMy devices → Link new device.\nScan the QR code or paste the pairing code.",
   "devicesPairScan": "Scan device QR code",
   "devicesPairWait": "Comparison code: {code}. Compare it on both devices and approve on the other device.",
-  "@devicesPairWait": {"placeholders": {"code": {"type": "String"}}},
+  "@devicesPairWait": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
   "devicesPhrase": "Recovery phrase",
   "devicesPhraseHint": "The phrase decrypts the sovereign key for this one action. It is not stored.",
   "devicesRecoveryCode": "Recovery code",
@@ -2782,7 +2862,9 @@
   "devicesPrepare": "Prepare secure link",
   "devicesHistoryHeavyMedia": "Also download heavy media from the history",
   "devicesHistoryHeavyMediaHint": "Files above your auto-download size come with the history for the next 24 hours. Off: they stay as links and download when you open them.",
-  "@devicesHistoryHeavyMedia": {"description": "Switch on the join-an-identity sheet: pull files above the auto-download size along with the copied history."},
+  "@devicesHistoryHeavyMedia": {
+    "description": "Switch on the join-an-identity sheet: pull files above the auto-download size along with the copied history."
+  },
   "devicesAdoptionQrTitle": "Scan this on the new device",
   "devicesAdoptionQrHint": "Keep this screen open. On the new device, scan or paste this code. Once the new device is ready, send the encrypted setup from here.",
   "devicesQrTooLarge": "This code is too long to be shown as a QR code. Copy it and paste it on the other device, or send the encrypted setup over the network instead.",
@@ -2880,7 +2962,13 @@
   "onboardArchiveNoCredential": "This archive contains only a device key. If the original device had a separate identity key, this archive cannot restore that identity. Check that this is the address you expect, or restore from the identity’s recovery certificate instead.",
   "onboardArchiveIdentityMismatch": "The archive’s address does not match its device configuration or its recovery credential. Restoring it would create a different identity. Choose another archive or restore from the recovery certificate.",
   "onboardArchiveLegacyOwner": "This older archive identifies the device, not the identity. The recovery credential opens the identity with address {address}. Continue only if this is the identity you intended to recover.",
-  "@onboardArchiveLegacyOwner": {"placeholders": {"address": {"type": "String"}}},
+  "@onboardArchiveLegacyOwner": {
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
   "onboardArchiveUnlock": "Unlock this archive",
   "onboardArchiveContinue": "Take the identity from this archive",
   "onboardArchiveMergeLater": "Your conversations are not here yet. Open Settings → Account → Data transfer → Import and choose the same archive to merge them in.",
@@ -3284,17 +3372,41 @@
   "folderSyncRefusedUnreadable": "the permissions of {path} could not be read",
   "folderSyncAclReadRisk": "The accounts below have access to this folder. Review who may see files synced from the cloud.",
   "folderSyncWriteAccessDenied": "The operating system denied writing or deleting {path}. Check the folder and file permissions.",
-  "@folderSyncWriteAccessDenied": {"placeholders": {"path": {"type": "String"}}},
+  "@folderSyncWriteAccessDenied": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
   "folderSyncWriteCannotVerify": "xVeil could not save or remove {path}. Check that the folder is available and your account can write to it.",
-  "@folderSyncWriteCannotVerify": {"placeholders": {"path": {"type": "String"}}},
+  "@folderSyncWriteCannotVerify": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
   "folderSyncScanAccessDenied": "The operating system denied access to this folder or its sync files. Check the permissions or ask your administrator.",
   "folderSyncScanUnavailable": "xVeil could not open or verify this folder for sync. Check that the folder and drive are available, then try again.",
   "folderSyncScanBusy": "Another operation is using the folder. Try again when it finishes.",
   "folderSyncScanRootChanged": "The folder changed during the check. Check the path and try again.",
   "folderSyncReadAccessDenied": "The operating system denied access to {path}. Check the file’s permissions or ask your administrator.",
-  "@folderSyncReadAccessDenied": {"placeholders": {"path": {"type": "String"}}},
+  "@folderSyncReadAccessDenied": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
   "folderSyncReadCannotVerify": "xVeil could not verify a safe read of {path}. Check that the folder is available and the file is inside it.",
-  "@folderSyncReadCannotVerify": {"placeholders": {"path": {"type": "String"}}},
+  "@folderSyncReadCannotVerify": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
   "folderSyncAclRisk": "The accounts below can change files in this folder. Their edits may be synced to the cloud. Deletions will not propagate for this folder.",
   "folderSyncAclAccept": "Allow sync for these permissions",
   "folderSyncAclReview": "Review folder permissions",
@@ -3358,7 +3470,16 @@
   "firstModelsTitle": "Speech recognition and translation",
   "firstModelsBody": "Download models to transcribe voice messages and translate chats on your device.\n\nYou can also download them later in {settings} → {data}.",
   "firstModelsLater": "Later",
-  "@firstModelsBody": {"placeholders": {"settings": {"type": "String"}, "data": {"type": "String"}}},
+  "@firstModelsBody": {
+    "placeholders": {
+      "settings": {
+        "type": "String"
+      },
+      "data": {
+        "type": "String"
+      }
+    }
+  },
   "voiceModelDownload": "Download the speech model",
   "voiceModelSize": "57 MB, once for the whole app",
   "voiceModelDownloading": "Downloading the speech model…",
@@ -3676,35 +3797,75 @@
     "description": "Shown when the preference store refuses the write, and the switch therefore stays where it was."
   },
   "devicesPullHistory": "Get data from this device",
-  "@devicesPullHistory": {"description": "Per-device action: ask that device to send the history this one was linked too late to see."},
+  "@devicesPullHistory": {
+    "description": "Per-device action: ask that device to send the history this one was linked too late to see."
+  },
   "devicesPullHistoryHint": "Linking only syncs from now on. This fills in what came before.",
-  "@devicesPullHistoryHint": {"description": "Subtitle for devicesPullHistory."},
+  "@devicesPullHistoryHint": {
+    "description": "Subtitle for devicesPullHistory."
+  },
   "devicesPullTitle": "What to bring over",
-  "@devicesPullTitle": {"description": "Title of the sheet that chooses the scope of a history request."},
+  "@devicesPullTitle": {
+    "description": "Title of the sheet that chooses the scope of a history request."
+  },
   "devicesPullDepth": "How much of each conversation",
-  "@devicesPullDepth": {"description": "Section label for the per-conversation message limit."},
+  "@devicesPullDepth": {
+    "description": "Section label for the per-conversation message limit."
+  },
   "devicesPullDepthAll": "Everything",
-  "@devicesPullDepthAll": {"description": "Option: no per-conversation limit — a full copy."},
+  "@devicesPullDepthAll": {
+    "description": "Option: no per-conversation limit — a full copy."
+  },
   "devicesPullDepthLast": "Last {count} messages",
-  "@devicesPullDepthLast": {"description": "Option: only the newest N messages per conversation.", "placeholders": {"count": {"type": "int"}}},
+  "@devicesPullDepthLast": {
+    "description": "Option: only the newest N messages per conversation.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "devicesPullAlso": "Also bring",
-  "@devicesPullAlso": {"description": "Section label for the optional extras of a history request."},
+  "@devicesPullAlso": {
+    "description": "Section label for the optional extras of a history request."
+  },
   "devicesPullCalls": "Call journal",
-  "@devicesPullCalls": {"description": "Extra: the call journal."},
+  "@devicesPullCalls": {
+    "description": "Extra: the call journal."
+  },
   "devicesPullReads": "What was already read",
-  "@devicesPullReads": {"description": "Extra: the per-conversation read watermarks."},
+  "@devicesPullReads": {
+    "description": "Extra: the per-conversation read watermarks."
+  },
   "devicesPullFiles": "Files and photos",
-  "@devicesPullFiles": {"description": "Extra: the reference that lets this device download a message's attached bytes."},
+  "@devicesPullFiles": {
+    "description": "Extra: the reference that lets this device download a message's attached bytes."
+  },
   "devicesPullFilesHint": "Heavy. Without this the messages still arrive, just without their attachments.",
-  "@devicesPullFilesHint": {"description": "Subtitle for devicesPullFiles."},
+  "@devicesPullFilesHint": {
+    "description": "Subtitle for devicesPullFiles."
+  },
   "devicesPullContactsAlways": "Contacts and their statuses always come with it — without them this device turns away the next message each of them sends.",
-  "@devicesPullContactsAlways": {"description": "Explains why contacts are not offered as a choice in the history-request sheet."},
+  "@devicesPullContactsAlways": {
+    "description": "Explains why contacts are not offered as a choice in the history-request sheet."
+  },
   "devicesPullConfirm": "Ask",
-  "@devicesPullConfirm": {"description": "Confirm button of the history-request sheet."},
+  "@devicesPullConfirm": {
+    "description": "Confirm button of the history-request sheet."
+  },
   "devicesPullAsked": "Asked {device}. What it sends appears here as it arrives — both devices have to be online.",
-  "@devicesPullAsked": {"description": "Confirmation after a history request was posted.", "placeholders": {"device": {"type": "String"}}},
+  "@devicesPullAsked": {
+    "description": "Confirmation after a history request was posted.",
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
   "devicesPullNotSent": "The request could not be posted to the device group.",
-  "@devicesPullNotSent": {"description": "Shown when posting a history request failed."},
+  "@devicesPullNotSent": {
+    "description": "Shown when posting a history request failed."
+  },
   "devicesResendSetup": "Send the encrypted setup again",
   "@devicesResendSetup": {
     "description": "Action on the devices screen: re-send the device-group snapshot to already-linked devices. Reachable after the linking sheet was closed, which used to strand the other device waiting forever."
@@ -4001,7 +4162,13 @@
   "clearRequestsHint": "Chats set to ask you before clearing collect their requests here. Nothing has been erased, and the other person is not told either way.",
   "clearRequestsEmpty": "Nobody has asked to clear a chat",
   "clearRequestsFrom": "{who} asked to clear your chat",
-  "@clearRequestsFrom": {"placeholders": {"who": {"type": "String"}}},
+  "@clearRequestsFrom": {
+    "placeholders": {
+      "who": {
+        "type": "String"
+      }
+    }
+  },
   "clearRequestsBody": "Erasing removes every message of that chat from this device and your other devices. It cannot be undone.",
   "clearRequestsKeep": "Keep",
   "clearRequestsErase": "Erase",
@@ -4015,7 +4182,13 @@
   "clearPolicyHint": "Clearing history is a request, and this is your answer to it. Your own clear always applies here and on your other devices, whatever you choose. A 1:1 chat has no administrators, so \"only an administrator\" refuses.",
   "clearRequestsNotificationTitle": "Somebody asked to clear a chat",
   "clearRequestsNotificationBody": "{count, plural, =1{One chat is waiting for your answer. Nothing has been erased.} other{{count} chats are waiting for your answer. Nothing has been erased.}}",
-  "@clearRequestsNotificationBody": {"placeholders": {"count": {"type": "int"}}},
+  "@clearRequestsNotificationBody": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "groupRemoveMine": "Remove my messages",
   "groupRemoveMineConfirmTitle": "Remove your messages from this device?",
   "groupRemoveMineConfirmBody": "Every message you wrote in this group is erased on this device. Other members keep their copies unless they choose otherwise. It cannot be undone.",
@@ -4031,9 +4204,21 @@
   "groupClearPolicy": "Who may erase this group's messages at me",
   "groupClearPolicyHint": "Erasing is a request, and this is your answer to it. What you erase yourself is erased here whatever you choose. \"Administrators only\" means the group's owner and administrators.",
   "clearRequestsGroupOwn": "{who} asks to erase their own messages in a group",
-  "@clearRequestsGroupOwn": {"placeholders": {"who": {"type": "String"}}},
+  "@clearRequestsGroupOwn": {
+    "placeholders": {
+      "who": {
+        "type": "String"
+      }
+    }
+  },
   "clearRequestsGroupAll": "{who} asks to erase a group's messages",
-  "@clearRequestsGroupAll": {"placeholders": {"who": {"type": "String"}}},
+  "@clearRequestsGroupAll": {
+    "placeholders": {
+      "who": {
+        "type": "String"
+      }
+    }
+  },
   "clearRequestsGroupBody": "Erasing removes those messages from this device. It cannot be undone.",
   "clearRequestsGroupOwnConfirmTitle": "Erase this member's messages in the group?",
   "clearRequestsGroupAllConfirmTitle": "Erase this group's messages?",
@@ -4197,9 +4382,21 @@
   "storageAclUnlockReadRisk": "Other accounts may be able to read this storage. Check the accounts and rights before deciding whether to continue.",
   "folderSyncConfirmRoot": "Confirm sync folder",
   "folderSyncConfirmExistingRoot": "Confirm that {path} is the folder belonging to this sync pair. Existing sync history and deletion settings will apply.",
-  "@folderSyncConfirmExistingRoot": {"placeholders": {"path": {"type": "String"}}},
+  "@folderSyncConfirmExistingRoot": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
   "folderSyncWindowsRootRedirectable": "Windows permissions may let another account redirect {path}. Choose a folder whose path other accounts cannot redirect, or ask your administrator to review its permissions.",
-  "@folderSyncWindowsRootRedirectable": {"placeholders": {"path": {"type": "String"}}},
+  "@folderSyncWindowsRootRedirectable": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
   "mediaCameraPermissionDenied": "Camera access was denied. Allow xVeil to use the camera in your system privacy settings and try again.",
   "mediaMicrophonePermissionDenied": "Microphone access was denied. Allow xVeil to use the microphone in your system privacy settings and try again.",
   "mediaPermissionCheckUnavailable": "Could not check device access. Open your system privacy settings or try again.",
@@ -4236,8 +4433,12 @@
   "transferArchiveReadFailed": "Could not read the archive at {path}. {reason}",
   "@transferArchiveReadFailed": {
     "placeholders": {
-      "path": { "type": "String" },
-      "reason": { "type": "String" }
+      "path": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
     }
   },
   "plainDownloadChooseDestinationAgain": "The app could not verify the original download file. Choose a save location again.",
@@ -4313,7 +4514,16 @@
   "mediaMusicAllTracks": "All tracks",
   "mediaMusicTagged": "Music tags: {tagged} of {total} tracks. Only files already on this device were read.",
   "mediaMusicTagLimit": "The music tag index is full. Playback and playlists remain available.",
-  "@mediaMusicTagged": {"placeholders":{"tagged":{"type":"int"},"total":{"type":"int"}}},
+  "@mediaMusicTagged": {
+    "placeholders": {
+      "tagged": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
   "mediaMinimizeMusic": "Minimize player",
   "mediaExpandMusic": "Open player",
   "mediaCloseMusic": "Stop and close player",
@@ -4332,5 +4542,21 @@
   "rendezvousInvalidName": "Use 1–64 lowercase Latin letters, digits or hyphens; start with a letter, no trailing hyphen. Reserved names must match this build.",
   "rendezvousInvalidKey": "The key must fit in 256 UTF-8 bytes.",
   "rendezvousSaveFailed": "Could not save the meeting-point settings.",
-  "rendezvousReadFailed": "Could not read the saved meeting point. Public discovery is not enabled on a guess."
+  "rendezvousReadFailed": "Could not read the saved meeting point. Public discovery is not enabled on a guess.",
+  "identityRestoreAction": "Restore",
+  "@identityRestoreAction": {
+    "description": "In-place restore of the current identity from its recovery certificate."
+  },
+  "identityRestoreTitle": "Restore this identity",
+  "@identityRestoreTitle": {
+    "description": "In-place restore of the current identity from its recovery certificate."
+  },
+  "identityRestoreBody": "This identity holds a recovery certificate but no key material, so its node will not start under an address anyone knows. Choose the certificate and enter its recovery code; the identity comes back at the same address.",
+  "@identityRestoreBody": {
+    "description": "In-place restore of the current identity from its recovery certificate."
+  },
+  "identityRestoreFailed": "The certificate or its code did not open this identity.",
+  "@identityRestoreFailed": {
+    "description": "In-place restore of the current identity from its recovery certificate."
+  }
 }

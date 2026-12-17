@@ -2679,7 +2679,16 @@
   "devicesPairCannotReach": "El dispositivo no responde. Comprueba la conexión a Veil o a la red local y vuelve a escanear el QR.",
   "devicesPairQrExpires": "Este código caduca en 10 minutos. Vuelve a abrir esta pantalla si caduca.",
   "devicesPairRequest": "El teléfono {device} solicita acceso. Código de comparación: {code}",
-  "@devicesPairRequest": {"placeholders": {"device": {"type": "String"}, "code": {"type": "String"}}},
+  "@devicesPairRequest": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "code": {
+        "type": "String"
+      }
+    }
+  },
   "devicesPairCompare": "Compara los códigos de ambos dispositivos. Si coinciden, confirma la vinculación.",
   "devicesPairCodesMatch": "Los códigos de ambos dispositivos coinciden",
   "devicesPairTabShow": "Mostrar QR",
@@ -2691,7 +2700,13 @@
   "devicesPairScanHint": "En el otro dispositivo abre\nMis dispositivos → Vincular nuevo dispositivo.\nEscanea el QR o pega el código.",
   "devicesPairScan": "Escanear QR del dispositivo",
   "devicesPairWait": "Código de verificación: {code}. Compáralo en ambos dispositivos y confirma en el otro.",
-  "@devicesPairWait": {"placeholders": {"code": {"type": "String"}}},
+  "@devicesPairWait": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
   "devicesPhrase": "Frase de recuperación",
   "devicesPhraseHint": "La frase descifra la clave soberana solo para esta acción. No se guarda.",
   "devicesRecoveryCode": "Código de recuperación",
@@ -3484,7 +3499,13 @@
   "clearRequestsHint": "Los chats configurados para preguntarte antes de borrar recogen aquí sus solicitudes. Todavía no se ha borrado nada y a la otra persona no se le informa de ninguna manera.",
   "clearRequestsEmpty": "Nadie ha pedido borrar un chat",
   "clearRequestsFrom": "{who} pide borrar vuestro chat",
-  "@clearRequestsFrom": {"placeholders": {"who": {"type": "String"}}},
+  "@clearRequestsFrom": {
+    "placeholders": {
+      "who": {
+        "type": "String"
+      }
+    }
+  },
   "clearRequestsBody": "Borrar elimina todos los mensajes de ese chat de este dispositivo y de tus otros dispositivos. No se puede deshacer.",
   "clearRequestsKeep": "Conservar",
   "clearRequestsErase": "Borrar",
@@ -3498,7 +3519,13 @@
   "clearPolicyHint": "Borrar el historial es una solicitud, y esto es tu respuesta. Tu propio borrado se aplica aquí y en tus otros dispositivos siempre, elijas lo que elijas. Un chat 1:1 no tiene administradores, así que \"solo un administrador\" rechaza.",
   "clearRequestsNotificationTitle": "Alguien pide borrar un chat",
   "clearRequestsNotificationBody": "{count, plural, =1{Un chat espera tu respuesta. No se ha borrado nada.} other{{count} chats esperan tu respuesta. No se ha borrado nada.}}",
-  "@clearRequestsNotificationBody": {"placeholders": {"count": {"type": "int"}}},
+  "@clearRequestsNotificationBody": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "groupRemoveMine": "Quitar mis mensajes",
   "groupRemoveMineConfirmTitle": "¿Quitar tus mensajes de este dispositivo?",
   "groupRemoveMineConfirmBody": "Todos los mensajes que escribiste en este grupo se borran de este dispositivo. Los demás miembros conservan sus copias salvo que decidan lo contrario. No se puede deshacer.",
@@ -3790,5 +3817,9 @@
   "rendezvousInvalidName": "Usa 1–64 letras latinas minúsculas, dígitos o guiones; empieza con una letra, sin guion final. Los nombres reservados deben coincidir con la compilación.",
   "rendezvousInvalidKey": "La clave debe ocupar como máximo 256 bytes UTF-8.",
   "rendezvousSaveFailed": "No se pudo guardar la configuración del punto de encuentro.",
-  "rendezvousReadFailed": "No se pudo leer el punto de encuentro guardado. No se activa la búsqueda pública por suposición."
+  "rendezvousReadFailed": "No se pudo leer el punto de encuentro guardado. No se activa la búsqueda pública por suposición.",
+  "identityRestoreAction": "Restaurar",
+  "identityRestoreTitle": "Restaurar esta identidad",
+  "identityRestoreBody": "Esta identidad tiene un certificado de recuperación pero no tiene material de claves, por lo que su nodo no se inicia en una dirección conocida. Elija el certificado e introduzca su código de recuperación; la identidad volverá con la misma dirección.",
+  "identityRestoreFailed": "El certificado o su código no abrieron esta identidad."
 }

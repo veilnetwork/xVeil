@@ -165,6 +165,11 @@ String? _nodeMessage(AppL10n l, String? message) {
 class NetworkScreen extends ConsumerWidget {
   const NetworkScreen({super.key});
 
+  /// Where the "could not verify the device certificate" card sends a person.
+  /// Named here so the card and the router cannot drift apart: the card used to
+  /// offer no action at all while its own text said to restore.
+  static const restoreRoute = '/identity-restore';
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l = AppL10n.of(context);
@@ -312,14 +317,25 @@ class NetworkScreen extends ConsumerWidget {
                           onPressed: renewDelegation,
                           child: Text(l.devicesRenewNow),
                         )
-                      : materialUnavailable ||
-                            delegation == DeviceDelegationState.notYetValid
+                      : materialUnavailable
+                      // The card used to end here with no action at all, while
+                      // its own text told the person to restore from the
+                      // certificate. Nothing accepted a certificate for an
+                      // identity already in this container, so the instruction
+                      // could not be carried out. This opens that way back.
+                      ? TextButton(
+                          key: const Key('network-restore-certificate'),
+                          onPressed: () => context.push(restoreRoute),
+                          child: Text(l.identityRestoreAction),
+                        )
+                      : delegation == DeviceDelegationState.notYetValid
                       ? null
                       : const Icon(Icons.chevron_right),
                   onTap:
                       renewDelegation ??
-                      (materialUnavailable ||
-                              delegation == DeviceDelegationState.notYetValid
+                      (materialUnavailable
+                          ? () => context.push(restoreRoute)
+                          : delegation == DeviceDelegationState.notYetValid
                           ? null
                           : () => context.push('/settings/devices')),
                 ),

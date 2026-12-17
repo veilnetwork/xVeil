@@ -9993,4 +9993,18 @@ class AppL10nEn extends AppL10n {
   @override
   String get rendezvousReadFailed =>
       'Could not read the saved meeting point. Public discovery is not enabled on a guess.';
+
+  @override
+  String get identityRestoreAction => 'Restore';
+
+  @override
+  String get identityRestoreTitle => 'Restore this identity';
+
+  @override
+  String get identityRestoreBody =>
+      'This identity holds a recovery certificate but no key material, so its node will not start under an address anyone knows. Choose the certificate and enter its recovery code; the identity comes back at the same address.';
+
+  @override
+  String get identityRestoreFailed =>
+      'The certificate or its code did not open this identity.';
 }

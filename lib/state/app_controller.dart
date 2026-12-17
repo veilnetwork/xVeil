@@ -5796,6 +5796,126 @@ class AppController extends Notifier<AppState> {
     }
   }
 
+  /// Restore THIS identity from its recovery certificate, in place.
+  ///
+  /// The state this answers was measured on a real container: the identity held
+  /// a recovery certificate and no sovereign material, so every boot threw
+  /// `SovereignRestoreRefused` — correctly, because booting without it would
+  /// take an address nobody the person knows holds. The node stayed down, and
+  /// with no sessions the delegation check read `unavailable`, which the home
+  /// screen shows as "could not verify the device certificate".
+  ///
+  /// Both places that said what to do about it named an action the app did not
+  /// offer: the certificate input existed only in onboarding and in add-
+  /// identity, so an identity already in this container had no way back. The
+  /// person was told to restore and given nothing to restore with.
+  ///
+  /// This is that way back. It reuses the sequence add-identity already proves
+  /// — journal, credential, config, material, clear the marker — and then
+  /// reboots the hosted nodes, so the identity comes up at the address the
+  /// certificate names without the person recreating anything.
+  Future<bool> restoreCurrentIdentityFromCertificate({
+    required Uint8List certificate,
+    required String code,
+    bool fromFile = false,
+  }) => _withIdentityEdit(
+    (edit) => _restoreCurrentIdentityFromCertificateOwned(
+      edit,
+      certificate: certificate,
+      code: code,
+      fromFile: fromFile,
+    ),
+    supportsManagedMaster: true,
+  );
+
+  Future<bool> _restoreCurrentIdentityFromCertificateOwned(
+    _IdentityEdit edit,
+    {
+    required Uint8List certificate,
+    required String code,
+    required bool fromFile,
+  }) async {
+    final boot = ref.read(deniableBootProvider);
+    final staging = boot?.runtimeDir;
+    if (staging == null || state.phase != AppPhase.ready) return false;
+    if (!isRecoveryCertificate(certificate)) {
+      throw const IdentitySetupFailure(IdentitySetupFailureKind.invalid);
+    }
+    final storage = ref.read(storageProvider);
+    final locator =
+        ref.read(profileStorageRouterProvider)?.location ??
+        const LegacyStorageLocator();
+    final keys = await edit.step(() => storage.exportSpaceKeys());
+    final profile = await edit.step(() => storage.loadProfile());
+    final intent = IdentitySetupIntent.create(
+      root: locator,
+      keys: keys,
+      mode: StorageMode.hiddenSpace,
+      persistLegacyMode: false,
+      displayName: profile?.displayName,
+      phrase: code,
+      restoring: true,
+      certificateOffered: true,
+      certificateSaved: fromFile,
+      credential: certificate,
+    );
+    try {
+      await edit.step(
+        () => IdentitySetupJournal.save(storage, intent, edit.check),
+      );
+      await edit.step(
+        () => storage.storeFile(
+          kSovereignBundleSetting,
+          certificate,
+          name: 'sovereign-credential',
+        ),
+      );
+      await edit.step(
+        () => storage.putSetting(kPendingIdentitySetupSetting, '2'),
+      );
+      await edit.step(
+        () => IdentitySetupJournal.validate(
+          storage,
+          intent,
+          locator,
+          keys,
+          edit.check,
+          payloadComplete: true,
+        ),
+      );
+      await edit.step(
+        () => RealVeilStack.ensureNodeConfig(
+          storage,
+          identityPhrase: code,
+          restoringIdentity: true,
+        ),
+      );
+      final material = await edit.step(
+        () => RealVeilStack.ensureSovereignIdentity(
+          storage,
+          stagingBase: staging,
+          identityPhrase: code,
+          restoringIdentity: true,
+        ),
+      );
+      if (material == null) {
+        throw const IdentitySetupFailure(IdentitySetupFailureKind.unavailable);
+      }
+      for (final bytes in material.values) {
+        wipeSecretBytes(bytes);
+      }
+      await edit.step(
+        () => storage.putSetting(kPendingIdentitySetupSetting, '0'),
+      );
+      await edit.step(() => IdentitySetupJournal.cleanup(storage, edit.check));
+    } finally {
+      intent.destroy();
+    }
+    // The material is in the container now; the node that refused to boot has
+    // to be asked again, or the screen keeps showing the failure it just fixed.
+    return rebootHostedNodes();
+  }
+
   /// Bind an EXISTING identity (proven by [identityPassword]) into this master
   /// under [label]. Opens the identity by its own password to read its keys,
   /// then appends them to the master's roster — so the SAME identity space can

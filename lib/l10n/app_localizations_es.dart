@@ -10119,4 +10119,18 @@ class AppL10nEs extends AppL10n {
   @override
   String get rendezvousReadFailed =>
       'No se pudo leer el punto de encuentro guardado. No se activa la búsqueda pública por suposición.';
+
+  @override
+  String get identityRestoreAction => 'Restaurar';
+
+  @override
+  String get identityRestoreTitle => 'Restaurar esta identidad';
+
+  @override
+  String get identityRestoreBody =>
+      'Esta identidad tiene un certificado de recuperación pero no tiene material de claves, por lo que su nodo no se inicia en una dirección conocida. Elija el certificado e introduzca su código de recuperación; la identidad volverá con la misma dirección.';
+
+  @override
+  String get identityRestoreFailed =>
+      'El certificado o su código no abrieron esta identidad.';
 }

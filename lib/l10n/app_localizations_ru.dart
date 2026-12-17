@@ -10074,4 +10074,18 @@ class AppL10nRu extends AppL10n {
   @override
   String get rendezvousReadFailed =>
       'Не удалось прочитать сохранённую точку встречи. Публичный поиск не включается наугад.';
+
+  @override
+  String get identityRestoreAction => 'Восстановить';
+
+  @override
+  String get identityRestoreTitle => 'Восстановить эту личность';
+
+  @override
+  String get identityRestoreBody =>
+      'В этой личности есть сертификат восстановления, но нет ключевого материала, поэтому узел не запускается по известному адресу. Выберите сертификат и введите его код восстановления — личность вернётся по тому же адресу.';
+
+  @override
+  String get identityRestoreFailed =>
+      'Сертификат или его код не открыли эту личность.';
 }

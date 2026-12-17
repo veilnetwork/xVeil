@@ -13,6 +13,7 @@ import '../features/identity/add_identity_screen.dart';
 import '../features/identity/decoy_master_screen.dart';
 import '../features/identity/identity_damaged_screen.dart';
 import '../features/identity/identity_erase_recovery_screen.dart';
+import '../features/identity/identity_restore_screen.dart';
 import '../features/identity/identity_setup_recovery_screen.dart';
 import '../features/identity/identity_picker_screen.dart';
 import '../features/identity/manage_identities_screen.dart';
@@ -240,6 +241,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/identity-setup-recovery',
         builder: (_, _) => const IdentitySetupRecoveryScreen(),
+      ),
+      GoRoute(
+        path: '/identity-restore',
+        builder: (_, _) => const IdentityRestoreScreen(),
       ),
       GoRoute(
         path: '/identity-erase-recovery',
