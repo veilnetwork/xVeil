@@ -1,4 +1,4 @@
-import init, { Pairing, Miner, create_profile, create_profile_for_seed, pow_target, unlock_profile } from "./protocol/veil.js";
+import init, { Pairing, Miner, MonotonicClock, advance_checkpoint, checkpoint_epoch, create_profile, create_profile_for_seed, pow_target, seal_checkpoint, unlock_profile } from "./protocol/veil.js";
 
 // Creating an identity mines proof-of-work over its master key first, in ONE
 // thread and in bounded chunks: the shipped miner is compiled out for wasm and
@@ -52,6 +52,62 @@ function access(db, record) {
   });
 }
 
+// A separate key in the same store, overwritten in place. The epoch checkpoint is
+// rewritten as elapsed time accrues; `add` would refuse the second write.
+function slot(db, key, value) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("vault", value ? "readwrite" : "readonly");
+    const store = tx.objectStore("vault");
+    const req = value ? store.put(value, key) : store.get(key);
+    tx.oncomplete = () => resolve(req.result);
+    tx.onabort = () => reject(Error("storage"));
+  });
+}
+
+const EPOCH_PERIOD = 8 * 24 * 3600;
+const EPOCH_OVERLAP = 7 * 24 * 3600 + 7 * 3600;
+
+// Load this profile's checkpoint, or create the first one at epoch 0.
+//
+// A stored record that will not open is LEFT UNTOUCHED and not advanced: the
+// native rule is to refuse rather than replace a bad MAC from a calendar. The
+// session then runs at epoch 0, which is what every session did before this
+// existed, and the refusal is reported instead of being hidden.
+async function epochFor(db, key) {
+  const stored = await slot(db, "epoch");
+  if (stored instanceof Uint8Array) {
+    try {
+      return { sealed: stored, epoch: checkpoint_epoch(stored, key), refused: false };
+    } catch {
+      return { sealed: stored, epoch: 0n, refused: true };
+    }
+  }
+  const sealed = seal_checkpoint(0n, 0n, BigInt(EPOCH_PERIOD), key);
+  await slot(db, "epoch", sealed);
+  return { sealed, epoch: 0n, refused: false };
+}
+
+// Accrue observed monotonic time into the checkpoint and rotate when the epoch
+// moves. Elapsed only counts while this page runs, so rotation is slower than the
+// wall period, never faster - the native rule already advances only on observed
+// elapsed time.
+async function accrue(db, key, state, clock, credential) {
+  if (state.refused) return state;
+  const observed = clock.elapsed_secs();
+  if (observed === 0) return state;
+  let sealed;
+  try {
+    sealed = advance_checkpoint(state.sealed, BigInt(observed), BigInt(EPOCH_PERIOD), key);
+  } catch {
+    return { ...state, refused: true };
+  }
+  const epoch = checkpoint_epoch(sealed, key);
+  await slot(db, "epoch", sealed);
+  if (epoch > state.epoch) credential.rotate_mailbox(epoch, BigInt(EPOCH_OVERLAP));
+  // Restart the observation window so the same seconds are not counted twice.
+  return { sealed, epoch, refused: false, clock: new MonotonicClock() };
+}
+
 let pairing;
 self.onmessage = async ({ data: { create, password, login, prepare, pair } }) => {
   let db, profile;
@@ -85,12 +141,35 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair } }) =>
     ).join("");
     if (create) await access(db, record);
     if (!login) return postMessage(id);
+    // The epoch checkpoint belongs to this profile: its key is derived from the
+    // profile seed, so another profile cannot open the record. Load it before
+    // delegating so the mailbox key is the one the checkpoint selects.
+    const checkpointKey = profile.checkpoint_key();
+    let epochState = await epochFor(db, checkpointKey);
+    if (epochState.refused) postMessage("epoch:refused");
     let credential;
     try {
-      credential = profile.delegate(BigInt(Math.floor(Date.now() / 1000)));
+      credential = profile.delegate_at_epoch(
+        BigInt(Math.floor(Date.now() / 1000)),
+        epochState.epoch,
+      );
     } catch { return postMessage("delegation"); }
     profile.free();
     profile = null;
+    let epochClock = new MonotonicClock();
+    // Accrue observed time once a minute. Rotation happens only when the epoch
+    // actually moves, and a refused record is left untouched rather than repaired.
+    const epochTimer = setInterval(async () => {
+      try {
+        const next = await accrue(db, checkpointKey, epochState, epochClock, credential);
+        if (next.clock) {
+          epochClock.free();
+          epochClock = next.clock;
+          delete next.clock;
+        }
+        epochState = next;
+      } catch { /* Storage unavailable: keep the epoch we have. */ }
+    }, 60000);
     // Keep native group policy independent of Flutter rendering and FFI.
     // On browsers without WasmGC, ordinary encrypted chats still work.
     try {
@@ -102,6 +181,8 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair } }) =>
     const sessionMs = Math.min(3600000, Number(credential.expires())*1000 - Date.now());
     const until = performance.now() + sessionMs;
     function expire() {
+      clearInterval(epochTimer);
+      epochClock.free();
       globalThis.stopVeil();
       credential.free();
       postMessage("expired");

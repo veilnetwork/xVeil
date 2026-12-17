@@ -723,6 +723,9 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       if (online && data.peer === selected) calls.receive(data.peer,data.rtc);
       return;
     }
+    // A refused checkpoint must not end the session: the record is left untouched
+    // and the page is told, rather than the login being torn down by finish().
+    if (data === "epoch:refused") { notify(data); return; }
     if (["retrying","lookup:expired","lookup:changed","chat:failed"].includes(data)) resetPresentation();
     if (data?.file) {
       if (data.target===selected && online) globalThis.saveVeilFile(data.file.name,data.file.bytes);
