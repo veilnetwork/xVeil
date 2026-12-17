@@ -8,6 +8,11 @@ import 'package:flutter/material.dart';
 @JS('saveVeilFile')
 external void _saveVeilFile(JSString name, JSString data);
 
+/// Ask for the bytes behind a reference attachment. Returns whether the ask was sent,
+/// not whether bytes arrived: nothing is claimed about a fetch that has not completed.
+@JS('fetchVeilReference')
+external JSPromise<JSBoolean> _fetchVeilReference(JSString cid);
+
 class Communities extends StatelessWidget {
   const Communities({super.key, required this.spaces, required this.onReply});
   final List<Map<String, dynamic>> spaces;
@@ -51,8 +56,29 @@ class Communities extends StatelessWidget {
   /// An inline attachment: its bytes came with the row, so no media path is
   /// needed. Offered as a download only — never rendered inline as an image or
   /// HTML, because the type is the peer's claim.
-  Widget _attachment(Map att) {
+  Widget _attachment(Map att, BuildContext context) {
     final name = att['name'] as String;
+    // A REFERENCE carries no bytes: the row names external content. Offer to ask for
+    // it, and say plainly that asking is not receiving. An INLINE attachment already
+    // has its bytes and is saved directly.
+    if (att['reference'] == true) {
+      final cid = att['cid'] as String;
+      return TextButton.icon(
+        onPressed: () async {
+          final sent = (await _fetchVeilReference(cid.toJS).toDart).toDart;
+          if (!context.mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                sent ? 'Запрошено: $name' : 'Не удалось запросить: $name',
+              ),
+            ),
+          );
+        },
+        icon: const Icon(Icons.cloud_download),
+        label: Text('Запросить $name'),
+      );
+    }
     final size = att['size'] as int;
     return TextButton.icon(
       onPressed: () => _saveVeilFile(name.toJS, (att['data'] as String).toJS),
@@ -93,7 +119,10 @@ class Communities extends StatelessWidget {
                 // a link: a peer must not be able to name a type the browser would
                 // execute in this origin.
                 if (msg['attachment'] != null)
-                  _attachment(msg['attachment'] as Map),
+                  Builder(
+                    builder: (rowContext) =>
+                        _attachment(msg['attachment'] as Map, rowContext),
+                  ),
               ],
             ),
           ),

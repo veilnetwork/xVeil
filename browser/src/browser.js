@@ -428,6 +428,12 @@ async function open(url, pin, session) {
                   if(!closed) session.notify({media:{request:body.request,...result},target});
                   return;
                 }
+                if(action==="fetchReference"){
+                  // Asking is not receiving: report only whether the ask was sent.
+                  const sent=await dialog.chat.fetchReference(body.cid);
+                  if(!closed) session.notify("reference:"+(sent?"sent":"refused")+":"+body.cid);
+                  return;
+                }
                 if(action==="save"){
                   const file=await dialog.chat.save(body);
                   if(file && !closed) session.notify({file,target});
@@ -560,6 +566,30 @@ globalThis.sendVeil = (target, action, body) => current?.send?.(target, action, 
 globalThis.clearVeilSelection = () => current?.clearSelection?.();
 globalThis.findVeil = id => current?.find?.(id);
 globalThis.publishVeil = () => current?.publish?.();
+// Ask for a reference attachment's bytes. Resolves to whether the ask was SENT; nothing
+// here claims the bytes arrived. The answer travels as the ordinary string notification
+// "reference:sent:<cid>" / "reference:refused:<cid>", which the session already forwards;
+// an object notification would be dropped by the page's string-only handling.
+globalThis.fetchVeilReference = async (cid) => {
+  if (!current?.send || typeof cid !== "string" || !/^[0-9a-f]{64}$/.test(cid)) return false;
+  const target = globalThis.veilReferenceTarget;
+  if (typeof target !== "string" || !/^[0-9a-f]{64}$/.test(target)) return false;
+  const answer = new Promise((resolve) => {
+    const timer = setTimeout(() => { cleanup(); resolve(false); }, 15000);
+    const prior = globalThis.veilReferenceAnswer;
+    const cleanup = () => {
+      clearTimeout(timer);
+      globalThis.veilReferenceAnswer = prior;
+    };
+    globalThis.veilReferenceAnswer = (msg) => {
+      prior?.(msg);
+      if (msg === "reference:sent:" + cid) { cleanup(); resolve(true); }
+      else if (msg === "reference:refused:" + cid) { cleanup(); resolve(false); }
+    };
+  });
+  current.send(target, "fetchReference", { cid });
+  return answer;
+};
 globalThis.stopVeil = () => {
   current?.abort();
   current = undefined;
@@ -704,6 +734,9 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
     if (!online) return;
     resetPresentation();
     selected = /^[a-f0-9]{64}$/i.test(id) ? id : undefined;
+    // The reference-ask helper needs the selected conversation id; it runs in the
+    // worker, where `selected` is not in scope.
+    globalThis.veilReferenceTarget = selected;
     worker.postMessage({find:id});
   };
   const deadline = setTimeout(() => finish("storage"), 30000);
@@ -746,7 +779,11 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       online = true;
       if (selected) worker.postMessage({find:selected});
     }
-    if (data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || ["online","retrying","published","unconfirmed"].includes(data)) notify(data);
+    if (data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
+      // The reference answer is consumed by the ask helper, not shown as a state.
+      globalThis.veilReferenceAnswer?.(data);
+      if (!data.startsWith("reference:")) notify(data);
+    }
     else finish(data);
   };
   worker.postMessage({password, login:{address,pin,name,key}});
