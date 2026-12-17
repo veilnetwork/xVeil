@@ -222,6 +222,16 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           );
           try {
             final content = GroupMessageCleartext.decode(clear)!;
+            // Refused deliberately, not as unfinished work. The native producer
+            // forbids a mutation on a channel row: `_postMessage` requires
+            // `spacePostId != null` whenever `editOf ?? deleteOf` is set
+            // (group_service.dart:12746-12753), and the only caller that sets one
+            // is `deleteSpacePostComment`. So no native peer emits an edit or a
+            // delete on a channel message, and accepting one here would invent
+            // semantics nobody produces. Attachments are a separate matter: they
+            // are legal on a channel row, but this reader has no media path for
+            // spaces, so admitting one would show a row whose payload cannot be
+            // fetched.
             if (content.deleteOf != null ||
                 content.editOf != null ||
                 content.attachment != null) {
