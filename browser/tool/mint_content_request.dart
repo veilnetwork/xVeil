@@ -23,11 +23,12 @@ NodeId id(int byte) => NodeId.fromHex(
 
 void main() {
   final gid = id(2);
-  // BLAKE3 of the fixed test key [7u8;32], from cargo run --example node_id_hex.
+  // BLAKE3 of the ed25519 PUBLIC key for seed [7u8;32], from cargo run --example
+  // node_id_hex. Hashing the seed instead would only match while the key was opaque.
   // The browser refuses a requester that is not BLAKE3(pk), so a synthetic id would
   // make the comparison impossible rather than merely different.
   final requester = NodeId.fromHex(
-    'ebaf85b465a09de21b398fb112c1500f2cbe658c42f379e0c0f18d24b819f637',
+    '0871f3aabc26e4582c508af5c03884e6a96f0989d1dd8cfb49cd17ed25792433',
   );
   final channel = id(4);
   const cid = '0303030303030303030303030303030303030303030303030303030303030303';

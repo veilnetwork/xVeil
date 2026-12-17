@@ -7,11 +7,14 @@
 //
 // Regenerate the fixture with:
 //   dart run browser/tool/mint_content_request.dart > test/fixtures/content-request.jsonl
-// The requester in it is BLAKE3 of [7u8;32], from cargo run --example node_id_hex,
-// because content_request refuses a requester that does not match its key.
+// The requester in it is BLAKE3 of the ed25519 PUBLIC key for seed [7u8;32], from
+// cargo run --example node_id_hex. Hashing the seed instead matched only while the key
+// was treated as opaque bytes; with the real public key it does not, and the refusal is
+// the correct one.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import init, { content_request } from "../web/protocol/veil.js";
 
 await init({
@@ -22,7 +25,7 @@ const raw = await readFile(new URL("./fixtures/content-request.jsonl", import.me
 const cases = raw.trim().split("\n").map((l) => JSON.parse(l));
 assert.equal(cases.length, 2);
 
-const PK = new Uint8Array(32).fill(7);
+const PK = ed25519.getPublicKey(new Uint8Array(32).fill(7));
 
 test("the signed bytes match the shipped codec exactly, scoped and plain", () => {
   for (const c of cases) {
