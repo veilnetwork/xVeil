@@ -7,9 +7,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { content, manifest } from "../src/content.js";
+import { manifest } from "../src/content.js";
 import { conversation } from "../src/chat.js";
-import { groupPullScope } from "../src/group-content.js";
 
 const PEER = "05".repeat(32);
 const ME = "03".repeat(32);

@@ -39,7 +39,12 @@ Future<void> main(List<String> args) async {
 
   final owner = id(1);
   final gid = id(2);
-  final me = id(3);
+  // args: [extraOp, readerHex, referenceCid]. The reader defaults to a synthetic id
+  // for the older cases; a scoped content request needs the real BLAKE3(pub) identity.
+  final me = args.length > 1 && args[1].length == 64
+      ? NodeId.fromHex(args[1])
+      : id(3);
+  final refCid = args.length > 2 && args[2].length == 64 ? args[2] : '0a' * 32;
   const createdAtMs = 1700000000000;
   final key = Uint8List.fromList(List.generate(32, (i) => i));
 
@@ -172,7 +177,7 @@ Future<void> main(List<String> args) async {
       body: 'Со ссылкой',
       attachment: MediaObject(
         kind: 'file', name: 'ref.bin', mimeType: 'application/octet-stream',
-        size: 4, contentId: '0a' * 32,
+        size: 4, contentId: refCid,
       ),
     ),
   ]);
