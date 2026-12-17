@@ -848,7 +848,14 @@ impl Probe {
                     node_id: self.local,
                     // This probe does not claim a mined identity.
                     nonce: b"AAAAAA==".to_vec(),
-                    mlkem_pubkey: None,
+                    // Advertise the mailbox ML-KEM key when a delegation exists,
+                    // so the peer can cache a post-quantum key for this browser
+                    // (native peer_handshake.rs reads this field). It is an
+                    // UNATTESTED attach key on their side, not a certificate.
+                    mlkem_pubkey: self
+                        .delegation
+                        .as_ref()
+                        .map(|a| a.direct.borrow().mlkem_ek()),
                 }
                 .encode())
             }

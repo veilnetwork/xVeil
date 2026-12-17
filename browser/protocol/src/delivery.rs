@@ -120,6 +120,15 @@ impl Direct {
         });
     }
 
+    /// The ML-KEM-768 encapsulation key a peer may seal to. Advertising it in the
+    /// session identity is what lets the native side cache it: peer_handshake.rs
+    /// reads `remote_identity.mlkem_pubkey` and inserts it into `peer_mlkem_keys`
+    /// as an UNATTESTED attach key. Without this the browser sent None and a peer
+    /// had no post-quantum key for it at all.
+    pub fn mlkem_ek(&self) -> Vec<u8> {
+        self.me.seed_ring.current_ek().to_vec()
+    }
+
     pub fn new(proof: &IdentityProof, signer: &ed25519_dalek::SigningKey) -> Option<Self> {
         let seed = veil_crypto::identity::derive_mlkem_dk_seed_epoch(signer.as_bytes(), 0);
         let ek = veil_e2e::keypair_from_dk_seed(&seed).ok()?.0;
@@ -448,6 +457,23 @@ impl Fragments {
             expires: item.expires,
             body,
         })
+    }
+}
+
+#[cfg(test)]
+mod advertised_ek_tests {
+    use super::*;
+
+    /// The key advertised to a peer must be the one this side can actually open:
+    /// the ring's current encapsulation key, at the ML-KEM-768 size the native
+    /// cache expects. Advertising anything else would hand peers a key that
+    /// cannot be used.
+    #[test]
+    fn the_advertised_ek_is_the_rings_current_one() {
+        let d = Direct::for_test([1u8; 32]);
+        let ek = d.mlkem_ek();
+        assert_eq!(ek.len(), veil_types::ML_KEM_768_EK_LEN);
+        assert_eq!(ek.as_slice(), d.me.seed_ring.current_ek());
     }
 }
 
