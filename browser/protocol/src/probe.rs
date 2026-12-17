@@ -922,12 +922,21 @@ impl Probe {
             SessionMsg::IdentityProof => {
                 let auth = self.delegation.as_mut().ok_or_else(invalid)?;
                 let proof = IdentityProof::decode(b).map_err(|_| invalid())?;
-                // This initial path only admits a pinned, self-certifying
-                // Ed25519 peer. Never promote another master for that pin.
+                // This initial path admits a pinned, self-certifying peer whose
+                // MASTER is Ed25519 or an Ed25519+Falcon hybrid. The device key
+                // stays Ed25519. Never promote another master for that pin: the
+                // node id must still be the blake3 of the master key presented,
+                // so a hybrid peer is admitted only under its own hybrid pin.
+                let master_ok = matches!(
+                    proof.master_algo,
+                    ALGO_ED25519
+                        | veil_proto::identity_document::ALGO_ED25519_FALCON512_HYBRID
+                        | veil_proto::identity_document::ALGO_ED25519_FALCON1024_HYBRID
+                );
                 if proof.node_id != self.pin
                     || compute_node_id(&proof.master_pubkey) != self.pin
                     || proof.identity_algo != ALGO_ED25519
-                    || proof.master_algo != ALGO_ED25519
+                    || !master_ok
                     || proof.ephemeral_x25519_pk != auth.challenge
                     || proof.freshness_hour != 0
                     || proof.proof_valid_until_unix != 0
@@ -947,7 +956,18 @@ impl Probe {
                     proof.key_valid_from_unix,
                     proof.key_valid_until_unix,
                 );
-                verify(&proof.master_pubkey, &msg, &proof.master_sig)?;
+                // The master certificate is verified by the same dispatcher the
+                // native side uses, so a hybrid signature is checked in BOTH
+                // halves rather than by the Ed25519 prefix alone. On wasm this
+                // reaches verify_web_hybrid; a bare Ed25519 check here would
+                // accept a hybrid proof whose Falcon half was never examined.
+                veil_identity::verify::verify_sig_raw(
+                    proof.master_algo,
+                    &proof.master_pubkey,
+                    &msg,
+                    &proof.master_sig,
+                )
+                .map_err(|_| invalid())?;
                 verify(
                     &proof.identity_pubkey,
                     &proof.ephemeral_signing_message(),

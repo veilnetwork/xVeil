@@ -204,11 +204,7 @@ impl Profile {
                 .ok_or_else(|| JsError::new("delegation"));
         }
         let master = SigningKey::from_bytes(&derive_master_sk_ed25519(&self.seed));
-        let device_seed = Zeroizing::new(blake3::derive_key(
-            "xveil/browser/device-ed25519/v1",
-            self.seed.as_slice(),
-        ));
-        let device = SigningKey::from_bytes(&device_seed);
+        let device = self.device_key();
         let master_pk = master.verifying_key().to_bytes();
         let device_pk = device.verifying_key().to_bytes();
         let node_id = compute_node_id(&master_pk);
@@ -240,6 +236,93 @@ impl Profile {
             direct,
         })
     }
+
+    /// Present this profile under an Ed25519+Falcon HYBRID master.
+    ///
+    /// OPT-IN, and it changes the address. `node_id` is blake3 of the master
+    /// PUBLIC KEY, and a hybrid key is 929 bytes rather than 32, so the node id
+    /// differs from the plain Ed25519 one even though the classical half is
+    /// derived identically. Anyone pinned to the old address will not reach this
+    /// one. That is why `delegate` is left alone and this is a separate choice
+    /// rather than a silent upgrade of an existing identity.
+    ///
+    /// The device key stays Ed25519: it is a short-lived transport credential, and
+    /// the post-quantum protection belongs on the long-lived master.
+    pub fn delegate_hybrid(
+        &self,
+        now: u64,
+        level: crate::hybrid::FalconLevel,
+    ) -> Result<Credential, JsError> {
+        if self.linked.is_some() {
+            // A linked profile's master belongs to the native identity; this
+            // browser must not invent a different one for it.
+            return Err(JsError::new("linked profile has its own master"));
+        }
+        let hybrid = crate::hybrid::HybridIdentity::from_master_seed(self.seed.as_slice(), level)
+            .map_err(|_| JsError::new("hybrid key"))?;
+        let device = self.device_key();
+        let master_pk = hybrid.public_key();
+        let device_pk = device.verifying_key().to_bytes();
+        let node_id = compute_node_id(&master_pk);
+        let device_id = compute_node_id(&device_pk);
+        let until = now.checked_add(3600).ok_or_else(|| JsError::new("clock"))?;
+        let msg = certify_message(&node_id, ALGO_ED25519, &device_pk, &device_id, now, until);
+        // The Falcon half needs its own signing nonce; derive it from the seed so
+        // the same profile signs reproducibly without exposing the seed.
+        // The Falcon half needs its own signing nonce of at least 48 bytes;
+        // blake3::derive_key yields 32, so stretch it with the XOF rather than
+        // passing a short one (which `sign` refuses).
+        let nonce = Zeroizing::new({
+            let mut out = [0u8; 48];
+            let mut hasher = blake3::Hasher::new_derive_key("xveil/browser/hybrid-sign-nonce/v1");
+            hasher.update(self.seed.as_slice());
+            hasher.finalize_xof().fill(&mut out);
+            out
+        });
+        let master_sig = hybrid
+            .sign(&msg, nonce.as_slice())
+            .map_err(|_| JsError::new("hybrid sign"))?;
+        let master_algo = match level {
+            crate::hybrid::FalconLevel::Five12 => {
+                veil_proto::identity_document::ALGO_ED25519_FALCON512_HYBRID
+            }
+            crate::hybrid::FalconLevel::Ten24 => {
+                veil_proto::identity_document::ALGO_ED25519_FALCON1024_HYBRID
+            }
+        };
+        let proof = IdentityProof {
+            node_id,
+            master_algo,
+            master_pubkey: master_pk,
+            identity_algo: ALGO_ED25519,
+            identity_pubkey: device_pk.to_vec(),
+            device_id,
+            key_valid_from_unix: now,
+            key_valid_until_unix: until,
+            master_sig,
+            proof_valid_until_unix: 0,
+            freshness_hour: 0,
+            ephemeral_x25519_pk: [0; 32],
+            ephemeral_sig: vec![],
+        };
+        let direct = std::rc::Rc::new(std::cell::RefCell::new(
+            crate::delivery::Direct::new(&proof, &device).ok_or_else(|| JsError::new("key"))?,
+        ));
+        Ok(Credential {
+            issued: None,
+            device,
+            proof,
+            direct,
+        })
+    }
+
+    fn device_key(&self) -> SigningKey {
+        let device_seed = Zeroizing::new(blake3::derive_key(
+            "xveil/browser/device-ed25519/v1",
+            self.seed.as_slice(),
+        ));
+        SigningKey::from_bytes(&device_seed)
+    }
 }
 #[wasm_bindgen]
 impl Credential {
@@ -248,6 +331,13 @@ impl Credential {
     }
     pub fn master_algo(&self) -> u8 {
         self.proof.master_algo
+    }
+
+    /// The address this credential presents: blake3 of the master public key.
+    /// Exposed so a caller can see that opting into a hybrid master changes it,
+    /// rather than discovering that only when a peer fails to reach them.
+    pub fn node_id(&self) -> Vec<u8> {
+        self.proof.node_id.to_vec()
     }
     pub fn expires(&self) -> u64 {
         self.proof.key_valid_until_unix
@@ -518,5 +608,75 @@ mod mined_roundtrip_tests {
         assert!(unlock_profile("correct horse battery".into(), &record).is_some());
         // The two magics must stay distinct, or this regresses silently.
         assert_ne!(MINED, LINKED);
+    }
+}
+
+#[cfg(test)]
+mod hybrid_delegation_tests {
+    use super::*;
+    use crate::hybrid::FalconLevel;
+
+    fn profile() -> Profile {
+        let record = create_profile("correct horse battery".into()).expect("seal");
+        unlock_profile("correct horse battery".into(), &record).expect("open")
+    }
+
+    /// The hybrid delegation must verify under the SAME dispatcher the inbound
+    /// gate now uses, for both levels. Without this the browser could emit a
+    /// proof its own peer path refuses.
+    #[test]
+    fn a_hybrid_delegation_verifies_on_the_gate_path() {
+        let p = profile();
+        let now = 1_700_000_000u64;
+        for level in [FalconLevel::Five12, FalconLevel::Ten24] {
+            let cred = p.delegate_hybrid(now, level).expect("delegate");
+            let proof = &cred.proof;
+            assert_eq!(compute_node_id(&proof.master_pubkey), proof.node_id);
+            assert_eq!(proof.identity_algo, ALGO_ED25519);
+            let msg = certify_message(
+                &proof.node_id,
+                proof.identity_algo,
+                &proof.identity_pubkey,
+                &proof.device_id,
+                proof.key_valid_from_unix,
+                proof.key_valid_until_unix,
+            );
+            veil_identity::verify::verify_sig_raw(
+                proof.master_algo,
+                &proof.master_pubkey,
+                &msg,
+                &proof.master_sig,
+            )
+            .expect("gate-path verify of the hybrid master certificate");
+            // Tampering with the Falcon half must fail the gate.
+            let mut broken = proof.master_sig.clone();
+            let last = broken.len() - 1;
+            broken[last] ^= 0xff;
+            assert!(veil_identity::verify::verify_sig_raw(
+                proof.master_algo,
+                &proof.master_pubkey,
+                &msg,
+                &broken,
+            )
+            .is_err());
+        }
+    }
+
+    /// Opt-in means opt-in: the plain delegation is unchanged, and the hybrid one
+    /// is a DIFFERENT address. Saying otherwise would silently re-key an identity
+    /// a peer already pinned.
+    #[test]
+    fn hybrid_is_a_different_address_and_plain_is_unchanged() {
+        let p = profile();
+        let now = 1_700_000_000u64;
+        let plain = p.delegate(now).expect("plain");
+        let hybrid = p.delegate_hybrid(now, FalconLevel::Five12).expect("hybrid");
+        assert_eq!(plain.proof.master_algo, ALGO_ED25519);
+        assert_eq!(plain.proof.master_pubkey.len(), 32);
+        assert_eq!(hybrid.proof.master_pubkey.len(), 32 + 897);
+        assert_ne!(plain.proof.node_id, hybrid.proof.node_id);
+        // The device key is the same: it is a transport credential, not the master.
+        assert_eq!(plain.proof.identity_pubkey, hybrid.proof.identity_pubkey);
+        assert_eq!(plain.proof.device_id, hybrid.proof.device_id);
     }
 }
