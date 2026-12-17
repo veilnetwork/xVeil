@@ -49,12 +49,13 @@ test("a verified reference row makes the group gate decide, and the ask opens th
   // present() restores roots from the saved state through remember(), which is the
   // app's own ingestion path. applyDelta only EXTENDS a space already held.
   const written = [];
+  const notices = [];
   const staged = new Map();
   const entry = { m: b.m, c: b.c, g: b.g, ke: [b.ke], own: [] };
   const chat = conversation(
     "01".repeat(32),
     (_p, x) => { written.push(JSON.parse(new TextDecoder().decode(x))); return true; },
-    () => {},
+    (n) => { if (typeof n === "string") notices.push(n); },
     { accepted: true, roots: [entry] },
     {
       stageFile: (s, d) => { if (d === null) staged.delete(s); else staged.set(s, d); },
@@ -134,4 +135,17 @@ test("a verified reference row makes the group gate decide, and the ask opens th
   const saved = await a.chat.save(after.i);
   assert.ok(saved, "the person must be able to save what arrived");
   assert.deepEqual(new Uint8Array(saved.bytes), PAYLOAD);
+
+  // The claim "the same fetch action the interface offers" must be about what the UI is
+  // actually GIVEN, not about a button existing somewhere. show() publishes the line map
+  // the Dart widget reads: size present, mine false, available false and percent absent
+  // before the download is exactly the branch that renders onAction('fetch', line['i']).
+  const shown = notices
+    .filter((n) => n.startsWith("chat:lines:"))
+    .map((n) => JSON.parse(n.slice(11))[0]);
+  const before = shown.find((l) => l.size === M.size && l.available === false && l.percent == null);
+  assert.ok(before, "the UI must be given a fetchable line before the download");
+  assert.equal(before.mine, false);
+  const done = shown.at(-1);
+  assert.equal(done.available, true, "after assembly the UI is given the save branch instead");
 });
