@@ -33,6 +33,15 @@ try {
   const url = "http://127.0.0.1:" + site.address().port + prefix;
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   const failures = [];
+  // Which artifacts the page actually FETCHED. Serving `application/wasm` and even
+  // having main.dart.wasm on disk does not prove the page ran it: Flutter ships the
+  // dart2js fallback beside it and picks at runtime. Until this was recorded, "built
+  // with --wasm" was a claim about the build, not about what executed.
+  const fetched = new Set();
+  page.on("request", (r) => {
+    const p = new URL(r.url()).pathname;
+    if (p.endsWith(".wasm") || p.endsWith("main.dart.js")) fetched.add(p.split("/").pop());
+  });
   page.on("console", (m) => {
     if (m.type() === "error" || m.type() === "warning")
       failures.push(m.text().slice(0, 200));
@@ -53,6 +62,29 @@ try {
   await page.waitForFunction(
     async () => !!(await navigator.serviceWorker.getRegistration())?.active,
   );
+  // The app module must have been fetched as wasm, and the dart2js bundle must NOT
+  // have been. Asserting only that flutter-view appeared would pass on the fallback.
+  assert.ok(
+    fetched.has("main.dart.wasm"),
+    "the page must execute the wasm app module, got: " + [...fetched].join(","),
+  );
+  assert.ok(
+    !fetched.has("main.dart.js"),
+    "the page fell back to dart2js: " + [...fetched].join(","),
+  );
+  // And it must be a real module in this engine, not merely requested.
+  assert.equal(
+    await page.evaluate(async () => {
+      const r = await fetch("main.dart.wasm");
+      return WebAssembly.validate(await r.arrayBuffer());
+    }),
+    true,
+    "the served app module must validate as WebAssembly in this engine",
+  );
+  // Visible evidence of which artifacts executed, so the claim can be checked rather
+  // than taken on trust. Blocking wasm outright is NOT a valid negative control here:
+  // the app then fails to render and the run dies before these assertions.
+  console.log("Executed artifacts: " + [...fetched].sort().join(", "));
   assert.equal(
     await page.evaluate(
       async () => (await navigator.serviceWorker.ready).scope,
