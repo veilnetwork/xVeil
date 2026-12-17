@@ -132,10 +132,18 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair } }) =>
     if (create && old !== undefined) return postMessage("exists");
     if (!create && old === undefined) return postMessage("missing");
     const record = create ? await createMined(password) : old;
-    if (!(record instanceof Uint8Array) || record.length > 16476)
-      return postMessage("invalid:record");
+    // The answer stays "invalid": callers and tests branch on it. The reason goes
+    // to the console instead of into the answer - an earlier change put it in the
+    // answer and broke an existing assertion that expected "invalid".
+    if (!(record instanceof Uint8Array) || record.length > 16476) {
+      console.error("profile: invalid record");
+      return postMessage("invalid");
+    }
     profile = unlock_profile(password, record);
-    if (!profile) return postMessage("invalid:unlock");
+    if (!profile) {
+      console.error("profile: unlock refused");
+      return postMessage("invalid");
+    }
     const id = Array.from(profile.id(), (b) =>
       b.toString(16).padStart(2, "0"),
     ).join("");

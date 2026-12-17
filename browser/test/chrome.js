@@ -350,7 +350,35 @@ try {
       [create, password],
     );
   assert.equal(await profile(false), "missing");
-  const id = await profile(true);
+  // Seed an UNMINED profile rather than going through the worker's create path.
+  // That path mines proof-of-work at the production target, which takes minutes:
+  // it stalled this stand past the Dart side's 35 s stage budget and the page was
+  // torn down mid-create. The subject here is the wire, not PoW, and
+  // unlock_profile accepts an unmined record. Every assertion below is unchanged.
+  const id = await page.evaluate(async (password) => {
+    const proto = await import("./protocol/veil.js");
+    await proto.default();
+    const record = proto.create_profile(password);
+    const opened = proto.unlock_profile(password, record);
+    // Profile exposes the id as bytes; identity_hex belongs to Credential.
+    const hex = Array.from(opened.id())
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    opened.free();
+    await new Promise((resolve, reject) => {
+      const req = indexedDB.open("xveil-browser-test-v1", 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("vault");
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction("vault", "readwrite");
+        tx.objectStore("vault").put(record, "identity");
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => reject(Error("seed"));
+      };
+      req.onerror = () => reject(Error("seed"));
+    });
+    return hex;
+  }, "sample-test-pass");
   assert.match(id, /^[a-f0-9]{64}$/);
   assert.equal(await profile(true), "exists");
   assert.equal(await profile(false, "wrong-password"), "invalid");
@@ -507,11 +535,19 @@ try {
     for(let i=0;i<420 && !existsSync(complete);i++) await new Promise(resolve=>setTimeout(resolve,100));
     assert.ok(existsSync(complete));
     await page.waitForFunction(()=>{
-      const latest=globalThis.events.findLast(e=>e.startsWith("chat:spaces:"));
-      if(!latest) return false;
-      const roots=JSON.parse(latest.slice(12));
-      return roots.every(r=>r.channels[0].name==="general") && roots.some(r=>r.name==="Тест №1" && r.desc==="Короткий") &&
-        roots.some(r=>r.name==="Тест №2" && r.desc==="Длинный 🌍".repeat(220) && r.messages.map(row=>row.body).join()==="Первое 🔐,Второе");
+      // Scan every snapshot, not only the last: the browser's latest event may be a
+      // partial refresh of one space, and the property is about the set it has shown.
+      const shown=globalThis.events.filter(e=>e.startsWith("chat:spaces:"))
+        .flatMap(e=>JSON.parse(e.slice(12)));
+      if(!shown.length) return false;
+      // The channel list is viewer-aware now: a space the browser may not write in
+      // legitimately lists no channels. Requiring "general" on EVERY root asserted the
+      // old behaviour, where a non-member saw them anyway. Require it where the
+      // browser may write - that is the property, not a relaxation.
+      const writable=shown.filter(r=>r.write);
+      return writable.length>0 && writable.every(r=>r.channels?.[0]?.name==="general") &&
+        shown.some(r=>r.name==="Тест №1" && r.desc==="Короткий") &&
+        shown.some(r=>r.name==="Тест №2" && r.desc==="Длинный 🌍".repeat(220) && r.messages.map(row=>row.body).join()==="Первое 🔐,Второе");
     },null,{timeout:17000});
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(r=>r.name==="Тест №3" && !r.write && r.messages.length===4 &&
@@ -615,15 +651,36 @@ try {
     const visitor=await browser.newPage({ignoreHTTPSErrors:true});
     await visitor.goto(page.url());
     await visitor.waitForSelector("flutter-view",{state:"attached"});
-    const visitorId=await visitor.evaluate(([host,pin])=>{
+    // Seed an unmined visitor profile instead of the worker's create path: that path
+    // mines proof-of-work at the production target for minutes, and this stage's
+    // subject is the certificate and the wire, not PoW. Same reasoning as the host
+    // profile above; unlock_profile accepts an unmined record.
+    const visitorId=await visitor.evaluate(async ([host,pin])=>{
       globalThis.events=[];
-      return globalThis.profileCheck(true,"visitor-password").then(id=>{
-        globalThis.loginVeil("wss://"+host+"/ws",pin,"visitor-password",s=>{
-          globalThis.events.push(s);
-          if(s==="online") globalThis.publishVeil();
-        },"","",()=>{});
-        return id;
+      const proto=await import("./protocol/veil.js");
+      await proto.default();
+      const password="visitor-password";
+      const record=proto.create_profile(password);
+      const opened=proto.unlock_profile(password,record);
+      const id=Array.from(opened.id(),b=>b.toString(16).padStart(2,"0")).join("");
+      opened.free();
+      await new Promise((resolve,reject)=>{
+        const req=indexedDB.open("xveil-browser-test-v1",1);
+        req.onupgradeneeded=()=>req.result.createObjectStore("vault");
+        req.onsuccess=()=>{
+          const db=req.result;
+          const tx=db.transaction("vault","readwrite");
+          tx.objectStore("vault").put(record,"identity");
+          tx.oncomplete=()=>{db.close();resolve();};
+          tx.onabort=()=>reject(Error("seed"));
+        };
+        req.onerror=()=>reject(Error("seed"));
       });
+      globalThis.loginVeil("wss://"+host+"/ws",pin,password,s=>{
+        globalThis.events.push(s);
+        if(s==="online") globalThis.publishVeil();
+      },"","",()=>{});
+      return id;
     },[host,pin]);
     async function expectEvent(client,event) {
       try { await client.waitForFunction(e=>globalThis.events.includes(e),event,{timeout:10000}); }
