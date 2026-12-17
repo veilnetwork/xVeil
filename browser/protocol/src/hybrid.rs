@@ -27,6 +27,20 @@
 //!   pk = [32 B ed_pk][897 B falcon_pk]                       (929 B, fixed)
 //!   sk = [32 B ed_sk][2 B u16-LE falcon_sk_len][falcon_sk]
 //!   sig = [64 B ed_sig][2 B u16-LE falcon_sig_len][falcon_sig]
+//!
+//! TWO verifiers, not one. `veil_crypto::verify_message` is the native path;
+//! `veil_identity::verify::verify_sig_raw` is what a wasm build uses, and it goes
+//! through `verify_web_hybrid`, which insists on `sig[66] == 0x30 + logn` and
+//! calls `falcon_verify` with FALCON_SIG_COMPRESSED. MEASURED: the padded
+//! signature passes BOTH (padded 666 B and compressed 656 B both verify Ok on the
+//! web path, header 0x39 at logn 9). A test pins both paths for both levels, so
+//! neither can regress unnoticed.
+//!
+//! The classical half is derived exactly as the shipped identity derivation does
+//! it — HKDF-SHA256 over the 32-byte master seed with `MASTER_DERIVATION_INFO`
+//! (`veil-crypto/src/identity.rs:56-62`) — so a hybrid identity built from a seed
+//! has the SAME Ed25519 half as the plain identity from that seed, and the
+//! post-quantum half is added beside it rather than replacing anything.
 use ed25519_dalek::{Signer, SigningKey};
 use falcon::falcon::{falcon_sign_dyn, falcon_tmpsize_signdyn, FALCON_SIG_PADDED};
 use falcon::prelude::*;
@@ -35,6 +49,12 @@ use falcon::shake::{
 };
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
+
+/// Derive the classical half the way the shipped identity derivation does, so the
+/// same seed yields the same Ed25519 key whether or not a PQ half is added.
+fn classical_from_master_seed(master_seed: &[u8; 32]) -> [u8; 32] {
+    *veil_crypto::identity::derive_master_sk_ed25519(master_seed)
+}
 
 const ED_PK: usize = 32;
 const FAL_PK: usize = 897;
@@ -117,9 +137,44 @@ impl HybridIdentity {
         let ed_seed: [u8; 32] = blake3::derive_key("veil/browser/hybrid/ed25519/v1", seed)
             .try_into()
             .expect("32");
+        Self::assemble(&ed_seed, seed, level)
+    }
+
+    /// Build a hybrid identity from a 32-byte MASTER SEED, the same material a
+    /// browser profile already seals.
+    ///
+    /// The Ed25519 half is derived by the shipped derivation, so this identity's
+    /// classical key — and therefore anything already pinned to it — is unchanged;
+    /// the Falcon half is derived from the master seed under its own domain. That
+    /// makes adding post-quantum protection an addition, not a re-keying.
+    pub fn from_master_seed(
+        master_seed: &[u8],
+        level: FalconLevel,
+    ) -> Result<HybridIdentity, JsError> {
+        let master: [u8; 32] = master_seed
+            .try_into()
+            .map_err(|_| JsError::new("master seed must be 32 bytes"))?;
+        let ed_seed = classical_from_master_seed(&master);
+        let fal_seed = Zeroizing::new(blake3::derive_key(level.domain(), &master));
+        Self::assemble_with_falcon(&ed_seed, fal_seed.as_slice(), level)
+    }
+
+    fn assemble(
+        ed_seed: &[u8; 32],
+        seed: &[u8],
+        level: FalconLevel,
+    ) -> Result<HybridIdentity, JsError> {
         let fal_seed = Zeroizing::new(blake3::derive_key(level.domain(), seed));
-        let ed = SigningKey::from_bytes(&ed_seed);
-        let falcon = FnDsaKeyPair::generate_deterministic(&*fal_seed, level.logn())
+        Self::assemble_with_falcon(ed_seed, fal_seed.as_slice(), level)
+    }
+
+    fn assemble_with_falcon(
+        ed_seed: &[u8; 32],
+        fal_seed: &[u8],
+        level: FalconLevel,
+    ) -> Result<HybridIdentity, JsError> {
+        let ed = SigningKey::from_bytes(ed_seed);
+        let falcon = FnDsaKeyPair::generate_deterministic(fal_seed, level.logn())
             .map_err(|_| JsError::new("falcon keygen"))?;
         let fal_pk = falcon.public_key().to_vec();
         let fal_sk = Zeroizing::new(falcon.private_key().to_vec());
@@ -257,6 +312,92 @@ mod tests {
         // The two levels must not produce the same key from the same seed.
         let small = HybridIdentity::generate(&[8u8; 48]).unwrap();
         assert_ne!(small.public_key(), pk);
+    }
+
+    /// A hybrid identity built from a profile's master seed keeps the SAME
+    /// classical key as the plain identity from that seed. That is what makes
+    /// adding post-quantum protection an addition rather than a re-keying: a peer
+    /// already pinned to the Ed25519 key is not silently given a new identity.
+    #[test]
+    fn from_master_seed_keeps_the_classical_key_and_adds_the_pq_half() {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let master = [21u8; 32];
+        let plain_sk = veil_crypto::identity::derive_master_sk_ed25519(&master);
+        let plain_pk = SigningKey::from_bytes(&plain_sk).verifying_key().to_bytes();
+        for level in [FalconLevel::Five12, FalconLevel::Ten24] {
+            let id = HybridIdentity::from_master_seed(&master, level).unwrap();
+            let pk = id.public_key();
+            assert_eq!(&pk[..ED_PK], &plain_pk, "classical half must not change");
+            assert_eq!(pk.len(), ED_PK + level.pk_len());
+            // And the certificate a browser would sign verifies on both paths.
+            let node_id = veil_crypto::identity::compute_node_id(&pk);
+            let device = SigningKey::from_bytes(&[5u8; 32]);
+            let device_pk = device.verifying_key().to_bytes();
+            let device_id = veil_crypto::identity::compute_node_id(&device_pk);
+            let algo = match level {
+                FalconLevel::Five12 => veil_proto::identity_document::ALGO_ED25519_FALCON512_HYBRID,
+                FalconLevel::Ten24 => veil_proto::identity_document::ALGO_ED25519_FALCON1024_HYBRID,
+            };
+            let msg = veil_crypto::identity::certify_message(
+                &node_id,
+                veil_proto::identity_document::ALGO_ED25519,
+                &device_pk,
+                &device_id,
+                1_700_000_000,
+                1_700_003_600,
+            );
+            let sig = id.sign(&msg, &[3u8; 48]).unwrap();
+            veil_identity::verify::verify_sig_raw(algo, &pk, &msg, &sig)
+                .expect("web verify of a real certificate");
+            veil_crypto::verify_message(
+                match level {
+                    FalconLevel::Five12 => SignatureAlgorithm::Ed25519Falcon512Hybrid,
+                    FalconLevel::Ten24 => SignatureAlgorithm::Ed25519Falcon1024Hybrid,
+                },
+                &b64.encode(&pk),
+                &msg,
+                &sig,
+            )
+            .expect("native verify of a real certificate");
+        }
+    }
+
+    /// The WEB verifier is a different code path from `veil_crypto::verify_message`:
+    /// it checks `sig[66] == 0x30 + logn` and calls `falcon_verify` with
+    /// FALCON_SIG_COMPRESSED (`veil-identity/src/verify.rs:1580-1592`). Passing the
+    /// native path alone would not prove the browser's own verifier accepts what
+    /// the browser produces. MEASURED: padded 666 B and compressed 656 B both
+    /// verify Ok there, header 0x39 for logn 9.
+    #[test]
+    fn the_web_verifier_accepts_it_too() {
+        for (level, algo, cap) in [
+            (
+                FalconLevel::Five12,
+                veil_proto::identity_document::ALGO_ED25519_FALCON512_HYBRID,
+                MAX_FALCON_SIG_BYTES,
+            ),
+            (
+                FalconLevel::Ten24,
+                veil_proto::identity_document::ALGO_ED25519_FALCON1024_HYBRID,
+                MAX_FALCON1024_SIG_BYTES,
+            ),
+        ] {
+            let id = HybridIdentity::generate_level(&[13u8; 48], level).unwrap();
+            let pk = id.public_key();
+            let msg = b"veil web verifier probe";
+            let sig = id.sign(msg, &[9u8; 48]).unwrap();
+            let fal_len = u16::from_le_bytes([sig[ED_SIG], sig[ED_SIG + 1]]) as usize;
+            assert!(fal_len <= cap);
+            // The header the web verifier insists on.
+            assert_eq!(sig[ED_SIG + 2], 0x30 + level.logn() as u8);
+            veil_identity::verify::verify_sig_raw(algo, &pk, msg, &sig)
+                .expect("web hybrid verify");
+            // And it must still refuse a corrupted Falcon half.
+            let mut broken = sig.clone();
+            let last = broken.len() - 1;
+            broken[last] ^= 0xff;
+            assert!(veil_identity::verify::verify_sig_raw(algo, &pk, msg, &broken).is_err());
+        }
     }
 
     /// The same seed gives the same identity, so a person who holds the seed

@@ -56,6 +56,26 @@ test("a short seed is refused rather than padded into a weak key", () => {
   id.free();
 });
 
+test("a hybrid identity from a master seed keeps the classical key", () => {
+  // 32-byte master seed, as a browser profile seals. The Ed25519 half must be the
+  // one the shipped derivation produces, so adding PQ protection does not re-key
+  // an identity a peer already pinned.
+  const master = new Uint8Array(32).fill(21);
+  const id = HybridIdentity.from_master_seed(master, FalconLevel.Five12);
+  const pk = id.public_key();
+  assert.equal(pk.length, 32 + 897);
+  // Same master seed, other level: same classical half, different PQ half.
+  const big = HybridIdentity.from_master_seed(master, FalconLevel.Ten24);
+  const bigPk = big.public_key();
+  assert.equal(bigPk.length, 32 + 1793);
+  assert.deepEqual(pk.slice(0, 32), bigPk.slice(0, 32));
+  assert.notDeepEqual(pk.slice(32), bigPk.slice(32, 32 + 897));
+  // A wrong-length master seed is refused rather than padded.
+  assert.throws(() => HybridIdentity.from_master_seed(new Uint8Array(16), FalconLevel.Five12));
+  id.free();
+  big.free();
+});
+
 test("FN-DSA-1024 is offered with its own sizes, not 512 sizes reused", () => {
   const id = HybridIdentity.generate_level(new Uint8Array(48).fill(8), FalconLevel.Ten24);
   // 32 ed + 1793 falcon, from the native producer's fixed layout.
