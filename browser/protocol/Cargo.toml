@@ -24,8 +24,11 @@ argon2 = "0.5"
 chacha20poly1305 = "0.10"
 zeroize = "1"
 blake3 = "1"
+base64 = "0.22"
 subtle = "2"
 veil-types = { path = "../../third_party/veil/crates/veil-types" }
+
+falcon = { package = "falcon-rs", version = "=0.3.1", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
