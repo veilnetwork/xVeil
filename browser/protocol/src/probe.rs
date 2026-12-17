@@ -76,6 +76,45 @@ pub struct Probe {
     readback: Option<bool>,
     ciphers: Option<(SessionCipher, SessionCipher)>,
 }
+
+/// The shape a group content request must have before this device signs it.
+///
+/// Split out as a free function so every refusal is exercised natively without a live
+/// direct session: `sign_content_request` needs one, and a test that could only reach the
+/// not-ready branch would prove nothing about these rules.
+///
+/// The requester must be BLAKE3 of the signing key, so this device cannot sign an ask
+/// that names another member. The channel scope travels whole or not at all, and a zero
+/// epoch is refused, matching the request constructor.
+pub(crate) fn content_request_shape_ok(text: &str, pk: &[u8]) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
+        return false;
+    };
+    let hex = |s: &str, len: usize| {
+        s.len() == len
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let Some(gid) = v["gid"].as_str() else { return false };
+    let Some(cid) = v["cid"].as_str() else { return false };
+    let Some(req) = v["req"].as_str() else { return false };
+    let Some(nonce) = v["n"].as_str() else { return false };
+    if !hex(gid, 64) || !hex(cid, 64) || !hex(req, 64) || !hex(nonce, 24) {
+        return false;
+    }
+    if v["ts"].as_u64().is_none() {
+        return false;
+    }
+    if pk.len() != 32 || blake3::hash(pk).to_hex().to_string() != req {
+        return false;
+    }
+    match (v["chid"].as_str(), v["cep"].as_u64()) {
+        (None, None) => true,
+        (Some(chid), Some(cep)) => hex(chid, 64) && cep != 0,
+        _ => false,
+    }
+}
+
 #[wasm_bindgen]
 impl Probe {
     #[wasm_bindgen(constructor)]
@@ -355,6 +394,27 @@ impl Probe {
 
     pub fn channel_public_key(&self) -> Vec<u8> {
         self.signer.verifying_key().as_bytes().to_vec()
+    }
+
+    /// Sign a group content request's canonical bytes.
+    ///
+    /// The native authorizer verifies a plain signature over those bytes
+    /// (`group_content.dart:214-238` takes a `verify` callback with no domain prefix),
+    /// so this cannot reuse `sign_channel_message`: that one demands a channel-message
+    /// prefix and would refuse. The shape checks below are the ones the authorizer and
+    /// the request constructor enforce, applied before anything is signed.
+    ///
+    /// A request naming someone else is refused: signing it would let this device
+    /// impersonate another member's ask.
+    pub fn sign_content_request(&self, data: &[u8], now: u64) -> Option<Vec<u8>> {
+        if !self.direct_ready(now) || data.len() > 4096 {
+            return None;
+        }
+        let text = std::str::from_utf8(data).ok()?;
+        if !content_request_shape_ok(text, self.signer.verifying_key().as_bytes()) {
+            return None;
+        }
+        Some(self.signer.sign(data).to_bytes().to_vec())
     }
 
     // Only canonical encrypted GroupMessage v2 data from the worker.
