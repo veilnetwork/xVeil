@@ -124,15 +124,17 @@ Future<JSString> preview(JSString data, JSFunction open) async {
     final sealed = GroupEpochRecipientEnvelope.fromJson(bundle['ke'])!;
     final descriptor = state.epochDescriptor!;
     // Only these three control operations are admitted here, and the last row
-    // must establish the epoch. This is deliberate, not unfinished: a role change
-    // or a removal changes who may hold the epoch key, so admitting one into a
-    // path that ALSO decrypts rows requires the epoch-key handling that goes with
-    // it. Widening this list without that is how a withdrawn member keeps reading.
+    // must establish the epoch. Widening this list is not a one-line change: a
+    // role change or a removal changes who may hold the epoch key, so admitting
+    // one into a path that ALSO decrypts rows requires the epoch-key handling
+    // that goes with it. Without that, a withdrawn member could keep reading.
     //
-    // Rights changes are already reflected where they can be safely: the
-    // channel-list path (`evaluate` / `signedChannels`) folds every operation
-    // through the shared Dart policy, including setRole, removeMember and
-    // updateChannel, so a changed role changes which channels a member sees.
+    // Rights changes are NOT reflected anywhere in this browser yet. An earlier
+    // comment here claimed the channel-list path already applied them; that was
+    // wrong. `evaluate` takes no viewer, member or role argument and filters only
+    // on `archived` and `access`, so its output is viewer-independent and cannot
+    // change when a role changes. `SpaceAcl` is consulted only in this reading
+    // path, which refuses `setRole`. The gap is real and remains open.
     if (sealed.recipient.hex != bundle['me'] ||
         !state.isMember(sealed.recipient) ||
         entries.any(
