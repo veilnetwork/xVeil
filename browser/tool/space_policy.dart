@@ -123,6 +123,16 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         .toList();
     final sealed = GroupEpochRecipientEnvelope.fromJson(bundle['ke'])!;
     final descriptor = state.epochDescriptor!;
+    // Only these three control operations are admitted here, and the last row
+    // must establish the epoch. This is deliberate, not unfinished: a role change
+    // or a removal changes who may hold the epoch key, so admitting one into a
+    // path that ALSO decrypts rows requires the epoch-key handling that goes with
+    // it. Widening this list without that is how a withdrawn member keeps reading.
+    //
+    // Rights changes are already reflected where they can be safely: the
+    // channel-list path (`evaluate` / `signedChannels`) folds every operation
+    // through the shared Dart policy, including setRole, removeMember and
+    // updateChannel, so a changed role changes which channels a member sees.
     if (sealed.recipient.hex != bundle['me'] ||
         !state.isMember(sealed.recipient) ||
         entries.any(
