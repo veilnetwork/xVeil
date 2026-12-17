@@ -222,20 +222,43 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           );
           try {
             final content = GroupMessageCleartext.decode(clear)!;
-            // Refused deliberately, not as unfinished work. The native producer
-            // forbids a mutation on a channel row: `_postMessage` requires
-            // `spacePostId != null` whenever `editOf ?? deleteOf` is set
+            // An edit or a delete on a channel row is refused deliberately, not as
+            // unfinished work. The native producer forbids it: `_postMessage`
+            // requires `spacePostId != null` whenever `editOf ?? deleteOf` is set
             // (group_service.dart:12746-12753), and the only caller that sets one
-            // is `deleteSpacePostComment`. So no native peer emits an edit or a
-            // delete on a channel message, and accepting one here would invent
-            // semantics nobody produces. Attachments are a separate matter: they
-            // are legal on a channel row, but this reader has no media path for
-            // spaces, so admitting one would show a row whose payload cannot be
-            // fetched.
-            if (content.deleteOf != null ||
-                content.editOf != null ||
-                content.attachment != null) {
+            // is `deleteSpacePostComment`. No native peer emits one here, so
+            // accepting it would invent semantics nobody produces.
+            if (content.deleteOf != null || content.editOf != null) {
               return ''.toJS;
+            }
+            // An INLINE attachment carries its own bytes, so it needs no media
+            // path and can be shown. A REFERENCE attachment names external bytes
+            // this reader cannot fetch (there is no media path for spaces), so it
+            // is refused rather than shown as a row with nothing behind it.
+            //
+            // Bounded here as well as by the row limit: 128 KiB decoded, matching
+            // the direct-message file ceiling, and the base64 must decode to what
+            // it claims. A hostile row must not be able to make this allocate on
+            // its own say-so.
+            Map<String, dynamic>? attachment;
+            if (content.attachment != null) {
+              final media = content.attachment!;
+              final inline = media.inlinePreviewB64;
+              if (inline == null || inline.isEmpty) return ''.toJS;
+              if (inline.length > 4 * (128 * 1024 ~/ 3) + 4) return ''.toJS;
+              final Uint8List bytes;
+              try {
+                bytes = base64.decode(inline);
+              } catch (_) {
+                return ''.toJS;
+              }
+              if (bytes.isEmpty || bytes.length > 128 * 1024) return ''.toJS;
+              attachment = {
+                'name': (media.name ?? 'attachment.bin'),
+                'mime': media.mimeType ?? 'application/octet-stream',
+                'size': bytes.length,
+                'data': inline,
+              };
             }
 
             sequences[author] = seq + 1;
@@ -246,6 +269,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               'author': author,
               'owner': msg.author == manifest.owner,
               'ts': msg.createdAtMs,
+              if (attachment != null) 'attachment': attachment,
             });
             previous[scope] = groupMessageHash(msg);
             if (mine) ownPrevious[channel.channelId.hex] = previous[scope]!;

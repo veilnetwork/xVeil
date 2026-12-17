@@ -1,4 +1,12 @@
+import 'dart:js_interop';
+
 import 'package:flutter/material.dart';
+
+/// Save bytes the page already holds. The shared saver forces
+/// `application/octet-stream` and sanitises the name, so a peer cannot name a
+/// type this origin would execute.
+@JS('saveVeilFile')
+external void _saveVeilFile(JSString name, JSString data);
 
 class Communities extends StatelessWidget {
   const Communities({super.key, required this.spaces, required this.onReply});
@@ -40,6 +48,19 @@ class Communities extends StatelessWidget {
     ],
   );
 
+  /// An inline attachment: its bytes came with the row, so no media path is
+  /// needed. Offered as a download only — never rendered inline as an image or
+  /// HTML, because the type is the peer's claim.
+  Widget _attachment(Map att) {
+    final name = att['name'] as String;
+    final size = att['size'] as int;
+    return TextButton.icon(
+      onPressed: () => _saveVeilFile(name.toJS, (att['data'] as String).toJS),
+      icon: const Icon(Icons.download),
+      label: Text('Скачать $name · ${(size / 1024).ceil()} КиБ'),
+    );
+  }
+
   Widget _channel(Map<String, dynamic> space, Map channel) {
     final id = channel['id'] as String;
     final messages = (space['messages'] as List).where(
@@ -62,7 +83,19 @@ class Communities extends StatelessWidget {
                   ? 'Владелец'
                   : (msg['author'] as String).substring(0, 12),
             ),
-            subtitle: SelectableText(msg['body']),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if ((msg['body'] as String).isNotEmpty)
+                  SelectableText(msg['body']),
+                // An inline attachment carries its own bytes, so it can be saved
+                // without a media path. Only an allow-list of types is offered as
+                // a link: a peer must not be able to name a type the browser would
+                // execute in this origin.
+                if (msg['attachment'] != null)
+                  _attachment(msg['attachment'] as Map),
+              ],
+            ),
           ),
         if (canReply)
           TextButton.icon(
