@@ -85,6 +85,17 @@ try {
   // than taken on trust. Blocking wasm outright is NOT a valid negative control here:
   // the app then fails to render and the run dies before these assertions.
   console.log("Executed artifacts: " + [...fetched].sort().join(", "));
+  // Every @JS name the Dart app calls must actually exist in the PAGE, as a function.
+  // A bundle that defines them only in the worker would leave the buttons throwing, and
+  // grepping the bundle would not show which global scope they landed in.
+  const interop = await page.evaluate(() => {
+    const names = ["saveVeilFile", "fetchVeilReference", "startVeil", "loginVeil", "publishVeil"];
+    return Object.fromEntries(names.map((n) => [n, typeof globalThis[n]]));
+  });
+  for (const [name, kind] of Object.entries(interop)) {
+    assert.equal(kind, "function", `page must expose ${name}, got ${kind}`);
+  }
+  console.log("Page interop: " + Object.keys(interop).join(", "));
   assert.equal(
     await page.evaluate(
       async () => (await navigator.serviceWorker.ready).scope,
