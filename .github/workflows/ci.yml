@@ -195,11 +195,14 @@ jobs:
       - run: npm test
       - run: node test/policy.js
       # Full offline creation mines a production profile with variable runtime.
-      - run: node test/pages.js --smoke
-        if: github.event_name != 'workflow_dispatch'
       - run: node test/pages.js
         if: github.event_name == 'workflow_dispatch'
-      - run: python3 src/package.py
+      - name: Verify the browser package as served from a Pages subdirectory
+        run: |
+          python3 src/package.py
+          unzip -q build/xveil-web-preview.zip -d "$RUNNER_TEMP/web-preview"
+          XVEIL_WEB_ROOT="$RUNNER_TEMP/web-preview" node test/pages.js --smoke
+          (cd build && sha256sum xveil-web-preview.zip > xveil-web-preview.zip.sha256)
       - name: Prepare native peers for the browser interoperability tests
         if: github.event_name == 'workflow_dispatch'
         working-directory: .
@@ -220,6 +223,16 @@ jobs:
           ulimit -n 4096
           sh test/cli.sh "$XVEIL_E2E_VEIL_CLI"
           XVEIL_TEST_PUBLIC_POSTS=1 sh test/cli.sh "$XVEIL_E2E_VEIL_CLI"
+      - name: Save tested browser build for manual preview
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: xveil-web-preview
+          path: |
+            browser/build/xveil-web-preview.zip
+            browser/build/xveil-web-preview.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
 
   build-support:
     name: build support
