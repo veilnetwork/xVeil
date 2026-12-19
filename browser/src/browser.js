@@ -82,7 +82,7 @@ async function open(url, pin, session) {
       showSync();
       const chats = group?.view.peers().map(id=>[id, group.view.messages(id)]) ?? [];
       session.notify("cloud-write:"+(group?.view.writable()?"ready":"locked"));
-      session.notify("cloud:"+JSON.stringify(group?.view.cloud() ?? []));
+      session.notify("cloud:"+JSON.stringify(group?[...group.view.cloud(),...group.view.trash()]:[]));
       session.notify("mirrors:"+JSON.stringify(Object.fromEntries(chats)));
     }
     // A receipt can arrive before the signed device roster. Keep the intent
@@ -157,17 +157,19 @@ async function open(url, pin, session) {
       const row=group.view.localFile(cid);
       if (!row || !probe.select_siblings(now())) return;
       const bytes=await group.history.readFile(row.slot);
-      if (closed || !bytes || manifest(row.manifestName,bytes,row.id,row.modified)?.id!==cid) return;
-      return {bytes,name:row.manifestName,mid:row.id,mts:row.modified,cloud:true};
+      if (closed || !bytes || manifest(row.manifestName,bytes,row.id,row.modified,row.ps)?.id!==cid) return;
+      return {bytes,name:row.manifestName,ps:row.ps,mid:row.id,mts:row.modified,cloud:true};
     }
-    async function writeCloud(input) {
+    async function writeCloud(input,download) {
       const fail=()=>session.notify("cloud-write:failed");
       if (!group || !probe.select_siblings(now()) ||
           !probe.sibling_available(session.groupPin.subarray(64),now())) return fail();
       let request;
       try {
         const {parent,name,replace,data,folder,operation}=JSON.parse(input);
-        if (folder===false && data===undefined && replace?.type==="file" &&
+        if (folder===false && data===undefined && ["trash","restore","purge"].includes(operation))
+          request={operation,replace};
+        else if (folder===false && data===undefined && replace?.type==="file" &&
             ["rename","move"].includes(operation)) request={parent,name,replace,operation,metadata:true};
         else if (folder===true && data===undefined && (!replace || replace.type==="folder"))
           request={parent,name,replace,operation};
@@ -179,8 +181,50 @@ async function open(url, pin, session) {
           request={parent,name,replace,bytes};
         }
       } catch {return fail();}
-      const copy=group.view.publish(request,probe.channel_public_key(),
-        bytes=>probe.sign_device_cloud(bytes,now(),!!request.metadata));
+      const {operation,replace}=request;
+      if (operation==="purge") {
+        if (!group.view.purge(replace)) return fail();
+        await flushSiblings();
+        if (!closed) {
+          showMirrors();
+          session.notify("cloud-write:purged");
+        }
+        return;
+      }
+      let copy;
+      if (operation==="trash" || operation==="restore") {
+        const restoring=operation==="restore";
+        const item=restoring ? group.view.trashFile(replace) :
+          group.view.cloud().find(r=>r.type==="file" && r.id===replace?.id && r.cid===replace.cid);
+        if (!item || !item.source) return fail();
+        let layout;
+        if (restoring || item.source===local) {
+          layout=restoring ? item : group.view.localFile(item.cid);
+          if (!layout) return fail();
+          request.bytes=await group.history.readFile(layout.slot);
+          if (closed) return;
+        } else if (!download) {
+          // A remote-only item is never deleted until a verified undo copy
+          // can be committed in the same transaction as the signed deletion.
+          const peer="cloud:"+item.id;
+          const ownerGroup=group;
+          if (!group.files.request(peer,item.cid,result=>{
+            if (!result?.mirrorFile || result.source!==item.source) return fail();
+            sequence(()=>gate.enqueue(()=>ownerGroup===group ? writeCloud(input,result) : fail()));
+          })) return fail();
+          await flushSiblings();
+          return;
+        } else {
+          layout={manifestName:download.mirrorFile.name,ps:download.ps};
+          request.bytes=download.mirrorFile.bytes;
+        }
+        copy=group.view.recycle(request,request.bytes,layout,probe.channel_public_key(),
+          bytes=>probe.sign_device_cloud(bytes,now(),!restoring));
+        if (copy?.trashSlot) group.history.stageFile(copy.trashSlot,request.bytes);
+      } else {
+        copy=group.view.publish(request,probe.channel_public_key(),
+          bytes=>probe.sign_device_cloud(bytes,now(),!!request.metadata));
+      }
       if (!copy) return fail();
       if (copy.cid) group.history.stageFile(group.view.localFile(copy.cid).slot,request.bytes);
       for (const packet of copy.packets)
@@ -233,6 +277,7 @@ async function open(url, pin, session) {
       if (!group || probe.link_pending()) return;
       if (!probe.select_siblings(now())) {
         if (group.files.active()) session.notify("mirror-file:failed");
+        session.notify("cloud-write:locked");
         group.files.close();
         group = undefined;
         showMirrors();

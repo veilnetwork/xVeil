@@ -108,7 +108,7 @@ fn cloud_row(data: &[u8], author: &str, metadata: bool) -> Option<()> {
     let p = &event["p"];
     let rev = p["rev"].as_u64()?;
     if !key(id) || ts == 0 || rev == 0 || rev > 9_007_199_254_740_991 { return None; }
-    let deletion = kind == "cloudFolder" && p["del"] == true && rev > 1;
+    let deletion = (kind == "cloudFolder" || metadata) && p["del"] == true && rev > 1;
     let (name, created) = if deletion {
         (String::new(), 0)
     } else {
@@ -133,6 +133,8 @@ fn cloud_row(data: &[u8], author: &str, metadata: bool) -> Option<()> {
             format!(r#"{{"del":true,"rev":{rev}{parent}}}"#), String::new()),
         "cloudFolder" if (rev == 1 && created == ts) || (rev > 1 && created < ts) => (
             format!(r#"{{"name":{name},"created":{created},"rev":{rev}{parent}}}"#), String::new()),
+        "cloudEntry" if deletion => (
+            format!(r#"{{"del":true,"rev":{rev}}}"#), String::new()),
         "cloudEntry" => {
             let size = p["size"].as_u64()?;
             let cid = p["cid"].as_str()?;
@@ -140,7 +142,7 @@ fn cloud_row(data: &[u8], author: &str, metadata: bool) -> Option<()> {
                 blake3::Hash::from_hex(cid).ok()?.to_hex().as_str() != cid { return None; }
             let mut mime = String::new();
             let mut thumb = String::new();
-            let att = if metadata {
+            if metadata || (rev >= 3 && created < ts) {
                 if created >= ts { return None; }
                 if let Some(value) = p.get("mime") {
                     let text = value.as_str()?;
@@ -152,6 +154,8 @@ fn cloud_row(data: &[u8], author: &str, metadata: bool) -> Option<()> {
                     if blake3::Hash::from_hex(hash).ok()?.to_hex().as_str() != hash { return None; }
                     thumb = format!(r#","thumb":"{hash}""#);
                 }
+            }
+            let att = if metadata {
                 String::new()
             } else {
                 if size == 0 || size > 16_777_216 { return None; }

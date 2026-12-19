@@ -634,12 +634,15 @@ class _ConnectionState extends State<Connection> {
           if (!signedIn || !linked) return;
           if (state == 'cloud-write:ready' || state == 'cloud-write:locked') {
             cloudReady = state == 'cloud-write:ready';
+            if (!cloudReady) cloudSaving = false;
           } else {
             cloudSaving = false;
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
                 content: Text(
-                  state == 'cloud-write:saved'
+                  state == 'cloud-write:purged'
+                      ? 'Копия удалена из корзины.'
+                      : state == 'cloud-write:saved'
                       ? 'Сохранено в браузере. Оставьте вкладку открытой для синхронизации.'
                       : 'Не удалось сохранить. Проверьте подключение и актуальность файла или папки.',
                 ),
@@ -1048,6 +1051,7 @@ class _ConnectionState extends State<Connection> {
                     PersonalCloud(
                       key: ValueKey(myId),
                       rows: cloud,
+                      saving: cloudSaving,
                       upload: cloudReady && !cloudSaving ? upload : null,
                       editEntry: cloudReady && !cloudSaving
                           ? publishCloud

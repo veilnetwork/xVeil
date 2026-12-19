@@ -43,7 +43,7 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
     const file=await holder.readMirroredFile(sender,cid);
     if (!file || !authorized(request)) return;
     request.cloud=file.cloud;
-    const m=manifest(file.name,file.bytes,file.mid,file.mts);
+    const m=manifest(file.name,file.bytes,file.mid,file.mts,file.ps);
     if (m?.id!==cid) return;
     const send=frame=>authorized(request) && write(hexToBytes(sender),frame);
     // Holder hints are eventless. A sibling must never create a new chat offer.
@@ -64,14 +64,15 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
   function finish(result) {
     if (!pending) return;
     scope.close(pending.source,pending.cid);
+    const done=pending.done ?? notify;
     pending = undefined;
-    notify(result);
+    done(result);
   }
   const transfer = content([],null,frame=>allowed(pending?.cid) &&
     write(hexToBytes(pending.source),frame),null,()=>{},finish,()=>false,{
       allowed,
       complete(m,bytes) {
-        if (allowed(m.id)) finish({...pending,mirrorFile:{name:m.name,bytes}});
+        if (allowed(m.id)) finish({...pending,ps:m.ps,mirrorFile:{name:m.name,bytes}});
       },
     });
   return {
@@ -82,7 +83,7 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
       recent.clear();
     },
     active:()=>!!pending || !!ask || !!offer?.transfer.active(),
-    request(peer,cid) {
+    request(peer,cid,done) {
       if (closed || pending || transfer.active() || typeof cid!=="string") return false;
       const source=view.messages(peer).find(m=>m.cid===cid)?.source;
       if (!source) return false;
@@ -94,7 +95,7 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
         holder:source,scope,write:frame=>write(hexToBytes(source),frame),
         now:performance.now(),
       });
-      if (sent) pending={peer,cid,source,until:performance.now()+20000};
+      if (sent) pending={peer,cid,source,done,until:performance.now()+20000};
       return sent;
     },
     receive(packet) {

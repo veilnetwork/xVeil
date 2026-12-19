@@ -21,9 +21,9 @@ function address({ name, size, ps, ph }) {
   bytes.set(hexToBytes(ph), 20 + label.length);
   return hash(bytes);
 }
-export function manifest(name, bytes, mid, mts) {
+export function manifest(name, bytes, mid, mts, ps = 262144) {
+  if (!Number.isInteger(ps) || ps<1 || ps>max || bytes.length>64*ps) return;
   const size = bytes.length,
-    ps = 262144,
     cb = 4096;
   if (!size || size > max) return;
   let ph = "";

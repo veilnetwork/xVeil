@@ -267,6 +267,10 @@ JSString _readHistory(
     return jsonEncode({
       'rows': accepted.values.toList(),
       'cloud': _cloudIndex(cloud, holders, localNames),
+      'deletions': [
+        for (final item in foldCloudTombstones(cloud).values)
+          {'id': item.id, 'revision': item.revision, 'modified': item.modifiedAtMs},
+      ],
       'deferredCloud': deferredCloud,
       'chats': display,
       'pv': status['pv'],

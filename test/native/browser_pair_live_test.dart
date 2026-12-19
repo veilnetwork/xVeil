@@ -1838,6 +1838,16 @@ void main() {
           )
           .take(3)
           .toList();
+      final recycleEvents = groups.deviceIncoming
+          .map((row) => DeviceSyncEvent.fromBody(row.body))
+          .where(
+            (e) =>
+                e?.kind == DeviceSyncKind.cloudEntry &&
+                (e?.payload['del'] == true ||
+                    (e?.key == 'personal' && e?.payload['rev'] == 3)),
+          )
+          .take(3)
+          .toList();
       await File('${target.path}.cloudStored').writeAsString('ok');
       final revised = (await replacement.timeout(const Duration(seconds: 30)))!;
       expect(revised.payload['folder'], folder.key);
@@ -1856,6 +1866,21 @@ void main() {
       expect(byRevision[3]?['parent'], isNull);
       expect(byRevision[4], {'del': true, 'rev': 4});
       stdout.writeln('PASS native received signed folder changes');
+
+      final bin = await recycleEvents.timeout(const Duration(seconds: 60));
+      final deleted = {
+        for (final e in bin)
+          if (e!.payload['del'] == true) e.key: e.payload['rev'],
+      };
+      expect(deleted, {entry.key: 3, 'personal': 2});
+      final undo = bin.singleWhere(
+        (e) => e!.payload['rev'] == 3 && e.key == 'personal',
+      )!;
+      expect(undo.payload['cid'], cloudId);
+      expect(undo.payload['name'], 'remote.bin');
+      expect(undo.payload['mime'], 'application/octet-stream');
+      expect(undo.payload['thumb'], cloudId);
+      stdout.writeln('PASS signed cloud deletions and higher revision restore');
 
       await until(
         'browser certificate published',

@@ -9,10 +9,12 @@ class PersonalCloud extends StatefulWidget {
     this.upload,
     this.createFolder,
     this.editEntry,
+    this.saving = false,
   });
 
   final List<Map<String, dynamic>> rows;
   final String? downloading;
+  final bool saving;
   final void Function(String?, Map<String, dynamic>?)? upload;
   final void Function(String?, String)? createFolder;
   final ValueChanged<Map<String, dynamic>>? editEntry;
@@ -158,14 +160,34 @@ class _PersonalCloudState extends State<PersonalCloud> {
       }
       return;
     }
-    if (action != 'delete' || row['type'] != 'folder') return;
+    if (action == 'restore') {
+      update(row, action, original, name);
+      return;
+    }
+    final prompt = switch (action) {
+      'trash' => (
+        'Переместить «$name» в корзину?',
+        'Файл исчезнет из облака на всех устройствах. Браузер сохранит зашифрованную копию для восстановления. Если потребуется, он сначала скачает файл.',
+        'В корзину',
+      ),
+      'purge' => (
+        'Удалить «$name» из корзины?',
+        'Восстановить эту копию из браузера больше не получится.',
+        'Удалить навсегда',
+      ),
+      'delete' => (
+        'Удалить папку «$name»?',
+        'Папка исчезнет на всех связанных устройствах. Её содержимое переместится на уровень выше.',
+        'Удалить',
+      ),
+      _ => null,
+    };
+    if (prompt == null) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Удалить папку «$name»?'),
-        content: const Text(
-          'Папка исчезнет на всех связанных устройствах. Её содержимое переместится на уровень выше.',
-        ),
+        title: Text(prompt.$1),
+        content: Text(prompt.$2),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
@@ -173,13 +195,13 @@ class _PersonalCloudState extends State<PersonalCloud> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить'),
+            child: Text(prompt.$3),
           ),
         ],
       ),
     );
     if (mounted && confirmed == true && original == folder) {
-      update(row, 'delete', original, name);
+      update(row, action, original, name);
     }
   }
 
@@ -188,14 +210,18 @@ class _PersonalCloudState extends State<PersonalCloud> {
     final parent = widget.rows
         .where((r) => r['type'] == 'folder' && r['id'] == folder)
         .firstOrNull;
-    final children = widget.rows.where((r) => r['parent'] == folder).toList()
-      ..sort((a, b) {
-        final af = a['type'] == 'folder';
-        if (af != (b['type'] == 'folder')) return af ? -1 : 1;
-        return (a['name'] as String).toLowerCase().compareTo(
-          (b['name'] as String).toLowerCase(),
-        );
-      });
+    final trash = widget.rows.where((r) => r['type'] == 'trash').toList();
+    final children =
+        widget.rows
+            .where((r) => r['type'] != 'trash' && r['parent'] == folder)
+            .toList()
+          ..sort((a, b) {
+            final af = a['type'] == 'folder';
+            if (af != (b['type'] == 'folder')) return af ? -1 : 1;
+            return (a['name'] as String).toLowerCase().compareTo(
+              (b['name'] as String).toLowerCase(),
+            );
+          });
     return ExpansionTile(
       leading: const Icon(Icons.cloud_outlined),
       title: const Text('Личное облако'),
@@ -203,6 +229,8 @@ class _PersonalCloudState extends State<PersonalCloud> {
         'До 16 МиБ на файл. Для передачи держите оба устройства в сети.',
       ),
       children: [
+        if (widget.saving)
+          const LinearProgressIndicator(semanticsLabel: 'Сохранение изменений'),
         if (parent != null)
           ListTile(
             leading: const Icon(Icons.arrow_upward),
@@ -226,6 +254,38 @@ class _PersonalCloudState extends State<PersonalCloud> {
               ),
           ],
         ),
+        if (folder == null && trash.isNotEmpty)
+          ExpansionTile(
+            leading: const Icon(Icons.delete_outline),
+            title: Text('Корзина · ${trash.length}'),
+            subtitle: const Text('Только в этом браузере'),
+            children: [
+              for (final row in trash)
+                ListTile(
+                  title: Text(row['name']),
+                  subtitle: row['restorable'] == true
+                      ? null
+                      : const Text('В облаке уже есть более новая версия'),
+                  trailing: widget.editEntry == null
+                      ? null
+                      : PopupMenuButton<String>(
+                          tooltip: 'Действия в корзине',
+                          onSelected: (action) => changeEntry(row, action),
+                          itemBuilder: (_) => [
+                            if (row['restorable'] == true)
+                              const PopupMenuItem(
+                                value: 'restore',
+                                child: Text('Восстановить'),
+                              ),
+                            const PopupMenuItem(
+                              value: 'purge',
+                              child: Text('Удалить навсегда'),
+                            ),
+                          ],
+                        ),
+                ),
+            ],
+          ),
         if (children.isEmpty) const ListTile(title: Text('Папка пуста')),
         for (final row in children.take(limit))
           if (row['type'] == 'folder')
@@ -259,6 +319,11 @@ class _PersonalCloudState extends State<PersonalCloud> {
           const PopupMenuItem(value: 'move', child: Text('Переместить')),
         if (!directory && widget.upload != null)
           const PopupMenuItem(value: 'replace', child: Text('Заменить файл')),
+        if (!directory &&
+            row['source'] != null &&
+            row['size'] > 0 &&
+            row['size'] <= 16 * 1024 * 1024)
+          const PopupMenuItem(value: 'trash', child: Text('В корзину')),
         if (directory)
           const PopupMenuItem(value: 'delete', child: Text('Удалить папку')),
       ],

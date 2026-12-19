@@ -1081,6 +1081,39 @@ try {
     assert.ok(!afterDelete.some(r=>r.id===folder));
     assert.equal(afterDelete.find(r=>r.name==="renamed.bin").parent,null);
     console.log("PASS linked cloud folder rename, move and non-recursive removal");
+    const recycle=async(operation,name)=>{
+      const count=await sibling.evaluate(([id,operation,name])=>{
+        const events=globalThis.events;
+        const replace=JSON.parse(events.findLast(e=>e.startsWith("cloud:")).slice(6)).find(r=>r.name===name);
+        const count=events.filter(e=>e==="cloud-write:saved").length;
+        if(!replace || (operation==="trash")!==(replace.type==="file")) throw Error("wrong trash state");
+        globalThis.sendVeil(id,"cloudWrite",JSON.stringify({folder:false,operation,replace}));
+        return count;
+      },[target,operation,name]);
+      if(operation==="purge") return expectEvent(sibling,"cloud-write:purged");
+      await sibling.waitForFunction(n=>globalThis.events.filter(e=>e==="cloud-write:saved").length>n &&
+        globalThis.events.findLast(e=>e.startsWith("mirror-queue:"))==="mirror-queue:0",count,{timeout:30000});
+    };
+    await recycle("trash","renamed.bin");
+    await recycle("trash","remote.bin");
+    await sibling.reload();
+    await sibling.waitForSelector("flutter-view",{state:"attached"});
+    await loginSibling();
+    await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("cloud:") &&
+      JSON.parse(e.slice(6)).filter(r=>r.type==="trash" && r.restorable).length===2));
+    await recycle("restore","remote.bin");
+    await recycle("purge","renamed.bin");
+    const undo=sibling.waitForEvent("download");
+    await sibling.evaluate(()=>{
+      const rows=JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6));
+      const row=rows.find(r=>r.id==="personal");
+      if(rows.some(r=>r.type==="trash" || r.name==="renamed.bin") || row.revision!==3)
+        throw Error("invalid restore");
+      globalThis.sendVeil("cloud:"+row.id,"mirrorFile",row.cid);
+    });
+    assert.equal((await undo).suggestedFilename(),"remote.bin");
+    assert.deepEqual(readFileSync(await (await undo).path()),Buffer.from(Array.from({length:8197},(_,i)=>i%137)));
+    console.log("PASS local purge and remote file restore after browser reload");
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
     await expectEvent(sibling,"chat:ready");
     const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId],

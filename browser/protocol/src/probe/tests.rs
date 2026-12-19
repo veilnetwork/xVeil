@@ -346,6 +346,11 @@ fn cloud_row_only_accepts_canonical_file_and_folder_updates() {
     let metadata = |s: String| cloud_row(s.as_bytes(), &author, true).is_some();
     let moved = format!(r#"{{"type":"file","name":"b.bin","cid":"{cid}","size":4,"created":120,"rev":1,"mime":"image/png","folder":"dir","thumb":"{gid}"}}"#);
     assert!(metadata(frame("cloudEntry", &moved, "")));
+    assert!(metadata(frame("cloudEntry", r#"{"del":true,"rev":2}"#, "")));
+    assert!(!metadata(frame("cloudEntry", r#"{"del":true,"rev":1}"#, "")));
+    assert!(!metadata(frame("cloudEntry", r#"{"del":true,"rev":2}"#, &att)));
+    assert!(!metadata(frame("cloudEntry", r#"{"del":true,"rev":2,"name":"x"}"#, "")));
+    assert!(accepts(frame("cloudEntry", &moved.replace(r#""rev":1"#,r#""rev":3"#), &att)));
     assert!(!metadata(frame("cloudEntry", &moved, &att)));
     assert!(!metadata(frame("cloudEntry", &moved.replace(&gid,"unknown"), "")));
     assert!(!metadata(frame("cloudEntry", &p, "")));

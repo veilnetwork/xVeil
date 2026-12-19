@@ -95,6 +95,13 @@ void main() {
     await tester.tap(find.text('Заменить файл'));
     await tester.pumpAndSettle();
     expect(upload, 'b/item');
+    await fileMenu();
+    await tester.tap(find.text('В корзину'));
+    await tester.pumpAndSettle();
+    expect(change?['operation'], 'move');
+    await tester.tap(find.text('В корзину'));
+    await tester.pumpAndSettle();
+    expect(change?['operation'], 'trash');
     await tester.tap(find.text('Новая папка'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'Договоры');
@@ -109,6 +116,29 @@ void main() {
     await render();
     expect(find.text('На уровень выше'), findsNothing);
     expect(find.text('Фото'), findsOneWidget);
+    rows.add({
+      'type': 'trash',
+      'name': 'trash.bin',
+      'id': 'old',
+      'restorable': true,
+    });
+    await render();
+    expect(find.text('trash.bin'), findsNothing);
+    await tester.tap(find.text('Корзина · 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('trash.bin'), findsOneWidget);
+    await tester.tap(find.byTooltip('Действия в корзине'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Восстановить'));
+    await tester.pumpAndSettle();
+    expect(change?['operation'], 'restore');
+    await tester.tap(find.byTooltip('Действия в корзине'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Удалить навсегда'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(change?['operation'], 'restore');
     expect(find.byIcon(Icons.download), findsNothing);
   });
 

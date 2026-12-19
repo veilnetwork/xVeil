@@ -55,7 +55,19 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       updated.g=[...current.g,signed];
       checked=verify(updated);
       if (!checked?.cloud || checked.deferredCloud) return;
-      if (cloud.metadata) {
+      if (cloud.trash) {
+        const {id,deletedAt,revision,cid}=cloud.trash;
+        if (checked.cloud.some(r=>r.id===id && r.type!=="folder") ||
+            !checked.deletions.some(d=>d.id===id && d.revision===revision+1 && d.modified===deletedAt)) return;
+        updated.trash=[cloud.trash,...(current.trash??[])];
+        updated.slots={...current.slots,[cid]:current.slots?.[cid]??crypto.randomUUID()};
+      } else if (cloud.restore) {
+        const {id,cid,manifestName,ps,revision}=cloud.restore;
+        if (!checked.cloud.some(r=>r.type==="file" && r.id===id && r.source===local &&
+            r.cid===cid && r.revision===revision+2)) return;
+        updated.trash=current.trash.filter(r=>r.id!==id);
+        updated.layouts={...current.layouts,[cid]:{manifestName,ps}};
+      } else if (cloud.metadata) {
         const updated=checked.cloud.find(r=>r.type==="file" && r.id===cloud.id);
         if (!updated || updated.modified!==row.ts || updated.name!==cloud.name ||
             updated.parent!==cloud.parent || updated.source!==cloud.source ||
@@ -74,12 +86,30 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
     current = updated;
     if (checked) policy=checked;
     defer(copy.id,performance.now());
-    return {...copy,cid:file?.id};
+    return {...copy,cid:file?.id,trashSlot:cloud.trash && updated.slots[cloud.trash.cid]};
   }
   function localFile(cid) {
     if (!authorized() || !current.slots?.[cid]) return;
     const item=policy.cloud.find(r=>r.cid===cid && r.source===local);
-    if (item) return {...item,slot:current.slots[cid]};
+    if (item) return {...item,...current.layouts?.[cid],slot:current.slots[cid]};
+  }
+  function fits(item) {
+    const sizes=new Map(policy.cloud.filter(r=>r.source===local).map(r=>[r.cid,r.size]));
+    for (const r of current.trash??[]) sizes.set(r.cid,r.size);
+    sizes.set(item.cid,item.size);
+    return [...sizes.values()].reduce((a,b)=>a+b,0)<=64*1024*1024;
+  }
+  function trashed(replace) {
+    if (!authorized()) return;
+    return current.trash?.find(r=>r.id===replace?.id && r.cid===replace.cid && r.deletedAt===replace.deletedAt);
+  }
+  function canRestore(item) {
+    return !policy.deferredCloud && !policy.cloud.some(r=>r.type!=="folder" && r.id===item.id) &&
+      policy.deletions.some(d=>d.id===item.id && d.revision===item.revision+1 && d.modified===item.deletedAt);
+  }
+  function trashFile(replace) {
+    const item=trashed(replace);
+    if(item && current.slots?.[item.cid]) return {...item,slot:current.slots[item.cid]};
   }
   return {
     snapshot: () => JSON.stringify(current),
@@ -88,12 +118,50 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
     writable: authorized,
     cloud: () => policy?.cloud ?? [],
     localFile,
+    trashFile,
+    trash:()=>authorized() ? (current.trash??[]).map(r=>({...r,type:"trash",restorable:canRestore(r)})) : [],
+    purge(replace) {
+      const item=trashed(replace);
+      if (!item) return false;
+      current.trash=current.trash.filter(r=>r!==item);
+      return true;
+    },
+    recycle({operation,replace},bytes,layout,pk,sign) {
+      if (!authorized() || policy.deferredCloud || Object.keys(current.outbox??{}).length>=64) return;
+      const seq=current.next??0;
+      if (!Number.isSafeInteger(seq) || seq<0 || seq>=2147483647) return;
+      const ts=Date.now();
+      const restoring=operation==="restore";
+      if (!restoring && operation!=="trash") return;
+      const item=restoring ? trashed(replace) : policy.cloud.find(r=>r.type==="file" && r.id===replace?.id);
+      if (!item || !(bytes instanceof Uint8Array) || item.size!==bytes.length ||
+          !Number.isSafeInteger(item.revision+2) || !fits(item)) return;
+      if (restoring) {
+        if (!canRestore(item) || item.deletedAt>=ts) return;
+        layout=item;
+      } else if (!layout || !item.source || item.modified>=ts || (current.trash?.length??0)>=256 ||
+          current.trash?.some(r=>r.id===item.id) ||
+          ["name","cid","revision","modified","parent","source"].some(k=>item[k]!==replace[k])) return;
+      const {id,cid,name,size,created,mime,thumb,parent}=item;
+      const {manifestName,ps}=layout;
+      const m=manifest(manifestName,bytes,id,ts,ps);
+      if (!validate(m) || m.id!==cid) return;
+      const p=restoring ? {type:"file",name,cid,size,created,rev:item.revision+2,mime,
+        ...(parent && policy.cloud.some(r=>r.type==="folder" && r.id===parent)?{folder:parent}:{}),thumb}
+        : {del:true,rev:item.revision+1};
+      const body=JSON.stringify({v:1,k:"cloudEntry",id,ts,p});
+      const row={gid,author:identity,seq,prev:"",body,pv:policy.pv,ts};
+      if (restoring) row.att={k:"cloud",d:"AA==",w:1,h:1,cid};
+      return enqueue(row,pk,sign,null,restoring ? {restore:item} :
+        {trash:{...item,manifestName,ps:m.ps,deletedAt:ts}});
+    },
     pruneFiles(remove) {
       // A stale device document or clock can temporarily hide otherwise live
       // rows. Never interpret a failed verification as a signed withdrawal.
       if (!policy?.removed && (!authorized() || policy.deferredCloud)) return;
       for (const [cid,slot] of Object.entries(current.slots ?? {})) {
-        if (localFile(cid)) continue;
+        if (localFile(cid) || (!policy.removed && current.trash?.some(r=>r.cid===cid))) continue;
+        if (current.layouts) delete current.layouts[cid];
         remove(slot);
         delete current.slots[cid];
       }
@@ -156,6 +224,7 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       const file=manifest(name,bytes,id,ts);
       if (!validate(file) || old?.cid===file.id) return;
       const sizes=new Map(policy.cloud.filter(r=>r!==old && r.source===local).map(r=>[r.cid,r.size]));
+      for (const r of current.trash??[]) sizes.set(r.cid,r.size);
       sizes.set(file.id,file.size);
       if ([...sizes.values()].reduce((a,b)=>a+b,0)>64*1024*1024) return;
       const p={type:"file",name,cid:file.id,size:file.size,created:old?.created??ts,
@@ -246,6 +315,8 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       }
       const updated = {m:next.m,c:next.c,g:checked.rows,next:current.next};
       if (current.slots) updated.slots=current.slots;
+      if (!checked.removed && current.trash) updated.trash=current.trash;
+      if (!checked.removed && current.layouts) updated.layouts=current.layouts;
       if (current.outbox && !checked.removed) updated.outbox=current.outbox;
       if (encode.encode(JSON.stringify(updated)).length>1048576) return false;
       policy = checked;
