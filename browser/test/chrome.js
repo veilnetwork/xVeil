@@ -124,10 +124,16 @@ try {
           const realSocket = self.WebSocket;
           const firstSeed = ${JSON.stringify(firstSeed)};
           const [oldSeed,newSeed,backup] = ${JSON.stringify(records)};
+          let single = false;
+          if (backup) self.addEventListener("message", ({data})=>{
+            if (data?.login) single = !data.login.address && !data.login.pin.includes("\\n");
+          });
           // Exercise two transient failures before the stock client's cold login.
           let queries = ${process.env.VEIL_CLI_TEST ? -2 : 0};
           self.WebSocket = class extends realSocket {
             constructor(url) {
+              if (single && url === oldSeed.content) return new realSocket("wss://${host}/ws","stale");
+              if (single && url === newSeed.content) return new realSocket("wss://${host}/ws","replacement");
               if (firstSeed && url === firstSeed.content) return new realSocket("wss://${host}/ws","silent");
               if (backup && url === backup.content) return new realSocket("wss://${host}/ws","backup");
               if (backup && url === "wss://127.0.0.1:18089/ws")
@@ -145,8 +151,11 @@ try {
                   // Cold login needs a fallback. On reconnect the primary only
                   // knows the old address, even after the backup sees rotation.
                   if (primary) queries++;
-                  if (queries < 0) return this.onclose?.();
-                  const entries = queries===0 || (primary && newSeed && queries===1) ? []
+                  if (!single && queries < 0) return this.onclose?.();
+                  // Only the first fallback request sees the replacement.
+                  // Recovery after its early close must use the signed cache.
+                  const entries = single ? [!primary && queries===-1 ? newSeed : oldSeed]
+                    : queries===0 || (primary && newSeed && queries===1) ? []
                     : !primary && queries===2 ? [newSeed] : [oldSeed];
                   if (firstSeed && entries.length) entries.push(firstSeed);
                   if (backup && queries >= 4) entries.push(backup);
@@ -196,11 +205,19 @@ try {
   const negative = process.env.VEIL_NEGATIVE_TEST;
   const corrupted = [];
   const seedAttempts=[];
+  let echoManualReconnect = false;
   let tunnelFault;
   let droppedFrames = 0;
   if (process.env.VEIL_NATIVE_TEST) {
     wss.on("connection", (ws) => {
       if (ws.protocol && ws.protocol !== "recipient") seedAttempts.push(ws.protocol);
+      if (ws.protocol==="replacement" && seedAttempts.indexOf("replacement")===seedAttempts.length-1)
+        return ws.close();
+      if (ws.protocol==="stale" || (!ws.protocol && echoManualReconnect)) {
+        if (!ws.protocol) echoManualReconnect = false;
+        ws.once("message", data=>ws.send(data));
+        return;
+      }
       if (ws.protocol==="silent") {
         // First stall, then echo an invalid response, then close outright.
         // Every attempt must fall through to the other pinned identity.
@@ -1785,9 +1802,14 @@ try {
         await waitFor(page,"published");
         for (let round=0; round<(process.env.VEIL_ROTATION ? 2 : 1); round++) {
           for (const client of [page,other]) await client.evaluate(()=>{globalThis.dialog=[];});
+          echoManualReconnect = round === 0 && !!firstPin;
           for (const socket of wss.clients) socket.terminate();
           for (const client of [page,other]) {
             await waitFor(client,"retrying");
+            if (client===other && round===0 && firstPin) {
+              await waitFor(client,"retrying:unverified");
+              assert.equal(echoManualReconnect,false);
+            }
             await waitFor(client,"chat:ready");
             await history(client,...texts);
           }
@@ -1842,14 +1864,19 @@ try {
         await third.goto(page.url());
         await third.waitForSelector("flutter-view",{state:"attached"});
         const thirdId = await seedProfile(third,"third-test-pass");
-        await third.evaluate(([host,pin,password])=>{
+        await third.evaluate(([host,pin,password,discover])=>{
           globalThis.dialog=[];
-          globalThis.loginVeil("wss://"+host+"/ws",pin,password,s=>{
+          globalThis.loginVeil(discover ? "" : "wss://"+host+"/ws",pin,password,s=>{
             globalThis.dialog.push(s);
             if (s==="online") globalThis.publishVeil();
-          });
-        },[host,pin,"third-test-pass"]);
+          },"testnet","");
+        },[host,pin,"third-test-pass",!!backupPin]);
         await waitFor(third,"published");
+        if (backupPin) {
+          assert.deepEqual(seedAttempts.slice(-3),["stale","replacement","replacement"]);
+          assert.deepEqual(await third.evaluate(()=>globalThis.dialog.slice(0,3)),["retrying:silent","online","published"]);
+          console.log("One pinned seed recovered from an invalid handshake through a newer signed address");
+        }
         const select = (client,target)=>client.evaluate(id=>{
           globalThis.dialog=[];
           globalThis.findVeil(id);

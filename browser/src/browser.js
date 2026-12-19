@@ -1072,7 +1072,7 @@ async function connect(name, key, manual, pin = "", session) {
   const tried = session?.reconnecting ? undefined : cache[0]?.content;
   if (tried && await dial(tried))
     return pin ? "verified" : new URL(tried).host;
-  if (session?.signal.aborted) return "offline";
+  if (session?.signal.aborted || session?.linkRejected) return "offline";
   // A stale primary may still advertise a reachable old tunnel. Consult
   // every publisher destination before selecting a replacement on reconnect.
   const waves = session?.reconnecting
@@ -1092,6 +1092,13 @@ async function connect(name, key, manual, pin = "", session) {
     const urls = [...new Set(cache.map(e => e.content))]
       .filter(url => !attempted.has(url)).slice(0, 4);
     if (!urls.length) continue;
+    if (required && attempted.size) {
+      // Only a newer, authenticated endpoint for this pin can reach here.
+      // Its first connection may still be propagating. Do not attribute
+      // a previous endpoint's invalid response to this socket.
+      session.rejected = false;
+      progress.opened = progress.received = false;
+    }
     try {
       return await Promise.any(urls.map(async url => {
         attempted.add(url);
@@ -1099,7 +1106,9 @@ async function connect(name, key, manual, pin = "", session) {
         return pin ? "verified" : new URL(url).host;
       }));
     } catch {
-      if (session?.signal.aborted || session?.rejected) break;
+      // Another relay may have a newer signed route for this same pin.
+      // An authenticated link rejection, however, applies to every route.
+      if (session?.signal.aborted || session?.linkRejected) break;
     }
   }
   return attempted.size ? failure() : answered ? "empty" : "relays";
@@ -1178,7 +1187,9 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       controller.find = undefined;
       controller.send = undefined;
       timer = setTimeout(attempt, delay);
-      notify(["empty","relays","offline","silent"].includes(reason) ? "retrying:"+reason : "retrying");
+      const detail = ["empty","relays","offline","silent"].includes(reason) ||
+        (reason === "unverified" && session.rejected);
+      notify(detail ? "retrying:"+reason : "retrying");
       delay = Math.min(delay * 2, 60000);
     };
     const session = {
@@ -1192,7 +1203,9 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       return disconnected();
     }
     if (signal.aborted || retrying) return;
-    if (session.rejected && result !== "verified") {
+    // A bad frame during recovery invalidates this socket. Keep the last
+    // verified session's retry policy, but never resume on unverified data.
+    if (session.linkRejected || (session.rejected && !previousRoute && result !== "verified")) {
       globalThis.stopVeil();
       notify(session.linkRejected ? "delegation" : "rejected");
     } else if (result === "verified") {
