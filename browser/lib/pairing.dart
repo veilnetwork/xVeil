@@ -6,6 +6,9 @@ import 'package:qr_flutter/qr_flutter.dart';
 @JS('beginVeilPairing')
 external JSPromise<JSString> _begin(JSString id, JSFunction onExpired);
 
+@JS('scanVeilPairing')
+external JSPromise<JSString> _scan(JSBoolean reply);
+
 @JS('cancelVeilPairing')
 external void _cancel();
 
@@ -48,6 +51,45 @@ class _PairBrowserState extends State<PairBrowser> {
       status = 'Время ожидания истекло. Создайте новый код.';
     });
   }
+
+  Future<void> scan() async {
+    if (busy) return;
+    final request = code;
+    setState(() {
+      busy = true;
+      status = null;
+    });
+    try {
+      final result = (await _scan((request != null).toJS).toDart).toDart;
+      if (!mounted || request != code || result.isEmpty) return;
+      switch (result) {
+        case 'expired':
+          _expire();
+        case 'denied':
+          status =
+              'Нет доступа к камере. Разрешите его или вставьте код вручную.';
+        case 'timeout':
+          status =
+              'Время сканирования истекло. Повторите попытку или вставьте код.';
+        case 'unavailable':
+          status = 'Камера недоступна. Вставьте код вручную.';
+        default:
+          (request == null ? id : token).text = result;
+      }
+    } catch (_) {
+      if (mounted && request == code) {
+        status = 'Не удалось открыть камеру. Вставьте код вручную.';
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Widget scanButton(String label) => TextButton.icon(
+    onPressed: busy ? null : scan,
+    icon: const Icon(Icons.qr_code_scanner),
+    label: Text(label),
+  );
 
   Future<void> run() async {
     if (busy) return;
@@ -128,6 +170,7 @@ class _PairBrowserState extends State<PairBrowser> {
             labelText: 'Приглашение или ID своей личности',
           ),
         ),
+        if (code == null) scanButton('Сканировать QR-код личности'),
         if (code case final value?) ...[
           Text(
             'В разделе «Мои устройства» нажмите «Связать новое устройство» и выберите «Сканировать».\nОтсканируйте QR-код или вставьте код браузера в течение 30 минут.',
@@ -168,6 +211,7 @@ class _PairBrowserState extends State<PairBrowser> {
               labelText: 'Ответ основного устройства',
             ),
           ),
+          scanButton('Сканировать ответ'),
           const Text(
             'Задайте отдельный пароль для этого браузера. Не вводите код восстановления.',
           ),

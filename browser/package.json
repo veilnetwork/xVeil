@@ -13,13 +13,14 @@
     "@expo-google-fonts/roboto": "0.4.3",
     "@noble/curves": "^2.5.0",
     "@noble/hashes": "^2.5.0",
+    "jsqr": "1.4.0",
     "ws": "^8.23.2"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
-    "jsqr": "1.4.0",
     "playwright-core": "^1.66.0",
-    "pngjs": "7.0.0"
+    "pngjs": "7.0.0",
+    "qrcode-generator": "1.4.4"
   },
   "private": true
 }

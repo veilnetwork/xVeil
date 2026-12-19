@@ -1,3 +1,4 @@
+import {scanIdentity, scanReply} from "./camera-fixture.js";
 import jsQR from "jsqr";
 import { PNG } from "pngjs";
 import { chromium } from "playwright-core";
@@ -186,7 +187,7 @@ try {
   }));
   await click("Локальный ключ личности");
   await click("Привязать");
-  await enter("Приглашение или ID своей личности","a".repeat(64));
+  await scanIdentity(page, click);
   // Flutter clips semantic bounds at the viewport edge. A partly visible
   // label can accept focus without activating the underlying button.
   const prepare = page.getByRole("button", { name: "Получить код устройства", exact: true });
@@ -219,7 +220,14 @@ try {
   await page.waitForFunction(el => el.getBoundingClientRect().bottom <= innerHeight && el.getBoundingClientRect().height >= 250, await qr.elementHandle());
   const image = PNG.sync.read(await page.screenshot());
   assert.equal(jsQR(image.data, image.width, image.height)?.data, request);
+  await scanReply(page, click);
+  // Expiry while the scanner is still waiting must also release the camera.
+  await page.evaluate(() => window.paintCode([[true]]));
+  await click("Сканировать ответ");
+  await page.waitForFunction(() => window.lastTrack.readyState === "live");
   await page.evaluate(() => window.expirePair());
+  await page.waitForFunction(() =>
+    !document.querySelector("dialog") && window.lastTrack.readyState === "ended");
   await qr.waitFor({state: "detached"});
   await page.getByText("Время ожидания истекло. Создайте новый код.", {exact:true}).first().waitFor({state:"attached"});
   await click("Получить код устройства");

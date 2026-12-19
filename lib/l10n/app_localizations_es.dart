@@ -6931,6 +6931,13 @@ class AppL10nEs extends AppL10n {
       'Mantén esta pantalla abierta. En el dispositivo nuevo, escanea o pega este código. Cuando esté listo, envía la configuración cifrada desde aquí.';
 
   @override
+  String get browserLinkQr => 'Mostrar secuencia QR para el navegador';
+
+  @override
+  String get browserLinkQrHint =>
+      'Escanea la respuesta en el navegador. Mantén la cámara frente a esta pantalla hasta que lea todas las partes.';
+
+  @override
   String get devicesQrTooLarge =>
       'Este código es demasiado largo para mostrarse como código QR. Cópialo y pégalo en el otro dispositivo, o envía la configuración cifrada por la red.';
 

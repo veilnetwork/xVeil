@@ -1603,7 +1603,15 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity, f
 
 import { linkGrant } from "./invite.js";
 let pairing;
-globalThis.cancelVeilPairing = () => pairing?.close();
+import { scanPairCode, stopPairCamera } from "./pair-camera.js";
+globalThis.scanVeilPairing = reply => {
+  if (reply && !pairing) return Promise.resolve("expired");
+  return scanPairCode(reply ? pairing.expected : null);
+};
+globalThis.cancelVeilPairing = () => {
+  stopPairCamera();
+  pairing?.close();
+};
 globalThis.beginVeilPairing = (source, onExpired) => {
   globalThis.cancelVeilPairing();
   const expected = contactId(source);
@@ -1614,7 +1622,10 @@ globalThis.beginVeilPairing = (source, onExpired) => {
   const close = () => {
     clearTimeout(timer);
     worker.terminate();
-    if (pairing?.worker === worker) pairing = undefined;
+    if (pairing?.worker === worker) {
+      stopPairCamera();
+      pairing = undefined;
+    }
     resolvePending?.("expired");
   };
   const timer = setTimeout(() => {

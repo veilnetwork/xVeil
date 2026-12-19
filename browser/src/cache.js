@@ -26,6 +26,7 @@ for (const face of ["400Regular", "500Medium"]) {
   fonts.push({ asset: name, weight: parseInt(face, 10) });
 }
 copyFileSync(roboto + "LICENSE_FONT", "build/web/assets/Roboto-LICENSE.txt");
+copyFileSync("node_modules/jsqr/LICENSE", "build/web/assets/jsQR-LICENSE.txt");
 const emoji = "node_modules/@expo-google-fonts/noto-emoji/";
 const emojiFile = "NotoEmoji_400Regular.ttf";
 copyFileSync(emoji + "400Regular/" + emojiFile, "build/web/assets/" + emojiFile);

@@ -6850,6 +6850,13 @@ class AppL10nEn extends AppL10n {
       'Keep this screen open. On the new device, scan or paste this code. Once the new device is ready, send the encrypted setup from here.';
 
   @override
+  String get browserLinkQr => 'Show QR sequence for the browser';
+
+  @override
+  String get browserLinkQrHint =>
+      'In the browser, scan the reply. Keep the camera pointed at this screen until it reads all parts.';
+
+  @override
   String get devicesQrTooLarge =>
       'This code is too long to be shown as a QR code. Copy it and paste it on the other device, or send the encrypted setup over the network instead.';
 

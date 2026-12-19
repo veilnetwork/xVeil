@@ -12026,6 +12026,18 @@ abstract class AppL10n {
   /// **'Keep this screen open. On the new device, scan or paste this code. Once the new device is ready, send the encrypted setup from here.'**
   String get devicesAdoptionQrHint;
 
+  /// No description provided for @browserLinkQr.
+  ///
+  /// In en, this message translates to:
+  /// **'Show QR sequence for the browser'**
+  String get browserLinkQr;
+
+  /// No description provided for @browserLinkQrHint.
+  ///
+  /// In en, this message translates to:
+  /// **'In the browser, scan the reply. Keep the camera pointed at this screen until it reads all parts.'**
+  String get browserLinkQrHint;
+
   /// No description provided for @devicesQrTooLarge.
   ///
   /// In en, this message translates to:

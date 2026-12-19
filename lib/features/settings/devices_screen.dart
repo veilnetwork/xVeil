@@ -10,6 +10,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:veil_flutter/veil_flutter.dart' show VeilException;
 
 import '../common/safe_modal_sheet.dart';
+import 'browser_link_qr.dart';
 import '../network/add_peer_sheet.dart';
 import '../common/help_label.dart';
 import '../../core/log.dart';
@@ -2206,6 +2207,16 @@ class _SourceLinkSheetState extends ConsumerState<_SourceLinkSheet> {
               Text(l.devicesAdoptionQrHint),
               const SizedBox(height: 16),
               Center(child: _linkCodeQr(context, _token!, 220)),
+              if (_token!.startsWith('veil:xveil-device?v=1&') &&
+                  _token!.length > 480)
+                OutlinedButton.icon(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => BrowserLinkQr(_token!),
+                  ),
+                  icon: const Icon(Icons.qr_code),
+                  label: Text(l.browserLinkQr),
+                ),
               SecretText(_token!, fontSize: 10),
               SecretCopyButton(
                 label: l.actionCopy,

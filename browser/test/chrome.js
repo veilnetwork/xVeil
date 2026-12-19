@@ -1,3 +1,4 @@
+import { scanNativeReply } from "./camera-fixture.js";
 import { testMedia } from "./media.js";
 import { nativeMedia } from "./native-rtc.js";
 import { testCalls } from "./rtc.js";
@@ -748,7 +749,9 @@ try {
     assert.equal(await login("incorrect"),"invalid");
     assert.equal(attempt,8);
     assert.equal(await login("sample-test-pass"),"unconfirmed");
-    assert.equal(await login("sample-test-pass"),"retrying");
+    // The node closes after refusing the replayed client proof. Only the
+    // following attempts deliver an invalid peer proof to the browser.
+    assert.equal(await login("sample-test-pass"),"retrying:interrupted");
     assert.ok(replayed);
     assert.equal(await login("sample-test-pass"),"rejected");
     assert.ok(replayedPeer);
@@ -1334,7 +1337,8 @@ try {
     const link=token=>sibling.evaluate(t=>globalThis.finishVeilPairing(t,"linked-test-password"),token);
     assert.equal(await link(grant.replace("v=1","v=2")),"invalid");
     assert.equal(await link(grant.replace(/doc=([a-zA-Z0-9_-])/,(_,c)=>"doc="+(c==="A"?"B":"A"))),"invalid");
-    assert.equal(await link(grant),"linked");
+    const response = await scanNativeReply(sibling, grant);
+    assert.equal(await link(response),"linked");
     await sibling.reload();
     assert.equal(await sibling.evaluate(()=>globalThis.profileCheck(false,"linked-test-password")),target);
     const storedPin = await sibling.evaluate(async () => {

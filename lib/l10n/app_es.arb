@@ -2719,6 +2719,8 @@
   "devicesHistoryHeavyMediaHint": "Los archivos que superan tu límite de descarga automática llegarán con el historial durante las próximas 24 horas. Desactivado: quedan como enlaces y se descargan al abrirlos.",
   "devicesAdoptionQrTitle": "Escanea esto en el dispositivo nuevo",
   "devicesAdoptionQrHint": "Mantén esta pantalla abierta. En el dispositivo nuevo, escanea o pega este código. Cuando esté listo, envía la configuración cifrada desde aquí.",
+  "browserLinkQr": "Mostrar secuencia QR para el navegador",
+  "browserLinkQrHint": "Escanea la respuesta en el navegador. Mantén la cámara frente a esta pantalla hasta que lea todas las partes.",
   "devicesQrTooLarge": "Este código es demasiado largo para mostrarse como código QR. Cópialo y pégalo en el otro dispositivo, o envía la configuración cifrada por la red.",
   "devicesSendSetup": "El dispositivo nuevo está listo: enviar configuración",
   "devicesSetupSent": "Configuración cifrada enviada",
