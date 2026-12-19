@@ -10,6 +10,7 @@ Future<List<int>> _readReactions(
   NodeId recipient,
   String? device,
   int epochStart,
+  Map<(String, int), _ChannelGrant> grants,
   List<Map<String, dynamic>> messages,
   List<Map<String, dynamic>> posts,
 ) async {
@@ -20,20 +21,28 @@ Future<List<int>> _readReactions(
   final checked = <GroupReaction>[];
   for (final row in rows) {
     final r = GroupReaction.fromJson(row)!;
+    final private = r.isChannelEncrypted;
+    final grant = private ? grants[(r.channelId!.hex, r.channelEpoch!)] : null;
     final pk = r.authorPubKey.toJS;
     final data = r.canonicalBytes().toJS;
     final sig = r.signature.toJS;
     if (!r.isStructurallyValid ||
-        !r.isMembershipEncrypted ||
+        !r.isEncrypted ||
+        (private &&
+            (grant == null ||
+                !grant.control.recipients.contains(r.author) ||
+                r.createdAtMs < grant.issued ||
+                grant.control.channel.archived)) ||
         r.lifecycleGeneration != null ||
         r.groupId != manifest.groupId ||
-        r.membershipEpoch != state.epoch ||
+        (!private && r.membershipEpoch != state.epoch) ||
         r.createdAtMs < epochStart ||
         !slots.add('${r.author.hex}:${r.seq}') ||
         !state.isMember(r.author) ||
         !acl.allows(
           r.author,
           SpacePermission.publishMessages,
+          channelId: r.channelId,
           atMs: r.createdAtMs,
         ) ||
         !(r.author == recipient && base64Encode(r.authorPubKey) == device
@@ -44,20 +53,34 @@ Future<List<int>> _readReactions(
             .toDart) {
       throw const FormatException('reaction authority');
     }
-    final clear = await decryptGroupReactionPayload(
-      groupId: manifest.groupId,
-      membershipEpoch: state.epoch,
-      author: r.author,
-      seq: r.seq,
-      createdAtMs: r.createdAtMs,
-      reactionVersion: r.version,
-      lifecycleGeneration: '',
-      payload: r.encryptedPayload!,
-      epochKey: key,
-    );
+    final clear = private
+        ? await decryptSpaceChannelReactionPayload(
+            spaceId: manifest.groupId,
+            channelId: r.channelId!,
+            channelEpoch: r.channelEpoch!,
+            author: r.author,
+            seq: r.seq,
+            createdAtMs: r.createdAtMs,
+            reactionVersion: r.version,
+            lifecycleGeneration: '',
+            payload: r.encryptedPayload!,
+            channelKey: grant!.key,
+          )
+        : await decryptGroupReactionPayload(
+            groupId: manifest.groupId,
+            membershipEpoch: state.epoch,
+            author: r.author,
+            seq: r.seq,
+            createdAtMs: r.createdAtMs,
+            reactionVersion: r.version,
+            lifecycleGeneration: '',
+            payload: r.encryptedPayload!,
+            epochKey: key,
+          );
     try {
       final value = GroupReactionCleartext.decode(clear)!;
-      if (value.schemaVersion != (r.version == 2 ? 1 : 2) ||
+      if ((private && value.targetKind != ReactionTargetKind.message) ||
+          value.schemaVersion != (r.version == 2 ? 1 : 2) ||
           !RegExp(r'^[a-f0-9]{64}:[0-9]{1,16}$').hasMatch(value.target) ||
           utf8.encode(value.emoji).length > 64) {
         throw const FormatException('reaction payload');
@@ -68,8 +91,21 @@ Future<List<int>> _readReactions(
     }
   }
   void project(ReactionTargetKind kind, List<Map<String, dynamic>> visible) {
-    final folded = foldReactionsByKind(checked, (_) => true, kind);
+    // A guessed reference in an ordinary reaction cannot affect a
+    // restricted message, even when it arrives before the message.
+    final scopes = <String?, Map<String, MessageReactions>>{};
     for (final item in visible) {
+      final scope = item['protected'] == true
+          ? item['channel'] as String
+          : null;
+      final folded = scopes.putIfAbsent(
+        scope,
+        () => foldReactionsByKind(
+          checked.where((r) => r.channelId?.hex == scope),
+          (_) => true,
+          kind,
+        ),
+      );
       final byEmoji = folded[item['id']];
       if (byEmoji == null) continue;
       item['reactions'] = [
@@ -88,11 +124,11 @@ Future<List<int>> _readReactions(
 
   // The decrypted target never enters the journal. Keep the winning signed
   // row even for removals, plus the sequence head if the clock moved back.
-  final latest = <(String, ReactionTargetKind, String), int>{};
+  final latest = <(String, String?, ReactionTargetKind, String), int>{};
   final heads = <String, int>{};
   for (final (i, row) in checked.indexed) {
     final author = row.author.hex;
-    final slot = (author, row.targetKind, row.target);
+    final slot = (author, row.channelId?.hex, row.targetKind, row.target);
     final previous = latest[slot];
     if (previous == null || isNewerGroupReaction(row, checked[previous])) {
       latest[slot] = i;
@@ -124,6 +160,8 @@ Future<Map<String, dynamic>> _react(
   Uint8List key,
   NodeId recipient,
   int epochStart,
+  Map<(String, int), _ChannelGrant> grants,
+  Map<String, List<String>> restrictedTargets,
 ) async {
   final posts = draft['kind'] == 'spacePost';
   if (!posts && draft['kind'] != 'message') throw const FormatException();
@@ -131,7 +169,15 @@ Future<Map<String, dynamic>> _react(
   final item = (result[posts ? 'posts' : 'messages'] as List).singleWhere(
     (r) => r['id'] == target,
   );
-  if (item['protected'] == true) throw const FormatException('channel reaction scope');
+  final channel = item['protected'] == true
+      ? state.protectedChannels[item['channel']]!
+      : null;
+  final grant = channel == null
+      ? null
+      : grants[(channel.channelId.hex, channel.channelEpoch)]!;
+  if (channel != null) {
+    result['targets'] = restrictedTargets[channel.channelId.hex]!;
+  }
   final mine = (item['reactions'] as List? ?? const [])
       .where((r) => r['mine'] == true)
       .firstOrNull?['emoji'];
@@ -153,7 +199,9 @@ Future<Map<String, dynamic>> _react(
   }
   var seq = 0;
   final now = DateTime.now().millisecondsSinceEpoch;
-  if (now < epochStart) throw const FormatException('epoch');
+  if (now < epochStart || (grant != null && now < grant.issued)) {
+    throw const FormatException('epoch');
+  }
   for (final row in bundle['r'] ?? const []) {
     if (row['author'] == recipient.hex) {
       if (row['ts'] > now) throw const FormatException('reaction clock');
@@ -169,20 +217,35 @@ Future<Map<String, dynamic>> _react(
     schemaVersion: 2,
   ).encode();
   try {
-    final payload = await encryptGroupReactionPayload(
-      groupId: manifest.groupId,
-      membershipEpoch: state.epoch,
-      author: recipient,
-      seq: seq,
-      createdAtMs: now,
-      reactionVersion: 4,
-      clearText: clear,
-      epochKey: key,
-    );
+    final payload = channel != null
+        ? await encryptSpaceChannelReactionPayload(
+            spaceId: manifest.groupId,
+            channelId: channel.channelId,
+            channelEpoch: channel.channelEpoch,
+            author: recipient,
+            seq: seq,
+            createdAtMs: now,
+            reactionVersion: 7,
+            lifecycleGeneration: '',
+            clearText: clear,
+            channelKey: grant!.key,
+          )
+        : await encryptGroupReactionPayload(
+            groupId: manifest.groupId,
+            membershipEpoch: state.epoch,
+            author: recipient,
+            seq: seq,
+            createdAtMs: now,
+            reactionVersion: 4,
+            clearText: clear,
+            epochKey: key,
+          );
     final unsigned = GroupReaction(
       groupId: manifest.groupId,
-      membershipEpoch: state.epoch,
-      version: 4,
+      membershipEpoch: channel == null ? state.epoch : null,
+      channelId: channel?.channelId,
+      channelEpoch: channel?.channelEpoch,
+      version: channel == null ? 4 : 7,
       author: recipient,
       seq: seq,
       target: '',

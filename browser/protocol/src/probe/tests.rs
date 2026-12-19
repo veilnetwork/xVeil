@@ -435,6 +435,14 @@ fn reaction_signer_accepts_only_canonical_encrypted_rows_for_own_identity() {
     assert!(!allowed(&row.replace("AQ==", "")));
     assert!(!allowed(&row.replace("epoch\":1", "epoch\":0")));
     assert!(!allowed(&row.replace("v\":4", "v\":2")));
+    let private = row.replace("\"v\":4", "\"v\":7")
+        .replace("\"epoch\"", &format!(r#""cid":"{id}","cepoch""#));
+    assert!(allowed(&private));
+    assert!(!allowed(&private.replace("cepoch", "epoch")));
+    assert!(!allowed(&private.replace("cepoch\":1", "cepoch\":0")));
+    assert!(!allowed(&private.replace("v\":7", "v\":4")));
+    assert!(!allowed(&private.replace(&author, &id)));
+    assert!(!allowed(&private.replace("cepoch\":1", "cepoch\":1,\"epoch\":1")));
     assert!(!allowed(&row.replace("seq\":0", "seq\":5,\"seq\":0")));
     assert!(!allowed(&row.replace("seq\":0", "seq\":0,\"op\":\"ban\"")));
 }

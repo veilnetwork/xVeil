@@ -410,8 +410,9 @@ Future<void> main(List<String> args) async {
 
   final reactions = <Map<String, dynamic>>[];
   final many = extraOp == 'manyReactions';
-  if (extraOp == 'reactions' || many) {
-    final choices = many ? [...List.filled(150, '🔥'), '', '👍'] : ['👍', '🔥', ''];
+  final wrongScope = extraOp == 'mixed';
+  if (extraOp == 'reactions' || many || wrongScope) {
+    final choices = wrongScope ? ['🔥'] : many ? [...List.filled(150, '🔥'), '', '👍'] : ['👍', '🔥', ''];
     for (final emoji in choices) {
       final seq = reactions.length;
       final ts = createdAtMs + 2000 + (many && seq == 151 ? 1 : seq);
@@ -419,7 +420,7 @@ Future<void> main(List<String> args) async {
         groupId: gid, membershipEpoch: 1, author: author, seq: seq,
         createdAtMs: ts, epochKey: key, reactionVersion: 4,
         clearText: GroupReactionCleartext(
-          target: '${author.hex}:0', emoji: emoji, schemaVersion: 2,
+          target: '${author.hex}:${wrongScope ? 2 : 0}', emoji: emoji, schemaVersion: 2,
         ).encode(),
       );
       GroupReaction row(Uint8List signature) => GroupReaction(

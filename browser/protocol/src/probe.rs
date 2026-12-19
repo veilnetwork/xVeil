@@ -41,7 +41,7 @@ use veil_types::{NodeRole, SignatureAlgorithm};
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
-// Rebuild the native v4 encrypted reaction exactly, including field order.
+// Rebuild the native v4 or v7 encrypted reaction exactly, including field order.
 // Reject unknown, duplicate or unencrypted fields before device signing.
 fn reaction_shape(data: &[u8], identity: &[u8; 32]) -> Option<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -52,7 +52,15 @@ fn reaction_shape(data: &[u8], identity: &[u8; 32]) -> Option<()> {
     let gid = blake3::Hash::from_hex(row["gid"].as_str()?).ok()?.to_hex();
     let author = blake3::Hash::from(*identity).to_hex();
     let seq = row["seq"].as_u64()?;
-    let epoch = row["epoch"].as_u64()?;
+    let version = row["v"].as_u64()?;
+    let (scope, epoch) = match version {
+        4 => (r#""epoch""#.to_string(), row["epoch"].as_u64()?),
+        7 => {
+            let channel = blake3::Hash::from_hex(row["cid"].as_str()?).ok()?.to_hex();
+            (format!(r#""cid":"{channel}","cepoch""#), row["cepoch"].as_u64()?)
+        }
+        _ => return None,
+    };
     let ts = row["ts"].as_u64()?;
     let enc = &row["enc"];
     let nonce = enc["nonce"].as_str()?;
@@ -66,7 +74,7 @@ fn reaction_shape(data: &[u8], identity: &[u8; 32]) -> Option<()> {
         return None;
     }
     let canonical = format!(
-        r#"{{"v":4,"gid":"{gid}","author":"{author}","seq":{seq},"epoch":{epoch},"enc":{{"v":1,"nonce":"{nonce}","ct":"{ct}","mac":"{mac}"}},"ts":{ts}}}"#
+        r#"{{"v":{version},"gid":"{gid}","author":"{author}","seq":{seq},{scope}:{epoch},"enc":{{"v":1,"nonce":"{nonce}","ct":"{ct}","mac":"{mac}"}},"ts":{ts}}}"#
     );
     (canonical.as_bytes() == data).then_some(())
 }

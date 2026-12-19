@@ -447,6 +447,7 @@ void main() {
         },
       ],
       'write': [two, 'private'],
+      'protectedReact': ['private'],
     };
     String? selected;
     String? reaction;
@@ -498,7 +499,11 @@ void main() {
     await tap('#Секрет');
     expect(find.text('для участников'), findsOneWidget);
     expect(find.text('Запросить private.bin'), findsOneWidget);
-    expect(find.byTooltip('Реакция'), findsNothing);
+    await tester.ensureVisible(picker);
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    await tap('🔥');
+    expect(reaction, 'message:private:🔥:null');
     await tap('Ответить в #Секрет');
     expect(selected, 'private');
   });

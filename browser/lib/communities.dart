@@ -346,7 +346,12 @@ class Communities extends StatelessWidget {
     final mine =
         rows.where((r) => r['mine'] == true).firstOrNull?['emoji'] as String?;
     final public = item['myPublicReaction'] as String?;
-    final enabled = onReaction != null && space['react'] == true;
+    final enabled =
+        onReaction != null &&
+        (item['protected'] == true
+            ? (space['protectedReact'] as List?)?.contains(item['channel']) ==
+                  true
+            : space['react'] == true);
     if (!enabled && rows.isEmpty && public == null) {
       return const SizedBox.shrink();
     }
@@ -516,7 +521,7 @@ class Communities extends StatelessWidget {
               children: [
                 if ((msg['body'] as String).isNotEmpty)
                   SelectableText(msg['body']),
-                if (msg['protected'] != true) _reactions(space, msg, 'message'),
+                _reactions(space, msg, 'message'),
                 // An inline attachment carries its own bytes, so it can be saved
                 // without a media path. Only an allow-list of types is offered as
                 // a link: a peer must not be able to name a type the browser would

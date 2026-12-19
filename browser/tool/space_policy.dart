@@ -597,6 +597,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         return ''.toJS;
       }
       final result = <String, dynamic>{'messages': texts, 'audience': audience};
+      if (restrictedTargets.isNotEmpty) result['restrictedTargets'] = restrictedTargets;
       if (restricted.isNotEmpty) {
         result['protectedChannels'] = [
           for (final channel in orderSpaceChannelsForDisplay(restricted.values))
@@ -618,7 +619,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       if (bundle['r'] != null || bundle['pr'] != null) {
         result['keepReactions'] = await _readReactions(bundle, manifest, state, key.key,
             sealed.recipient, bundle['pk'], epochRow.createdAtMs,
-            texts.where((item) => item['protected'] != true).toList(),
+            grants, texts,
             result['posts'] ?? <Map<String, dynamic>>[]);
       }
       final managing = bundle['draft']?['manageChannel'] == true;
@@ -660,7 +661,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             .where((id) => id != sealed.recipient.hex).toList();
         if (reacting) {
           result['reactionRow'] = await _react(bundle['draft'], bundle, result,
-              manifest, state, key.key, sealed.recipient, epochRow.createdAtMs);
+              manifest, state, key.key, sealed.recipient, epochRow.createdAtMs,
+              grants, restrictedTargets);
           return jsonEncode(result).toJS;
         }
       } else if (reacting) {
@@ -701,7 +703,6 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       if ((writable.isNotEmpty || canComment) && rows.length + own.length < 32) {
         result['comment'] = canComment;
         result['write'] = writable.keys.toList();
-        if (restrictedTargets.isNotEmpty) result['restrictedTargets'] = restrictedTargets;
         result['targets'] = state.members.keys
             .where((id) => id != sealed.recipient.hex)
             .toList();

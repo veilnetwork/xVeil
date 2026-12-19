@@ -1704,6 +1704,27 @@ void main() {
                   .join(',') ==
               'Закрытый ответ,Ещё один ответ',
         );
+        final target = (await groups.messagesOf(
+          replyId,
+          channelId: hidden,
+        )).singleWhere((m) => m.body == 'Только участникам');
+        await until('protected reaction from browser', () async {
+          final visible = await groups.reactionsOf(replyId);
+          return visible[target.ref]?['👍']?.single == peer;
+        });
+        final beforePrivateReaction = deltas.length;
+        expect(await groups.react(replyId, target.ref, '🔥'), isTrue);
+        await until(
+          'protected reaction delta',
+          () async => deltas.length > beforePrivateReaction,
+        );
+        final wireReaction = deltas.last;
+        expect(jsonDecode(wireReaction)['r'].single['v'], 7);
+        await messaging.sendGroupSnapshot(peer, replyId.hex, wireReaction);
+        await until('protected reaction removal from browser', () async {
+          final visible = (await groups.reactionsOf(replyId))[target.ref];
+          return visible?['🔥']?.length == 1 && visible?['👍'] == null;
+        });
       }
       await until(
         'member invitation',

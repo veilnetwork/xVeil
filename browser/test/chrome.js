@@ -930,6 +930,20 @@ try {
           JSON.parse(e.slice(12)).some(s=>s.messages.some(m=>m.mine && m.protected &&
             m.channel===channel && m.body===body))),[sealed.id,body],{timeout:16000});
       }
+      const privateId=mixed.messages.find(m=>m.channel===sealed.id && m.body==="Только участникам").id;
+      const privateReaction=(emoji,previous)=>send("groupReaction",JSON.stringify({
+        gid:mixed.gid,audience:mixed.audience,kind:"message",target:privateId,emoji,previous,
+      }));
+      await privateReaction("👍",null);
+      const waitPrivate=mine=>page.waitForFunction(([id,mine])=>{
+        const space=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №2");
+        const rows=space.messages.find(m=>m.id===id)?.reactions??[];
+        return rows.some(r=>r.emoji==="🔥" && !r.mine) && rows.some(r=>r.emoji==="👍" && r.mine)===mine;
+      },[privateId,mine],{timeout:35000});
+      await waitPrivate(true);
+      await privateReaction("","👍");
+      await waitPrivate(false);
+      console.log("PASS protected reactions in both directions and browser removal");
       console.log("Browser channel administration survived reopening and a native protected message decrypted");
     }else assert.equal((await publicationSpace()).manageChannels,undefined);
     const member=readFileSync(process.env.PAIR_ID+".member","utf8");

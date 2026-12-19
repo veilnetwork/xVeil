@@ -349,6 +349,11 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     }
     return local && changed;
   }
+  function reactionChannel(view,request){
+    if(request?.kind!=="message") return;
+    const item=view?.messages?.find(m=>m.id===request.target);
+    return item?.protected ? item.channel : undefined;
+  }
   function audienceFor(view,channel){
     return view?.restrictedTargets?.[channel] ?? view?.targets;
   }
@@ -395,6 +400,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         rights:{write:view?.write,comment:view?.comment,publish:view?.publish,removePost:view?.removePost},
         manageChannels:signer?.canWrite && canReach(view) ? view.manageChannels : undefined,
         react:!!(view?.react && canReach(view)),
+        protectedReact:view?.react ? Object.keys(view.restrictedTargets??{}).filter(id=>canReach(view,id)) : [],
         comment:!!(view?.comment && canReach(view)),
         removePost:!!(signer?.canWrite && view?.removePost && canReach(view)),
         publish:!!(signer?.canWrite && view?.publish && canReach(view)),public:view?.public,
@@ -550,7 +556,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       let request;
       try {request=JSON.parse(input);} catch {return;}
       const view=previews.get(request?.gid);
-      const channel=action==="channel" ? request?.channel : undefined;
+      const channel=action==="channel" ? request?.channel :
+        action==="groupReaction" ? reactionChannel(view,request) : undefined;
       if (view?.audience && request?.audience===view.audience && canReach(view,channel))
         return audienceFor(view,channel);
     },
@@ -561,12 +568,18 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const entry=roots.find(e=>e.m.gid===request?.gid);
       if(!entry?.ke || !previews.get(entry.m.gid)?.react) return false;
       const preview=previews.get(entry.m.gid);
-      if(!canReach(preview)) return false;
+      const channel=reactionChannel(preview,request);
+      if(channel && !preview.restrictedTargets?.[channel]) return false;
+      if(!canReach(preview,channel)) return false;
       const read=(r,draft,pr=entry.pr)=>readChannel({...entry,ke:entry.ke[0],r,pr},recipient,authorized,open,signer,draft);
       const {audience,kind,target,emoji,previous,publicReaction,previousPublic}=request;
       if(!validReaction(emoji)) return false;
       const signed=await read(entry.r,{reaction:true,audience,kind,target,emoji,previous,publicReaction,previousPublic});
       if(!signed?.reactionRow || !canReach(signed)) return false;
+      if(channel && (signed.reactionRow.v!==7 || signed.reactionRow.cid!==channel ||
+          JSON.stringify(signed.targets)!==JSON.stringify(preview.restrictedTargets[channel]) ||
+          signed.publicReactionRow)) return false;
+      if(!channel && signed.reactionRow.v!==4) return false;
       const rows=[...(entry.r??[]),signed.reactionRow];
       if((publicReaction===true)!==!!signed.publicReactionRow) return false;
       const pr=signed.publicReactionRow ? [...(entry.pr??[]),signed.publicReactionRow] : entry.pr;

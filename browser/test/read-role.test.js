@@ -615,7 +615,7 @@ test("protected channel messages need the current signed grant even across cold 
     await chat.present();
     return view();
   }
-  const initial={c:b.c.slice(0,4),g:[...b.g,b.hidden[0]],ke:[b.ke],cke:[b.ownerGrants[0],b.cke[0]]};
+  const initial={r:b.r,c:b.c.slice(0,4),g:[...b.g,b.hidden[0]],ke:[b.ke],cke:[b.ownerGrants[0],b.cke[0]]};
   await send(initial);
   assert.equal(receipts.length,1,globalThis.xveilReadRefusal());
   for(const entry of [view(),await reopen()]){
@@ -623,6 +623,9 @@ test("protected channel messages need the current signed grant even across cold 
     assert.equal(entry.channels[1].protected,true);
     assert.deepEqual(new Set(entry.rights.write),new Set(entry.channels.map(c=>c.id)));
     assert.equal(entry.messages[2].body,"sealed text 1");
+    // Valid membership reaction to the exact private reference, wrong scope.
+    assert.equal(JSON.parse(chat.snapshot()).roots[0].r[0].v,4);
+    assert.equal(entry.messages[2].reactions,undefined);
   }
   await send({c:[b.c[4]]});
   const count=receipts.length;
@@ -645,8 +648,7 @@ test("protected channel messages need the current signed grant even across cold 
   assert.equal((await reopen()).channels[1].name,"members only 2");
   assert.deepEqual(view().messages.slice(2).map(m=>m.body),["sealed text 1","sealed text 2"]);
   assert.ok(keys.every(key=>key.every(byte=>byte===0)));
-  // An ordinary reaction would expose the target to everyone in the
-  // community. Bypass the UI to check the worker itself refuses to sign.
+  // A restricted reaction must never produce a public projection.
   const {readChannel}=await import("../src/spaces.js");
   let signed=0;
   const root=JSON.parse(chat.snapshot()).roots[0];
@@ -659,7 +661,7 @@ test("protected channel messages need the current signed grant even across cold 
   const last=current.messages.at(-1);
   assert.equal(last.protected,true);
   assert.equal(await check({reaction:true,kind:"message",target:last.id,
-    audience:current.audience,previous:null,emoji:"👍"}),undefined);
+    audience:current.audience,previous:null,emoji:"👍",publicReaction:true}),undefined);
   assert.equal(await check({body:"private",channel:last.channel,audience:"stale"}),undefined);
   assert.equal(signed,0);
   const data="D".repeat(480000);
@@ -680,6 +682,7 @@ test("restricted replies use only granted recipients and never leak into a later
   let online=false;
   const start=(saved)=>conversation(b.m.owner,()=>true,e=>events.push(e),saved,{},b.me,authorize,open,{
     pk,canWriteChannel:true,document:()=>new Uint8Array([9]),available:()=>online,
+    signReaction:bytes=>ed25519.sign(bytes,key),
     sign:bytes=>ed25519.sign(bytes,key),
   });
   const held={m:b.m,c:b.c.slice(0,-1),g:b.g,ke:[b.ke],own:[],cke:[b.cke[0]]};
@@ -692,13 +695,25 @@ test("restricted replies use only granted recipients and never leak into a later
   const unpack=({id,packets})=>packets.map(bytes=>JSON.parse(new TextDecoder().decode(bytes))).map(snapshots(id)).at(-1);
   const stale=draft(hidden,"before rotation");
   assert.equal(unpack((await chat.reply(stale))[0]).g[0].cepoch,1);
+  const oldTarget=view().messages.at(-1).id;
+  const before=JSON.stringify({gid:b.m.gid,audience:view().audience,kind:"message",
+    target:oldTarget,emoji:"👍",previous:null});
+  const oldReaction=unpack((await chat.react(before))[0]);
+  assert.equal(oldReaction.r[0].cepoch,1);
+  const staleRemoval=JSON.stringify({...JSON.parse(before),emoji:"",previous:"👍"});
   assert.ok(await chat.applyDelta({m:b.m,c:[b.c.at(-1)],g:[]}));
   assert.equal(await chat.reply(stale),false);
   assert.equal(view().messages.some(m=>m.protected),false);
+  assert.equal(await chat.react(staleRemoval),false);
   const {groupFrames}=await import("../src/spaces.js");
   for(const packet of groupFrames({m:b.m,c:b.c,g:b.g,ke:[b.ke],cke:[b.cke[1]]},b.me,false,true))
     await chat.receive(Buffer.from(JSON.stringify(packet)));
   assert.equal(await chat.reply(stale),false);
+  assert.equal(await chat.react(staleRemoval),false);
+  const removal=await chat.react(JSON.stringify({...JSON.parse(staleRemoval),audience:view().audience}));
+  assert.equal(unpack(removal[0]).r[0].cepoch,2);
+  assert.ok(await chat.applyDelta(oldReaction));
+  assert.equal(view().messages.find(m=>m.id===oldTarget).reactions,undefined);
   for(const [index,text] of ["first private","second private"].entries()){
     const request=draft(hidden,text);
     assert.deepEqual(chat.communityRecipients(request,"channel"),[b.m.owner]);
@@ -713,6 +728,27 @@ test("restricted replies use only granted recipients and never leak into a later
     await chat.present();
     assert.equal(view().messages.at(-1).body,text);
   }
+  const target=view().messages.at(-1).id;
+  const react=(emoji,previous=null)=>JSON.stringify({gid:b.m.gid,audience:view().audience,kind:"message",target,emoji,previous});
+  assert.equal(view().react,false);
+  assert.deepEqual(view().protectedReact,[hidden.id]);
+  assert.deepEqual(chat.communityRecipients(react("🔥"),"groupReaction"),[b.m.owner]);
+  for(const [request,mine] of [[react("🔥"),true],[react("","🔥"),false]]){
+    const deliveries=await chat.react(request);
+    assert.deepEqual(deliveries.map(d=>d.id),[b.m.owner]);
+    const delta=unpack(deliveries[0]);
+    assert.equal(delta.r.length,1);
+    const [row]=delta.r;
+    assert.equal(row.v,7);
+    assert.equal(row.cid,hidden.id);
+    assert.equal(row.cepoch,2);
+    assert.ok(!JSON.stringify(delta).includes("🔥"));
+    assert.equal(delta.pr,undefined);
+    chat=start(JSON.parse(chat.snapshot()));
+    await chat.present();
+    assert.equal(!!view().messages.at(-1).reactions?.[0].mine,mine);
+  }
+  assert.equal(await chat.react(react("👍","🔥")),false);
   online=true;
   const replies=await chat.reply(draft(ordinary,"for everyone"));
   assert.equal(replies.length,2);
