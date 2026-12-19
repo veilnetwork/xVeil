@@ -77,6 +77,20 @@ test("device group is bound to the pairing manifest and signed roster", async ()
   assert.deepEqual(reopened.messages(peer),[]);
   assert.equal(send(view,g,c),true);
   assert.deepEqual(view.messages(peer),[]);
+  // A verified local removal must fit even when adding its signed control
+  // row to the history would exceed the encrypted journal size limit.
+  const crowded=JSON.parse(writer.snapshot());
+  crowded.g[0].padding="";
+  crowded.g[0].padding="x".repeat(1048576-Buffer.byteLength(JSON.stringify(crowded)));
+  assert.ok(Buffer.byteLength(JSON.stringify(crowded))<=1048576);
+  assert.ok(Buffer.byteLength(JSON.stringify({...crowded,c}))>1048576);
+  const full=open(crowded);
+  assert.equal(full.messages(peer).length,1);
+  assert.equal(send(full,[],[...active,{...c.at(-1),sig:c[0].sig}]),false);
+  assert.equal(full.messages(peer).length,1);
+  assert.equal(send(full,[],c),true);
+  assert.deepEqual(JSON.parse(full.snapshot()).g,[]);
+  assert.equal(send(open(JSON.parse(full.snapshot())),[g[0]]),false);
   const removed=open(JSON.parse(view.snapshot()));
   assert.equal(send(removed,[g[0]]),false);
   assert.deepEqual(removed.messages(peer),[]);

@@ -75,8 +75,14 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       const known = new Set((current.g??[]).map(row=>row.sig));
       const next = {m:bundle.m,c:bundle.c,next:current.next,g:[...(current.g??[]),
         ...bundle.g.filter(row=>!known.has(row?.sig))]};
-      const checked = verify(next);
-      if (!checked) return false;
+      let checked = verify(next);
+      if (!checked) {
+        // The signed control prefix can outgrow a full message journal.
+        // Only a verified removal of THIS device can discard its history.
+        if (next.c.length <= (current.c?.length ?? 0)) return false;
+        checked = verify({...next,g:[]});
+        if (!checked?.removed) return false;
+      }
       policy = checked;
       current = {m:next.m,c:next.c,g:checked.rows,next:current.next};
       chats = checked.chats;
