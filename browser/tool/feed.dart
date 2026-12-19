@@ -1,7 +1,7 @@
 part of 'space_policy.dart';
 
-// verified() already accepted every control signature and restricts all
-// writers to the owner. A checkpoint must describe that exact signed prefix.
+// verified() checked every signature. Resolve exactly the signed heads
+// observed by the author, including concurrent member checkpoints.
 GroupState _prefix(
   SpaceManifest manifest,
   List<ControlEntry> entries,
@@ -14,20 +14,20 @@ GroupState _prefix(
       !cut.isStructurallyValid) {
     throw const FormatException('checkpoint');
   }
-  final prefix = entries.where((e) => e.seq < entry.seq).toList();
-  if (entry.seq == 0) {
-    if (cut.heads.isNotEmpty || entry.prevHash.isNotEmpty) {
-      throw const FormatException();
-    }
-  } else {
-    final head = cut.heads.single;
-    if (head.author != manifest.owner ||
-        head.seq != entry.seq - 1 ||
-        head.hash != entry.prevHash ||
-        controlEntryHash(prefix.singleWhere((e) => e.seq == head.seq)) !=
-            head.hash) {
-      throw const FormatException('predecessor');
-    }
+  final heads = {for (final h in cut.heads) h.author.hex: h};
+  final prefix = entries
+      .where((e) => e.seq <= (heads[e.author.hex]?.seq ?? -1))
+      .toList();
+  for (final h in cut.heads) {
+    final last = prefix.singleWhere(
+      (e) => e.author == h.author && e.seq == h.seq,
+    );
+    if (controlEntryHash(last) != h.hash) throw const FormatException('head');
+  }
+  final prev = heads[entry.author.hex];
+  if (entry.seq != (prev?.seq ?? -1) + 1 ||
+      entry.prevHash != (prev?.hash ?? '')) {
+    throw const FormatException('predecessor');
   }
   final fold = foldControlLog(
     owner: manifest.owner,
@@ -95,25 +95,32 @@ Future<List<Map<String, dynamic>>> _feed(
     throw const FormatException();
   }
   final cuts = <String, GroupState>{};
-  final visible = <int, SpacePost>{};
-  var previous = '';
-  for (var i = 0; i < rows.length; i++) {
+  final visible = <String, SpacePost>{};
+  final originals = <String, int>{};
+  final previous = <String, String>{};
+  final sequence = <String, int>{};
+  final order = List.generate(rows.length, (i) => i)
+    ..sort((i, j) => (rows[i]['seq'] as int).compareTo(rows[j]['seq']));
+  for (final i in order) {
     final post = SpacePost.fromJson(rows[i])!;
-    if (post.author != manifest.owner ||
-        post.spaceId != manifest.groupId ||
+    final author = post.author.hex;
+    final pk = post.authorPubKey.toJS;
+    final payload = post.canonicalBytes().toJS;
+    final sig = post.signature.toJS;
+    if (post.spaceId != manifest.groupId ||
         !post.isCheckpointed ||
         post.isLifecycleScoped ||
         !post.isStructurallyValid ||
-        post.seq != i ||
-        post.prevHash != previous ||
-        !verify(
-          post.authorPubKey.toJS,
-          post.canonicalBytes().toJS,
-          post.signature.toJS,
-        ).toDart) {
+        post.seq != (sequence[author] ?? 0) ||
+        post.prevHash != (previous[author] ?? '') ||
+        !(post.author == manifest.owner
+                ? verify(pk, payload, sig)
+                : verifyMember(author.toJS, pk, payload, sig))
+            .toDart) {
       throw const FormatException('publication');
     }
-    previous = digest.sha256.convert([
+    sequence[author] = post.seq + 1;
+    previous[author] = digest.sha256.convert([
       ...post.canonicalBytes(),
       ...post.signature,
     ]).toString();
@@ -138,8 +145,25 @@ Future<List<Map<String, dynamic>>> _feed(
             : manifest.visibility != SpaceVisibility.public)) {
       throw const FormatException('grant');
     }
+    // Supported changes to membership are removals and bans. A later
+    // grant must not validate a publication from an earlier membership.
+    final checkpoint = entries.singleWhere((e) => controlEntryHash(e) == hash);
+    final ownerHead = checkpoint.controlCheckpoint!.heads
+        .where((h) => h.author == manifest.owner)
+        .firstOrNull;
+    if (!removal &&
+        entries.any(
+          (e) =>
+              e.author == manifest.owner &&
+              e.seq > (ownerHead?.seq ?? -1) &&
+              e.target == post.author &&
+              (e.op == ControlOp.removeMember || e.op == ControlOp.ban),
+        )) {
+      throw const FormatException('revoked grant');
+    }
     final content = await _openPost(post, key);
-    final target = post.targetSeq ?? i;
+    final target = '$author:${post.targetSeq ?? post.seq}';
+    if (!post.isMutation) originals[target] = i;
     if (post.isMutation && visible[target]?.visibility != post.visibility) {
       throw const FormatException('target');
     }
@@ -153,18 +177,20 @@ Future<List<Map<String, dynamic>>> _feed(
     for (final item in visible.entries)
       if (!state.isModeratedContentRemoved(
         kind: SpaceModerationReferenceKind.spacePost,
-        author: manifest.owner,
-        seq: item.key,
+        author: item.value.author,
+        seq: item.value.targetSeq ?? item.value.seq,
         atMs: moderationTime,
       ))
         {
-          'id': '${manifest.owner.hex}:${item.key}',
+          'id': item.key,
+          'author': item.value.author.hex,
+          'owner': item.value.author == manifest.owner,
           'title': item.value.title,
           'body': item.value.body,
-          'edited': item.key != item.value.seq,
+          'edited': item.value.isMutation,
           'ts': spacePostOrderAt(
-            SpacePost.fromJson(rows[item.key])!.publishedAtMs,
-            received[item.key],
+            SpacePost.fromJson(rows[originals[item.key]!])!.publishedAtMs,
+            received[originals[item.key]!],
           ),
           'media': [
             for (final media in item.value.media)

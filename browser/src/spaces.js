@@ -91,23 +91,37 @@ export function spaceRoot(m,peer,authorized) {
   } catch { return; }
 }
 
-// Verify the complete owner-authored log through the same deterministic fold
+function memberVerifier(signer,docs={}){
+    const verified=new Set();
+    return (author,pk,msg,sig)=>{
+      if(!hash.test(author) || pk.length!==32 || sig.length!==64) return false;
+      const id=author+":"+bytesToHex(pk);
+      if(!verified.has(id)){
+        if(!signer?.member(author,pk,bytes(docs[author]??""))) return false;
+        verified.add(id);
+      }
+      return ed25519.verify(sig,msg,pk,{zip215:false});
+    };
+}
+
+// Verify owner controls and member checkpoints through the same deterministic fold
 // as xVeil. Do not silently drop unsupported signers or incomplete entries.
 // With no `viewer` this answers "which channels exist", as it always did.
 // With a `viewer` it answers "which may THIS member see", so a role change or a
 // removal changes the answer. The id is passed through as given: the shared policy
 // refuses a malformed one rather than falling back to the unfiltered list.
-export function signedChannels(m,c,authorized,viewer) {
-  const result = channelAccess(m,c,authorized,viewer);
+export function signedChannels(m,c,authorized,viewer,signer,docs) {
+  const result = channelAccess(m,c,authorized,viewer,signer,docs);
   return Array.isArray(result) ? result : undefined;
 }
 
-export function channelAccess(m,c,authorized,viewer) {
+export function channelAccess(m,c,authorized,viewer,signer,docs) {
   if(!Array.isArray(c) || !c.length || c.length>64 || !globalThis.xveilFold) return;
   try {
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>
       pk.length===32 && sig.length===64 && authorized(m.owner,pk) &&
       ed25519.verify(sig,msg,pk,{zip215:false});
+    globalThis.xveilVerifyMember=memberVerifier(signer,docs);
     const data=JSON.stringify({m,c});
     // The viewer-aware form is a SEPARATE export: an optional Dart parameter does
     // not survive toJS, so passing a second argument to xveilFold was silently
@@ -118,7 +132,7 @@ export function channelAccess(m,c,authorized,viewer) {
     if (result === "removed") return result;
     if(result) return JSON.parse(result);
   } catch { return; }
-  finally { delete globalThis.xveilVerifyEntry; }
+  finally { delete globalThis.xveilVerifyEntry; delete globalThis.xveilVerifyMember; }
 }
 
 // Called only inside the serialized, authenticated dialog queue. Unwrap the
@@ -131,16 +145,7 @@ export async function readChannel({m,c,g,ke,own=[],docs={},p,received},me,author
       ed25519.verify(sig,msg,pk,{zip215:false});
     globalThis.xveilVerifyOwn=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
       pk.every((b,i)=>signer.pk[i]===b) && ed25519.verify(sig,msg,pk,{zip215:false});
-    const verified=new Set();
-    globalThis.xveilVerifyMember=(author,pk,msg,sig)=>{
-      if(!hash.test(author) || pk.length!==32 || sig.length!==64) return false;
-      const id=author+":"+bytesToHex(pk);
-      if(!verified.has(id)){
-        if(!signer?.member(author,pk,bytes(docs[author]??""))) return false;
-        verified.add(id);
-      }
-      return ed25519.verify(sig,msg,pk,{zip215:false});
-    };
+    globalThis.xveilVerifyMember=memberVerifier(signer,docs);
     globalThis.xveilSignRow=data=>signer.sign(data);
     const pk=signer && btoa(String.fromCharCode(...signer.pk));
     const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,me,own,pk,draft,p,received}),blob=>{

@@ -20,6 +20,11 @@ class Communities extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final authors = <String>{
+      for (final space in spaces)
+        for (final row in [...?space['messages'], ...?space['posts']])
+          if (row['author'] case final String id) id,
+    };
     final feed = [
       for (final space in spaces)
         for (final Map post in space['posts'] ?? const []) (space, post),
@@ -37,6 +42,8 @@ class Communities extends StatelessWidget {
                   title: Text(
                     [
                       space['name'],
+                      if (post['owner'] == false)
+                        authorLabel(authors, post['author']),
                       if (post['edited'] == true) 'изменено',
                     ].join(' · '),
                   ),
@@ -61,7 +68,8 @@ class Communities extends StatelessWidget {
             key: ValueKey(space['gid']),
             title: Text(space['name']),
             children: [
-              for (final channel in space['channels']) _channel(space, channel),
+              for (final channel in space['channels'])
+                _channel(space, channel, authors),
               if ((space['missing'] as List?)?.isNotEmpty == true)
                 ListTile(
                   title: const Text(
@@ -127,7 +135,11 @@ class Communities extends StatelessWidget {
     );
   }
 
-  Widget _channel(Map<String, dynamic> space, Map channel) {
+  Widget _channel(
+    Map<String, dynamic> space,
+    Map channel,
+    Set<String> authors,
+  ) {
     final id = channel['id'] as String;
     final messages = (space['messages'] as List).where(
       (m) => m['channel'] == id,
@@ -147,7 +159,7 @@ class Communities extends StatelessWidget {
                   ? 'Вы'
                   : msg['owner'] == true
                   ? 'Владелец'
-                  : (msg['author'] as String).substring(0, 12),
+                  : authorLabel(authors, msg['author']),
             ),
             subtitle: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -178,6 +190,19 @@ class Communities extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Keep the same author identifiable across the feed and channel history.
+String authorLabel(Set<String> authors, String id) {
+  if (id.length <= 12) return id;
+  var end = 12;
+  while (end < id.length &&
+      authors.any(
+        (other) => other != id && other.startsWith(id.substring(0, end)),
+      )) {
+    end++;
+  }
+  return id.substring(0, end);
 }
 
 String channelLabel(Map space, Map channel) {

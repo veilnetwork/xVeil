@@ -58,7 +58,7 @@ assert.ok(calls.length >= 2, "chat.js has the two call sites");
 for (const call of calls) {
   assert.match(
     call,
-    /(?:signedChannels|channelAccess)\([^)]*,\s*recipient\s*\)/,
+    /(?:signedChannels|channelAccess)\([^,]+,[^,]+,authorized,recipient,signer,/,
     `every production call must pass the viewer: ${call}`,
   );
 }

@@ -53,13 +53,13 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   function postsMatch(bundle,held){
     return bundle.p===undefined || (Array.isArray(bundle.p) && bundle.p.length<=32 &&
       bundle.p.every(row=>Number.isInteger(row?.seq) &&
-        JSON.stringify(held.p?.[row.seq])===JSON.stringify(row)));
+        held.p?.some(r=>JSON.stringify(r)===JSON.stringify(row))));
   }
   function confirmSnapshot(frame,bundle,held){
     if(!held?.ke || !Object.keys(bundle).every(k=>
         ["m","c","g","p","ke","docs","r","pc","pr","ov","tx","rcpt"].includes(k)) ||
         !emptySidecars(bundle) ||
-        JSON.stringify(bundle.c)!==JSON.stringify(held.c) ||
+        !bundle.c.every(row=>held.c.some(e=>JSON.stringify(e)===JSON.stringify(row))) ||
         (bundle.ke!==undefined && JSON.stringify(bundle.ke)!==JSON.stringify(held.ke))) return;
     if(bundle.docs!==undefined){
       if(!bundle.docs || typeof bundle.docs!=="object" || Array.isArray(bundle.docs)) return;
@@ -82,20 +82,33 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     const root=spaceRoot(m,peer,authorized);
     if(!root) return false;
     const existing=roots.find(entry=>entry.m.gid===root.gid);
-    if(existing && (existing.m.msig!==root.msig || !Array.isArray(c) ||
-       c.length<existing.c.length || existing.c.some((row,i)=>row.sig!==c[i]?.sig))) return false;
+    if(existing && (existing.m.msig!==root.msig || !Array.isArray(c) || c.length>64)) return false;
+    // Checkpoints signed by another member may have arrived directly and
+    // be absent from the owner's snapshot. They must never block expulsion.
+    const ownerRows=rows=>rows.filter(e=>e?.author===peer).sort((a,b)=>a.seq-b.seq);
+    const previous=ownerRows(existing?.c??[]);
+    const current=ownerRows(Array.isArray(c)?c:[]);
+    if(previous.some((e,i)=>e.sig!==current[i]?.sig)) return false;
+    const proofs={...docs,...existing?.docs};
+    const withdrawal=current.length>previous.length &&
+      channelAccess(root,current,authorized,recipient,signer,proofs)==="removed";
+    if(withdrawal) c=current;
+    else if(existing){
+      const seen=new Set(existing.c.map(row=>JSON.stringify(row)));
+      c=[...existing.c,...c.filter(row=>!seen.has(JSON.stringify(row)))];
+    }
     if(!existing && roots.length>=16) return false;
     const candidate={m:root,c:[],own:existing?.own??local};
     const fits=()=>encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),candidate])).length<=spaceRoom();
     if(Array.isArray(c) && c.length<=64){
       candidate.c=c;
-      const access=channelAccess(root,c,authorized,recipient);
+      const access=channelAccess(root,c,authorized,recipient,signer,proofs);
       if(access==="removed"){
         // Retain only the signed control prefix. Never let a stale grant
         // restore a cached view, local writes or pending media access.
         const removed={m:root,c,own:[]};
         if(!existing && !restoring) return false;
-        if(!restoring && existing.c.length===c.length) return false;
+        if(!restoring && !withdrawal && existing.c.length===c.length) return false;
         if(encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),removed])).length>spaceRoom())
           throw Error("cannot persist membership change");
         if(existing) roots[roots.indexOf(existing)]=removed;
@@ -122,9 +135,10 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
           !row.sig || !candidate.own.some(r=>r.seq===row.seq && r.sig===row.sig)))) return false;
       g=g.filter(row=>!localRow(row));
       const members={};
-      for(const row of g){
+      const incoming=Array.isArray(bundle.p) && bundle.p.length<=32 ? bundle.p : [];
+      for(const row of [...g,...c.filter(e=>e.op==="checkpoint"),...existing?.p??[],...incoming]){
         const id=row?.author;
-        if(!/^[a-f0-9]{64}$/.test(id)) return false;
+        if(!/^[a-f0-9]{64}$/.test(id)) continue;
         if(id===peer || id===recipient) continue;
         const proof=existing?.docs?.[id]??docs?.[id];
         if(typeof proof==="string") members[id]=proof;
@@ -142,15 +156,11 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const posts=old.slice(),received=existing?.received?.slice()??[];
       // Never import receipt times from the wire. Retain the signed prefix,
       // including tombstones, across retries and partial snapshots.
-      if(Array.isArray(bundle.p) && bundle.p.length<=32){
-        for(const row of bundle.p){
-          // Sequence numbers are author-local. Unsupported authors cannot
-          // take the owner's slot or mask an authenticated deletion.
-          if(row?.author!==peer || !Number.isInteger(row.seq) ||
-             row.seq<0 || row.seq>=32 || posts[row.seq]) continue;
-          posts[row.seq]=row;
-          received[row.seq]=restoring ? bundle.received?.[row.seq] : Date.now();
-        }
+      for(const [index,row] of incoming.entries()){
+        if(!/^[a-f0-9]{64}$/.test(row?.author) || !Number.isInteger(row.seq) ||
+           row.seq<0 || row.seq>=32 || posts.some(r=>r.author===row.author && r.seq===row.seq)) continue;
+        posts.push(row);
+        received.push(restoring ? bundle.received?.[index] : Date.now());
       }
       if(posts.length) Object.assign(candidate,{p:posts,received});
       messages=await read();
@@ -180,7 +190,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     }
     // A routed delta must commit atomically. Do not change the in-memory
     // view if a failed publication would suppress the journal transaction.
-    if(deltaOnly && !postsMatch(bundle,candidate)) return false;
+    if(deltaOnly && (!messages || !postsMatch(bundle,candidate))) return false;
     if(restoring && (candidate.c.length!==c.length || (g?.length && !messages))) return false;
     if(existing) roots[roots.indexOf(existing)]=candidate;
     else roots.push(candidate);
@@ -191,11 +201,18 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   async function applyDelta(bundle){
     const gid=bundle.mid??bundle.m.gid;
     const held=roots.find(r=>r.m.gid===gid);
-    const candidate=extendChannel(held,bundle);
+    if(bundle.c.length && (!bundle.p?.length || bundle.c.length>32 ||
+       !bundle.c.every(e=>e?.op==="checkpoint"))) return;
+    const candidate=extendChannel(held,{...bundle,c:[]});
     if(!candidate || bundle.g.some(localRow) || !previews.has(gid)) return;
     if(bundle.p!==undefined && (!Array.isArray(bundle.p) || bundle.p.length>32 ||
-       bundle.p.some(row=>row?.author!==peer))) return;
-    const changed=candidate.g.length>held.g.length || !postsMatch(bundle,held);
+       bundle.p.some(row=>!row?.author))) return;
+    candidate.c=held.c.slice();
+    for(const entry of bundle.c){
+      if(!candidate.c.some(e=>JSON.stringify(e)===JSON.stringify(entry))) candidate.c.push(entry);
+    }
+    const changed=candidate.c.length>held.c.length ||
+      candidate.g.length>held.g.length || !postsMatch(bundle,held);
     candidate.p=bundle.p;
     if(changed){
       if(!await remember(candidate,[],false,undefined,true)) return;
@@ -208,7 +225,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   async function delta(bundle,frame){
     const gid=bundle.mid??bundle.m.gid;
     const local=roots.some(r=>r.m.gid===gid);
-    if(!local && !bundle.g.every(row=>row?.author===peer)) return false;
+    if(!local && (!bundle.c.every(row=>row?.author===peer) || !bundle.g.every(row=>row?.author===peer) ||
+        (bundle.p!==undefined && (!Array.isArray(bundle.p) || !bundle.p.every(row=>row?.author===peer))))) return false;
     const changed=local ? await applyDelta(bundle) : await signer?.route?.(peer,gid,bundle);
     if(changed===undefined) return false;
     // A receipt applies to the whole transfer, including any non-message
@@ -226,7 +244,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   function showRoots(){
     if(!roots.length) return;
     refWhere.clear();
-    const visible=roots.filter(e=>previews.has(e.m.gid)).map(({m,c})=>{
+    const visible=roots.filter(e=>previews.has(e.m.gid)).map(({m,c,docs})=>{
       const view=previews.get(m.gid);
       // Reference content ids seen in VERIFIED channel rows. Only these are gated by
       // the pull scope below; a direct-message offer is not in this set and keeps its
@@ -243,7 +261,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       }
       return {
         gid:m.gid,name:m.name,desc:m.desc,
-        channels:signedChannels(m,c,authorized,recipient)??[],messages:view?.messages??[],posts:view?.posts??[],
+        channels:signedChannels(m,c,authorized,recipient,signer,docs)??[],messages:view?.messages??[],posts:view?.posts??[],
         write:canReach(view) ? view.write : undefined,
         missing:canWriteChannel ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
       };
@@ -474,7 +492,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if ((m.t===24 || m.t===25) && accepted) {
         const bundle=snapshot(m);
         if(!bundle) return false;
-        if(!bundle.c.length && (bundle.g.length || bundle.p?.length)) return delta(bundle,m);
+        if((!bundle.c.length && bundle.g.length) ||
+            (bundle.p?.length && bundle.c.every(e=>e?.op==="checkpoint"))) return delta(bundle,m);
         return remember(bundle,[],false,m).then(changed=>{if(changed) showRoots();return changed;});
       }
       if (m.t === rtcKind && accepted) {

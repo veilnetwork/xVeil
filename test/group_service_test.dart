@@ -4516,6 +4516,44 @@ void main() {
       expect(bobSvc.peerDocument(bob), isNull);
     });
 
+    test('a post-only delta carries the signing document', () async {
+      final store = FakeHvContainer().storage();
+      await store.open(password: 'pw', createIfMissing: true);
+      final writer = GroupService(store, _FakeSigner(owner));
+      addTearDown(writer.dispose);
+      final gid = await writer.createSpace(
+        'Publications',
+        visibility: SpaceVisibility.public,
+      );
+      expect(await writer.addControlOp(
+        gid,
+        ControlOp.addMember,
+        target: bob,
+        role: GroupRole.member,
+      ), isTrue);
+      final post = await writer.publishSpacePost(
+        gid,
+        body: 'Only a post',
+        broadcast: false,
+      );
+      expect(post, isNotNull);
+      final sent = <String>[];
+      final sender = GroupService(
+        store,
+        _FakeSigner(owner),
+        send: (peer, _, wire) async {
+          if (peer == bob) sent.add(wire);
+        },
+      );
+      addTearDown(sender.dispose);
+      await sender.broadcastDelta(gid, posts: [post!]);
+      final data = jsonDecode(sent.single);
+      expect(data['c'], isEmpty);
+      expect(data['g'], isEmpty);
+      expect(data['p'], hasLength(1));
+      expect(data['docs'][owner.hex], base64Encode(docFor(owner)));
+    });
+
     test('a delta carries a document to a peer once per run', () async {
       final (ownerSvc, _, gid, toBob) = await docPair();
       await pumpEventQueue();

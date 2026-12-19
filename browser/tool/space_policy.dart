@@ -75,14 +75,13 @@ GroupState? verified(Map bundle) {
     initialName: manifest.name,
     initialDescription: manifest.description ?? '',
     verify: (entry) =>
-        entry.author == manifest.owner &&
         entry.groupId == manifest.groupId &&
         entry.isStructurallyValid &&
-        verify(
-          entry.authorPubKey.toJS,
-          entry.canonicalBytes().toJS,
-          entry.signature.toJS,
-        ).toDart,
+        (entry.author == manifest.owner
+          ? verify(entry.authorPubKey.toJS, entry.canonicalBytes().toJS, entry.signature.toJS).toDart
+          : entry.op == ControlOp.checkpoint &&
+              verifyMember(entry.author.hex.toJS, entry.authorPubKey.toJS,
+                  entry.canonicalBytes().toJS, entry.signature.toJS).toDart),
   );
   if (result.rejected.isNotEmpty || result.accepted.length != entries.length) {
     return null;

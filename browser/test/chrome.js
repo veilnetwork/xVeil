@@ -711,6 +711,20 @@ try {
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
     await receivedDirect();
     console.log("Verified direct member delivery to owner channel and durable history");
+    await page.waitForFunction(member=>{
+      const views=globalThis.events.filter(e=>e.startsWith("chat:spaces:"))
+        .map(e=>JSON.parse(e.slice(12)).find(s=>s.name==="Тест №3")?.posts).filter(Boolean);
+      return views.some(rows=>rows.length===2 &&
+        rows.some(p=>p.owner && p.body==="Запись владельца") &&
+        rows.some(p=>p.author===member && p.body==="Запись участника")) &&
+        views.at(-1)?.length===1 && views.at(-1)[0].owner;
+    },member,{timeout:24000});
+    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
+    await receivedDirect();
+    const posts=(await tripleStatus()).posts;
+    assert.equal(posts.length,1);
+    assert.equal(posts[0].body,"Запись владельца");
+    console.log("Independent publication chains survived member deletion and reopen");
     const sibling=await browser.newPage({ignoreHTTPSErrors:true});
     await sibling.goto(page.url());
     await sibling.waitForSelector("flutter-view",{state:"attached"});
@@ -718,6 +732,16 @@ try {
     assert.ok(request.startsWith("veil:device?"));
     const grantFile=process.env.PAIR_ID+".grant";
     writeFileSync(process.env.PAIR_ID+".request",request);
+    const removed=()=>page.waitForFunction(()=>{
+      const latest=globalThis.events.findLast(e=>e.startsWith("chat:spaces:"));
+      if(!latest) return false;
+      const spaces=JSON.parse(latest.slice(12));
+      return spaces.some(s=>s.name==="Тест №2") && !spaces.some(s=>s.name==="Тест №3");
+    },null,{timeout:16000});
+    await removed();
+    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
+    await removed();
+    console.log("Owner withdrawal superseded concurrent member checkpoint");
     for(let i=0;i<320 && !existsSync(grantFile);i++) await new Promise(resolve=>setTimeout(resolve,100));
     const grant=readFileSync(grantFile,"utf8");
     const link=token=>sibling.evaluate(t=>globalThis.finishVeilPairing(t,"linked-test-password"),token);

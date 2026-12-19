@@ -360,7 +360,9 @@ void main() {
           if (dst == linkedDevice) {
             await messaging.sendGroupSnapshot(dst, gid.hex, json);
           }
-          if (dst == peer && jsonDecode(json)['mid'] == gid.hex) {
+          if (dst == peer &&
+              (jsonDecode(json)['mid'] == gid.hex ||
+                  jsonDecode(json)['p'] != null)) {
             deltas.add(json);
           }
         },
@@ -762,6 +764,7 @@ void main() {
       };
       messaging.onGroupEntry = (sender, json) =>
           groups.receiveGroupFrame(sender, json, fromStranger: false);
+      final participantPosts = <String>[];
       late GroupService memberGroups;
       late MessagingService memberMessaging;
       late HiddenVolumeStorage memberStorage;
@@ -826,7 +829,10 @@ void main() {
             lib: DynamicLibrary.open(path),
           ),
           epochService: GroupEpochService(transport.mailboxCrypto()),
-          send: (_, _, _) async {},
+          send: (dst, _, wire) async {
+            if (dst == peer && jsonDecode(wire)['p'] != null)
+              participantPosts.add(wire);
+          },
         );
         addTearDown(memberGroups.dispose);
         addTearDown(
@@ -1350,8 +1356,80 @@ void main() {
         () async => !await pendingDelta(directDelta, tripleId, memberStorage),
       );
       expect(await pendingDelta(badDirect, tripleId, memberStorage), isTrue);
+      final otherPost = await memberGroups.publishSpacePost(
+        tripleId,
+        body: 'Запись участника',
+      );
+      expect(otherPost?.seq, 0);
+      await until(
+        'member publication sent',
+        () async => participantPosts.isNotEmpty,
+      );
+      final postWire = participantPosts.single;
+      final bad = jsonDecode(postWire);
+      expect(bad['c'].single['op'], 'checkpoint');
+      bad['c'].single['sig'] = base64Encode(Uint8List(64));
+      final invalidPost = jsonEncode(bad);
+      await memberMessaging.sendGroupSnapshot(peer, tripleId.hex, invalidPost);
+      await memberMessaging.sendGroupSnapshot(peer, tripleId.hex, postWire);
+      await until(
+        'member publication acknowledged',
+        () async => !await pendingDelta(postWire, tripleId, memberStorage),
+      );
+      expect(await pendingDelta(invalidPost, tripleId, memberStorage), isTrue);
+      final beforePosts = deltas.length;
+      final ownerPost = await groups.publishSpacePost(
+        tripleId,
+        body: 'Запись владельца',
+      );
+      expect(ownerPost?.seq, 0);
+      await until(
+        'owner publication sent',
+        () async => deltas.length > beforePosts,
+      );
+      final ownerWire = deltas.last;
+      await messaging.sendGroupSnapshot(peer, tripleId.hex, ownerWire);
+      await until(
+        'owner publication acknowledged',
+        () async => !await pendingDelta(ownerWire, tripleId),
+      );
+      expect(
+        await memberGroups.deleteSpacePost(tripleId, otherPost!.postId),
+        isTrue,
+      );
+      await until(
+        'member deletion sent',
+        () async => participantPosts.length == 2,
+      );
+      final deleteWire = participantPosts.last;
+      await memberMessaging.sendGroupSnapshot(peer, tripleId.hex, deleteWire);
+      await until(
+        'member deletion acknowledged',
+        () async => !await pendingDelta(deleteWire, tripleId, memberStorage),
+      );
       final request = File('${target.path}.request');
       await until('device link request', () async => request.exists());
+      // The owner has not received the participant's checkpoint. A viewer
+      // that has both must still enforce the owner's shorter removal log.
+      expect(
+        await groups.addControlOp(
+          tripleId,
+          ControlOp.removeMember,
+          target: peer,
+        ),
+        isTrue,
+      );
+      final withdrawal = groups.snapshotJson(
+        (await groups.load(tripleId))!,
+        recipient: peer,
+      );
+      expect(
+        (jsonDecode(withdrawal)['c'] as List).every(
+          (e) => e['author'] == id.hex,
+        ),
+        isTrue,
+      );
+      await messaging.sendGroupSnapshot(peer, tripleId.hex, withdrawal);
       final device = DeviceLinkInvite.parse(await request.readAsString());
       expect(device.namesTheDevice, isTrue);
       expect(device.device.publicKey.length, 32);

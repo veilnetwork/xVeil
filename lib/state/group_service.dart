@@ -9194,6 +9194,7 @@ class GroupService implements ArchiveGroups {
   Iterable<(NodeId, Uint8List)> _signersOf({
     Iterable<ControlEntry> control = const [],
     Iterable<GroupMessage> messages = const [],
+    Iterable<SpacePost> posts = const [],
     Iterable<GroupReaction> reactions = const [],
   }) sync* {
     for (final e in control) {
@@ -9201,6 +9202,9 @@ class GroupService implements ArchiveGroups {
     }
     for (final m in messages) {
       yield (m.author, m.authorPubKey);
+    }
+    for (final post in posts) {
+      yield (post.author, post.authorPubKey);
     }
     for (final r in reactions) {
       yield (r.author, r.authorPubKey);
@@ -17761,6 +17765,7 @@ class GroupService implements ArchiveGroups {
                 control: missingCtl,
                 messages: missingMsgs,
                 reactions: missingRx,
+                posts: missingPosts,
               ),
             ),
           ),
@@ -20308,6 +20313,28 @@ class GroupService implements ArchiveGroups {
       const {},
       retireAtMs,
     );
+    final visiblePosts = b.posts
+        .where(
+          (post) =>
+              distributesContent &&
+              _validPostFor(b.manifest.groupId, post) &&
+              !_retentionRetiresPost(
+                manifest: b.manifest,
+                state: lifecycleState,
+                revisions: retentionRevisions,
+                post: post,
+                atMs: retireAtMs,
+              ) &&
+              _postWithinLifecycleBoundary(lifecycleState, post) &&
+              (!post.isEncrypted ||
+                  (recipient != null &&
+                      _peerCanDecryptEpoch(
+                        b,
+                        recipient,
+                        post.membershipEpoch!,
+                      ))),
+        )
+        .toList();
     return jsonEncode({
       // Carried only by a full-history push. Older builds ignore an unknown
       // envelope key, so this is safe in both directions on the wire.
@@ -20319,6 +20346,7 @@ class GroupService implements ArchiveGroups {
           _signersOf(
             control: b.control,
             messages: b.messages,
+            posts: visiblePosts,
             reactions: b.reactions,
           ),
         ),
@@ -20401,29 +20429,7 @@ class GroupService implements ArchiveGroups {
           .map((message) => message.toJson())
           .toList(),
       if (b.posts.isNotEmpty)
-        'p': b.posts
-            .where(
-              (post) =>
-                  distributesContent &&
-                  _validPostFor(b.manifest.groupId, post) &&
-                  !_retentionRetiresPost(
-                    manifest: b.manifest,
-                    state: lifecycleState,
-                    revisions: retentionRevisions,
-                    post: post,
-                    atMs: retireAtMs,
-                  ) &&
-                  _postWithinLifecycleBoundary(lifecycleState, post) &&
-                  (!post.isEncrypted ||
-                      (recipient != null &&
-                          _peerCanDecryptEpoch(
-                            b,
-                            recipient,
-                            post.membershipEpoch!,
-                          ))),
-            )
-            .map((post) => post.toJson())
-            .toList(),
+        'p': [for (final post in visiblePosts) post.toJson()],
       'r': _acceptedReactionsWithinLifecycle(b, lifecycleState)
           .where(
             (reaction) =>
@@ -27515,6 +27521,7 @@ class GroupService implements ArchiveGroups {
           _signersOf(
             control: control,
             messages: peerMessages,
+            posts: peerPosts,
             reactions: peerReactions,
           ),
           alreadySent: sentDocs,

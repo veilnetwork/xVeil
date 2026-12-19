@@ -3,6 +3,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil_browser/communities.dart';
 
 void main() {
+  test('authors sharing a prefix have distinct labels in the same view', () {
+    final ids = {'123456789012a000', '123456789012b000'};
+    expect(authorLabel(ids, ids.first), '123456789012a');
+    expect(authorLabel(ids, ids.last), '123456789012b');
+  });
+
   testWidgets('feed orders posts across spaces and shows revisions', (
     tester,
   ) async {
@@ -27,6 +33,8 @@ void main() {
                         'body': 'Запись $n',
                         'ts': n,
                         'edited': n == 2,
+                        'author': '0123456789abcdef',
+                        'owner': n == 1,
                         'media': [],
                       },
                     ],
@@ -41,7 +49,7 @@ void main() {
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
     }
-    expect(find.text('Группа 2 · изменено'), findsOneWidget);
+    expect(find.text('Группа 2 · 0123456789ab · изменено'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('Запись 2')).dy,
       lessThan(tester.getTopLeft(find.text('Запись 1')).dy),
