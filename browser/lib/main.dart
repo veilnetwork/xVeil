@@ -1064,6 +1064,14 @@ class _ConnectionState extends State<Connection> {
                             })
                           : null,
                       downloading: mirrorDownload,
+                      saveTrash: (row) {
+                        setState(() => mirrorDownload = row['cid']);
+                        sendVeil(
+                          myId!.toJS,
+                          'trashDownload'.toJS,
+                          jsonEncode(row).toJS,
+                        );
+                      },
                       download: (id, cid) {
                         setState(() => mirrorDownload = cid);
                         sendVeil('cloud:$id'.toJS, 'mirrorFile'.toJS, cid.toJS);

@@ -9,6 +9,7 @@ class PersonalCloud extends StatefulWidget {
     this.upload,
     this.createFolder,
     this.editEntry,
+    this.saveTrash,
     this.saving = false,
   });
 
@@ -18,6 +19,7 @@ class PersonalCloud extends StatefulWidget {
   final void Function(String?, Map<String, dynamic>?)? upload;
   final void Function(String?, String)? createFolder;
   final ValueChanged<Map<String, dynamic>>? editEntry;
+  final ValueChanged<Map<String, dynamic>>? saveTrash;
   final void Function(String id, String cid) download;
 
   @override
@@ -265,13 +267,29 @@ class _PersonalCloudState extends State<PersonalCloud> {
                   title: Text(row['name']),
                   subtitle: row['restorable'] == true
                       ? null
-                      : const Text('В облаке уже есть более новая версия'),
+                      : Text(
+                          row['deferred'] == true
+                              ? 'Проверьте время на устройствах. Часть изменений ожидает синхронизации.'
+                              : 'В облаке уже есть более новая версия',
+                        ),
                   trailing: widget.editEntry == null
                       ? null
                       : PopupMenuButton<String>(
                           tooltip: 'Действия в корзине',
-                          onSelected: (action) => changeEntry(row, action),
+                          onSelected: (action) {
+                            if (action == 'download') {
+                              widget.saveTrash?.call(row);
+                            } else {
+                              changeEntry(row, action);
+                            }
+                          },
                           itemBuilder: (_) => [
+                            if (widget.saveTrash != null)
+                              PopupMenuItem(
+                                enabled: widget.downloading == null,
+                                value: 'download',
+                                child: const Text('Скачать копию'),
+                              ),
                             if (row['restorable'] == true)
                               const PopupMenuItem(
                                 value: 'restore',

@@ -56,6 +56,14 @@ try {
         // Discard one part before encryption and one receipt after decryption.
         // Leave the transport sequence and the production client untouched.
         file += `
+          const sendSibling=Probe.prototype.send_sibling;
+          Probe.prototype.send_sibling=function(target,data,now){
+            if(globalThis.dropPull && decodeFrame(data).t===26){
+              globalThis.dropPull=false;
+              return [];
+            }
+            return sendSibling.call(this,target,data,now);
+          };
           const sendFrame=Probe.prototype.send_direct, readFrame=Probe.prototype.take_direct;
           let lostPart=false, lostReceipt=false, tid;
           const decodeFrame=data=>JSON.parse(new TextDecoder().decode(data));
@@ -1094,6 +1102,25 @@ try {
       await sibling.waitForFunction(n=>globalThis.events.filter(e=>e==="cloud-write:saved").length>n &&
         globalThis.events.findLast(e=>e.startsWith("mirror-queue:"))==="mirror-queue:0",count,{timeout:30000});
     };
+    if (process.env.XVEIL_TEST_FILE_LOSS) {
+      const worker=sibling.workers().find(w=>w.url().endsWith("/profile-worker.js"));
+      await worker.evaluate(()=>{globalThis.dropPull=true;});
+      await sibling.evaluate(id=>{
+        const replace=JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6))
+          .find(r=>r.type==="file" && r.name==="remote.bin");
+        globalThis.sendVeil(id,"cloudWrite",JSON.stringify({folder:false,operation:"trash",replace}));
+      },target);
+      for(let i=0;i<100 && await worker.evaluate(()=>globalThis.dropPull);i++) await sibling.waitForTimeout(100);
+      assert.equal(await worker.evaluate(()=>globalThis.dropPull),false);
+      await sibling.reload();
+      await sibling.waitForSelector("flutter-view",{state:"attached"});
+      await loginSibling();
+      await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("cloud:") &&
+        JSON.parse(e.slice(6)).some(r=>r.name==="remote.bin" && r.type==="file")));
+      assert.ok(await sibling.evaluate(()=>globalThis.events.findLast(e=>e.startsWith("mirror-queue:"))==="mirror-queue:0" &&
+        !JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6)).some(r=>r.type==="trash")));
+      console.log("PASS interrupted remote trash request leaves original intact after reload");
+    }
     await recycle("trash","renamed.bin");
     await recycle("trash","remote.bin");
     await sibling.reload();
@@ -1101,6 +1128,16 @@ try {
     await loginSibling();
     await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("cloud:") &&
       JSON.parse(e.slice(6)).filter(r=>r.type==="trash" && r.restorable).length===2));
+    const savedTrash=sibling.waitForEvent("download");
+    await sibling.evaluate(id=>{
+      const row=JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6))
+        .find(r=>r.type==="trash" && r.name==="renamed.bin");
+      globalThis.sendVeil(id,"trashDownload",JSON.stringify({...row,name:"untrusted.bin"}));
+    },target);
+    const copy=await savedTrash;
+    assert.equal(copy.suggestedFilename(),"renamed.bin");
+    assert.deepEqual(readFileSync(await copy.path()),Buffer.alloc(129,17));
+    console.log("PASS verified local trash download without restoring or trusting UI filename");
     await recycle("restore","remote.bin");
     await recycle("purge","renamed.bin");
     const undo=sibling.waitForEvent("download");

@@ -8,11 +8,16 @@ import { readFileSync } from "node:fs";
 import init, {verify_device_authority} from "../web/protocol/veil.js";
 import { compile } from "../build/web/protocol/space.mjs";
 
-test.before(async()=>{
+let clockOffset=0;
+test.before(async t=>{
   await init({module_or_path:readFileSync("web/protocol/veil_bg.wasm")});
   globalThis.xveilVerifyDeviceAuthority = verify_device_authority;
   const app = await compile(readFileSync("build/web/protocol/space.wasm"));
-  (await app.instantiate({})).invokeMain();
+  // Dart/Wasm captures Date.now at instantiation. Forward later clock changes.
+  const realNow=Date.now;
+  const forward=t.mock.method(Date,"now",()=>realNow()+clockOffset);
+  try { (await app.instantiate({})).invokeMain(); }
+  finally { forward.mock.restore(); }
 });
 
 test("device group is bound to the pairing manifest and signed roster", async () => {
@@ -210,6 +215,15 @@ test("linked cloud writes survive lost receipts, reject stale replacements and r
   assert.equal(desk.publish(file,pk,()=>new Uint8Array(64)),undefined);
   const first=desk.publish(file,pk,sign);
   const restored=open(JSON.parse(desk.snapshot()));
+  clockOffset=-600000;
+  const delayed=open(JSON.parse(desk.snapshot()));
+  clockOffset=0;
+  assert.deepEqual(delayed.cloud(),[]);
+  delayed.pruneFiles(()=>assert.fail("deferred file pruned"));
+  assert.ok(delayed.refreshCloud());
+  assert.equal(delayed.refreshCloud(),false);
+  assert.deepEqual(delayed.cloud(),restored.cloud());
+  assert.equal(delayed.pending(),2);
   const old=restored.localFile(first.cid);
   assert.equal(old.parent,parent);
   assert.equal(restored.pending(),2);
@@ -316,6 +330,8 @@ test("linked cloud writes survive lost receipts, reject stale replacements and r
   assert.equal(replay.trash()[0].restorable,true);
   const conflict=open({...held,g:JSON.parse(after.snapshot()).g});
   assert.equal(conflict.trash()[0].restorable,false);
+  assert.equal(conflict.trashFile(backup).slot,live.slot);
+  assert.equal(conflict.trashFile({...backup,deletedAt:0}),undefined);
   assert.equal(conflict.recycle(restore,bytes,null,pk,sign),undefined);
   assert.ok(conflict.purge(backup));
   conflict.pruneFiles(()=>assert.fail("the newer live entry still needs these bytes"));

@@ -101,3 +101,40 @@ test("linked upload binds signature, device, file hash and live membership", asy
   assert.equal(files.active(),false);
   assert.equal(reads,1);
 });
+
+test("remote undo pull fails once on timeout or lost access and ignores late packets after close",async t=>{
+  let time=0;
+  t.mock.method(performance,"now",()=>time);
+  const source="aa".repeat(32), peer="cloud:remote";
+  const m=manifest("undo.bin",Uint8Array.of(7,8,9),"remote",1);
+  let live=true;
+  const results=[];
+  const files=deviceFiles({messages:()=>live ? [{source,cid:m.id}] : []},
+    "bb".repeat(32),"cc".repeat(32),new Uint8Array(32),()=>new Uint8Array(64),
+    ()=>true,()=>assert.fail("private callback required"));
+  const request=()=>assert.ok(files.request(peer,m.id,result=>results.push(result)));
+  function receive(t,b) {
+    files.receive(Buffer.concat([Buffer.from(source,"hex"),
+      Buffer.from(JSON.stringify({v:2,t,b:JSON.stringify(b)}))]));
+  }
+  const chunk={cid:m.id,p:0,n:1,c:0,d:"BwgJ"};
+  request();
+  time+=20001;
+  await files.pump();
+  receive(40,m);
+  assert.deepEqual(results,["chat:failed"]);
+  request();
+  receive(40,m);
+  live=false;
+  receive(16,chunk);
+  await files.pump();
+  assert.equal(files.active(),false);
+  live=true;
+  request();
+  receive(40,m);
+  files.close();
+  receive(16,chunk);
+  await files.pump();
+  assert.deepEqual(results,["chat:failed","chat:failed"]);
+  assert.equal(files.active(),false);
+});

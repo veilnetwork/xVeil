@@ -43,6 +43,7 @@ void main() {
                   rows: rows,
                   downloading: null,
                   editEntry: (data) => change = data,
+                  saveTrash: (row) => requested = row['id'],
                   upload: (parent, old) => upload = '$parent/${old?['id']}',
                   createFolder: (parent, name) => folder = '$parent/$name',
                   download: (id, cid) => requested = '$id/$cid',
@@ -127,6 +128,11 @@ void main() {
     await tester.tap(find.text('Корзина · 1'));
     await tester.pumpAndSettle();
     expect(find.text('trash.bin'), findsOneWidget);
+    await tester.tap(find.byTooltip('Действия в корзине'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Скачать копию'));
+    await tester.pumpAndSettle();
+    expect(requested, 'old');
     await tester.tap(find.byTooltip('Действия в корзине'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Восстановить'));

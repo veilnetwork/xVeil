@@ -116,10 +116,21 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
     pending: () => Object.keys(current.outbox ?? {}).length,
     peers: () => Object.keys(chats),
     writable: authorized,
+    // A linked sender may be ahead of this browser. Reapply the same signed
+    // history when due, even if the sender never sends another snapshot.
+    refreshCloud() {
+      if (!authorized() || !policy.deferredCloud || Date.now()<policy.nextCloudCheck) return false;
+      const {outbox,...saved}=current;
+      const checked=verify(saved);
+      if (!checked || checked.removed) return false;
+      policy=checked;
+      chats=checked.chats;
+      return true;
+    },
     cloud: () => policy?.cloud ?? [],
     localFile,
     trashFile,
-    trash:()=>authorized() ? (current.trash??[]).map(r=>({...r,type:"trash",restorable:canRestore(r)})) : [],
+    trash:()=>authorized() ? (current.trash??[]).map(r=>({...r,type:"trash",restorable:canRestore(r),deferred:policy.deferredCloud})) : [],
     purge(replace) {
       const item=trashed(replace);
       if (!item) return false;

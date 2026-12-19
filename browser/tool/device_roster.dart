@@ -140,7 +140,7 @@ JSString _readHistory(
     if (rows.length > 4096) return ''.toJS;
     final accepted = <String, Map<String, dynamic>>{};
     final cloud = <DeviceSyncEvent>[];
-    var deferredCloud = false;
+    int? nextCloudCheck;
     final holders = <(String, String, int), String>{};
     final localNames = <(String, String, int), String>{};
     final chats = <String, List<DeviceSyncEvent>>{};
@@ -209,7 +209,10 @@ JSString _readHistory(
             if (self || !localNames.containsKey(key)) holders[key] = writerId;
           }
         } else {
-          deferredCloud = true;
+          final due = event.tsMs - kDeviceSyncClockSkew.inMilliseconds;
+          if (nextCloudCheck == null || due < nextCloudCheck) {
+            nextCloudCheck = due;
+          }
         }
         continue;
       }
@@ -271,7 +274,8 @@ JSString _readHistory(
         for (final item in foldCloudTombstones(cloud).values)
           {'id': item.id, 'revision': item.revision, 'modified': item.modifiedAtMs},
       ],
-      'deferredCloud': deferredCloud,
+      'deferredCloud': nextCloudCheck != null,
+      'nextCloudCheck': ?nextCloudCheck,
       'chats': display,
       'pv': status['pv'],
       'members': status['members'],

@@ -153,8 +153,7 @@ async function open(url, pin, session) {
       if (event?.mirrorFile) completedFile=event;
       else session.notify("mirror-file:failed");
     }
-    async function readLocalCloud(cid) {
-      const row=group.view.localFile(cid);
+    async function readLocalCloud(cid,row=group.view.localFile(cid)) {
       if (!row || !probe.select_siblings(now())) return;
       const bytes=await group.history.readFile(row.slot);
       if (closed || !bytes || manifest(row.manifestName,bytes,row.id,row.modified,row.ps)?.id!==cid) return;
@@ -635,6 +634,13 @@ async function open(url, pin, session) {
               checkingAgain = false;
               clearTimeout(linkTimer);
               linkTimer = setTimeout(()=>sequence(gate.check),10000);
+              // Recheck clock-deferred events once per verified refresh, before
+              // admitting writes and without repeating work per incoming frame.
+              if (group && probe.select_siblings(now()) && group.view.refreshCloud()) {
+                await flushSiblings();
+                if (closed) return;
+                showMirrors();
+              }
               await gate.verified();
               await retryMirrors();
               lookupGroup();
@@ -773,6 +779,19 @@ async function open(url, pin, session) {
               });
               session.send = (target, action, body) => action==="cloudWrite" && linked
                 ? sequence(()=>gate.enqueue(()=>target===owner ? writeCloud(body) : session.notify("cloud-write:failed")))
+                : action==="trashDownload" && linked
+                ? sequence(()=>gate.enqueue(async ()=>{
+                    const fail=()=>session.notify("mirror-file:failed");
+                    if (!group || target!==owner || !probe.select_siblings(now())) return fail();
+                    let entry;
+                    try { entry=group.view.trashFile(JSON.parse(body)); }
+                    catch { return fail(); }
+                    if (!entry) return fail();
+                    const file=await readLocalCloud(entry.cid,entry);
+                    if (closed) return;
+                    if (!file || !probe.select_siblings(now()) || !group?.view.trashFile(entry)) return fail();
+                    session.notify({mirrorFile:{name:entry.name,bytes:file.bytes}});
+                  }))
                 : action==="mirrorFile" && linked
                 ? sequence(()=>gate.enqueue(async ()=>{
                     const row=target.startsWith("cloud:") &&
