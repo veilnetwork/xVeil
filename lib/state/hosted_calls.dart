@@ -48,9 +48,28 @@ class HostedIdentity {
   }
 }
 
+// A sibling completing its retry adds a scope. Keep existing scopes, including
+// their live calls, until a session boundary or an actual configuration change.
+final _hostedScopesProvider = Provider<Map<String, HostedIdentity>>((ref) {
+  ref.watch(sessionProvider);
+  ref.watch(sessionWorkIdentityProvider.select((id) => id != null));
+  ref.watch(activeIdentityProvider);
+  ref.watch(callSlotProvider);
+  ref.watch(spaceCallDefaultsProvider);
+  ref.watch(anonymityRevisionProvider);
+  final scopes = <String, HostedIdentity>{};
+  ref.onDispose(() {
+    for (final scope in scopes.values) {
+      scope.dispose();
+    }
+  });
+  return scopes;
+});
+
 /// One service per live pipeline. The selected identity is already served by
 /// the root providers. Keep UI navigation and storage out of the other scopes.
 final hostedIdentitiesProvider = Provider<List<HostedIdentity>>((ref) {
+  final scopes = ref.watch(_hostedScopesProvider);
   ref.watch(pipelineRevisionProvider);
   final session = ref.watch(sessionProvider);
   if (session == null || ref.watch(sessionWorkIdentityProvider) == null) {
@@ -69,6 +88,11 @@ final hostedIdentitiesProvider = Provider<List<HostedIdentity>>((ref) {
     if (storage == null || messaging == null) continue;
     final stack = session.stackFor(label);
     if (stack == null || !storage.isOpen) continue;
+    final existing = scopes[label];
+    if (existing != null) {
+      result.add(existing);
+      continue;
+    }
     final id = stack.myInvite.nodeId;
     final anonymous = ref
         .read(appControllerProvider.notifier)
@@ -89,7 +113,7 @@ final hostedIdentitiesProvider = Provider<List<HostedIdentity>>((ref) {
       ],
     );
     final host = HostedIdentity(label, id, scope);
-    ref.onDispose(host.dispose);
+    scopes[label] = host;
     result.add(host);
   }
   return List.unmodifiable(result);

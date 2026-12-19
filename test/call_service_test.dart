@@ -87,6 +87,12 @@ void main() {
     expect(host.scope.read(sessionWorkIdentityProvider), session.stack.myInvite.nodeId);
     expect(host.scope.read(callSlotProvider), same(root.read(callSlotProvider)));
     expect(session.work.onCallSignal, isNotNull);
+    final calls = host.scope.read(callServiceProvider);
+    root.read(pipelineRevisionProvider.notifier).state++;
+    await pumpEventQueue();
+    expect(root.read(hostedIdentitiesProvider).single, same(host));
+    expect(host.scope.read(callServiceProvider), same(calls));
+    expect(host.closed, isFalse);
     root.read(sessionProvider.notifier).state = null;
     expect(root.read(hostedCallOwnerProvider), isNull);
     await pumpEventQueue();
