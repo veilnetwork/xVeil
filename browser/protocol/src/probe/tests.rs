@@ -345,6 +345,11 @@ fn cloud_row_only_accepts_canonical_file_and_folder_updates() {
     let accepts = |s: String| cloud_row(s.as_bytes(), &author).is_some();
     assert!(accepts(frame("cloudEntry", &p, &att)));
     assert!(accepts(frame("cloudFolder", r#"{"name":"dir","created":123,"rev":1}"#, "")));
+    assert!(accepts(frame("cloudFolder", r#"{"name":"new","created":122,"rev":2,"parent":"dir"}"#, "")));
+    assert!(accepts(frame("cloudFolder", r#"{"del":true,"rev":3,"parent":"dir"}"#, "")));
+    assert!(!accepts(frame("cloudFolder", r#"{"del":true,"rev":1}"#, "")));
+    assert!(!accepts(frame("cloudFolder", r#"{"del":true,"rev":2,"name":"x"}"#, "")));
+    assert!(!accepts(frame("cloudFolder", r#"{"name":"dir","created":123,"rev":2}"#, "")));
     assert!(!accepts(frame("cloudEntry", &p, "")));
     assert!(!accepts(frame("cloudEntry", &p, &att.replace(&cid, &gid))));
     assert!(!accepts(frame("cloudEntry", &p.replace("a.bin", "../a.bin"), &att)));

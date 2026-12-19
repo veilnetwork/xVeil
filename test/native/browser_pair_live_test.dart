@@ -1797,6 +1797,16 @@ void main() {
                 e?.key == entry.key &&
                 e?.payload['rev'] == 2,
           );
+      final edits = groups.deviceIncoming
+          .map((row) => DeviceSyncEvent.fromBody(row.body))
+          .where(
+            (e) =>
+                e?.kind == DeviceSyncKind.cloudFolder &&
+                e?.key == folder.key &&
+                e?.payload['rev'] != 1,
+          )
+          .take(3)
+          .toList();
       await File('${target.path}.cloudStored').writeAsString('ok');
       final revised = (await replacement.timeout(const Duration(seconds: 30)))!;
       expect(revised.payload['folder'], folder.key);
@@ -1804,6 +1814,17 @@ void main() {
       expect(revised.payload['size'], 129);
       expect(revised.payload['cid'], isNot(uploadId));
       stdout.writeln('PASS browser cloud replacement');
+      final revisions = await edits.timeout(const Duration(seconds: 45));
+      final byRevision = {
+        for (final e in revisions) e!.payload['rev']: e.payload,
+      };
+      expect(byRevision[2]?['name'], 'Архив');
+      expect(byRevision[2]?['parent'], 'root-folder');
+      expect(byRevision[3]?['name'], 'Архив');
+      expect(byRevision[3]?['created'], folder.payload['created']);
+      expect(byRevision[3]?['parent'], isNull);
+      expect(byRevision[4], {'del': true, 'rev': 4});
+      stdout.writeln('PASS native received signed folder changes');
 
       await until(
         'browser certificate published',

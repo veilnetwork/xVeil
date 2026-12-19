@@ -8,12 +8,14 @@ class PersonalCloud extends StatefulWidget {
     required this.download,
     this.upload,
     this.createFolder,
+    this.editFolder,
   });
 
   final List<Map<String, dynamic>> rows;
   final String? downloading;
   final void Function(String?, Map<String, dynamic>?)? upload;
   final void Function(String?, String)? createFolder;
+  final ValueChanged<Map<String, dynamic>>? editFolder;
   final void Function(String id, String cid) download;
 
   @override
@@ -39,15 +41,16 @@ class _PersonalCloudState extends State<PersonalCloud> {
     }
   }
 
-  Future<void> addFolder() async {
+  Future<void> addFolder([Map<String, dynamic>? row]) async {
     final parent = folder;
-    var name = '';
+    String name = row?['name'] ?? '';
     final chosen = await showDialog<String>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, redraw) => AlertDialog(
-          title: const Text('Новая папка'),
-          content: TextField(
+          title: Text(row == null ? 'Новая папка' : 'Переименовать папку'),
+          content: TextFormField(
+            initialValue: row?['name'],
             autofocus: true,
             maxLength: 180,
             decoration: const InputDecoration(labelText: 'Название'),
@@ -59,17 +62,113 @@ class _PersonalCloudState extends State<PersonalCloud> {
               child: const Text('Отмена'),
             ),
             FilledButton(
-              onPressed: name.isEmpty || RegExp(r'[/\:]').hasMatch(name)
+              onPressed:
+                  name.isEmpty ||
+                      name == row?['name'] ||
+                      RegExp(r'[/\\:]').hasMatch(name)
                   ? null
                   : () => Navigator.pop(ctx, name),
-              child: const Text('Создать'),
+              child: Text(row == null ? 'Создать' : 'Сохранить'),
             ),
           ],
         ),
       ),
     );
     if (mounted && chosen != null && folder == parent) {
-      widget.createFolder?.call(parent, chosen);
+      if (row == null) {
+        widget.createFolder?.call(parent, chosen);
+      } else {
+        update(row, 'rename', parent, chosen);
+      }
+    }
+  }
+
+  void update(
+    Map<String, dynamic> row,
+    String operation,
+    String? parent,
+    String name,
+  ) {
+    widget.editFolder?.call({
+      'folder': true,
+      'operation': operation,
+      'replace': row,
+      'parent': parent,
+      'name': name,
+    });
+  }
+
+  Map<String, String> destinations(Map<String, dynamic> row) {
+    final folders = {
+      for (final f in widget.rows)
+        if (f['type'] == 'folder') f['id'] as String: f,
+    };
+    final paths = <String, String>{if (folder != null) '': 'Личное облако'};
+    for (final id in folders.keys) {
+      if (id == folder) continue;
+      final seen = <String>{row['id']};
+      final names = <String>[];
+      String? cursor = id;
+      while (cursor != null &&
+          seen.add(cursor) &&
+          folders.containsKey(cursor)) {
+        names.add(folders[cursor]!['name']);
+        cursor = folders[cursor]!['parent'];
+      }
+      if (cursor == null) paths[id] = names.reversed.join(' / ');
+    }
+    return paths;
+  }
+
+  Future<void> changeFolder(Map<String, dynamic> row, String action) async {
+    if (action == 'rename') return addFolder(row);
+    final original = folder;
+    final String name = row['name'];
+    if (action == 'move') {
+      final paths = destinations(row);
+      final destination = await showDialog<String>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: Text('Куда переместить «$name»?'),
+          children: [
+            for (final entry in paths.entries)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, entry.key),
+                child: Text(
+                  paths.values.where((v) => v == entry.value).length > 1
+                      ? '${entry.value} · ${entry.key}'
+                      : entry.value,
+                ),
+              ),
+          ],
+        ),
+      );
+      if (mounted && destination != null && original == folder) {
+        update(row, action, destination.isEmpty ? null : destination, name);
+      }
+      return;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Удалить папку «$name»?'),
+        content: const Text(
+          'Папка исчезнет на всех связанных устройствах. Её содержимое переместится на уровень выше.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && confirmed == true && original == folder) {
+      update(row, 'delete', original, name);
     }
   }
 
@@ -122,7 +221,27 @@ class _PersonalCloudState extends State<PersonalCloud> {
             ListTile(
               leading: const Icon(Icons.folder_outlined),
               title: Text(row['name']),
-              trailing: const Icon(Icons.chevron_right),
+              trailing: widget.editFolder == null
+                  ? const Icon(Icons.chevron_right)
+                  : PopupMenuButton<String>(
+                      tooltip: 'Действия с папкой',
+                      onSelected: (action) => changeFolder(row, action),
+                      itemBuilder: (_) => [
+                        const PopupMenuItem(
+                          value: 'rename',
+                          child: Text('Переименовать'),
+                        ),
+                        if (destinations(row).isNotEmpty)
+                          const PopupMenuItem(
+                            value: 'move',
+                            child: Text('Переместить'),
+                          ),
+                        const PopupMenuItem(
+                          value: 'delete',
+                          child: Text('Удалить папку'),
+                        ),
+                      ],
+                    ),
               onTap: () => open(row['id']),
             )
           else

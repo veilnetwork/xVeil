@@ -289,6 +289,9 @@ List<Map<String, dynamic>> _cloudIndex(
           'id': folder.id,
           'name': folder.name,
           'parent': parents[folder.id],
+          'created': folder.createdAtMs,
+          'modified': folder.modifiedAtMs,
+          'revision': folder.revision,
         },
     for (final winner in foldCloudItems(events).values)
       if (!winner.deleted)

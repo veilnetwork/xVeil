@@ -105,13 +105,19 @@ fn cloud_row(data: &[u8], author: &str) -> Option<()> {
     let id = event["id"].as_str()?;
     let kind = event["k"].as_str()?;
     let p = &event["p"];
-    let name = p["name"].as_str()?;
-    let created = p["created"].as_u64()?;
     let rev = p["rev"].as_u64()?;
-    if !key(id) || name.trim().is_empty() || name.len() > 720 ||
-        name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':')) ||
-        created == 0 || ts < created || rev == 0 { return None; }
-    let name = serde_json::to_string(name).ok()?;
+    if !key(id) || ts == 0 || rev == 0 || rev > 9_007_199_254_740_991 { return None; }
+    let deletion = kind == "cloudFolder" && p["del"] == true && rev > 1;
+    let (name, created) = if deletion {
+        (String::new(), 0)
+    } else {
+        let name = p["name"].as_str()?;
+        let created = p["created"].as_u64()?;
+        if name.trim().is_empty() || name.len() > 720 ||
+            name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':')) ||
+            created == 0 || ts < created { return None; }
+        (serde_json::to_string(name).ok()?, created)
+    };
     let parent = match p.get(if kind == "cloudFolder" { "parent" } else { "folder" }) {
         None => String::new(),
         Some(v) => {
@@ -122,8 +128,10 @@ fn cloud_row(data: &[u8], author: &str) -> Option<()> {
         }
     };
     let (payload, att) = match kind {
-        "cloudFolder" if rev == 1 && created == ts => (
-            format!(r#"{{"name":{name},"created":{created},"rev":1{parent}}}"#), String::new()),
+        "cloudFolder" if deletion => (
+            format!(r#"{{"del":true,"rev":{rev}{parent}}}"#), String::new()),
+        "cloudFolder" if (rev == 1 && created == ts) || (rev > 1 && created < ts) => (
+            format!(r#"{{"name":{name},"created":{created},"rev":{rev}{parent}}}"#), String::new()),
         "cloudEntry" => {
             let size = p["size"].as_u64()?;
             let cid = p["cid"].as_str()?;

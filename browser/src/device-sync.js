@@ -54,8 +54,14 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
     if (cloud) {
       updated.g=[...current.g,signed];
       checked=verify(updated);
-      if (!checked?.cloud?.some(r=>r.id===cloud.id && (file ?
-          r.cid===file.id && r.source===local : r.type==="folder"))) return;
+      if (!checked?.cloud || checked.deferredCloud) return;
+      if (file) {
+        if (!checked.cloud.some(r=>r.id===cloud.id && r.cid===file.id && r.source===local)) return;
+      } else {
+        const folder=checked.cloud.find(r=>r.id===cloud.id && r.type==="folder");
+        if (cloud.deleted ? folder : (!folder || folder.revision!==cloud.rev ||
+            folder.name!==cloud.name || folder.parent!==cloud.parent)) return;
+      }
       if (file) updated.slots={...current.slots,[file.id]:current.slots?.[file.id] ?? crypto.randomUUID()};
     }
     if (encode.encode(JSON.stringify(queue)).length > 131072 ||
@@ -87,31 +93,57 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
         delete current.slots[cid];
       }
     },
-    publish({parent,name,bytes,replace},pk,sign) {
+    publish({parent=null,name,bytes,replace,operation},pk,sign) {
       if (!authorized() || Object.keys(current.outbox ?? {}).length>=64 ||
           typeof name!=="string" || !name.trim() || name.length>180 ||
           (parent!=null && !policy.cloud.some(r=>r.type==="folder" && r.id===parent))) return;
       const seq = current.next ?? 0;
       if (!Number.isSafeInteger(seq) || seq<0 || seq>=2147483647) return;
+      const ts=Date.now();
+      if (!bytes) {
+        const folders=new Map(policy.cloud.filter(r=>r.type==="folder").map(r=>[r.id,r]));
+        const previous=folders.get(replace?.id);
+        const deleted=operation==="delete";
+        if (operation!==undefined) {
+          if (!previous || !["rename","move","delete"].includes(operation) ||
+              ["revision","created","modified","parent","name"].some(k=>previous[k]!==replace[k]) ||
+              previous.modified>=ts || !Number.isSafeInteger(previous.revision+1)) return;
+          if (operation==="move") {
+            if (previous.name!==name || previous.parent===parent) return;
+            const visited=new Set([previous.id]);
+            for (let id=parent;id!=null;id=folders.get(id)?.parent) {
+              if (visited.has(id) || !folders.has(id)) return;
+              visited.add(id);
+            }
+          } else {
+            if (parent!==previous.parent) return;
+            if (deleted ? name!==previous.name : name===previous.name) return;
+          }
+        } else if (replace!=null) return;
+        const id=previous?.id ?? crypto.randomUUID();
+        const rev=(previous?.revision ?? 0)+1;
+        const p=deleted ? {del:true,rev} : {name,created:previous?.created??ts,rev};
+        if (parent) p.parent=parent;
+        const body=JSON.stringify({v:1,k:"cloudFolder",id,ts,p});
+        return enqueue({gid,author:identity,seq,prev:"",body,pv:policy.pv,ts},pk,sign,
+          null,{id,rev,deleted,name,parent});
+      }
+      if (operation!==undefined) return;
       const old=replace && policy.cloud.find(r=>r.type==="file" && r.id===replace.id &&
         r.cid===replace.cid && r.parent===parent && r.revision===replace.revision);
-      if (replace!=null && (!old || !bytes)) return;
+      if (replace!=null && !old) return;
       const id=old?.id ?? crypto.randomUUID();
-      const ts=Date.now();
       if (old && old.modified>=ts) return;
-      const file=bytes && manifest(name,bytes,id,ts);
-      if (bytes && (!validate(file) || old?.cid===file.id)) return;
-      if (file) {
-        const sizes=new Map(policy.cloud.filter(r=>r!==old && r.source===local).map(r=>[r.cid,r.size]));
-        sizes.set(file.id,file.size);
-        if ([...sizes.values()].reduce((a,b)=>a+b,0)>64*1024*1024) return;
-      }
-      const p=file ? {type:"file",name,cid:file.id,size:file.size,created:old?.created??ts,
-          rev:(old?.revision??0)+1,...(parent?{folder:parent}:{})}
-        : {name,created:ts,rev:1,...(parent?{parent}:{})};
-      const body=JSON.stringify({v:1,k:file?"cloudEntry":"cloudFolder",id,ts,p});
+      const file=manifest(name,bytes,id,ts);
+      if (!validate(file) || old?.cid===file.id) return;
+      const sizes=new Map(policy.cloud.filter(r=>r!==old && r.source===local).map(r=>[r.cid,r.size]));
+      sizes.set(file.id,file.size);
+      if ([...sizes.values()].reduce((a,b)=>a+b,0)>64*1024*1024) return;
+      const p={type:"file",name,cid:file.id,size:file.size,created:old?.created??ts,
+          rev:(old?.revision??0)+1,...(parent?{folder:parent}:{})};
+      const body=JSON.stringify({v:1,k:"cloudEntry",id,ts,p});
       const row={gid,author:identity,seq,prev:"",body,pv:policy.pv,ts};
-      if(file) row.att={k:"cloud",d:"AA==",w:1,h:1,cid:file.id};
+      row.att={k:"cloud",d:"AA==",w:1,h:1,cid:file.id};
       return enqueue(row,pk,sign,file,{id});
     },
     messages: peer => typeof peer==="string" && peer.startsWith("cloud:")

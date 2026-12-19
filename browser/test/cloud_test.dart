@@ -83,4 +83,59 @@ void main() {
     expect(find.text('Фото'), findsOneWidget);
     expect(find.byIcon(Icons.download), findsNothing);
   });
+
+  testWidgets(
+    'folder actions keep the exact version, exclude descendants and confirm removal',
+    (tester) async {
+      final rows = <Map<String, dynamic>>[
+        {'id': 'a', 'name': 'А', 'type': 'folder', 'revision': 2},
+        {'id': 'b', 'name': 'Б', 'type': 'folder'},
+        {'id': 'c', 'name': 'В', 'type': 'folder', 'parent': 'a'},
+      ];
+      final calls = <Map<String, dynamic>>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ListView(
+              children: [
+                PersonalCloud(
+                  rows: rows,
+                  downloading: null,
+                  download: (_, _) {},
+                  editFolder: calls.add,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(Finder finder) async {
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text('Личное облако'));
+      Future<void> choose(String label) async {
+        await tap(find.byTooltip('Действия с папкой').first);
+        await tap(find.text(label));
+      }
+
+      await choose('Переименовать');
+      await tester.enterText(find.byType(TextFormField), 'Документы');
+      await tester.pump();
+      await tap(find.text('Сохранить'));
+      expect(calls.single['replace'], same(rows.first));
+      expect(calls.single['name'], 'Документы');
+      await choose('Переместить');
+      expect(find.byType(SimpleDialogOption), findsOneWidget);
+      await tap(find.byType(SimpleDialogOption));
+      expect(calls.last['parent'], 'b');
+      await choose('Удалить папку');
+      await tap(find.text('Отмена'));
+      expect(calls, hasLength(2));
+      await choose('Удалить папку');
+      await tap(find.text('Удалить'));
+      expect(calls.map((r) => r['operation']), ['rename', 'move', 'delete']);
+    },
+  );
 }

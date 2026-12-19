@@ -231,4 +231,32 @@ test("linked cloud writes survive lost receipts, reject stale replacements and r
   assert.deepEqual(purge,[restored.localFile(next.cid).slot]);
   assert.equal(removed.publish(file,pk,sign),undefined);
   assert.equal(removed.localFile(next.cid),undefined);
+
+  const folder=restored.cloud().find(r=>r.id===parent);
+  const rename={replace:folder,name:"Renamed",operation:"rename"};
+  assert.equal(restored.publish(rename,pk,()=>new Uint8Array(64)),undefined);
+  assert.ok(restored.publish(rename,pk,sign));
+  assert.equal(restored.publish(rename,pk,sign),undefined);
+  assert.ok(restored.publish({parent,name:"Child"},pk,sign));
+  const child=restored.cloud().find(r=>r.name==="Child");
+  const renamed=restored.cloud().find(r=>r.id===parent);
+  const move={operation:"move",replace:renamed,name:renamed.name};
+  for(const id of [parent,child.id,"missing",null])
+    assert.equal(restored.publish({...move,parent:id},pk,sign),undefined);
+  assert.ok(restored.publish({name:"Target"},pk,sign));
+  const dest=restored.cloud().find(r=>r.name==="Target");
+  assert.ok(restored.publish({...move,parent:dest.id},pk,sign));
+  const moved=restored.cloud().find(r=>r.id===parent);
+  assert.equal(moved.revision,3);
+  assert.equal(moved.parent,dest.id);
+  assert.equal(moved.created,folder.created);
+  const erase={operation:"delete",replace:moved,name:moved.name,parent:dest.id};
+  assert.equal(restored.publish({...erase,parent:null},pk,sign),undefined);
+  assert.ok(restored.publish(erase,pk,sign));
+  const final=open(JSON.parse(restored.snapshot()));
+  assert.equal(final.publish(erase,pk,sign),undefined);
+  assert.ok(!final.cloud().some(r=>r.id===parent));
+  assert.equal(final.cloud().find(r=>r.id===child.id).parent,dest.id);
+  assert.equal(final.localFile(next.cid).parent,dest.id);
+  assert.equal(final.localFile(next.cid).slot,restored.localFile(next.cid).slot);
 });

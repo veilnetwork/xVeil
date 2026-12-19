@@ -166,8 +166,9 @@ async function open(url, pin, session) {
           !probe.sibling_available(session.groupPin.subarray(64),now())) return fail();
       let request;
       try {
-        const {parent,name,replace,data,folder}=JSON.parse(input);
-        if (folder===true && data===undefined && !replace) request={parent,name};
+        const {parent,name,replace,data,folder,operation}=JSON.parse(input);
+        if (folder===true && data===undefined) request={parent,name,replace,operation};
+        else if (folder || operation!==undefined) return fail();
         else {
           if (typeof data!=="string" || !data || data.length>22369624) return fail();
           const raw=atob(data),bytes=new Uint8Array(raw.length);

@@ -1040,6 +1040,22 @@ try {
     },[target,Buffer.alloc(129,17).toString("base64")]);
     await expectEvent(sibling,"cloud-write:saved");
     await sibling.waitForFunction(()=>globalThis.events.filter(e=>e.startsWith("mirror-queue:")).at(-1)==="mirror-queue:0",null,{timeout:30000});
+    for(const operation of ["rename","move","delete"]){
+      const writes=await sibling.evaluate(([id,folder,operation])=>{
+        const events=globalThis.events;
+        const count=events.filter(e=>e==="cloud-write:saved").length;
+        const replace=JSON.parse(events.findLast(e=>e.startsWith("cloud:")).slice(6)).find(r=>r.id===folder);
+        globalThis.sendVeil(id,"cloudWrite",JSON.stringify({folder:true,replace,operation,
+          parent:operation==="move"?null:replace.parent,name:"Архив"}));
+        return count;
+      },[target,folder,operation]);
+      await sibling.waitForFunction(count=>globalThis.events.filter(e=>e==="cloud-write:saved").length>count &&
+        globalThis.events.findLast(e=>e.startsWith("mirror-queue:"))==="mirror-queue:0",writes,{timeout:30000});
+    }
+    const afterDelete=await sibling.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6)));
+    assert.ok(!afterDelete.some(r=>r.id===folder));
+    assert.equal(afterDelete.find(r=>r.name==="browser-cloud.bin").parent,null);
+    console.log("PASS linked cloud folder rename, move and non-recursive removal");
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
     await expectEvent(sibling,"chat:ready");
     const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId],

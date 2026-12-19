@@ -1048,6 +1048,9 @@ class _ConnectionState extends State<Connection> {
                       key: ValueKey(myId),
                       rows: cloud,
                       upload: cloudReady && !cloudSaving ? upload : null,
+                      editFolder: cloudReady && !cloudSaving
+                          ? publishCloud
+                          : null,
                       createFolder: cloudReady && !cloudSaving
                           ? (parent, name) => publishCloud({
                               'folder': true,
