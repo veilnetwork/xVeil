@@ -79,14 +79,7 @@ Future<String> history(
       rows.add({'s': event.tsMs, 'mine': data['dir'] == 'outgoing', 'b': body});
     }
     rows.sort((a, b) => (a['s'] as int).compareTo(b['s'] as int));
-    var budget = 60000;
-    final recent = <Map<String, dynamic>>[];
-    for (final row in rows.reversed.take(100)) {
-      budget -= utf8.encode(jsonEncode(row)).length + 1;
-      if (budget < 0) break;
-      recent.add(row);
-    }
-    return jsonEncode(recent.reversed.toList());
+    return jsonEncode(rows);
   } finally {
     await reader.close(ignoreFailure: true);
   }

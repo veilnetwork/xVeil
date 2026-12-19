@@ -20,6 +20,15 @@ test("native sealed archive is authenticated in full and imported only into its 
   const dialog=saved=>conversation(peer,assert.fail,e=>events.push(e),saved,{},owner);
   const chat=dialog({accepted:true,lines:[]});
   assert.ok(chat.action(peer,"archive",result));
+  const long=Buffer.from(execFileSync("dart",["tool/history_fixture.dart","long"],{encoding:"utf8"}),"base64");
+  const complete=await read(long);
+  const rows=JSON.parse(complete);
+  assert.equal(rows.length,205);
+  assert.equal(rows[0].b,"visible");
+  assert.equal(rows.at(-1).s,205);
+  assert.ok(rows.at(-1).mine);
+  assert.equal(await read(long.subarray(0,-1)),"");
+  assert.equal(chat.action(peer,"archive",complete),false);
   const saved=JSON.parse(chat.snapshot());
   assert.deepEqual(saved.lines,[]);
   events.length=0;

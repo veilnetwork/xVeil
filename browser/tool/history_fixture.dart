@@ -50,6 +50,26 @@ Future<void> main(List<String> args) async {
       ),
     );
   }
+  if (args.contains('long')) {
+    for (var n = 2; n <= 205; n++) {
+      final event = DeviceSyncEvent(
+        kind: DeviceSyncKind.msgMirror,
+        key: 'older-$n',
+        tsMs: n,
+        payload: {
+          'peer': 'b' * 64,
+          'dir': 'outgoing',
+          'body': '$n ${'я' * 350}',
+        },
+      );
+      await writer.add(
+        TransferRecord(
+          kind: TransferRecordKind.sync,
+          meta: {'b': event.toBody()},
+        ),
+      );
+    }
+  }
   await writer.close();
   stdout.write(base64Encode(bytes.takeBytes()));
 }
