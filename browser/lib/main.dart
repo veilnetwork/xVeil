@@ -131,15 +131,60 @@ class _ConnectionState extends State<Connection> {
   Future<void> replyToChannel(Map<String, dynamic> space, Map channel) =>
       composeShared(space, channel: channel);
 
+  Future<void> deletePublication(
+    Map<String, dynamic> space,
+    Map original,
+  ) async {
+    final peer = selected;
+    if (peer == null || chat != 'ready') return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Удалить публикацию?'),
+        content: Text(
+          "${space['name']} · ${original['title'] == '' ? original['body'] : original['title']}",
+          maxLines: 4,
+          overflow: TextOverflow.ellipsis,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || selected != peer || chat != 'ready' || confirmed != true) {
+      return;
+    }
+    sendVeil(
+      peer.toJS,
+      'post'.toJS,
+      jsonEncode({
+        'gid': space['gid'],
+        'operation': 'delete',
+        'target': original['id'],
+        'revision': original['revision'],
+        'title': '',
+        'body': '',
+      }).toJS,
+    );
+  }
+
   Future<void> composeShared(
     Map<String, dynamic> space, {
     Map? channel,
     bool post = false,
+    Map? original,
   }) async {
-    var title = "";
+    String title = original?['title'] ?? '';
     final peer = selected;
     if (peer == null || chat != 'ready') return;
-    var text = '';
+    String text = original?['body'] ?? '';
     Map<String, dynamic>? image;
     var picking = false;
     String? error;
@@ -164,13 +209,15 @@ class _ConnectionState extends State<Connection> {
                       ? 'Запись будет видна всем'
                       : 'Только для участников сообщества',
                 ),
-                TextField(
+                TextFormField(
+                  initialValue: title,
                   maxLength: 60,
                   decoration: const InputDecoration(labelText: 'Заголовок'),
                   onChanged: (v) => title = v,
                 ),
               ],
-              TextField(
+              TextFormField(
+                initialValue: text,
                 autofocus: true,
                 maxLength: post ? 1000 : 240,
                 maxLines: 4,
@@ -235,7 +282,13 @@ class _ConnectionState extends State<Connection> {
               onPressed: picking || (text.trim().isEmpty && image == null)
                   ? null
                   : () => Navigator.pop(context, text.trim()),
-              child: const Text('Отправить'),
+              child: Text(
+                original != null
+                    ? 'Сохранить'
+                    : post
+                    ? 'Опубликовать'
+                    : 'Отправить',
+              ),
             ),
           ],
         ),
@@ -256,6 +309,11 @@ class _ConnectionState extends State<Connection> {
         if (post) ...{
           'gid': space['gid'],
           'title': title,
+          if (original != null) ...{
+            'operation': 'edit',
+            'target': original['id'],
+            'revision': original['revision'],
+          },
         } else if (channel == null)
           'id': space['id']
         else ...{
@@ -1186,6 +1244,12 @@ class _ConnectionState extends State<Connection> {
                         Communities(
                           spaces: spaces,
                           onReply: replyToChannel,
+                          onDelete: deletePublication,
+                          onEdit: (space, original) => composeShared(
+                            space,
+                            post: true,
+                            original: original,
+                          ),
                           onPublish: (space) =>
                               composeShared(space, post: true),
                         ),

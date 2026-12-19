@@ -184,6 +184,11 @@ Future<List<Map<String, dynamic>>> _feed(
         {
           'id': item.key,
           'author': item.value.author.hex,
+          if (item.value.author == viewer &&
+              item.value.type == SpacePostType.post &&
+              item.value.media.isEmpty &&
+              base64Encode(item.value.authorPubKey) == bundle['pk'])
+            'revision': item.value.seq,
           'owner': item.value.author == manifest.owner,
           'title': item.value.title,
           'body': item.value.body,
@@ -217,11 +222,19 @@ Future<Map<String, dynamic>> _publish(
   Uint8List key,
 ) async {
   final draft = bundle['draft'] as Map;
+  final operation = SpacePostOperation.fromName(draft['operation'] as String)!;
+  final mutation = operation != SpacePostOperation.publish;
+  final deleting = operation == SpacePostOperation.delete;
+  final targetSeq = mutation
+      ? int.parse((draft['target'] as String).split(':').last)
+      : null;
   final cleartext = SpacePostCleartext(
+    isTombstone: deleting,
     title: (draft['title'] as String).trim(),
     body: (draft['body'] as String).trim(),
   );
-  if (cleartext.body.isEmpty ||
+  if (!cleartext.isStructurallyValid ||
+      (!deleting && cleartext.body.isEmpty) ||
       utf8.encode(cleartext.body).length > 4096 ||
       utf8.encode(cleartext.title).length > 256) {
     throw const FormatException('draft');
@@ -301,7 +314,9 @@ Future<Map<String, dynamic>> _publish(
       policyVersion: state.policyVersion,
       createdAtMs: created,
       publishedAtMs: published,
-      version: 5,
+      version: mutation ? 7 : 5,
+      operation: operation,
+      targetSeq: targetSeq,
       controlCheckpointHash: checkpointHash,
       signature: Uint8List(0),
     );
@@ -320,6 +335,8 @@ Future<Map<String, dynamic>> _publish(
         createdAtMs: created,
         publishedAtMs: published,
         controlCheckpointHash: checkpointHash,
+        postOperation: mutation ? operation.name : '',
+        targetSeq: targetSeq,
         clearText: encoded,
         epochKey: key,
       );
@@ -335,7 +352,9 @@ Future<Map<String, dynamic>> _publish(
         policyVersion: state.policyVersion,
         createdAtMs: created,
         publishedAtMs: published,
-        version: 6,
+        version: mutation ? 8 : 6,
+        operation: operation,
+        targetSeq: targetSeq,
         membershipEpoch: state.epoch,
         encryptedPayload: encrypted,
         controlCheckpointHash: checkpointHash,

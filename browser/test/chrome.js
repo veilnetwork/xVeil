@@ -676,6 +676,29 @@ try {
       await memberUpdate();
     }
     console.log("Verified browser publication chain across reopen");
+    const originals=await publicationSpace();
+    const edit={gid:originals.gid,operation:"edit",target:id+":0",revision:0,title:"Новый заголовок",body:"Новый текст"};
+    const remove={gid:originals.gid,operation:"delete",target:id+":1",revision:1,title:"",body:""};
+    const revised=count=>page.waitForFunction(count=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(s=>s.name==="Тест №2" && s.posts?.length===count &&
+        s.posts.some(p=>p.revision===2 && p.edited && p.body==="Новый текст"))),count,{timeout:16000});
+    const refused=async draft=>{
+      await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
+      await send("post",JSON.stringify(draft));
+      await wait("chat:failed");
+    };
+    await refused({...edit,target:target+":0"});
+    await send("post",JSON.stringify(edit));
+    await revised(2);
+    await refused({...edit,body:"Устаревшая версия"});
+    await send("post",JSON.stringify(remove));
+    await revised(1);
+    await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
+    await revised(1);
+    await memberUpdate();
+    await refused({...edit,target:remove.target,revision:1});
+    await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
+    console.log("Verified edit, tombstone, stale and foreign draft rejection after reopen");
     const member=readFileSync(process.env.PAIR_ID+".member","utf8");
     const tripleStatus=()=>page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №3"));
     const locked=await tripleStatus();

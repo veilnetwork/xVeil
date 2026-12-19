@@ -67,6 +67,72 @@ void main() {
     await tester.tap(compose);
     expect(published, 'gid2');
   });
+  testWidgets(
+    'only my current revision has actions and removal survives write restrictions',
+    (tester) async {
+      String? action;
+      Future<void> tap(Finder item) async {
+        await tester.ensureVisible(item);
+        await tester.tap(item);
+        await tester.pumpAndSettle();
+      }
+
+      for (final allowed in [true, false]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: Communities(
+                  key: ValueKey(allowed),
+                  onReply: (_, _) {},
+                  onEdit: (_, p) => action = 'edit:${p['revision']}',
+                  onDelete: (_, p) => action = 'delete:${p['revision']}',
+                  spaces: [
+                    {
+                      'gid': 'gid',
+                      'name': 'Сообщество',
+                      'desc': '',
+                      'channels': [],
+                      'publish': allowed,
+                      'removePost': true,
+                      'posts': [
+                        for (final n in [0, 1])
+                          {
+                            'id': 'a$n',
+                            'title': '',
+                            'body': 'Запись $n',
+                            'media': [],
+                            'ts': n,
+                            'author': 'author$n',
+                            if (n == 1) 'revision': 3,
+                          },
+                      ],
+                    },
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tap(find.text('Сообщества собеседника'));
+        await tap(find.text('Лента'));
+        final menu = find.byTooltip('Действия с публикацией');
+        expect(menu, findsOneWidget);
+        await tap(menu);
+        if (allowed) {
+          await tap(find.text('Изменить'));
+          expect(action, 'edit:3');
+          await tap(menu);
+        } else {
+          expect(find.text('Изменить'), findsNothing);
+        }
+        action = null;
+        await tap(find.text('Удалить'));
+        expect(action, 'delete:3');
+      }
+    },
+  );
+
   testWidgets('same-name channels keep separate messages and permissions', (
     tester,
   ) async {

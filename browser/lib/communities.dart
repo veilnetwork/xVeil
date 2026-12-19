@@ -19,8 +19,12 @@ class Communities extends StatelessWidget {
     required this.spaces,
     required this.onReply,
     this.onPublish,
+    this.onEdit,
+    this.onDelete,
   });
   final void Function(Map<String, dynamic>)? onPublish;
+  final void Function(Map<String, dynamic>, Map)? onEdit;
+  final void Function(Map<String, dynamic>, Map)? onDelete;
   final List<Map<String, dynamic>> spaces;
   final void Function(Map<String, dynamic>, Map) onReply;
 
@@ -45,10 +49,38 @@ class Communities extends StatelessWidget {
               for (final (space, post) in feed)
                 ListTile(
                   key: ValueKey("${space['gid']}:${post['id']}"),
+                  trailing:
+                      post['revision'] is int &&
+                          space['removePost'] == true &&
+                          onDelete != null
+                      ? PopupMenuButton<String>(
+                          tooltip: 'Действия с публикацией',
+                          onSelected: (action) {
+                            if (action == 'edit') {
+                              onEdit!(space, post);
+                            } else if (action == 'delete') {
+                              onDelete!(space, post);
+                            }
+                          },
+                          itemBuilder: (_) => [
+                            if (space['publish'] == true && onEdit != null)
+                              const PopupMenuItem(
+                                value: 'edit',
+                                child: Text('Изменить'),
+                              ),
+                            const PopupMenuItem(
+                              value: 'delete',
+                              child: Text('Удалить'),
+                            ),
+                          ],
+                        )
+                      : null,
                   title: Text(
                     [
                       space['name'],
-                      if (post['owner'] == false)
+                      if (post['revision'] is int)
+                        'Вы'
+                      else if (post['owner'] == false)
                         authorLabel(authors, post['author']),
                       if (post['edited'] == true) 'изменено',
                     ].join(' · '),

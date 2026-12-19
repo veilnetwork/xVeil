@@ -351,3 +351,23 @@ fn cloud_row_only_accepts_canonical_file_and_folder_updates() {
     assert!(!accepts(frame("cloudEntry", r#"{"del":true,"rev":2}"#, "")));
     assert!(!accepts(frame("msgMirror", &p, &att)));
 }
+
+#[test]
+fn publication_signer_limits_revisions_to_earlier_rows_of_this_identity() {
+    let identity = [7; 32];
+    let author = "07".repeat(32);
+    let id = "11".repeat(32);
+    let edit = format!(
+        r#"{{"v":7,"sid":"{id}","author":"{author}","seq":2,"prev":"{id}","type":"post","visibility":"public","checkpoint":"{id}","op":"edit","target":0,"title":"","body":"hello","pv":0,"created":1,"published":1}}"#
+    );
+    let allowed = |text: &str| publication_shape(text.as_bytes(), &identity).is_some();
+    assert!(allowed(&edit));
+    let deletion = edit.replace("edit", "delete");
+    assert!(!allowed(&deletion));
+    assert!(allowed(&deletion.replace("hello", "")));
+    assert!(!allowed(&edit.replace(&author, &id)));
+    assert!(!allowed(&edit.replace("target\":0", "target\":2")));
+    assert!(!allowed(&edit.replace("edit", "ban")));
+    assert!(!allowed(&edit.replace("v\":7", "v\":5")));
+    assert!(!allowed(&edit.replace("edit\",", "ban\",\"op\":\"edit\",")));
+}

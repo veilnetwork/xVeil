@@ -489,14 +489,29 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       }
       if (entries.length < 64 && (bundle['p']?.length ?? 0) < 32 &&
           state.members.length >= 2 && state.members.length <= 9 &&
-          acl.allows(sealed.recipient, SpacePermission.view) &&
-          acl.allows(sealed.recipient, SpacePermission.publishPosts,
-              atMs: DateTime.now().millisecondsSinceEpoch)) {
-        result['publish'] = true;
+          acl.allows(sealed.recipient, SpacePermission.view)) {
+        result['publish'] = acl.allows(sealed.recipient, SpacePermission.publishPosts,
+              atMs: DateTime.now().millisecondsSinceEpoch);
+        result['removePost'] = true;
         result['public'] = manifest.visibility == SpaceVisibility.public;
         result['targets'] = state.members.keys
             .where((id) => id != sealed.recipient.hex).toList();
         if (bundle['draft']?['post'] == true) {
+          final draft = bundle['draft'] as Map;
+          if (draft['operation'] != 'delete' && result['publish'] != true) {
+            return ''.toJS;
+          }
+          if (draft['operation'] != 'publish') {
+            // Validate against the verified current feed again after the
+            // dialog closes. Never edit a hidden, foreign or stale revision.
+            if (draft['revision'] is! int ||
+                !(result['posts'] as List).any((post) =>
+                    post['id'] == draft['target'] &&
+                    post['author'] == sealed.recipient.hex &&
+                    post['revision'] == draft['revision'])) {
+              return ''.toJS;
+            }
+          }
           result.addAll(await _publish(bundle, manifest, entries, state,
               sealed.recipient, key.key));
         }

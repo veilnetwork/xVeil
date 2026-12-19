@@ -262,6 +262,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       return {
         gid:m.gid,name:m.name,desc:m.desc,
         channels:signedChannels(m,c,authorized,recipient,signer,docs)??[],messages:view?.messages??[],posts:view?.posts??[],
+        removePost:!!(signer?.canWrite && view?.removePost && canReach(view)),
         publish:!!(signer?.canWrite && view?.publish && canReach(view)),public:view?.public,
         write:canReach(view) ? view.write : undefined,
         missing:canWriteChannel ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
@@ -413,17 +414,25 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       let request;
       try {request=JSON.parse(input);} catch {return false;}
       const entry=roots.find(e=>e.m.gid===request?.gid);
-      if(!entry?.ke || typeof request.title!=="string" || typeof request.body!=="string" ||
-          !previews.get(entry.m.gid)?.publish || !canReach(previews.get(entry.m.gid))) return false;
+      const operation=request?.operation??"publish";
+      const current=entry && previews.get(entry.m.gid);
+      if(!["publish","edit","delete"].includes(operation) || !canReach(current) ||
+          !(operation==="delete" ? current.removePost : current.publish)) return false;
+      if(operation!=="publish" && (!Number.isSafeInteger(request.revision) ||
+          !current.posts?.some(p=>p.id===request.target && p.author===recipient && p.revision===request.revision))) return false;
+      if(!entry?.ke || typeof request.title!=="string" || typeof request.body!=="string") return false;
       const read=(root,draft)=>readChannel({...root,ke:root.ke[0]},recipient,authorized,open,signer,draft);
-      const signed=await read(entry,{post:true,title:request.title,body:request.body});
+      const signed=await read(entry,{post:true,operation,target:request.target,revision:request.revision,title:request.title,body:request.body});
       if(!signed?.postRow || !signed.postControl || !canReach(signed)) return false;
       const candidate={...entry,c:[...entry.c,signed.postControl],p:[...(entry.p??[]),signed.postRow],
         received:[...(entry.received??[]),Date.now()]};
       if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?candidate:r))).length>spaceRoom()) return false;
       const view=await read(candidate);
       const doc=signer.document();
-      if(!view?.posts?.some(p=>p.id===recipient+":"+signed.postRow.seq) || !doc?.length) return false;
+      if(!view?.posts || !doc?.length) return false;
+      const target=operation==="publish" ? recipient+":"+signed.postRow.seq : request.target;
+      const visible=view.posts.find(p=>p.id===target);
+      if(operation==="delete" ? !!visible : visible?.revision!==signed.postRow.seq) return false;
       const bundle={m:entry.m,c:[signed.postControl],g:[],p:[signed.postRow],
         docs:{[recipient]:btoa(String.fromCharCode(...doc))}};
       const deliveries=signed.targets.map(id=>({id,packets:groupFrames(bundle,id,false,true)

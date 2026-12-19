@@ -1321,18 +1321,26 @@ void main() {
         'member channel delta acknowledged',
         () async => !await pendingDelta(memberDelta, tripleId),
       );
-      await until('two browser publications', () async {
+      await until('browser publication edits and deletion', () async {
+        final rows =
+            (await groups.load(
+                replyId,
+              ))!.posts.where((p) => p.author == peer).toList()
+              ..sort((a, b) => a.seq.compareTo(b.seq));
+        if (rows.length != 4 ||
+            rows.any((p) => p.isEncrypted == publicPosts) ||
+            rows[2].targetSeq != 0 ||
+            rows[2].operation.name != 'edit' ||
+            rows[3].targetSeq != 1 ||
+            rows[3].operation.name != 'delete')
+          return false;
         final posts = await groups.postsOf(replyId);
-        return [0, 1].every(
-          (seq) => posts.any(
-            (p) =>
-                p.root.author == peer &&
-                p.root.isEncrypted == !publicPosts &&
-                p.root.seq == seq &&
-                p.effective.title == 'Из браузера' &&
-                p.effective.body == 'Публикация $seq',
-          ),
-        );
+        return posts.length == 1 &&
+            posts.single.root.author == peer &&
+            posts.single.root.seq == 0 &&
+            posts.single.effective.seq == 2 &&
+            posts.single.effective.title == 'Новый заголовок' &&
+            posts.single.effective.body == 'Новый текст';
       });
       await until(
         'member invitation',
