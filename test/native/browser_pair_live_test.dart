@@ -670,6 +670,46 @@ void main() {
       );
       expect(CloudRichTextEdit.decode(decoded)!.text, '\nИз браузера');
       expect(browserRow.parentOperationIds, [signedEdit.operationId]);
+      final parallel = CloudDocumentOperation(
+        documentId: did,
+        membershipEpoch: 1,
+        author: id,
+        seq: 3,
+        prevAuthorHash: signedEdit.recordHash,
+        operationId: '7' * 64,
+        parentOperationIds: [signedEdit.operationId],
+        opType: cloudRichTextOperationType,
+        payloadHash: 'f' * 64,
+        createdAtMs: ts + 4,
+        authorPubKey: Uint8List(32),
+        signature: Uint8List(64),
+      );
+      final extra = await encryptCloudDocumentPayload(
+        operation: parallel,
+        clearText: CloudRichTextEdit.insert(
+          afterAtomId:
+              '${signedEdit.operationId}:${' + правка'.runes.length - 1}',
+          text: ' + ещё',
+        ).encode(),
+        epochKey: noteKey,
+      );
+      final signedExtra = signer.signOperation(
+        parallel.withPayloadHash(extra.payloadHash),
+      );
+      // The owner created this change without seeing the editor's row.
+      final partial = CloudDocumentFrame(
+        kind: CloudDocumentFrameKind.delta,
+        root: noteRoot,
+        controls: [],
+        operations: [signedExtra],
+        envelopes: [],
+        payloads: [extra],
+      );
+      await messaging.sendCloudDocumentFrame(peer, did.hex, partial.encode());
+      await until(
+        'concurrent note update persisted',
+        () => File('${target.path}.mergedNote').exists(),
+      );
       final revokeNote = signer.signControl(
         CloudDocumentControlEntry(
           documentId: did,
@@ -690,8 +730,8 @@ void main() {
               hash: browserRow.recordHash,
             ),
             id.hex: CloudDocumentAuthorHead(
-              seq: 2,
-              hash: signedEdit.recordHash,
+              seq: 3,
+              hash: signedExtra.recordHash,
             ),
           },
           createdAtMs: ts + 3,
@@ -703,9 +743,9 @@ void main() {
         kind: CloudDocumentFrameKind.snapshot,
         root: noteRoot,
         controls: [noteGrant, revokeNote],
-        operations: received.operations,
+        operations: [...received.operations, signedExtra],
         envelopes: [initial, shared, closed],
-        payloads: received.payloads,
+        payloads: [...received.payloads, extra],
       );
       await messaging.sendCloudDocumentFrame(
         peer,

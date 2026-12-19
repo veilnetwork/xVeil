@@ -546,6 +546,13 @@ try {
       JSON.parse(e.slice(15)).some(n=>n.text==="Заметка из xVeil 🔒 + правка\nИз браузера" && !n.waiting)),null,{timeout:16000});
     console.log("Verified note edit and native transport receipt");
     writeFileSync(process.env.PAIR_ID+".noteOpened","ok");
+    const mergedNote=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") &&
+      JSON.parse(e.slice(15)).some(n=>n.text.includes("Из браузера") && n.text.includes(" + ещё"))),null,{timeout:16000});
+    await mergedNote();
+    await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
+    await mergedNote();
+    console.log("Verified concurrent note changes survive reopening");
+    writeFileSync(process.env.PAIR_ID+".mergedNote","ok");
     await expectEvent(page,"chat:documents:[]");
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
     await expectEvent(page,"chat:documents:[]");

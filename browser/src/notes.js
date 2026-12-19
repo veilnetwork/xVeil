@@ -5,8 +5,32 @@ const covers = (latest, prior) => latest.root === prior.root &&
   prior.log.every((hash, i) => latest.log[i] === hash) &&
   prior.ops.every(hash => latest.ops.includes(hash));
 
-// Only full owner frames enter this cache. Native delta messages currently
-// include the complete signed history. An update can arrive before consent.
+// Preserve the original prefix for an outstanding transfer. The verifier
+// must accept the entire union, including author chains and encrypted payloads.
+function joinDelta(base, incoming) {
+  if (incoming.kind !== "delta" || incoming.v !== 2 ||
+      Object.keys(incoming).join() !== "v,kind,root,controls,operations,envelopes,payloads" ||
+      JSON.stringify(incoming.root) !== JSON.stringify(base.root)) return;
+  for (const key of ["controls","envelopes"]) {
+    if (!Array.isArray(incoming[key]) || (incoming[key].length &&
+        JSON.stringify(incoming[key]) !== JSON.stringify(base[key]))) return;
+  }
+  const combined = {...base,kind:"delta"};
+  for (const key of ["operations","payloads"]) {
+    const rows = incoming[key];
+    if (!Array.isArray(rows) || !rows.length || rows.length > 32 ||
+        new Set(rows.map(r=>r?.id)).size !== rows.length) return;
+    combined[key] = base[key].slice();
+    for (const row of rows) {
+      if (typeof row?.id !== "string") return;
+      const prior = base[key].find(r=>r.id===row.id);
+      if (!prior) combined[key].push(row);
+      else if (JSON.stringify(row)!==JSON.stringify(prior)) return;
+    }
+  }
+  return combined;
+}
+
 export function sharedNotes(documents, peer, recipient, authorized, open, write, notify, signer) {
   const assemble = snapshots(recipient, {cloud:true});
   const notes = new Map();
@@ -36,9 +60,20 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
   }
 
   async function receive(wire) {
-    const frame = assemble(wire);
+    let frame = assemble(wire);
     if (!frame || !["invite","snapshot","delta"].includes(frame.kind)) return false;
-    const note = await read(frame);
+    let note = await read(frame);
+    const cached = documents.find(d=>d.id===frame.root?.did);
+    const current = notes.get(cached?.id);
+    let joined = false;
+    if (current && cached.frame && (!note || (!covers(note,current) && !covers(current,note)))) {
+      const union = joinDelta(cached.frame,frame);
+      if (union) {
+        frame = union;
+        note = await read(frame);
+        joined = true;
+      }
+    }
     if (!note) return false;
     const index = documents.findIndex(d => d.id === note.id);
     const previous = documents[index];
@@ -75,6 +110,12 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     next[index < 0 ? next.length : index] = note.revoked ?
       {id:note.id,revoked:true,root:note.root,count:note.log.length,last:note.log.at(-1)} :
       {id:note.id,frame,...(pending ? {pending:true} : {})};
+    if (joined && previous.out && !note.revoked) {
+      Object.assign(next[index], {
+        out:previous.out, outDocument:previous.outDocument,
+        outLength:previous.outLength ?? previous.frame.operations.length,
+      });
+    }
     if (encoder.encode(JSON.stringify(next)).length > 48000) return false;
     documents.splice(0,documents.length,...next);
     if (note.revoked) notes.delete(note.id);
@@ -100,6 +141,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     if(!held) return false;
     delete held.out;
     delete held.outDocument;
+    delete held.outLength;
     show();
     return true;
   }
@@ -129,7 +171,11 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
       if(!doc?.length || doc.length>16384) return false;
       outDocument=btoa(String.fromCharCode(...doc));
     }
-    const wires=groupFrames({...frame,editorDocument:outDocument},peer,true);
+    const transfer=held.outLength ? {...frame,
+      operations:frame.operations.slice(0,held.outLength),
+      payloads:frame.payloads.slice(0,held.outLength),
+    } : frame;
+    const wires=groupFrames({...transfer,editorDocument:outDocument},peer,true);
     const out=wires.length===1 ? wires[0].fid : "doca:"+JSON.parse(wires[0].b).tid;
     if(held.out && held.out!==out) return false;
     const next=documents.map(d=>d===held ? {...d,frame,out,outDocument} : d);

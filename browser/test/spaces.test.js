@@ -201,3 +201,41 @@ test("only an editor can append and retry reuses the saved encrypted delta",asyn
   assert.equal(events.at(-1),"chat:documents:[]");
   assert.equal(await restored.appendNote(JSON.stringify({id:gid,retry:true})),false);
 });
+
+test("concurrent owner delta preserves exact pending editor transfer across reopen",async t=>{
+  const {sharedNotes}=await import("../src/notes.js");
+  const docs=[],acks=[],events=[];
+  const dialog=saved=>sharedNotes(saved,owner,me,null,null,w=>acks.push(w),e=>events.push(e),
+    {canWrite:true,document:()=>new Uint8Array([42])});
+  const rows=ids=>ids.map(id=>({id}));
+  const frame=ids=>({v:2,kind:"delta",root:{did:gid},controls:[1],operations:rows(ids),
+    envelopes:[1],payloads:rows(ids)});
+  globalThis.xveilCloud=async data=>{
+    const {frame:f,draft}=JSON.parse(data);
+    if(draft) return JSON.stringify({delta:frame(["base","mine"])});
+    const ops=f.operations.map(r=>r.id);
+    if(!ops.includes("base") || ops.includes("bad")) return "";
+    return JSON.stringify({id:gid,root:"root",log:["grant"],ops,text:ops.join(" "),editable:true});
+  };
+  t.after(()=>delete globalThis.xveilCloud);
+  const wire=f=>groupFrames(f,me,true)[0];
+  const editor=dialog(docs);
+  await editor.receive(wire({...frame(["base"]),kind:"invite"}));
+  const sent=await editor.append(JSON.stringify({id:gid,body:"edit"}));
+  assert.ok(sent);
+  assert.ok(await editor.receive(wire(frame(["base","other"]))));
+  assert.ok(await editor.receive(wire({...frame(["later"]),controls:[],envelopes:[]})));
+  assert.equal(await editor.receive(wire(frame(["bad"]))),false);
+  assert.equal(await editor.receive(wire({...frame(["extra"]),operations:[{id:"mine",changed:true}]})),false);
+  assert.equal(await editor.receive(wire({...frame(["extra"]),controls:[2]})),false);
+  assert.equal(await editor.receive(wire({...frame(["extra"]),envelopes:[2]})),false);
+  assert.equal(await editor.receive(wire(frame(["extra","extra"]))),false);
+  assert.equal(await editor.receive(wire({...frame(["extra"]),unknown:true})),false);
+  assert.equal(acks.length,3);
+  const restored=dialog(structuredClone(docs));
+  await restored.present();
+  assert.match(events.at(-1),/base mine other later/);
+  assert.deepEqual(await restored.append(JSON.stringify({id:gid,retry:true})),sent);
+  assert.ok(restored.confirm(docs[0].out));
+  assert.doesNotMatch(events.at(-1),/waiting/);
+});
