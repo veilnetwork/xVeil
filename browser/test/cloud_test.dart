@@ -30,6 +30,8 @@ void main() {
       },
     ];
     String? requested;
+    String? upload;
+    String? folder;
     Future<void> render() async {
       await tester.pumpWidget(
         MaterialApp(
@@ -39,6 +41,8 @@ void main() {
                 PersonalCloud(
                   rows: rows,
                   downloading: null,
+                  upload: (parent, old) => upload = '$parent/${old?['id']}',
+                  createFolder: (parent, name) => folder = '$parent/$name',
                   download: (id, cid) => requested = '$id/$cid',
                 ),
               ],
@@ -59,6 +63,17 @@ void main() {
       find.textContaining('Нет подтверждённого источника'),
       findsOneWidget,
     );
+    await tester.tap(find.text('Загрузить файл'));
+    expect(upload, 'b/null');
+    await tester.tap(find.text('Заменить файл').first);
+    expect(upload, 'b/item');
+    await tester.tap(find.text('Новая папка'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Договоры');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Создать'));
+    await tester.pumpAndSettle();
+    expect(folder, 'b/Договоры');
     expect(requested, isNull);
     await tester.tap(find.byIcon(Icons.download));
     expect(requested, 'item/${'1' * 64}');

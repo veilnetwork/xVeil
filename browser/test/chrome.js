@@ -844,6 +844,42 @@ try {
       return counts.includes("mirror-queue:1") && counts.at(-1)==="mirror-queue:0";
     },null,{timeout:30000});
     console.log("PASS linked mirror queue drained after reload");
+    await sibling.evaluate(id=>globalThis.sendVeil(id,"cloudWrite",
+      JSON.stringify({parent:"root-folder",name:"Из браузера",folder:true})),target);
+    await expectEvent(sibling,"cloud-write:saved");
+    const folder=await sibling.evaluate(()=>JSON.parse(globalThis.events.filter(e=>e.startsWith("cloud:")).at(-1).slice(6))
+      .find(r=>r.type==="folder" && r.name==="Из браузера").id);
+    const upload=Buffer.from(Array.from({length:17313},(_,i)=>i%219));
+    await sibling.evaluate(([id,data,parent])=>globalThis.sendVeil(id,"cloudWrite",
+      JSON.stringify({parent,name:"browser-cloud.bin",data})),[target,upload.toString("base64"),folder]);
+    await sibling.waitForFunction(()=>globalThis.events.filter(e=>e==="cloud-write:saved").length===2);
+    await sibling.waitForFunction(()=>globalThis.events.filter(e=>e.startsWith("mirror-queue:")).at(-1)==="mirror-queue:0",null,{timeout:30000});
+    await sibling.reload();
+    await sibling.waitForSelector("flutter-view",{state:"attached"});
+    await loginSibling();
+    await sibling.waitForFunction(parent=>globalThis.events.some(e=>e.startsWith("cloud:") &&
+      JSON.parse(e.slice(6)).some(r=>r.name==="browser-cloud.bin" && r.parent===parent)),folder,{timeout:20000});
+    const savedCloud=sibling.waitForEvent("download",{timeout:15000});
+    await sibling.evaluate(()=>{
+      const row=JSON.parse(globalThis.events.filter(e=>e.startsWith("cloud:")).at(-1).slice(6))
+        .find(r=>r.name==="browser-cloud.bin");
+      globalThis.sendVeil("cloud:"+row.id,"mirrorFile",row.cid);
+    });
+    assert.deepEqual(readFileSync(await (await savedCloud).path()),upload);
+    writeFileSync(process.env.PAIR_ID+".cloudReady","ok");
+    const stored=process.env.PAIR_ID+".cloudStored";
+    for(let i=0;i<400 && !existsSync(stored);i++) await sibling.waitForTimeout(100);
+    assert.ok(existsSync(stored),"missing browser cloud upload");
+    console.log("PASS native fetch of encrypted browser cloud file after reload");
+    await sibling.evaluate(([id,data])=>{
+      const row=JSON.parse(globalThis.events.filter(e=>e.startsWith("cloud:")).at(-1).slice(6))
+        .find(r=>r.name==="browser-cloud.bin");
+      globalThis.sendVeil(id,"cloudWrite",JSON.stringify({name:row.name,parent:row.parent,replace:row,data}));
+    },[target,Buffer.alloc(129,17).toString("base64")]);
+    await expectEvent(sibling,"cloud-write:saved");
+    await sibling.waitForFunction(()=>globalThis.events.filter(e=>e.startsWith("mirror-queue:")).at(-1)==="mirror-queue:0",null,{timeout:30000});
+    await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
+    await expectEvent(sibling,"chat:ready");
     const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId],
       {cwd:new URL("../",import.meta.url),encoding:"utf8"}),"base64");
     const picker=sibling.waitForEvent("filechooser");

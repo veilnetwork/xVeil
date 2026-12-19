@@ -330,3 +330,24 @@ fn fresh_certificate_requires_a_new_check_at_actual_activation() {
     cert.valid_from_unix = NOW + 60;
     assert_eq!(check(&cert, NOW), Some("certificate"));
 }
+
+#[test]
+fn cloud_row_only_accepts_canonical_file_and_folder_updates() {
+    let author = "1".repeat(64);
+    let gid = "2".repeat(64);
+    let cid = "3".repeat(64);
+    let frame = |kind: &str, p: &str, att: &str| {
+        let body = serde_json::to_string(&format!(r#"{{"v":1,"k":"{kind}","id":"item","ts":123,"p":{p}}}"#)).unwrap();
+        format!(r#"{{"gid":"{gid}","author":"{author}","seq":0,"prev":"","body":{body},"pv":1,"ts":123{att}}}"#)
+    };
+    let att = format!(r#","att":{{"k":"cloud","d":"AA==","w":1,"h":1,"cid":"{cid}"}}"#);
+    let p = format!(r#"{{"type":"file","name":"a.bin","cid":"{cid}","size":12,"created":123,"rev":1,"folder":"dir"}}"#);
+    let accepts = |s: String| cloud_row(s.as_bytes(), &author).is_some();
+    assert!(accepts(frame("cloudEntry", &p, &att)));
+    assert!(accepts(frame("cloudFolder", r#"{"name":"dir","created":123,"rev":1}"#, "")));
+    assert!(!accepts(frame("cloudEntry", &p, "")));
+    assert!(!accepts(frame("cloudEntry", &p, &att.replace(&cid, &gid))));
+    assert!(!accepts(frame("cloudEntry", &p.replace("a.bin", "../a.bin"), &att)));
+    assert!(!accepts(frame("cloudEntry", r#"{"del":true,"rev":2}"#, "")));
+    assert!(!accepts(frame("msgMirror", &p, &att)));
+}

@@ -13,7 +13,8 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
   const recent=new Set();
   function authorized(request) {
     return !closed && request && performance.now()<request.until &&
-      view.canServe(request.sender) && holder.active(request.key);
+      view.canServe(request.sender) && holder.active(request.key) &&
+      (!request.cloud || !!view.localFile(request.cid));
   }
   function consider(sender,frame) {
     if (!holder || ask || offer?.transfer.active() || !view.canServe(sender)) return;
@@ -41,6 +42,7 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
     const {sender,cid}=request;
     const file=await holder.readMirroredFile(sender,cid);
     if (!file || !authorized(request)) return;
+    request.cloud=file.cloud;
     const m=manifest(file.name,file.bytes,file.mid,file.mts);
     if (m?.id!==cid) return;
     const send=frame=>authorized(request) && write(hexToBytes(sender),frame);

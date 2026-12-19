@@ -140,6 +140,7 @@ JSString _readHistory(
     if (rows.length > 4096) return ''.toJS;
     final accepted = <String, Map<String, dynamic>>{};
     final cloud = <DeviceSyncEvent>[];
+    var deferredCloud = false;
     final holders = <(String, String, int), String>{};
     final chats = <String, List<DeviceSyncEvent>>{};
     final files = Map<DeviceSyncEvent, String>.identity();
@@ -159,11 +160,13 @@ JSString _readHistory(
       }
       final writer = blake3Hash(row.authorPubKey);
       final writerId = hexOfBytes(writer);
-      if (writerId == hexOfBytes(device.toDart)) continue;
+      final self = writerId == hexOfBytes(device.toDart);
+      if (self && row.author.hex != own) continue;
       if ((row.author.hex != own && row.author.hex != writerId) ||
           !members.contains(row.author.hex) ||
-          !(active.callAsFunction(null, row.authorPubKey.toJS) as JSBoolean)
-              .toDart ||
+          (!self &&
+              !(active.callAsFunction(null, row.authorPubKey.toJS) as JSBoolean)
+                  .toDart) ||
           !verify(
             'ed25519'.toJS,
             writer.toJS,
@@ -177,6 +180,7 @@ JSString _readHistory(
       if (event == null) continue;
       final item = CloudItem.fromEvent(event);
       final isCloud = item != null || CloudFolder.fromEvent(event) != null;
+      if (self && !isCloud) continue;
       if (!isCloud &&
           !const {
             DeviceSyncKind.msgMirror,
@@ -199,6 +203,8 @@ JSString _readHistory(
               row.attachment?.contentId == item.contentId) {
             holders[(item.id, item.contentId!, item.revision)] = writerId;
           }
+        } else {
+          deferredCloud = true;
         }
         continue;
       }
@@ -256,6 +262,7 @@ JSString _readHistory(
     return jsonEncode({
       'rows': accepted.values.toList(),
       'cloud': _cloudIndex(cloud, holders),
+      'deferredCloud': deferredCloud,
       'chats': display,
       'pv': status['pv'],
       'members': status['members'],
@@ -293,6 +300,8 @@ List<Map<String, dynamic>> _cloudIndex(
             'parent': nearestLiveCloudFolder(folders, item.folderId),
             'size': item.size,
             'revision': item.revision,
+            'created': item.createdAtMs,
+            'modified': item.modifiedAtMs,
             'cid': item.contentId,
             'source': holders[(item.id, item.contentId!, item.revision)],
             'conflict': (heads[item.id]?.length ?? 0) > 1,

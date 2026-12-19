@@ -6,10 +6,14 @@ class PersonalCloud extends StatefulWidget {
     required this.rows,
     required this.downloading,
     required this.download,
+    this.upload,
+    this.createFolder,
   });
 
   final List<Map<String, dynamic>> rows;
   final String? downloading;
+  final void Function(String?, Map<String, dynamic>?)? upload;
+  final void Function(String?, String)? createFolder;
   final void Function(String id, String cid) download;
 
   @override
@@ -35,6 +39,40 @@ class _PersonalCloudState extends State<PersonalCloud> {
     }
   }
 
+  Future<void> addFolder() async {
+    final parent = folder;
+    var name = '';
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (context, redraw) => AlertDialog(
+          title: const Text('Новая папка'),
+          content: TextField(
+            autofocus: true,
+            maxLength: 180,
+            decoration: const InputDecoration(labelText: 'Название'),
+            onChanged: (value) => redraw(() => name = value.trim()),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: name.isEmpty || RegExp(r'[/\:]').hasMatch(name)
+                  ? null
+                  : () => Navigator.pop(ctx, name),
+              child: const Text('Создать'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (mounted && chosen != null && folder == parent) {
+      widget.createFolder?.call(parent, chosen);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final parent = widget.rows
@@ -52,7 +90,7 @@ class _PersonalCloudState extends State<PersonalCloud> {
       leading: const Icon(Icons.cloud_outlined),
       title: const Text('Личное облако'),
       subtitle: const Text(
-        'Только для чтения. Файлы скачиваются с другого устройства по запросу.',
+        'До 16 МиБ на файл. Для передачи держите оба устройства в сети.',
       ),
       children: [
         if (parent != null)
@@ -62,6 +100,22 @@ class _PersonalCloudState extends State<PersonalCloud> {
             subtitle: const Text('На уровень выше'),
             onTap: () => open(parent['parent']),
           ),
+        Wrap(
+          children: [
+            if (widget.upload != null)
+              TextButton.icon(
+                icon: const Icon(Icons.upload_file),
+                label: const Text('Загрузить файл'),
+                onPressed: () => widget.upload!(folder, null),
+              ),
+            if (widget.createFolder != null)
+              TextButton.icon(
+                icon: const Icon(Icons.create_new_folder_outlined),
+                label: const Text('Новая папка'),
+                onPressed: addFolder,
+              ),
+          ],
+        ),
         if (children.isEmpty) const ListTile(title: Text('Папка пуста')),
         for (final row in children.take(limit))
           if (row['type'] == 'folder')
@@ -100,13 +154,27 @@ class _PersonalCloudState extends State<PersonalCloud> {
         _ => Icons.insert_drive_file_outlined,
       }),
       title: Text(row['name']),
-      subtitle: Text(
-        [
-          if (row['conflict'] == true)
-            'Параллельная версия №${row['revision']} · ${cid.substring(0, 8)}',
-          if (size > 0) size < 1024 ? '$size Б' : '${(size / 1024).ceil()} КиБ',
-          ?reason,
-        ].join(' · '),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            [
+              if (row['conflict'] == true)
+                'Параллельная версия №${row['revision']} · ${cid.substring(0, 8)}',
+              if (size > 0)
+                size < 1024 ? '$size Б' : '${(size / 1024).ceil()} КиБ',
+              ?reason,
+            ].join(' · '),
+          ),
+          if (widget.upload != null && row['type'] == 'file')
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => widget.upload!(folder, row),
+                child: const Text('Заменить файл'),
+              ),
+            ),
+        ],
       ),
       trailing: reason != null
           ? null
@@ -118,7 +186,7 @@ class _PersonalCloudState extends State<PersonalCloud> {
               ),
             )
           : IconButton(
-              tooltip: 'Скачать с другого устройства',
+              tooltip: 'Скачать файл',
               icon: const Icon(Icons.download),
               onPressed: widget.downloading == null
                   ? () => widget.download(row['id'], cid)

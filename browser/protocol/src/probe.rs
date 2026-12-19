@@ -38,6 +38,57 @@ use zeroize::Zeroizing;
 fn invalid() -> JsError {
     JsError::new("Invalid OVL1 handshake")
 }
+// A linked upload may publish a file reference or create a folder, never
+// a deletion, permission change, arbitrary group post or device command.
+fn cloud_row(data: &[u8], author: &str) -> Option<()> {
+    if data.len() > 4096 { return None; }
+    let row: serde_json::Value = serde_json::from_slice(data).ok()?;
+    let gid = row["gid"].as_str()?;
+    blake3::Hash::from_hex(gid).ok()?;
+    let seq = row["seq"].as_u64()?;
+    let pv = row["pv"].as_u64()?;
+    let ts = row["ts"].as_u64()?;
+    let event: serde_json::Value = serde_json::from_str(row["body"].as_str()?).ok()?;
+    let key = |id: &str| !id.is_empty() && id.len() <= 128 &&
+        id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+    let id = event["id"].as_str()?;
+    let kind = event["k"].as_str()?;
+    let p = &event["p"];
+    let name = p["name"].as_str()?;
+    let created = p["created"].as_u64()?;
+    let rev = p["rev"].as_u64()?;
+    if !key(id) || name.trim().is_empty() || name.len() > 720 ||
+        name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':')) ||
+        created == 0 || ts < created || rev == 0 { return None; }
+    let name = serde_json::to_string(name).ok()?;
+    let parent = match p.get(if kind == "cloudFolder" { "parent" } else { "folder" }) {
+        None => String::new(),
+        Some(v) => {
+            let folder = v.as_str()?;
+            if !key(folder) || folder == id { return None; }
+            let field = if kind == "cloudFolder" { "parent" } else { "folder" };
+            format!(r#","{field}":"{folder}""#)
+        }
+    };
+    let (payload, att) = match kind {
+        "cloudFolder" if rev == 1 && created == ts => (
+            format!(r#"{{"name":{name},"created":{created},"rev":1{parent}}}"#), String::new()),
+        "cloudEntry" => {
+            let size = p["size"].as_u64()?;
+            let cid = p["cid"].as_str()?;
+            if !(1..=16_777_216).contains(&size) ||
+                blake3::Hash::from_hex(cid).ok()?.to_hex().as_str() != cid { return None; }
+            (format!(r#"{{"type":"file","name":{name},"cid":"{cid}","size":{size},"created":{created},"rev":{rev}{parent}}}"#),
+             format!(r#","att":{{"k":"cloud","d":"AA==","w":1,"h":1,"cid":"{cid}"}}"#))
+        }
+        _ => return None,
+    };
+    let event = format!(r#"{{"v":1,"k":"{kind}","id":"{id}","ts":{ts},"p":{payload}}}"#);
+    let body = serde_json::to_string(&event).ok()?;
+    let canonical = format!(r#"{{"gid":"{gid}","author":"{author}","seq":{seq},"prev":"","body":{body},"pv":{pv},"ts":{ts}{att}}}"#);
+    (data == canonical.as_bytes()).then_some(())
+}
+
 #[wasm_bindgen]
 pub struct Probe {
     pin: [u8; 32],
@@ -810,6 +861,13 @@ impl Probe {
                 device.try_into().map_err(|_| invalid())?, data, now, self.pin)
             .ok_or_else(invalid)?;
         self.delivery_frames(body)
+    }
+
+    pub fn sign_device_cloud(&mut self, data: &[u8], now: u64) -> Option<Vec<u8>> {
+        if !self.select_siblings(now) { return None; }
+        let author = blake3::Hash::from(self.delegation.as_ref()?.proof.node_id).to_hex();
+        cloud_row(data, author.as_str())?;
+        Some(self.signer.sign(data).to_bytes().to_vec())
     }
 
     // Only sign a delivered device journal mirror. In particular a browser cannot

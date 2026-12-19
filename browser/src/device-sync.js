@@ -43,11 +43,77 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
     retryAt.set(id,{delay,until:now+delay});
   }
   const base64 = bytes => btoa(String.fromCharCode(...bytes));
+  function enqueue(row,pk,sign,file,cloud=false) {
+    const sig = sign(encode.encode(JSON.stringify(row)));
+    if (!sig) return;
+    const signed = {...row,sig:base64(sig),apk:base64(pk)};
+    const copy=transfer(signed);
+    const queue={...current.outbox,[copy.id]:signed};
+    const updated = {...current,next:row.seq+1,outbox:queue};
+    let checked;
+    if (cloud) {
+      updated.g=[...current.g,signed];
+      checked=verify(updated);
+      if (!checked?.cloud?.some(r=>r.id===cloud.id && (file ?
+          r.cid===file.id && r.source===local : r.type==="folder"))) return;
+      if (file) updated.slots={...current.slots,[file.id]:current.slots?.[file.id] ?? crypto.randomUUID()};
+    }
+    if (encode.encode(JSON.stringify(queue)).length > 131072 ||
+        encode.encode(JSON.stringify(updated)).length > 1048576) return;
+    current = updated;
+    if (checked) policy=checked;
+    defer(copy.id,performance.now());
+    return {...copy,cid:file?.id};
+  }
+  function localFile(cid) {
+    if (!authorized() || !current.slots?.[cid]) return;
+    const item=policy.cloud.find(r=>r.cid===cid && r.source===local);
+    if (item) return {...item,slot:current.slots[cid]};
+  }
   return {
     snapshot: () => JSON.stringify(current),
     pending: () => Object.keys(current.outbox ?? {}).length,
     peers: () => Object.keys(chats),
+    writable: authorized,
     cloud: () => policy?.cloud ?? [],
+    localFile,
+    pruneFiles(remove) {
+      // A stale device document or clock can temporarily hide otherwise live
+      // rows. Never interpret a failed verification as a signed withdrawal.
+      if (!policy?.removed && (!authorized() || policy.deferredCloud)) return;
+      for (const [cid,slot] of Object.entries(current.slots ?? {})) {
+        if (localFile(cid)) continue;
+        remove(slot);
+        delete current.slots[cid];
+      }
+    },
+    publish({parent,name,bytes,replace},pk,sign) {
+      if (!authorized() || Object.keys(current.outbox ?? {}).length>=64 ||
+          typeof name!=="string" || !name.trim() || name.length>180 ||
+          (parent!=null && !policy.cloud.some(r=>r.type==="folder" && r.id===parent))) return;
+      const seq = current.next ?? 0;
+      if (!Number.isSafeInteger(seq) || seq<0 || seq>=2147483647) return;
+      const old=replace && policy.cloud.find(r=>r.type==="file" && r.id===replace.id &&
+        r.cid===replace.cid && r.parent===parent && r.revision===replace.revision);
+      if (replace!=null && (!old || !bytes)) return;
+      const id=old?.id ?? crypto.randomUUID();
+      const ts=Date.now();
+      if (old && old.modified>=ts) return;
+      const file=bytes && manifest(name,bytes,id,ts);
+      if (bytes && (!validate(file) || old?.cid===file.id)) return;
+      if (file) {
+        const sizes=new Map(policy.cloud.filter(r=>r!==old && r.source===local).map(r=>[r.cid,r.size]));
+        sizes.set(file.id,file.size);
+        if ([...sizes.values()].reduce((a,b)=>a+b,0)>64*1024*1024) return;
+      }
+      const p=file ? {type:"file",name,cid:file.id,size:file.size,created:old?.created??ts,
+          rev:(old?.revision??0)+1,...(parent?{folder:parent}:{})}
+        : {name,created:ts,rev:1,...(parent?{parent}:{})};
+      const body=JSON.stringify({v:1,k:file?"cloudEntry":"cloudFolder",id,ts,p});
+      const row={gid,author:identity,seq,prev:"",body,pv:policy.pv,ts};
+      if(file) row.att={k:"cloud",d:"AA==",w:1,h:1,cid:file.id};
+      return enqueue(row,pk,sign,file,{id});
+    },
     messages: peer => typeof peer==="string" && peer.startsWith("cloud:")
       ? (policy?.cloud ?? []).filter(r=>r.id===peer.slice(6) && r.source && r.cid)
       : Object.hasOwn(chats,peer) ? chats[peer] : [],
@@ -85,17 +151,7 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
           ...(file ? {cid:file.id,fname:file.name,fsize:file.size} : {})}});
       const row = {gid,author:identity,seq,prev:"",body,pv:policy.pv,ts:line.s};
       if (file) row.att={k:"file",d:"AA==",w:1,h:1,cid:file.id};
-      const sig = sign(encode.encode(JSON.stringify(row)));
-      if (!sig) return;
-      const signed = {...row,sig:base64(sig),apk:base64(pk)};
-      const copy=transfer(signed);
-      const queue={...current.outbox,[copy.id]:signed};
-      const updated = {...current,next:seq+1,outbox:queue};
-      if (encode.encode(JSON.stringify(queue)).length > 131072 ||
-          encode.encode(JSON.stringify(updated)).length > 1048576) return;
-      current = updated;
-      defer(copy.id,performance.now());
-      return {...copy,cid:file?.id};
+      return enqueue(row,pk,sign,file);
     },
     receive(packet,stageReceipt) {
       if (packet.length <= 32 || packet.length > 6176) return false;
@@ -138,6 +194,7 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
         if (!checked?.removed) return false;
       }
       const updated = {m:next.m,c:next.c,g:checked.rows,next:current.next};
+      if (current.slots) updated.slots=current.slots;
       if (current.outbox && !checked.removed) updated.outbox=current.outbox;
       if (encode.encode(JSON.stringify(updated)).length>1048576) return false;
       policy = checked;

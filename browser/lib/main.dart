@@ -106,6 +106,7 @@ class _ConnectionState extends State<Connection> {
   String? selected;
   int queuedMirrors = 0;
   String? mirrorDownload;
+  bool cloudReady = false, cloudSaving = false;
   final cloud = <Map<String, dynamic>>[];
   final mirrors = <String, List<dynamic>>{};
   final archived = <Map<String, dynamic>>[];
@@ -316,6 +317,65 @@ class _ConnectionState extends State<Connection> {
     sendVeil(peer.toJS, 'archive'.toJS, result.toJS);
   }
 
+  Future<void> upload(String? parent, Map<String, dynamic>? replace) async {
+    final owner = myId;
+    if (owner == null || !cloudReady || cloudSaving) return;
+    try {
+      final result = (await pickVeilFile().toDart).toDart;
+      if (!mounted || owner != myId || !cloudReady || result.isEmpty) return;
+      if (result != 'size') {
+        final file = jsonDecode(result);
+        if (replace != null) {
+          final confirmed = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Заменить файл?'),
+              content: Text(
+                'Содержимое «${replace['name']}» будет заменено файлом «${file['name']}». Изменение передастся на другое устройство.',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Отмена'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Заменить'),
+                ),
+              ],
+            ),
+          );
+          if (confirmed != true || !mounted || owner != myId) return;
+        }
+        publishCloud({
+          'parent': parent,
+          'data': file['data'],
+          'name': replace?['name'] ?? file['name'],
+          if (replace != null)
+            'replace': {
+              'id': replace['id'],
+              'cid': replace['cid'],
+              'revision': replace['revision'],
+            },
+        });
+        return;
+      }
+    } catch (_) {
+      if (!mounted) return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Выберите доступный файл от 1 байта до 16 МиБ.'),
+      ),
+    );
+  }
+
+  void publishCloud(Map<String, dynamic> request) {
+    if (!mounted || !cloudReady || cloudSaving || myId == null) return;
+    setState(() => cloudSaving = true);
+    sendVeil(myId!.toJS, 'cloudWrite'.toJS, jsonEncode(request).toJS);
+  }
+
   Future<void> attach() async {
     final target = selected;
     if (target == null) return;
@@ -355,6 +415,7 @@ class _ConnectionState extends State<Connection> {
     peers.clear();
     mirrors.clear();
     cloud.clear();
+    cloudReady = cloudSaving = false;
     queuedMirrors = 0;
     mirrorDownload = null;
     unread.clear();
@@ -438,6 +499,24 @@ class _ConnectionState extends State<Connection> {
         if (state.startsWith('mirror-queue:')) {
           if (signedIn && linked) {
             queuedMirrors = int.tryParse(state.substring(13)) ?? 0;
+          }
+          return;
+        }
+        if (state.startsWith('cloud-write:')) {
+          if (!signedIn || !linked) return;
+          if (state == 'cloud-write:ready' || state == 'cloud-write:locked') {
+            cloudReady = state == 'cloud-write:ready';
+          } else {
+            cloudSaving = false;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  state == 'cloud-write:saved'
+                      ? 'Сохранено в браузере. Оставьте вкладку открытой для синхронизации.'
+                      : 'Не удалось сохранить. Проверьте подключение и актуальность файла или папки.',
+                ),
+              ),
+            );
           }
           return;
         }
@@ -579,6 +658,7 @@ class _ConnectionState extends State<Connection> {
           pending.clear();
           mirrors.clear();
           cloud.clear();
+          cloudReady = cloudSaving = false;
           queuedMirrors = 0;
           mirrorDownload = null;
         } else if (state != 'published' && state != 'unconfirmed') {
@@ -836,9 +916,18 @@ class _ConnectionState extends State<Connection> {
                         'Браузер повторит отправку автоматически.',
                       ),
                     ),
-                  if (linked && cloud.isNotEmpty)
+                  if (linked && (cloudReady || cloud.isNotEmpty))
                     PersonalCloud(
+                      key: ValueKey(myId),
                       rows: cloud,
+                      upload: cloudReady && !cloudSaving ? upload : null,
+                      createFolder: cloudReady && !cloudSaving
+                          ? (parent, name) => publishCloud({
+                              'folder': true,
+                              'parent': parent,
+                              'name': name,
+                            })
+                          : null,
                       downloading: mirrorDownload,
                       download: (id, cid) {
                         setState(() => mirrorDownload = cid);

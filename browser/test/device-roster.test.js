@@ -8,11 +8,14 @@ import { readFileSync } from "node:fs";
 import init, {verify_device_authority} from "../web/protocol/veil.js";
 import { compile } from "../build/web/protocol/space.mjs";
 
-test("device group is bound to the pairing manifest and signed roster", async () => {
+test.before(async()=>{
   await init({module_or_path:readFileSync("web/protocol/veil_bg.wasm")});
   globalThis.xveilVerifyDeviceAuthority = verify_device_authority;
   const app = await compile(readFileSync("build/web/protocol/space.wasm"));
   (await app.instantiate({})).invokeMain();
+});
+
+test("device group is bound to the pairing manifest and signed roster", async () => {
   const {m,c,g,file,missing,mismatch,cloud} = JSON.parse(execFileSync("dart",["tool/mint_read_bundle.dart","devices"]));
   const pin = Buffer.concat([Buffer.from(m.gid,"hex"),
     createHash("sha256").update(JSON.stringify(m)).digest(), Buffer.alloc(32)]);
@@ -186,4 +189,46 @@ test("device group is bound to the pairing manifest and signed roster", async ()
   const removed=open(JSON.parse(view.snapshot()));
   assert.equal(send(removed,[g[0]]),false);
   assert.deepEqual(removed.messages(peer),[]);
+});
+
+test("linked cloud writes survive lost receipts, reject stale replacements and retire obsolete blobs",async()=>{
+  const {ed25519}=await import("@noble/curves/ed25519.js");
+  const {blake3}=await import("@noble/hashes/blake3.js");
+  const seed=new Uint8Array(32).fill(13);
+  const pk=ed25519.getPublicKey(seed);
+  const local=Buffer.from(blake3(pk)).toString("hex");
+  const sign=body=>ed25519.sign(body,seed);
+  const {m,c}=JSON.parse(execFileSync("dart",["tool/mint_read_bundle.dart","devices",local]));
+  const pin=Buffer.concat([Buffer.from(m.gid,"hex"),
+    createHash("sha256").update(JSON.stringify(m)).digest(),Buffer.alloc(32,8)]);
+  const open=saved=>deviceHistory(Uint8Array.from(pin),local,"04".repeat(32),()=>false,saved);
+  const desk=open({m,c:c.slice(0,2),g:[]});
+  assert.ok(desk.publish({name:"Documents"},pk,sign));
+  const parent=desk.cloud()[0].id;
+  const file={parent,name:"a.txt",bytes:new Uint8Array([5,6])};
+  assert.equal(desk.publish({...file,parent:"missing"},pk,sign),undefined);
+  assert.equal(desk.publish(file,pk,()=>new Uint8Array(64)),undefined);
+  const first=desk.publish(file,pk,sign);
+  const restored=open(JSON.parse(desk.snapshot()));
+  const old=restored.localFile(first.cid);
+  assert.equal(old.parent,parent);
+  assert.equal(restored.pending(),2);
+  assert.deepEqual(restored.retries(0).find(r=>r.id===first.id).packets,first.packets);
+  const replacement={...file,replace:old,bytes:new Uint8Array([9])};
+  const next=restored.publish(replacement,pk,sign);
+  assert.equal(restored.localFile(next.cid).revision,2);
+  assert.equal(restored.localFile(next.cid).id,old.id);
+  assert.equal(restored.publish(replacement,pk,sign),undefined);
+  assert.equal(restored.localFile(first.cid),undefined);
+  const retired=[];
+  restored.pruneFiles(id=>retired.push(id));
+  assert.deepEqual(retired,[old.slot]);
+  const invalid=open({...JSON.parse(restored.snapshot()),c:[]});
+  invalid.pruneFiles(()=>assert.fail("invalid roster must not erase a file"));
+  const removed=open({...JSON.parse(restored.snapshot()),c});
+  const purge=[];
+  removed.pruneFiles(slot=>purge.push(slot));
+  assert.deepEqual(purge,[restored.localFile(next.cid).slot]);
+  assert.equal(removed.publish(file,pk,sign),undefined);
+  assert.equal(removed.localFile(next.cid),undefined);
 });

@@ -1506,7 +1506,56 @@ void main() {
         () async =>
             !await pendingDelta(historyWire, deviceGid, storage, device.nodeId),
       );
+      final newFolder = groups.deviceIncoming
+          .map((row) => DeviceSyncEvent.fromBody(row.body))
+          .firstWhere(
+            (e) =>
+                e?.kind == DeviceSyncKind.cloudFolder &&
+                e?.payload['name'] == 'Из браузера',
+          );
+      final uploaded = groups.deviceIncoming
+          .map((row) => DeviceSyncEvent.fromBody(row.body))
+          .firstWhere(
+            (e) =>
+                e?.kind == DeviceSyncKind.cloudEntry &&
+                e?.payload['name'] == 'browser-cloud.bin',
+          );
       await File('${target.path}.returnedFile').writeAsString('ok');
+      final entry = (await uploaded.timeout(const Duration(seconds: 45)))!;
+      final folder = (await newFolder.timeout(const Duration(seconds: 15)))!;
+      expect(folder.payload['parent'], 'root-folder');
+      expect(entry.payload['folder'], folder.key);
+      expect(entry.payload['size'], 17313);
+      final uploadId = entry.payload['cid'] as String;
+      await until(
+        'linked cloud reopened',
+        () => File('${target.path}.cloudReady').exists(),
+      );
+      expect(
+        await groups.fetchGroupContent(deviceGid, uploadId, device.nodeId),
+        isTrue,
+      );
+      await until('cloud upload fetched', () => storage.hasFile(uploadId));
+      expect(
+        await storage.loadFile(uploadId),
+        orderedEquals(List.generate(17313, (i) => i % 219)),
+      );
+      final replacement = groups.deviceIncoming
+          .map((row) => DeviceSyncEvent.fromBody(row.body))
+          .firstWhere(
+            (e) =>
+                e?.kind == DeviceSyncKind.cloudEntry &&
+                e?.key == entry.key &&
+                e?.payload['rev'] == 2,
+          );
+      await File('${target.path}.cloudStored').writeAsString('ok');
+      final revised = (await replacement.timeout(const Duration(seconds: 30)))!;
+      expect(revised.payload['folder'], folder.key);
+      expect(revised.payload['created'], entry.payload['created']);
+      expect(revised.payload['size'], 129);
+      expect(revised.payload['cid'], isNot(uploadId));
+      stdout.writeln('PASS browser cloud replacement');
+
       await until(
         'browser certificate published',
         () async => File('${target.path}.revoke').exists(),

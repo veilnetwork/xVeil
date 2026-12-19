@@ -1,3 +1,4 @@
+import { manifest } from "./content.js";
 import { deviceFiles } from "./device-files.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { deviceHistory } from "./device-sync.js";
@@ -80,6 +81,7 @@ async function open(url, pin, session) {
     function showMirrors(){
       showSync();
       const chats = group?.view.peers().map(id=>[id, group.view.messages(id)]) ?? [];
+      session.notify("cloud-write:"+(group?.view.writable()?"ready":"locked"));
       session.notify("cloud:"+JSON.stringify(group?.view.cloud() ?? []));
       session.notify("mirrors:"+JSON.stringify(Object.fromEntries(chats)));
     }
@@ -151,7 +153,43 @@ async function open(url, pin, session) {
       if (event?.mirrorFile) completedFile=event;
       else session.notify("mirror-file:failed");
     }
+    async function readLocalCloud(cid) {
+      const row=group.view.localFile(cid);
+      if (!row || !probe.select_siblings(now())) return;
+      const bytes=await group.history.readFile(row.slot);
+      if (closed || !bytes || manifest(row.name,bytes,row.id,row.modified)?.id!==cid) return;
+      return {bytes,name:row.name,mid:row.id,mts:row.modified,cloud:true};
+    }
+    async function writeCloud(input) {
+      const fail=()=>session.notify("cloud-write:failed");
+      if (!group || !probe.select_siblings(now()) ||
+          !probe.sibling_available(session.groupPin.subarray(64),now())) return fail();
+      let request;
+      try {
+        const {parent,name,replace,data,folder}=JSON.parse(input);
+        if (folder===true && data===undefined && !replace) request={parent,name};
+        else {
+          if (typeof data!=="string" || !data || data.length>22369624) return fail();
+          const raw=atob(data),bytes=new Uint8Array(raw.length);
+          for(let i=0;i<raw.length;i++) bytes[i]=raw.charCodeAt(i);
+          request={parent,name,replace,bytes};
+        }
+      } catch {return fail();}
+      const copy=group.view.publish(request,probe.channel_public_key(),
+        bytes=>probe.sign_device_cloud(bytes,now()));
+      if (!copy) return fail();
+      if (copy.cid) group.history.stageFile(group.view.localFile(copy.cid).slot,request.bytes);
+      for (const packet of copy.packets)
+        siblingFrames.push(...probe.send_sibling(copy.source,packet,now()));
+      await flushSiblings();
+      if (!closed) {
+        showMirrors();
+        session.notify("cloud-write:saved");
+      }
+    }
     async function readMirroredFile(source,cid) {
+      const cloud=await readLocalCloud(cid);
+      if (cloud || closed) return cloud;
       for (const [peer,d] of dialogs) {
         const line=d.chat.mirroredFile(source,cid);
         if (!line || !usable(peer,d) || !probe.select_contact(peer,now())) continue;
@@ -170,6 +208,7 @@ async function open(url, pin, session) {
       return true;
     }
     async function flushSiblings() {
+      group.view.pruneFiles(slot=>group.history.stageFile(slot,null));
       await group.history.commit(group.view.snapshot());
       if (closed) return;
       for (const packet of siblingFrames.splice(0)) ws.send(packet);
@@ -678,8 +717,16 @@ async function open(url, pin, session) {
                 session.selection=selection;
                 clearDialogLookup();
               });
-              session.send = (target, action, body) => action==="mirrorFile" && linked
+              session.send = (target, action, body) => action==="cloudWrite" && linked
+                ? sequence(()=>gate.enqueue(()=>target===owner ? writeCloud(body) : session.notify("cloud-write:failed")))
+                : action==="mirrorFile" && linked
                 ? sequence(()=>gate.enqueue(async ()=>{
+                    if (group && probe.select_siblings(now()) && target.startsWith("cloud:") &&
+                        group.view.messages(target).some(r=>r.cid===body && r.source===local)) {
+                      const file=await readLocalCloud(body);
+                      if (closed) return;
+                      return session.notify(file ? {mirrorFile:{name:file.name,bytes:file.bytes}} : "mirror-file:failed");
+                    }
                     if (!group || !probe.select_siblings(now()) || !group.files.request(target,body))
                       return session.notify("mirror-file:failed");
                     await flushSiblings();
@@ -1079,7 +1126,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       online = true;
       if (selected) worker.postMessage({find:selected,selection:++selection});
     }
-    if (data.startsWith("cloud:") || data.startsWith("mirror-queue:") || data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
+    if (data.startsWith("cloud-write:") || data.startsWith("cloud:") || data.startsWith("mirror-queue:") || data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
       // The reference answer is consumed by the ask helper, not shown as a state.
       if(data.startsWith("reference:")) {
         const [,status,request] = data.split(":");
