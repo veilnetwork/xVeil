@@ -216,7 +216,19 @@ impl Direct {
         if target != node || node == self.me.local_node_id {
             return None;
         }
-        self.seal_frames(contact, data, now, hop)
+        self.seal_frames(contact, data, now, hop, None)
+    }
+
+    pub(crate) fn send_sibling(
+        &mut self, contact: &Contact, device: [u8; 32], data: &[u8], now: u64, hop: [u8; 32],
+    ) -> Option<Vec<Vec<u8>>> {
+        let (node, keys) = contact.devices(now)?;
+        if node != self.me.local_node_id || device == self.device
+            || !(self.start..self.end).contains(&now) || !(1..=6144).contains(&data.len())
+            || !keys.iter().any(|key| key.device_id == Some(device)) {
+            return None;
+        }
+        self.seal_frames(contact, data, now, hop, Some(device))
     }
 
     fn seal_frames(
@@ -225,10 +237,11 @@ impl Direct {
         data: &[u8],
         now: u64,
         hop: [u8; 32],
+        only: Option<[u8; 32]>,
     ) -> Option<Vec<Vec<u8>>> {
         let (node, keys) = contact.devices(now)?;
         keys.iter()
-            .filter(|key| key.device_id != Some(self.device) || node != self.me.local_node_id)
+            .filter(|key| only.is_none() || key.device_id == only)
             .map(|key| {
                 // Use the certified device for routing, as in native ordinary delivery.
                 // The ratchet and app addresses still belong to the sovereign identity.
@@ -759,7 +772,10 @@ fn sibling_packets_are_separate_from_contact_messages() {
     let (contact, mut family, doc) = crate::probe::tests::signed_family(11, &[12, 13]);
     let chunk = b"device snapshot";
     assert!(family[0].send(&contact, doc.node_id, chunk, now, [9; 32]).is_none());
-    let frames = family[0].seal_frames(&contact, chunk, now, [9; 32]).unwrap();
+    for address in [[0;32], doc.identity_keys[0].device_id] {
+        assert!(family[0].send_sibling(&contact, address, chunk, now, [9;32]).is_none());
+    }
+    let frames = family[0].send_sibling(&contact, doc.identity_keys[1].device_id, chunk, now, [9; 32]).unwrap();
     assert_eq!(frames.len(), 1);
     let receiver = &family[1];
     let mut fragments = Fragments::default();

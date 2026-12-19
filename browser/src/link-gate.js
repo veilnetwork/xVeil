@@ -19,11 +19,13 @@ export function linkGate(request, abort) {
     async verified() {
       const ready = pending;
       pending = null;
-      if (waiting.length) check();
       for (const action of ready ?? []) {
         if (closed) return;
         await action();
       }
+      // A new check marks the link pending in WASM. Do not mask the
+      // authorization just obtained for this batch.
+      if (waiting.length) check();
     },
     close() {
       closed = true;

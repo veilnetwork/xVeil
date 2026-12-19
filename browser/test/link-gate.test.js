@@ -26,3 +26,14 @@ test("a failed check cannot grow the linked action queue indefinitely", () => {
   for (let i=0; i<20; i++) gate.enqueue(assert.fail);
   assert.equal(aborted,true);
 });
+
+test("the next lookup starts after the authorized batch is committed", async () => {
+  const events=[];
+  const gate=linkGate(()=>events.push("lookup"),assert.fail);
+  gate.enqueue(async()=>{ await Promise.resolve(); events.push("commit"); });
+  gate.enqueue(()=>events.push("next"));
+  await gate.verified();
+  assert.deepEqual(events,["lookup","commit","lookup"]);
+  await gate.verified();
+  assert.deepEqual(events,["lookup","commit","lookup","next"]);
+});

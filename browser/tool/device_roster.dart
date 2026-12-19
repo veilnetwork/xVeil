@@ -102,6 +102,7 @@ JSString _membership(
     }
     return jsonEncode({
       'members': result.state.members.keys.toList(),
+      'pv': result.state.policyVersion,
       'chain': entries.map(controlEntryHash).toList(),
     }).toJS;
   } catch (_) {
@@ -224,6 +225,8 @@ JSString _readHistory(
     return jsonEncode({
       'rows': accepted.values.toList(),
       'chats': display,
+      'pv': status['pv'],
+      'members': status['members'],
     }).toJS;
   } catch (_) {
     return ''.toJS;

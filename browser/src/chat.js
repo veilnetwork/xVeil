@@ -432,6 +432,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         const item = lines.find(line=>line.mine && line.i===m.i);
         if (item && !item.delivered) {
           item.delivered = true;
+          if (!item.manifest && !item.data && !item.expired && uuid.test(item.i))
+            signer?.mirror?.(item);
           show();
         }
       }

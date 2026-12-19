@@ -621,6 +621,10 @@ impl Probe {
                 self.pin,
             )
             .ok_or_else(invalid)?;
+        self.delivery_frames(body)
+    }
+
+    fn delivery_frames(&mut self, body: Vec<Vec<u8>>) -> Result<js_sys::Array, JsError> {
         let mut h = FrameHeader::new(
             FrameFamily::Delivery as u8,
             veil_proto::family::DeliveryMsg::Forward as u16,
@@ -757,6 +761,51 @@ impl Probe {
         self.select_siblings(now)
             && compute_node_id(key) != self.local
             && self.current_contact().is_some_and(|c| c.active_signer(key, now))
+    }
+
+    pub fn sibling_available(&mut self, device: &[u8], now: u64) -> bool {
+        self.select_siblings(now) && device != self.local
+            && self.current_contact().and_then(|c| c.devices(now)).is_some_and(|(_, keys)| {
+                keys.iter().any(|k| k.device_id.as_ref().is_some_and(|id| id == device))
+            })
+    }
+
+    pub fn send_sibling(&mut self, device: &[u8], data: &[u8], now: u64) -> Result<js_sys::Array, JsError> {
+        if !self.select_siblings(now) {
+            return Err(invalid());
+        }
+        let body = self.delegation.as_ref().ok_or_else(invalid)?.direct.borrow_mut()
+            .send_sibling(self.current_contact().ok_or_else(invalid)?,
+                device.try_into().map_err(|_| invalid())?, data, now, self.pin)
+            .ok_or_else(invalid)?;
+        self.delivery_frames(body)
+    }
+
+    // Only sign a device journal text mirror. In particular a browser cannot
+    // use this entry point for membership, credentials or contact decisions.
+    pub fn sign_device_mirror(&mut self, data: &[u8], now: u64) -> Option<Vec<u8>> {
+        if data.len() > 12288 || !self.select_siblings(now) {
+            return None;
+        }
+        let author = blake3::Hash::from(self.delegation.as_ref()?.proof.node_id).to_hex();
+        let row: serde_json::Value = serde_json::from_slice(data).ok()?;
+        let gid = row["gid"].as_str()?;
+        blake3::Hash::from_hex(gid).ok()?;
+        let seq = row["seq"].as_u64()?;
+        let pv = row["pv"].as_u64()?;
+        let ts = row["ts"].as_u64()?;
+        let body = row["body"].as_str()?;
+        let event: serde_json::Value = serde_json::from_str(body).ok()?;
+        let p = &event["p"];
+        blake3::Hash::from_hex(p["peer"].as_str()?).ok()?;
+        let canonical = format!(r#"{{"gid":"{gid}","author":"{author}","seq":{seq},"prev":"","body":{},"pv":{pv},"ts":{ts}}}"#, serde_json::to_string(body).ok()?);
+        if canonical.as_bytes() != data || event["v"] != 1 || event["k"] != "msgMirror"
+            || event["id"].as_str()?.is_empty() || event["ts"] != ts
+            || p["dir"] != "outgoing" || p["st"] != "delivered" || p["body"].as_str()?.is_empty()
+            || p.as_object()?.len() != 4 {
+            return None;
+        }
+        Some(self.signer.sign(data).to_bytes().to_vec())
     }
 
     pub fn take_sibling(&mut self, now: u64) -> Option<Vec<u8>> {

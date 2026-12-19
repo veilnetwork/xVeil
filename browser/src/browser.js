@@ -75,6 +75,22 @@ async function open(url, pin, session) {
       const chats = group?.view.peers().map(id=>[id, group.view.messages(id)]) ?? [];
       session.notify("mirrors:"+JSON.stringify(Object.fromEntries(chats)));
     }
+    function mirror(peer,line) {
+      if (!group || !linked) return;
+      const original=group;
+      // Finish the direct chat transaction before sending another encrypted
+      // request. Socket frames must leave in the order they were sealed.
+      sequence(()=>gate.enqueue(async ()=>{
+        if (group!==original || !probe.select_siblings(now()) ||
+            !probe.sibling_available(session.groupPin.subarray(64),now())) return;
+        const copy=group.view.mirror(peer,line,probe.channel_public_key(),
+          bytes=>probe.sign_device_mirror(bytes,now()));
+        if (!copy) return;
+        const output=copy.packets.flatMap(bytes=>probe.send_sibling(copy.source,bytes,now()));
+        await group.history.commit(group.view.snapshot());
+        if (!closed) for (const packet of output) ws.send(packet);
+      }));
+    }
     async function readGroup(){
       if (!group || probe.link_pending()) return;
       if (!probe.select_siblings(now())) {
@@ -420,10 +436,12 @@ async function open(url, pin, session) {
                 try {
                   const history = await journal(session.db, probe, now, session.credential, targetId);
                   if (closed) return;
+                  const contact = targetId;
                   const chat = conversation(targetId, send, e => events.push(e), history.saved,history,
                     session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()),blob=>probe.open_group_key(blob,now()),{
                       openCloud:blob=>probe.open_cloud_key(blob,now()),
                       route,
+                      mirror:line=>mirror(contact,line),
                       available:id=>{
                         const d=dialogs.get(id);
                         return d?.chat.accepted && performance.now()<d.until;

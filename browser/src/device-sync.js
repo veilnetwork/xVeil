@@ -1,6 +1,6 @@
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { snapshots } from "./spaces.js";
+import { groupFrames, snapshots } from "./spaces.js";
 
 const encode = new TextEncoder();
 const decode = new TextDecoder("utf-8",{fatal:true});
@@ -20,11 +20,36 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
     if (!result) return;
     return JSON.parse(result);
   }
-  if (saved.m) chats = verify(saved)?.chats ?? {};
+  let policy = saved.m && verify(saved);
+  if (policy) chats = policy.chats;
+  const source = pin.slice(64,96);
+  const base64 = bytes => btoa(String.fromCharCode(...bytes));
   return {
     snapshot: () => JSON.stringify(current),
     peers: () => Object.keys(chats),
     messages: peer => chats[peer] ?? [],
+    // Send only completed text sends to the source named in the grant.
+    // Never let the native client enqueue the user's message for a second send.
+    mirror(peer, line, pk, sign) {
+      if (!policy?.members?.includes(identity) || !source.some(Boolean) ||
+          bytesToHex(source)===local || !line.mine || !line.delivered ||
+          line.data || line.manifest || line.expired || !line.b ||
+          !/^[a-f0-9]{64}$/.test(peer)) return;
+      const seq = current.next ?? 0;
+      if (!Number.isSafeInteger(seq) || seq<0 || seq>=2147483647) return;
+      const body = JSON.stringify({v:1,k:"msgMirror",id:line.i,ts:line.s,
+        p:{peer,dir:"outgoing",body:line.b,st:"delivered"}});
+      const row = {gid,author:identity,seq,prev:"",body,pv:policy.pv,ts:line.s};
+      const sig = sign(encode.encode(JSON.stringify(row)));
+      if (!sig) return;
+      const delta = {mid:gid,mh:bytesToHex(pin.slice(32,48)),c:[],
+        g:[{...row,sig:base64(sig),apk:base64(pk)}]};
+      const frames = groupFrames(delta,bytesToHex(source));
+      const updated = {...current,next:seq+1};
+      if (encode.encode(JSON.stringify(updated)).length > 1048576) return;
+      current = updated;
+      return {source, packets:frames.map(f=>encode.encode(JSON.stringify(f)))};
+    },
     receive(packet) {
       if (packet.length <= 32 || packet.length > 6176) return false;
       const sender = bytesToHex(packet.subarray(0,32));
@@ -48,11 +73,12 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       }
       if (bundle.m.gid !== gid || current.c?.some((e,i)=>e.sig!==bundle.c[i]?.sig)) return false;
       const known = new Set((current.g??[]).map(row=>row.sig));
-      const next = {m:bundle.m,c:bundle.c,g:[...(current.g??[]),
+      const next = {m:bundle.m,c:bundle.c,next:current.next,g:[...(current.g??[]),
         ...bundle.g.filter(row=>!known.has(row?.sig))]};
       const checked = verify(next);
       if (!checked) return false;
-      current = {m:next.m,c:next.c,g:checked.rows};
+      policy = checked;
+      current = {m:next.m,c:next.c,g:checked.rows,next:current.next};
       chats = checked.chats;
       return true;
     },

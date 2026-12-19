@@ -1129,6 +1129,13 @@ void main() {
         () async => await sync.exists() && await sync.length() == 64,
       );
       linkedDevice = device.nodeId;
+      messaging.isOwnDevice = groups.isMyDeviceOrMaster;
+      messaging.allowStrangerGroupSync = groups.allowStrangerGroupSync;
+      messaging.onGroupEntryFromStranger = (sender, json) =>
+          groups.receiveGroupFrame(sender, json, fromStranger: true);
+      final returned = groups.deviceIncoming
+          .map((row) => DeviceSyncEvent.fromBody(row.body))
+          .firstWhere((e) => e?.payload['body'] == 'history from browser');
       expect(
         await groups.postDeviceEvent(
           DeviceSyncEvent(
@@ -1145,6 +1152,11 @@ void main() {
         isTrue,
       );
       await groups.broadcastDeviceGroup();
+      final mirror = (await returned.timeout(const Duration(seconds: 30)))!;
+      expect(mirror.payload['peer'], await sync.readAsString());
+      expect(mirror.payload['st'], 'delivered');
+      expect(mirror.payload['dir'], 'outgoing');
+      stdout.writeln('PASS browser to native mirror');
       await until(
         'browser certificate published',
         () async => File('${target.path}.revoke').exists(),

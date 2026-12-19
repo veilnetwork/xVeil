@@ -43,6 +43,26 @@ test("device group is bound to the pairing manifest and signed roster", async ()
     }
     return changed;
   };
+  const outbound=Buffer.from(pin);
+  outbound.fill(8,64);
+  const publisher=(saved={})=>deviceHistory(Uint8Array.from(outbound),local,owner,()=>true,saved);
+  const writer=publisher();
+  const line={i:"id",s:123,mine:true,delivered:true,b:"hello"};
+  const mirror=(view,fields={})=>view.mirror(peer,{...line,...fields},new Uint8Array(32),
+    ()=>new Uint8Array(64));
+  assert.equal(mirror(writer),undefined);
+  assert.equal(send(writer,[g[0]]),true);
+  assert.equal(mirror(writer,{delivered:false}),undefined);
+  assert.equal(mirror(writer,{mine:false}),undefined);
+  assert.equal(mirror(writer,{manifest:{}}),undefined);
+  const readRow=copy=>JSON.parse(JSON.parse(new TextDecoder().decode(copy.packets[0])).b).g[0];
+  const row=readRow(mirror(writer));
+  assert.equal(row.seq,0);
+  assert.equal(JSON.parse(row.body).p.st,"delivered");
+  const restored=publisher(JSON.parse(writer.snapshot()));
+  assert.equal(readRow(mirror(restored)).seq,1);
+  assert.equal(send(restored,[],c),true);
+  assert.equal(mirror(restored),undefined);
   const view=open();
   assert.equal(send(open({},false),g),false);
   assert.equal(send(view,[g[0]]),true);
