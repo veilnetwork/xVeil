@@ -13,7 +13,7 @@ test("device group is bound to the pairing manifest and signed roster", async ()
   globalThis.xveilVerifyDeviceAuthority = verify_device_authority;
   const app = await compile(readFileSync("build/web/protocol/space.wasm"));
   (await app.instantiate({})).invokeMain();
-  const {m,c,g} = JSON.parse(execFileSync("dart",["tool/mint_read_bundle.dart","devices"]));
+  const {m,c,g,file,missing,mismatch} = JSON.parse(execFileSync("dart",["tool/mint_read_bundle.dart","devices"]));
   const pin = Buffer.concat([Buffer.from(m.gid,"hex"),
     createHash("sha256").update(JSON.stringify(m)).digest(), Buffer.alloc(32)]);
   const verify = (rows, member=3, manifest=m, anchor=pin) =>
@@ -43,6 +43,23 @@ test("device group is bound to the pairing manifest and signed roster", async ()
     }
     return changed;
   };
+  // The event and signed media reference must agree. Metadata alone
+  // is not permission to ask the other device for a file.
+  for (const row of [missing,mismatch]) {
+    const noFile=open();
+    assert.equal(send(noFile,[row]),true);
+    assert.deepEqual(noFile.messages(peer),[]);
+  }
+  const withFile=open();
+  assert.equal(send(withFile,[{...file,att:mismatch.att}]),false);
+  assert.equal(send(withFile,[file]),true);
+  const loaded=open(JSON.parse(withFile.snapshot()));
+  const [attachment]=loaded.messages(peer);
+  assert.equal(attachment.name,"history.bin");
+  assert.equal(attachment.cid,"b".repeat(64));
+  assert.match(attachment.source,/^[a-f0-9]{64}$/);
+  assert.equal(send(loaded,[g[2]]),true);
+  assert.deepEqual(loaded.messages(peer),[]);
   const outbound=Buffer.from(pin);
   outbound.fill(8,64);
   const publisher=(saved={})=>deviceHistory(Uint8Array.from(outbound),local,owner,()=>true,saved);

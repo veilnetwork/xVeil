@@ -1190,6 +1190,35 @@ void main() {
         ),
         isTrue,
       );
+      final siblingFile = await messaging.registerGroupContent(
+        Uint8List.fromList(List.generate(12719, (i) => i % 223)),
+        name: 'linked-device.bin',
+      );
+      expect(
+        await groups.postDeviceEvent(
+          DeviceSyncEvent(
+            kind: DeviceSyncKind.msgMirror,
+            key: 'test-mirror-file',
+            tsMs: DateTime.now().millisecondsSinceEpoch,
+            payload: {
+              'peer': await sync.readAsString(),
+              'dir': 'incoming',
+              'body': '',
+              'fname': 'linked-device.bin',
+              'fsize': 12719,
+              'cid': siblingFile,
+            },
+          ),
+          attachment: MediaObject(
+            kind: 'file',
+            dataB64: 'AA==',
+            w: 1,
+            h: 1,
+            cid: siblingFile,
+          ),
+        ),
+        isTrue,
+      );
       await groups.broadcastDeviceGroup();
       final mirror = (await returned.timeout(const Duration(seconds: 30)))!;
       expect(mirror.payload['peer'], await sync.readAsString());

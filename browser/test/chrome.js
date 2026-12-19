@@ -637,7 +637,12 @@ try {
     assert.equal((await tripleStatus()).messages.length,5);
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},member);
     await wait("chat:available");
-    await page.evaluate(id=>globalThis.sendVeil(id,"request",""),member);
+    // A queued ready event from the previous dialog must not count as
+    // this member accepting the new invitation.
+    await page.evaluate(id=>{
+      globalThis.events=[];
+      globalThis.sendVeil(id,"request","");
+    },member);
     await wait("chat:ready");
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
     await memberUpdate();
@@ -798,6 +803,17 @@ try {
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
     await expectEvent(sibling,"chat:ready");
     console.log("Linked browser received signed native history");
+    const deviceDownload=sibling.waitForEvent("download",{timeout:40000});
+    await sibling.evaluate(id=>{
+      const row=JSON.parse(globalThis.events.filter(e=>e.startsWith("mirrors:")).at(-1).slice(8))[id]
+        .find(m=>m.name==="linked-device.bin");
+      if (!row?.cid) throw Error("missing linked reference");
+      globalThis.sendVeil(id,"mirrorFile",row.cid);
+    },visitorId);
+    const deviceFile=await deviceDownload;
+    assert.equal(deviceFile.suggestedFilename(),"linked-device.bin");
+    assert.deepEqual(readFileSync(await deviceFile.path()),Buffer.from(Array.from({length:12719},(_,i)=>i%223)));
+    console.log("PASS linked device file after reload");
     const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId],
       {cwd:new URL("../",import.meta.url),encoding:"utf8"}),"base64");
     const picker=sibling.waitForEvent("filechooser");

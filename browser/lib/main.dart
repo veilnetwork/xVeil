@@ -103,6 +103,7 @@ class _ConnectionState extends State<Connection> {
   final unread = <String>{};
   String? myId, myInvite;
   String? selected;
+  String? mirrorDownload;
   final mirrors = <String, List<dynamic>>{};
   final archived = <Map<String, dynamic>>[];
   bool importing = false;
@@ -350,6 +351,7 @@ class _ConnectionState extends State<Connection> {
     pending.clear();
     peers.clear();
     mirrors.clear();
+    mirrorDownload = null;
     unread.clear();
     signedIn = searching = false;
     contactResult = null;
@@ -412,6 +414,19 @@ class _ConnectionState extends State<Connection> {
           pending.clear();
           if (signedIn && state.length > 8) {
             pending.addAll(state.substring(8).split(','));
+          }
+          return;
+        }
+        if (state.startsWith('mirror-file:')) {
+          mirrorDownload = null;
+          if (state == 'mirror-file:failed') {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Не удалось скачать файл. Проверьте, что другое устройство на связи и файл доступен.',
+                ),
+              ),
+            );
           }
           return;
         }
@@ -541,6 +556,7 @@ class _ConnectionState extends State<Connection> {
           lines.clear();
           pending.clear();
           mirrors.clear();
+          mirrorDownload = null;
         } else if (state != 'published' && state != 'unconfirmed') {
           clearContact();
         }
@@ -800,10 +816,46 @@ class _ConnectionState extends State<Connection> {
                             children: [
                               for (final row in entry.value)
                                 ListTile(
-                                  title: SelectableText(row['b'] as String),
+                                  title: SelectableText(
+                                    [
+                                      if (row['name'] is String &&
+                                          row['name'] != '')
+                                        row['name'],
+                                      if (row['b'] != '') row['b'],
+                                    ].join('\n'),
+                                  ),
                                   subtitle: Text(
                                     row['mine'] == true ? 'Вы' : 'Собеседник',
                                   ),
+                                  trailing: row['cid'] == null
+                                      ? null
+                                      : mirrorDownload == row['cid']
+                                      ? const SizedBox.square(
+                                          dimension: 24,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            semanticsLabel: 'Скачивание файла',
+                                          ),
+                                        )
+                                      : IconButton(
+                                          tooltip:
+                                              'Скачать с другого устройства',
+                                          icon: const Icon(Icons.download),
+                                          onPressed: mirrorDownload != null
+                                              ? null
+                                              : () {
+                                                  final cid =
+                                                      row['cid'] as String;
+                                                  setState(
+                                                    () => mirrorDownload = cid,
+                                                  );
+                                                  sendVeil(
+                                                    entry.key.toJS,
+                                                    'mirrorFile'.toJS,
+                                                    cid.toJS,
+                                                  );
+                                                },
+                                        ),
                                 ),
                             ],
                           ),

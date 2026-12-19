@@ -139,6 +139,7 @@ JSString _readHistory(
     if (rows.length > 4096) return ''.toJS;
     final accepted = <String, Map<String, dynamic>>{};
     final chats = <String, List<DeviceSyncEvent>>{};
+    final files = Map<DeviceSyncEvent, String>.identity();
     final now = DateTime.now().millisecondsSinceEpoch;
     for (final raw in rows) {
       final row = GroupMessage.fromJson(raw);
@@ -179,6 +180,13 @@ JSString _readHistory(
               deviceMessageDeletionBatch(event) == null) {
         continue;
       }
+      final cid = event.payload['cid'];
+      if (event.kind == DeviceSyncKind.msgMirror &&
+          cid is String &&
+          RegExp(r'^[a-f0-9]{64}$').hasMatch(cid) &&
+          row.attachment?.contentId == cid) {
+        files[event] = writerId;
+      }
       final peer = event.payload['peer'];
       if (peer is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(peer)) {
         return ''.toJS;
@@ -208,8 +216,8 @@ JSString _readHistory(
             ? e.payload['body']
             : deviceMessageEdit(edit)?.body;
         if (body is! String ||
-            body.isEmpty ||
-            e.payload['cid'] != null ||
+            (body.isEmpty && !files.containsKey(e)) ||
+            (e.payload['cid'] != null && !files.containsKey(e)) ||
             !const ['incoming', 'outgoing'].contains(e.payload['dir'])) {
           continue;
         }
@@ -217,6 +225,11 @@ JSString _readHistory(
           's': e.tsMs,
           'mine': e.payload['dir'] == 'outgoing',
           'b': body,
+          if (files.containsKey(e)) ...{
+            'cid': e.payload['cid'],
+            'source': files[e],
+            'name': e.payload['fname'] is String ? e.payload['fname'] : '',
+          },
         });
       }
       messages.sort((a, b) => (a['s'] as int).compareTo(b['s'] as int));

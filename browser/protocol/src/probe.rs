@@ -416,6 +416,21 @@ impl Probe {
         content_request_shape_ok(&text,&id).then_some(text)
     }
 
+    // A linked browser belongs to the device group under its device ID.
+    // Never let JS substitute an arbitrary requester or signed payload.
+    pub fn sign_sibling_request(&mut self, gid: &str, cid: &str, nonce: &str, ts: u64, now: u64) -> Option<Vec<u8>> {
+        if !self.select_siblings(now) {
+            return None;
+        }
+        let id = self.delegation.as_ref()?.proof.device_id;
+        let req = blake3::Hash::from_bytes(id).to_hex();
+        let text = crate::content_request::canonical(gid, cid, &req, nonce, ts, None, None);
+        if !content_request_shape_ok(&text, &id) {
+            return None;
+        }
+        Some(self.signer.sign(text.as_bytes()).to_bytes().to_vec())
+    }
+
     /// Sign a group content request's canonical bytes.
     ///
     /// The native authorizer verifies a plain signature over those bytes

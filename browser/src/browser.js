@@ -1,3 +1,5 @@
+import { deviceFiles } from "./device-files.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { deviceHistory } from "./device-sync.js";
 import { readArchive } from "./files.js";
 import { linkGate } from "./link-gate.js";
@@ -120,9 +122,35 @@ async function open(url, pin, session) {
         }
       }));
     }
+    const siblingFrames=[];
+    let completedFile;
+    function reportFile(event) {
+      if (event?.mirrorFile) completedFile=event;
+      else session.notify("mirror-file:failed");
+    }
+    function writeSibling(device,frame) {
+      if (closed || !probe.sibling_available(device,now())) return false;
+      const data=new TextEncoder().encode(JSON.stringify(frame));
+      siblingFrames.push(...probe.send_sibling(device,data,now()));
+      return true;
+    }
+    async function flushSiblings() {
+      await group.history.commit(group.view.snapshot());
+      if (closed) return;
+      for (const packet of siblingFrames.splice(0)) ws.send(packet);
+      if (completedFile) {
+        const {peer,cid,source}=completedFile;
+        if (group.view.messages(peer).some(r=>r.cid===cid && r.source===source))
+          session.notify({mirrorFile:completedFile.mirrorFile});
+        else session.notify("mirror-file:failed");
+        completedFile=undefined;
+      }
+      schedulePump();
+    }
     async function readGroup(){
       if (!group || probe.link_pending()) return;
       if (!probe.select_siblings(now())) {
+        if (group.files.active()) session.notify("mirror-file:failed");
         group = undefined;
         showMirrors();
         return;
@@ -131,8 +159,9 @@ async function open(url, pin, session) {
       while ((packet=probe.take_sibling(now())) !== undefined) {
         received=true;
         if(group.view.receive(packet)) changed=true;
+        else group.files.receive(packet);
       }
-      if(received) await group.history.commit(group.view.snapshot());
+      if(received) await flushSiblings();
       if(!closed && changed) {
         scheduleMirrors();
         showMirrors();
@@ -253,9 +282,13 @@ async function open(url, pin, session) {
       }
     }
     function schedulePump() {
-      if(closed || pumpTimer || ![...dialogs.values()].some(d=>d.chat.active())) return;
+      if(closed || pumpTimer || (!group?.files.active() && ![...dialogs.values()].some(d=>d.chat.active()))) return;
       pumpTimer=setTimeout(()=>sequence(async()=>{
         pumpTimer=undefined;
+        if(group?.files.active() && !probe.link_pending() && probe.select_siblings(now())) {
+          await group.files.pump();
+          if(siblingFrames.length) await flushSiblings();
+        }
         for(const [id,d] of dialogs){
           if(closed) return;
           if (!d.chat.active() || !usable(id,d)) continue;
@@ -503,7 +536,10 @@ async function open(url, pin, session) {
                   if(closed) return;
                   const view = deviceHistory(session.groupPin,local,owner,
                     key=>probe.sibling_author(key,now()),history.saved);
-                  group = {history,view};
+                  const files=deviceFiles(view,bytesToHex(session.groupPin.slice(0,32)),
+                    local,probe.channel_public_key(),
+                    (...args)=>probe.sign_sibling_request(...args,now()),writeSibling,reportFile);
+                  group = {history,view,files};
                   scheduleMirrors();
                   showMirrors();
                 }
@@ -575,7 +611,13 @@ async function open(url, pin, session) {
               session.publish = () => sequence(publish);
               session.find = id => sequence(() => find(id));
               session.clearSelection = () => sequence(() => { targetId = undefined; });
-              session.send = (target, action, body) => dispatch(target,action,async () => {
+              session.send = (target, action, body) => action==="mirrorFile" && linked
+                ? sequence(()=>gate.enqueue(async ()=>{
+                    if (!group || !probe.select_siblings(now()) || !group.files.request(target,body))
+                      return session.notify("mirror-file:failed");
+                    await flushSiblings();
+                  }))
+                : dispatch(target,action,async () => {
                 const dialog = dialogs.get(target);
                 if (target !== targetId || !dialog || (action === "archive" && !linked)) return session.notify("chat:failed");
                 if (!usable(target,dialog)) return;
@@ -938,6 +980,13 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       return;
     }
     if (["retrying","lookup:expired","lookup:changed","chat:failed"].includes(data)) resetPresentation();
+    if (data?.mirrorFile) {
+      if (online) {
+        globalThis.saveVeilFile(data.mirrorFile.name,data.mirrorFile.bytes);
+        notify("mirror-file:done");
+      }
+      return;
+    }
     if (data?.file) {
       if (data.target===selected && online) globalThis.saveVeilFile(data.file.name,data.file.bytes);
       return;
@@ -951,7 +1000,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       online = true;
       if (selected) worker.postMessage({find:selected});
     }
-    if (data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
+    if (data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
       // The reference answer is consumed by the ask helper, not shown as a state.
       if(data.startsWith("reference:")) {
         const [,status,request] = data.split(":");

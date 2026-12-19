@@ -166,8 +166,40 @@ Future<void> main(List<String> args) async {
       final sig = await algo.sign(row.canonicalBytes(),keyPair:writer);
       messages.add(row.withSignature(Uint8List.fromList(sig.bytes),writerKey));
     }
+    Future<Map<String, dynamic>> fileRow(String? reference) async {
+      final event = DeviceSyncEvent(
+        kind: DeviceSyncKind.msgMirror,
+        key: 'id',
+        tsMs: createdAtMs,
+        payload: {
+          'peer': 'a' * 64,
+          'dir': 'incoming',
+          'body': '',
+          'cid': 'b' * 64,
+          'fname': 'history.bin',
+        },
+      );
+      final row = GroupMessage(
+        groupId: gid,
+        author: id(4),
+        seq: 0,
+        prevHash: '',
+        body: event.toBody(),
+        policyVersion: 0,
+        createdAtMs: event.tsMs,
+        signature: Uint8List(0),
+        attachment: reference == null
+            ? null
+            : MediaObject(kind: 'file', cid: reference, dataB64: 'AA==', w: 1, h: 1),
+      );
+      final sig = await algo.sign(row.canonicalBytes(), keyPair: writer);
+      return row.withSignature(Uint8List.fromList(sig.bytes), writerKey).toJson();
+    }
     stdout.writeln(jsonEncode({'m': manifest.toJson(),
       'g':[for(final row in messages)row.toJson()],
+      'file': await fileRow('b' * 64),
+      'missing': await fileRow(null),
+      'mismatch': await fileRow('c' * 64),
       'c': [for (final entry in entries) entry.toJson()]}));
     return;
   }
