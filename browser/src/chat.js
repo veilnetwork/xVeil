@@ -54,12 +54,9 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   // unsupported sidecars, ignored echoes or a different key envelope. Even
   // on a retry, require all signed rows to match what the journal retains.
   function projectionsMatch(bundle,held){
-    return bundle.pc===undefined || (Array.isArray(bundle.pc) && bundle.pc.length<=32 &&
-      bundle.pc.every(row=>held.pc?.some(item=>JSON.stringify(row)===JSON.stringify(item))));
-  }
-  function supportedSidecars(bundle){
-    return ["pr"].every(k=>bundle[k]===undefined ||
-      (Array.isArray(bundle[k]) && !bundle[k].length));
+    return ["pc","pr"].every(k=>bundle[k]===undefined ||
+      (Array.isArray(bundle[k]) && bundle[k].length<=(k==="pc"?32:128) &&
+        bundle[k].every(row=>held[k]?.some(item=>JSON.stringify(row)===JSON.stringify(item)))));
   }
   function reactionsMatch(bundle,held){
     if(bundle.r===undefined) return true;
@@ -80,7 +77,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   function confirmSnapshot(frame,bundle,held,covered){
     if(!held?.ke || !Object.keys(bundle).every(k=>
         ["m","c","g","p","ke","docs","r","pc","pr","ov","tx","rcpt"].includes(k)) ||
-        !supportedSidecars(bundle) || !projectionsMatch(bundle,held) ||
+        !projectionsMatch(bundle,held) ||
         !bundle.c.every(row=>held.c.some(e=>JSON.stringify(e)===JSON.stringify(row))) ||
         (bundle.ke!==undefined && JSON.stringify(bundle.ke)!==JSON.stringify(held.ke))) return;
     if(bundle.docs!==undefined){
@@ -147,7 +144,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     if(existing && candidate.c.slice(existing.c.length).every(e=>e.op==="setRole" || e.op==="checkpoint" ||
         (e.op==="moderate" && ["deleteMessage","deletePost"].includes(e.moderationAction?.kind)))){
       if(ke===undefined) ke=existing.ke;
-      if(!g?.length && (candidate.c.length>existing.c.length || bundle.p?.length || bundle.r?.length)) g=existing.g;
+      if(!g?.length && (candidate.c.length>existing.c.length || bundle.p?.length || bundle.r?.length || bundle.pr?.length)) g=existing.g;
     }
     const bounded=Array.isArray(bundle.r) && bundle.r.length<=256;
     let covered=bundle.r===undefined || (bounded && !bundle.r.length);
@@ -227,19 +224,29 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         // Authenticate the bounded union before enforcing the journal size.
         // Only a fully verified fold can acknowledge superseded operations.
         const rows=[...merged.values()];
+        const prior=heldReactions.length ? existing?.pr : undefined;
+        const copies=new Map((prior??[]).map(r=>[JSON.stringify(r),r]));
+        if(Array.isArray(bundle.pr) && bundle.pr.length<=128){
+          for(const row of bundle.pr){
+            if(!restoring && row?.author===recipient && row?.authorPublicKey===localKey) continue;
+            copies.set(JSON.stringify(row),row);
+          }
+        }
+        if(copies.size) candidate.pr=[...copies.values()];
         let verified=await readChannel({...candidate,ke:ke[0],r:rows},recipient,authorized,open,signer);
         candidate.r=retainedReactions(rows,verified);
         if(!candidate.r || !fits()) verified=undefined;
         if(verified && bounded) covered=true;
         if(!verified && heldReactions.length){
           candidate.r=heldReactions;
+          candidate.pr=prior;
           verified=await read();
           // Under unchanged controls never displace a saved removal just
           // to fit another incoming row. Otherwise replay could revive it.
           if(!verified && existing.c.length===c.length) return false;
         }
         if(verified) messages=verified;
-        else delete candidate.r;
+        else {delete candidate.r;delete candidate.pr;}
       }
       if(!messages){delete candidate.g;delete candidate.ke;delete candidate.docs;}
     }
@@ -282,6 +289,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     const changed=candidate.c.length>held.c.length ||
       candidate.g.length>held.g.length || !postsMatch(bundle,held) || !projectionsMatch(bundle,held) || !reactionsMatch(bundle,held);
     candidate.pc=bundle.pc;
+    candidate.pr=bundle.pr;
     candidate.r=bundle.r;
     candidate.p=bundle.p;
     if(changed){
@@ -295,6 +303,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   async function delta(bundle,frame){
     const gid=bundle.mid??bundle.m.gid;
     const local=roots.some(r=>r.m.gid===gid);
+    if(bundle.pr!==undefined && (!Array.isArray(bundle.pr) || bundle.pr.length>128 ||
+        (!local && !bundle.pr.every(row=>row?.author===peer)))) return false;
     if(bundle.pc!==undefined && (!Array.isArray(bundle.pc) || bundle.pc.length>32 ||
         (!local && !bundle.pc.every(row=>row?.author===peer)))) return false;
     if(bundle.r!==undefined && (!Array.isArray(bundle.r) || bundle.r.length>256 ||
@@ -305,8 +315,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     if(changed===undefined) return false;
     // A receipt applies to the whole transfer, including any non-message
     // records. Only acknowledge the supported, fully committed subset.
-    if(Object.keys(bundle).every(k=>["m","mid","mh","c","g","p","docs","ov","rcpt","r","pc","pr"].includes(k)) &&
-        supportedSidecars(bundle)){
+    if(Object.keys(bundle).every(k=>["m","mid","mh","c","g","p","docs","ov","rcpt","r","pc","pr"].includes(k))){
       receipt(frame);
     }
     return local && changed;
@@ -505,22 +514,30 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(!entry?.ke || !previews.get(entry.m.gid)?.react) return false;
       const preview=previews.get(entry.m.gid);
       if(!canReach(preview)) return false;
-      const read=(r,draft)=>readChannel({...entry,ke:entry.ke[0],r},recipient,authorized,open,signer,draft);
-      const {audience,kind,target,emoji,previous}=request;
+      const read=(r,draft,pr=entry.pr)=>readChannel({...entry,ke:entry.ke[0],r,pr},recipient,authorized,open,signer,draft);
+      const {audience,kind,target,emoji,previous,publicReaction,previousPublic}=request;
       if(!validReaction(emoji)) return false;
-      const signed=await read(entry.r,{reaction:true,audience,kind,target,emoji,previous});
+      const signed=await read(entry.r,{reaction:true,audience,kind,target,emoji,previous,publicReaction,previousPublic});
       if(!signed?.reactionRow || !canReach(signed)) return false;
       const rows=[...(entry.r??[]),signed.reactionRow];
-      const view=await read(rows);
+      if((publicReaction===true)!==!!signed.publicReactionRow) return false;
+      const pr=signed.publicReactionRow ? [...(entry.pr??[]),signed.publicReactionRow] : entry.pr;
+      const view=await read(rows,undefined,pr);
       const r=retainedReactions(rows,view);
-      if(!r || encoder.encode(JSON.stringify(roots.map(e=>e===entry?{...e,r}:e))).length>spaceRoom()) return false;
+      if(!r || encoder.encode(JSON.stringify(roots.map(e=>e===entry?{...e,r,pr}:e))).length>spaceRoom()) return false;
       const doc=signer.document();
       if(!view || !doc?.length) return false;
       const docs={[recipient]:btoa(String.fromCharCode(...doc))};
       const bundle={m:entry.m,c:[],g:[],r:[signed.reactionRow],docs};
+      if(signed.publicReactionRow){
+        bundle.pr=pr.filter(row=>row.author===recipient && row.authorPublicKey===localKey && row.post===target);
+        const seqs=new Set(bundle.pr.map(row=>row.seq));
+        bundle.r=r.filter(row=>row.author===recipient && seqs.has(row.seq));
+      }
       const deliveries=signed.targets.map(id=>({id,packets:groupFrames(bundle,id,false,true)
         .map(frame=>encoder.encode(JSON.stringify(frame)))}));
       entry.r=r;
+      if(pr) entry.pr=pr;
       previews.set(entry.m.gid,view);
       showRoots();
       return deliveries;

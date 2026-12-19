@@ -87,7 +87,7 @@ class Communities extends StatelessWidget {
     this.onComment,
     this.onCommentAction,
   });
-  final void Function(Map<String, dynamic>, String, Map, String, String?)?
+  final void Function(Map<String, dynamic>, String, Map, String, String?, bool)?
   onReaction;
   final void Function(Map<String, dynamic>, String)? onOpenMember;
   final void Function(Map<String, dynamic>)? onPublish;
@@ -332,8 +332,11 @@ class Communities extends StatelessWidget {
     final rows = item['reactions'] as List? ?? const [];
     final mine =
         rows.where((r) => r['mine'] == true).firstOrNull?['emoji'] as String?;
+    final public = item['myPublicReaction'] as String?;
     final enabled = onReaction != null && space['react'] == true;
-    if (!enabled && rows.isEmpty) return const SizedBox.shrink();
+    if (!enabled && rows.isEmpty && public == null) {
+      return const SizedBox.shrink();
+    }
     return Wrap(
       spacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -349,11 +352,17 @@ class Communities extends StatelessWidget {
                   )
                 : null,
             label: Text(
-              "${reaction['emoji']} · ${reaction['count']}",
+              "${reaction['emoji']} · ${reaction['count']}"
+              "${reaction['publicCount'] == null ? '' : ' · публично ${reaction["publicCount"]}'}",
               style: const TextStyle(fontFamilyFallback: ['NotoEmoji']),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
+          ),
+        if (public != null)
+          Text(
+            'Ваша публичная реакция · $public',
+            style: const TextStyle(fontFamilyFallback: ['NotoEmoji']),
           ),
         if (enabled)
           Builder(
@@ -361,9 +370,24 @@ class Communities extends StatelessWidget {
               tooltip: 'Реакция',
               icon: const Icon(Icons.add_reaction_outlined, size: 20),
               onPressed: () async {
-                final emoji = await pickReaction(context, mine ?? '');
+                var publish = public != null;
+                final emoji = await pickReaction(
+                  context,
+                  mine ?? public ?? '',
+                  alreadyPublic: publish,
+                  onPublic: kind == 'spacePost' && item['public'] == true
+                      ? (v) => publish = v
+                      : null,
+                );
                 if (context.mounted && emoji != null) {
-                  onReaction!(space, kind, item, emoji, mine);
+                  onReaction!(
+                    space,
+                    kind,
+                    item,
+                    emoji,
+                    mine,
+                    public != null || (publish && emoji.isNotEmpty),
+                  );
                 }
               },
             ),

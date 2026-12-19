@@ -3,7 +3,7 @@ part of 'space_policy.dart';
 // GroupReaction signs ciphertext. Only the authenticated, decrypted target
 // tells us which namespace to fold, and removal rows must survive reload.
 Future<List<int>> _readReactions(
-  List rows,
+  Map bundle,
   SpaceManifest manifest,
   GroupState state,
   Uint8List key,
@@ -13,6 +13,7 @@ Future<List<int>> _readReactions(
   List<Map<String, dynamic>> messages,
   List<Map<String, dynamic>> posts,
 ) async {
+  final rows = bundle['r'] as List;
   if (rows.length > 384) throw const FormatException('reaction limit');
   final acl = SpaceAcl(state);
   final slots = <String>{};
@@ -99,7 +100,16 @@ Future<List<int>> _readReactions(
     final head = heads[author];
     if (head == null || row.seq > checked[head].seq) heads[author] = i;
   }
-  return {...latest.values, ...heads.values}.toList()..sort();
+  // The public log is a hash chain. Keep every authenticated counterpart,
+  // even when a later reaction replaces it in the member view.
+  final paired = _checkPublicReactions(
+    bundle,
+    manifest,
+    checked,
+    recipient,
+    posts,
+  );
+  return {...paired, ...latest.values, ...heads.values}.toList()..sort();
 }
 
 @JS('xveilSignReaction')
@@ -125,10 +135,20 @@ Future<Map<String, dynamic>> _react(
       .where((r) => r['mine'] == true)
       .firstOrNull?['emoji'];
   final emoji = draft['emoji'] as String;
+  final active = item['myPublicReaction'] as String?;
   if (mine != draft['previous'] ||
       (emoji != '' && !validReactionEmoji(emoji)) ||
-      (emoji == '' && mine == null)) {
+      (emoji == '' && mine == null && active == null)) {
     throw const FormatException('stale reaction');
+  }
+  final publish = draft['publicReaction'] == true;
+  if (publish &&
+          (!posts ||
+              item['public'] != true ||
+              active != draft['previousPublic'] ||
+              ((emoji.isEmpty || emoji == mine) && active == null)) ||
+      !publish && active != null) {
+    throw const FormatException('reaction visibility');
   }
   var seq = 0;
   final now = DateTime.now().millisecondsSinceEpoch;
@@ -176,8 +196,104 @@ Future<Map<String, dynamic>> _react(
     if (!verifyOwn(pk.toJS, data.toJS, signature.toJS).toDart) {
       throw const FormatException('reaction signature');
     }
+    if (publish) {
+      final head = (bundle['pr'] as List? ?? const [])
+          .map(SpacePublicReaction.fromJson)
+          .whereType<SpacePublicReaction>()
+          .where((r) => r.postId == target && r.author == recipient)
+          .fold<SpacePublicReaction?>(
+            null,
+            (a, b) => a == null || b.seq > a.seq ? b : a,
+          );
+      final projection = SpacePublicReaction(
+        spaceId: manifest.groupId,
+        postId: target,
+        author: recipient,
+        seq: seq,
+        prevHash: head?.recordHash ?? '',
+        emoji: emoji == mine ? '' : emoji,
+        lifecycleGeneration: _publicGeneration(manifest.groupId),
+        createdAtMs: now,
+        signature: Uint8List(0),
+        authorPubKey: pk,
+      );
+      result['publicReactionRow'] = projection
+          .withSignature(
+            _signPublicReaction(projection.canonicalBytes().toJS).toDart,
+            pk,
+          )
+          .toJson();
+    }
     return unsigned.withSignature(signature, pk).toJson();
   } finally {
     clear.fillRange(0, clear.length, 0);
   }
+}
+
+@JS('xveilSignPublicReaction')
+external JSUint8Array _signPublicReaction(JSUint8Array bytes);
+
+Set<int> _checkPublicReactions(
+  Map bundle,
+  SpaceManifest manifest,
+  List<GroupReaction> checked,
+  NodeId recipient,
+  List<Map<String, dynamic>> posts,
+) {
+  final raw = bundle['pr'] as List? ?? const [];
+  if (raw.isEmpty) return {};
+  if (raw.length > 128 || manifest.visibility != SpaceVisibility.public) {
+    throw const FormatException('public reaction limit');
+  }
+  final publicIds = (bundle['p'] as List)
+      .map((row) => SpacePost.fromJson(row)!)
+      .where((p) => !p.isMutation && p.visibility == SpacePostVisibility.public)
+      .map((p) => p.postId)
+      .toSet();
+  final paired = <int>{};
+  final heads = <(String, NodeId), SpacePublicReaction>{};
+  final rows = raw.map((r) => SpacePublicReaction.fromJson(r)!).toList()
+    ..sort((a, b) => a.seq.compareTo(b.seq));
+  for (final pr in rows) {
+    final slot = (pr.postId, pr.author);
+    final head = heads[slot];
+    final index = checked.indexWhere(
+      (r) => r.seq == pr.seq && r.author == pr.author,
+    );
+    if (index < 0 || !paired.add(index)) {
+      throw const FormatException('missing reaction');
+    }
+    final r = checked[index];
+    if (!publicIds.contains(pr.postId) ||
+        pr.spaceId != manifest.groupId ||
+        pr.lifecycleGeneration != _publicGeneration(manifest.groupId) ||
+        pr.prevHash != (head?.recordHash ?? '') ||
+        pr.createdAtMs != r.createdAtMs ||
+        r.targetKind != ReactionTargetKind.spacePost ||
+        r.target != pr.postId ||
+        r.emoji != pr.emoji ||
+        base64Encode(pr.authorPubKey) != base64Encode(r.authorPubKey) ||
+        !_verifyProjection(
+          pr.authorPubKey.toJS,
+          pr.canonicalBytes().toJS,
+          pr.signature.toJS,
+        ).toDart) {
+      throw const FormatException('public reaction mismatch');
+    }
+    heads[slot] = pr;
+  }
+  for (final post in posts) {
+    final id = post['id'] as String;
+    final mine = heads[(id, recipient)];
+    if (mine != null && mine.emoji.isNotEmpty) {
+      post['myPublicReaction'] = mine.emoji;
+    }
+    for (final reaction in post['reactions'] ?? const []) {
+      final count = heads.values
+          .where((h) => h.postId == id && h.emoji == reaction['emoji'])
+          .length;
+      if (count > 0) reaction['publicCount'] = count;
+    }
+  }
+  return paired;
 }

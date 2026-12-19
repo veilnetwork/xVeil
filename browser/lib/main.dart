@@ -1699,26 +1699,29 @@ class _ConnectionState extends State<Connection> {
                             contact.text = id;
                             findContact(returnToOwner: owner);
                           },
-                          onReaction: (space, kind, item, emoji, previous) {
-                            final peer = selected;
-                            if (peer == null ||
-                                chat != 'ready' ||
-                                !spaces.contains(space)) {
-                              return;
-                            }
-                            sendVeil(
-                              peer.toJS,
-                              'groupReaction'.toJS,
-                              jsonEncode({
-                                'gid': space['gid'],
-                                'audience': space['audience'],
-                                'kind': kind,
-                                'target': item['id'],
-                                'emoji': emoji,
-                                'previous': previous,
-                              }).toJS,
-                            );
-                          },
+                          onReaction:
+                              (space, kind, item, emoji, previous, publish) {
+                                final peer = selected;
+                                if (peer == null ||
+                                    chat != 'ready' ||
+                                    !spaces.contains(space)) {
+                                  return;
+                                }
+                                sendVeil(
+                                  peer.toJS,
+                                  'groupReaction'.toJS,
+                                  jsonEncode({
+                                    'gid': space['gid'],
+                                    'audience': space['audience'],
+                                    'kind': kind,
+                                    'target': item['id'],
+                                    'emoji': emoji,
+                                    'previous': previous,
+                                    if (publish) 'publicReaction': true,
+                                    'previousPublic': item['myPublicReaction'],
+                                  }).toJS,
+                                );
+                              },
                           onCommentAction: (space, entry, item, action) {
                             if (action == 'delete') {
                               deletePublication(space, item, discussion: entry);

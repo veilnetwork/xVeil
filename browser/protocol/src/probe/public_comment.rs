@@ -101,3 +101,67 @@ fn public_comment_rejects_wrong_author_scope_and_extra_fields() {
         assert!(canonical(bad.as_bytes(), &id).is_none());
     }
 }
+
+fn canonical_reaction(data: &[u8], id: &[u8; 32]) -> Option<()> {
+    if data.len() > 1024 {
+        return None;
+    }
+    let row: serde_json::Value = serde_json::from_slice(data).ok()?;
+    let space = hash(row["space"].as_str()?)?;
+    let post = reference(row["post"].as_str()?)?;
+    let author = blake3::Hash::from(*id).to_hex();
+    let seq = row["seq"].as_u64()?;
+    let prev = row["prev"].as_str()?;
+    if !prev.is_empty() {
+        hash(prev)?;
+    }
+    let created = row["created"].as_u64()?;
+    let emoji = row["emoji"].as_str()?;
+    if seq > 9_007_199_254_740_991
+        || created == 0
+        || created > 9_007_199_254_740_991
+        || emoji.len() > 64
+        || emoji.chars().any(char::is_control)
+        || (emoji.is_empty() && prev.is_empty())
+    {
+        return None;
+    }
+    let emoji = serde_json::to_string(emoji).ok()?;
+    let lifecycle = Sha256::digest(format!("xveil.space-post-lifecycle.genesis.v1|{space}"));
+    let expected = format!(
+        r#"{{"v":1,"kind":"xveil.space.public-reaction","space":"{space}","post":"{post}","author":"{author}","seq":{seq},"prev":"{prev}","emoji":{emoji},"lifecycle":"{lifecycle:x}","created":{created}}}"#
+    );
+    (expected.as_bytes() == data).then_some(())
+}
+
+#[wasm_bindgen]
+impl Probe {
+    pub fn sign_public_reaction(&self, data: &[u8], now: u64) -> Option<Vec<u8>> {
+        if !self.direct_ready(now) {
+            return None;
+        }
+        canonical_reaction(data, &self.group_document_inner(now)?.node_id)?;
+        Some(self.signer.sign(data).to_bytes().to_vec())
+    }
+}
+
+#[test]
+fn public_reaction_only_signs_the_exact_scope_and_author() {
+    let id = [2u8; 32];
+    let a = blake3::Hash::from(id).to_hex();
+    let lifecycle = Sha256::digest(format!("xveil.space-post-lifecycle.genesis.v1|{a}"));
+    let valid = format!(
+        r#"{{"v":1,"kind":"xveil.space.public-reaction","space":"{a}","post":"{a}:0","author":"{a}","seq":1,"prev":"","emoji":"👍","lifecycle":"{lifecycle:x}","created":1}}"#
+    );
+    canonical_reaction(valid.as_bytes(), &id).unwrap();
+    assert!(canonical_reaction(valid.as_bytes(), &[3; 32]).is_none());
+    for bad in [
+        valid.replace("👍", ""),
+        valid.replace("👍", &"👍".repeat(17)),
+        valid.replace("public-reaction", "public-comment"),
+        valid.replace(":0\"", ":00\""),
+        valid.replace("1}", "1,\"extra\":2}"),
+    ] {
+        assert!(canonical_reaction(bad.as_bytes(), &id).is_none());
+    }
+}

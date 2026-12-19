@@ -1456,16 +1456,60 @@ void main() {
       final discussionId = '${peer.hex}:0';
       await until('browser channel and post reactions', () async {
         final bundle = (await groups.load(replyId))!;
-        expect(bundle.publicReactions, isEmpty);
+        final publicRows =
+            bundle.publicReactions.where((r) => r.author == peer).toList()
+              ..sort((a, b) => a.seq.compareTo(b.seq));
+        if (publicRows.length != (publicPosts ? 3 : 0)) return false;
+        if (publicPosts) {
+          expect(
+            publicRows.map((r) => r.emoji),
+            orderedEquals(['👍', '🔥', '']),
+          );
+        }
         final reactions = bundle.reactions.where((r) => r.author == peer);
         final messages = await groups.reactionsOf(replyId);
         final posts = await groups.spacePostReactionsOf(replyId);
-        return reactions.length == 3 &&
+        return reactions.length == (publicPosts ? 6 : 3) &&
             reactions.every((r) => r.isMembershipEncrypted) &&
             messages[reacted.ref]?['👍'] == null &&
             messages[reacted.ref]?['🔥']?.length == 1 &&
             posts[discussionId]?['❤️']?.single == peer;
       });
+      if (publicPosts) {
+        expect(
+          await groups.reactToSpacePost(
+            replyId,
+            discussionId,
+            '👏',
+            publiclyVisible: true,
+            broadcast: false,
+          ),
+          isTrue,
+        );
+        final held = (await groups.load(replyId))!;
+        final pr = held.publicReactions.singleWhere((r) => r.author == id);
+        final wire = jsonEncode({
+          'm': held.manifest.toJson(),
+          'c': [],
+          'g': [],
+          'r': [
+            held.reactions
+                .singleWhere((r) => r.author == id && r.seq == pr.seq)
+                .toJson(),
+          ],
+          'pr': [pr.toJson()],
+        });
+        final bad = jsonDecode(wire);
+        bad['pr'].single['signature'] = base64Encode(Uint8List(64));
+        final forged = jsonEncode(bad);
+        await messaging.sendGroupSnapshot(peer, replyId.hex, forged);
+        await messaging.sendGroupSnapshot(peer, replyId.hex, wire);
+        await until(
+          'public reaction acknowledged',
+          () async => !await pendingDelta(wire),
+        );
+        expect(await pendingDelta(forged), isTrue);
+      }
       await until('encrypted browser comments', () async {
         final comments = await groups.spacePostCommentsOf(
           replyId,

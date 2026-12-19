@@ -534,8 +534,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         }
         result['posts'] = posts;
       }
-      if (bundle['r'] != null) {
-        result['keepReactions'] = await _readReactions(bundle['r'] as List, manifest, state, key.key,
+      if (bundle['r'] != null || bundle['pr'] != null) {
+        result['keepReactions'] = await _readReactions(bundle, manifest, state, key.key,
             sealed.recipient, bundle['pk'], epochRow.createdAtMs, texts,
             result['posts'] ?? <Map<String, dynamic>>[]);
       }

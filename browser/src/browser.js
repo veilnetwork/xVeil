@@ -815,6 +815,7 @@ async function open(url, pin, session) {
                       signOwner:data=>probe.sign_cloud_owner(data,now()),
                       sealDocument:(id,data)=>probe.seal_cloud_key(id,data,now()),
                       localDocument:(id,data,seal)=>probe.local_cloud_key(id,data,seal,now()),
+                      signPublicReaction:data=>probe.sign_public_reaction(data,now()),
                       signReaction:data=>probe.sign_group_reaction(data,now()),
                       signPublicComment:data=>probe.sign_public_comment(data,now()),
                       signPost:data=>probe.sign_space_publication(data,now()),

@@ -759,8 +759,9 @@ try {
     const originals=await publicationSpace();
     assert.equal(originals.react,true);
     const reacted=originals.messages.find(m=>m.body==="Отдельное сообщение");
-    async function react(kind,target,emoji,previous=null){
-      await send("groupReaction",JSON.stringify({kind,target,emoji,previous,
+    const publicThread=process.env.XVEIL_TEST_PUBLIC_POSTS==="1";
+    async function react(kind,target,emoji,previous=null,publicReaction=false,previousPublic=null){
+      await send("groupReaction",JSON.stringify({kind,target,emoji,previous,publicReaction,previousPublic,
         gid:originals.gid,audience:originals.audience}));
       await page.waitForFunction(([kind,target,emoji])=>{
         const space=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №2");
@@ -770,7 +771,17 @@ try {
     }
     await react("message",reacted.id,"👍");
     await react("message",reacted.id,"","👍");
+    if(publicThread){
+      await react("spacePost",id+":0","👍",null,true);
+      await react("spacePost",id+":0","🔥","👍",true,"👍");
+      await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
+      await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+        JSON.parse(e.slice(12)).some(s=>s.posts?.some(p=>p.myPublicReaction==="🔥"))));
+      await memberUpdate();
+      await react("spacePost",id+":0","","🔥",true,"🔥");
+    }
     await react("spacePost",id+":0","❤️");
+    assert.ok(!(await publicationSpace()).posts.some(p=>p.myPublicReaction));
     console.log("Verified browser channel reaction, removal and separate publication reaction");
     const edit={gid:originals.gid,audience:originals.audience,operation:"edit",target:id+":0",revision:0,title:"Новый заголовок",body:"Новый текст"};
     const remove={gid:originals.gid,audience:originals.audience,operation:"delete",target:id+":1",revision:1,title:"",body:""};
@@ -795,7 +806,6 @@ try {
     await refused({...edit,target:remove.target,revision:1});
     await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
     console.log("Verified edit, tombstone, stale and foreign draft rejection after reopen");
-    const publicThread=process.env.XVEIL_TEST_PUBLIC_POSTS==="1";
     const discuss=(comment,body,publicComment=false)=>send("channel",JSON.stringify({gid:originals.gid,audience:originals.audience,comment,body,publicComment}));
     assert.equal((await publicationSpace()).comment,true);
     await discuss(remove.target,"К удалённому");
@@ -809,6 +819,7 @@ try {
       await waitDiscussion(body);
     }
     await waitDiscussion("Ответ владельца");
+    if(publicThread) assert.ok((await publicationSpace()).posts[0].reactions.some(r=>r.emoji==="👏" && r.publicCount===1));
     assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(s=>s.posts?.some(p=>p.comments?.some(c=>c.body==="Ответ владельца" && c.public))))),publicThread);
     await waitDiscussion("Исправленный ответ");

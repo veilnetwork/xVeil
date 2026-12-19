@@ -148,12 +148,15 @@ void main() {
   ) async {
     String? published;
     String? commented;
+    bool? sentPublic;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
             child: Communities(
               onReply: (_, _) {},
+              onReaction: (_, kind, item, emoji, previous, publish) =>
+                  sentPublic = publish,
               onPublish: (space) => published = space['gid'],
               onCommentAction: (_, _, c, action) =>
                   commented = "$action:${c['id']}",
@@ -164,6 +167,7 @@ void main() {
                     'name': 'Группа $n',
                     'desc': '',
                     'gid': 'gid$n',
+                    'react': n == 2,
                     'publish': n == 2,
                     'comment': n == 2,
                     'channels': [],
@@ -171,6 +175,7 @@ void main() {
                     'posts': [
                       {
                         'id': 'same',
+                        'public': n == 2,
                         if (n == 2)
                           'comments': [
                             {
@@ -219,6 +224,24 @@ void main() {
       tester.getTopLeft(find.text('Запись 2')).dy,
       lessThan(tester.getTopLeft(find.text('Запись 1')).dy),
     );
+    for (final publish in [true, false]) {
+      final picker = find.byTooltip('Реакция');
+      await tester.ensureVisible(picker);
+      await tester.tap(picker);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isFalse,
+      );
+      if (publish) {
+        await tester.tap(find.text('Публичная реакция'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('за пределами сообщества'), findsOneWidget);
+      }
+      await tester.tap(find.text('👏'));
+      await tester.pumpAndSettle();
+      expect(sentPublic, publish);
+    }
     await tester.tap(find.text('Комментарии · 2'));
     await tester.pumpAndSettle();
     expect(find.text('Комментарий'), findsOneWidget);
@@ -417,7 +440,7 @@ void main() {
           body: SingleChildScrollView(
             child: Communities(
               spaces: [space],
-              onReaction: (_, kind, item, emoji, previous) =>
+              onReaction: (_, kind, item, emoji, previous, publish) =>
                   reaction = "$kind:${item['channel']}:$emoji:$previous",
               onReply: (_, channel) => selected = channel['id'],
             ),
