@@ -229,7 +229,7 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
         postMessage({id, linked:credential.linked(), invite: "veil:bootstrap?pk=" + pk + "&a="+algo+"&nc="});
       }
       postMessage(state === "invalid" ? "address" : state);
-    }, credential, db);
+    }, credential, db, groupPin);
     db = null; // Held by the session until worker termination.
   } catch {
     postMessage("storage");

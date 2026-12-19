@@ -1,3 +1,5 @@
+import { deviceHistory } from "../src/device-sync.js";
+import { groupFrames } from "../src/spaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -11,7 +13,7 @@ test("device group is bound to the pairing manifest and signed roster", async ()
   globalThis.xveilVerifyDeviceAuthority = verify_device_authority;
   const app = await compile(readFileSync("build/web/protocol/space.wasm"));
   (await app.instantiate({})).invokeMain();
-  const {m,c} = JSON.parse(execFileSync("dart",["tool/mint_read_bundle.dart","devices"]));
+  const {m,c,g} = JSON.parse(execFileSync("dart",["tool/mint_read_bundle.dart","devices"]));
   const pin = Buffer.concat([Buffer.from(m.gid,"hex"),
     createHash("sha256").update(JSON.stringify(m)).digest(), Buffer.alloc(32)]);
   const verify = (rows, member=3, manifest=m, anchor=pin) =>
@@ -29,4 +31,33 @@ test("device group is bound to the pairing manifest and signed roster", async ()
   assert.equal(verify(active,3,m,wrong),"");
   assert.equal(verify([{...c[0],sig:c[1].sig},c[1]]),"");
   assert.equal(verify(active,3,m,new Uint8Array()),"");
+
+  const local="03".repeat(32), owner="04".repeat(32), peer="a".repeat(64);
+  const open=(saved={},allowed=true)=>deviceHistory(Uint8Array.from(pin),local,owner,
+    key=>allowed && Buffer.from(key).toString("base64")===g[0].apk,saved);
+  const send=(view,rows,log=active)=>{
+    let changed=false;
+    for(const frame of groupFrames({m,c:log,g:rows},local)){
+      const packet=Buffer.concat([Buffer.alloc(32,8),Buffer.from(JSON.stringify(frame))]);
+      changed=view.receive(packet)||changed;
+    }
+    return changed;
+  };
+  const view=open();
+  assert.equal(send(open({},false),g),false);
+  assert.equal(send(view,[g[0]]),true);
+  assert.deepEqual(view.messages(peer),[{s:1700000000000,mine:true,b:"msgMirror"}]);
+  assert.equal(send(view,[{...g[1],body:g[0].body}]),false);
+  assert.equal(send(view,[g[1]]),true);
+  const reopened=open(JSON.parse(view.snapshot()));
+  assert.equal(reopened.messages(peer)[0].b,"msgEdit");
+  assert.equal(send(reopened,[g[2]]),true);
+  assert.deepEqual(reopened.messages(peer),[]);
+  send(reopened,[g[0]]);
+  assert.deepEqual(reopened.messages(peer),[]);
+  assert.equal(send(view,g,c),true);
+  assert.deepEqual(view.messages(peer),[]);
+  const removed=open(JSON.parse(view.snapshot()));
+  assert.equal(send(removed,[g[0]]),false);
+  assert.deepEqual(removed.messages(peer),[]);
 });

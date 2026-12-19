@@ -212,11 +212,23 @@ impl Direct {
         if !(self.start..self.end).contains(&now) || !(1..=6144).contains(&data.len()) {
             return None;
         }
-        let (node, keys) = contact.devices(now)?;
+        let (node, _) = contact.devices(now)?;
         if target != node || node == self.me.local_node_id {
             return None;
         }
+        self.seal_frames(contact, data, now, hop)
+    }
+
+    fn seal_frames(
+        &mut self,
+        contact: &Contact,
+        data: &[u8],
+        now: u64,
+        hop: [u8; 32],
+    ) -> Option<Vec<Vec<u8>>> {
+        let (node, keys) = contact.devices(now)?;
         keys.iter()
+            .filter(|key| key.device_id != Some(self.device) || node != self.me.local_node_id)
             .map(|key| {
                 // Use the certified device for routing, as in native ordinary delivery.
                 // The ratchet and app addresses still belong to the sovereign identity.
@@ -357,14 +369,21 @@ impl Direct {
         self.unconfirmed.len()
     }
 
+    #[cfg(test)]
     pub fn pending(&self, body: &[u8], now: u64, fragments: &mut Fragments) -> Option<Pending> {
+        self.pending_for(body, now, fragments, false)
+    }
+
+    pub(crate) fn pending_for(
+        &self, body: &[u8], now: u64, fragments: &mut Fragments, linked: bool,
+    ) -> Option<Pending> {
         if !(self.start..self.end).contains(&now) || body.len() > 16384 {
             return None;
         }
         let env = ForwardPayload::decode(body).ok()?.envelope;
         let node = env.sender_node_id;
 
-        if node == self.me.local_node_id
+        if (!linked && node == self.me.local_node_id)
             || node == [0; 32]
             || !(env.recipient
                 == Recipient::specific(self.me.local_node_id, self.me.local_instance_id)
@@ -398,6 +417,24 @@ impl Direct {
     }
 
     pub fn receive(&self, contact: &Contact, pending: Pending, now: u64) -> Option<Vec<u8>> {
+        if pending.sender == self.me.local_node_id {
+            return None;
+        }
+        self.open_authenticated(contact, pending, now).map(|(_, data)| data)
+    }
+
+    pub(crate) fn receive_sibling(
+        &self, contact: &Contact, pending: Pending, now: u64,
+    ) -> Option<([u8; 32], Vec<u8>)> {
+        if pending.sender != self.me.local_node_id {
+            return None;
+        }
+        self.open_authenticated(contact, pending, now)
+    }
+
+    fn open_authenticated(
+        &self, contact: &Contact, pending: Pending, now: u64,
+    ) -> Option<([u8; 32], Vec<u8>)> {
         let (node, keys) = contact.devices(now)?;
         if pending.sender != node
             || !(self.start..self.end).contains(&now)
@@ -408,6 +445,9 @@ impl Direct {
 
         let mut devices = PeerDeviceKeys::default();
         for key in keys {
+            if node == self.me.local_node_id && key.device_id == Some(self.device) {
+                continue;
+            }
             devices.remember_verified_device(
                 key.instance_id,
                 key.ratchet_x25519_pubkey,
@@ -424,12 +464,14 @@ impl Direct {
             now,
         )
         .ok()?;
+        let sender = opened.sender_device_id?;
         (opened.authenticated
+            && (node != self.me.local_node_id || sender != self.device)
             && keys
                 .iter()
                 .any(|key| opened.sender_device_id == key.device_id)
             && (1..=6144).contains(&opened.plaintext.len()))
-        .then_some(opened.plaintext)
+        .then_some((sender, opened.plaintext))
     }
 }
 
@@ -709,4 +751,23 @@ mod receipt_tests {
         assert!(direct.overdue(200, 10).is_empty());
         assert_eq!(direct.retried(&id), None);
     }
+}
+
+#[test]
+fn sibling_packets_are_separate_from_contact_messages() {
+    let now = 1_800_000_000;
+    let (contact, mut family, doc) = crate::probe::tests::signed_family(11, &[12, 13]);
+    let chunk = b"device snapshot";
+    assert!(family[0].send(&contact, doc.node_id, chunk, now, [9; 32]).is_none());
+    let frames = family[0].seal_frames(&contact, chunk, now, [9; 32]).unwrap();
+    assert_eq!(frames.len(), 1);
+    let receiver = &family[1];
+    let mut fragments = Fragments::default();
+    assert!(receiver.pending(&frames[0], now, &mut fragments).is_none());
+    let mut next = || receiver.pending_for(&frames[0], now, &mut fragments, true).unwrap();
+    assert!(receiver.receive(&contact, next(), now).is_none());
+    let (from, body) = receiver.receive_sibling(&contact, next(), now).unwrap();
+    assert_eq!(from, doc.identity_keys[0].device_id);
+    assert_eq!(body, chunk);
+    assert!(receiver.receive_sibling(&contact, next(), now).is_none());
 }

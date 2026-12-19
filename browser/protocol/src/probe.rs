@@ -11,6 +11,7 @@ use veil_proto::{
 };
 struct Delegation {
     linked_since: Option<u64>,
+    device_sync: bool,
     latest: Option<(IdentityDocument, usize)>,
     checking: Option<u32>,
     direct: std::rc::Rc<std::cell::RefCell<crate::delivery::Direct>>,
@@ -272,7 +273,7 @@ impl Probe {
                 None
             }
             Ok(Progress::Ready(id)) => {
-                if self.verified.len() >= 8 {
+                if self.verified.len() >= 8 + usize::from(self.delegation.as_ref().is_some_and(|a| a.device_sync)) {
                     return Some("capacity".into());
                 }
                 // Reload only chains authorized by the new registry.
@@ -727,6 +728,56 @@ impl Probe {
         auth.direct.borrow_mut().abandon(hash.as_bytes())
     }
 
+    pub fn enable_device_sync(&mut self) -> Option<String> {
+        let auth = self.delegation.as_mut()?;
+        auth.linked_since?;
+        auth.device_sync = true;
+        Some(blake3::Hash::from(auth.proof.device_id).to_hex().to_string())
+    }
+
+    // A sibling is never a chat contact. Its registry must match the latest
+    // document from the link gate byte for byte, even across a refresh.
+    pub fn select_siblings(&mut self, now: u64) -> bool {
+        let Some(auth) = &self.delegation else { return false };
+        let Some((doc, _)) = &auth.latest else { return false };
+        let id = auth.proof.node_id;
+        if !self.confirmed() || !auth.device_sync || auth.checking.is_some()
+            || !self.verified.get(&id).is_some_and(|c| {
+                c.document.as_ref().is_some_and(|d| d.encode() == doc.encode())
+                    && c.devices(now).is_some()
+            })
+        {
+            return false;
+        }
+        self.selected = Some(id);
+        true
+    }
+
+    pub fn sibling_author(&mut self, key: &[u8], now: u64) -> bool {
+        self.select_siblings(now)
+            && compute_node_id(key) != self.local
+            && self.current_contact().is_some_and(|c| c.active_signer(key, now))
+    }
+
+    pub fn take_sibling(&mut self, now: u64) -> Option<Vec<u8>> {
+        if !self.select_siblings(now) {
+            return None;
+        }
+        let auth = self.delegation.as_ref()?;
+        let node = auth.proof.node_id;
+        let contact = self.verified.get(&node)?;
+        while let Some(pos) = self.inbox.iter().position(|p| p.sender == node) {
+            if let Some((sender, bytes)) = auth.direct.borrow().receive_sibling(
+                contact, self.inbox.remove(pos)?, now,
+            ) {
+                let mut out = sender.to_vec();
+                out.extend(bytes);
+                return Some(out);
+            }
+        }
+        None
+    }
+
     pub fn take_direct(&mut self, now: u64) -> Option<Vec<u8>> {
         let (node, _) = self.current_contact()?.devices(now)?;
         let contact = self.verified.get(&node)?;
@@ -833,7 +884,7 @@ impl Probe {
                 if h.family == FrameFamily::Delivery as u8
                     && h.msg_type == veil_proto::family::DeliveryMsg::Forward as u16
                     && let Some(auth) = &self.delegation
-                    && let Some(data) = auth.direct.borrow().pending(&plain, now, &mut self.fragments)
+                    && let Some(data) = auth.direct.borrow().pending_for(&plain, now, &mut self.fragments, auth.device_sync)
                 {
                     let instant = web_time::Instant::now();
                     self.inbox.retain(|p| p.expires > instant);
@@ -918,6 +969,7 @@ impl Probe {
         session.signer = signer;
         session.delegation = Some(Delegation {
             linked_since,
+            device_sync: false,
             latest: None,
             checking: None,
             direct,

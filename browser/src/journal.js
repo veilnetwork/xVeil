@@ -49,7 +49,7 @@ async function selectArchive(db, probe, now, credential) {
   return anchor !== zero;
 }
 
-export async function journal(db, probe, now, credential, peer) {
+export async function journal(db, probe, now, credential, peer, deviceGroup = false) {
   const legacy = await selectArchive(db, probe, now, credential);
   const slot = "chat." + probe.history_slot(now());
   const index = "peer." + slot.slice(5);
@@ -133,7 +133,7 @@ export async function journal(db, probe, now, credential, peer) {
       if ("chat." + probe.history_slot(now()) !== slot)
         throw Error("conversation changed");
       const marker =
-        unread || current === undefined ? entry(unread) : undefined;
+        !deviceGroup && (unread || current === undefined) ? entry(unread) : undefined;
       const sealed = probe.checkpoint(state, now());
       return {
         stage(store) {

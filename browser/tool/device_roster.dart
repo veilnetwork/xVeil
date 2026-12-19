@@ -7,6 +7,9 @@ import 'package:crypto/crypto.dart';
 
 import '../../lib/core/ids.dart';
 import '../../lib/domain/group.dart';
+import '../../lib/domain/group_message.dart';
+import '../../lib/domain/device_sync.dart';
+import '../../lib/crypto/blake3.dart';
 import '../../lib/domain/group_policy.dart';
 
 @JS('xveilDeviceRoster')
@@ -21,13 +24,25 @@ external JSBoolean verify(
   JSUint8Array signature,
 );
 
+@JS('xveilDeviceHistory')
+external set _history(JSFunction fn);
+
 void registerDeviceRoster() {
+  _history = _readHistory.toJS;
   _roster = _verify.toJS;
 }
 
 // A fresh check of the signed identity document is also required by the
 // transport. This verifies the independent group authority and its log.
-JSString _verify(JSString json, JSUint8Array anchor, JSUint8Array device) {
+JSString _verify(JSString json, JSUint8Array anchor, JSUint8Array device) =>
+    _membership(json, anchor, device, allowRemoval: false);
+
+JSString _membership(
+  JSString json,
+  JSUint8Array anchor,
+  JSUint8Array device, {
+  required bool allowRemoval,
+}) {
   try {
     final pin = anchor.toDart;
     if (pin.length != 96 || json.toDart.length > 1024 * 1024) return ''.toJS;
@@ -75,10 +90,140 @@ JSString _verify(JSString json, JSUint8Array anchor, JSUint8Array device) {
       return ''.toJS;
     }
     final me = NodeId(device.toDart);
-    if (me == m.owner || !result.state.isMember(me)) return ''.toJS;
+    if (me == m.owner) return ''.toJS;
+    if (!result.state.isMember(me)) {
+      if (!allowRemoval ||
+          !entries.any(
+            (e) => e.target == me && e.op == ControlOp.removeMember,
+          )) {
+        return ''.toJS;
+      }
+      return '{"removed":true}'.toJS;
+    }
     return jsonEncode({
       'members': result.state.members.keys.toList(),
       'chain': entries.map(controlEntryHash).toList(),
+    }).toJS;
+  } catch (_) {
+    return ''.toJS;
+  }
+}
+
+// Device journals use a distinct sequence per writer key and no previous
+// hash. Verify the signed original before reading its mirror or tombstone.
+JSString _readHistory(
+  JSString input,
+  JSUint8Array anchor,
+  JSUint8Array device,
+  JSString identity,
+  JSFunction active,
+) {
+  try {
+    final roster = _membership(
+      input,
+      anchor,
+      device,
+      allowRemoval: true,
+    ).toDart;
+    if (roster.isEmpty) return ''.toJS;
+    final status = jsonDecode(roster);
+    if (status['removed'] == true) {
+      return '{"rows":[],"chats":{},"removed":true}'.toJS;
+    }
+    final members = (status['members'] as List).toSet();
+    final own = identity.toDart;
+    final bundle = jsonDecode(input.toDart) as Map;
+    final rows = bundle['g'] as List;
+    final gid = bundle['m']['gid'];
+    if (rows.length > 4096) return ''.toJS;
+    final accepted = <String, Map<String, dynamic>>{};
+    final chats = <String, List<DeviceSyncEvent>>{};
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final raw in rows) {
+      final row = GroupMessage.fromJson(raw);
+      if (row == null ||
+          row.groupId.hex != gid ||
+          row.version != 1 ||
+          row.channelId != null ||
+          row.spacePostId != null ||
+          row.prevHash.isNotEmpty ||
+          row.authorPubKey.length != 32 ||
+          row.signature.length != 64 ||
+          row.seq < 0) {
+        return ''.toJS;
+      }
+      final writer = blake3Hash(row.authorPubKey);
+      final writerId = hexOfBytes(writer);
+      if (writerId == hexOfBytes(device.toDart)) continue;
+      if ((row.author.hex != own && row.author.hex != writerId) ||
+          !members.contains(row.author.hex) ||
+          !(active.callAsFunction(null, row.authorPubKey.toJS) as JSBoolean)
+              .toDart ||
+          !verify(
+            'ed25519'.toJS,
+            writer.toJS,
+            row.authorPubKey.toJS,
+            row.canonicalBytes().toJS,
+            row.signature.toJS,
+          ).toDart) {
+        return ''.toJS;
+      }
+      final event = DeviceSyncEvent.fromBody(row.body, requireV1: true);
+      if (event == null ||
+          !const {
+                DeviceSyncKind.msgMirror,
+                DeviceSyncKind.msgEdit,
+                DeviceSyncKind.msgGone,
+              }.contains(event.kind) &&
+              deviceMessageDeletionBatch(event) == null) {
+        continue;
+      }
+      final peer = event.payload['peer'];
+      if (peer is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(peer)) {
+        return ''.toJS;
+      }
+      final index = '$writerId/${row.seq}';
+      final prior = accepted[index];
+      if (prior != null && prior['sig'] != raw['sig']) return ''.toJS;
+      accepted[index] = row.toJson();
+      if (deviceSyncEffectiveAt(event, now)) (chats[peer] ??= []).add(event);
+    }
+    final display = <String, List<Map<String, dynamic>>>{};
+    for (final chat in chats.entries) {
+      final folded = foldDeviceSync(chat.value);
+      final gone = <String>{};
+      for (final event in chat.value) {
+        if (deviceMessageDeletionPeer(event) == chat.key) gone.add(event.key);
+        final batch = deviceMessageDeletionBatch(event);
+        if (batch?.peer == chat.key) gone.addAll(batch!.ids);
+      }
+      final messages = <Map<String, dynamic>>[];
+      for (final e in folded.values) {
+        if (e.kind != DeviceSyncKind.msgMirror || gone.contains(e.key)) {
+          continue;
+        }
+        final edit = folded[(DeviceSyncKind.msgEdit, e.key)];
+        final body = edit == null
+            ? e.payload['body']
+            : deviceMessageEdit(edit)?.body;
+        if (body is! String ||
+            body.isEmpty ||
+            e.payload['cid'] != null ||
+            !const ['incoming', 'outgoing'].contains(e.payload['dir'])) {
+          continue;
+        }
+        messages.add({
+          's': e.tsMs,
+          'mine': e.payload['dir'] == 'outgoing',
+          'b': body,
+        });
+      }
+      messages.sort((a, b) => (a['s'] as int).compareTo(b['s'] as int));
+      if (messages.isNotEmpty) display[chat.key] = messages;
+    }
+    return jsonEncode({
+      'rows': accepted.values.toList(),
+      'chats': display,
     }).toJS;
   } catch (_) {
     return ''.toJS;

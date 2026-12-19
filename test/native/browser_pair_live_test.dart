@@ -35,7 +35,8 @@ import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/data/transport/device_link_invite.dart';
-import 'package:xveil/domain/device_link.dart';
+import 'package:xveil/domain/device_sync.dart';
+import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/state/messaging_core.dart';
 import 'package:xveil/state/ratchet_persistence.dart';
 
@@ -230,6 +231,7 @@ void main() {
         lib: DynamicLibrary.open(path),
       ).publicKey;
       final deltas = <String>[];
+      NodeId? linkedDevice;
       final groups = GroupService(
         storage,
         NativeGroupSigner(
@@ -240,13 +242,16 @@ void main() {
         ),
         epochService: GroupEpochService(transport.mailboxCrypto()),
         send: (dst, gid, json) async {
+          if (dst == linkedDevice) {
+            await messaging.sendGroupSnapshot(dst, gid.hex, json);
+          }
           if (dst == peer && jsonDecode(json)['mid'] == gid.hex) {
             deltas.add(json);
           }
         },
       );
       addTearDown(groups.dispose);
-      final ownerDoc = await stack.refreshSovereignDocument(storage);
+      var ownerDoc = await stack.refreshSovereignDocument(storage);
       addTearDown(
         registerIdentityDocumentLookup(
           (who) => who == id ? ownerDoc : groups.peerDocument(who),
@@ -1095,21 +1100,51 @@ void main() {
       expect(result.documentNamesDevice, isTrue);
       final signed = await stack.refreshSovereignDocument(storage);
       expect(signed, isNotNull);
-      // The browser uses only the signed delegation, not group history.
-      final token = DeviceLinkToken(
-        groupId: device.nodeId,
-        source: id,
-        manifestHash: Uint8List(32),
-        sourceInvite: stack.myInvite,
-        expiresAtMs: DateTime.now()
-            .add(const Duration(minutes: 30))
-            .millisecondsSinceEpoch,
+      ownerDoc = signed;
+      final sovereign = await groups.openLocalSovereign(phrase);
+      try {
+        expect(
+          await groups.linkDevice(
+            device.nodeId,
+            sovereign: sovereign,
+            broadcastSnapshot: false,
+          ),
+          isTrue,
+        );
+      } finally {
+        sovereign.close();
+      }
+      final token = (await groups.createDeviceLinkToken(
+        stack.myInvite,
+        sourceDevice: NodeId(blake3Hash(genesis)),
         document: signed,
-      );
+      ))!;
       final grant = File('${target.path}.grant');
       final staged = File('${grant.path}.tmp');
       await staged.writeAsString(token.toUri());
       await staged.rename(grant.path);
+      final sync = File('${target.path}.sync');
+      await until(
+        'sync recipient',
+        () async => await sync.exists() && await sync.length() == 64,
+      );
+      linkedDevice = device.nodeId;
+      expect(
+        await groups.postDeviceEvent(
+          DeviceSyncEvent(
+            kind: DeviceSyncKind.msgMirror,
+            key: 'test-mirror',
+            tsMs: DateTime.now().millisecondsSinceEpoch,
+            payload: {
+              'peer': await sync.readAsString(),
+              'dir': 'outgoing',
+              'body': 'history from Mac',
+            },
+          ),
+        ),
+        isTrue,
+      );
+      await groups.broadcastDeviceGroup();
       await until(
         'browser certificate published',
         () async => File('${target.path}.revoke').exists(),

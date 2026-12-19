@@ -18,6 +18,7 @@ import 'package:cryptography/dart.dart';
 import '../../lib/core/ids.dart';
 import '../../lib/crypto/blake3.dart';
 import '../../lib/domain/group.dart';
+import '../../lib/domain/device_sync.dart';
 import '../../lib/domain/group_epoch.dart';
 import '../../lib/domain/group_message.dart';
 import '../../lib/domain/group_payload.dart';
@@ -150,7 +151,19 @@ Future<void> main(List<String> args) async {
     await push(ControlOp.addMember, target: me, role: GroupRole.member);
     await push(ControlOp.addMember, target: id(4), role: GroupRole.member);
     await push(ControlOp.removeMember, target: me);
+    final writer = await algo.newKeyPairFromSeed(Uint8List(32)..fillRange(0,32,8));
+    final writerKey = Uint8List.fromList((await writer.extractPublicKey()).bytes);
+    final messages = <GroupMessage>[];
+    for (final kind in [DeviceSyncKind.msgMirror, DeviceSyncKind.msgEdit, DeviceSyncKind.msgGone]) {
+      final event = DeviceSyncEvent(kind: kind, key:'id', tsMs:createdAtMs + messages.length,
+        payload:{'peer':'a'*64, 'dir':'outgoing','body':kind.name});
+      final row = GroupMessage(groupId:gid,author:id(4),seq:messages.length,
+        prevHash:'',body:event.toBody(),policyVersion:0,createdAtMs:event.tsMs,signature:Uint8List(0));
+      final sig = await algo.sign(row.canonicalBytes(),keyPair:writer);
+      messages.add(row.withSignature(Uint8List.fromList(sig.bytes),writerKey));
+    }
     stdout.writeln(jsonEncode({'m': manifest.toJson(),
+      'g':[for(final row in messages)row.toJson()],
       'c': [for (final entry in entries) entry.toJson()]}));
     return;
   }

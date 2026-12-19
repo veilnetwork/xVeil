@@ -689,17 +689,20 @@ try {
       Buffer.from(fields.get("gid"),"hex"), Buffer.from(fields.get("mh"),"base64url"),
       fields.has("sd") ? Buffer.from(fields.get("sd"),"hex") : Buffer.alloc(32),
     ]));
-    await sibling.evaluate(([host,pin])=>{
-      globalThis.events=[];
-      globalThis.loginVeil("wss://"+host+"/ws",pin,"linked-test-password",s=>{
-        globalThis.events.push(s);
-        if(s==="online") globalThis.publishVeil();
-      },"","",(id,invite,linked)=>globalThis.linked={id,linked});
-    },[host,pin]);
-    try {
-      await sibling.waitForFunction(()=>globalThis.events.includes("published"),null,{timeout:16000});
-    }catch{throw Error("Linked session: "+await sibling.evaluate(()=>globalThis.events.map(e=>e.split(":")[0])));}
-    assert.deepEqual(await sibling.evaluate(()=>globalThis.linked),{id:target,linked:true});
+    async function loginSibling(){
+      await sibling.evaluate(([host,pin])=>{
+        globalThis.events=[];
+        globalThis.loginVeil("wss://"+host+"/ws",pin,"linked-test-password",s=>{
+          globalThis.events.push(s);
+          if(s==="online") globalThis.publishVeil();
+        },"","",(id,invite,linked)=>globalThis.linked={id,linked});
+      },[host,pin]);
+      try {
+        await sibling.waitForFunction(()=>globalThis.events.includes("published"),null,{timeout:16000});
+      }catch{throw Error("Linked session: "+await sibling.evaluate(()=>globalThis.events.map(e=>e.split(":")[0])));}
+      assert.deepEqual(await sibling.evaluate(()=>globalThis.linked),{id:target,linked:true});
+    }
+    await loginSibling();
     console.log("Browser linked to native identity and published device certificate");
     const visitor=await browser.newPage({ignoreHTTPSErrors:true});
     await visitor.goto(page.url());
@@ -752,6 +755,17 @@ try {
     await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") &&
       JSON.parse(e.slice(11)).some(l=>!l.mine && l.b==="Second device")),null,{timeout:8000});
     console.log("New contact reached linked browser");
+    writeFileSync(process.env.PAIR_ID+".sync",visitorId);
+    await sibling.waitForFunction(id=>globalThis.events.some(e=>e.startsWith("mirrors:") &&
+      JSON.parse(e.slice(8))[id]?.some(row=>row.b==="history from Mac")),visitorId,{timeout:20000});
+    await sibling.reload();
+    await sibling.waitForSelector("flutter-view",{state:"attached"});
+    await loginSibling();
+    await sibling.waitForFunction(id=>globalThis.events.some(e=>e.startsWith("mirrors:") &&
+      JSON.parse(e.slice(8))[id]?.some(row=>row.b==="history from Mac")),visitorId,{timeout:20000});
+    await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
+    await expectEvent(sibling,"chat:ready");
+    console.log("Linked browser received signed native history");
     const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId],
       {cwd:new URL("../",import.meta.url),encoding:"utf8"}),"base64");
     const picker=sibling.waitForEvent("filechooser");

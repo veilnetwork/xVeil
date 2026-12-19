@@ -1,3 +1,4 @@
+import { deviceHistory } from "./device-sync.js";
 import { readArchive } from "./files.js";
 import { linkGate } from "./link-gate.js";
 import { library } from "./media.js";
@@ -51,12 +52,52 @@ async function open(url, pin, session) {
       ws.send(probe.check_link());
       linkTimer = setTimeout(stop, 8000);
     }
+    const local = linked && session.groupPin && globalThis.xveilDeviceHistory
+      ? probe.enable_device_sync() : undefined;
+    const owner = local && session.credential.identity_hex();
+    let siblingLookup = false, group, retryGroupAt = 0;
+    function lookupGroup() {
+      if (!owner || closed || !active || lookupTimer || group || probe.link_pending() ||
+          performance.now() < retryGroupAt) return;
+      siblingLookup = true;
+      ws.send(probe.find_contact(owner));
+      lookupTimer = setTimeout(()=>sequence(cancelGroupLookup),8000);
+    }
+    function cancelGroupLookup(){
+      if (!siblingLookup) return;
+      siblingLookup = false;
+      clearTimeout(lookupTimer);
+      lookupTimer = undefined;
+      probe.cancel_lookup();
+      retryGroupAt = performance.now() + 5000;
+    }
+    function showMirrors(){
+      const chats = group?.view.peers().map(id=>[id, group.view.messages(id)]) ?? [];
+      session.notify("mirrors:"+JSON.stringify(Object.fromEntries(chats)));
+    }
+    async function readGroup(){
+      if (!group || probe.link_pending()) return;
+      if (!probe.select_siblings(now())) {
+        group = undefined;
+        showMirrors();
+        return;
+      }
+      let packet, received = false, changed = false;
+      while ((packet=probe.take_sibling(now())) !== undefined) {
+        received=true;
+        if(group.view.receive(packet)) changed=true;
+      }
+      if(received) await group.history.commit(group.view.snapshot());
+      if(!closed && changed) {
+        showMirrors();
+      }
+    }
     let targetId;
     const dialogs = new Map();
     let pending = "", pendingTimer;
     function refreshPending() {
       if (!active || !session.credential) return;
-      const ids = probe.pending_senders();
+      const ids = probe.pending_senders().split(",").filter(id=>id!==owner).join(",");
       if (ids !== pending) {
         pending = ids;
         session.notify("pending:"+ids);
@@ -250,6 +291,8 @@ async function open(url, pin, session) {
       return true;
     }
     function find(id) {
+      if (id.toLowerCase()===owner) return session.notify("lookup:badid");
+      cancelGroupLookup();
       if (closed || !active || lookupTimer || !session.credential) return;
       targetId = id.toLowerCase();
       if (!/^[0-9a-f]{64}$/i.test(id)) return session.notify("lookup:badid");
@@ -343,6 +386,7 @@ async function open(url, pin, session) {
               clearTimeout(linkTimer);
               linkTimer = setTimeout(()=>sequence(gate.check),10000);
               await gate.verified();
+              lookupGroup();
               if (closed) return;
             }
             if (!checked) return;
@@ -360,6 +404,18 @@ async function open(url, pin, session) {
             } else {
               clearTimeout(lookupTimer);
               lookupTimer = undefined;
+              if (siblingLookup) {
+                siblingLookup = false;
+                retryGroupAt = performance.now()+5000;
+                if (/^[0-9a-f]{64}$/.test(found) && probe.select_siblings(now())) {
+                  const history = await journal(session.db,probe,now,session.credential,owner,true);
+                  if(closed) return;
+                  const view = deviceHistory(session.groupPin,local,owner,
+                    key=>probe.sibling_author(key,now()),history.saved);
+                  group = {history,view};
+                  showMirrors();
+                }
+              } else {
               if (/^[0-9a-f]{64}$/.test(found) && probe.direct_ready(BigInt(Math.floor(Date.now()/1000)))) {
                 try {
                   const history = await journal(session.db, probe, now, session.credential, targetId);
@@ -400,9 +456,10 @@ async function open(url, pin, session) {
                 if(closed)return;
                 for (const event of events.splice(0)) session.notify(event);
               }
+              }
             }
           }
-          try { await drain(); } catch { return storageFailure(); }
+          try { await readGroup(); if (closed) return; await drain(); } catch { return storageFailure(); }
           if (closed) return;
           refreshPending();
           const readback = probe.take_readback();
@@ -410,6 +467,7 @@ async function open(url, pin, session) {
             clearTimeout(publicationTimer);
             publicationTimer = undefined;
             session.notify(readback ? "published" : "unconfirmed");
+            if(readback) lookupGroup();
           }
           if (probe.confirmed()) {
             if (!session) return finish(true);
@@ -419,6 +477,7 @@ async function open(url, pin, session) {
                 timer = setTimeout(() => sequence(heartbeat), 20000);
               }
               active = session.active = true;
+              lookupGroup();
               session.publish = () => sequence(publish);
               session.find = id => sequence(() => find(id));
               session.clearSelection = () => sequence(() => { targetId = undefined; });
@@ -608,7 +667,7 @@ globalThis.addEventListener("pagehide", () => {
   globalThis.stopVeil();
   notify?.();
 });
-globalThis.startVeil = (name, key, manual, pin, notify, credential, db) => {
+globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin) => {
   globalThis.stopVeil();
   if (!pin) return notify("badpin");
   const controller = current = new AbortController();
@@ -630,7 +689,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db) => {
       notify("retrying");
       delay = Math.min(delay * 2, 60000);
     };
-    const session = { db, credential, notify, signal, disconnected, pending: new Set(), active: false };
+    const session = { db, credential, groupPin, notify, signal, disconnected, pending: new Set(), active: false };
     let result;
     try {
       result = await connect(name, key, manual, pin, session);
@@ -797,7 +856,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       online = true;
       if (selected) worker.postMessage({find:selected});
     }
-    if (data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
+    if (data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
       // The reference answer is consumed by the ask helper, not shown as a state.
       globalThis.veilReferenceAnswer?.(data);
       if (!data.startsWith("reference:")) notify(data);

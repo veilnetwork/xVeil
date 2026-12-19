@@ -103,6 +103,7 @@ class _ConnectionState extends State<Connection> {
   final unread = <String>{};
   String? myId, myInvite;
   String? selected;
+  final mirrors = <String, List<dynamic>>{};
   final archived = <Map<String, dynamic>>[];
   bool importing = false;
   int conversationGeneration = 0;
@@ -348,6 +349,7 @@ class _ConnectionState extends State<Connection> {
     resetChat();
     pending.clear();
     peers.clear();
+    mirrors.clear();
     unread.clear();
     signedIn = searching = false;
     contactResult = null;
@@ -410,6 +412,17 @@ class _ConnectionState extends State<Connection> {
           pending.clear();
           if (signedIn && state.length > 8) {
             pending.addAll(state.substring(8).split(','));
+          }
+          return;
+        }
+        if (state.startsWith('mirrors:')) {
+          if (signedIn && linked) {
+            mirrors
+              ..clear()
+              ..addAll(
+                (jsonDecode(state.substring(8)) as Map)
+                    .cast<String, List<dynamic>>(),
+              );
           }
           return;
         }
@@ -527,6 +540,7 @@ class _ConnectionState extends State<Connection> {
           spaces.clear();
           lines.clear();
           pending.clear();
+          mirrors.clear();
         } else if (state != 'published' && state != 'unconfirmed') {
           clearContact();
         }
@@ -772,6 +786,28 @@ class _ConnectionState extends State<Connection> {
                         contact.text = id;
                         findContact();
                       },
+                    ),
+                  if (linked && mirrors.isNotEmpty)
+                    ExpansionTile(
+                      leading: const Icon(Icons.devices),
+                      title: const Text('История с других устройств'),
+                      subtitle: const Text('Только для чтения'),
+                      children: [
+                        for (final entry in mirrors.entries)
+                          ExpansionTile(
+                            key: ValueKey('mirrors-${entry.key}'),
+                            title: SelectableText(entry.key),
+                            children: [
+                              for (final row in entry.value)
+                                ListTile(
+                                  title: SelectableText(row['b'] as String),
+                                  subtitle: Text(
+                                    row['mine'] == true ? 'Вы' : 'Собеседник',
+                                  ),
+                                ),
+                            ],
+                          ),
+                      ],
                     ),
                   if (peers.any((id) => !unread.contains(id)))
                     ExpansionTile(
