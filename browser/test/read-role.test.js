@@ -342,10 +342,11 @@ test("reaction compaction preserves a clock-skewed sequence head and removal",as
   assert.equal(view.messages[0].reactions,undefined);
 });
 
-test("32 members get addressed channel deltas, no partial send and no owner log replay",async()=>{
+for(const [size,fixture] of [[32,"legacyFullGroup"],[33,"expandedGroup"],[64,"fullGroup"]])
+test(size+" members get addressed channel deltas, no partial send and no owner log replay",async()=>{
   const {conversation}=await import("../src/chat.js");
   const {snapshots}=await import("../src/spaces.js");
-  const b=mint("fullGroup");
+  const b=mint(fixture);
   const owner=Buffer.from(b.m.gpk,"base64"), key=new Uint8Array(32).fill(44);
   const pk=ed25519.getPublicKey(key), other="04".repeat(32);
   const authorize=(id,k)=>id===b.m.owner && owner.equals(k);
@@ -364,7 +365,7 @@ test("32 members get addressed channel deltas, no partial send and no owner log 
   assert.equal(signatures,0);
   missing=null;
   const targets=chat.communityRecipients(draft);
-  assert.equal(new Set(targets).size,31);
+  assert.equal(new Set(targets).size,size-1);
   assert.ok(!targets.includes(b.me));
   const replies=await chat.reply(draft);
   assert.deepEqual(replies.map(d=>d.id),targets);
@@ -386,7 +387,11 @@ test("32 members get addressed channel deltas, no partial send and no owner log 
   assert.equal(JSON.parse(receiver.snapshot()).roots[0].g.at(-1).author,b.me);
   const latest=JSON.parse(events.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
   assert.equal(latest[0].messages.at(-1).body,"for everyone");
+});
+
+test("65 members can read without sending to a partial audience",async()=>{
   const over=JSON.parse(await read("overGroup"));
+  assert.ok(over.messages.length>0);
   assert.equal(over.tooLarge,true);
   assert.equal(over.write?.length??0,0);
   assert.ok(!over.react && !over.publish && !over.comment);

@@ -356,10 +356,10 @@ impl Probe {
     pub fn start(&self) -> Result<Vec<u8>, JsError> {
         greeting(self.local)
     }
-    /// One group of 32 members, excluding the local identity. The sibling
+    /// One group of 64 members, excluding the local identity. The sibling
     /// synchronization session has a separate slot.
     pub fn dialog_capacity(&self) -> usize {
-        31
+        63
     }
     pub fn confirmed(&self) -> bool {
         self.step == 7

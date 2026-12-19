@@ -399,7 +399,7 @@ void main() {
     expect(selected, second);
     await render({...group, 'tooLarge': true});
     await tester.pumpAndSettle();
-    expect(find.textContaining('до 32 участников'), findsOneWidget);
+    expect(find.textContaining('до 64 участников'), findsOneWidget);
     expect(find.byTooltip('Проверить ключ и открыть чат'), findsNothing);
   });
 

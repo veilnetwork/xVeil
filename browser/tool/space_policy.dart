@@ -73,10 +73,13 @@ external JSBoolean verify(
   JSUint8Array sig,
 );
 
+// Allow one membership and one rotation per recipient plus channel controls.
+const _controlLimit = 144;
+
 GroupState? verified(Map bundle) {
   final manifest = SpaceManifest.fromJson(bundle['m']);
   final rows = bundle['c'] as List;
-  if (manifest == null || !manifest.isSpace || rows.length > 64) {
+  if (manifest == null || !manifest.isSpace || rows.length > _controlLimit) {
     return null;
   }
   final entries = rows.map((entry) => ControlEntry.fromJson(entry)!).toList();
@@ -304,7 +307,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       if (rows.length + own.length > 32) return ''.toJS;
       final acl = SpaceAcl(state);
       // Probe.dialog_capacity() live recipient sessions plus this author.
-      const memberLimit = 32;
+      const memberLimit = 64;
       final fitsAudience = state.members.length >= 2 && state.members.length <= memberLimit;
       final writable = {
         if (fitsAudience)
@@ -561,7 +564,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             result['posts'] ?? <Map<String, dynamic>>[]);
       }
       final managing = bundle['draft']?['manageChannel'] == true;
-      if (fitsAudience && entries.length < 64 &&
+      if (fitsAudience && entries.length < _controlLimit &&
           state.lifecycleTransitionHash == null &&
           acl.allows(sealed.recipient, SpacePermission.manageChannels)) {
         result['manageChannels'] = [
@@ -605,7 +608,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       } else if (reacting) {
         return ''.toJS;
       }
-      if (entries.length < 64 && (bundle['p']?.length ?? 0) < 32 &&
+      if (entries.length < _controlLimit && (bundle['p']?.length ?? 0) < 32 &&
           fitsAudience &&
           acl.allows(sealed.recipient, SpacePermission.view)) {
         result['publish'] = acl.allows(sealed.recipient, SpacePermission.publishPosts,

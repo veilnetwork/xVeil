@@ -7,6 +7,7 @@ const bytes=body=>Uint8Array.from(atob(body),c=>c.charCodeAt(0));
 const decoder=new TextDecoder("utf-8",{fatal:true});
 const chunkSize=1800;
 const maxParts=256;
+export const controlLimit=144;
 
 // Scope partial transfers to one verified dialog. The digest covers the exact
 // UTF-8 bytes, including any code point that crosses a native chunk boundary.
@@ -134,7 +135,7 @@ export function signedChannels(m,c,authorized,viewer,signer,docs) {
 }
 
 export function channelAccess(m,c,authorized,viewer,signer,docs) {
-  if(!Array.isArray(c) || !c.length || c.length>64 || !globalThis.xveilFold) return;
+  if(!Array.isArray(c) || !c.length || c.length>controlLimit || !globalThis.xveilFold) return;
   try {
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>
       pk.length===32 && sig.length===64 && authorized(m.owner,pk) &&

@@ -90,8 +90,10 @@ Future<void> main(List<String> args) async {
 
   final commitment = groupEpochKeyCommitment(groupId: gid, epoch: 1, key: key);
   final size = switch (extraOp) {
-    'fullGroup' => 32,
-    'overGroup' => 33,
+    'legacyFullGroup' => 32,
+    'expandedGroup' => 33,
+    'fullGroup' => 64,
+    'overGroup' => 65,
     _ => 2,
   };
   final others = [for (var i = 2; i < size; i++) id(i + 2)];

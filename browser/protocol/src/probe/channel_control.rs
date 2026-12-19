@@ -19,7 +19,7 @@ fn channel_shape(data: &[u8], identity: &[u8; 32]) -> Option<()> {
     let author = blake3::Hash::from(*identity).to_hex();
     let seq = v["seq"].as_u64()?;
     let prev = v["prev"].as_str()?;
-    if seq >= 64 || (seq == 0) != prev.is_empty() {
+    if seq >= 144 || (seq == 0) != prev.is_empty() {
         return None;
     }
     if seq != 0 {

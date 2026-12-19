@@ -284,7 +284,7 @@ class Communities extends StatelessWidget {
                 const ListTile(
                   leading: Icon(Icons.info_outline),
                   title: Text(
-                    'В браузере можно писать в группы до 32 участников.',
+                    'В браузере можно писать в группы до 64 участников.',
                   ),
                   subtitle: Text(
                     'Чтобы ответить здесь, откройте приложение xVeil.',

@@ -443,7 +443,7 @@ fn reaction_signer_accepts_only_canonical_encrypted_rows_for_own_identity() {
 fn full_community_keeps_independent_device_chains_for_every_recipient() {
     let mut probe = Probe::new(&"11".repeat(32)).unwrap();
     let (sender, mut local) = family(1, &[2]);
-    assert_eq!(probe.dialog_capacity(), 31);
+    assert_eq!(probe.dialog_capacity(), 63);
     let mut peers = Vec::new();
     for index in 0..probe.dialog_capacity() as u8 {
         let root = 3 + 3 * index;

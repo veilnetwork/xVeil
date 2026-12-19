@@ -1,5 +1,5 @@
 import { sharedNotes } from "./notes.js";
-import { extendChannel, groupFrames, snapshots, spaceRoot, readChannel, channelAccess, signedChannels } from "./spaces.js";
+import { controlLimit, extendChannel, groupFrames, snapshots, spaceRoot, readChannel, channelAccess, signedChannels } from "./spaces.js";
 import { catalog } from "./media.js";
 import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
@@ -101,7 +101,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     const root=spaceRoot(m,peer,authorized);
     if(!root) return false;
     const existing=roots.find(entry=>entry.m.gid===root.gid);
-    if(existing && (existing.m.msig!==root.msig || !Array.isArray(c) || c.length>64)) return false;
+    if(existing && (existing.m.msig!==root.msig || !Array.isArray(c) || c.length>controlLimit)) return false;
     // Checkpoints signed by another member may have arrived directly and
     // be absent from the owner's snapshot. They must never block expulsion.
     const ownerRows=rows=>rows.filter(e=>e?.author===peer).sort((a,b)=>a.seq-b.seq);
@@ -119,7 +119,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     if(!existing && roots.length>=16) return false;
     const candidate={m:root,c:[],own:existing?.own??local};
     const fits=()=>encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),candidate])).length<=spaceRoom();
-    if(Array.isArray(c) && c.length<=64){
+    if(Array.isArray(c) && c.length<=controlLimit){
       candidate.c=c;
       const access=channelAccess(root,c,authorized,recipient,signer,proofs);
       if(access==="removed"){
