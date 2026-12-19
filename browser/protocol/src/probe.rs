@@ -579,12 +579,17 @@ impl Probe {
         if !self.direct_ready(now)
             || document.len() > 32768
             || self.selected == Some(*id.as_bytes())
-            || self
-                .delegation
-                .as_ref()
-                .is_some_and(|d| d.proof.node_id == *id.as_bytes())
         {
             return false;
+        }
+        // Never learn a sibling's authority from the channel owner. Only
+        // our own checked device registry may authorize another local writer.
+        if let Some(auth) = self.delegation.as_ref().filter(|d| d.proof.node_id == *id.as_bytes()) {
+            return auth.linked_since.is_some()
+                && compute_node_id(pk) != self.local
+                && auth.latest.as_ref().is_some_and(|(doc, _)| {
+                    crate::vault::authorized_public_key(doc, pk, now).is_some()
+                });
         }
         if let Some(known) = self.verified.get(id.as_bytes()) {
             return known.active_signer(key, now);

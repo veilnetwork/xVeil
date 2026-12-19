@@ -184,11 +184,19 @@ export function extendChannel(entry,bundle){
   const g=entry.g.slice();
   for(const row of bundle.g){
     if(row?.gid!==entry.m.gid || !hash.test(row.author) ||
-       !Number.isSafeInteger(row.seq) || row.seq<0 || row.seq>g.length ||
+       !Number.isSafeInteger(row.seq) || row.seq<0 || row.seq>g.length+(entry.own?.length??0) ||
        row.seq>=32 || row.v!==2) return;
-    const chain=g.filter(r=>r.author===row.author);
-    if(row.seq===chain.length) g.push(row);
-    else if(JSON.stringify(chain[row.seq])!==JSON.stringify(row)) return;
+    const author=g.filter(r=>r.author===row.author);
+    const chain=author.filter(r=>r.apk===row.apk);
+    const prior=chain.find(r=>r.seq===row.seq);
+    if(prior) {
+      if(JSON.stringify(prior)!==JSON.stringify(row)) return;
+    } else {
+      const highest=Math.max(-1,...author.map(r=>r.seq),
+        ...(entry.own??[]).filter(r=>r.author===row.author).map(r=>r.seq));
+      if(row.seq>highest+1 || row.seq<=(chain.at(-1)?.seq??-1)) return;
+      g.push(row);
+    }
   }
   return {...entry,g,docs:bundle.docs??entry.docs};
 }

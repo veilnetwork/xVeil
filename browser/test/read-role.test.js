@@ -130,3 +130,53 @@ test("signed owner moderation hides a row without breaking the following encrypt
   assert.ok(!await read({...b,own:[{...b.own[0],sig:b.own[1].sig},b.own[1]]}));
   assert.ok(!await read({...b,c:[...b.c.slice(0,-1),{...b.c.at(-1),sig:b.c[0].sig}]}));
 });
+
+test("linked channel writers keep independent chains across concurrent rows, replay and reopening",async()=>{
+  const {readChannel, extendChannel}=await import("../src/spaces.js");
+  const b=mint("none");
+  const owner=Buffer.from(b.m.gpk,"base64");
+  const authorize=(id,pk)=>id===b.m.owner && owner.equals(pk);
+  const open=()=>new Uint8Array(Buffer.from(b.open,"base64"));
+  const first=new Uint8Array(32).fill(17), second=new Uint8Array(32).fill(18);
+  const signer=key=>({
+    pk:ed25519.getPublicKey(key),
+    sign:bytes=>ed25519.sign(bytes,key),
+    member:(id,pk)=>id===b.me && Buffer.from(ed25519.getPublicKey(second)).equals(pk),
+  });
+  const a=signer(first), other=signer(second);
+  const view=(source,device=a,draft)=>readChannel(source,b.me,authorize,open,device,draft);
+  const initial=await view(b);
+  assert.ok(initial,globalThis.xveilReadRefusal());
+  const draft=body=>({body,channel:initial.write[0]});
+  const local=(await view(b,a,draft("browser"))).row;
+  const sibling=(await view(b,other,draft("phone"))).row;
+  assert.equal(local.seq,0);
+  assert.equal(sibling.seq,0);
+  const held={...b,own:[local]};
+  const delta={m:b.m,c:[],g:[sibling]};
+  const combined=extendChannel(held,delta);
+  assert.deepEqual(extendChannel(combined,delta),combined);
+  const resumed=await view(JSON.parse(JSON.stringify(combined)),a,draft("browser 2"));
+  assert.ok(resumed,globalThis.xveilReadRefusal());
+  assert.deepEqual(resumed.messages.filter(m=>m.mine).map(m=>m.body).sort(),["browser","phone"]);
+  assert.equal(resumed.row.seq,1);
+  assert.ok(resumed.row.prev);
+  assert.ok(await view({...combined,own:[local,resumed.row]}));
+  assert.equal(await view(combined,{...a,member:()=>false}),undefined);
+  assert.equal(await view({...combined,g:[...combined.g,sibling]}),undefined);
+  const {conversation}=await import("../src/chat.js");
+  const notices=[];
+  const dialog=saved=>conversation(b.m.owner,()=>true,e=>notices.push(e),saved,{},b.me,authorize,open,{
+    ...a,canWrite:false,canWriteChannel:true,document:()=>new Uint8Array([9]),
+  });
+  const chat=dialog({accepted:true,roots:[{m:b.m,c:b.c,g:combined.g,ke:[b.ke],own:[local]}]});
+  await chat.present();
+  const reply=await chat.reply(JSON.stringify({...draft("after login"),gid:b.m.gid}));
+  assert.equal(reply[0].id,b.m.owner);
+  const reopened=dialog(JSON.parse(chat.snapshot()));
+  await reopened.present();
+  const latest=JSON.parse(notices.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
+  assert.deepEqual(latest[0].messages.filter(m=>m.mine).map(m=>m.body).sort(),["after login","browser","phone"]);
+  const fork=(await view(b,other,draft("fork"))).row;
+  assert.equal(extendChannel(combined,{...delta,g:[fork]}),undefined);
+});

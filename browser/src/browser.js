@@ -559,6 +559,7 @@ async function open(url, pin, session) {
                       },
                       member:(author,key,doc)=>probe.channel_member_signer(author,key,doc,now()),
                       canWrite:!session.credential.linked(),
+                      canWriteChannel:true,
                       pk:probe.channel_public_key(),
                       signNote:data=>probe.sign_note_edit(data,now()),
                       sign:data=>probe.sign_channel_message(data,now()),

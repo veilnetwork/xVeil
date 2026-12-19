@@ -27,6 +27,9 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   let archive=saved.archive;
   function showArchive(){notify("chat:archive:"+JSON.stringify(archive??[]));}
   const notes=sharedNotes(documents,peer,recipient,authorized,signer?.openCloud,write,notify,signer);
+  const canWriteChannel=signer?.canWriteChannel ?? signer?.canWrite;
+  const localKey=signer?.pk && btoa(String.fromCharCode(...signer.pk));
+  const localRow=row=>row?.author===recipient && (!localKey || row.apk===localKey);
   const roots=[];
   const previews=new Map();
   async function remember({m,c,g,ke,docs},local=[],restoring=false){
@@ -69,14 +72,14 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     if(candidate.c.length && Array.isArray(g) && g.length<=32 && Array.isArray(ke) && ke.length===1){
       // An owner can echo our rows. Keep only the locally committed copy,
       // never import a new chain for this author from a remote snapshot.
-      if(g.some(row=>row?.author===recipient && (!Number.isSafeInteger(row.seq) ||
-          !row.sig || candidate.own[row.seq]?.sig!==row.sig))) return false;
-      g=g.filter(row=>row?.author!==recipient);
+      if(g.some(row=>localRow(row) && (!Number.isSafeInteger(row.seq) ||
+          !row.sig || !candidate.own.some(r=>r.seq===row.seq && r.sig===row.sig)))) return false;
+      g=g.filter(row=>!localRow(row));
       const members={};
       for(const row of g){
         const id=row?.author;
         if(!/^[a-f0-9]{64}$/.test(id)) return false;
-        if(id===peer) continue;
+        if(id===peer || id===recipient) continue;
         const proof=existing?.docs?.[id]??docs?.[id];
         if(typeof proof==="string") members[id]=proof;
       }
@@ -106,7 +109,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     const gid=bundle.mid??bundle.m.gid;
     const held=roots.find(r=>r.m.gid===gid);
     const candidate=extendChannel(held,bundle);
-    if(!candidate || bundle.g.some(r=>r.author===recipient) || !previews.has(gid)) return;
+    if(!candidate || bundle.g.some(localRow) || !previews.has(gid)) return;
     const changed=candidate.g.length>held.g.length;
     if(changed){
       if(!await remember(candidate)) return;
@@ -135,7 +138,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     return local && changed;
   }
   function canReach(view){
-    return signer?.canWrite && view?.targets?.includes(peer) &&
+    return canWriteChannel && view?.targets?.includes(peer) &&
       view.targets.every(id=>id===peer || signer.available(id));
   }
   function showRoots(){
@@ -160,7 +163,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         gid:m.gid,name:m.name,desc:m.desc,
         channels:signedChannels(m,c,authorized,recipient)??[],messages:view?.messages??[],
         write:canReach(view) ? view.write : undefined,
-        missing:signer?.canWrite ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
+        missing:canWriteChannel ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
       };
     });
     for(const [cid,gid] of requestedGroups) {
@@ -301,7 +304,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     get accepted(){return accepted;},
     appendNote(input){return accepted && notes.append(input);},
     async reply(input){
-      if(!accepted || !signer?.canWrite) return false;
+      if(!accepted || !canWriteChannel) return false;
       let request;
       try {request=JSON.parse(input);} catch {return false;}
       const entry=roots.find(e=>e.m.gid===request?.gid);

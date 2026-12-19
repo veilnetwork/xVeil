@@ -295,8 +295,11 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       };
       final ownPrevious = <String, String>{};
 
+      // Each device owns its hash chains. Native writers allocate the next
+      // number across all observed devices, including concurrent equal slots.
+      final slots = <String, Set<int>>{};
+      final sequences = <String, int>{};
       for (final mine in [false, true]) {
-        final sequences = <String, int>{};
         final previous = <String, String>{};
         for (final row in mine ? own : rows) {
           // Why a row was refused, for the diagnostic export below. Reporting values
@@ -306,14 +309,16 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           final msg = GroupMessage.fromJson(row)!;
           final channel = state.channels[msg.channelId!.hex]!;
           final author = msg.author.hex;
-          final seq = sequences[author] ?? 0;
-          final scope = '$author/${msg.channelId!.hex}';
+          final deviceKey = base64Encode(msg.authorPubKey);
+          final writer = '$author/$deviceKey';
+          final seq = sequences[writer] ?? 0;
+          final scope = '$writer/${msg.channelId!.hex}';
           final pk = msg.authorPubKey.toJS;
           final payload = msg.canonicalBytes().toJS;
           final sig = msg.signature.toJS;
           if (msg.version != 2 ||
               msg.groupId != manifest.groupId ||
-              (msg.author == sealed.recipient) != mine ||
+              (msg.author == sealed.recipient && deviceKey == bundle['pk']) != mine ||
               (mine && !writable.containsKey(channel.channelId.hex)) ||
               !state.isMember(msg.author) ||
               !acl.allows(
@@ -324,7 +329,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               channel.archived ||
               channel.kind != SpaceChannelKind.text ||
               channel.access != SpaceChannelAccess.space ||
-              msg.seq != seq ||
+              msg.seq < seq || msg.seq >= 32 ||
               msg.prevHash != (previous[scope] ?? '') ||
               msg.membershipEpoch != state.epoch ||
               msg.policyVersion != state.policyVersion ||
@@ -348,7 +353,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           }
           // A moderated row still authenticates its successor. Do not
           // decrypt or expose its body or offer a download for it.
-          sequences[author] = seq + 1;
+          sequences[writer] = msg.seq + 1;
+          (slots[author] ??= <int>{}).add(msg.seq);
           previous[scope] = groupMessageHash(msg);
           if (mine) ownPrevious[channel.channelId.hex] = previous[scope]!;
           if (state.isModeratedContentRemoved(
@@ -455,7 +461,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               // it from the channel id alone.
               'epoch': msg.membershipEpoch,
               'body': content.body,
-              'mine': mine,
+              'mine': msg.author == sealed.recipient,
               'author': author,
               'owner': msg.author == manifest.owner,
               'ts': msg.createdAtMs,
@@ -465,6 +471,9 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             clear.fillRange(0, clear.length, 0);
           }
         }
+      }
+      for (final seen in slots.values) {
+        if (seen.reduce(max) + 1 != seen.length) return ''.toJS;
       }
       texts.sort((a, b) => (a['ts'] as int).compareTo(b['ts'] as int));
       final result = <String, dynamic>{'messages': texts};
@@ -498,7 +507,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               utf8.encode(text).length > 1024) {
             return ''.toJS;
           }
-          final seq = own.length;
+          final seq = slots[sealed.recipient.hex]?.length ?? 0;
           // The author sequence spans all channels, the hash chain does not.
           final prev = ownPrevious[channel.channelId.hex] ?? '';
           final now = DateTime.now().millisecondsSinceEpoch;
