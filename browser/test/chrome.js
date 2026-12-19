@@ -192,9 +192,14 @@ try {
           const realSocket = self.WebSocket;
           const firstSeed = ${JSON.stringify(firstSeed)};
           const [oldSeed,newSeed,backup] = ${JSON.stringify(records)};
-          let single = false;
+          let single = false, manualOnly = false;
           if (backup) self.addEventListener("message", ({data})=>{
             if (data?.login) single = !data.login.address && !data.login.pin.includes("\\n");
+          });
+          self.addEventListener("message", ({data})=>{
+            if (!data?.login?.address) return;
+            manualOnly = !data.login.fallback;
+            if (!manualOnly) queries = 1;
           });
           // Exercise two transient failures before the stock client's cold login.
           let queries = ${process.env.VEIL_CLI_TEST ? -2 : 0};
@@ -213,6 +218,7 @@ try {
               if (url === oldSeed.content || url === newSeed?.content)
                 return new realSocket("wss://${host}/ws", url===oldSeed.content ? "old" : "new");
               if (url === "wss://${host}/ws") return new realSocket(url);
+              if (manualOnly) return new realSocket("wss://${host}/ws","unexpected-discovery");
               const primary = url === "wss://nos.lol";
               if (!primary && !(newSeed && url === "wss://offchain.pub")) throw Error("offline");
               return new class {
@@ -2190,7 +2196,19 @@ try {
         await page.waitForFunction(()=>globalThis.dialog.includes("retrying:silent") || globalThis.dialog.includes("storage"),null,{timeout:42000});
         assert.deepEqual(await page.evaluate(()=>globalThis.dialog),["retrying:silent"]);
         assert.deepEqual(seedAttempts.slice(-4),Array(4).fill("manual-stall"));
+        assert.ok(!seedAttempts.includes("unexpected-discovery"));
         console.log("Four stalled manual paths retained the unlocked profile and reported network failure");
+        if (backupPin) {
+          await page.evaluate(pin=>{
+            globalThis.dialog=[];
+            globalThis.loginVeil("wss://timeout-1.example/ws",pin,"sample-test-pass",
+              s=>globalThis.dialog.push(s),"testnet","",undefined,true);
+          },pin);
+          await waitFor(page,"seed:"+pin);
+          assert.deepEqual(seedAttempts.slice(-2),["manual-stall","new"]);
+          assert.ok(!seedAttempts.includes("unexpected-discovery"));
+          console.log("Explicit fallback recovered a stalled manual path through the same signed seed");
+        }
         async function reopen() {
           await page.reload();
           await page.waitForSelector("flutter-view",{state:"attached"});

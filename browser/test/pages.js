@@ -90,7 +90,7 @@ try {
   // A bundle that defines them only in the worker would leave the buttons throwing, and
   // grepping the bundle would not show which global scope they landed in.
   const interop = await page.evaluate(() => {
-    const names = ["saveVeilFile", "fetchVeilReference", "startVeil", "loginVeil", "publishVeil"];
+    const names = ["saveVeilFile", "fetchVeilReference", "startVeil", "checkVeil", "connectVeil", "loginVeil", "publishVeil"];
     return Object.fromEntries(names.map((n) => [n, typeof globalThis[n]]));
   });
   for (const [name, kind] of Object.entries(interop)) {
@@ -116,6 +116,46 @@ try {
     );
     await page.keyboard.type(value, { delay: 25 });
   };
+  // Use real Flutter controls with empty relay subscriptions. The error
+  // should be visible without having to scroll below the address inputs.
+  let manualOpened = false;
+  await page.routeWebSocket(/^wss:/, socket => {
+    if (socket.url() === "wss://seed.example/ws") {
+      manualOpened = true;
+      return socket.onMessage(() => {});
+    }
+    socket.onMessage(request => {
+      const [type, id] = JSON.parse(request);
+      if (type === "REQ") socket.send(JSON.stringify(["EOSE",id]));
+    });
+  });
+  await page.locator("flt-semantics-placeholder").evaluate((e) => e.click());
+  await click("Проверить подключение");
+  const problem = page.getByText("Нет подключения к сети Veil");
+  await problem.waitFor();
+  await page.getByText(/В этой сети не найдено действующих адресов/).waitFor();
+  assert.ok((await problem.boundingBox()).y < 300);
+  await enter("ID узла","a".repeat(64));
+  await click("Подключиться");
+  const stop = page.getByRole("button",{name:"Остановить и изменить настройки"});
+  await stop.waitFor({timeout:10000});
+  await page.getByRole("group",{name:/По указанным ID не найдено действующих адресов/}).waitFor();
+  await stop.click();
+  await page.getByRole("button",{name:"Подключиться",exact:true}).waitFor();
+  await enter("Адреса WSS вручную","wss://seed.example/ws");
+  const fallback = page.getByRole("checkbox",{name:/Искать запасной адрес/});
+  await fallback.waitFor();
+  assert.equal(await fallback.isChecked(),false);
+  await click("Подключиться");
+  await page.getByRole("group",{name:/Соединение WSS открылось, но узел не ответил/})
+    .waitFor({timeout:13000});
+  assert.equal(manualOpened,true);
+  await stop.click();
+  await page.getByRole("button",{name:"Подключиться",exact:true}).waitFor();
+  await enter("Адреса WSS вручную","bad-address");
+  await click("Подключиться");
+  await page.getByText(/Проверьте имя сети, ключ точки встречи или адрес WSS/).waitFor();
+  console.log("Empty relay subscriptions, silent WSS and invalid address explained, retries stopped, fallback off by default");
   await page.context().setOffline(true);
   await page.reload();
   await page.locator("flt-semantics-placeholder").evaluate((e) => e.click());

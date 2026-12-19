@@ -2,6 +2,7 @@ import 'history.dart';
 import 'channel_settings.dart';
 import 'reaction_picker.dart';
 import 'editor_dialogs.dart';
+import 'network_problem.dart';
 import 'dart:convert';
 import 'profile.dart';
 import 'communities.dart';
@@ -17,15 +18,17 @@ external JSPromise<JSString> checkVeil(
   JSString key,
   JSString address,
   JSString nodeId,
+  JSBoolean fallback,
 );
 
-@JS('startVeil')
+@JS('connectVeil')
 external void startVeil(
   JSString name,
   JSString key,
   JSString address,
   JSString nodeId,
   JSFunction onStatus,
+  JSBoolean fallback,
 );
 @JS('loginVeil')
 external void loginVeil(
@@ -36,6 +39,7 @@ external void loginVeil(
   JSString network,
   JSString key,
   JSFunction onIdentity,
+  JSBoolean fallback,
 );
 @JS('clearVeilSelection')
 external void clearVeilSelection();
@@ -88,6 +92,20 @@ class _ConnectionState extends State<Connection> {
   final secret = TextEditingController();
   final pin = TextEditingController();
   final endpoint = TextEditingController();
+  bool fallback = false;
+  final problemKey = GlobalKey();
+  String? problem;
+
+  void showProblem(String? reason) {
+    if (reason != null && problem == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final card = problemKey.currentContext;
+        if (mounted && card != null) Scrollable.ensureVisible(card);
+      });
+    }
+    problem = reason;
+  }
+
   bool busy = false;
   bool running = false;
   bool canPublish = false;
@@ -847,12 +865,14 @@ class _ConnectionState extends State<Connection> {
         clearContact();
         running = false;
         canPublish = false;
+        problem = null;
         status = 'Соединение закрыто.';
       });
       return;
     }
     setState(() {
       running = true;
+      problem = null;
       status = 'Подключаемся…';
     });
     final authenticated = password != null;
@@ -1104,50 +1124,44 @@ class _ConnectionState extends State<Connection> {
             authenticated && (state == 'online' || state == 'unconfirmed');
         running =
             canPublish || state == 'online' || retrying || state == 'published';
-        status = switch (state) {
-          'published' =>
-            linked
-                ? 'Узел подтвердил ключ шифрования браузера.'
-                : 'Узел подтвердил документ личности, список устройств и ключи шифрования.',
-          'unconfirmed' =>
-            'Узел не подтвердил публикацию. Можно повторить попытку.',
-          'closed' => 'Соединение закрыто.',
-          'online' =>
-            authenticated
-                ? 'Вход выполнен. Узел принял доказательство личности.'
-                : 'Зашифрованное соединение с узлом установлено.',
-          'rejected' =>
-            'Узел не прошёл проверку личности. Проверьте ID и поддержку доказательств сеанса.',
-          'address' => 'Проверьте имя сети, ключ точки встречи или адрес WSS.',
-          'epoch:refused' =>
-            'Не удалось проверить сохранённые ключи почты. Закройте другие вкладки xVeil и войдите снова. Данные сохранены.',
-          'revoked' =>
-            'Доступ этого браузера отозван. Для новой привязки используйте другой профиль браузера.',
-          'delegation' =>
-            'Не удалось подтвердить привязку. Проверьте срок действия ключа и список устройств на основном устройстве.',
-          'expired' => 'Срок сеанса истёк. Войдите снова.',
-          'invalid' => 'Не удалось открыть ключ. Проверьте пароль.',
-          'missing' => 'Сначала создайте ключ в этом браузере.',
-          'storage' =>
-            'Не удалось прочитать или сохранить данные. Закройте другие вкладки xVeil и проверьте свободное место.',
-          'retrying:relays' =>
-            'Не удалось получить ответ от реле Nostr. Повторяем поиск.',
-          'retrying:empty' =>
-            'Свежих объявлений для этого узла не найдено. Повторяем поиск.',
-          'retrying:offline' =>
-            'Не удалось открыть соединение WSS. Повторяем подключение.',
-          'retrying:silent' =>
-            'Соединение WSS открылось, но узел не ответил. Повторяем подключение.',
-          'retrying:interrupted' =>
-            'Ответы по WSS перестали приходить. Подключаемся заново. Если это повторяется, попробуйте другую сеть или другой узел.',
-          'retrying:unverified' =>
-            'Не удалось подтвердить подлинность узла. Повторяем проверку. Если ошибка повторяется, проверьте ID узла.',
-          'retrying' =>
-            'Нет подтверждённого соединения. Повторяем подключение. Проверьте адрес и ID узла.',
-          'badpin' =>
-            'Каждый ID содержит 64 шестнадцатеричных символа. Для ручного подключения введите один общий ID или по одному на каждый адрес.',
-          _ => 'Проверьте имя сети и адрес WSS.',
-        };
+        showProblem(
+          networkReason(
+            state.startsWith('retrying:') ? state.substring(9) : state,
+            pinned: pin.text.trim().isNotEmpty,
+          ),
+        );
+        status = problem != null
+            ? null
+            : switch (state) {
+                'published' =>
+                  linked
+                      ? 'Узел подтвердил ключ шифрования браузера.'
+                      : 'Узел подтвердил документ личности, список устройств и ключи шифрования.',
+                'unconfirmed' =>
+                  'Узел не подтвердил публикацию. Можно повторить попытку.',
+                'closed' => 'Соединение закрыто.',
+                'online' =>
+                  authenticated
+                      ? 'Вход выполнен. Узел принял доказательство личности.'
+                      : 'Зашифрованное соединение с узлом установлено.',
+                'invalid' when authenticated =>
+                  'Не удалось открыть ключ. Проверьте пароль.',
+                'address' || 'invalid' =>
+                  'Проверьте имя сети, ключ точки встречи или адрес WSS.',
+                'epoch:refused' =>
+                  'Не удалось проверить сохранённые ключи почты. Закройте другие вкладки xVeil и войдите снова. Данные сохранены.',
+                'revoked' =>
+                  'Доступ этого браузера отозван. Для новой привязки используйте другой профиль браузера.',
+                'delegation' =>
+                  'Не удалось подтвердить привязку. Проверьте срок действия ключа и список устройств на основном устройстве.',
+                'expired' => 'Срок сеанса истёк. Войдите снова.',
+                'missing' => 'Сначала создайте ключ в этом браузере.',
+                'storage' =>
+                  'Не удалось прочитать или сохранить данные. Закройте другие вкладки xVeil и проверьте свободное место.',
+                'badpin' =>
+                  'Каждый ID содержит 64 шестнадцатеричных символа. Для ручного подключения введите один общий ID или по одному на каждый адрес.',
+                _ => 'Проверьте имя сети и адрес WSS.',
+              };
       });
     }).toJS;
     if (password != null) {
@@ -1167,6 +1181,7 @@ class _ConnectionState extends State<Connection> {
             });
           }
         }).toJS,
+        fallback.toJS,
       );
     } else {
       startVeil(
@@ -1175,6 +1190,7 @@ class _ConnectionState extends State<Connection> {
         endpoint.text.trim().toJS,
         pin.text.trim().toJS,
         callback,
+        fallback.toJS,
       );
     }
   }
@@ -1198,7 +1214,9 @@ class _ConnectionState extends State<Connection> {
     setState(() {
       busy = true;
       status = null;
+      problem = null;
     });
+    String? reason;
     String result;
     try {
       final expectedId = pin.text.trim();
@@ -1207,37 +1225,29 @@ class _ConnectionState extends State<Connection> {
         secret.text.toJS,
         endpoint.text.trim().toJS,
         expectedId.toJS,
+        fallback.toJS,
       ).toDart).toDart;
-      result = switch (host) {
-        'badpin' =>
-          'Каждый ID содержит 64 шестнадцатеричных символа. Для ручного подключения введите один общий ID или по одному на каждый адрес.',
-        'verified' when expectedId.isNotEmpty =>
-          'Узел подтвердил свой ID и ответил по зашифрованному каналу. Проверка завершена.',
-        'silent' =>
-          'Соединение WSS открыто, но ответ от узла не пришёл. Проверьте туннель или попробуйте другой адрес.',
-        'interrupted' =>
-          'Обмен по WSS начался, но время ожидания следующего ответа истекло. Попробуйте другую сеть или другой адрес узла.',
-        'unverified' =>
-          expectedId.isEmpty
-              ? 'Ответ по WSS не прошёл проверку протокола Veil.'
-              : 'Не удалось подтвердить ответ узла. Проверьте его ID и адрес WSS.',
-        'relays' =>
-          'Реле Nostr не завершили поиск. Проверьте подключение или укажите адрес WSS вручную.',
-        'empty' =>
-          'Нет свежих объявлений WSS. Проверьте сеть и ключ или укажите адрес вручную.',
-        'offline' =>
-          'Не удалось открыть соединение WSS. Проверьте адрес и доступ к сети.',
-        'invalid' => 'Проверьте имя сети или адрес вида wss://example.org/ws.',
-        _ =>
-          'Получен ответ Veil по WSS · $host\nПодлинность узла Veil ещё не проверена.',
-      };
+      reason = networkReason(host, pinned: expectedId.isNotEmpty);
+      result =
+          reason ??
+          switch (host) {
+            'badpin' =>
+              'Каждый ID содержит 64 шестнадцатеричных символа. Для ручного подключения введите один общий ID или по одному на каждый адрес.',
+            'verified' when expectedId.isNotEmpty =>
+              'Узел подтвердил свой ID и ответил по зашифрованному каналу. Проверка завершена.',
+            'invalid' =>
+              'Проверьте имя сети или адрес вида wss://example.org/ws.',
+            _ =>
+              'Получен ответ Veil по WSS · $host\nПодлинность узла Veil ещё не проверена.',
+          };
     } catch (_) {
       result = 'Не удалось проверить соединение.';
     }
     if (mounted) {
       setState(() {
         busy = false;
-        status = result;
+        showProblem(reason);
+        status = reason == null ? result : null;
       });
     }
   }
@@ -1274,6 +1284,12 @@ class _ConnectionState extends State<Connection> {
                 ),
                 const SizedBox(height: 8),
                 if (!signedIn) ...[
+                  if (problem case final reason?)
+                    NetworkProblem(
+                      key: problemKey,
+                      reason: reason,
+                      stop: running ? () => toggle() : null,
+                    ),
                   const Text('Подключение к узлу Veil'),
                   const SizedBox(height: 24),
                   TextField(
@@ -1291,6 +1307,10 @@ class _ConnectionState extends State<Connection> {
                   ),
                   TextField(
                     controller: endpoint,
+                    onChanged: (_) => setState(() {
+                      fallback = false;
+                      problem = null;
+                    }),
                     minLines: 1,
                     maxLines: 4,
                     autocorrect: false,
@@ -1319,9 +1339,22 @@ class _ConnectionState extends State<Connection> {
                     ),
                   ),
                   const SizedBox(height: 16),
-                  const Text(
-                    'Если адрес пуст, браузер запросит узлы у публичных реле Nostr. Они увидят ваш IP-адрес.',
-                  ),
+                  if (endpoint.text.trim().isEmpty)
+                    const Text(
+                      'Браузер запросит адреса узлов у публичных реле Nostr. Они увидят ваш IP-адрес.',
+                    )
+                  else
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      value: fallback,
+                      onChanged: busy || running
+                          ? null
+                          : (value) => setState(() => fallback = value == true),
+                      title: const Text('Искать запасной адрес через Nostr'),
+                      subtitle: const Text(
+                        'Только если ни один адрес не сработал. Ищем те же ID. Публичные реле увидят ваш IP-адрес.',
+                      ),
+                    ),
                   const SizedBox(height: 20),
                 ] else if (myId case final id?)
                   ListTile(
@@ -1344,10 +1377,11 @@ class _ConnectionState extends State<Connection> {
                     icon: const Icon(Icons.person_add_alt),
                     label: const Text('Скопировать приглашение'),
                   ),
-                FilledButton(
-                  onPressed: busy ? null : toggle,
-                  child: Text(running ? 'Отключиться' : 'Подключиться'),
-                ),
+                if (!running || problem == null)
+                  FilledButton(
+                    onPressed: busy ? null : toggle,
+                    child: Text(running ? 'Отключиться' : 'Подключиться'),
+                  ),
                 if (!running)
                   TextButton(
                     onPressed: busy ? null : connect,

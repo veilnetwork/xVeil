@@ -234,7 +234,7 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
       if (typeof state==="string" && (state.startsWith("lookup:") || state.startsWith("chat:")))
         return postMessage({dialogEvent:state,selection});
       postMessage(state === "invalid" ? "address" : state);
-    }, credential, db, groupPin);
+    }, credential, db, groupPin, login.fallback === true);
     db = null; // Held by the session until worker termination.
   } catch {
     postMessage("storage");

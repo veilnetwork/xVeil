@@ -1131,24 +1131,30 @@ async function open(url, pin, session, progress) {
   });
 }
 
-async function connect(name, key, manual, pin = "", session) {
+async function connect(name, key, manual, pin = "", session, fallback = false) {
   // Report the furthest stage reached by any candidate. An upgraded tunnel
   // with no incoming frames says nothing about the identity of the node.
   const progress = {opened:false, interrupted:false, unverified:false};
   const dial = url => open(url, pin, session, progress);
   const failure = () => progress.unverified ? "unverified" :
     progress.interrupted ? "interrupted" : progress.opened ? "silent" : "offline";
+  const triedManual = new Set();
   if (manual) {
     const {routes,error}=manualRoutes(manual,pin,session?.previousRoute);
     if (error) return error;
-    if (session?.credential && !routes[0].pin) return "badpin";
+    if ((session?.credential || fallback) && !routes[0].pin) return "badpin";
+    if (fallback) {
+      try { label(name,key); } catch { return "invalid"; }
+    }
     for (const route of routes) {
       if (session?.signal.aborted || session?.linkRejected) break;
+      triedManual.add(route.url);
       if (await open(route.url,route.pin,session,progress))
         return route.pin ? "verified" : new URL(route.url).host;
     }
-    if (session && routes.length>1 && !session.linkRejected) session.rejected=false;
-    return failure();
+    if (session?.signal.aborted || session?.linkRejected) return failure();
+    if (session && (routes.length>1 || fallback)) session.rejected=false;
+    if (!fallback) return failure();
   }
   const pins = seedPins(pin);
   if (!pins) return "badpin";
@@ -1159,7 +1165,7 @@ async function connect(name, key, manual, pin = "", session) {
   } catch {
     return "invalid";
   }
-  if (pins.length > 1) {
+  if (manual || pins.length > 1) {
     // Resolve once, without sending the trusted IDs to any Nostr relay.
     // Keep at most one authenticated session in flight. A linked device must
     // never try another node to override an explicit revocation.
@@ -1171,12 +1177,15 @@ async function connect(name, key, manual, pin = "", session) {
     const candidates = trustedSeeds([...records, ...(workerCache.get(cacheKey) ?? [])], d, pins,
       session?.previousRoute);
     if (session) workerCache.set(cacheKey, candidates.map(c => c.event));
+    // A failed manual connection is more informative than empty fallback relays.
+    if (!candidates.length && manual) return failure();
     if (!candidates.length) return replies.some(r => r.value?.complete) ? "empty" : "relays";
     for (const candidate of candidates) {
       if (session?.signal.aborted || session?.linkRejected) break;
       // Previous timeouts may have consumed the remaining lifetime, or a
       // concurrent check may already have seen a replacement for this node.
-      if (!newest([candidate.event], d, candidate.pin).length) continue;
+      if (triedManual.has(candidate.event.content) ||
+          !newest([candidate.event], d, candidate.pin).length) continue;
       if (await open(candidate.event.content, candidate.pin, session, progress)) return "verified";
     }
     // A bad handshake on one route cannot disable retries on the others.
@@ -1240,7 +1249,8 @@ async function connect(name, key, manual, pin = "", session) {
 }
 
 globalThis.veilContactId = contactId;
-globalThis.checkVeil = (name, key, manual, pin) => connect(name, key, manual, pin);
+globalThis.checkVeil = (name, key, manual, pin, fallback) =>
+  connect(name, key, manual, pin, undefined, fallback === true);
 
 let current;
 globalThis.openVeilMedia = peer => current?.media?.(peer);
@@ -1284,7 +1294,9 @@ globalThis.addEventListener("pagehide", () => {
   globalThis.stopVeil();
   notify?.();
 });
-globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin) => {
+globalThis.connectVeil = (name, key, manual, pin, notify, fallback) =>
+  globalThis.startVeil(name, key, manual, pin, notify, undefined, undefined, undefined, fallback);
+globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin, fallback) => {
   globalThis.stopVeil();
   if (!pin) return notify("badpin");
   const controller = current = new AbortController();
@@ -1325,7 +1337,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       controller.send = undefined;
       timer = setTimeout(attempt, delay);
       const detail = ["empty","relays","offline","silent","interrupted"].includes(reason) ||
-        (reason === "unverified" && session.rejected);
+        reason === "unverified";
       notify(detail ? "retrying:"+reason : "retrying");
       delay = Math.min(delay * 2, 60000);
     };
@@ -1335,7 +1347,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
     };
     let result;
     try {
-      result = await connect(name, key, manual, pin, session);
+      result = await connect(name, key, manual, pin, session, fallback === true);
     } catch {
       return disconnected();
     }
@@ -1355,7 +1367,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       }
       notify("online");
       if (!signal.aborted && session.route) {
-        const multiple = manual ? manual.includes("\n") : seedPins(pin)?.length > 1;
+        const multiple = manual ? fallback === true || manual.includes("\n") : seedPins(pin)?.length > 1;
         if (multiple) notify("seed:" + session.route.pin);
         if (multiple && manual) notify("route:" + new URL(session.route.url).host);
       }
@@ -1423,7 +1435,7 @@ globalThis.profileCheck = (create, password, onProgress, hybrid = false) =>
 
 // Authenticated sessions are owned by one dedicated worker. Stop it on
 // replacement, manual logout, pagehide or expiration of its delegation.
-globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) => {
+globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity, fallback) => {
   globalThis.stopVeil();
   if (address) {
     const {routes,error}=manualRoutes(address,pin);
@@ -1545,7 +1557,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
     }
     else finish(data);
   };
-  worker.postMessage({password, login:{address,pin,name,key}});
+  worker.postMessage({password, login:{address,pin,name,key,fallback:fallback === true}});
 };
 
 import { linkGrant } from "./invite.js";
