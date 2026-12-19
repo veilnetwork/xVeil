@@ -3,7 +3,7 @@ import { deviceFiles } from "./device-files.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { deviceHistory } from "./device-sync.js";
 import { readArchive } from "./files.js";
-import { linkGate } from "./link-gate.js";
+import { checkRecipients, linkGate } from "./link-gate.js";
 import { cloudCatalog, library } from "./media.js";
 import { webCalls } from "./web-calls.js";
 import { contactId } from "./invite.js";
@@ -421,23 +421,27 @@ async function open(url, pin, session) {
     }
     // Never let an earlier background refresh release a later user send.
     // Wait outside the socket queue, then recheck our own link if needed.
-    function dispatch(target,action,run) {
+    function dispatch(target,action,body,run) {
       sequence(()=>{
         const original=dialogs.get(target);
         const selection=session.selection;
-        const submit=()=>{
-          const checked=()=>{
-            if (session.selection!==selection) return;
-            if (!original || dialogs.get(target)!==original) return session.notify("chat:failed");
-            return run();
-          };
-          if (linked) gate.enqueue(checked);
-          else return checked();
+        const fail=()=>{
+          if (!closed && session.selection===selection) session.notify("chat:failed");
         };
-        if (original?.multi && !["catalog","preview","save","archive"].includes(action)) {
-          if (!usable(target,original)) return;
-          original.recipientGate.enqueue(submit);
-        } else return submit();
+        const community=action==="channel" || action==="post";
+        const targets=community ? original?.chat.communityRecipients(body) : [target];
+        if (!targets?.includes(target)) return fail();
+        const recipients=targets.map(id=>[id,dialogs.get(id)]);
+        if (recipients.some(([id,d])=>!d || !usable(id,d))) return fail();
+        const checked=()=>{
+          if (session.selection!==selection) return;
+          // Even a valid refresh must not authorize a replacement dialog.
+          if (recipients.some(([id,d])=>dialogs.get(id)!==d || !usable(id,d))) return fail();
+          return run();
+        };
+        const localOnly=["catalog","preview","save","archive"].includes(action);
+        const gates=localOnly ? [] : recipients.filter(([,d])=>d.multi).map(([,d])=>d.recipientGate);
+        return checkRecipients(gates,()=>linked ? gate.enqueue(checked) : checked(),fail);
       });
     }
     function usable(id,dialog) {
@@ -891,7 +895,7 @@ async function open(url, pin, session) {
                       return session.notify("mirror-file:failed");
                     await flushSiblings();
                   }))
-                : dispatch(target,action,async () => {
+                : dispatch(target,action,body,async () => {
                 const dialog = dialogs.get(target);
                 if (target !== targetId || !dialog || (action === "archive" && !linked)) return session.notify("chat:failed");
                 if (!usable(target,dialog)) return;

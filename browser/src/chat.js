@@ -422,6 +422,13 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     },
     get accepted(){return accepted;},
     appendNote(input){return accepted && notes.append(input);},
+    communityRecipients(input){
+      let request;
+      try {request=JSON.parse(input);} catch {return;}
+      const view=previews.get(request?.gid);
+      if (view?.audience && request?.audience===view.audience && canReach(view))
+        return view.targets;
+    },
     async publish(input){
       if(!accepted || !canWriteChannel || !signer?.canWrite) return false;
       let request;

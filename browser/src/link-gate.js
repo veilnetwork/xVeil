@@ -10,17 +10,20 @@ export function linkGate(request, abort) {
   }
   return {
     check,
-    enqueue(action) {
-      if (closed) return;
-      if (waiting.length >= 16) return abort();
-      waiting.push(action);
+    enqueue(action, cancel) {
+      if (closed) return cancel?.();
+      if (waiting.length >= 16) {
+        cancel?.();
+        return abort();
+      }
+      waiting.push({action,cancel});
       check();
     },
     async verified() {
       const ready = pending;
       pending = null;
-      for (const action of ready ?? []) {
-        if (closed) return;
+      for (const {action,cancel} of ready ?? []) {
+        if (closed) { cancel?.(); continue; }
         await action();
       }
       // A new check marks the link pending in WASM. Do not mask the
@@ -29,8 +32,28 @@ export function linkGate(request, abort) {
     },
     close() {
       closed = true;
+      const abandoned = [...(pending ?? []), ...waiting];
       pending = null;
       waiting = [];
+      for (const {cancel} of abandoned) cancel?.();
     },
   };
+}
+
+// Start the recipient checks together. Waiting for replies inside a socket
+// callback would stop that same queue from receiving them.
+export function checkRecipients(gates, submit, refuse) {
+  let left = gates.length;
+  if (!left) return submit();
+  function cancel() {
+    if (!left) return;
+    left = 0;
+    refuse();
+  }
+  for (const gate of gates) {
+    if (!left) break;
+    gate.enqueue(() => {
+      if (left && --left === 0) return submit();
+    }, cancel);
+  }
 }
