@@ -323,7 +323,9 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(!view || !doc?.length) return false;
       const docs={[recipient]:btoa(String.fromCharCode(...doc))};
       const bundle={m:entry.m,c:entry.c,g:own,docs};
-      const deliveries=signed.targets.map(id=>({id,packets:groupFrames(bundle,id)
+      // Request one native receipt for the verified transfer. Per-slice
+      // receipts would compete with messages on the same relay queue.
+      const deliveries=signed.targets.map(id=>({id,packets:groupFrames(bundle,id,false,true)
         .map(frame=>encoder.encode(JSON.stringify(frame)))}));
       entry.own=own;
       previews.set(entry.m.gid,view);

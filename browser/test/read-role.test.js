@@ -173,6 +173,10 @@ test("linked channel writers keep independent chains across concurrent rows, rep
   await chat.present();
   const reply=await chat.reply(JSON.stringify({...draft("after login"),gid:b.m.gid}));
   assert.equal(reply[0].id,b.m.owner);
+  assert.ok(reply[0].packets.length>1);
+  const parts=reply[0].packets.map(bytes=>JSON.parse(new TextDecoder().decode(bytes)));
+  assert.ok(parts.every(frame=>frame.t===25 && JSON.parse(frame.b).a===1));
+  assert.equal(new Set(parts.map(frame=>JSON.parse(frame.b).tid)).size,1);
   const reopened=dialog(JSON.parse(chat.snapshot()));
   await reopened.present();
   const latest=JSON.parse(notices.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
