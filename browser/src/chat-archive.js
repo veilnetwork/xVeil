@@ -4,14 +4,30 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", {fatal:true});
 const chunk = 4 * 1024 * 1024;
-const limit = 32 * 1024 * 1024;
+// The source archive is limited to 32 MiB. Allow for Base64 expansion of
+// embedded files; a repeated send references the same payload by ID.
+const limit = 48 * 1024 * 1024;
 
 function parse(text) {
   const rows = JSON.parse(text);
   if (!Array.isArray(rows) || rows.length > 50000 || rows.some(r =>
     typeof r?.b !== "string" || typeof r.mine !== "boolean" ||
     !Number.isSafeInteger(r.s))) throw Error("archive rows");
-  return rows.map(({s,mine,b}) => ({s,mine,b}));
+  const seen = new Set();
+  return rows.map(({s,mine,b,file}) => {
+    if (file === undefined) return {s,mine,b};
+    const {id,name,data} = file;
+    if (typeof id !== "string" ||
+        !/^(?:[a-f0-9]{64}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(id) ||
+        typeof name !== "string" || !name || name.length > 255) throw Error("archive file");
+    if (data !== undefined) {
+      if (seen.has(id) || typeof data !== "string" || data.length % 4 ||
+          /[^A-Za-z0-9+/=]/.test(data) || data.slice(0,-2).includes("=") ||
+          data.at(-2)==="=" && data.at(-1)!=="=") throw Error("archive bytes");
+      seen.add(id);
+    }
+    return {s,mine,b,file:{id,name,data}};
+  });
 }
 
 export function chatArchive(saved, history, notify) {
@@ -37,7 +53,7 @@ export function chatArchive(saved, history, notify) {
       const bytes = encoder.encode(JSON.stringify(rows));
       if (bytes.length > limit) return false;
       const next = [];
-      if (rows.length > 100 || bytes.length > 60000) {
+      if (rows.length > 100 || bytes.length > 60000 || rows.some(r=>r.file)) {
         for (let offset = 0; offset < bytes.length; offset += chunk) {
           const id = "----" + crypto.randomUUID().replaceAll("-", "");
           history.stageFile(id, bytes.subarray(offset, offset + chunk));

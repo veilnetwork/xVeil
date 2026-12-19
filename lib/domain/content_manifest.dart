@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
-import 'file_names.dart';
+import 'file_label.dart';
 
 /// File-id prefix under which a [ContentManifest] is stored.
 ///

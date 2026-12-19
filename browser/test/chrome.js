@@ -1572,7 +1572,7 @@ try {
     console.log("PASS signed personal note creation, edit, stale write refusal and reopen");
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
     await expectEvent(sibling,"chat:ready");
-    const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId,"long"],
+    const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId,"long","files"],
       {cwd:new URL("../",import.meta.url),encoding:"utf8"}),"base64");
     const picker=sibling.waitForEvent("filechooser");
     const imported=sibling.evaluate(async ([id,peer])=>{
@@ -1582,7 +1582,9 @@ try {
     },[target,visitorId]);
     await (await picker).setFiles({name:"history.xv",mimeType:"application/octet-stream",buffer:archive});
     const rows=await imported;
-    assert.equal(JSON.parse(rows).length,205);
+    assert.equal(JSON.parse(rows).length,209);
+    assert.equal(JSON.parse(rows)[205].file.name,"пример.bin");
+    assert.equal(Buffer.from(JSON.parse(rows)[205].file.data,"base64").length,8193);
     assert.deepEqual(JSON.parse(rows)[0],{b:"visible",s:1,mine:false});
     await expectEvent(sibling,"chat:archive:"+rows);
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);

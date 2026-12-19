@@ -23,6 +23,27 @@ test("native sealed archive is authenticated in full and imported only into its 
     readFile(id) { return files.get(id); },
   };
   const dialog=saved=>conversation(peer,assert.fail,e=>events.push(e),saved,history,owner);
+  const fixture=(...args)=>Buffer.from(execFileSync("dart",["tool/history_fixture.dart","files",...args],{encoding:"utf8"}),"base64");
+  const imported=await read(fixture());
+  const fileRows=JSON.parse(imported);
+  assert.deepEqual(fileRows.map(row=>row.s),[1,301,302,303,304]);
+  assert.equal(fileRows[1].file.name,"пример.bin");
+  assert.deepEqual(Buffer.from(fileRows[1].file.data,"base64"),Buffer.from(Array.from({length:8193},(_,i)=>i%251)));
+  assert.equal(fileRows[2].file.id,fileRows[1].file.id);
+  assert.equal(fileRows[2].file.data,undefined);
+  assert.equal(fileRows[3].file.name,"attachment.bin");
+  assert.equal(fileRows[3].file.data,"AQID");
+  assert.equal(fileRows[4].file.data,undefined);
+  assert.equal(await read(fixture("corrupt")),"");
+  const fileChat=dialog({accepted:true,lines:[]});
+  assert.ok(fileChat.action(peer,"archive",imported));
+  const fileState=JSON.parse(fileChat.snapshot());
+  assert.equal(fileState.archive,undefined);
+  events.length=0;
+  await dialog(fileState).present();
+  assert.ok(events.includes("chat:archive:"+imported));
+  assert.ok(fileChat.action(peer,"archive","[]"));
+  assert.equal(files.size,0);
   const chat=dialog({accepted:true,lines:[]});
   assert.ok(chat.action(peer,"archive",result));
   const long=Buffer.from(execFileSync("dart",["tool/history_fixture.dart","long"],{encoding:"utf8"}),"base64");

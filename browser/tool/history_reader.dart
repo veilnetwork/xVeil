@@ -6,6 +6,10 @@ import 'package:cryptography/dart.dart';
 // ignore: avoid_relative_lib_imports
 import '../../lib/domain/data_transfer.dart';
 // ignore: avoid_relative_lib_imports
+import '../../lib/domain/content_manifest.dart';
+// ignore: avoid_relative_lib_imports
+import '../../lib/domain/file_label.dart';
+// ignore: avoid_relative_lib_imports
 import '../../lib/domain/device_sync.dart';
 
 @JS('xveilHistory')
@@ -36,16 +40,38 @@ Future<String> history(
         seal.parallelism > kTransferKdfParallelism) {
       return '';
     }
+    final fileId = RegExp(
+      r'^(?:[a-fA-F0-9]{64}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$',
+    );
+    final files = <String, Uint8List>{};
     final events = <DeviceSyncEvent>[];
     final gone = <String>{};
     await for (final record in reader.records(
       password: password,
       onlyKinds: {
         TransferRecordKind.sync,
+        TransferRecordKind.file,
         TransferRecordKind.identity,
         TransferRecordKind.credential,
       },
     )) {
+      if (record.kind == TransferRecordKind.file) {
+        final key = record.meta['id'];
+        if (key is! String || record.payload == null) return '';
+        final descriptor = key.startsWith(kContentManifestFilePrefix);
+        if (!fileId.hasMatch(
+          descriptor ? key.substring(kContentManifestFilePrefix.length) : key,
+        )) {
+          continue;
+        }
+        if ((!descriptor && !header.includesFiles) ||
+            files.containsKey(key) ||
+            files.length >= 100000) {
+          return '';
+        }
+        files[key] = record.payload!;
+        continue;
+      }
       if (record.kind != TransferRecordKind.sync) return '';
       final event = DeviceSyncEvent.fromBody(
         record.meta['b'] as String,
@@ -62,6 +88,9 @@ Future<String> history(
       if (events.length > 50000 || gone.length > 50000) return '';
     }
     final folded = foldDeviceSync(events);
+    // Never duplicate a blob for repeated sends. Resolve references only
+    // after folding deletions and checking the complete authenticated stream.
+    final verified = <String, String>{};
     final rows = <Map<String, dynamic>>[];
     for (final event in folded.values) {
       if (event.kind != DeviceSyncKind.msgMirror || gone.contains(event.key)) {
@@ -70,13 +99,51 @@ Future<String> history(
       final data = event.payload;
       final edit = folded[(DeviceSyncKind.msgEdit, event.key)];
       final body = edit == null ? data['body'] : deviceMessageEdit(edit)?.body;
-      if (body is! String ||
-          body.isEmpty ||
-          data['cid'] != null ||
-          !const ['incoming', 'outgoing'].contains(data['dir'])) {
+      if (!const ['incoming', 'outgoing'].contains(data['dir'])) continue;
+      final id = data['cid'];
+      Map<String, dynamic>? attachment;
+      if (id != null) {
+        if (id is! String || !fileId.hasMatch(id)) continue;
+        final label = data['fname'];
+        final raw = files[id];
+        final size = data['fsize'];
+        final first = !verified.containsKey(id);
+        if (first) {
+          var name = label is String && isSafeFileLabel(label)
+              ? label
+              : 'attachment.bin';
+          final descriptor = files['$kContentManifestFilePrefix$id'];
+          if (descriptor != null) {
+            final manifest = ContentManifest.fromJson(
+              jsonDecode(utf8.decode(descriptor)) as Map<String, dynamic>,
+            );
+            if (manifest == null ||
+                manifest.contentId != id ||
+                (raw != null && !manifest.verifyWhole(raw))) {
+              return '';
+            }
+            name = manifest.name;
+          } else if (raw != null && raw.length > 3800000) {
+            // Same ceiling as native single-record legacy files without a manifest.
+            return '';
+          }
+          verified[id] = name;
+        }
+        if (raw != null && size != null && size != raw.length) return '';
+        attachment = {
+          'id': id,
+          'name': verified[id],
+          if (first && raw != null) 'data': base64Encode(raw),
+        };
+      } else if (body is! String || body.isEmpty) {
         continue;
       }
-      rows.add({'s': event.tsMs, 'mine': data['dir'] == 'outgoing', 'b': body});
+      rows.add({
+        's': event.tsMs,
+        'mine': data['dir'] == 'outgoing',
+        'b': body is String ? body : '',
+        'file': ?attachment,
+      });
     }
     rows.sort((a, b) => (a['s'] as int).compareTo(b['s'] as int));
     return jsonEncode(rows);

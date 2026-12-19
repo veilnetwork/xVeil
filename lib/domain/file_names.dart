@@ -29,47 +29,10 @@ import 'dart:math';
 import 'package:characters/characters.dart';
 
 import 'display_text.dart';
+import 'file_label.dart';
 
-/// Longest name we accept or produce, in UTF-16 code units.
-///
-/// The common filesystem limit is 255 BYTES per component, which for non-Latin
-/// names is fewer characters than this — so the leaf is additionally trimmed
-/// to fit when encoded. This bound is the cheap one, applied first so a
-/// megabyte of name never reaches the encoder.
-const int maxFileNameChars = 255;
-
-/// Bytes a single path component may occupy on the filesystems we target.
-const int maxFileNameBytes = 255;
-
-/// Characters that reorder or hide text without being visible themselves.
-///
-/// The SAME set the rest of the app uses on text somebody else chose — see
-/// [invisibleOrReordering]. It was written out again here, in a different
-/// notation, for the same reason and with the same code points: the risk is
-/// the same one. Two spellings of one rule is how one of them gets fixed
-/// alone, which is the shape three separate findings in this tree already
-/// took.
-///
-/// A name is read by a person before they decide to open it, and these change
-/// what they read without changing what it is. `photo\u202Egnp.exe` renders as
-/// `photoexe.png` — the extension a person sees is not the one the system
-/// uses, and the name arrives from whoever sent the file.
-
-final RegExp _separatorOrControl = RegExp(r'[/\\]|[\x00-\x1f\x7f]');
-
-/// True when [name] is a plain filename: no path in it, nothing a shell or a
-/// filesystem reads as structure, and not one of the directory aliases.
-///
-/// Deliberately strict about `\` as well as `/`: it is a separator on Windows,
-/// and a name carrying one is either hostile or already broken on half the
-/// platforms this runs on.
-bool isSafeFileLabel(String name) {
-  if (name.isEmpty || name.length > maxFileNameChars) return false;
-  if (name != name.trim()) return false;
-  if (name == '.' || name == '..') return false;
-  if (invisibleOrReordering.hasMatch(name)) return false;
-  return !_separatorOrControl.hasMatch(name);
-}
+export 'file_label.dart'
+    show isSafeFileLabel, maxFileNameChars, maxFileNameBytes;
 
 /// Reduce any name — including a hostile one — to a single filesystem leaf.
 ///
@@ -80,7 +43,7 @@ bool isSafeFileLabel(String name) {
 /// original to preserve.
 String safeFileLeaf(String? name, {String fallback = 'file'}) {
   var out = (name ?? '')
-      .replaceAll(_separatorOrControl, '_')
+      .replaceAll(fileSeparatorOrControl, '_')
       // Replaced rather than removed, for the same reason separators are: two
       // names that differ only by something invisible must not collapse into
       // one.

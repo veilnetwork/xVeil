@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { chromium } from "playwright-core";
 
 const root = new URL("../build/web/", import.meta.url).pathname;
@@ -92,7 +93,7 @@ try {
   const page = await browser.newPage();
   await page.goto("http://127.0.0.1:8094/");
   // Exercise the packaged archive worker, including module loading under the page CSP.
-  const archive = execFileSync("dart", ["tool/history_fixture.dart", ...(process.env.XVEIL_FULL_ARCHIVE_TEST ? ["production"] : [])], { encoding: "utf8" });
+  const archive = execFileSync("dart", ["tool/history_fixture.dart", "files", ...(process.env.XVEIL_FULL_ARCHIVE_TEST ? ["production"] : [])], { encoding: "utf8" });
   const result = await page.evaluate(data => new Promise((resolve, reject) => {
     const worker = new Worker("./history-worker.js", { type: "module" });
     const timer = setTimeout(() => { worker.terminate(); reject(Error("archive timeout")); }, 60000);
@@ -101,7 +102,16 @@ try {
     worker.postMessage({ bytes: Uint8Array.from(atob(data), c => c.charCodeAt(0)),
       password: "history-password", owner: "a".repeat(64), peer: "b".repeat(64) });
   }), archive);
-  assert.deepEqual(JSON.parse(result), [{ b: "visible", s: 1, mine: false }]);
+  const rows=JSON.parse(result);
+  assert.deepEqual(rows[0], { b: "visible", s: 1, mine: false });
+  assert.equal(rows.length,5);
+  await page.waitForFunction(()=>typeof globalThis.saveVeilFile==="function");
+  const download=page.waitForEvent("download");
+  await page.evaluate(({name,data})=>globalThis.saveVeilFile(name,data),rows[1].file);
+  const received=await download;
+  assert.equal(received.suggestedFilename(),"пример.bin");
+  assert.deepEqual(readFileSync(await received.path()),Buffer.from(Array.from({length:8193},(_,i)=>i%251)));
+  console.log("Archived attachment downloaded intact from the packaged worker");
   const out = await page.evaluate(run);
   // A checkpoint exists after the first login: 24-byte body plus a 32-byte tag.
   assert.ok(Array.isArray(out.afterFirst), "a checkpoint was written: " + JSON.stringify(out).slice(0, 300));

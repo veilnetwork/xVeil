@@ -4,11 +4,17 @@ import 'dart:typed_data';
 // ignore: avoid_relative_lib_imports
 import '../../lib/domain/data_transfer.dart';
 // ignore: avoid_relative_lib_imports
+import '../../lib/domain/content_manifest.dart';
+// ignore: avoid_relative_lib_imports
 import '../../lib/domain/device_sync.dart';
 
 Future<void> main(List<String> args) async {
   final long = args.contains('long');
-  args = args.where((arg) => arg != 'long').toList();
+  final files = args.contains('files');
+  final corrupt = args.contains('corrupt');
+  args = args
+      .where((arg) => !{'files', 'long', 'corrupt'}.contains(arg))
+      .toList();
   final bytes = BytesBuilder();
   final writer = await DataTransferWriter.open(
     sink: (chunk) async => bytes.add(chunk),
@@ -16,7 +22,7 @@ Future<void> main(List<String> args) async {
       createdMs: 1,
       nodeIdHex: args.length == 2 ? args.first : 'a' * 64,
       includesIdentity: false,
-      includesFiles: false,
+      includesFiles: files,
     ),
     password: 'history-password',
     cost: args.contains('production')
@@ -68,6 +74,63 @@ Future<void> main(List<String> args) async {
         TransferRecord(
           kind: TransferRecordKind.sync,
           meta: {'b': event.toBody()},
+        ),
+      );
+    }
+  }
+  if (files) {
+    final payload = Uint8List.fromList(List.generate(8193, (i) => i % 251));
+    final manifest = ContentManifest.fromBytes(
+      'пример.bin',
+      payload,
+      pieceSize: 4096,
+    );
+    final peer = args.length == 2 ? args.last : 'b' * 64;
+    const legacy = '11111111-2222-3333-4444-555555555555';
+    const removed = '11111111-2222-3333-4444-555555555556';
+    const other = '11111111-2222-3333-4444-555555555557';
+    for (final (n, cid) in [
+      (1, manifest.contentId),
+      (2, manifest.contentId),
+      (3, legacy),
+      (4, 'e' * 64),
+      (5, removed),
+      (6, other),
+      (7, removed),
+    ]) {
+      final event = DeviceSyncEvent(
+        kind: n == 7 ? DeviceSyncKind.msgGone : DeviceSyncKind.msgMirror,
+        key: n == 7 ? 'item-5' : 'item-$n',
+        tsMs: 300 + n,
+        payload: {
+          'peer': n == 6 ? 'c' * 64 : peer,
+          'dir': 'incoming',
+          'body': '',
+          'cid': cid,
+          'fname': n == 3 ? '../file.bin' : 'label.bin',
+          'fsize': n < 3 ? payload.length : 3,
+        },
+      );
+      await writer.add(
+        TransferRecord(
+          kind: TransferRecordKind.sync,
+          meta: {'b': event.toBody()},
+        ),
+      );
+    }
+    if (corrupt) payload[5000] ^= 1;
+    for (final entry in {
+      'mf:${manifest.contentId}': utf8.encode(jsonEncode(manifest.toJson())),
+      manifest.contentId: payload,
+      legacy: [1, 2, 3],
+      removed: [4, 5, 6],
+      other: [7, 8, 9],
+    }.entries) {
+      await writer.add(
+        TransferRecord(
+          kind: TransferRecordKind.file,
+          meta: {'id': entry.key},
+          payload: Uint8List.fromList(entry.value),
         ),
       );
     }

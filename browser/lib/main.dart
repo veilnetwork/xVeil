@@ -635,7 +635,7 @@ class _ConnectionState extends State<Connection> {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Text(
-                'Экспортируйте архив этой личности без ключей на основном устройстве. Подойдёт зашифрованный файл до 32 МиБ. Можно прочитать все текстовые сообщения этого чата. Зашифрованная копия в браузере заменит предыдущую копию этого чата. Текущая переписка сохранится.',
+                'Экспортируйте архив этой личности без ключей на основном устройстве. Подойдёт зашифрованный файл до 32 МиБ. Можно читать сообщения этого чата и скачивать вложения, которые включены в архив. Зашифрованная копия в браузере заменит предыдущую копию этого чата. Текущая переписка сохранится.',
               ),
               TextField(
                 obscureText: true,
@@ -688,7 +688,7 @@ class _ConnectionState extends State<Connection> {
           content: Text(
             result.isEmpty
                 ? 'Проверьте пароль, личность и формат архива.'
-                : 'В архиве нет текстовых сообщений этого чата.',
+                : 'В архиве нет сообщений этого чата.',
           ),
         ),
       );
@@ -1611,6 +1611,8 @@ class _ConnectionState extends State<Connection> {
                         HistoryView(
                           key: ObjectKey(archived),
                           rows: archived,
+                          download: (name, data) =>
+                              saveVeilFile(name.toJS, data.toJS),
                           remove: () => sendVeil(
                             selected!.toJS,
                             'archive'.toJS,
