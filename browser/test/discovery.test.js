@@ -116,6 +116,36 @@ test("login discovery requires a node signature bound to this network, time and 
   assert.ok(!valid(event(d,now,"wss://changed.trycloudflare.com/ws"),d,now,pin));
 });
 
+test("a fresh tunnel can outlast ten DNS failures, then loses its lease on a thrown check", async (t) => {
+  const dir = mkdtempSync(tmpdir() + "/veil-delayed-lease-");
+  const file = dir + "/wss";
+  const child = Object.assign(new EventEmitter(), {
+    stderr: new PassThrough(),
+    stdout: new PassThrough(),
+    kill(signal) { this.emit("exit", signal); },
+  });
+  const observed = [];
+  const exited = new Promise(resolve => child.once("exit", resolve));
+  const stop = supervise(file, {
+    start: () => child,
+    verify: async () => {
+      observed.push(existsSync(file));
+      if (observed.length === 12) throw new Error("resolver");
+      return observed.length === 11;
+    },
+    interval: 5,
+    initialDelay: 0,
+  });
+  t.after(() => {
+    stop();
+    rmSync(dir, { recursive: true });
+  });
+  child.stderr.write("https://sample-host.trycloudflare.com\n");
+  assert.equal(await exited, "SIGTERM");
+  assert.deepEqual(observed, [...Array(11).fill(false), true, ...Array(9).fill(false)]);
+  assert.ok(!existsSync(file));
+});
+
 test("failed DNS checks withdraw a previously reachable tunnel and stop its child", async (t) => {
   const dir = mkdtempSync(tmpdir() + "/veil-failed-lease-");
   const file = dir + "/wss";
@@ -153,6 +183,41 @@ test("failed DNS checks withdraw a previously reachable tunnel and stop its chil
 
 import { signedEndpoint } from "./rotation.js";
 import { newest, resetSeenFloors } from "../src/discovery.js";
+import { blake3 } from "@noble/hashes/blake3.js";
+
+test("the same seed can advertise independently under different rendezvous keys", () => {
+  resetSeenFloors();
+  const now = Math.floor(Date.now()/1000);
+  const first = label("testnet", "one"), second = label("testnet", "two");
+  const a = signedEndpoint("first", 1, now, first);
+  const b = signedEndpoint("second", 1, now - 60, second);
+  assert.deepEqual(newest([a], first), [a]);
+  assert.deepEqual(newest([b], second), [b]);
+  assert.deepEqual(newest([signedEndpoint("old", 2, now - 30, first)], first), []);
+});
+
+test("equal-second tunnel rotation uses the same tie break across queries", () => {
+  resetSeenFloors();
+  const now = Math.floor(Date.now()/1000);
+  const a = signedEndpoint("first", 1, now);
+  const b = signedEndpoint("second", 2, now);
+  const d = a.tags[0][1];
+  const [winner, loser] = a.id < b.id ? [a,b] : [b,a];
+  assert.deepEqual(newest([b,a],d), [winner]);
+  assert.deepEqual(newest([loser],d), []);
+  assert.deepEqual(newest([winner],d), [winner]);
+});
+
+test("a connectivity check prioritizes the selected seed before limiting candidates", () => {
+  resetSeenFloors();
+  const now = Math.floor(Date.now()/1000);
+  const selected = signedEndpoint("selected", 1, now - 30);
+  const d = selected.tags[0][1];
+  const pin = Buffer.from(blake3(Buffer.from(selected.tags[2][1],"hex"))).toString("hex");
+  const others = Array.from({length:16}, (_,i)=>signedEndpoint("other"+i, i+2, now, d, i+40));
+  assert.deepEqual(newest([...others,selected],d,"",pin)[0], selected);
+  assert.deepEqual(newest(others,d,pin), []);
+});
 test("rotating Nostr authors cannot reintroduce a superseded Veil address", () => {
   // Each assertion is its own scenario: the cross-query floor deliberately remembers
   // what was seen, so a case that means to start fresh must say so.

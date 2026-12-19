@@ -85,16 +85,17 @@ export function valid(e, d, now = Math.floor(Date.now() / 1000), pin = "") {
 const seenFloor = new Map();
 const SEEN_FLOOR_MAX = 256;
 
-function floorFor(node) {
-  return seenFloor.get(node) ?? -Infinity;
+function newer(a, b) {
+  return !b || a.created_at > b.created_at ||
+    (a.created_at === b.created_at && a.id < b.id);
 }
 
-function raiseFloor(node, createdAt) {
-  if (createdAt <= floorFor(node)) return;
+function raiseFloor(node, event) {
+  if (!newer(event, seenFloor.get(node))) return;
   if (seenFloor.size >= SEEN_FLOOR_MAX && !seenFloor.has(node)) {
     seenFloor.delete(seenFloor.keys().next().value);
   }
-  seenFloor.set(node, createdAt);
+  seenFloor.set(node, { created_at: event.created_at, id: event.id });
 }
 
 // Exported for tests: forget the floors, so a case starts from a clean slate.
@@ -102,25 +103,26 @@ export function resetSeenFloors() {
   seenFloor.clear();
 }
 
-export function newest(events, d, pin = "") {
+export function newest(events, d, pin = "", preferred = "") {
   const authors = new Map();
   for (const e of events) {
     if (!valid(e, d, undefined, pin)) continue;
     // The Nostr author rotates by epoch. Group authenticated endpoints by
     // the key that signed the address, even when relays rewrap the event.
-    const node = e.tags[2] ? "veil:" + e.tags[2][1] : "nostr:" + e.pubkey;
+    const node = d + ":" + (e.tags[2] ? "veil:" + e.tags[2][1] : "nostr:" + e.pubkey);
     // A record older than one already seen for this node is a replay, even if it
     // arrives in a later query with the cache gone.
-    if (e.created_at < floorFor(node)) continue;
-    const previous = authors.get(node);
-    if (!previous || previous.created_at < e.created_at ||
-        (previous.created_at === e.created_at && previous.id > e.id)) {
-      authors.set(node, e);
-    }
+    const floor = seenFloor.get(node);
+    if (floor && newer(floor, e)) continue;
+    if (newer(e, authors.get(node))) authors.set(node, e);
   }
-  for (const [node, e] of authors) raiseFloor(node, e.created_at);
+  for (const [node, e] of authors) raiseFloor(node, e);
+  // Diagnostics also accept older discovery formats. Prefer a signed match
+  // before truncating the list, but still require the pinned handshake.
+  const selected = preferred && [...authors.values()].find(e =>
+    e.tags[2] && bytesToHex(blake3(hexToBytes(e.tags[2][1]))) === preferred.toLowerCase());
   return [...authors.values()]
-    .sort((a, b) => b.created_at - a.created_at)
+    .sort((a, b) => Number(b === selected) - Number(a === selected) || b.created_at - a.created_at)
     .slice(0, 16);
 }
 

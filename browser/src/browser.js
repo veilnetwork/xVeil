@@ -1018,7 +1018,7 @@ async function connect(name, key, manual, pin = "", session) {
   let cache = [];
   try {
     const stored = required ? workerCache.get(cacheKey) : JSON.parse(sessionStorage.getItem(cacheKey));
-    if (Array.isArray(stored)) cache = newest(stored.slice(0, 16), d, required);
+    if (Array.isArray(stored)) cache = newest(stored.slice(0, 16), d, required, pin);
   } catch {}
   if (cache.length && (await open(cache[0].content, pin, session)))
     return pin ? "verified" : new URL(cache[0].content).host;
@@ -1026,7 +1026,7 @@ async function connect(name, key, manual, pin = "", session) {
   const replies = await Promise.allSettled(relays.map((r) => query(r, d, 4500, session?.signal)));
   const records = newest(
     [...replies.flatMap((r) => r.value ?? []), ...cache],
-    d, required,
+    d, required, pin,
   );
   try {
     if (required) workerCache.set(cacheKey,records);

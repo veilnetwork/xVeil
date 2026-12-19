@@ -20,7 +20,8 @@ export function probe(url) {
       maxPayload: 65536,
     });
     ws.on("error", (err) => {
-      console.warn("Tunnel probe failed", err.code || "upgrade");
+      const status = /^Unexpected server response: (\d{3})$/.exec(err.message);
+      console.warn("Tunnel probe failed", err.code || status?.[1] || "upgrade");
       resolve(false);
     });
     ws.once("open", () => {
@@ -53,6 +54,7 @@ export function supervise(
     url,
     stopped = false,
     probing = false,
+    reached = false,
     failures = 0;
   function stop() {
     if (stopped) return;
@@ -66,14 +68,23 @@ export function supervise(
     if (probing || stopped || firstCheck) return;
     probing = true;
     const target = url;
-    const ok = target && (await verify(target));
-    probing = false;
+    let ok = false;
+    try {
+      ok = target && (await verify(target));
+    } catch {
+      console.warn("Tunnel verification failed");
+    } finally {
+      probing = false;
+    }
     if (stopped || target !== url) return;
     if (!ok) {
       clear();
-      if (++failures >= 10) stop();
+      // Initial DNS propagation plus a cached negative answer can consume
+      // the entire ordinary retry budget. Never advertise while waiting.
+      if (++failures >= (reached ? 10 : 16)) stop();
       return;
     }
+    reached = true;
     failures = 0;
     const tmp = file + "." + process.pid;
     writeFileSync(tmp, target, { mode: 0o600, flag: "wx" });
@@ -93,6 +104,7 @@ export function supervise(
           console.info("Quick Tunnel assigned, waiting for DNS");
           clear();
           url = next;
+          reached = false;
           failures = 0;
           clearTimeout(firstCheck);
           firstCheck = setTimeout(() => {
