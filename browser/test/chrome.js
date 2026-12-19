@@ -1519,7 +1519,12 @@ try {
           await change("note","revoke");
           assert.ok(await other.evaluate(()=>!JSON.parse(globalThis.dialog.findLast(e=>e.startsWith("chat:documents:")).slice(15))
             .some(d=>!d.kind)));
-          console.log("Verified editor downgrade, viewer upgrade and withdrawal");
+          await change("note","editor");
+          const restored=await document(other,"editor\nowner","note");
+          assert.ok(restored.editable && restored.grant>1);
+          await send(other,id,"note",JSON.stringify({id:restored.id,version:restored.version,body:"rejoined"}));
+          for(const client of [other,page]) await document(client,"editor\nowner\nrejoined","note");
+          console.log("Verified downgrade, upgrade, withdrawal and a new grant with a fresh edit");
         }
         console.log("Verified browser-owned shared note and viewer collections",resume?"after login":"on creation");
       }

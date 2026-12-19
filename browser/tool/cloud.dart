@@ -84,7 +84,7 @@ Future<JSString> note(JSString input, JSFunction open) async {
     final peerRole = state.roleOf(peer)?.name;
     if (access != null &&
         (!owned ||
-            peerRole == null ||
+            (peerRole == null && access == 'revoke') ||
             access == peerRole ||
             data['draft'] != null ||
             !const ['editor', 'viewer', 'revoke'].contains(access) ||

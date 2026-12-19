@@ -173,6 +173,8 @@ Future<Map<String, dynamic>> _changeAccess(
   final now = DateTime.now().millisecondsSinceEpoch;
   final last = frame.controls.last;
   final epoch = last.nextEpoch + 1;
+  // A fresh grant starts a new membership interval even for the same peer.
+  final regrant = last.op == CloudDocumentControlOp.revoke;
   late Uint8List local;
   try {
     final bundle = _sealEpoch(did, (b) => local = b, epoch, key, [
@@ -198,6 +200,8 @@ Future<Map<String, dynamic>> _changeAccess(
       nextEpoch: epoch,
       op: role == null
           ? CloudDocumentControlOp.revoke
+          : regrant
+          ? CloudDocumentControlOp.grant
           : CloudDocumentControlOp.setRole,
       target: peer,
       role: role,
@@ -240,7 +244,9 @@ Future<Map<String, dynamic>> _changeAccess(
       pk,
     );
     final next = CloudDocumentFrame(
-      kind: CloudDocumentFrameKind.snapshot,
+      kind: regrant
+          ? CloudDocumentFrameKind.invite
+          : CloudDocumentFrameKind.snapshot,
       root: frame.root,
       controls: [...frame.controls, control],
       operations: [...frame.operations, signed],

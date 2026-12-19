@@ -144,6 +144,7 @@ class _ConnectionState extends State<Connection> {
     final generation = conversationGeneration;
     if (peer == null || linked || !_collectionCurrent(doc)) return;
     final editor = doc['access'] == 'editor';
+    final revoked = doc['access'] == 'revoke';
     final access = await documentDialogs.show<String>(
       context: context,
       matches: (item) =>
@@ -162,19 +163,26 @@ class _ConnectionState extends State<Connection> {
               editor ? 'Оставить только просмотр' : 'Разрешить редактирование',
             ),
           ),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 24),
-            child: Text(
-              'После отзыва собеседник больше не получит обновлений. Уже сохранённые копии останутся у него.',
+          if (revoked)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, 'viewer'),
+              child: const Text('Разрешить только просмотр'),
             ),
-          ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context, 'revoke'),
-            child: Text(
-              'Отозвать доступ',
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
+          if (!revoked) ...[
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 24),
+              child: Text(
+                'После отзыва собеседник больше не получит обновлений. Уже сохранённые копии останутся у него.',
+              ),
             ),
-          ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, 'revoke'),
+              child: Text(
+                'Отозвать доступ',
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          ],
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context),
             child: const Text('Отмена'),
@@ -1559,8 +1567,7 @@ class _ConnectionState extends State<Connection> {
                                   child: TextButton.icon(
                                     onPressed:
                                         doc['waiting'] == true ||
-                                            doc['conflict'] == true ||
-                                            doc['access'] == 'revoke'
+                                            doc['conflict'] == true
                                         ? null
                                         : () => changeDocumentAccess(doc),
                                     icon: Icon(
@@ -1573,7 +1580,7 @@ class _ConnectionState extends State<Connection> {
                                         'Собеседник может просматривать',
                                       'editor' =>
                                         'Собеседник может редактировать',
-                                      _ => 'Доступ отозван',
+                                      _ => 'Доступ отозван · Пригласить снова',
                                     }),
                                   ),
                                 ),
