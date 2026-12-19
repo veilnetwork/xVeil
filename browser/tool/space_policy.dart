@@ -293,8 +293,11 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       final rows = bundle['g'] as List;
       if (rows.length + own.length > 32) return ''.toJS;
       final acl = SpaceAcl(state);
+      // Probe.dialog_capacity() live recipient sessions plus this author.
+      const memberLimit = 32;
+      final fitsAudience = state.members.length >= 2 && state.members.length <= memberLimit;
       final writable = {
-        if (state.members.length >= 2 && state.members.length <= 9)
+        if (fitsAudience)
           for (final channel in state.channels.values)
             if (channel.kind == SpaceChannelKind.text &&
                 channel.access == SpaceChannelAccess.space &&
@@ -513,6 +516,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         return ''.toJS;
       }
       final result = <String, dynamic>{'messages': texts, 'audience': audience};
+      if (state.members.length > memberLimit) result['tooLarge'] = true;
       if (bundle['p'] != null) {
         final posts = await _feed(bundle, manifest, entries, state,
             sealed.recipient, key.key, moderationTime);
@@ -528,7 +532,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       }
       final reacting = bundle['draft']?['reaction'] == true;
       if (state.lifecycleTransitionHash == null &&
-          state.members.length >= 2 && state.members.length <= 9 &&
+          fitsAudience &&
           acl.allows(sealed.recipient, SpacePermission.publishMessages,
               atMs: DateTime.now().millisecondsSinceEpoch)) {
         result['react'] = true;
@@ -543,7 +547,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         return ''.toJS;
       }
       if (entries.length < 64 && (bundle['p']?.length ?? 0) < 32 &&
-          state.members.length >= 2 && state.members.length <= 9 &&
+          fitsAudience &&
           acl.allows(sealed.recipient, SpacePermission.view)) {
         result['publish'] = acl.allows(sealed.recipient, SpacePermission.publishPosts,
               atMs: DateTime.now().millisecondsSinceEpoch);
@@ -571,7 +575,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               sealed.recipient, key.key));
         }
       }
-      final canComment = state.members.length >= 2 && state.members.length <= 9 &&
+      final canComment = fitsAudience &&
           (result['posts'] as List?)?.isNotEmpty == true &&
           acl.allows(sealed.recipient, SpacePermission.publishMessages);
       if ((writable.isNotEmpty || canComment) && rows.length + own.length < 32) {

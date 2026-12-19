@@ -438,3 +438,30 @@ fn reaction_signer_accepts_only_canonical_encrypted_rows_for_own_identity() {
     assert!(!allowed(&row.replace("seq\":0", "seq\":5,\"seq\":0")));
     assert!(!allowed(&row.replace("seq\":0", "seq\":0,\"op\":\"ban\"")));
 }
+
+#[test]
+fn full_community_keeps_independent_device_chains_for_every_recipient() {
+    let mut probe = Probe::new(&"11".repeat(32)).unwrap();
+    let (sender, mut local) = family(1, &[2]);
+    assert_eq!(probe.dialog_capacity(), 31);
+    let mut peers = Vec::new();
+    for index in 0..probe.dialog_capacity() as u8 {
+        let root = 3 + 3 * index;
+        let (contact, devices) = family(root, &[root + 1, root + 2]);
+        let node = contact.devices(NOW).unwrap().0;
+        assert!(probe.verified.insert(node, contact).is_none());
+        peers.push((node, devices));
+    }
+    for message in [b"first".as_slice(), b"second"] {
+        for (node, devices) in &peers {
+            let packets = local[0]
+                .send(&probe.verified[node], *node, message, NOW, [9; 32])
+                .unwrap();
+            assert_eq!(packets.len(), devices.len());
+            for (device, packet) in devices.iter().zip(packets) {
+                assert_eq!(decrypt(device, &sender, &packet).unwrap(), message);
+            }
+        }
+    }
+    assert_eq!(local[0].store.keys().len(), peers.len() * 2);
+}

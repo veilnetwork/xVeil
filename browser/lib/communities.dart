@@ -78,6 +78,7 @@ class Communities extends StatelessWidget {
     super.key,
     required this.spaces,
     required this.onReply,
+    this.onOpenMember,
     this.onPublish,
     this.onReaction,
     this.onEdit,
@@ -87,6 +88,7 @@ class Communities extends StatelessWidget {
   });
   final void Function(Map<String, dynamic>, String, Map, String, String?)?
   onReaction;
+  final void Function(Map<String, dynamic>, String)? onOpenMember;
   final void Function(Map<String, dynamic>)? onPublish;
   final void Function(Map<String, dynamic>, Map)? onEdit;
   final void Function(Map<String, dynamic>, Map)? onDelete;
@@ -268,14 +270,42 @@ class Communities extends StatelessWidget {
                 ),
               for (final channel in space['channels'])
                 _channel(space, channel, authors),
-              if ((space['missing'] as List?)?.isNotEmpty == true)
-                ListTile(
-                  title: const Text(
-                    'Чтобы ответить, откройте чаты с этими участниками и вернитесь к владельцу.',
+              if (space['tooLarge'] == true)
+                const ListTile(
+                  leading: Icon(Icons.info_outline),
+                  title: Text(
+                    'В браузере можно писать в группы до 32 участников.',
                   ),
-                  subtitle: SelectableText(
-                    (space['missing'] as List).join('\n'),
+                  subtitle: Text(
+                    'Чтобы ответить здесь, откройте приложение xVeil.',
                   ),
+                )
+              else if ((space['missing'] as List?)?.isNotEmpty == true)
+                ExpansionTile(
+                  title: Text(
+                    'Нужно проверить чаты · ${space['missing'].length}',
+                  ),
+                  subtitle: const Text(
+                    'Для ответа откройте чаты участников и вернитесь к владельцу.',
+                  ),
+                  children: [
+                    const ListTile(
+                      title: Text(
+                        'Узел увидит, чей ключ вы проверяете. Запрос на знакомство автоматически не отправляется.',
+                      ),
+                    ),
+                    for (final String id in space['missing'])
+                      ListTile(
+                        title: SelectableText(id),
+                        trailing: IconButton(
+                          tooltip: 'Проверить ключ и открыть чат',
+                          icon: const Icon(Icons.person_search_outlined),
+                          onPressed: onOpenMember == null
+                              ? null
+                              : () => onOpenMember!(space, id),
+                        ),
+                      ),
+                  ],
                 ),
               ExpansionTile(
                 title: const Text('Сведения о сообществе'),

@@ -606,7 +606,7 @@ async function open(url, pin, session) {
       targetId = id.toLowerCase();
       try {
         removeDialog(targetId);
-        if (dialogs.size >= 8) {
+        if (dialogs.size >= probe.dialog_capacity()) {
           const oldest = dialogs.keys().next().value;
           removeDialog(oldest);
         }

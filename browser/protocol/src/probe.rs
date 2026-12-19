@@ -353,6 +353,11 @@ impl Probe {
     pub fn start(&self) -> Result<Vec<u8>, JsError> {
         greeting(self.local)
     }
+    /// One group of 32 members, excluding the local identity. The sibling
+    /// synchronization session has a separate slot.
+    pub fn dialog_capacity(&self) -> usize {
+        31
+    }
     pub fn confirmed(&self) -> bool {
         self.step == 7
     }
@@ -470,7 +475,7 @@ impl Probe {
                 None
             }
             Ok(Progress::Ready(id)) => {
-                if self.verified.len() >= 8 + usize::from(self.delegation.as_ref().is_some_and(|a| a.device_sync)) {
+                if self.verified.len() >= self.dialog_capacity() + usize::from(self.delegation.as_ref().is_some_and(|a| a.device_sync)) {
                     return Some("capacity".into());
                 }
                 // Reload only chains authorized by the new registry.
@@ -1162,7 +1167,7 @@ impl Probe {
                         if self.selected.as_ref() == Some(&node) {
                             self.selected = None;
                         }
-                        if !self.amended.contains(&node) && self.amended.len() < 8 {
+                        if !self.amended.contains(&node) && self.amended.len() < self.dialog_capacity() {
                             self.amended.push(node);
                         }
                     }

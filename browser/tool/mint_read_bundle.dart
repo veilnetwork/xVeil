@@ -89,6 +89,12 @@ Future<void> main(List<String> args) async {
   );
 
   final commitment = groupEpochKeyCommitment(groupId: gid, epoch: 1, key: key);
+  final size = switch (extraOp) {
+    'fullGroup' => 32,
+    'overGroup' => 33,
+    _ => 2,
+  };
+  final others = [for (var i = 2; i < size; i++) id(i + 2)];
   final sealSet = buildGroupEpochSealSet(
     groupId: gid,
     epoch: 1,
@@ -97,6 +103,8 @@ Future<void> main(List<String> args) async {
     // is not a rotation the fold will accept.
     entries: [
       (recipient: owner, sealed: Uint8List.fromList([8, 8, 8])),
+      for (final other in others)
+        (recipient: other, sealed: Uint8List.fromList([7, 7, 7])),
       (recipient: me, sealed: Uint8List.fromList([9, 9, 9])),
     ],
   );
@@ -258,6 +266,9 @@ Future<void> main(List<String> args) async {
   }
   await push(ControlOp.createChannel, ch: channel);
   await push(ControlOp.addMember, target: me, role: GroupRole.admin);
+  for (final other in others) {
+    await push(ControlOp.addMember, target: other, role: GroupRole.member);
+  }
   final withdrawal = ['removeOther', 'banOther', 'removedViewer'].contains(extraOp);
   if (withdrawal) {
     await push(ControlOp.addMember, target: id(4), role: GroupRole.member);
@@ -370,6 +381,7 @@ Future<void> main(List<String> args) async {
       'c': [for (final e in before) e.toJson()],
       if (extraOp == 'withRemoval') 'removed': [for (final e in entries) e.toJson()],
       'ke': sealSet.envelopeFor(me)!.toJson(),
+      if (others.isNotEmpty) 'otherKe': sealSet.envelopeFor(others.first)!.toJson(),
       'me': extraOp == 'removedViewer' ? id(4).hex : me.hex,
       'open': base64.encode(
         encodeGroupEpochKeyPayload(groupId: gid, epoch: 1, key: key),

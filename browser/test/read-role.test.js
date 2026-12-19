@@ -196,7 +196,9 @@ test("linked channel writers keep independent chains across concurrent rows, rep
   const {conversation}=await import("../src/chat.js");
   const notices=[];
   const dialog=saved=>conversation(b.m.owner,()=>true,e=>notices.push(e),saved,{},b.me,authorize,open,{
-    ...a,signReaction:a.sign,canWrite:false,canWriteChannel:true,document:()=>new Uint8Array([9]),
+    // Include a device document large enough to exercise multipart receipts
+    // even when a member no longer echoes the owner's entire policy.
+    ...a,signReaction:a.sign,canWrite:false,canWriteChannel:true,document:()=>new Uint8Array(1024),
   });
   const chat=dialog({accepted:true,roots:[{m:b.m,c:b.c,g:combined.g,ke:[b.ke],own:[local]}]});
   await chat.present();
@@ -338,4 +340,54 @@ test("reaction compaction preserves a clock-skewed sequence head and removal",as
     ()=>new Uint8Array(Buffer.from(b.open,"base64")),{pk:new Uint8Array(32)});
   assert.deepEqual(view?.keepReactions,[150,151]);
   assert.equal(view.messages[0].reactions,undefined);
+});
+
+test("32 members get addressed channel deltas, no partial send and no owner log replay",async()=>{
+  const {conversation}=await import("../src/chat.js");
+  const {snapshots}=await import("../src/spaces.js");
+  const b=mint("fullGroup");
+  const owner=Buffer.from(b.m.gpk,"base64"), key=new Uint8Array(32).fill(44);
+  const pk=ed25519.getPublicKey(key), other="04".repeat(32);
+  const authorize=(id,k)=>id===b.m.owner && owner.equals(k);
+  const open=()=>new Uint8Array(Buffer.from(b.open,"base64"));
+  const events=[];
+  let missing=other, signatures=0;
+  const dialog=(me,ke,signer)=>conversation(b.m.owner,()=>true,e=>events.push(e),
+    {accepted:true,roots:[{m:b.m,c:b.c,g:b.g,ke:[ke],own:[]}]},{},me,authorize,open,signer);
+  const chat=dialog(b.me,b.ke,{pk,canWriteChannel:true,document:()=>new Uint8Array([9]),
+    available:id=>id!==missing,sign:bytes=>{signatures++;return ed25519.sign(bytes,key);}});
+  await chat.present();
+  const view=JSON.parse(await read(b));
+  const draft=JSON.stringify({body:"for everyone",gid:b.m.gid,channel:view.write[0],audience:view.audience});
+  assert.equal(chat.communityRecipients(draft),undefined);
+  assert.equal(await chat.reply(draft),false);
+  assert.equal(signatures,0);
+  missing=null;
+  const targets=chat.communityRecipients(draft);
+  assert.equal(new Set(targets).size,31);
+  assert.ok(!targets.includes(b.me));
+  const replies=await chat.reply(draft);
+  assert.deepEqual(replies.map(d=>d.id),targets);
+  assert.equal(signatures,1);
+  const receiver=dialog(other,b.otherKe,{pk:new Uint8Array(32),member:(id,k,doc)=>
+    id===b.me && Buffer.from(pk).equals(k) && doc[0]===9});
+  await receiver.present();
+  const inbound=conversation(b.me,()=>true,()=>{},{accepted:true},{},other,authorize,open,{
+    route:(sender,gid,bundle)=>sender===b.me && gid===b.m.gid && receiver.applyDelta(bundle),
+  });
+  for (const {id,packets} of replies) {
+    const receive=snapshots(id);
+    const frames=packets.map(bytes=>JSON.parse(new TextDecoder().decode(bytes)));
+    const delta=frames.map(receive).at(-1);
+    assert.deepEqual(delta.c,[]);
+    assert.equal(delta.g[0].author,b.me);
+    if(id===other) for (const packet of packets) await inbound.receive(packet);
+  }
+  assert.equal(JSON.parse(receiver.snapshot()).roots[0].g.at(-1).author,b.me);
+  const latest=JSON.parse(events.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
+  assert.equal(latest[0].messages.at(-1).body,"for everyone");
+  const over=JSON.parse(await read("overGroup"));
+  assert.equal(over.tooLarge,true);
+  assert.equal(over.write?.length??0,0);
+  assert.ok(!over.react && !over.publish && !over.comment);
 });

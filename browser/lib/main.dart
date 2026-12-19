@@ -107,6 +107,7 @@ class _ConnectionState extends State<Connection> {
   final unread = <String>{};
   String? myId, myInvite;
   String? selected;
+  String? communityOwner;
   int queuedMirrors = 0;
   String? mirrorDownload;
   bool cloudReady = false, cloudSaving = false;
@@ -125,6 +126,7 @@ class _ConnectionState extends State<Connection> {
   final scroll = ScrollController();
   void resetChat() {
     conversationGeneration++;
+    communityOwner = null;
     archived.clear();
     chat = null;
     documents.clear();
@@ -627,12 +629,13 @@ class _ConnectionState extends State<Connection> {
     if (mounted) messenger.showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void findContact() {
+  void findContact({String? returnToOwner}) {
     if (searching || !signedIn) return;
     setState(() {
       final next = veilContactId(contact.text.trim().toJS).toDart;
       if (next.isNotEmpty) contact.text = next;
       if (selected != next) resetChat();
+      communityOwner = returnToOwner;
       selected = RegExp(r'^[a-f0-9]{64}$').hasMatch(next) ? next : null;
       chat = null;
       documents.clear();
@@ -1324,6 +1327,17 @@ class _ConnectionState extends State<Connection> {
                       searching ? 'Ищем…' : 'Проверить ключ собеседника',
                     ),
                   ),
+                  if (communityOwner case final String owner)
+                    TextButton.icon(
+                      icon: const Icon(Icons.arrow_back),
+                      label: const Text('Вернуться к владельцу сообщества'),
+                      onPressed: searching
+                          ? null
+                          : () {
+                              contact.text = owner;
+                              findContact();
+                            },
+                    ),
                   if (contactResult != null)
                     Semantics(
                       liveRegion: true,
@@ -1473,9 +1487,22 @@ class _ConnectionState extends State<Connection> {
                         Communities(
                           spaces: spaces,
                           onReply: replyToChannel,
+                          onOpenMember: (space, id) {
+                            final owner = selected;
+                            if (searching ||
+                                !signedIn ||
+                                owner == null ||
+                                !spaces.contains(space) ||
+                                !(space['missing'] as List).contains(id)) {
+                              return;
+                            }
+                            contact.text = id;
+                            findContact(returnToOwner: owner);
+                          },
                           onReaction: (space, kind, item, emoji, previous) {
                             final peer = selected;
-                            if (peer == null || chat != 'ready' ||
+                            if (peer == null ||
+                                chat != 'ready' ||
                                 !spaces.contains(space)) {
                               return;
                             }
@@ -1607,7 +1634,6 @@ class _Bubble extends StatelessWidget {
   const _Bubble(this.line, this.onAction);
   final void Function(String, String) onAction;
   final Map<String, dynamic> line;
-
 
   Future<void> reactions(BuildContext context) async {
     final current = line['ownEmoji'] as String? ?? '';

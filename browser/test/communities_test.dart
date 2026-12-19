@@ -310,6 +310,62 @@ void main() {
     },
   );
 
+  testWidgets('opening a missing member requires an explicit choice', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(340, 760);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final first = 'a' * 64;
+    final second = '${'a' * 63}b';
+    String? selected;
+    final group = <String, dynamic>{
+      'name': 'Клуб',
+      'desc': '',
+      'gid': 'club',
+      'channels': [],
+      'missing': [first, second],
+    };
+    Future<void> render(Map<String, dynamic> item) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Communities(
+                spaces: [item],
+                onReply: (_, _) {},
+                onOpenMember: (space, id) {
+                  expect(space, same(group));
+                  selected = id;
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    await render(group);
+    for (final title in [
+      'Сообщества собеседника',
+      'Клуб',
+      'Нужно проверить чаты · 2',
+    ]) {
+      await tester.tap(find.text(title));
+      await tester.pumpAndSettle();
+    }
+    expect(selected, isNull);
+    expect(find.text(second), findsOneWidget);
+    final open = find.byTooltip('Проверить ключ и открыть чат').last;
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    expect(selected, second);
+    await render({...group, 'tooLarge': true});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('до 32 участников'), findsOneWidget);
+    expect(find.byTooltip('Проверить ключ и открыть чат'), findsNothing);
+  });
+
   testWidgets('same-name channels keep separate messages and permissions', (
     tester,
   ) async {

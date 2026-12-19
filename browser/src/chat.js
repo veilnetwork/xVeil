@@ -310,7 +310,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       return {
         gid:m.gid,name:m.name,desc:m.desc,
         channels:signedChannels(m,c,authorized,recipient,signer,docs)??[],messages:view?.messages??[],posts:view?.posts??[],
-        audience:view?.audience,
+        audience:view?.audience,tooLarge:view?.tooLarge,
         // Missing transport sessions are temporary. Keep the editor open
         // while the verified rights and audience are unchanged.
         rights:{write:view?.write,comment:view?.comment,publish:view?.publish,removePost:view?.removePost},
@@ -559,7 +559,9 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         if(operation==="delete" ? !!visible : visible?.revision!==signed.row.seq) return false;
       }
       const docs={[recipient]:btoa(String.fromCharCode(...doc))};
-      const bundle={m:entry.m,c:entry.c,g:own,docs};
+      // Only the owner distributes policy. Member replies are deltas against
+      // the recipient's verified controls, including when both use browsers.
+      const bundle={m:entry.m,c:[],g:own,docs};
       // Request one native receipt for the verified transfer. Per-slice
       // receipts would compete with messages on the same relay queue.
       const deliveries=signed.targets.map(id=>({id,packets:groupFrames(bundle,id,false,true)
