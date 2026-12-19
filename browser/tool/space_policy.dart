@@ -53,6 +53,7 @@ part 'cloud_create.dart';
 part 'feed.dart';
 part 'public_comments.dart';
 part 'reactions.dart';
+part 'channel_control.dart';
 
 @JS('xveilFold')
 external set fold(JSFunction value);
@@ -89,7 +90,7 @@ GroupState? verified(Map bundle) {
         entry.isStructurallyValid &&
         (entry.author == manifest.owner
           ? verify(entry.authorPubKey.toJS, entry.canonicalBytes().toJS, entry.signature.toJS).toDart
-          : entry.op == ControlOp.checkpoint &&
+          : (entry.op == ControlOp.checkpoint || _ordinaryChannel(entry)) &&
               verifyMember(entry.author.hex.toJS, entry.authorPubKey.toJS,
                   entry.canonicalBytes().toJS, entry.signature.toJS).toDart),
   );
@@ -251,16 +252,13 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           e.moderationAction?.reference?.kind == SpaceModerationReferenceKind.spacePost));
     // Ordinary channel metadata uses the existing space key. Protected
     // channels have their own key and must not enter this path.
-    bool channelChange(ControlEntry e) =>
-        (e.op == ControlOp.createChannel || e.op == ControlOp.updateChannel) &&
-        e.channel?.access == SpaceChannelAccess.space && e.channelControl == null;
     final epochRow = entries.lastWhere(
-      (e) => e.op != ControlOp.setRole && e.op != ControlOp.checkpoint && !deletion(e) && !channelChange(e),
+      (e) => e.op != ControlOp.setRole && e.op != ControlOp.checkpoint && !deletion(e) && !_ordinaryChannel(e),
     );
     if (sealed.recipient.hex != bundle['me'] ||
         !state.isMember(sealed.recipient) ||
         entries.any(
-          (e) => !deletion(e) && !channelChange(e) && !{
+          (e) => !deletion(e) && !_ordinaryChannel(e) && !{
             ControlOp.checkpoint,
             ControlOp.addMember,
             ControlOp.setRole,
@@ -534,7 +532,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         descriptor.keyCommitment,
         state.policyVersion,
         state.members.keys.toList()..sort(),
-        entries.where(channelChange).map(controlEntryHash).toList(),
+        entries.where(_ordinaryChannel).map(controlEntryHash).toList(),
       ]))).toString();
       if (bundle['draft'] != null && bundle['draft']['audience'] != audience) {
         lastReadRefusal = 'community audience changed';
@@ -557,6 +555,28 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         result['keepReactions'] = await _readReactions(bundle, manifest, state, key.key,
             sealed.recipient, bundle['pk'], epochRow.createdAtMs, texts,
             result['posts'] ?? <Map<String, dynamic>>[]);
+      }
+      final managing = bundle['draft']?['manageChannel'] == true;
+      if (fitsAudience && entries.length < 64 &&
+          state.lifecycleTransitionHash == null &&
+          acl.allows(sealed.recipient, SpacePermission.manageChannels)) {
+        result['manageChannels'] = [
+          for (final channel in state.channels.values)
+            if (channel.kind == SpaceChannelKind.text &&
+                channel.access == SpaceChannelAccess.space &&
+                acl.allows(sealed.recipient, SpacePermission.manageChannels,
+                  channelId: channel.channelId, categoryId: channel.categoryId))
+              channel.toJson(),
+        ];
+        result['targets'] = state.members.keys
+            .where((id) => id != sealed.recipient.hex).toList();
+        if (managing) {
+          result['channelControl'] = _channelControl(bundle['draft'], manifest,
+              state, entries, sealed.recipient, bundle['pk']);
+          return jsonEncode(result).toJS;
+        }
+      } else if (managing) {
+        return ''.toJS;
       }
       final reacting = bundle['draft']?['reaction'] == true;
       if (state.lifecycleTransitionHash == null &&

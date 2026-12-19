@@ -433,3 +433,64 @@ test("owner channel changes preserve the epoch and enforce history before exposi
   assert.deepEqual((await send(5)).messages,[]);
   assert.equal((await send(8)).messages.length,2);
 });
+
+test("administrator can create, edit, archive and restore text channels, ordinary members cannot sign",async()=>{
+  const {readChannel}=await import("../src/spaces.js");
+  const b=mint("none"),owner=Buffer.from(b.m.gpk,"base64"),seed=new Uint8Array(32).fill(17);
+  let count=0;
+  const signer={pk:ed25519.getPublicKey(seed),signChannelControl:bytes=>{count++;return ed25519.sign(bytes,seed);}};
+  const view=(source,draft)=>readChannel(source,b.me,(id,pk)=>id===b.m.owner && owner.equals(pk),
+    ()=>new Uint8Array(Buffer.from(b.open,"base64")),signer,draft);
+  let state=await view(b);
+  const draft={manageChannel:true,action:"create",audience:state.audience,name:"Новости",description:"Тест"};
+  const member=mint("laterRole");
+  assert.equal(await view(member,{...draft,audience:(await view(member)).audience}),undefined);
+  assert.equal(await view(b,{...draft,name:"  "}),undefined);
+  assert.equal(await view(b,{...draft,id:state.manageChannels[0].cid,action:"archive"}),undefined);
+  assert.equal(count,0);
+  let id;
+  for(const action of ["create","edit","archive","restore","default"]){
+    const row=(await view(b,{...draft,action,id,audience:state.audience,name:action}))?.channelControl;
+    assert.ok(row,globalThis.xveilReadRefusal());
+    id??=row.channel.cid;
+    assert.equal(row.channel.cid,id);
+    b.c.push(row);
+    state=await view(b);
+    assert.ok(state,globalThis.xveilReadRefusal());
+    assert.equal(state.write.includes(id),action!=="archive");
+    assert.equal(state.manageChannels.find(c=>c.cid===id).default,action==="default");
+    assert.equal(await view(b,draft),undefined);
+  }
+  assert.equal(count,5);
+  b.c.at(-1).channel.name="forged";
+  assert.equal(await view(b),undefined);
+});
+
+test("the first channel is a profile, subsequent owner controls are verified deltas",async()=>{
+  const {groupFrames}=await import("../src/spaces.js");
+  const {conversation}=await import("../src/chat.js");
+  const b=mint("channels"),notices=[],receipts=[];
+  const chat=conversation(b.m.owner,(_,bytes)=>{
+    receipts.push(JSON.parse(new TextDecoder().decode(bytes)).t);
+    return true;
+  },e=>notices.push(e),{accepted:true},{},b.me,(id,pk)=>id===b.m.owner &&
+    Buffer.from(b.m.gpk,"base64").equals(pk),()=>new Uint8Array(Buffer.from(b.open,"base64")),
+    {pk:new Uint8Array(32)});
+  const send=async bundle=>{
+    for(const f of groupFrames({m:b.m,g:[],...bundle},b.me,false,true))
+      await chat.receive(Buffer.from(JSON.stringify(f)));
+    return JSON.parse(notices.findLast(e=>e.startsWith("chat:spaces:")).slice(12))[0];
+  };
+  const initial=await send({c:[b.c[0]]});
+  assert.equal(initial.name,b.m.name);
+  assert.deepEqual(initial.messages,[]);
+  assert.equal((await send({c:b.c.slice(0,3),g:b.g,ke:[b.ke]})).messages.length,2);
+  assert.equal((await send({c:[b.c[3]]})).channels.length,2);
+  const count=receipts.length;
+  const bad={...b.c[4],sig:b.c[0].sig};
+  const refused=await send({c:[bad]});
+  assert.equal(receipts.length,count);
+  assert.equal(refused.channels[0].name,"general");
+  assert.equal((await send({c:[b.c[4]]})).channels[0].name,"renamed");
+  assert.equal(receipts.length,count+1);
+});

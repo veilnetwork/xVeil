@@ -872,6 +872,30 @@ try {
     assert.ok(!surviving.find(c=>c.replyTo)?.public);
     assert.ok(surviving.some(c=>c.replyTo===firstComment.id && c.body==="Ответ из браузера"));
     console.log("Browser comment reply, revision and deletion survived reopening");
+    if(publicThread){
+      let channelId;
+      for(const action of ["create","edit","archive","restore"]){
+        const {audience,gid,manageChannels}=await publicationSpace();
+        assert.ok(manageChannels);
+        const name=action==="create"?"Вопросы":"Обсуждения";
+        await send("manageChannel",JSON.stringify({audience,gid,action,id:channelId,name,description:"Общий чат"}));
+        await page.waitForFunction(([gid,audience])=>{
+          const roots=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
+          return roots.some(s=>s.gid===gid && s.audience!==audience && s.manageChannels);
+        },[gid,audience],{timeout:16000});
+        const current=await publicationSpace();
+        const row=current.manageChannels.find(c=>c.name===name);
+        channelId??=row.cid;
+        assert.equal(row.cid,channelId);
+        assert.equal(row.archived,action==="archive");
+        assert.equal(current.channels.some(c=>c.id===channelId),!row.archived);
+      }
+      await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
+      await waitDiscussion("Исправленный отзыв");
+      await memberUpdate();
+      assert.ok((await publicationSpace()).channels.some(c=>c.id===channelId && c.name==="Обсуждения"));
+      console.log("Browser channel administration survived reopening");
+    }else assert.equal((await publicationSpace()).manageChannels,undefined);
     const member=readFileSync(process.env.PAIR_ID+".member","utf8");
     const tripleStatus=()=>page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №3"));
     const locked=await tripleStatus();

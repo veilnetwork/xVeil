@@ -169,6 +169,7 @@ export async function readChannel({m,c,g,ke,own=[],docs={},p,received,r,pc,pr},m
     globalThis.xveilVerifyProjection=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
       ed25519.verify(sig,msg,pk,{zip215:false});
     globalThis.xveilSignPublicComment=data=>signer.signPublicComment(data);
+    globalThis.xveilSignChannelControl=data=>signer.signChannelControl(data);
     globalThis.xveilSignPost=data=>signer.signPost(data);
     globalThis.xveilSignRow=data=>signer.sign(data);
     const pk=signer && btoa(String.fromCharCode(...signer.pk));
@@ -185,6 +186,7 @@ export async function readChannel({m,c,g,ke,own=[],docs={},p,received,r,pc,pr},m
     delete globalThis.xveilVerifyOwn;
     delete globalThis.xveilSignPublicReaction;
     delete globalThis.xveilSignReaction;
+    delete globalThis.xveilSignChannelControl;
     delete globalThis.xveilSignPost;
     delete globalThis.xveilVerifyProjection;
     delete globalThis.xveilSignPublicComment;
@@ -209,7 +211,7 @@ export function groupFrames(bundle,peer,cloud=false,transferAck=cloud){
 // Match GroupService.manifestHash against the canonical, already verified
 // manifest. This is only a reference. readChannel still verifies each row.
 export function extendChannel(entry,bundle){
-  if(!entry?.ke || !entry.c.length || bundle.c.length || (!bundle.g.length && !bundle.p?.length && !bundle.r?.length) || bundle.g.length>32) return;
+  if(!entry?.ke || !entry.c.length || bundle.c.length || (!bundle.g.length && !bundle.p?.length && !bundle.r?.length && !bundle.channelControl) || bundle.g.length>32) return;
   if(bundle.m){
     if(bundle.mid!==undefined || bundle.mh!==undefined ||
        JSON.stringify(bundle.m)!==JSON.stringify(entry.m)) return;

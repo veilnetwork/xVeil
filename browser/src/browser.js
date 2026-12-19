@@ -429,7 +429,7 @@ async function open(url, pin, session) {
         const fail=()=>{
           if (!closed && session.selection===selection) session.notify("chat:failed");
         };
-        const community=action==="groupReaction" || action==="channel" || action==="post";
+        const community=action==="manageChannel" || action==="groupReaction" || action==="channel" || action==="post";
         const targets=community ? original?.chat.communityRecipients(body) : [target];
         if (!targets?.includes(target)) return fail();
         const recipients=targets.map(id=>[id,dialogs.get(id)]);
@@ -818,6 +818,7 @@ async function open(url, pin, session) {
                       signPublicReaction:data=>probe.sign_public_reaction(data,now()),
                       signReaction:data=>probe.sign_group_reaction(data,now()),
                       signPublicComment:data=>probe.sign_public_comment(data,now()),
+                      signChannelControl:data=>probe.sign_channel_control(data,now()),
                       signPost:data=>probe.sign_space_publication(data,now()),
                       sign:data=>probe.sign_channel_message(data,now()),
                       // A content request is signed over its own canonical bytes with
@@ -938,8 +939,9 @@ async function open(url, pin, session) {
                   else if(!closed) session.notify("chat:failed");
                   return;
                 }
-                if(action==="groupReaction" || action==="channel" || action==="note" || action==="post"){
-                  const deliveries=action==="groupReaction" ? await dialog.chat.react(body) :
+                if(action==="manageChannel" || action==="groupReaction" || action==="channel" || action==="note" || action==="post"){
+                  const deliveries=action==="manageChannel" ? await dialog.chat.manageChannel(body) :
+                    action==="groupReaction" ? await dialog.chat.react(body) :
                     action==="post" ? await dialog.chat.publish(body) :
                     action==="note" ? await dialog.chat.appendNote(body) : await dialog.chat.reply(body);
                   if(!deliveries) return session.notify("chat:failed");

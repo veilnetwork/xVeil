@@ -1051,7 +1051,11 @@ void main() {
                   prevHash: controlEntryHash(controls.last),
                   op: adding ? ControlOp.addMember : ControlOp.rotateEpoch,
                   target: newMember,
-                  role: adding ? GroupRole.member : null,
+                  role: adding
+                      ? (n == 2 && publicPosts
+                            ? GroupRole.admin
+                            : GroupRole.member)
+                      : null,
                   policyVersion: 0,
                   createdAtMs: manifest.createdAtMs + controls.length,
                   signature: Uint8List(0),
@@ -1612,6 +1616,25 @@ void main() {
         stdout.writeln(
           'PASS public comment edits and removal, private reply stayed private',
         );
+      }
+      if (publicPosts) {
+        await until('browser administrator channel mutations', () async {
+          final b = (await groups.load(replyId))!;
+          final rows =
+              b.control
+                  .where((e) => e.author == peer && e.channel != null)
+                  .toList()
+                ..sort((a, b) => a.seq.compareTo(b.seq));
+          if (rows.length != 4) return false;
+          expect(rows.first.op, ControlOp.createChannel);
+          expect(rows.map((e) => e.channel!.channelId).toSet().length, 1);
+          expect(
+            rows.map((e) => e.channel!.archived),
+            orderedEquals([false, false, true, false]),
+          );
+          expect(rows.last.channel!.name, 'Обсуждения');
+          return true;
+        });
       }
       await until(
         'member invitation',

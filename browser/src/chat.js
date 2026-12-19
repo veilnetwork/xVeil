@@ -160,7 +160,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const incoming=Array.isArray(bundle.p) && bundle.p.length<=32 ? bundle.p : [];
       const heldReactions=JSON.stringify(existing?.ke)===JSON.stringify(ke) ? existing?.r??[] : [];
       const incomingReactions=bounded ? bundle.r : [];
-      for(const row of [...g,...heldReactions,...incomingReactions,...c.filter(e=>e.op==="checkpoint"),...existing?.p??[],...incoming]){
+      for(const row of [...g,...heldReactions,...incomingReactions,...c.filter(e=>e.op==="checkpoint" || e.channel),...existing?.p??[],...incoming]){
         const id=row?.author;
         if(!/^[a-f0-9]{64}$/.test(id)) continue;
         if(id===peer || id===recipient) continue;
@@ -274,12 +274,16 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     if(frame && messages) confirmSnapshot(frame,bundle,candidate,covered);
     return true;
   }
+  function channelOnly(bundle){
+    return bundle.c.length===1 && ["createChannel","updateChannel"].includes(bundle.c[0]?.op) &&
+      bundle.c[0]?.channel?.v===1 && bundle.g.length===0 && !bundle.ke && !bundle.p && !bundle.r;
+  }
   async function applyDelta(bundle){
     const gid=bundle.mid??bundle.m.gid;
     const held=roots.find(r=>r.m.gid===gid);
-    if(bundle.c.length && (!bundle.p?.length || bundle.c.length>32 ||
+    if(bundle.c.length && !channelOnly(bundle) && (!bundle.p?.length || bundle.c.length>32 ||
        !bundle.c.every(e=>e?.op==="checkpoint"))) return;
-    const candidate=extendChannel(held,{...bundle,c:[]});
+    const candidate=extendChannel(held,{...bundle,c:[],channelControl:channelOnly(bundle)});
     if(!candidate || bundle.g.some(localRow) || !previews.has(gid)) return;
     if(bundle.p!==undefined && (!Array.isArray(bundle.p) || bundle.p.length>32 ||
        bundle.p.some(row=>!row?.author))) return;
@@ -351,6 +355,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         // Missing transport sessions are temporary. Keep the editor open
         // while the verified rights and audience are unchanged.
         rights:{write:view?.write,comment:view?.comment,publish:view?.publish,removePost:view?.removePost},
+        manageChannels:signer?.canWrite && canReach(view) ? view.manageChannels : undefined,
         react:!!(view?.react && canReach(view)),
         comment:!!(view?.comment && canReach(view)),
         removePost:!!(signer?.canWrite && view?.removePost && canReach(view)),
@@ -543,6 +548,30 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       showRoots();
       return deliveries;
     },
+    async manageChannel(input){
+      if(!accepted || !signer?.canWrite) return false;
+      let request;
+      try {request=JSON.parse(input);} catch {return false;}
+      const entry=roots.find(e=>e.m.gid===request?.gid);
+      if(!entry?.ke || !previews.get(entry.m.gid)?.manageChannels) return false;
+      const {action,id,audience,name,description}=request;
+      const read=(root,draft)=>readChannel({...root,ke:root.ke[0]},recipient,authorized,open,signer,draft);
+      const signed=await read(entry,{manageChannel:true,action,id,audience,name,description});
+      if(!signed?.channelControl || !canReach(signed)) return false;
+      const candidate={...entry,c:[...entry.c,signed.channelControl]};
+      if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?candidate:r))).length>spaceRoom()) return false;
+      const view=await read(candidate);
+      const doc=signer.document();
+      if(!view || !doc?.length || view.audience===audience) return false;
+      const bundle={m:entry.m,c:[signed.channelControl],g:[],
+        docs:{[recipient]:btoa(String.fromCharCode(...doc))}};
+      const deliveries=signed.targets.map(id=>({id,packets:groupFrames(bundle,id,false,true)
+        .map(frame=>encoder.encode(JSON.stringify(frame)))}));
+      roots[roots.indexOf(entry)]=candidate;
+      previews.set(entry.m.gid,view);
+      showRoots();
+      return deliveries;
+    },
     async publish(input){
       if(!accepted || !canWriteChannel || !signer?.canWrite) return false;
       let request;
@@ -682,7 +711,11 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if ((m.t===24 || m.t===25) && accepted) {
         const bundle=snapshot(m);
         if(!bundle) return false;
-        if((!bundle.c.length && (bundle.g.length || bundle.r?.length)) ||
+        // A first owner snapshot may contain only the default channel.
+        // It creates the root even when this viewer has no epoch grant.
+        const change=channelOnly(bundle) && (bundle.c[0].author!==peer ||
+          roots.some(r=>r.m.gid===bundle.m?.gid && r.ke));
+        if(change || (!bundle.c.length && (bundle.g.length || bundle.r?.length)) ||
             (bundle.p?.length && bundle.c.every(e=>e?.op==="checkpoint"))) return delta(bundle,m);
         return remember(bundle,[],false,m).then(changed=>{if(changed) showRoots();return changed;});
       }

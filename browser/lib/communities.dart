@@ -1,3 +1,4 @@
+import 'channel_settings.dart';
 import 'dart:js_interop';
 
 import 'package:flutter/material.dart';
@@ -81,6 +82,7 @@ class Communities extends StatelessWidget {
     required this.onReply,
     this.onOpenMember,
     this.onPublish,
+    this.onManageChannel,
     this.onReaction,
     this.onEdit,
     this.onDelete,
@@ -91,6 +93,7 @@ class Communities extends StatelessWidget {
   onReaction;
   final void Function(Map<String, dynamic>, String)? onOpenMember;
   final void Function(Map<String, dynamic>)? onPublish;
+  final void Function(Map<String, dynamic>, String, Map?)? onManageChannel;
   final void Function(Map<String, dynamic>, Map)? onEdit;
   final void Function(Map<String, dynamic>, Map)? onDelete;
   final void Function(Map<String, dynamic>, Map)? onComment;
@@ -269,6 +272,12 @@ class Communities extends StatelessWidget {
                   onPressed: () => onPublish!(space),
                   icon: const Icon(Icons.edit_note),
                   label: const Text('Написать публикацию'),
+                ),
+              if (space['manageChannels'] is List && onManageChannel != null)
+                ChannelSettings(
+                  channels: space['manageChannels'],
+                  change: (action, channel) =>
+                      onManageChannel!(space, action, channel),
                 ),
               for (final channel in space['channels'])
                 _channel(space, channel, authors),

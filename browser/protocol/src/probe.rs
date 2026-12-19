@@ -1,5 +1,6 @@
 //! Outbound OVL1 session. Never expose the user's master key
 //! or reuse a transport identity across candidate endpoints.
+mod channel_control;
 mod cloud_keys;
 mod public_comment;
 use super::{frame, greeting};

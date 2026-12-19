@@ -1,3 +1,4 @@
+import 'channel_settings.dart';
 import 'reaction_picker.dart';
 import 'editor_dialogs.dart';
 import 'dart:convert';
@@ -253,6 +254,46 @@ class _ConnectionState extends State<Connection> {
       jsonEncode({
         'peer': peer,
         'create': {'kind': kind, 'role': role},
+      }).toJS,
+    );
+  }
+
+  Future<void> manageChannel(
+    Map<String, dynamic> space,
+    String action,
+    Map? channel,
+  ) async {
+    final peer = selected;
+    final generation = conversationGeneration;
+    bool matches(Map current) =>
+        current['gid'] == space['gid'] &&
+        current['audience'] == space['audience'] &&
+        current['manageChannels'] is List;
+    if (peer == null || linked || chat != 'ready' || !spaces.any(matches)) {
+      return;
+    }
+    final draft = await communityDialogs.show<Map>(
+      matches: matches,
+      context: context,
+      builder: (_) =>
+          ChannelDialog(action: action, channel: channel, space: space['name']),
+    );
+    if (!mounted ||
+        draft == null ||
+        selected != peer ||
+        generation != conversationGeneration ||
+        linked ||
+        chat != 'ready' ||
+        !spaces.any(matches)) {
+      return;
+    }
+    sendVeil(
+      peer.toJS,
+      'manageChannel'.toJS,
+      jsonEncode({
+        ...draft,
+        'gid': space['gid'],
+        'audience': space['audience'],
       }).toJS,
     );
   }
@@ -1687,6 +1728,7 @@ class _ConnectionState extends State<Connection> {
                         Communities(
                           spaces: spaces,
                           onReply: replyToChannel,
+                          onManageChannel: manageChannel,
                           onOpenMember: (space, id) {
                             final owner = selected;
                             if (searching ||
