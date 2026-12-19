@@ -402,3 +402,60 @@ test("owner access change is bound to the local journal and retries use the same
   assert.ok(pending.confirm(docs[0].out));
   assert.ok(!view().waiting);
 });
+
+for(const cloud of [false,true]){
+  test((cloud?"document":"group")+" updates can pass two stalled transfers and still resume both",()=>{
+    const read=snapshots(me,{cloud});
+    const bundles=[1,2,3].map(version=>cloud ?
+      {v:2,root:{did:gid},operations:[{version,text:m.desc}]} :
+      {m,c:[{version}],g:[]});
+    const frames=bundles.map(b=>groupFrames(b,me,cloud,true));
+    for(const parts of frames) assert.equal(read(parts[0]),undefined);
+    for(const i of [2,0,1]){
+      const parts=frames[i];
+      assert.equal(read(parts[0]),undefined);
+      assert.deepEqual(parts.slice(1).map(read).filter(Boolean).map(b=>JSON.stringify(b)===JSON.stringify(bundles[i])),[true]);
+    }
+  });
+}
+
+test("partial snapshot budget favors recent progress and ignores duplicate traffic",()=>{
+  const read=snapshots(me);
+  const frames=Array.from({length:33},(_,i)=>groupFrames({m,c:[{i}],g:[]},me));
+  for(const parts of frames.slice(0,32)) assert.equal(read(parts[0]),undefined);
+  assert.equal(read(frames[0][1]),undefined);
+  assert.equal(read(frames[1][0]),undefined);
+  assert.equal(read(frames[32][0]),undefined);
+  assert.equal(frames[0].slice(2).map(read).filter(Boolean).length,1);
+  assert.equal(frames[1].slice(1).map(read).filter(Boolean).length,0);
+  assert.equal(read(frames[1][0]).c[0].i,1);
+  assert.equal(frames[32].slice(1).map(read).filter(Boolean).length,1);
+});
+
+test("two maximum partial snapshots fit, one more part evicts the least recently advanced",()=>{
+  const read=snapshots(me);
+  const large=i=>groupFrames({m,c:[{i,data:"x".repeat(455000)}],g:[]},me);
+  const a=large(1), b=large(2);
+  assert.equal(a.length,256);
+  const c=groupFrames({m,c:[{i:3}],g:[]},me);
+  for(const parts of [a,b]) for(const frame of parts.slice(0,-1)) assert.equal(read(frame),undefined);
+  assert.equal(read(a[0]),undefined);
+  assert.equal(read(c[0]),undefined);
+  assert.equal(read(b.at(-1)).c[0].i,2);
+  assert.equal(read(a.at(-1)),undefined);
+  assert.equal(c.slice(1).map(read).at(-1).c[0].i,3);
+  assert.equal(a.slice(0,-1).map(read).at(-1).c[0].i,1);
+});
+
+test("replayed fragments cannot extend a partial snapshot's lifetime",t=>{
+  let time=0;
+  t.mock.method(performance,"now",()=>time);
+  const read=snapshots(me);
+  const frames=groupFrames({m,c:[],g:[]},me);
+  assert.equal(read(frames[0]),undefined);
+  time=89000;
+  assert.equal(read(frames[0]),undefined);
+  time=90001;
+  assert.deepEqual(frames.slice(1).map(read).filter(Boolean),[]);
+  assert.deepEqual(read(frames[0]),{m,c:[],g:[]});
+});

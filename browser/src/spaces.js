@@ -7,6 +7,10 @@ const bytes=body=>Uint8Array.from(atob(body),c=>c.charCodeAt(0));
 const decoder=new TextDecoder("utf-8",{fatal:true});
 const chunkSize=1800;
 const maxParts=256;
+// Keep the byte ceiling of two almost complete snapshots. A stalled
+// transfer occupies only its received fragments, not a whole slot.
+const partialParts=2*(maxParts-1);
+const partialTransfers=32;
 export const controlLimit=144;
 
 // Scope partial transfers to one verified dialog. The digest covers the exact
@@ -35,12 +39,12 @@ export function snapshots(recipient,{cloud=false}={}) {
         const slice=bytes(d);
         if(!slice.length || slice.length>chunkSize || (i<n-1 && slice.length!==chunkSize)) return;
         const now=performance.now();
-        for(const [key,value] of transfers) if(now-value.start>90000) transfers.delete(key);
-        if(!transfers.has(tid)){
-          if(transfers.size>=2) return;
-          transfers.set(tid,{start:now,n,a,parts:new Map()});
+        let retained=0;
+        for(const [key,value] of transfers){
+          if(now-value.start>90000) transfers.delete(key);
+          else retained+=value.parts.size;
         }
-        const item=transfers.get(tid);
+        const item=transfers.get(tid) ?? {start:now,n,a,parts:new Map()};
         if(item.n!==n || item.a!==a) return;
         if(item.parts.has(i)){
           const previous=item.parts.get(i);
@@ -48,8 +52,19 @@ export function snapshots(recipient,{cloud=false}={}) {
           return;
         }
         item.parts.set(i,slice);
-        if(item.parts.size!==n) return;
         transfers.delete(tid);
+        if(item.parts.size!==n){
+          // Map order tracks the last NEW fragment. A replay cannot
+          // extend the deadline or protect an idle entry from eviction.
+          transfers.set(tid,item);
+          retained++;
+          for(const [key,value] of transfers){
+            if(transfers.size<=partialTransfers && retained<=partialParts) break;
+            transfers.delete(key);
+            retained-=value.parts.size;
+          }
+          return;
+        }
         payload=new Uint8Array((n-1)*chunkSize+item.parts.get(n-1).length);
         for(const [index,data] of item.parts) payload.set(data,index*chunkSize);
       }

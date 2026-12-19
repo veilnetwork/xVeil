@@ -141,8 +141,30 @@ try {
             }
             return sendFrame.call(this,target,data,now);
           };
+          const pending=[], injected=new Set();
           Probe.prototype.take_direct=function(now){
+            if(pending.length) return pending.shift();
             let data=readFrame.call(this,now);
+            // Simulate two interrupted transfers before a genuine update.
+            // Only inject partial copies locally after decryption.
+            if(data){
+              const frame=decodeFrame(data);
+              if((frame.t===25 || frame.t===29) && !injected.has(frame.t)){
+                const part=JSON.parse(frame.b);
+                injected.add(frame.t);
+                for(const digit of ["1","2"]){
+                  const fields=part.tid.split(":");
+                  fields[2]=digit.repeat(64);
+                  const tid=fields.join(":");
+                  pending.push(new TextEncoder().encode(JSON.stringify({
+                    ...frame,fid:frame.fid.replace(part.tid,tid),b:JSON.stringify({...part,tid})
+                  })));
+                }
+                pending.push(data);
+                console.log("QA stalled transfers "+frame.t);
+                return pending.shift();
+              }
+            }
             while(data && directId && !repeated){
               const frame=decodeFrame(data);
               if(frame.t!==5 || frame.i!==directId) break;
@@ -358,6 +380,10 @@ try {
   await once(site, "listening");
   const losses=new Set();
   page.on("console",msg=>{if(msg.text().startsWith("QA dropped file ")) losses.add(msg.text());});
+  const stalled=new Set();
+  page.on("console",msg=>{
+    if(msg.text().startsWith("QA stalled transfers ")) stalled.add(msg.text());
+  });
   const textLosses=new Set();
   page.on("console",msg=>{
     if (["QA dropped text receipt","QA repeated text"].includes(msg.text())) textLosses.add(msg.text());
@@ -1058,6 +1084,9 @@ try {
     assert.ok(!surviving.find(c=>c.replyTo)?.public);
     assert.ok(surviving.some(c=>c.replyTo===firstComment.id && c.body==="Ответ из браузера"));
     console.log("Browser comment reply, revision and deletion survived reopening");
+    if(process.env.XVEIL_TEST_FILE_LOSS){
+      assert.deepEqual([...stalled].sort(),["QA stalled transfers 25","QA stalled transfers 29"]);
+    }
     if(publicThread){
       let channelId, folder;
       for(const action of ["createCategory","create","edit","archive","restore"]){
