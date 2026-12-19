@@ -127,10 +127,9 @@ try {
   await click("Локальный ключ личности");
   await click("Привязать");
   await enter("Приглашение или ID своей личности","a".repeat(64));
-  await click("Получить код устройства");
-  // The worker answers promptly when driven directly, but under a loaded machine
-  // the semantics tree can take longer than 5 s to expose the button. Wait long
-  // enough to distinguish slow from broken.
+  // Focusing the ID scrolls the form. A synthetic DOM click during the
+  // animation can be ignored by Flutter. Wait for a stable, hittable button.
+  await page.getByRole("button", { name: "Получить код устройства", exact: true }).click();
   await page
     .getByRole("button", { name: "Скопировать код устройства" })
     .waitFor({ state: "attached", timeout: 60000 });
