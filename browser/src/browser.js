@@ -1050,11 +1050,13 @@ async function connect(name, key, manual, pin = "", session) {
   const waves = session?.reconnecting
     ? [[...relays, ...fallbackRelays]] : [relays, fallbackRelays];
   const attempted = new Set(tried ? [tried] : []);
+  let answered = false;
   for (const sources of waves) {
     const replies = await Promise.allSettled(sources.map(r =>
       query(r, d, 4500, session?.signal, pin)));
     if (session?.signal.aborted) return "offline";
-    cache = newest([...replies.flatMap(r => r.value ?? []), ...cache], d, required, pin);
+    answered ||= replies.some(r => r.value?.complete);
+    cache = newest([...replies.flatMap(r => r.value?.events ?? []), ...cache], d, required, pin);
     try {
       if (required) workerCache.set(cacheKey,cache);
       else sessionStorage.setItem(cacheKey, JSON.stringify(cache));
@@ -1072,7 +1074,7 @@ async function connect(name, key, manual, pin = "", session) {
       if (session?.signal.aborted || session?.rejected) break;
     }
   }
-  return attempted.size ? failure() : "empty";
+  return attempted.size ? failure() : answered ? "empty" : "relays";
 }
 
 globalThis.veilContactId = contactId;
@@ -1138,7 +1140,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
   async function attempt() {
     if (signal.aborted) return;
     let retrying = false;
-    const disconnected = () => {
+    const disconnected = reason => {
       if (signal.aborted || retrying) return;
       retrying = true;
       reconnecting = true;
@@ -1146,7 +1148,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       controller.find = undefined;
       controller.send = undefined;
       timer = setTimeout(attempt, delay);
-      notify("retrying");
+      notify(["empty","relays","offline","silent"].includes(reason) ? "retrying:"+reason : "retrying");
       delay = Math.min(delay * 2, 60000);
     };
     const session = {
@@ -1187,7 +1189,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       globalThis.stopVeil();
       notify(result);
     } else {
-      disconnected();
+      disconnected(result);
     }
   }
   attempt();
@@ -1318,7 +1320,8 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       if (online && data.peer === selected) calls.receive(data.peer,data.rtc);
       return;
     }
-    if (["retrying","lookup:expired","lookup:changed","chat:failed"].includes(data)) resetPresentation();
+    const retry = data === "retrying" || (typeof data === "string" && data.startsWith("retrying:"));
+    if (retry || ["lookup:expired","lookup:changed","chat:failed"].includes(data)) resetPresentation();
     if (data?.mirrorFile) {
       if (online) {
         globalThis.saveVeilFile(data.mirrorFile.name,data.mirrorFile.bytes);
@@ -1335,12 +1338,12 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       return onIdentity?.(data.id, data.invite, data.linked);
     }
     if (data === "cloud-write:locked") cloudPlayer.close();
-    if (data === "retrying") online = false;
+    if (retry) online = false;
     if (data === "online") {
       online = true;
       if (selected) worker.postMessage({find:selected,selection:++selection});
     }
-    if (data.startsWith("cloud-note:") || data.startsWith("cloud-write:") || data.startsWith("cloud:") || data.startsWith("mirror-queue:") || data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
+    if (data.startsWith("cloud-note:") || data.startsWith("cloud-write:") || data.startsWith("cloud:") || data.startsWith("mirror-queue:") || data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || retry || ["online","published","unconfirmed"].includes(data)) {
       // The reference answer is consumed by the ask helper, not shown as a state.
       if(data.startsWith("reference:")) {
         const [,status,request] = data.split(":");

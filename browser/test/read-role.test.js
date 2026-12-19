@@ -22,7 +22,7 @@ try {
 
 const root = new URL("..", import.meta.url).pathname;
 function mint(op) {
-  const out = execFileSync("dart", ["run", "tool/mint_read_bundle.dart", op], {
+  const out = execFileSync("dart", ["--packages=.dart_tool/package_config.json", "tool/mint_read_bundle.dart", op], {
     cwd: root,
     encoding: "utf8",
   });

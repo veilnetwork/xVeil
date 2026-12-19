@@ -127,7 +127,7 @@ export function newest(events, d, pin = "", preferred = "") {
 }
 
 export function query(relay, d, timeout = 4500, signal, preferred = "") {
-  if (signal?.aborted) return Promise.resolve([]);
+  if (signal?.aborted) return Promise.resolve({events:[], complete:false});
   // The node ID never enters the relay filter. Search a larger bounded
   // window locally when looking for a specific seed. Only newest() can
   // admit an event after verifying both signatures and the time window.
@@ -137,12 +137,15 @@ export function query(relay, d, timeout = 4500, signal, preferred = "") {
     const socket = new WebSocket(relay);
     const id = crypto.randomUUID();
     let count = 0, events = 0;
+    let complete = false;
     function done() {
       signal?.removeEventListener("abort", done);
       clearTimeout(timer);
       socket.onmessage = socket.onclose = socket.onerror = socket.onopen = null;
       socket.close();
-      resolve(list);
+      // A broken stream can still yield individually signed events, but
+      // cannot establish that the relay returned an empty set.
+      resolve({events:list, complete});
     }
     const timer = setTimeout(done, timeout);
     if (signal?.aborted) return done();
@@ -169,7 +172,8 @@ export function query(relay, d, timeout = 4500, signal, preferred = "") {
             list.push(event);
           }
         }
-        if (type === "EOSE" || type === "CLOSED" || events >= limit) done();
+        complete = type === "EOSE" || events >= limit;
+        if (complete || type === "CLOSED") done();
       } catch {
         done();
       }

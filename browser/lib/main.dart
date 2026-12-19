@@ -1068,10 +1068,11 @@ class _ConnectionState extends State<Connection> {
           };
           return;
         }
+        final retrying = state == 'retrying' || state.startsWith('retrying:');
         if (authenticated && state == 'online') {
           signedIn = true;
           searching = selected != null;
-        } else if (authenticated && state == 'retrying') {
+        } else if (authenticated && retrying) {
           signedIn = searching = false;
           chat = contactResult = null;
           documents.clear();
@@ -1093,10 +1094,7 @@ class _ConnectionState extends State<Connection> {
         canPublish =
             authenticated && (state == 'online' || state == 'unconfirmed');
         running =
-            canPublish ||
-            state == 'online' ||
-            state == 'retrying' ||
-            state == 'published';
+            canPublish || state == 'online' || retrying || state == 'published';
         status = switch (state) {
           'published' =>
             linked
@@ -1121,6 +1119,14 @@ class _ConnectionState extends State<Connection> {
           'missing' => 'Сначала создайте ключ в этом браузере.',
           'storage' =>
             'Не удалось прочитать или сохранить данные. Закройте другие вкладки xVeil и проверьте свободное место.',
+          'retrying:relays' =>
+            'Не удалось получить ответ от реле Nostr. Повторяем поиск.',
+          'retrying:empty' =>
+            'Свежих объявлений для этого узла не найдено. Повторяем поиск.',
+          'retrying:offline' =>
+            'Не удалось открыть соединение WSS. Повторяем подключение.',
+          'retrying:silent' =>
+            'Соединение WSS открылось, но узел не ответил. Повторяем подключение.',
           'retrying' =>
             'Нет подтверждённого соединения. Повторяем подключение. Проверьте адрес и ID узла.',
           'badpin' =>
@@ -1197,6 +1203,8 @@ class _ConnectionState extends State<Connection> {
           expectedId.isEmpty
               ? 'Ответ по WSS не прошёл проверку протокола Veil.'
               : 'Не удалось подтвердить ответ узла. Проверьте его ID и адрес WSS.',
+        'relays' =>
+          'Реле Nostr не завершили поиск. Проверьте подключение или укажите адрес WSS вручную.',
         'empty' =>
           'Нет свежих объявлений WSS. Проверьте сеть и ключ или укажите адрес вручную.',
         'offline' =>

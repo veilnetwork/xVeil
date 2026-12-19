@@ -114,7 +114,8 @@ try {
         file = `
           const realSocket = self.WebSocket;
           const [oldSeed,newSeed] = ${JSON.stringify(records)};
-          let queries = 0;
+          // Exercise two transient failures before the stock client's cold login.
+          let queries = ${process.env.VEIL_CLI_TEST ? -2 : 0};
           self.WebSocket = class extends realSocket {
             constructor(url) {
               if (!newSeed && url === oldSeed.content) return new realSocket("wss://${host}/ws");
@@ -130,7 +131,8 @@ try {
                   // Cold login needs a fallback. On reconnect the primary only
                   // knows the old address, even after the backup sees rotation.
                   if (primary) queries++;
-                  const entries = primary && newSeed && queries===1 ? []
+                  if (queries < 0) return this.onclose?.();
+                  const entries = queries===0 || (primary && newSeed && queries===1) ? []
                     : !primary && queries===2 ? [newSeed] : [oldSeed];
                   for (const e of entries) this.onmessage({data:JSON.stringify(["EVENT",id,e])});
                   this.onmessage({data:JSON.stringify(["EOSE",id])});
@@ -452,6 +454,12 @@ try {
     assert.deepEqual(attempts,[first.content,second.content]);
     assert.equal(queries,23);
     console.log("Chrome recovered through backup discovery after a dead primary tunnel");
+    await page.evaluate(() => sessionStorage.clear());
+    adverts = backup = null;
+    assert.equal(await discover(),"relays");
+    backup = [];
+    assert.equal(await discover(),"empty");
+    console.log("Distinguished unavailable relays from a completed empty subscription");
   }
   if (negative) {
     await page.evaluate(([host,pin])=>{
@@ -1636,6 +1644,11 @@ try {
           },"testnet","",id=>globalThis.ownIdentity=id);
         },[host,pin,password,resume,discover]);
         await waitFor(client,resume?"online":"published");
+        if (discover && process.env.VEIL_CLI_TEST) {
+          assert.deepEqual(await client.evaluate(()=>globalThis.dialog.slice(0,3)),
+            ["retrying:relays","retrying:empty","online"]);
+          console.log("Login recovered after both unavailable relays and empty subscriptions");
+        }
         assert.equal(await client.evaluate(()=>globalThis.ownIdentity),client===page?id:otherId);
       }
       for (const [client,target] of [[page,otherId],[other,id]]) {

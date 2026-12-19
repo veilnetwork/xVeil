@@ -77,9 +77,8 @@ test("relay subscription filters by label and ignores unrelated events", async (
       ws.send(JSON.stringify(["EOSE", id]));
     }),
   );
-  assert.deepEqual(await query("ws://127.0.0.1:" + relay.address().port, d), [
-    fixture,
-  ]);
+  assert.deepEqual(await query("ws://127.0.0.1:" + relay.address().port, d),
+    {events:[fixture],complete:true});
 });
 
 import { supervise } from "../src/tunnel.js";
@@ -297,7 +296,30 @@ test("the selected node can follow a full page of unrelated relay events", async
     }
     ws.send(JSON.stringify(["EOSE",id]));
   }));
-  const events = await query("ws://127.0.0.1:"+relay.address().port,d,2000,undefined,pin);
+  const {events} = await query("ws://127.0.0.1:"+relay.address().port,d,2000,undefined,pin);
   assert.deepEqual(newest(events,d,pin),[target]);
   assert.deepEqual(filter,{kinds:[30078],"#d":[d],limit:64});
+});
+
+test("only the requested subscription can confirm empty discovery", async t => {
+  const relay = new WebSocketServer({port:0,host:"127.0.0.1"});
+  t.after(()=>relay.close());
+  await once(relay,"listening");
+  const url = "ws://127.0.0.1:"+relay.address().port;
+  for (const mode of ["close","refuse","partial","empty"]) {
+    relay.once("connection",ws=>ws.on("message",data=>{
+      const [,id] = JSON.parse(data);
+      ws.send(JSON.stringify(["EOSE","another"]));
+      ws.send(JSON.stringify(["AUTH","challenge"]));
+      if (mode==="partial") ws.send(JSON.stringify(["EVENT",id,fixture]));
+      if (mode==="refuse") ws.send(JSON.stringify(["CLOSED",id,"restricted"]));
+      if (mode==="empty") ws.send(JSON.stringify(["EOSE",id]));
+      ws.close();
+    }));
+    assert.deepEqual(await query(url,fixture.tags[0][1]), {
+      complete:mode==="empty",
+      events:mode==="partial" ? [fixture] : [],
+    },mode);
+  }
+  assert.deepEqual(await query(url,"unused",100,AbortSignal.abort()),{complete:false,events:[]});
 });
