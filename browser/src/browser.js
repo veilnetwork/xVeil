@@ -75,20 +75,48 @@ async function open(url, pin, session) {
       const chats = group?.view.peers().map(id=>[id, group.view.messages(id)]) ?? [];
       session.notify("mirrors:"+JSON.stringify(Object.fromEntries(chats)));
     }
-    function mirror(peer,line) {
-      if (!group || !linked) return;
-      const original=group;
-      // Finish the direct chat transaction before sending another encrypted
-      // request. Socket frames must leave in the order they were sealed.
+    // A receipt can arrive before the signed device roster. Keep the intent
+    // in the encrypted chat until we can commit both checkpoints together.
+    let mirrorQueued = false;
+    function scheduleMirrors() {
+      if (mirrorQueued || !group || !linked ||
+          ![...dialogs.values()].some(d=>d.chat.pendingMirrors().length)) return;
+      mirrorQueued = true;
       sequence(()=>gate.enqueue(async ()=>{
-        if (group!==original || !probe.select_siblings(now()) ||
+        mirrorQueued = false;
+        if (!group || !probe.select_siblings(now()) ||
             !probe.sibling_available(session.groupPin.subarray(64),now())) return;
-        const copy=group.view.mirror(peer,line,probe.channel_public_key(),
-          bytes=>probe.sign_device_mirror(bytes,now()));
-        if (!copy) return;
-        const output=copy.packets.flatMap(bytes=>probe.send_sibling(copy.source,bytes,now()));
-        await group.history.commit(group.view.snapshot());
-        if (!closed) for (const packet of output) ws.send(packet);
+        const changes=[], output=[];
+        let remaining=8;
+        for (const [peer,d] of dialogs) {
+          const pending=d.chat.pendingMirrors();
+          if (!pending.length || !usable(peer,d) || !probe.select_contact(peer,now())) continue;
+          if (!probe.select_siblings(now())) break;
+          let changed=false;
+          for (const line of pending) {
+            const copy=group.view.mirror(peer,line,probe.channel_public_key(),
+              bytes=>probe.sign_device_mirror(bytes,now()));
+            if (!copy) continue;
+            for (const bytes of copy.packets)
+              output.push(...probe.send_sibling(copy.source,bytes,now()));
+            delete line.pendingMirror;
+            changed=true;
+            if (--remaining===0) break;
+          }
+          if (changed) {
+            if (!probe.select_contact(peer,now())) throw Error("mirror contact expired");
+            changes.push(d.history.prepare(d.chat.snapshot()));
+          }
+          if (!remaining) break;
+        }
+        if (!changes.length) return;
+        if (!probe.select_siblings(now())) throw Error("mirror link expired");
+        changes.push(group.history.prepare(group.view.snapshot()));
+        await commitAll(session.db,changes);
+        if (!closed) {
+          for (const packet of output) ws.send(packet);
+          if (!remaining) scheduleMirrors();
+        }
       }));
     }
     async function readGroup(){
@@ -105,6 +133,7 @@ async function open(url, pin, session) {
       }
       if(received) await group.history.commit(group.view.snapshot());
       if(!closed && changed) {
+        scheduleMirrors();
         showMirrors();
       }
     }
@@ -429,6 +458,7 @@ async function open(url, pin, session) {
                   const view = deviceHistory(session.groupPin,local,owner,
                     key=>probe.sibling_author(key,now()),history.saved);
                   group = {history,view};
+                  scheduleMirrors();
                   showMirrors();
                 }
               } else {
@@ -436,12 +466,11 @@ async function open(url, pin, session) {
                 try {
                   const history = await journal(session.db, probe, now, session.credential, targetId);
                   if (closed) return;
-                  const contact = targetId;
                   const chat = conversation(targetId, send, e => events.push(e), history.saved,history,
                     session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()),blob=>probe.open_group_key(blob,now()),{
                       openCloud:blob=>probe.open_cloud_key(blob,now()),
                       route,
-                      mirror:line=>mirror(contact,line),
+                      mirror:owner && session.groupPin.subarray(64).some(Boolean) ? scheduleMirrors : undefined,
                       available:id=>{
                         const d=dialogs.get(id);
                         return d?.chat.accepted && performance.now()<d.until;
@@ -464,6 +493,7 @@ async function open(url, pin, session) {
                   const dialog = {chat,history};
                   dialogs.set(targetId,dialog);
                   watch(targetId,dialog);
+                  scheduleMirrors();
                 } catch { return storageFailure(); }
               }
               const chat = dialogs.get(targetId)?.chat;

@@ -233,6 +233,11 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const bytes=await history.readFile(line.slot);
       if(bytes) return {name:line.b,bytes};
     },
+    pendingMirrors() {
+      if (!accepted || !signer?.mirror) return [];
+      return lines.filter(l=>l.pendingMirror && l.mine && l.delivered &&
+        !l.manifest && !l.data && !l.expired && uuid.test(l.i));
+    },
     snapshot() {
       return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen], ...(archive?.length?{archive}:{}), ...(documents.length?{documents}:{}), ...(roots.length?{roots}:{})});
     },
@@ -440,8 +445,10 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         const item = lines.find(line=>line.mine && line.i===m.i);
         if (item && !item.delivered) {
           item.delivered = true;
-          if (!item.manifest && !item.data && !item.expired && uuid.test(item.i))
-            signer?.mirror?.(item);
+          if (signer?.mirror && !item.manifest && !item.data && !item.expired && uuid.test(item.i)) {
+            item.pendingMirror = true;
+            signer.mirror();
+          }
           show();
         }
       }

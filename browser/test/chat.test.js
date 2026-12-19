@@ -89,3 +89,24 @@ test("reactions are per author, reversible and ordered across reloads", () => {
   assert.ok(react(""));
   assert.ok(sent.at(-1).s > sent[0].s);
 });
+
+test("linked receipts wait for a roster across reopen without resending the direct text", () => {
+  let scheduled=0;
+  const open=saved=>conversation("peer",()=>true,()=>{},saved,{},null,null,null,
+    {mirror:()=>scheduled++});
+  const chat=open({accepted:true});
+  chat.action("peer","message","sync once");
+  const id=JSON.parse(chat.snapshot()).lines[0].i;
+  const ack=new TextEncoder().encode(JSON.stringify({t:5,b:"",i:id}));
+  assert.deepEqual(chat.pendingMirrors(),[]);
+  chat.receive(ack);
+  const resumed=open(JSON.parse(chat.snapshot()));
+  resumed.receive(ack);
+  assert.equal(scheduled,1);
+  assert.deepEqual(resumed.pendingMirrors().map(l=>l.b),["sync once"]);
+  delete resumed.pendingMirrors()[0].pendingMirror;
+  const done=open(JSON.parse(resumed.snapshot()));
+  done.receive(ack);
+  assert.deepEqual(done.pendingMirrors(),[]);
+  assert.equal(scheduled,1);
+});

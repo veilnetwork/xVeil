@@ -768,6 +768,17 @@ try {
     await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") &&
       JSON.parse(e.slice(11)).some(l=>!l.mine && l.b==="Second device")),null,{timeout:8000});
     console.log("New contact reached linked browser");
+    // The receipt precedes both the signed device roster and a page reload.
+    // The native copy must still arrive, without resending the direct text.
+    await sibling.evaluate(t=>globalThis.sendVeil(t,"message","history from browser"),visitorId);
+    await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") &&
+      JSON.parse(e.slice(11)).some(l=>l.mine && l.b==="history from browser" && l.delivered)),null,{timeout:10000});
+    console.log("Linked browser received receipt");
+    await sibling.reload();
+    await sibling.waitForSelector("flutter-view",{state:"attached"});
+    await loginSibling();
+    await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
+    await expectEvent(sibling,"chat:ready");
     writeFileSync(process.env.PAIR_ID+".sync",visitorId);
     await sibling.waitForFunction(id=>globalThis.events.some(e=>e.startsWith("mirrors:") &&
       JSON.parse(e.slice(8))[id]?.some(row=>row.b==="history from Mac")),visitorId,{timeout:20000});
@@ -779,10 +790,6 @@ try {
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
     await expectEvent(sibling,"chat:ready");
     console.log("Linked browser received signed native history");
-    await sibling.evaluate(t=>globalThis.sendVeil(t,"message","history from browser"),visitorId);
-    await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") &&
-      JSON.parse(e.slice(11)).some(l=>l.mine && l.b==="history from browser" && l.delivered)),null,{timeout:10000});
-    console.log("Linked browser received receipt");
     const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId],
       {cwd:new URL("../",import.meta.url),encoding:"utf8"}),"base64");
     const picker=sibling.waitForEvent("filechooser");
