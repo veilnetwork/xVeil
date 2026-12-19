@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { conversation } from "../src/chat.js";
-import { textRetries } from "../src/text-retry.js";
+import { directRetries } from "../src/direct-retry.js";
 
 test("retry keeps the original text ID, body and timestamp, even after losing its receipt", () => {
   const packets = [], replies = [];
@@ -10,7 +10,7 @@ test("retry keeps the original text ID, body and timestamp, even after losing it
   const receiver = conversation("sender", (_, bytes)=>replies.push(bytes), ()=>{}, {accepted:true});
   assert.ok(sender.action("recipient","message","hello"));
   const id = sender.lastTextId();
-  const queue = textRetries(()=>0);
+  const queue = directRetries(()=>0);
   queue.track("recipient",id);
   assert.ok(receiver.receive(packets[0]));
   const restored = make(JSON.parse(sender.snapshot()));
@@ -31,7 +31,7 @@ test("retry keeps the original text ID, body and timestamp, even after losing it
 
 test("text retries expire, yield to other dialogs and stop after three attempts", () => {
   let time=0;
-  const queue=textRetries(()=>time);
+  const queue=directRetries(()=>time);
   queue.track("a","first");
   queue.track("b","second");
   time=4999;
@@ -42,7 +42,7 @@ test("text retries expire, yield to other dialogs and stop after three attempts"
   const entry=queue.next();
   assert.equal(entry.peer,"b");
   assert.ok(queue.claim(entry));
-  queue.reconcile("a",{pendingText:()=>false});
+  queue.reconcile("a",{pendingDelivery:()=>false});
   time=20999;
   assert.equal(queue.next(),undefined);
   time++;
@@ -69,7 +69,7 @@ test("manual retry is available only for unconfirmed outgoing text outside the q
     {mine:false}, {delivered:true}].map(fields=>({
       mine:true, delivered:false, i:crypto.randomUUID(), s:100, b:"example", ...fields,
     }));
-  const queue=textRetries();
+  const queue=directRetries();
   const chat=conversation("peer",(_,bytes)=>sent.push(bytes),e=>events.push(e),
     {accepted:true,lines},undefined,undefined,undefined,undefined,{retrying:id=>queue.has(id)});
   const visible=()=>{
@@ -81,4 +81,42 @@ test("manual retry is available only for unconfirmed outgoing text outside the q
   assert.deepEqual(visible(),[]);
   for (const line of lines.slice(1)) assert.ok(!chat.retryText(line.i));
   assert.equal(sent.length,0);
+});
+
+test("lost acceptance is recovered without a second consent prompt", () => {
+  const peer="a".repeat(64), sender="b".repeat(64);
+  const packets=[], replies=[], events=[];
+  const make=saved=>conversation(peer,(_,bytes)=>packets.push(bytes),()=>{},saved);
+  const recipient=conversation(sender,(_,bytes)=>replies.push(bytes),e=>events.push(e));
+  const first=make();
+  assert.ok(first.action(peer,"request",""));
+  const id=first.lastRequestId();
+  let time=0;
+  const queue=directRetries(()=>time);
+  queue.track(peer,id);
+  const restored=make(JSON.parse(first.snapshot()));
+  const encode=m=>new TextEncoder().encode(JSON.stringify(m));
+  const decode=bytes=>JSON.parse(new TextDecoder().decode(bytes));
+  restored.receive(encode({t:1,b:"",cr:crypto.randomUUID()}));
+  assert.ok(restored.pendingDelivery(id));
+  assert.ok(recipient.receive(packets[0]));
+  assert.ok(recipient.action(sender,"accept",""));
+  const accepted=()=>replies.map(decode).filter(m=>m.t===1);
+  assert.equal(accepted().length,1);
+  time=2999;
+  assert.equal(queue.next(),undefined);
+  time++;
+  assert.ok(queue.claim(queue.next()));
+  assert.ok(restored.retryDelivery(id));
+  assert.deepEqual(packets[0],packets[1]);
+  recipient.receive(packets[1]);
+  assert.equal(events.filter(e=>e==="chat:invite").length,1);
+  const [lost,repeated]=accepted();
+  assert.equal(lost.cr,repeated.cr);
+  assert.notEqual(lost.fid,repeated.fid);
+  assert.ok(restored.receive(encode(repeated)));
+  queue.reconcile(peer,restored);
+  assert.equal(queue.size,0);
+  assert.equal(restored.retryDelivery(id),false);
+  assert.equal(JSON.parse(restored.snapshot()).requestFrame,undefined);
 });

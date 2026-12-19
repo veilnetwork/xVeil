@@ -20,6 +20,7 @@ const validReaction = value => typeof value === "string" &&
 
 export function conversation(peer, send, notify, saved = {}, history, recipient, authorized, open, signer) {
   const {lines = [], seen: ids = [], pending: request, invitation: offer} = saved;
+  let requestFrame = saved.requestFrame;
   let pending = request, invitation = offer, accepted = saved.accepted === true;
   const seen = new Set(ids);
   const receiveFile = receiver();
@@ -434,6 +435,10 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       notify({file:{name:m.name,bytes},target:peer});
     },
   });
+  function pendingRequest(id) {
+    return !accepted && !invitation && id==="request:"+pending && uuid.test(pending) &&
+      uuid.test(requestFrame?.i) && Number.isSafeInteger(requestFrame.s);
+  }
   function pendingText(id) {
     return accepted && uuid.test(id) && lines.find(l=>l.i===id && l.mine && !l.manifest &&
       !l.data && !l.expired && l.delivered===false);
@@ -472,6 +477,13 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   return {
     ownsSpace:gid=>accepted && previews.has(gid),
     lastTextId:()=>lines.at(-1)?.i,
+    lastRequestId:()=>"request:"+pending,
+    pendingDelivery:id=>pendingRequest(id) || pendingText(id),
+    retryDelivery(id) {
+      if (!pendingRequest(id)) return this.retryText(id);
+      const {i,s}=requestFrame;
+      return write({t:0,b:"",cr:pending,i,s,fid:"request:"+i});
+    },
     pendingText,
     refreshLines:show,
     retryText(id) {
@@ -505,7 +517,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         (!l.manifest || l.slot) && !l.expired && uuid.test(l.i));
     },
     snapshot() {
-      return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen], ...archive.snapshot(), ...(documents.length?{documents}:{}), ...(roots.length?{roots}:{})});
+      return JSON.stringify({pending, requestFrame, invitation, accepted, lines, seen:[...seen], ...archive.snapshot(), ...(documents.length?{documents}:{}), ...(roots.length?{roots}:{})});
     },
     // Ask a holder for the bytes behind a reference attachment. The scope is opened by
     // requestGroupContent BEFORE the frame leaves, so the answer is admissible on
@@ -741,6 +753,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         const cr = pending ?? crypto.randomUUID();
         if (!write({t:0,b:"",cr,i,s,fid:"request:"+i})) return false;
         pending = cr;
+        requestFrame = {i,s};
         notify("chat:waiting");
       } else if (action === "accept" && !accepted && invitation) {
         if (!write({t:1,b:"",cr:invitation,fid:"accept:"+peer+":"+i})) return false;
@@ -794,6 +807,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       }
       if (m.t === 1 && pending && pending === m.cr) {
         if (!accepted) {
+          requestFrame = undefined;
           accepted = true;
           changed = true;
           notify("chat:ready");
@@ -802,6 +816,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
             uuid.test(m.fid.slice(72))) write({t:5,b:"",i:m.fid});
       } else if (m.t === 0 && !accepted && !invitation &&
                  typeof m.cr === "string" && uuid.test(m.cr)) {
+        requestFrame = undefined;
         invitation = m.cr;
         changed = true;
         notify("chat:invite");

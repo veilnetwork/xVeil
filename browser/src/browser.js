@@ -1,5 +1,5 @@
 import { publicationSession } from "./publication.js";
-import { textRetries } from "./text-retry.js";
+import { directRetries } from "./direct-retry.js";
 import { manifest } from "./content.js";
 import { deviceFiles } from "./device-files.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -464,13 +464,13 @@ async function open(url, pin, session, progress) {
         return checkRecipients(gates,()=>linked ? gate.enqueue(checked) : checked(),fail);
       });
     }
-    function scheduleTextRetries() {
-      if (closed || retryTimer || !session.texts.size) return;
+    function scheduleDirectRetries() {
+      if (closed || retryTimer || !session.retries.size) return;
       retryTimer=setTimeout(()=>sequence(()=>{
         retryTimer=undefined;
         let refresh;
-        const entry=session.texts.next(({peer})=>{
-          if (peer===targetId) refresh=dialogs.get(peer);
+        const entry=session.retries.next(({peer,id})=>{
+          if (!id.startsWith("request:") && peer===targetId) refresh=dialogs.get(peer);
         });
         if (refresh) {
           const start=events.length;
@@ -486,16 +486,16 @@ async function open(url, pin, session, progress) {
               lookupCooldown.set(peer,performance.now()+10000);
               startLookup(peer,true);
             }
-          } else if (!d.chat.pendingText(id)) {
-            session.texts.reconcile(peer,d.chat);
-          } else if (session.texts.claim(entry)) {
+          } else if (!d.chat.pendingDelivery(id)) {
+            session.retries.reconcile(peer,d.chat);
+          } else if (session.retries.claim(entry)) {
             dispatch(peer,"message",null,async()=>{
-              if (!session.texts.current(entry) || dialogs.get(peer)!==d || !probe.select_contact(peer,now())) return;
-              if (d.chat.retryText(id)) await flush(peer,d);
+              if (!session.retries.current(entry) || dialogs.get(peer)!==d || !probe.select_contact(peer,now())) return;
+              if (d.chat.retryDelivery(id)) await flush(peer,d);
             },true);
           }
         }
-        scheduleTextRetries();
+        scheduleDirectRetries();
       }),500);
     }
     function usable(id,dialog) {
@@ -539,18 +539,18 @@ async function open(url, pin, session, progress) {
         schedulePump();
       }),40);
     }
-    async function flush(id, {history,chat}, changed=false, textId) {
+    async function flush(id, {history,chat}, changed=false, retryId) {
       await history.commit(chat.snapshot(),changed && id!==targetId);
-      if (textId) {
-        session.texts.track(id,textId);
-        scheduleTextRetries();
+      if (retryId) {
+        session.retries.track(id,retryId);
+        scheduleDirectRetries();
       }
       releaseFrames(id,changed);
     }
     function releaseFrames(id,changed){
       if (closed) return;
       const dialog=dialogs.get(id);
-      if (dialog && session.texts.size) session.texts.reconcile(id,dialog.chat);
+      if (dialog && session.retries.size) session.retries.reconcile(id,dialog.chat);
       for (const packet of frames.splice(0)) ws.send(packet);
       schedulePump();
       const updates = events.splice(0);
@@ -842,7 +842,7 @@ async function open(url, pin, session, progress) {
                     session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()),blob=>probe.open_group_key(blob,now()),{
                       openCloud:blob=>probe.open_cloud_key(blob,now()),
                       route,
-                      retrying:id=>session.texts.has(id),
+                      retrying:id=>session.retries.has(id),
                       mirror:owner && session.groupPin.subarray(64).some(Boolean) ? scheduleMirrors : undefined,
                       available:id=>{
                         const d=dialogs.get(id);
@@ -916,7 +916,7 @@ async function open(url, pin, session, progress) {
               }
               active = session.active = true;
               session.route = {pin, url};
-              scheduleTextRetries();
+              scheduleDirectRetries();
               lookupGroup();
               // Manual publication and automatic mailbox rotation both need
               // fresh authority, even when the periodic refresh is suspended.
@@ -1010,7 +1010,7 @@ async function open(url, pin, session, progress) {
                   return releaseFrames(target,false);
                 }
                 if (action==="resendText") {
-                  if (session.texts.has(body)) return;
+                  if (session.retries.has(body)) return;
                   if (!dialog.chat.retryText(body)) return session.notify("chat:failed");
                   await flush(target,dialog,false,body);
                   if (!closed && target===targetId) {
@@ -1020,7 +1020,8 @@ async function open(url, pin, session, progress) {
                   return;
                 }
                 if (!dialog.chat.action(target, action, body)) return session.notify("chat:failed");
-                await flush(target,dialog,false,action==="message" ? dialog.chat.lastTextId() : undefined);
+                await flush(target,dialog,false,action==="message" ? dialog.chat.lastTextId() :
+                  action==="request" ? dialog.chat.lastRequestId() : undefined);
               });
               session.pending.delete(stop);
               for (const cancel of session.pending) cancel();
@@ -1212,7 +1213,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
   const { signal } = controller;
   let delay = 1000;
   const publication = publicationSession();
-  const texts = textRetries();
+  const retries = directRetries();
   if (credential) {
     controller.publish = publication.request;
     controller.refreshPublication = publication.rotate;
@@ -1239,7 +1240,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       delay = Math.min(delay * 2, 60000);
     };
     const session = {
-      db, credential, groupPin, signal, disconnected, reconnecting, previousRoute, publication, texts, pending: new Set(), active: false,
+      db, credential, groupPin, signal, disconnected, reconnecting, previousRoute, publication, retries, pending: new Set(), active: false,
       notify: state => notify(state, session.selection),
     };
     let result;

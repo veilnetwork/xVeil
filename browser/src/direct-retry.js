@@ -1,6 +1,6 @@
 // One login, across socket replacements. Keep only handles to committed
 // messages: a retry must reload the original chat and recheck its recipient.
-export function textRetries(clock = () => performance.now()) {
+export function directRetries(clock = () => performance.now()) {
   const entries = new Map();
   const delays = [5000, 15000, 45000];
   return {
@@ -10,11 +10,11 @@ export function textRetries(clock = () => performance.now()) {
       if (entries.has(id)) return;
       if (entries.size >= 128) entries.delete(entries.keys().next().value);
       const now = clock();
-      entries.set(id, {peer, id, due:now+delays[0], expires:now+120000, attempts:0});
+      entries.set(id, {peer, id, due:now+(id.startsWith("request:") ? 3000 : delays[0]), expires:now+120000, attempts:0});
     },
     reconcile(peer, chat) {
       for (const [id, entry] of entries)
-        if (entry.peer === peer && !chat.pendingText(id)) entries.delete(id);
+        if (entry.peer === peer && !chat.pendingDelivery(id)) entries.delete(id);
     },
     next(expired) {
       const now = clock();

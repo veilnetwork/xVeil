@@ -16,6 +16,39 @@ import fixture from "./fixture.json" with { type: "json" };
 import assert from "node:assert/strict";
 import WebSocket, { WebSocketServer } from "ws";
 
+// Lose the acceptance after decryption. Keep both ratchets and the
+// transport counters intact, and compare the retry with the initial request.
+async function dropFirstAcceptance(worker) {
+  await worker.evaluate(async()=>{
+    const {Probe}=await import("./protocol/veil.js");
+    const send=Probe.prototype.send_direct, read=Probe.prototype.take_direct;
+    const decoder=new TextDecoder();
+    let first, lost=false;
+    Probe.prototype.send_direct=function(peer,bytes,now) {
+      const text=decoder.decode(bytes);
+      if (JSON.parse(text).t===0) {
+        if (!first) first={peer,text,cr:JSON.parse(text).cr};
+        else if (lost) {
+          globalThis.sameRequest=peer===first.peer && text===first.text;
+          Probe.prototype.send_direct=send;
+        }
+      }
+      return send.call(this,peer,bytes,now);
+    };
+    Probe.prototype.take_direct=function(now) {
+      let data=read.call(this,now);
+      while (data && first && !globalThis.sameRequest) {
+        const frame=JSON.parse(decoder.decode(data));
+        if (frame.t!==1 || frame.cr!==first.cr) break;
+        lost=true;
+        data=read.call(this,now);
+      }
+      if (globalThis.sameRequest) Probe.prototype.take_direct=read;
+      return data;
+    };
+  });
+}
+
 const firstSeed = process.env.VEIL_CLI_TEST && process.env.VEIL_ROTATION
   ? signedEndpoint("silent", 72, Math.floor(Date.now()/1000),
       JSON.parse(process.env.VEIL_ROTATION)[0].tags[0][1], 97) : null;
@@ -1272,9 +1305,11 @@ try {
           n.text==="Связанное устройство" && !n.waiting)));
       await sibling.evaluate(id=>globalThis.findVeil(id),member);
       await expectEvent(sibling,"chat:available");
+      if (process.env.XVEIL_TEST_FILE_LOSS) await dropFirstAcceptance(publisher);
       const inviteStarted=Date.now();
       await sibling.evaluate(id=>globalThis.sendVeil(id,"request",""),member);
       await expectEvent(sibling,"chat:ready");
+      if (process.env.XVEIL_TEST_FILE_LOSS) assert.ok(await publisher.evaluate(()=>globalThis.sameRequest));
       console.log("Linked editor acceptance ms",Date.now()-inviteStarted);
       const draft=await (await sibling.waitForFunction(()=>{
         const e=globalThis.events.findLast(e=>e.startsWith("chat:documents:"));
@@ -1908,10 +1943,14 @@ try {
         await waitFor(page,"chat:available");
         await select(third,id);
         await waitFor(third,"chat:available");
+        const requester=third.workers().find(w=>w.url().endsWith("/profile-worker.js"));
+        await dropFirstAcceptance(requester);
         await send(third,id,"request");
+        await waitFor(third,"chat:waiting");
         await waitFor(page,"chat:invite");
         await send(page,thirdId,"accept");
         await waitFor(third,"chat:ready");
+        assert.ok(await requester.evaluate(()=>globalThis.sameRequest));
         await send(other,id,"message","Фоновое");
         await waitFor(page,"unread:"+otherId);
         await history(other,...texts,"Фоновое");
