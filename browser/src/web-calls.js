@@ -273,7 +273,12 @@ export function webCalls(send) {
       else negotiate(c,sdp).catch(failed);
     } catch {failed();}
   }
-  return {reset,receive,dial(peer,video){
+  // Send the end frame while the previous conversation is still selected.
+  // A transport failure or logout instead resets locally without new traffic.
+  function leave() {
+    if(active) finish(active);
+  }
+  return {reset,leave,receive,dial(peer,video){
     if(active) return;
     const c=active={peer,id:crypto.randomUUID(),video,out:true,tokens:new Set(),assemble:assemble()};
     phase(c,"prompt",60000);

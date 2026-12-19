@@ -76,7 +76,17 @@ export async function testCalls(a,b,target) {
     await b.waitForFunction(()=>document.querySelector("dialog video")?.videoWidth>480,null,{timeout:8000});
     await click(b,"Завершить");
     await idle();
-    console.log("WebRTC: declined call, bidirectional audio + video RTP, mute, canvas sharing and cleanup passed");
+    await a.evaluate(id=>globalThis.dialVeil(id,false),target);
+    await click(a,"Позвонить");
+    await b.waitForSelector("dialog",{timeout:8000});
+    await a.evaluate(()=>{
+      globalThis.dialog=[];
+      globalThis.clearVeilSelection();
+    });
+    await idle();
+    await a.evaluate(id=>globalThis.findVeil(id),target);
+    await a.waitForFunction(()=>globalThis.dialog.includes("chat:ready"),null,{timeout:8000});
+    console.log("WebRTC: leaving while ringing, declined call, bidirectional audio + video RTP, mute, canvas sharing and cleanup passed");
   } catch(e) {
     for(const c of clients) console.error(await c.evaluate(()=>[document.querySelector("dialog h2")?.textContent,
       window.pc?.connectionState,window.pc?.signalingState,window.dialog?.slice(-4).map(s=>s.slice(0,16))]));

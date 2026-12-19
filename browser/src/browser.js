@@ -1003,22 +1003,23 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       archiveReader = undefined;
     }
   };
-  function resetPresentation(){
+  function resetPresentation(leaving=false){
     archiveReader?.abort();
     media.close();
-    calls.reset();
+    if(leaving) calls.leave();
+    else calls.reset();
   }
   controller.dial = (peer,video) => {
     if (online && peer === selected) calls.dial(peer,video);
   };
   controller.clearSelection = () => {
-    resetPresentation();
+    resetPresentation(true);
     selected = globalThis.veilReferenceTarget = undefined;
     worker.postMessage({clearSelection:true,selection:++selection});
   };
   controller.find = id => {
     if (!online) return;
-    resetPresentation();
+    resetPresentation(true);
     selected = /^[a-f0-9]{64}$/i.test(id) ? id : undefined;
     // The reference-ask helper needs the selected conversation id; it runs in the
     // worker, where `selected` is not in scope.
