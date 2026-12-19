@@ -167,12 +167,15 @@ jobs:
         run: bash scripts/prepare_folder_fs_tests.sh
       - name: Build and load the native SDK and storage test libraries
         run: bash scripts/prepare_native_tests.sh
-      - run: flutter test
+      - name: Run Flutter suite with native multi-device fixtures
+        run: |
+          ulimit -n 4096
+          flutter test
       # A chat that cannot deliver a file is a broken release, and this leg has
       # regressed more than once. It runs here, at deploy time, against real
       # nodes on a local relay island: A sends a file to C, an online B must hold
-      # the same bytes, then the offline leg repeats it with C down. The plain
-      # `flutter test` above skips this suite because its gate is env-driven.
+      # the same bytes, then the offline leg repeats it with C down. Require both legs
+      # to pass in isolation even if the parallel suite changes its filters.
       - name: File delivery between identities (deploy gate)
         run: |
           set -euo pipefail
@@ -180,6 +183,10 @@ jobs:
           # descriptor ceiling makes the third connect fail with EMFILE or a
           # broken pipe, which is the ceiling and not the product.
           ulimit -n 4096
+          for fixture in "$XVEIL_E2E_VEIL_CLI" "$VEIL_FFI_DYLIB" "$HIDDEN_VOLUME_FFI_DYLIB"; do
+            [[ "$fixture" = /* && -f "$fixture" ]] || { echo "Missing native E2E fixture" >&2; exit 1; }
+          done
+          test -x "$XVEIL_E2E_VEIL_CLI"
           flutter test --no-pub --concurrency=1 \
             test/e2e/multi_device_e2e_test.dart --plain-name "case 7"
       - name: Native media provenance guard regressions
@@ -281,7 +288,7 @@ jobs:
           set -euo pipefail
           p="${ANDROID_NDK_LATEST_HOME:-}"
           if [ -z "$p" ] || [ ! -d "$p" ]; then
-            p="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
+            p="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
           fi
           cc="$p/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
           if [ ! -x "$cc" ]; then
@@ -311,7 +318,7 @@ jobs:
           set -euo pipefail
           want=3.22.1
           sdk="${ANDROID_HOME:?}"
-          mgr="$(ls -d "$sdk"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -1 || true)"
+          mgr="$(find -L "$sdk/cmdline-tools" -mindepth 3 -maxdepth 3 -path "*/bin/sdkmanager" 2>/dev/null | sort -V | tail -1 || true)"
           [ -n "$mgr" ] || mgr="$sdk/tools/bin/sdkmanager"
           if [ -x "$sdk/cmake/$want/bin/cmake" ]; then
             echo "CMake $want already on the image"
@@ -1490,7 +1497,7 @@ jobs:
             echo 'void __sched_cpufree(void *p) { free(p); }'
           } > muslcompat.c
           cc -shared -fPIC -O2 -o libmuslcompat.so muslcompat.c
-          echo "shim built: $(ls -l libmuslcompat.so | awk '{print $5}') bytes"
+          echo "shim built: $(wc -c < libmuslcompat.so) bytes"
 
       - name: Repack with the shim and a launcher
         run: |
@@ -1507,9 +1514,10 @@ jobs:
             echo '# preload is harmless but pointless — use the plain bundle.'
             echo '#'
             echo '# apk add gcompat gtk+3.0 mesa-gl libsecret libayatana-appindicator'
-            echo 'here="$(cd "$(dirname "$0")" && pwd)"'
-            echo 'LD_PRELOAD="$here/lib/libmuslcompat.so${LD_PRELOAD:+:$LD_PRELOAD}" \'
-            echo '  exec "$here/xveil" "$@"'
+            cat <<'LAUNCH'
+          here="$(cd "$(dirname "$0")" && pwd)"
+          LD_PRELOAD="$here/lib/libmuslcompat.so${LD_PRELOAD:+:$LD_PRELOAD}" exec "$here/xveil" "$@"
+          LAUNCH
           } > bundle/xveil-musl
           chmod +x bundle/xveil-musl
           tar -czf "$GITHUB_WORKSPACE/xveil-linux-x64-musl.tar.gz" bundle
