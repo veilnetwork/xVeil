@@ -101,6 +101,8 @@ class _PairBrowserState extends State<PairBrowser> {
         ),
         TextField(
           controller: id,
+          // Leave space for the action below the field above a soft keyboard.
+          scrollPadding: const EdgeInsets.fromLTRB(20, 20, 20, 96),
           enabled: !busy && code == null,
           autocorrect: false,
           decoration: const InputDecoration(

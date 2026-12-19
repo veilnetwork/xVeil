@@ -127,9 +127,16 @@ try {
   await click("Локальный ключ личности");
   await click("Привязать");
   await enter("Приглашение или ID своей личности","a".repeat(64));
-  // Focusing the ID scrolls the form. A synthetic DOM click during the
-  // animation can be ignored by Flutter. Wait for a stable, hittable button.
-  await page.getByRole("button", { name: "Получить код устройства", exact: true }).click();
+  // Flutter clips semantic bounds at the viewport edge. A partly visible
+  // label can accept focus without activating the underlying button.
+  const prepare = page.getByRole("button", { name: "Получить код устройства", exact: true });
+  await page.mouse.move(190, 480);
+  await page.mouse.wheel(0, 360);
+  await page.waitForFunction(
+    button => button.getBoundingClientRect().bottom < innerHeight - 1,
+    await prepare.elementHandle(),
+  );
+  await prepare.click();
   await page
     .getByRole("button", { name: "Скопировать код устройства" })
     .waitFor({ state: "attached", timeout: 60000 });
