@@ -10,7 +10,7 @@ import { checkRecipients, linkGate } from "./link-gate.js";
 import { cloudCatalog, library } from "./media.js";
 import { webCalls } from "./web-calls.js";
 import { contactId } from "./invite.js";
-import { checkRecipientsAgainstVault, commitAll, journal, recentPeers } from "./journal.js";
+import { acceptLinkIssue, checkRecipientsAgainstVault, commitAll, journal, recentPeers } from "./journal.js";
 import { conversation } from "./chat.js";
 import { label, newest, query, seedPins, manualRoutes, trustedSeeds, savedSeeds } from "./discovery.js";
 
@@ -832,6 +832,15 @@ async function open(url, pin, session, progress) {
               if (revoked) {
                 globalThis.stopVeil();
                 return session.notify("revoked");
+              }
+              let fresh;
+              try {
+                fresh = await acceptLinkIssue(session.db, session.credential, probe.verified_link_issue());
+              } catch { return storageFailure(); }
+              if (closed) return;
+              if (!fresh) {
+                globalThis.stopVeil();
+                return session.notify("staleLink");
               }
               checked = true;
               linkUntil = performance.now() + 18000;

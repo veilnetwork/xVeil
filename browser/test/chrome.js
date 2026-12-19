@@ -415,7 +415,7 @@ try {
   });
   if (!process.env.VEIL_NATIVE_TEST) {
     await page.evaluate(async () => {
-      const {checkRecipientsAgainstVault} = await import("/journal-test.js");
+      const {acceptLinkIssue,checkRecipientsAgainstVault} = await import("/journal-test.js");
       const proto = await import("./protocol/veil.js");
       await proto.default();
       const open = () => new Promise((resolve,reject)=>{
@@ -437,6 +437,10 @@ try {
       const current = peer+":"+active+":"+withdrawn;
       const first = delegate(record,0n);
       const db = await open(), tab = await open();
+      const [newer,older] = await Promise.all([
+        acceptLinkIssue(db,first,30n),acceptLinkIssue(tab,first,29n)
+      ]);
+      if (!newer || older) throw Error("concurrent link rollback");
       const check = checkRecipientsAgainstVault;
       const [saved, blocked] = await Promise.all([
         check(db,first,current), check(tab,first,old)
@@ -450,6 +454,15 @@ try {
           (await check(reopened,rotated,other+":"+withdrawn+":")).size ||
           (await check(reopened,separate,old)).size)
         throw Error("withdrawal scope");
+      if (await acceptLinkIssue(reopened,rotated,29n) ||
+          !await acceptLinkIssue(reopened,rotated,30n) ||
+          !await acceptLinkIssue(reopened,rotated,31n))
+        throw Error("link issue after reopen");
+      const tx = reopened.transaction("vault","readwrite");
+      tx.objectStore("vault").put(new Uint8Array(72),"link-issue.v1");
+      let refused = false;
+      try { await acceptLinkIssue(reopened,rotated,32n); } catch { refused=true; }
+      if (!refused) throw Error("corrupted link issue");
       reopened.close(); rotated.free(); separate.free();
     });
     console.log("Recipient withdrawal survived concurrent tabs, vault reopen and rotation, scoped to one profile and peer");

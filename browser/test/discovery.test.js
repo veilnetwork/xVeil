@@ -163,14 +163,25 @@ test("login discovery requires a node signature bound to this network, time and 
   const seed=new Uint8Array(32).fill(17), account=new Uint8Array(32).fill(19);
   const pk=ed25519.getPublicKey(seed), pin=hex(blake3(pk));
   const now=1700000000, d=fixture.tags[0][1];
-  const sig=ed25519.sign(Buffer.from(["veil.wss.v1",d,now,fixture.content].join("\n")),seed);
-  function event(topic=d,time=now,url=fixture.content){
+  const sign = url => ed25519.sign(Buffer.from(["veil.wss.v1",d,now,url].join("\n")),seed);
+  const sig=sign(fixture.content);
+  function event(topic=d,time=now,url=fixture.content,sigOverride=sig){
     const author=hex(schnorr.getPublicKey(account));
-    const tags=[["d",topic],["expiration",String(time+300)],["veil",hex(pk),hex(sig)]];
+    const tags=[["d",topic],["expiration",String(time+300)],["veil",hex(pk),hex(sigOverride)]];
     const id=sha256(Buffer.from(JSON.stringify([0,author,time,30078,tags,url])));
     return {pubkey:author,id:hex(id),created_at:time,kind:30078,tags,content:url,sig:hex(schnorr.sign(id,account))};
   }
   assert.ok(valid(event(),d,now,pin));
+  const direct = "wss://1.2.3.4/ws";
+  assert.ok(valid(event(d,now,direct,sign(direct)),d,now,pin));
+  assert.ok(!valid(event(d,now,direct,sign(direct)),d,now));
+  assert.ok(!valid(event(d,now,direct),d,now,pin));
+  for (const host of ["127.0.0.1","169.254.169.254","10.0.0.1","100.64.1.1",
+    "172.20.1.2","192.168.10.1","192.0.2.1","224.0.0.1","127.1","1.2.3.04",
+    "1.2.3.4:443","256.0.0.1","1.2.3.4@localhost"]) {
+    const url = "wss://"+host+"/ws";
+    assert.ok(!valid(event(d,now,url,sign(url)),d,now,pin),host);
+  }
   assert.ok(!valid(fixture,d,now,pin));
   assert.ok(!valid(event(),d,now,"0".repeat(64)));
   assert.ok(!valid(event("other"),"other",now,pin));
@@ -505,4 +516,27 @@ test("cold discovery revalidates the signed route, pin, network and expiry indep
   session.db.transaction=()=>{throw Error("storage unavailable");};
   const fresh=signedEndpoint("new",13,now,d);
   assert.deepEqual(await cold([fresh]),[fresh]);
+});
+
+test("fixed IP lease requires two pinned WSS successes and withdraws immediately on failure", async t => {
+  const {renewEndpoint} = await import("../src/direct-seed.js");
+  const dir = mkdtempSync(tmpdir() + "/direct-seed-");
+  t.after(() => rmSync(dir, {recursive:true,force:true}));
+  const file = dir + "/endpoint";
+  const pin = "f".repeat(64);
+  let attempts = 0;
+  const verifier = async key => {
+    assert.equal(key,pin);
+    return async url => {
+      assert.equal(url,"wss://1.2.3.4/ws");
+      return ++attempts !== 4;
+    };
+  };
+  await renewEndpoint(file,"1.2.3.4",pin,verifier);
+  assert.equal(attempts,2);
+  assert.equal(readFileSync(file,"utf8"),"wss://1.2.3.4/ws");
+  await assert.rejects(renewEndpoint(file,"1.2.3.4",pin,verifier));
+  assert.equal(existsSync(file),false);
+  await assert.rejects(renewEndpoint(file,"1.2.3.4@localhost",pin,verifier));
+  assert.equal(attempts,4);
 });

@@ -469,6 +469,17 @@ impl Probe {
         let key = IdentityDocument::dht_key(&auth.proof.node_id);
         self.seal(h, &FindValuePayload { key }.encode())
     }
+    // Expose only the document accepted by the most recent online check.
+    // The initial grant alone must never advance durable authorization state.
+    pub fn verified_link_issue(&self) -> Option<u64> {
+        let auth = self.delegation.as_ref()?;
+        if !self.confirmed() || auth.checking.is_some() {
+            return None;
+        }
+        let (doc, _) = auth.latest.as_ref()?;
+        (auth.linked_since == Some(doc.issued_at_unix)).then_some(doc.issued_at_unix)
+    }
+
     pub fn link_pending(&self) -> bool {
         self.delegation
             .as_ref()

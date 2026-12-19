@@ -27,6 +27,23 @@ export function label(name, key = "") {
   return bytesToHex(blake3(input).slice(0, 16)) + ".wss.v1";
 }
 
+// Keep direct seeds consistent with Veil's signed endpoint publisher. Never
+// let an advertisement cause a connection to a private or noncanonical IP.
+function directSeed(url) {
+  const match = /^wss:\/\/(\d{1,3}(?:\.\d{1,3}){3})\/ws$/.exec(url);
+  if (!match) return false;
+  const octets = match[1].split(".").map(Number);
+  if (octets.some(x => x > 255) || octets.join(".") !== match[1]) return false;
+  const [a,b,c] = octets;
+  return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && ((b === 0 && (c === 0 || c === 2)) ||
+      (b === 88 && c === 99) || b === 168)) ||
+    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+    (a === 203 && b === 0 && c === 113));
+}
+
 export function valid(e, d, now = Math.floor(Date.now() / 1000), pin = "") {
   try {
     if (
@@ -35,9 +52,8 @@ export function valid(e, d, now = Math.floor(Date.now() / 1000), pin = "") {
       e.created_at > now + 60 ||
       e.created_at + 300 <= now ||
       typeof e.content !== "string" ||
-      !/^wss:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com\/ws$/.test(
-        e.content,
-      ) ||
+      (!/^wss:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com\/ws$/.test(e.content) &&
+        !(pin && directSeed(e.content))) ||
       !Array.isArray(e.tags) || ![2,3].includes(e.tags.length) ||
       JSON.stringify(e.tags.slice(0,2)) !==
         JSON.stringify([

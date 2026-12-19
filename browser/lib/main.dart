@@ -88,6 +88,26 @@ class Connection extends StatefulWidget {
 }
 
 class _ConnectionState extends State<Connection> {
+  static const publicSeeds = {
+    '134.255.227.83':
+        '1c3ec09b53ddcd5c88b2642c14bd8cdd5f4ccf1e7df056e85b4143de4bff7d81',
+    '87.237.54.48':
+        'caafde325c78562cadb7a964b099eb5b0862fc1b98fa382f1996f3201d3daa27',
+    '94.249.185.219':
+        '5ac04540cd5979f61df1ba549ace3865837beea36846c724400c8ef2117f43ea',
+  };
+
+  void usePublicSeeds() {
+    setState(() {
+      network.text = 'production';
+      secret.clear();
+      pin.text = publicSeeds.values.join('\n');
+      endpoint.text = publicSeeds.keys.map((ip) => 'wss://$ip/ws').join('\n');
+      problem = null;
+      fallback = false;
+    });
+  }
+
   final network = TextEditingController(text: 'testnet');
   final secret = TextEditingController();
   final pin = TextEditingController();
@@ -1150,6 +1170,8 @@ class _ConnectionState extends State<Connection> {
                   'Проверьте имя сети, ключ точки встречи или адрес WSS.',
                 'epoch:refused' =>
                   'Не удалось проверить сохранённые ключи почты. Закройте другие вкладки xVeil и войдите снова. Данные сохранены.',
+                'staleLink' =>
+                  'Узел вернул устаревший документ личности. Выберите другой узел или повторите вход позже.',
                 'revoked' =>
                   'Доступ этого браузера отозван. Для новой привязки используйте другой профиль браузера.',
                 'delegation' =>
@@ -1290,7 +1312,12 @@ class _ConnectionState extends State<Connection> {
                       reason: reason,
                       stop: running ? () => toggle() : null,
                     ),
-                  const Text('Подключение к узлу Veil'),
+                  const Text('Превью для тестовых личностей'),
+                  TextButton.icon(
+                    onPressed: busy || running ? null : usePublicSeeds,
+                    icon: const Icon(Icons.hub_outlined),
+                    label: const Text('Подставить публичные узлы Veil'),
+                  ),
                   const SizedBox(height: 24),
                   TextField(
                     controller: network,

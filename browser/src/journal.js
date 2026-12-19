@@ -235,3 +235,36 @@ export function checkRecipientsAgainstVault(db, credential, checks) {
     }
   });
 }
+
+// The signed issue time only rejects older documents. It never authorizes a
+// device or acts as a clock. Serialize across tabs and bind to the device key.
+export function acceptLinkIssue(db, credential, issue) {
+  if (typeof issue !== "bigint" || issue < 0n || issue > 0xffffffffffffffffn)
+    throw Error("link issue");
+  const slot = "link-issue.v1";
+  // Use the existing authenticated 32-byte vault record with distinct AAD.
+  const value = issue.toString(16).padStart(64,"0");
+  return new Promise((resolve,reject) => {
+    const tx = db.transaction("vault","readwrite");
+    const store = tx.objectStore("vault");
+    const read = store.get(slot);
+    let allowed = false;
+    tx.onabort = () => reject(Error("link issue"));
+    tx.oncomplete = () => resolve(allowed);
+    read.onsuccess = () => {
+      try {
+        if (read.result !== undefined) {
+          if (!(read.result instanceof Uint8Array)) return tx.abort();
+          const saved = credential.open_peer(read.result,slot);
+          if (!/^0{48}[0-9a-f]{16}$/.test(saved)) return tx.abort();
+          if (saved > value) return;
+          if (saved === value) { allowed = true; return; }
+        }
+        const sealed = credential.seal_peer(value,slot);
+        if (!sealed) return tx.abort();
+        store.put(sealed,slot);
+        allowed = true;
+      } catch { tx.abort(); }
+    };
+  });
+}
