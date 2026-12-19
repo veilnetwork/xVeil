@@ -604,7 +604,10 @@ jobs:
             echo "release $TAG carries no assets yet — nothing can be clobbered"
             exit 0
           fi
-          echo "release $TAG already carries:"; echo "$existing" | sed 's/^/  /'
+          echo "release $TAG already carries:"
+          while IFS= read -r asset; do
+            printf '  %s\n' "$asset"
+          done <<< "$existing"
           clash=0
           for staged in dist/*; do
             name="$(basename "$staged")"

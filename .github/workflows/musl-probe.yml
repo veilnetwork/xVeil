@@ -54,7 +54,9 @@ jobs:
           curl -fL --retry 3 -o bundle.tar.gz \
             "https://github.com/veilnetwork/xVeil/releases/download/$TAG/xveil-linux-x64.tar.gz"
           tar -xzf bundle.tar.gz
-          ls -la bundle/xveil bundle/lib | head -20
+          test -f bundle/xveil
+          test -d bundle/lib
+          find bundle/xveil bundle/lib -maxdepth 1 -print | sed -n '1,20p'
 
       # The loader's own verdict. `ldd` on musl is the musl loader, and it
       # reports what it cannot resolve rather than guessing.
