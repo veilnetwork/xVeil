@@ -59,7 +59,7 @@ export function snapshots(recipient,{cloud=false}={}) {
       if(!Array.isArray(bundle?.c) || !Array.isArray(bundle.g)) return;
       if(bundle.m?.gid===id && !("mid" in bundle) && !("mh" in bundle)) return bundle;
       if(!("m" in bundle) && bundle.mid===id && /^[0-9a-f]{32}$/.test(bundle.mh) &&
-          !bundle.c.length && bundle.g.length) return bundle;
+          !bundle.c.length && (bundle.g.length || bundle.p?.length)) return bundle;
     } catch { return; }
   };
 }
@@ -123,7 +123,7 @@ export function channelAccess(m,c,authorized,viewer) {
 
 // Called only inside the serialized, authenticated dialog queue. Unwrap the
 // epoch in the worker, then discard it. Only ciphertext enters the journal.
-export async function readChannel({m,c,g,ke,own=[],docs={}},me,authorized,open,signer,draft) {
+export async function readChannel({m,c,g,ke,own=[],docs={},p,received},me,authorized,open,signer,draft) {
   if(!globalThis.xveilRead || !open || !Array.isArray(g)) return;
   try {
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>
@@ -143,7 +143,7 @@ export async function readChannel({m,c,g,ke,own=[],docs={}},me,authorized,open,s
     };
     globalThis.xveilSignRow=data=>signer.sign(data);
     const pk=signer && btoa(String.fromCharCode(...signer.pk));
-    const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,me,own,pk,draft}),blob=>{
+    const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,me,own,pk,draft,p,received}),blob=>{
       const raw=open(blob);
       if(!raw) throw Error("epoch");
       return raw;
@@ -175,7 +175,7 @@ export function groupFrames(bundle,peer,cloud=false,transferAck=cloud){
 // Match GroupService.manifestHash against the canonical, already verified
 // manifest. This is only a reference. readChannel still verifies each row.
 export function extendChannel(entry,bundle){
-  if(!entry?.ke || !entry.c.length || bundle.c.length || !bundle.g.length || bundle.g.length>32) return;
+  if(!entry?.ke || !entry.c.length || bundle.c.length || (!bundle.g.length && !bundle.p?.length) || bundle.g.length>32) return;
   if(bundle.m){
     if(bundle.mid!==undefined || bundle.mh!==undefined ||
        JSON.stringify(bundle.m)!==JSON.stringify(entry.m)) return;

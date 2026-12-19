@@ -31,6 +31,10 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   const localKey=signer?.pk && btoa(String.fromCharCode(...signer.pk));
   const localRow=row=>row?.author===recipient && (!localKey || row.apk===localKey);
   const roots=[];
+  // Share spare inline storage with signed histories without evicting
+  // existing attachments or increasing the maximum checkpoint size.
+  const historyBudget=528000, maxSpaces=96000;
+  const spaceRoom=()=>Math.min(maxSpaces,historyBudget-lines.reduce((n,line)=>n+(line.data?.length??0),0));
   const previews=new Map();
   function receipt(frame) {
     if(frame.t===24) write({t:5,b:"",i:frame.fid});
@@ -42,19 +46,38 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   // Opening a preview is not sufficient. A full snapshot can also contain
   // unsupported sidecars, ignored echoes or a different key envelope. Even
   // on a retry, require all signed rows to match what the journal retains.
+  function emptySidecars(bundle){
+    return ["r","pc","pr"].every(k=>bundle[k]===undefined ||
+      (Array.isArray(bundle[k]) && !bundle[k].length));
+  }
+  function postsMatch(bundle,held){
+    return bundle.p===undefined || (Array.isArray(bundle.p) && bundle.p.length<=32 &&
+      bundle.p.every(row=>Number.isInteger(row?.seq) &&
+        JSON.stringify(held.p?.[row.seq])===JSON.stringify(row)));
+  }
   function confirmSnapshot(frame,bundle,held){
     if(!held?.ke || !Object.keys(bundle).every(k=>
-        ["m","c","g","ke","docs","r","ov","tx","rcpt"].includes(k)) ||
-        (bundle.r!==undefined && (!Array.isArray(bundle.r) || bundle.r.length)) ||
+        ["m","c","g","p","ke","docs","r","pc","pr","ov","tx","rcpt"].includes(k)) ||
+        !emptySidecars(bundle) ||
         JSON.stringify(bundle.c)!==JSON.stringify(held.c) ||
         (bundle.ke!==undefined && JSON.stringify(bundle.ke)!==JSON.stringify(held.ke))) return;
-    if(bundle.docs!==undefined && (!bundle.docs || typeof bundle.docs!=="object" ||
-        Array.isArray(bundle.docs) || Object.entries(bundle.docs).some(([id,doc])=>
-          typeof doc!=="string" || held.docs?.[id]!==doc))) return;
+    if(bundle.docs!==undefined){
+      if(!bundle.docs || typeof bundle.docs!=="object" || Array.isArray(bundle.docs)) return;
+      for(const [id,doc] of Object.entries(bundle.docs)){
+        if(typeof doc!=="string") return;
+        // The sender can echo the document supplied with our own reply.
+        // Match it against the local credential, never import it as a grant.
+        if(id===recipient){
+          const local=signer?.document?.();
+          if(!local?.length || doc!==btoa(String.fromCharCode(...local))) return;
+        } else if(held.docs?.[id]!==doc) return;
+      }
+    }
+    if(!postsMatch(bundle,held)) return;
     const saved=new Set([...held.g,...held.own].map(row=>JSON.stringify(row)));
     if(bundle.g.every(row=>saved.has(JSON.stringify(row)))) receipt(frame);
   }
-  async function remember(bundle,local=[],restoring=false,frame){
+  async function remember(bundle,local=[],restoring=false,frame,deltaOnly=false){
     let {m,c,g,ke,docs}=bundle;
     const root=spaceRoot(m,peer,authorized);
     if(!root) return false;
@@ -63,7 +86,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
        c.length<existing.c.length || existing.c.some((row,i)=>row.sig!==c[i]?.sig))) return false;
     if(!existing && roots.length>=16) return false;
     const candidate={m:root,c:[],own:existing?.own??local};
-    const fits=()=>encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),candidate])).length<=48000;
+    const fits=()=>encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),candidate])).length<=spaceRoom();
     if(Array.isArray(c) && c.length<=64){
       candidate.c=c;
       const access=channelAccess(root,c,authorized,recipient);
@@ -73,7 +96,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         const removed={m:root,c,own:[]};
         if(!existing && !restoring) return false;
         if(!restoring && existing.c.length===c.length) return false;
-        if(encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),removed])).length>48000)
+        if(encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),removed])).length>spaceRoom())
           throw Error("cannot persist membership change");
         if(existing) roots[roots.indexOf(existing)]=removed;
         else roots.push(removed);
@@ -86,10 +109,10 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     // A native follow-up may omit a key already delivered. The signed
     // prefix was checked above. Role changes and message removals preserve the key and
     // membership. Reverify the envelope and rows against the new policy.
-    if(existing && candidate.c.slice(existing.c.length).every(e=>e.op==="setRole" ||
-        (e.op==="moderate" && e.moderationAction?.kind==="deleteMessage"))){
+    if(existing && candidate.c.slice(existing.c.length).every(e=>e.op==="setRole" || e.op==="checkpoint" ||
+        (e.op==="moderate" && ["deleteMessage","deletePost"].includes(e.moderationAction?.kind)))){
       if(ke===undefined) ke=existing.ke;
-      if(candidate.c.length>existing.c.length && !g?.length) g=existing.g;
+      if(!g?.length && (candidate.c.length>existing.c.length || bundle.p?.length)) g=existing.g;
     }
     let messages;
     if(candidate.c.length && Array.isArray(g) && g.length<=32 && Array.isArray(ke) && ke.length===1){
@@ -106,10 +129,40 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         const proof=existing?.docs?.[id]??docs?.[id];
         if(typeof proof==="string") members[id]=proof;
       }
+      // Keep the owner's accompanying document as opaque receipt data.
+      // Owner authentication always comes from the established direct chat.
+      const ownerDoc=docs?.[peer]??existing?.docs?.[peer];
+      if(typeof ownerDoc==="string" && ownerDoc.length<=43692 &&
+          /^[A-Za-z0-9+/]+={0,2}$/.test(ownerDoc)) members[peer]=ownerDoc;
       if(Object.keys(members).length) candidate.docs=members;
       candidate.g=g;
       candidate.ke=ke;
-      if(fits()) messages=await readChannel({...candidate,ke:ke[0]},recipient,authorized,open,signer);
+      const read=()=>fits() && readChannel({...candidate,ke:ke[0]},recipient,authorized,open,signer);
+      const old=existing?.p??[];
+      const posts=old.slice(),received=existing?.received?.slice()??[];
+      // Never import receipt times from the wire. Retain the signed prefix,
+      // including tombstones, across retries and partial snapshots.
+      if(Array.isArray(bundle.p) && bundle.p.length<=32){
+        for(const row of bundle.p){
+          // Sequence numbers are author-local. Unsupported authors cannot
+          // take the owner's slot or mask an authenticated deletion.
+          if(row?.author!==peer || !Number.isInteger(row.seq) ||
+             row.seq<0 || row.seq>=32 || posts[row.seq]) continue;
+          posts[row.seq]=row;
+          received[row.seq]=restoring ? bundle.received?.[row.seq] : Date.now();
+        }
+      }
+      if(posts.length) Object.assign(candidate,{p:posts,received});
+      messages=await read();
+      if(!messages && posts.length){
+        // Unsupported or corrupt publications cannot take down the chat.
+        delete candidate.p;delete candidate.received;
+        if(old.length && JSON.stringify(existing.ke)===JSON.stringify(ke)){
+          candidate.p=old;candidate.received=existing.received;
+        }
+        messages=await read();
+        if(!messages){delete candidate.p;delete candidate.received;}
+      }
       if(!messages){delete candidate.g;delete candidate.ke;delete candidate.docs;}
     }
     if(candidate.own.length && !messages){
@@ -120,11 +173,14 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       delete candidate.ke;
     }
     if(existing && existing.c.length===c.length &&
-       (!messages || g.length<=(existing.g?.length??-1) ||
+       (!messages || (g.length<=(existing.g?.length??-1) && (candidate.p?.length??0)<=(existing.p?.length??0)) ||
         existing.g?.some(row=>!g.some(r=>r.author===row.author && r.seq===row.seq && r.sig===row.sig)))){
       if(frame && messages) confirmSnapshot(frame,bundle,existing);
       return false;
     }
+    // A routed delta must commit atomically. Do not change the in-memory
+    // view if a failed publication would suppress the journal transaction.
+    if(deltaOnly && !postsMatch(bundle,candidate)) return false;
     if(restoring && (candidate.c.length!==c.length || (g?.length && !messages))) return false;
     if(existing) roots[roots.indexOf(existing)]=candidate;
     else roots.push(candidate);
@@ -137,9 +193,12 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     const held=roots.find(r=>r.m.gid===gid);
     const candidate=extendChannel(held,bundle);
     if(!candidate || bundle.g.some(localRow) || !previews.has(gid)) return;
-    const changed=candidate.g.length>held.g.length;
+    if(bundle.p!==undefined && (!Array.isArray(bundle.p) || bundle.p.length>32 ||
+       bundle.p.some(row=>row?.author!==peer))) return;
+    const changed=candidate.g.length>held.g.length || !postsMatch(bundle,held);
+    candidate.p=bundle.p;
     if(changed){
-      if(!await remember(candidate)) return;
+      if(!await remember(candidate,[],false,undefined,true)) return;
       showRoots();
     } else if(!previews.get(gid)?.messages ||
         !spaceRoot(held.m,peer,authorized) ||
@@ -154,8 +213,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     if(changed===undefined) return false;
     // A receipt applies to the whole transfer, including any non-message
     // records. Only acknowledge the supported, fully committed subset.
-    if(Object.keys(bundle).every(k=>["m","mid","mh","c","g","docs","ov","rcpt","r"].includes(k)) &&
-        (bundle.r===undefined || (Array.isArray(bundle.r) && !bundle.r.length))){
+    if(Object.keys(bundle).every(k=>["m","mid","mh","c","g","p","docs","ov","rcpt","r","pc","pr"].includes(k)) &&
+        emptySidecars(bundle)){
       receipt(frame);
     }
     return local && changed;
@@ -172,8 +231,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       // Reference content ids seen in VERIFIED channel rows. Only these are gated by
       // the pull scope below; a direct-message offer is not in this set and keeps its
       // existing behaviour.
-      for(const row of view?.messages??[]){
-        const a=row?.attachment;
+      for(const a of [...(view?.messages??[]).map(row=>row.attachment),
+          ...(view?.posts??[]).flatMap(post=>post.media)]){
         if(a?.reference && typeof a.cid==="string") {
           groupRefs.add(a.cid);
           // Only ordinary Space channels reach this verified view. A chid/cep
@@ -184,7 +243,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       }
       return {
         gid:m.gid,name:m.name,desc:m.desc,
-        channels:signedChannels(m,c,authorized,recipient)??[],messages:view?.messages??[],
+        channels:signedChannels(m,c,authorized,recipient)??[],messages:view?.messages??[],posts:view?.posts??[],
         write:canReach(view) ? view.write : undefined,
         missing:canWriteChannel ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
       };
@@ -232,7 +291,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         break;
       }
     }
-    let budget = 480000;
+    let budget = Math.min(480000,historyBudget-encoder.encode(JSON.stringify(roots)).length);
     for (let n=lines.length-1;n>=0;n--) {
       const line = lines[n];
       if (line.data && (budget -= line.data.length) < 0) {
@@ -340,7 +399,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const signed=await read(entry.own,{channel:request.channel,body:request.body,image:request.image});
       if(!signed?.row || !canReach(signed)) return false;
       const own=[...entry.own,signed.row];
-      if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?{...r,own}:r))).length>48000) return false;
+      if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?{...r,own}:r))).length>spaceRoom()) return false;
       const view=await read(own);
       const doc=signer.document();
       if(!view || !doc?.length) return false;
@@ -415,7 +474,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if ((m.t===24 || m.t===25) && accepted) {
         const bundle=snapshot(m);
         if(!bundle) return false;
-        if(!bundle.c.length && bundle.g.length) return delta(bundle,m);
+        if(!bundle.c.length && (bundle.g.length || bundle.p?.length)) return delta(bundle,m);
         return remember(bundle,[],false,m).then(changed=>{if(changed) showRoots();return changed;});
       }
       if (m.t === rtcKind && accepted) {

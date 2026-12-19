@@ -197,7 +197,8 @@ test("full channel receipt covers verified rows on first delivery and replay onl
     assert.equal(ack.t,5);
     receipts.push(ack.i);
     return true;
-  },()=>{},{accepted:true},{},b.me,authorize,()=>new Uint8Array(Buffer.from(b.open,"base64")));
+  },()=>{},{accepted:true},{},b.me,authorize,()=>new Uint8Array(Buffer.from(b.open,"base64")),
+    {pk:new Uint8Array(32),document:()=>new Uint8Array([42])});
   const full={m:b.m,c:b.c,g:b.g,ke:[b.ke],r:[]};
   async function send(bundle){
     const frames=groupFrames(bundle,b.me,false,true);
@@ -212,9 +213,16 @@ test("full channel receipt covers verified rows on first delivery and replay onl
   assert.deepEqual(receipts,[id]);
   await send(full);
   assert.deepEqual(receipts,[id,id]);
+  await send({...full,pc:[{}]});
+  await send({...full,pr:[{}]});
+  await send({...full,p:[{seq:0,sig:"bad"}]});
   await send({...full,r:[{}]});
   await send({...full,cke:[{}]});
+  await send({...full,docs:{[b.me]:"Kw=="}});
   await send({...full,docs:{[b.me]:"unverified"}});
   await send({...full,g:[{...b.g[0],sig:b.g[1].sig},b.g[1]]});
   assert.deepEqual(receipts,[id,id]);
+  const echo=await send({...full,pc:[],pr:[],docs:{[b.me]:"Kg=="}});
+  assert.deepEqual(receipts,[id,id,echo.id]);
+  assert.equal(JSON.parse(chat.snapshot()).roots[0].docs?.[b.me],undefined);
 });

@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:js_interop';
 
+import 'package:crypto/crypto.dart' as digest;
 import 'package:cryptography/cryptography.dart';
 import 'package:cryptography/dart.dart';
 import 'device_roster.dart';
@@ -24,6 +25,8 @@ import '../../lib/domain/group_policy.dart';
 import '../../lib/domain/space_channel.dart';
 // ignore: avoid_relative_lib_imports
 import '../../lib/domain/space_moderation.dart';
+// ignore: avoid_relative_lib_imports
+import '../../lib/domain/space_post.dart';
 
 // ignore: avoid_relative_lib_imports
 import '../../lib/core/ids.dart';
@@ -39,6 +42,7 @@ import '../../lib/domain/cloud_document_payload.dart';
 import '../../lib/domain/cloud_rich_text_crdt.dart';
 
 part 'cloud.dart';
+part 'feed.dart';
 
 @JS('xveilFold')
 external set fold(JSFunction value);
@@ -231,15 +235,18 @@ Future<JSString> preview(JSString data, JSFunction open) async {
     bool deletion(ControlEntry e) =>
         e.op == ControlOp.moderate &&
         e.version == 8 &&
-        e.moderationAction?.kind == SpaceModerationKind.deleteMessage &&
-        e.moderationAction?.reference?.kind == SpaceModerationReferenceKind.message;
+        ((e.moderationAction?.kind == SpaceModerationKind.deleteMessage &&
+          e.moderationAction?.reference?.kind == SpaceModerationReferenceKind.message) ||
+         (e.moderationAction?.kind == SpaceModerationKind.deletePost &&
+          e.moderationAction?.reference?.kind == SpaceModerationReferenceKind.spacePost));
     final epochRow = entries.lastWhere(
-      (e) => e.op != ControlOp.setRole && !deletion(e),
+      (e) => e.op != ControlOp.setRole && e.op != ControlOp.checkpoint && !deletion(e),
     );
     if (sealed.recipient.hex != bundle['me'] ||
         !state.isMember(sealed.recipient) ||
         entries.any(
           (e) => !deletion(e) && !{
+            ControlOp.checkpoint,
             ControlOp.createChannel,
             ControlOp.addMember,
             ControlOp.setRole,
@@ -477,6 +484,10 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       }
       texts.sort((a, b) => (a['ts'] as int).compareTo(b['ts'] as int));
       final result = <String, dynamic>{'messages': texts};
+      if (bundle['p'] != null) {
+        result['posts'] = await _feed(bundle, manifest, entries, state,
+            sealed.recipient, key.key, moderationTime);
+      }
       if (writable.isNotEmpty && rows.length + own.length < 32) {
         result['write'] = writable.keys.toList();
         result['targets'] = state.members.keys

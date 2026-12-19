@@ -3,6 +3,50 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil_browser/communities.dart';
 
 void main() {
+  testWidgets('feed orders posts across spaces and shows revisions', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Communities(
+              onReply: (_, _) {},
+              spaces: [
+                for (final n in [1, 2])
+                  {
+                    'name': 'Группа $n',
+                    'desc': '',
+                    'gid': 'gid$n',
+                    'channels': [],
+                    'messages': [],
+                    'posts': [
+                      {
+                        'id': 'same',
+                        'title': '',
+                        'body': 'Запись $n',
+                        'ts': n,
+                        'edited': n == 2,
+                        'media': [],
+                      },
+                    ],
+                  },
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    for (final label in ['Сообщества собеседника', 'Лента']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Группа 2 · изменено'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Запись 2')).dy,
+      lessThan(tester.getTopLeft(find.text('Запись 1')).dy),
+    );
+  });
   testWidgets('same-name channels keep separate messages and permissions', (
     tester,
   ) async {

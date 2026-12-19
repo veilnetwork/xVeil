@@ -633,14 +633,22 @@ try {
         s.messages.some(m=>!m.mine && m.body==="Принято"))),null,{timeout:16000});
     console.log("Merged native return snapshot without duplicating local channel replies");
     writeFileSync(process.env.PAIR_ID+".merged","ok");
+    await page.waitForFunction(()=>{
+      const views=globalThis.events.filter(e=>e.startsWith("chat:spaces:"))
+        .map(e=>JSON.parse(e.slice(12)).find(s=>s.name==="Тест №2")).filter(Boolean);
+      return views.some(v=>v.posts?.[0]?.body==="Публикация") &&
+        views.some(v=>v.posts?.[0]?.edited && v.posts[0].body==="Исправлено") &&
+        views.at(-1)?.posts?.length===0;
+    },null,{timeout:36000});
+    console.log("Verified publication, edit and permanent removal");
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
-      JSON.parse(e.slice(12)).some(s=>s.messages.length===7 &&
+      JSON.parse(e.slice(12)).some(s=>s.messages.length===7 && s.posts?.length===0 &&
         s.messages.some(m=>m.body==="Отдельное сообщение") &&
         s.messages.some(m=>m.body==="Длинная запись "+"я".repeat(950)))),null,{timeout:24000});
     console.log("Verified native compact and chunked channel deltas");
     const moderated = () => page.waitForFunction(()=>globalThis.events.some(e=>
       e.startsWith("chat:spaces:") && JSON.parse(e.slice(12)).some(s=>s.name==="Тест №2" &&
-        s.messages.length===6 && s.messages.some(m=>m.mine && m.body==="Ещё один") &&
+        s.messages.length===6 && s.posts?.length===0 && s.messages.some(m=>m.mine && m.body==="Ещё один") &&
         !s.messages.some(m=>m.body==="Ответ из Chrome"))),null,{timeout:16000});
     await moderated();
     await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);

@@ -19,39 +19,76 @@ class Communities extends StatelessWidget {
   final void Function(Map<String, dynamic>, Map) onReply;
 
   @override
-  Widget build(BuildContext context) => ExpansionTile(
-    title: const Text('Сообщества собеседника'),
-    children: [
+  Widget build(BuildContext context) {
+    final feed = [
       for (final space in spaces)
-        ExpansionTile(
-          key: ValueKey(space['gid']),
-          title: Text(space['name']),
-          children: [
-            for (final channel in space['channels']) _channel(space, channel),
-            if ((space['missing'] as List?)?.isNotEmpty == true)
-              ListTile(
-                title: const Text(
-                  'Чтобы ответить, откройте чаты с этими участниками и вернитесь к владельцу.',
-                ),
-                subtitle: SelectableText((space['missing'] as List).join('\n')),
-              ),
-            ExpansionTile(
-              title: const Text('Сведения о сообществе'),
-              children: [
+        for (final Map post in space['posts'] ?? const []) (space, post),
+    ]..sort((a, b) => (b.$2['ts'] as int).compareTo(a.$2['ts']));
+    return ExpansionTile(
+      title: const Text('Сообщества собеседника'),
+      children: [
+        if (feed.isNotEmpty)
+          ExpansionTile(
+            title: const Text('Лента'),
+            children: [
+              for (final (space, post) in feed)
                 ListTile(
-                  title: SelectableText(
+                  key: ValueKey("${space['gid']}:${post['id']}"),
+                  title: Text(
                     [
-                      if ((space['desc'] as String).isNotEmpty) space['desc'],
-                      space['gid'],
-                    ].join('\n'),
+                      space['name'],
+                      if (post['edited'] == true) 'изменено',
+                    ].join(' · '),
+                  ),
+                  subtitle: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (post['title'] != '')
+                        SelectableText(
+                          post['title'],
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      if (post['body'] != '') SelectableText(post['body']),
+                      for (final media in post['media'])
+                        _attachment(media, context, space['gid']),
+                    ],
                   ),
                 ),
-              ],
-            ),
-          ],
-        ),
-    ],
-  );
+            ],
+          ),
+        for (final space in spaces)
+          ExpansionTile(
+            key: ValueKey(space['gid']),
+            title: Text(space['name']),
+            children: [
+              for (final channel in space['channels']) _channel(space, channel),
+              if ((space['missing'] as List?)?.isNotEmpty == true)
+                ListTile(
+                  title: const Text(
+                    'Чтобы ответить, откройте чаты с этими участниками и вернитесь к владельцу.',
+                  ),
+                  subtitle: SelectableText(
+                    (space['missing'] as List).join('\n'),
+                  ),
+                ),
+              ExpansionTile(
+                title: const Text('Сведения о сообществе'),
+                children: [
+                  ListTile(
+                    title: SelectableText(
+                      [
+                        if ((space['desc'] as String).isNotEmpty) space['desc'],
+                        space['gid'],
+                      ].join('\n'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+      ],
+    );
+  }
 
   /// An inline attachment: its bytes came with the row, so no media path is
   /// needed. Offered as a download only — never rendered inline as an image or

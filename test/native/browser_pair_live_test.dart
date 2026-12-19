@@ -1184,6 +1184,75 @@ void main() {
         () async => !await pendingDelta(initialChannel),
       );
       expect(await pendingDelta(invalidChannel), isTrue);
+      Future<String> sendFeed(int count) async {
+        var wire = groups.snapshotJson(
+          (await groups.load(replyId))!,
+          recipient: peer,
+        );
+        final data = jsonDecode(wire);
+        expect(data['p'], hasLength(count));
+        if (count == 2) {
+          // A compact update carries only the new signed revision.
+          wire = jsonEncode({
+            'mid': replyId.hex,
+            'mh': crypto.sha256
+                .convert(utf8.encode(jsonEncode(data['m'])))
+                .toString()
+                .substring(0, 32),
+            'c': [],
+            'g': [],
+            'p': [data['p'].last],
+          });
+        }
+        if (count == 1) {
+          data['p'][0]['sig'] = base64Encode(Uint8List(64));
+          final invalid = jsonEncode(data);
+          await messaging.sendGroupSnapshot(peer, replyId.hex, invalid);
+          await messaging.sendGroupSnapshot(peer, replyId.hex, wire);
+          await until('post ack', () async => !await pendingDelta(wire));
+          expect(await pendingDelta(invalid), isTrue);
+        } else {
+          await messaging.sendGroupSnapshot(peer, replyId.hex, wire);
+          await until(
+            'revision $count ack',
+            () async => !await pendingDelta(wire),
+          );
+        }
+        return wire;
+      }
+
+      final publication = await groups.publishSpacePost(
+        replyId,
+        body: 'Публикация',
+        broadcast: false,
+      );
+      expect(publication, isNotNull);
+      final originalPost = await sendFeed(1);
+      expect(
+        await groups.editSpacePost(
+          replyId,
+          publication!.postId,
+          title: '',
+          body: 'Исправлено',
+          broadcast: false,
+        ),
+        isNotNull,
+      );
+      await sendFeed(2);
+      expect(
+        await groups.deleteSpacePost(
+          replyId,
+          publication.postId,
+          broadcast: false,
+        ),
+        isTrue,
+      );
+      await sendFeed(3);
+      await messaging.sendGroupSnapshot(peer, replyId.hex, originalPost);
+      await until(
+        'stale snapshot ack',
+        () async => !await pendingDelta(originalPost),
+      );
       for (final body in [
         'Отдельное сообщение',
         'Длинная запись ${'я' * 950}',
