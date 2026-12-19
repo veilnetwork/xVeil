@@ -239,3 +239,22 @@ test("concurrent owner delta preserves exact pending editor transfer across reop
   assert.ok(restored.confirm(docs[0].out));
   assert.doesNotMatch(events.at(-1),/waiting/);
 });
+
+test("linked note reader requires a live sibling grant and a valid signature",async t=>{
+  const {readNote}=await import("../src/spaces.js");
+  const payload=Buffer.from("note edit");
+  const signature=sign(null,payload,privateKey);
+  let live=false;
+  const signer={pk:new Uint8Array(32),sibling:pk=>live && key.equals(pk)};
+  globalThis.xveilCloud=async ()=>globalThis.xveilVerifyOwn(key,payload,signature) ? '{"ok":true}' : "";
+  t.after(()=>delete globalThis.xveilCloud);
+  const read=()=>readNote({editorDocument:"untrusted"},owner,me,()=>true,null,signer);
+  assert.equal(await read(),undefined);
+  live=true;
+  assert.ok((await read()).ok);
+  signature[0]^=1;
+  assert.equal(await read(),undefined);
+  signature[0]^=1;
+  live=false;
+  assert.equal(await read(),undefined);
+});

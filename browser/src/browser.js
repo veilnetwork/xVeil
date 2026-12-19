@@ -612,6 +612,9 @@ async function open(url, pin, session) {
                         return d?.chat.accepted && performance.now()<d.until;
                       },
                       member:(author,key,doc)=>probe.channel_member_signer(author,key,doc,now()),
+                      // Only the pinned local roster may vouch for a sibling.
+                      sibling:key=>session.credential.linked() &&
+                        probe.channel_member_signer(session.credential.identity_hex(),key,new Uint8Array(),now()),
                       canWrite:!session.credential.linked(),
                       canWriteChannel:true,
                       pk:probe.channel_public_key(),

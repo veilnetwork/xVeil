@@ -208,7 +208,8 @@ export async function readNote(frame,peer,me,authorized,open,signer,draft){
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
       authorized(peer,pk) && ed25519.verify(sig,msg,pk,{zip215:false});
     globalThis.xveilVerifyOwn=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
-      pk.every((b,i)=>signer.pk[i]===b) && ed25519.verify(sig,msg,pk,{zip215:false});
+      (pk.every((b,i)=>signer.pk[i]===b) || signer.sibling?.(pk)===true) &&
+      ed25519.verify(sig,msg,pk,{zip215:false});
     globalThis.xveilSignRow=data=>signer.signNote(data);
     const pk=signer?.pk && btoa(String.fromCharCode(...signer.pk));
     const result=await globalThis.xveilCloud(JSON.stringify({frame,me,peer,pk,draft}),open);
