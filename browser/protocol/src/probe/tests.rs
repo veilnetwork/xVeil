@@ -254,8 +254,8 @@ fn an_unchanged_document_is_not_reported() {
 /// another member must never be signed by this device.
 #[test]
 fn the_content_request_shape_admits_only_our_own_well_formed_ask() {
-    let pk = [7u8; 32];
-    let me = blake3::hash(&pk).to_hex().to_string();
+    let identity = [7u8; 32];
+    let me = blake3::Hash::from_bytes(identity).to_hex().to_string();
     let gid = "02".repeat(32);
     let cid = "03".repeat(32);
     let chid = "04".repeat(32);
@@ -264,21 +264,21 @@ fn the_content_request_shape_admits_only_our_own_well_formed_ask() {
         format!(r#"{{"gid":"{gid}","cid":"{cid}","req":"{req}","n":"{nonce}","ts":5{scope}}}"#)
     };
     use super::content_request_shape_ok as ok;
-    assert!(ok(&ask(&me, ""), &pk));
-    assert!(ok(&ask(&me, &format!(r#","chid":"{chid}","cep":2"#)), &pk));
+    assert!(ok(&ask(&me, ""), &identity));
+    assert!(ok(&ask(&me, &format!(r#","chid":"{chid}","cep":2"#)), &identity));
     // Naming another member is refused, even though the rest is well formed.
-    assert!(!ok(&ask(&"09".repeat(32), ""), &pk));
+    assert!(!ok(&ask(&"09".repeat(32), ""), &identity));
     // A half channel scope, and a zero epoch, are refused.
-    assert!(!ok(&ask(&me, &format!(r#","chid":"{chid}"#)), &pk));
-    assert!(!ok(&ask(&me, r#","cep":2"#), &pk));
-    assert!(!ok(&ask(&me, &format!(r#","chid":"{chid}","cep":0"#)), &pk));
+    assert!(!ok(&ask(&me, &format!(r#","chid":"{chid}"#)), &identity));
+    assert!(!ok(&ask(&me, r#","cep":2"#), &identity));
+    assert!(!ok(&ask(&me, &format!(r#","chid":"{chid}","cep":0"#)), &identity));
     // Malformed ids, nonce and timestamp.
-    assert!(!ok(&ask(&me, "").replace(&nonce, "zz").as_str(), &pk));
-    assert!(!ok(&ask(&me, "").replace(&gid, "short").as_str(), &pk));
-    assert!(!ok(&ask(&me, "").replace(r#""ts":5"#, r#""ts":"5""#).as_str(), &pk));
-    assert!(!ok("not json", &pk));
-    // A wrong-length key cannot name a requester at all.
-    assert!(!ok(&ask(&me, ""), &[0u8; 31]));
+    assert!(!ok(&ask(&me, "").replace(&nonce, "zz").as_str(), &identity));
+    assert!(!ok(&ask(&me, "").replace(&gid, "short").as_str(), &identity));
+    assert!(!ok(&ask(&me, "").replace(r#""ts":5"#, r#""ts":"5""#).as_str(), &identity));
+    assert!(!ok("not json", &identity));
+    assert!(!ok(&ask(&me, r#","extra":0"#), &identity));
+    assert!(!ok(&ask(&me, ""), &[8;32]));
 }
 
 #[test]

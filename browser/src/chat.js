@@ -150,9 +150,9 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         const a=row?.attachment;
         if(a?.reference && typeof a.cid==="string") {
           groupRefs.add(a.cid);
-          // A scoped request must name the group, channel and epoch the reference was
-          // published under. Kept from the verified row, never from an arriving frame.
-          refWhere.set(a.cid,{gid:m.gid,channel:row.channel,epoch:row.epoch});
+          // Only ordinary Space channels reach this verified view. A chid/cep
+          // scope would instead ask for a protected-channel key generation.
+          refWhere.set(a.cid,{gid:m.gid});
         }
       }
       return {
@@ -169,15 +169,16 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     const bytes = encoder.encode(JSON.stringify(frame));
     return bytes.length <= ([4,14,16].includes(frame.t) ? 6144 : 4096) && !!send(peer, bytes);
   }
-  // A group reference's bytes are admitted only inside a pull scope this side opened.
-  // Anything not known as a group reference takes the unchanged direct-message path.
-  // The send half that opens the scope is src/group-content.js; until it is driven from
-  // here, a group reference is simply never admitted, which is fail-closed.
   const groupRefs=new Set();
   const refWhere=new Map();
   const pullScope=groupPullScope();
-  const admit=(m)=>!groupRefs.has(m.id) || pullScope.allowed(peer,m.id,Date.now());
-  const transfer=content(lines,history,write,append,show,notify,admit);
+  const transfer=content(lines,history,write,append,show,notify,m=>!groupRefs.has(m.id),{
+    allowed:cid=>refWhere.has(cid) && pullScope.allowed(peer,cid,performance.now()),
+    complete(m,bytes){
+      pullScope.close(peer,m.id);
+      notify({file:{name:m.name,bytes},target:peer});
+    },
+  });
   function show() {
     const progress=transfer.progress();
     notify("chat:lines:"+JSON.stringify(lines.map(l=>l.manifest ?
@@ -234,7 +235,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     // bytes - it only asks, and the receive gate decides what may be appended.
     async fetchReference(cid) {
       const where=refWhere.get(cid);
-      if(!where || !accepted || !signer?.signRequest || !signer?.requestBytes || !signer?.pk) return false;
+      if(transfer.progress() || !where || !accepted || !signer?.signRequest || !signer?.requestBytes || !signer?.pk) return false;
       const pk=signer.pk;
       if(!(pk instanceof Uint8Array) || pk.length!==32) return false;
       const requester=recipient;
@@ -251,7 +252,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       try {
         canonical=await signer.requestBytes(
           where.gid,cid,requester,nonce,BigInt(ts),
-          where.channel,BigInt(where.epoch),pk,
+          undefined,undefined,pk,
         );
       } catch { return false; }
       if(typeof canonical!=="string") return false;
@@ -261,8 +262,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         requester,
         nonce,
         tsMs:BigInt(ts),
-        channelId:where.channel,
-        channelEpoch:BigInt(where.epoch),
+
         pubKey:pk,
         // Already produced by the wasm module above; pass it through unchanged rather
         // than assembling it a second time here.
@@ -271,7 +271,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         holder:peer,
         scope:pullScope,
         write,
-        now:ts,
+        now:performance.now(),
       });
     },
     async present() {
@@ -402,7 +402,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
           append({i:m.i,s:Date.now(),b:m.b,mine:false});
         }
         write({t:5,b:"",i:m.i});
-      } else if (accepted && [14,15,16].includes(m.t)) {
+      } else if (accepted && [14,15,16,40].includes(m.t)) {
         return transfer.receive(m);
       } else if (accepted && (m.t === 3 || m.t === 4)) {
         const ack = i => { write({t:5,b:"",i}); };

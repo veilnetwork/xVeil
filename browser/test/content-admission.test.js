@@ -70,13 +70,13 @@ test("chat.js supplies the predicate and gates only group references", () => {
   const chat = readFileSync(new URL("../src/chat.js", import.meta.url), "utf8");
   assert.match(
     chat,
-    /content\(lines,history,write,append,show,notify,admit\)/,
+    /content\(lines,history,write,append,show,notify,m=>!groupRefs\.has\(m\.id\),/,
     "the conversation must pass its admission predicate",
   );
   // A direct-message offer is not a known group reference, so it keeps the old path.
   assert.match(
     chat,
-    /const admit=\(m\)=>!groupRefs\.has\(m\.id\) \|\| pullScope\.allowed\(peer,m\.id,Date\.now\(\)\)/,
+    /allowed:cid=>refWhere\.has\(cid\) && pullScope\.allowed\(peer,cid,performance\.now\(\)\)/,
     "only ids seen as group references may be gated",
   );
   // And the set is filled from verified rows, not from the wire frame.

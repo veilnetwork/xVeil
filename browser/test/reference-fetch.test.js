@@ -69,21 +69,19 @@ test("the ask signs the same timestamp it sends", async () => {
   assert.match(body, /const ts=Date\.now\(\)/);
   assert.match(body, /BigInt\(ts\)/);
   assert.match(body, /tsMs:BigInt\(ts\)/);
-  assert.match(body, /now:ts/);
+  assert.match(body, /now:performance\.now\(\)/);
 });
 
 test("the wiring takes its scope from the verified row and opens it before sending", () => {
   // Pin the WIRING: a unit test of requestGroupContent alone would pass with the
   // conversation left unwired, which is how earlier increments went wrong.
   const src = readFileSync(new URL("../src/chat.js", import.meta.url), "utf8");
-  assert.match(src, /refWhere\.set\(a\.cid,\{gid:m\.gid,channel:row\.channel,epoch:row\.epoch\}\)/);
+  assert.match(src, /refWhere\.set\(a\.cid,\{gid:m\.gid\}\)/);
   assert.match(src, /canonical:\(\)=>canonical/, "the produced bytes are passed through, not reassembled");
   assert.match(src, /holder:peer/);
   assert.match(src, /scope:pullScope/);
   const browser = readFileSync(new URL("../src/browser.js", import.meta.url), "utf8");
   assert.match(browser, /signRequest:data=>probe\.sign_content_request\(data,now\(\)\)/);
-  assert.match(browser, /requestBytes:async\(\.\.\.a\)=>\(await protocol\)\.content_request\(\.\.\.a\)/);
-  // The reader must publish the row's epoch, or a scoped request cannot name it.
-  const policy = readFileSync(new URL("../tool/space_policy.dart", import.meta.url), "utf8");
-  assert.match(policy, /'epoch': msg\.membershipEpoch/);
+  assert.match(browser, /probe\.space_request\(gid,cid,nonce,ts\)/);
+  assert.match(browser, /if \(sent\) await flush\(target,dialog\)/);
 });

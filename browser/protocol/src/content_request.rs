@@ -16,7 +16,7 @@ use wasm_bindgen::prelude::*;
 
 /// The bytes the requester signs, in the native field order. Kept here rather than
 /// assembled in JS so the order cannot drift from the verifier.
-fn canonical(
+pub(crate) fn canonical(
     gid: &str,
     cid: &str,
     requester: &str,

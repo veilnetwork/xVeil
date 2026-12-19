@@ -59,11 +59,11 @@ function app() {
   return { chat, written, staged };
 }
 
-test("the app routes 14/15/16 to the transfer and 'fetch' to the same action", () => {
+test("the app routes 14/15/16/40 to the transfer and 'fetch' to the same action", () => {
   // Reading the routing is not enough on its own, but it pins that the app has no
-  // separate group transport: the same three kinds and the same action name.
+  // separate group transport: both manifest kinds use the same piece transport.
   const src = readFileSync(new URL("../src/chat.js", import.meta.url), "utf8");
-  assert.match(src, /\[14,15,16\]\.includes\(m\.t\)/);
+  assert.match(src, /\[14,15,16,40\]\.includes\(m\.t\)/);
   assert.match(src, /return transfer\.receive\(m\)/);
   assert.match(src, /\["fetch","cancel","offer"\]\.includes\(action\)/);
   assert.match(src, /return transfer\.action\(action,body,i,s\)/);

@@ -55,7 +55,7 @@ test("a verified reference row makes the group gate decide, and the ask opens th
   const chat = conversation(
     "01".repeat(32),
     (_p, x) => { written.push(JSON.parse(new TextDecoder().decode(x))); return true; },
-    (n) => { if (typeof n === "string") notices.push(n); },
+    (n) => { notices.push(n); },
     { accepted: true, roots: [entry] },
     {
       stageFile: (s, d) => { if (d === null) staged.delete(s); else staged.set(s, d); },
@@ -84,6 +84,9 @@ test("a verified reference row makes the group gate decide, and the ask opens th
   assert.equal(a.chat.receive(frame({ t: 14, v: 2, b: JSON.stringify(M) })), false);
   assert.equal(JSON.parse(a.chat.snapshot()).lines.length, 0);
 
+  a.chat.receive(frame({ t:40,v:2,b:JSON.stringify(M) }));
+  assert.equal(a.chat.active(),false);
+  assert.equal(a.written.length,0);
   // The group ask opens the scope and a kind-26 request leaves.
   assert.equal(await a.chat.fetchReference(M.id), true, "the group ask must be sent");
   const ask = a.written.find((f) => f.t === 26);
@@ -92,17 +95,14 @@ test("a verified reference row makes the group gate decide, and the ask opens th
   assert.equal(body.cid, M.id);
   assert.equal(body.req, ME);
 
-  // Now the same manifest is admitted, because the scope is open.
-  assert.equal(a.chat.receive(frame({ t: 14, v: 2, b: JSON.stringify(M) })), true);
-  const lines = JSON.parse(a.chat.snapshot()).lines;
-  assert.equal(lines.length, 1);
-  assert.equal(lines[0].manifest.id, M.id);
-
-  // And the GROUP case must finish, not merely be admitted. Drive the holder's answers
-  // back through the app's own receive and pump until the transfer settles, then read
-  // the bytes the way the person would. Without this the group leg would stop at
-  // admission while only the direct-message case had ever assembled anything.
-  assert.equal(a.chat.action("01".repeat(32), "fetch", lines[0].i), true);
+  assert.equal(body.chid,undefined);
+  assert.equal(body.cep,undefined);
+  a.chat.receive(frame({t:14,v:2,b:JSON.stringify(M)}));
+  assert.equal(JSON.parse(a.chat.snapshot()).lines.length,0);
+  const offer={...M};
+  delete offer.mid;
+  assert.equal(a.chat.receive(frame({ t: 40, v: 2, b: JSON.stringify(offer) })),false);
+  assert.equal(JSON.parse(a.chat.snapshot()).lines.length,0);
   assert.equal(a.chat.active(), true);
   const serve = (f) => {
     if (f.t !== 15) return [];
@@ -125,27 +125,19 @@ test("a verified reference row makes the group gate decide, and the ask opens th
   };
   for (let i = 0; i < 800 && a.chat.active(); i++) {
     for (const f of a.written.splice(0)) {
+      assert.notEqual(f.t,5);
       for (const answer of serve(f)) a.chat.receive(frame(answer));
     }
     await a.chat.pump();
   }
   assert.equal(a.chat.active(), false, "the group transfer must finish through the app");
-  const after = JSON.parse(a.chat.snapshot()).lines[0];
-  assert.ok(after.slot, "the app must stage the assembled group bytes");
-  const saved = await a.chat.save(after.i);
-  assert.ok(saved, "the person must be able to save what arrived");
-  assert.deepEqual(new Uint8Array(saved.bytes), PAYLOAD);
-
-  // The claim "the same fetch action the interface offers" must be about what the UI is
-  // actually GIVEN, not about a button existing somewhere. show() publishes the line map
-  // the Dart widget reads: size present, mine false, available false and percent absent
-  // before the download is exactly the branch that renders onAction('fetch', line['i']).
-  const shown = notices
-    .filter((n) => n.startsWith("chat:lines:"))
-    .map((n) => JSON.parse(n.slice(11))[0]);
-  const before = shown.find((l) => l.size === M.size && l.available === false && l.percent == null);
-  assert.ok(before, "the UI must be given a fetchable line before the download");
-  assert.equal(before.mine, false);
-  const done = shown.at(-1);
-  assert.equal(done.available, true, "after assembly the UI is given the save branch instead");
+  assert.ok(!a.written.some(f=>f.t===5),"group downloads do not send direct receipts");
+  assert.equal(JSON.parse(a.chat.snapshot()).lines.length,0);
+  assert.equal(staged.size,0);
+  const files=notices.filter(n=>n?.file);
+  assert.equal(files.length,1);
+  assert.deepEqual(files[0].file.bytes,PAYLOAD);
+  assert.equal(files[0].file.name,M.name);
+  a.chat.receive(frame({t:40,v:2,b:JSON.stringify(offer)}));
+  assert.equal(a.chat.active(),false);
 });

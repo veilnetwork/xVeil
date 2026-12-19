@@ -582,6 +582,18 @@ try {
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(r=>r.messages?.[1]?.body==="Второе")),null,{timeout:10000});
     console.log("Reopened signed channel profiles after rechecking contact");
+    const scopedDownload=page.waitForEvent("download",{timeout:15000});
+    const asked=await page.evaluate(()=>{
+      const view=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
+      const ref=view.flatMap(space=>space.messages).find(m=>m.attachment?.reference);
+      return globalThis.fetchVeilReference(ref.attachment.cid);
+    });
+    assert.equal(asked,true);
+    const downloaded=await scopedDownload;
+    assert.equal(downloaded.suggestedFilename(),"space-reference.bin");
+    assert.deepEqual(readFileSync(await downloaded.path()),Buffer.from(Array.from({length:12017},(_,i)=>i%241)));
+    assert.ok(!await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") && e.includes("space-reference.bin"))));
+    console.log("PASS native group download without direct chat entry");
     for(const body of ["Ответ из Chrome","Ещё один"]){
       const {gid,write:[channel]}=await page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.write));
       await send("channel",JSON.stringify({gid,channel,body}));

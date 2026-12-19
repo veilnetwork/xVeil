@@ -84,10 +84,9 @@ pub struct Probe {
 /// direct session: `sign_content_request` needs one, and a test that could only reach the
 /// not-ready branch would prove nothing about these rules.
 ///
-/// The requester must be BLAKE3 of the signing key, so this device cannot sign an ask
-/// that names another member. The channel scope travels whole or not at all, and a zero
-/// epoch is refused, matching the request constructor.
-pub(crate) fn content_request_shape_ok(text: &str, pk: &[u8]) -> bool {
+/// The requester is the authenticated identity. Its delegated signing key
+/// generally has a different address. Require the exact native field order.
+pub(crate) fn content_request_shape_ok(text: &str, identity: &[u8;32]) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else {
         return false;
     };
@@ -106,14 +105,19 @@ pub(crate) fn content_request_shape_ok(text: &str, pk: &[u8]) -> bool {
     if v["ts"].as_u64().is_none() {
         return false;
     }
-    if pk.len() != 32 || blake3::hash(pk).to_hex().to_string() != req {
+    if blake3::Hash::from_bytes(*identity).to_hex().as_str() != req {
         return false;
     }
-    match (v["chid"].as_str(), v["cep"].as_u64()) {
+    let scope = v["chid"].as_str();
+    let epoch = v["cep"].as_u64();
+    let valid = match (scope, epoch) {
         (None, None) => true,
         (Some(chid), Some(cep)) => hex(chid, 64) && cep != 0,
         _ => false,
-    }
+    };
+    valid && text == crate::content_request::canonical(
+        gid, cid, req, nonce, v["ts"].as_u64().unwrap_or_default(), scope, epoch)
+
 }
 
 #[wasm_bindgen]
@@ -405,6 +409,13 @@ impl Probe {
         self.signer.verifying_key().as_bytes().to_vec()
     }
 
+    pub fn space_request(&self, gid: &str, cid: &str, nonce: &str, ts: u64) -> Option<String> {
+        let id = self.delegation.as_ref()?.proof.node_id;
+        let req = blake3::Hash::from_bytes(id).to_hex();
+        let text = crate::content_request::canonical(gid,cid,&req,nonce,ts,None,None);
+        content_request_shape_ok(&text,&id).then_some(text)
+    }
+
     /// Sign a group content request's canonical bytes.
     ///
     /// The native authorizer verifies a plain signature over those bytes
@@ -420,7 +431,7 @@ impl Probe {
             return None;
         }
         let text = std::str::from_utf8(data).ok()?;
-        if !content_request_shape_ok(text, self.signer.verifying_key().as_bytes()) {
+        if !content_request_shape_ok(text, &self.group_document_inner(now)?.node_id) {
             return None;
         }
         Some(self.signer.sign(data).to_bytes().to_vec())

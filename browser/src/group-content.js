@@ -1,6 +1,6 @@
 // The two pieces a browser needs to fetch group content, and nothing more.
 //
-// Group pulls ride the SAME piece transport as 1:1: wire kinds contentManifest=14,
+// Group pulls ride the SAME piece transport as 1:1: wire kinds groupContentManifest=40,
 // pieceRequest=15, pieceChunk=16, which content.js already speaks. What is separate is
 // the admission: a holder answers only a member who sent a signed request, and the
 // requester must have opened its own (peer, cid) pull scope BEFORE that request leaves,
@@ -11,7 +11,7 @@
 // mirrors it, including rolling the scope back if the send fails - a scope left open for
 // a request that never left would admit an answer nobody asked for.
 //
-// The signed bytes come from the wasm content_request, which is checked byte for byte
+// The signed bytes come from the WASM canonical encoder, which is checked byte for byte
 // against GroupContentRequest.canonicalBytes (test/content-request-native.test.js).
 // Signing is injected: this module holds no key.
 

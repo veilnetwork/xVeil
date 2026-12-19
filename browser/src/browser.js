@@ -456,7 +456,7 @@ async function open(url, pin, session) {
                       signRequest:data=>probe.sign_content_request(data,now()),
                       // The canonical bytes come from the same wasm module, so the
                       // conversation never assembles them itself.
-                      requestBytes:async(...a)=>(await protocol).content_request(...a),
+                      requestBytes:(gid,cid,requester,nonce,ts)=>probe.space_request(gid,cid,nonce,ts),
                       document:()=>probe.channel_document(now())
                     });
                   await history.markRead();
@@ -517,6 +517,7 @@ async function open(url, pin, session) {
                 if(action==="fetchReference"){
                   // Asking is not receiving: report only whether the ask was sent.
                   const sent=await dialog.chat.fetchReference(body.cid);
+                  if (sent) await flush(target,dialog);
                   if(!closed) session.notify("reference:"+(sent?"sent":"refused")+":"+body.cid);
                   return;
                 }

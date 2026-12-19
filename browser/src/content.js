@@ -86,13 +86,9 @@ function* requested(m, req) {
   }
 }
 
-// `admit` is optional and applies only to an UNSOLICITED manifest (t=14 with no
-// existing line). Omitting it preserves the current behaviour exactly. A caller that
-// knows group context supplies it so a group answer is admitted only inside a pull
-// scope it opened itself - the native receiver checks _groupPullSourceAllowed(peer, cid)
-// before parsing the manifest (messaging_content_receive.dart:220-240). Without such a
-// predicate an unsolicited manifest from anyone would still be appended.
-export function content(lines, history, write, append, show, notify, admit) {
+// Group manifests have their own wire kind and never become a direct chat
+// offer, a saved chat attachment or an application read receipt.
+export function content(lines, history, write, append, show, notify, admit, group) {
   let download,
     upload,
     cache,
@@ -170,8 +166,11 @@ export function content(lines, history, write, append, show, notify, admit) {
       return true;
     }
     if (kind !== "fetch" || download) return false;
-    const m = line.manifest;
+    return start(line.manifest,false);
+  }
+  function start(m, scoped) {
     download = {
+      scoped,
       m,
       p: 0,
       data: new Uint8Array(m.size),
@@ -191,6 +190,12 @@ export function content(lines, history, write, append, show, notify, admit) {
     try {
       r = JSON.parse(frame.b);
     } catch {
+      return false;
+    }
+    if (frame.t === 40) {
+      if (download || !group?.allowed(r?.id)) return false;
+      const m = validate({...r,mid:r.id});
+      if (m) start(m,true);
       return false;
     }
     if (frame.t === 14) {
@@ -225,7 +230,11 @@ export function content(lines, history, write, append, show, notify, admit) {
       return false;
     }
     if (!download || r?.cid !== download.m.id) return false;
-    const { m, p, parts, data } = download;
+    const { m, p, parts, data, scoped } = download;
+    if (scoped && !group.allowed(m.id)) {
+      download = undefined;
+      return false;
+    }
     if (
       r.p !== p ||
       r.n !== count(m, p) ||
@@ -263,7 +272,8 @@ export function content(lines, history, write, append, show, notify, admit) {
       request();
     } else {
       download = undefined;
-      if (lines.some((l) => l.manifest === m)) {
+      if (scoped) group.complete(m,data);
+      else if (lines.some((l) => l.manifest === m)) {
         store(m, data);
         clean();
         write({ t: 5, b: "", i: m.mid });
@@ -274,6 +284,7 @@ export function content(lines, history, write, append, show, notify, admit) {
   }
   async function pump() {
     let dirty = false;
+    if (download?.scoped && !group.allowed(download.m.id)) download=undefined;
     if (download && performance.now() >= download.next) {
       if (++download.tries > 5) {
         download = undefined;

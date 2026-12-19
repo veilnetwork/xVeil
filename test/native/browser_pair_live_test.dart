@@ -241,6 +241,7 @@ void main() {
           lib: DynamicLibrary.open(path),
         ),
         epochService: GroupEpochService(transport.mailboxCrypto()),
+        grantContentServe: messaging.grantGroupContentServe,
         send: (dst, gid, json) async {
           if (dst == linkedDevice) {
             await messaging.sendGroupSnapshot(dst, gid.hex, json);
@@ -597,6 +598,14 @@ void main() {
         did.hex,
         revokedNote.encode(),
       );
+      final reference = await messaging.registerGroupContent(
+        Uint8List.fromList(List.generate(12017, (i) => i % 241)),
+        name: 'space-reference.bin',
+      );
+      messaging.onGroupContentRequest = (sender, json) async {
+        final allowed = await groups.handleContentRequest(json);
+        stdout.writeln('Native group grant: $allowed');
+      };
       messaging.onGroupEntry = (sender, json) =>
           groups.receiveGroupFrame(sender, json, fromStranger: false);
       late GroupService memberGroups;
@@ -841,6 +850,14 @@ void main() {
                         width: 2,
                         height: 2,
                         inlinePreviewB64: base64Encode([1, 2, 3, 4]),
+                      )
+                    : n == 2 && text == 'Первое 🔐'
+                    ? MediaObject(
+                        kind: 'file',
+                        name: 'space-reference.bin',
+                        mimeType: 'application/octet-stream',
+                        size: 12017,
+                        contentId: reference,
                       )
                     : null,
               ).encode(),

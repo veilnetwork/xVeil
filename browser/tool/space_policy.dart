@@ -355,9 +355,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               return ''.toJS;
             }
             // An INLINE attachment carries its own bytes, so it needs no media
-            // path and can be shown. A REFERENCE attachment names external bytes
-            // this reader cannot fetch (there is no media path for spaces), so it
-            // is refused rather than shown as a row with nothing behind it.
+            // path and can be shown. Reference attachments are resolved by
+            // the conversation only after a user request to the holder.
             //
             // DEMONSTRATED ON THE WIRE. The shape has a requirement that was found by
             // asking the codec after a stand stage failed: the legacy inline form
