@@ -531,6 +531,45 @@ impl Probe {
         Some(self.signer.sign(data).to_bytes().to_vec())
     }
 
+    // Never expose arbitrary control-log signing to the browser worker.
+    pub fn sign_space_publication(&self, data: &[u8], now: u64) -> Option<Vec<u8>> {
+        if !self.direct_ready(now) || data.len() > 12288 {
+            return None;
+        }
+        let doc = self.group_document_inner(now)?;
+        let author = blake3::Hash::from(doc.node_id).to_hex();
+        let text = std::str::from_utf8(data).ok()?;
+        let row: serde_json::Value = serde_json::from_str(text).ok()?;
+        let v = row["v"].as_u64()?;
+        let seq = row["seq"].as_u64()?;
+        let prev = row["prev"].as_str()?;
+        if row["author"] != author.as_str() || (seq == 0) != prev.is_empty() {
+            return None;
+        }
+        if seq > 0 {
+            blake3::Hash::from_hex(prev).ok()?;
+        }
+        let field = match v {
+            4 if row["op"] == "checkpoint" && row["controlCheckpoint"].is_object() => "gid",
+            5 if row["visibility"] == "public" && row["body"].is_string() => "sid",
+            6 if row["visibility"] == "members" && row["enc"]["ct"].is_string() => "sid",
+            _ => return None,
+        };
+        let id = row[field].as_str()?;
+        blake3::Hash::from_hex(id).ok()?;
+        let prefix = format!(
+            r#"{{"v":{v},"{field}":"{id}","author":"{author}","seq":{seq},"prev":"{prev}","#
+        );
+        let suffix = text.strip_prefix(&prefix)?;
+        if v == 4 {
+            suffix.strip_prefix(r#""op":"checkpoint","controlCheckpoint":"#)?;
+        } else {
+            suffix.strip_prefix(r#""type":"post","visibility":"#)?;
+            blake3::Hash::from_hex(row["checkpoint"].as_str()?).ok()?;
+        }
+        Some(self.signer.sign(data).to_bytes().to_vec())
+    }
+
     pub fn sign_note_edit(&self, data: &[u8], now: u64) -> Option<Vec<u8>> {
         if !self.direct_ready(now) || data.len() > 4096 {
             return None;

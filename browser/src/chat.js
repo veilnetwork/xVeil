@@ -262,6 +262,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       return {
         gid:m.gid,name:m.name,desc:m.desc,
         channels:signedChannels(m,c,authorized,recipient,signer,docs)??[],messages:view?.messages??[],posts:view?.posts??[],
+        publish:!!(signer?.canWrite && view?.publish && canReach(view)),public:view?.public,
         write:canReach(view) ? view.write : undefined,
         missing:canWriteChannel ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
       };
@@ -407,6 +408,31 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     },
     get accepted(){return accepted;},
     appendNote(input){return accepted && notes.append(input);},
+    async publish(input){
+      if(!accepted || !canWriteChannel || !signer?.canWrite) return false;
+      let request;
+      try {request=JSON.parse(input);} catch {return false;}
+      const entry=roots.find(e=>e.m.gid===request?.gid);
+      if(!entry?.ke || typeof request.title!=="string" || typeof request.body!=="string" ||
+          !previews.get(entry.m.gid)?.publish || !canReach(previews.get(entry.m.gid))) return false;
+      const read=(root,draft)=>readChannel({...root,ke:root.ke[0]},recipient,authorized,open,signer,draft);
+      const signed=await read(entry,{post:true,title:request.title,body:request.body});
+      if(!signed?.postRow || !signed.postControl || !canReach(signed)) return false;
+      const candidate={...entry,c:[...entry.c,signed.postControl],p:[...(entry.p??[]),signed.postRow],
+        received:[...(entry.received??[]),Date.now()]};
+      if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?candidate:r))).length>spaceRoom()) return false;
+      const view=await read(candidate);
+      const doc=signer.document();
+      if(!view?.posts?.some(p=>p.id===recipient+":"+signed.postRow.seq) || !doc?.length) return false;
+      const bundle={m:entry.m,c:[signed.postControl],g:[],p:[signed.postRow],
+        docs:{[recipient]:btoa(String.fromCharCode(...doc))}};
+      const deliveries=signed.targets.map(id=>({id,packets:groupFrames(bundle,id,false,true)
+        .map(frame=>encoder.encode(JSON.stringify(frame)))}));
+      roots[roots.indexOf(entry)]=candidate;
+      previews.set(entry.m.gid,view);
+      showRoots();
+      return deliveries;
+    },
     async reply(input){
       if(!accepted || !canWriteChannel) return false;
       let request;

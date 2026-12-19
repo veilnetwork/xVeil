@@ -848,6 +848,7 @@ void main() {
       }
 
       final (member, memberDoc, memberIdentity) = await startMember();
+      final publicPosts = env['XVEIL_TEST_PUBLIC_POSTS'] == '1';
       late NodeId replyId;
       late NodeId tripleId;
       final extraChannelId = NodeId(Uint8List(32)..fillRange(0, 32, 99));
@@ -865,6 +866,9 @@ void main() {
             owner: id,
             genesisPubKey: genesis,
             name: 'Тест №$n',
+            visibility: n == 2 && publicPosts
+                ? SpaceVisibility.public
+                : SpaceVisibility.private,
             createdAtMs: DateTime.now().millisecondsSinceEpoch,
             description: n != 2 ? 'Короткий' : 'Длинный 🌍' * 220,
           ),
@@ -1317,6 +1321,19 @@ void main() {
         'member channel delta acknowledged',
         () async => !await pendingDelta(memberDelta, tripleId),
       );
+      await until('two browser publications', () async {
+        final posts = await groups.postsOf(replyId);
+        return [0, 1].every(
+          (seq) => posts.any(
+            (p) =>
+                p.root.author == peer &&
+                p.root.isEncrypted == !publicPosts &&
+                p.root.seq == seq &&
+                p.effective.title == 'Из браузера' &&
+                p.effective.body == 'Публикация $seq',
+          ),
+        );
+      });
       await until(
         'member invitation',
         () async =>

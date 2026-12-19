@@ -487,12 +487,26 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         result['posts'] = await _feed(bundle, manifest, entries, state,
             sealed.recipient, key.key, moderationTime);
       }
+      if (entries.length < 64 && (bundle['p']?.length ?? 0) < 32 &&
+          state.members.length >= 2 && state.members.length <= 9 &&
+          acl.allows(sealed.recipient, SpacePermission.view) &&
+          acl.allows(sealed.recipient, SpacePermission.publishPosts,
+              atMs: DateTime.now().millisecondsSinceEpoch)) {
+        result['publish'] = true;
+        result['public'] = manifest.visibility == SpaceVisibility.public;
+        result['targets'] = state.members.keys
+            .where((id) => id != sealed.recipient.hex).toList();
+        if (bundle['draft']?['post'] == true) {
+          result.addAll(await _publish(bundle, manifest, entries, state,
+              sealed.recipient, key.key));
+        }
+      }
       if (writable.isNotEmpty && rows.length + own.length < 32) {
         result['write'] = writable.keys.toList();
         result['targets'] = state.members.keys
             .where((id) => id != sealed.recipient.hex)
             .toList();
-        if (bundle['draft'] != null) {
+        if (bundle['draft'] != null && bundle['draft']['post'] != true) {
           final draft = bundle['draft'] as Map;
           final channel = writable[draft['channel']]!;
           final text = (draft['body'] as String).trim();

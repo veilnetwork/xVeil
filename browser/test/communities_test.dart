@@ -12,18 +12,21 @@ void main() {
   testWidgets('feed orders posts across spaces and shows revisions', (
     tester,
   ) async {
+    String? published;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
             child: Communities(
               onReply: (_, _) {},
+              onPublish: (space) => published = space['gid'],
               spaces: [
                 for (final n in [1, 2])
                   {
                     'name': 'Группа $n',
                     'desc': '',
                     'gid': 'gid$n',
+                    'publish': n == 2,
                     'channels': [],
                     'messages': [],
                     'posts': [
@@ -54,6 +57,15 @@ void main() {
       tester.getTopLeft(find.text('Запись 2')).dy,
       lessThan(tester.getTopLeft(find.text('Запись 1')).dy),
     );
+    for (final label in ['Лента', 'Группа 1', 'Группа 2']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    final compose = find.text('Написать публикацию');
+    expect(compose, findsOneWidget);
+    await tester.ensureVisible(compose);
+    await tester.tap(compose);
+    expect(published, 'gid2');
   });
   testWidgets('same-name channels keep separate messages and permissions', (
     tester,

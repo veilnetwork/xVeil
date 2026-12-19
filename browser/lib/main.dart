@@ -131,7 +131,12 @@ class _ConnectionState extends State<Connection> {
   Future<void> replyToChannel(Map<String, dynamic> space, Map channel) =>
       composeShared(space, channel: channel);
 
-  Future<void> composeShared(Map<String, dynamic> space, {Map? channel}) async {
+  Future<void> composeShared(
+    Map<String, dynamic> space, {
+    Map? channel,
+    bool post = false,
+  }) async {
+    var title = "";
     final peer = selected;
     if (peer == null || chat != 'ready') return;
     var text = '';
@@ -143,7 +148,9 @@ class _ConnectionState extends State<Connection> {
       builder: (context) => StatefulBuilder(
         builder: (context, redraw) => AlertDialog(
           title: Text(
-            channel == null
+            post
+                ? "Публикация · ${space['name']}"
+                : channel == null
                 ? 'Добавить строку в заметку'
                 : "${space['name']} · ${channelLabel(space, channel)}",
           ),
@@ -151,12 +158,26 @@ class _ConnectionState extends State<Connection> {
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (post) ...[
+                Text(
+                  space['public'] == true
+                      ? 'Запись будет видна всем'
+                      : 'Только для участников сообщества',
+                ),
+                TextField(
+                  maxLength: 60,
+                  decoration: const InputDecoration(labelText: 'Заголовок'),
+                  onChanged: (v) => title = v,
+                ),
+              ],
               TextField(
                 autofocus: true,
-                maxLength: 240,
+                maxLength: post ? 1000 : 240,
                 maxLines: 4,
                 decoration: InputDecoration(
-                  labelText: channel == null
+                  labelText: post
+                      ? "Текст публикации"
+                      : channel == null
                       ? 'Текст для владельца заметки'
                       : 'Ответ в канале',
                 ),
@@ -225,9 +246,17 @@ class _ConnectionState extends State<Connection> {
     }
     sendVeil(
       peer.toJS,
-      (channel == null ? 'note' : 'channel').toJS,
+      (post
+              ? 'post'
+              : channel == null
+              ? 'note'
+              : 'channel')
+          .toJS,
       jsonEncode({
-        if (channel == null)
+        if (post) ...{
+          'gid': space['gid'],
+          'title': title,
+        } else if (channel == null)
           'id': space['id']
         else ...{
           'gid': space['gid'],
@@ -1154,7 +1183,12 @@ class _ConnectionState extends State<Connection> {
                           ],
                         ),
                       if (spaces.isNotEmpty)
-                        Communities(spaces: spaces, onReply: replyToChannel),
+                        Communities(
+                          spaces: spaces,
+                          onReply: replyToChannel,
+                          onPublish: (space) =>
+                              composeShared(space, post: true),
+                        ),
                       SizedBox(
                         height: (MediaQuery.sizeOf(context).height * .4).clamp(
                           180.0,

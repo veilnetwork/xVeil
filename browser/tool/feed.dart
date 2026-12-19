@@ -204,3 +204,151 @@ Future<List<Map<String, dynamic>>> _feed(
         },
   ];
 }
+
+@JS('xveilSignPost')
+external JSUint8Array signPost(JSUint8Array bytes);
+
+Future<Map<String, dynamic>> _publish(
+  Map bundle,
+  SpaceManifest manifest,
+  List<ControlEntry> entries,
+  GroupState state,
+  NodeId viewer,
+  Uint8List key,
+) async {
+  final draft = bundle['draft'] as Map;
+  final cleartext = SpacePostCleartext(
+    title: (draft['title'] as String).trim(),
+    body: (draft['body'] as String).trim(),
+  );
+  if (cleartext.body.isEmpty ||
+      utf8.encode(cleartext.body).length > 4096 ||
+      utf8.encode(cleartext.title).length > 256) {
+    throw const FormatException('draft');
+  }
+  final pk = base64Decode(bundle['pk']);
+  final created = DateTime.now().millisecondsSinceEpoch;
+  final published = created;
+  final spaceId = manifest.groupId;
+  const type = SpacePostType.post;
+  final accepted = foldControlLog(
+    owner: manifest.owner,
+    entries: entries,
+    initialName: manifest.name,
+    verify: (_) => true,
+  ).accepted;
+  if (accepted.length != entries.length) throw const FormatException('control');
+  final heads = <String, SpaceControlHead>{};
+  for (final e in accepted) {
+    if (e.seq > (heads[e.author.hex]?.seq ?? -1)) {
+      heads[e.author.hex] = SpaceControlHead(
+        author: e.author,
+        seq: e.seq,
+        hash: controlEntryHash(e),
+      );
+    }
+  }
+  final mine = heads[viewer.hex];
+  final checkpoint = ControlEntry(
+    version: 4,
+    groupId: spaceId,
+    author: viewer,
+    seq: (mine?.seq ?? -1) + 1,
+    prevHash: mine?.hash ?? '',
+    seen: accepted.isEmpty
+        ? null
+        : '${accepted.last.author.hex}:${accepted.last.seq}',
+    op: ControlOp.checkpoint,
+    target: null,
+    role: null,
+    controlCheckpoint: SpaceControlCheckpoint(
+      heads.values.toList()
+        ..sort((a, b) => a.author.hex.compareTo(b.author.hex)),
+    ),
+    policyVersion: state.policyVersion,
+    createdAtMs: created,
+    signature: Uint8List(0),
+  );
+  final control = checkpoint.withSignature(
+    signPost(checkpoint.canonicalBytes().toJS).toDart,
+    pk,
+  );
+  final checkpointHash = controlEntryHash(control);
+  var seq = 0;
+  var prevHash = '';
+  for (final row in bundle['p'] ?? const []) {
+    final previous = SpacePost.fromJson(row)!;
+    if (previous.author != viewer || previous.seq < seq) continue;
+    seq = previous.seq + 1;
+    prevHash = digest.sha256.convert([
+      ...previous.canonicalBytes(),
+      ...previous.signature,
+    ]).toString();
+  }
+  final isPublic = manifest.visibility == SpaceVisibility.public;
+  late final SpacePost unsigned;
+  if (isPublic) {
+    unsigned = SpacePost(
+      spaceId: spaceId,
+      author: viewer,
+      seq: seq,
+      prevHash: prevHash,
+      type: type,
+      visibility: SpacePostVisibility.public,
+      title: cleartext.title,
+      body: cleartext.body,
+      media: cleartext.media,
+      policyVersion: state.policyVersion,
+      createdAtMs: created,
+      publishedAtMs: published,
+      version: 5,
+      controlCheckpointHash: checkpointHash,
+      signature: Uint8List(0),
+    );
+  } else {
+    final encoded = cleartext.encode();
+    try {
+      final encrypted = await encryptSpacePostPayload(
+        spaceId: spaceId,
+        membershipEpoch: state.epoch,
+        author: viewer,
+        seq: seq,
+        prevHash: prevHash,
+        postType: type.name,
+        visibility: SpacePostVisibility.members.name,
+        policyVersion: state.policyVersion,
+        createdAtMs: created,
+        publishedAtMs: published,
+        controlCheckpointHash: checkpointHash,
+        clearText: encoded,
+        epochKey: key,
+      );
+      unsigned = SpacePost(
+        spaceId: spaceId,
+        author: viewer,
+        seq: seq,
+        prevHash: prevHash,
+        type: type,
+        visibility: SpacePostVisibility.members,
+        title: '',
+        body: '',
+        policyVersion: state.policyVersion,
+        createdAtMs: created,
+        publishedAtMs: published,
+        version: 6,
+        membershipEpoch: state.epoch,
+        encryptedPayload: encrypted,
+        controlCheckpointHash: checkpointHash,
+        signature: Uint8List(0),
+      );
+    } finally {
+      encoded.fillRange(0, encoded.length, 0);
+    }
+  }
+
+  final post = unsigned.withSignature(
+    signPost(unsigned.canonicalBytes().toJS).toDart,
+    pk,
+  );
+  return {'postControl': control.toJson(), 'postRow': post.toJson()};
+}

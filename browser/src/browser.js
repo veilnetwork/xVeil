@@ -659,6 +659,7 @@ async function open(url, pin, session) {
                       canWriteChannel:true,
                       pk:probe.channel_public_key(),
                       signNote:data=>probe.sign_note_edit(data,now()),
+                      signPost:data=>probe.sign_space_publication(data,now()),
                       sign:data=>probe.sign_channel_message(data,now()),
                       // A content request is signed over its own canonical bytes with
                       // no channel-message prefix, so it needs its own entry point.
@@ -758,8 +759,9 @@ async function open(url, pin, session) {
                   else if(!closed) session.notify("chat:failed");
                   return;
                 }
-                if(action==="channel" || action==="note"){
-                  const deliveries=action==="note" ? await dialog.chat.appendNote(body) : await dialog.chat.reply(body);
+                if(action==="channel" || action==="note" || action==="post"){
+                  const deliveries=action==="post" ? await dialog.chat.publish(body) :
+                    action==="note" ? await dialog.chat.appendNote(body) : await dialog.chat.reply(body);
                   if(!deliveries) return session.notify("chat:failed");
                   const changes=[];
                   for(const {id,packets} of deliveries){

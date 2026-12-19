@@ -14,7 +14,13 @@ external void _saveVeilFile(JSString name, JSString data);
 external JSPromise<JSBoolean> _fetchVeilReference(JSString cid, JSString gid);
 
 class Communities extends StatelessWidget {
-  const Communities({super.key, required this.spaces, required this.onReply});
+  const Communities({
+    super.key,
+    required this.spaces,
+    required this.onReply,
+    this.onPublish,
+  });
+  final void Function(Map<String, dynamic>)? onPublish;
   final List<Map<String, dynamic>> spaces;
   final void Function(Map<String, dynamic>, Map) onReply;
 
@@ -68,6 +74,12 @@ class Communities extends StatelessWidget {
             key: ValueKey(space['gid']),
             title: Text(space['name']),
             children: [
+              if (space['publish'] == true && onPublish != null)
+                TextButton.icon(
+                  onPressed: () => onPublish!(space),
+                  icon: const Icon(Icons.edit_note),
+                  label: const Text('Написать публикацию'),
+                ),
               for (final channel in space['channels'])
                 _channel(space, channel, authors),
               if ((space['missing'] as List?)?.isNotEmpty == true)

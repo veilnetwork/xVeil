@@ -91,13 +91,14 @@ export function spaceRoot(m,peer,authorized) {
   } catch { return; }
 }
 
-function memberVerifier(signer,docs={}){
+function memberVerifier(signer,docs={},viewer){
     const verified=new Set();
     return (author,pk,msg,sig)=>{
       if(!hash.test(author) || pk.length!==32 || sig.length!==64) return false;
       const id=author+":"+bytesToHex(pk);
       if(!verified.has(id)){
-        if(!signer?.member(author,pk,bytes(docs[author]??""))) return false;
+        const local=author===viewer && signer?.pk?.length===32 && pk.every((b,i)=>signer.pk[i]===b);
+        if(!local && !signer?.member(author,pk,bytes(docs[author]??""))) return false;
         verified.add(id);
       }
       return ed25519.verify(sig,msg,pk,{zip215:false});
@@ -121,7 +122,7 @@ export function channelAccess(m,c,authorized,viewer,signer,docs) {
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>
       pk.length===32 && sig.length===64 && authorized(m.owner,pk) &&
       ed25519.verify(sig,msg,pk,{zip215:false});
-    globalThis.xveilVerifyMember=memberVerifier(signer,docs);
+    globalThis.xveilVerifyMember=memberVerifier(signer,docs,viewer);
     const data=JSON.stringify({m,c});
     // The viewer-aware form is a SEPARATE export: an optional Dart parameter does
     // not survive toJS, so passing a second argument to xveilFold was silently
@@ -145,7 +146,8 @@ export async function readChannel({m,c,g,ke,own=[],docs={},p,received},me,author
       ed25519.verify(sig,msg,pk,{zip215:false});
     globalThis.xveilVerifyOwn=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
       pk.every((b,i)=>signer.pk[i]===b) && ed25519.verify(sig,msg,pk,{zip215:false});
-    globalThis.xveilVerifyMember=memberVerifier(signer,docs);
+    globalThis.xveilVerifyMember=memberVerifier(signer,docs,me);
+    globalThis.xveilSignPost=data=>signer.signPost(data);
     globalThis.xveilSignRow=data=>signer.sign(data);
     const pk=signer && btoa(String.fromCharCode(...signer.pk));
     const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,me,own,pk,draft,p,received}),blob=>{
@@ -159,6 +161,7 @@ export async function readChannel({m,c,g,ke,own=[],docs={},p,received},me,author
     delete globalThis.xveilVerifyEntry;
     delete globalThis.xveilVerifyMember;
     delete globalThis.xveilVerifyOwn;
+    delete globalThis.xveilSignPost;
     delete globalThis.xveilSignRow;
   }
 }

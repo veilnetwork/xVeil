@@ -661,10 +661,30 @@ try {
     await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
     await memberUpdate();
     console.log("Verified third participant delta and reopened encrypted history");
+    const publicationSpace=()=>page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №2"));
+    for(let i=0;i<2;i++){
+      const space=await publicationSpace();
+      assert.equal(space.publish,true);
+      assert.equal(space.public,process.env.XVEIL_TEST_PUBLIC_POSTS==="1");
+      await send("post",JSON.stringify({gid:space.gid,title:"Из браузера",body:"Публикация "+i}));
+      const posted=()=>page.waitForFunction(count=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+        JSON.parse(e.slice(12)).some(s=>s.name==="Тест №2" && s.posts?.length===count &&
+          s.posts.some(p=>p.body==="Публикация "+(count-1)))),i+1,{timeout:16000});
+      await posted();
+      await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
+      await posted();
+      await memberUpdate();
+    }
+    console.log("Verified browser publication chain across reopen");
     const member=readFileSync(process.env.PAIR_ID+".member","utf8");
     const tripleStatus=()=>page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №3"));
     const locked=await tripleStatus();
     assert.deepEqual(locked.missing,[member]);
+    assert.equal(locked.publish,false);
+    await send("post",JSON.stringify({gid:locked.gid,title:"",body:"Нет согласия"}));
+    await wait("chat:failed");
+    assert.equal((await tripleStatus()).posts.length,0);
+    await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
     await send("channel",JSON.stringify({gid:locked.gid,channel:locked.channels[0].id,body:"Нет согласия"}));
     await wait("chat:failed");
     assert.equal((await tripleStatus()).messages.length,5);
