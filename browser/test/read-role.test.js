@@ -33,12 +33,12 @@ async function read(op, onOpen = () => {}) {
     pk.length === 32 && sig.length === 64 &&
     Buffer.from(pk).equals(Buffer.from(ownerPk)) &&
     ed25519.verify(sig, msg, pk, { zip215: false });
-  globalThis.xveilVerifyOwn = () => false;
+  globalThis.xveilVerifyOwn = b.own ? globalThis.xveilVerifyEntry : () => false;
   globalThis.xveilVerifyMember = () => false;
   globalThis.xveilSignRow = (bytes) => bytes;
   try {
     return await globalThis.xveilRead(
-      JSON.stringify({ m: b.m, c: b.c, g: b.g ?? [], ke: b.ke, me: b.me, own: [], pk: b.m.gpk }),
+      JSON.stringify({ m: b.m, c: b.c, g: b.g ?? [], ke: b.ke, me: b.me, own: b.own ?? [], pk: b.m.gpk }),
       () => { onOpen(); return payload; },
     );
   } finally {
@@ -114,4 +114,19 @@ test("a later role change preserves signed messages predating that change", asyn
   const view = JSON.parse(await read("laterRole"));
   assert.equal(view.messages[0].body, "Простое");
   assert.equal(view.messages.length, 2);
+});
+
+test("signed owner moderation hides a row without breaking the following encrypted chain", async () => {
+  const b = mint("moderated");
+  b.own = b.g;
+  b.g = [];
+  const original = JSON.parse(await read({...b,c:b.c.slice(0,-1)}));
+  assert.deepEqual(original.messages.map(r=>r.body),["Простое","Со ссылкой"]);
+  const result = await read(b);
+  assert.ok(result,globalThis.xveilReadRefusal());
+  const view = JSON.parse(result);
+  assert.deepEqual(view.messages.map(r=>r.body),["Со ссылкой"]);
+  assert.ok(view.messages[0].attachment.reference);
+  assert.ok(!await read({...b,own:[{...b.own[0],sig:b.own[1].sig},b.own[1]]}));
+  assert.ok(!await read({...b,c:[...b.c.slice(0,-1),{...b.c.at(-1),sig:b.c[0].sig}]}));
 });

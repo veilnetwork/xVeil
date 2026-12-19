@@ -23,6 +23,7 @@ import '../../lib/domain/group_epoch.dart';
 import '../../lib/domain/group_message.dart';
 import '../../lib/domain/group_payload.dart';
 import '../../lib/domain/space_channel.dart';
+import '../../lib/domain/space_moderation.dart';
 
 NodeId id(int byte) => NodeId.fromHex(
   List.filled(32, byte).map((v) => v.toRadixString(16).padLeft(2, '0')).join(),
@@ -106,10 +107,12 @@ Future<void> main(List<String> args) async {
     GroupRole? role,
     SpaceChannel? ch,
     GroupEpochDescriptor? ek,
+    SpaceModerationAction? action,
   }) async {
     final prev = entries.isEmpty ? '' : controlEntryHash(entries.last);
     final unsignedRow = ControlEntry(
-      version: 2,
+      version: action == null ? 2 : 8,
+      moderationAction: action,
       groupId: gid,
       author: owner,
       seq: entries.length,
@@ -118,7 +121,7 @@ Future<void> main(List<String> args) async {
       target: target,
       role: role,
       policyVersion: 0,
-      createdAtMs: createdAtMs + entries.length,
+      createdAtMs: action?.createdAtMs ?? createdAtMs + entries.length,
       signature: Uint8List(0),
       channel: ch,
       epochDescriptor: ek,
@@ -129,7 +132,8 @@ Future<void> main(List<String> args) async {
     }
     entries.add(
       ControlEntry(
-        version: 2,
+        version: action == null ? 2 : 8,
+        moderationAction: action,
         groupId: gid,
         author: owner,
         seq: unsignedRow.seq,
@@ -191,17 +195,18 @@ Future<void> main(List<String> args) async {
   // Owner-authored channel rows under the FINAL epoch this log establishes, chained
   // per author and signed over canonicalBytes. Minted with the shipped constructors so
   // the reader's own checks hold by construction rather than by guesswork.
+  final author = extraOp == 'moderated' ? me : owner;
   Future<List<Map<String, dynamic>>> rowsFor(List<GroupMessageCleartext> clears) async {
     final out = <Map<String, dynamic>>[];
     var prev = '';
     for (var i = 0; i < clears.length; i++) {
       final ts = createdAtMs + (extraOp == 'laterRole' ? 2 : 1000) + i;
       final enc = await encryptGroupPayload(
-        groupId: gid, membershipEpoch: 1, author: owner, seq: i, prevHash: prev,
+        groupId: gid, membershipEpoch: 1, author: author, seq: i, prevHash: prev,
         policyVersion: 0, createdAtMs: ts, clearText: clears[i].encode(), epochKey: key,
       );
       GroupMessage row(Uint8List sig) => GroupMessage(
-        groupId: gid, author: owner, seq: i, prevHash: prev, body: '',
+        groupId: gid, author: author, seq: i, prevHash: prev, body: '',
         policyVersion: 0, createdAtMs: ts, signature: sig, version: 2,
         membershipEpoch: 1, channelId: channel.channelId, encryptedPayload: enc,
         authorPubKey: pub,
@@ -224,6 +229,22 @@ Future<void> main(List<String> args) async {
     ),
   ]);
 
+  if (extraOp == 'moderated') {
+    await push(ControlOp.moderate, target: me, action: SpaceModerationAction(
+      kind: SpaceModerationKind.deleteMessage,
+      target: me,
+      scope: SpaceModerationScope.channel,
+      reason: 'test',
+      createdAtMs: createdAtMs + 2000,
+      channelId: channel.channelId,
+      reference: SpaceModerationReference(
+        kind: SpaceModerationReferenceKind.message,
+        author: me,
+        seq: 0,
+        channelId: channel.channelId,
+      ),
+    ));
+  }
   final before = entries.toList();
   if (extraOp == 'withRemoval') {
     final revoked = buildGroupEpochSealSet(

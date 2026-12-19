@@ -58,9 +58,10 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     }
     if(!fits() || (existing && !candidate.c.length)) return false;
     // A native follow-up may omit a key already delivered. The signed
-    // prefix was checked above. A role-only suffix preserves the key and
+    // prefix was checked above. Role changes and message removals preserve the key and
     // membership. Reverify the envelope and rows against the new policy.
-    if(existing && candidate.c.slice(existing.c.length).every(e=>e.op==="setRole")){
+    if(existing && candidate.c.slice(existing.c.length).every(e=>e.op==="setRole" ||
+        (e.op==="moderate" && e.moderationAction?.kind==="deleteMessage"))){
       if(ke===undefined) ke=existing.ke;
       if(candidate.c.length>existing.c.length && !g?.length) g=existing.g;
     }

@@ -613,6 +613,14 @@ try {
         s.messages.some(m=>m.body==="Отдельное сообщение") &&
         s.messages.some(m=>m.body==="Длинная запись "+"я".repeat(950)))),null,{timeout:24000});
     console.log("Verified native compact and chunked channel deltas");
+    const moderated = () => page.waitForFunction(()=>globalThis.events.some(e=>
+      e.startsWith("chat:spaces:") && JSON.parse(e.slice(12)).some(s=>s.name==="Тест №2" &&
+        s.messages.length===6 && s.messages.some(m=>m.mine && m.body==="Ещё один") &&
+        !s.messages.some(m=>m.body==="Ответ из Chrome"))),null,{timeout:16000});
+    await moderated();
+    await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
+    await moderated();
+    console.log("Owner moderation survived reopen and kept the next reply");
     const memberUpdate=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.length===5 &&
         s.messages.some(m=>!m.owner && !m.mine && m.body==="Обновление участника"))),null,{timeout:16000});

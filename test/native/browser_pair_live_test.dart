@@ -13,6 +13,7 @@ import 'package:xveil/domain/group_message.dart';
 import 'package:xveil/domain/group_payload.dart';
 import 'dart:math';
 import 'package:xveil/domain/space_channel.dart';
+import 'package:xveil/domain/space_moderation.dart';
 import 'dart:convert';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/state/group_crypto.dart';
@@ -1059,6 +1060,27 @@ void main() {
         );
         expect(await pendingDelta(jsonEncode(forged)), isTrue);
       }
+      final channelId = defaultSpaceChannelId(replyId);
+      final deletion = await groups.moderateSpace(
+        replyId,
+        kind: SpaceModerationKind.deleteMessage,
+        target: peer,
+        scope: SpaceModerationScope.channel,
+        reason: 'native moderation test',
+        channelId: channelId,
+        reference: SpaceModerationReference(
+          kind: SpaceModerationReferenceKind.message,
+          author: peer,
+          seq: 0,
+          channelId: channelId,
+        ),
+      );
+      expect(deletion, isNotNull);
+      final moderated = groups.snapshotJson(
+        (await groups.load(replyId))!,
+        recipient: peer,
+      );
+      await messaging.sendGroupSnapshot(peer, replyId.hex, moderated);
       await messaging.sendGroupSnapshot(peer, tripleId.hex, memberDelta);
       await until(
         'member channel delta acknowledged',

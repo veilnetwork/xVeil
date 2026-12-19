@@ -22,6 +22,8 @@ import '../../lib/domain/group.dart';
 import '../../lib/domain/group_policy.dart';
 // ignore: avoid_relative_lib_imports
 import '../../lib/domain/space_channel.dart';
+// ignore: avoid_relative_lib_imports
+import '../../lib/domain/space_moderation.dart';
 
 // ignore: avoid_relative_lib_imports
 import '../../lib/core/ids.dart';
@@ -226,11 +228,18 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       ControlOp.removeMember,
       ControlOp.ban,
     };
-    final epochRow = entries.lastWhere((e) => e.op != ControlOp.setRole);
+    bool deletion(ControlEntry e) =>
+        e.op == ControlOp.moderate &&
+        e.version == 8 &&
+        e.moderationAction?.kind == SpaceModerationKind.deleteMessage &&
+        e.moderationAction?.reference?.kind == SpaceModerationReferenceKind.message;
+    final epochRow = entries.lastWhere(
+      (e) => e.op != ControlOp.setRole && !deletion(e),
+    );
     if (sealed.recipient.hex != bundle['me'] ||
         !state.isMember(sealed.recipient) ||
         entries.any(
-          (e) => !{
+          (e) => !deletion(e) && !{
             ControlOp.createChannel,
             ControlOp.addMember,
             ControlOp.setRole,
@@ -261,6 +270,11 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           key.keyCommitment != descriptor.keyCommitment) {
         return ''.toJS;
       }
+      // These signed deletions are permanent. Clock skew must not make
+      // an accepted deletion disappear on the next offline read.
+      final moderationTime = entries.where(deletion).fold<int>(
+        0, (time, entry) => max(time, entry.createdAtMs),
+      );
       final texts = <Map<String, dynamic>>[];
       final own = bundle['own'] as List;
       final rows = bundle['g'] as List;
@@ -331,6 +345,20 @@ Future<JSString> preview(JSString data, JSFunction open) async {
                 'ts=${msg.createdAtMs}/${epochRow.createdAtMs} '
                 'sig=${(mine ? verifyOwn(pk, payload, sig) : msg.author == manifest.owner ? verify(pk, payload, sig) : verifyMember(author.toJS, pk, payload, sig)).toDart}';
             return ''.toJS;
+          }
+          // A moderated row still authenticates its successor. Do not
+          // decrypt or expose its body or offer a download for it.
+          sequences[author] = seq + 1;
+          previous[scope] = groupMessageHash(msg);
+          if (mine) ownPrevious[channel.channelId.hex] = previous[scope]!;
+          if (state.isModeratedContentRemoved(
+            kind: SpaceModerationReferenceKind.message,
+            author: msg.author,
+            seq: msg.seq,
+            channelId: msg.channelId,
+            atMs: moderationTime,
+          )) {
+            continue;
           }
           final clear = await decryptGroupPayload(
             groupId: msg.groupId,
@@ -420,7 +448,6 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               }
             }
 
-            sequences[author] = seq + 1;
             texts.add({
               'channel': channel.channelId.hex,
               // The row's membership epoch. A scoped content request must name the
@@ -434,8 +461,6 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               'ts': msg.createdAtMs,
               'attachment': ?attachment,
             });
-            previous[scope] = groupMessageHash(msg);
-            if (mine) ownPrevious[channel.channelId.hex] = previous[scope]!;
           } finally {
             clear.fillRange(0, clear.length, 0);
           }
@@ -443,7 +468,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       }
       texts.sort((a, b) => (a['ts'] as int).compareTo(b['ts'] as int));
       final result = <String, dynamic>{'messages': texts};
-      if (writable.isNotEmpty && texts.length < 32) {
+      if (writable.isNotEmpty && rows.length + own.length < 32) {
         result['write'] = writable.keys.toList();
         result['targets'] = state.members.keys
             .where((id) => id != sealed.recipient.hex)
