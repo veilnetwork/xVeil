@@ -1133,7 +1133,7 @@ class _ConnectionState extends State<Connection> {
           'retrying' =>
             'Нет подтверждённого соединения. Повторяем подключение. Проверьте адрес и ID узла.',
           'badpin' =>
-            'Для подключения нужен полный ID узла из 64 шестнадцатеричных символов.',
+            'Для ручного адреса нужен один ID. Для автопоиска укажите до четырёх ID по 64 шестнадцатеричных символа.',
           _ => 'Проверьте имя сети и адрес WSS.',
         };
       });
@@ -1197,7 +1197,8 @@ class _ConnectionState extends State<Connection> {
         expectedId.toJS,
       ).toDart).toDart;
       result = switch (host) {
-        'badpin' => 'Укажите полный ID узла из 64 шестнадцатеричных символов.',
+        'badpin' =>
+          'Проверьте ID узлов. Каждый ID содержит 64 шестнадцатеричных символа. Для ручного адреса укажите один ID.',
         'verified' when expectedId.isNotEmpty =>
           'Узел подтвердил свой ID и ответил по зашифрованному каналу. Проверка завершена.',
         'silent' =>
@@ -1284,11 +1285,15 @@ class _ConnectionState extends State<Connection> {
                   ),
                   TextField(
                     controller: pin,
+                    maxLines: 4,
+                    minLines: 1,
+                    autocorrect: false,
+                    enableSuggestions: false,
                     enabled: !busy && !running,
                     decoration: const InputDecoration(
                       labelText: 'ID узла',
                       helperText:
-                          'Получите ID у владельца узла. Без него проверяется только доступность.',
+                          'Для автопоиска можно указать до четырёх доверенных ID по одному на строку. Для ручного адреса нужен один ID.',
                       helperMaxLines: 3,
                     ),
                   ),

@@ -126,12 +126,42 @@ export function newest(events, d, pin = "", preferred = "") {
     .slice(0, 16);
 }
 
+// A manual URL always has exactly one expected identity. Never discard an
+// invalid entry to silently turn a pinned login into an unpinned check.
+export function seedPins(value, manual = false) {
+  if (value === "") return [];
+  if (typeof value !== "string" || value.length > 512) return null;
+  const ids = value.trim().toLowerCase().split(/\s+/);
+  if (ids.length > (manual ? 1 : 4) || ids.some(id => !/^[a-f0-9]{64}$/.test(id))) return null;
+  return [...new Set(ids)];
+}
+
+function advertisedPin(e) {
+  const key = e?.tags?.[2]?.[1];
+  return typeof key === "string" && /^[0-9a-f]{64}$/.test(key)
+    ? bytesToHex(blake3(hexToBytes(key))) : "";
+}
+
+// Select independently per trusted signing key. An unrelated node's newer
+// timestamp must never displace a backup or bind its URL to another pin.
+export function trustedSeeds(events, d, pins) {
+  const groups = new Map(pins.map(pin => [pin, []]));
+  for (const e of events) groups.get(advertisedPin(e))?.push(e);
+  const candidates = [];
+  for (const [pin, group] of groups) {
+    const [event] = newest(group, d, pin);
+    if (event) candidates.push({pin, event});
+  }
+  return candidates;
+}
+
 export function query(relay, d, timeout = 4500, signal, preferred = "") {
   if (signal?.aborted) return Promise.resolve({events:[], complete:false});
   // The node ID never enters the relay filter. Search a larger bounded
   // window locally when looking for a specific seed. Only newest() can
   // admit an event after verifying both signatures and the time window.
-  const limit = preferred ? 64 : 16;
+  const wanted = new Set(Array.isArray(preferred) ? preferred : preferred ? [preferred.toLowerCase()] : []);
+  const limit = wanted.size ? 64 : 16;
   return new Promise((resolve) => {
     const list = [];
     const socket = new WebSocket(relay);
@@ -166,9 +196,7 @@ export function query(relay, d, timeout = 4500, signal, preferred = "") {
         if (sub !== id) return;
         if (type === "EVENT") {
           events++;
-          const key = event?.tags?.[2]?.[1];
-          if (events <= 16 || (typeof key === "string" && /^[0-9a-f]{64}$/.test(key) &&
-              bytesToHex(blake3(hexToBytes(key))) === preferred.toLowerCase())) {
+          if (events <= 16 || wanted.has(advertisedPin(event))) {
             list.push(event);
           }
         }

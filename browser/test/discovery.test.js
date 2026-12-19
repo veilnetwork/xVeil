@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { valid, label, query } from "../src/discovery.js";
+import { valid, label, query, seedPins, trustedSeeds } from "../src/discovery.js";
 import { endpoint, nodeVerifier, probe } from "../src/tunnel.js";
 import fixture from "./fixture.json" with { type: "json" };
 import { WebSocketServer } from "ws";
@@ -283,6 +283,8 @@ test("the selected node can follow a full page of unrelated relay events", async
   const now = Math.floor(Date.now()/1000);
   const target = signedEndpoint("chosen", 1, now-1, d);
   const pin = Buffer.from(blake3(Buffer.from(target.tags[2][1],"hex"))).toString("hex");
+  const backup = signedEndpoint("backup", 27, now-2, d, 102);
+  const backupPin = Buffer.from(blake3(Buffer.from(backup.tags[2][1],"hex"))).toString("hex");
   const others = Array.from({length:20}, (_,i)=>signedEndpoint("other"+i,i+2,now,d,i+50));
   const relay = new WebSocketServer({port:0,host:"127.0.0.1"});
   t.after(()=>relay.close());
@@ -291,13 +293,16 @@ test("the selected node can follow a full page of unrelated relay events", async
   relay.on("connection",ws=>ws.on("message",data=>{
     const [,id,request] = JSON.parse(data);
     filter = request;
-    for (const e of [...others,target].slice(0,request.limit)) {
+    for (const e of [...others,target,backup].slice(0,request.limit)) {
       ws.send(JSON.stringify(["EVENT",id,e]));
     }
     ws.send(JSON.stringify(["EOSE",id]));
   }));
   const {events} = await query("ws://127.0.0.1:"+relay.address().port,d,2000,undefined,pin);
   assert.deepEqual(newest(events,d,pin),[target]);
+  const pins=[pin,backupPin];
+  const multi=await query("ws://127.0.0.1:"+relay.address().port,d,2000,undefined,pins);
+  assert.deepEqual(trustedSeeds(multi.events,d,pins).map(c=>c.event),[target,backup]);
   assert.deepEqual(filter,{kinds:[30078],"#d":[d],limit:64});
 });
 
@@ -322,4 +327,22 @@ test("only the requested subscription can confirm empty discovery", async t => {
     },mode);
   }
   assert.deepEqual(await query(url,"unused",100,AbortSignal.abort()),{complete:false,events:[]});
+});
+
+test("trusted seeds keep independent rotation floors, priorities and pins", () => {
+  const d=label("testnet","backups"), now=Math.floor(Date.now()/1000);
+  const a=signedEndpoint("old",1,now-30,d,45);
+  const b=signedEndpoint("second",2,now-60,d,46);
+  const other=signedEndpoint("unlisted",3,now,d,47);
+  const c=signedEndpoint("new",4,now-2,d,45);
+  const pin=e=>Buffer.from(blake3(Buffer.from(e.tags[2][1],"hex"))).toString("hex");
+  const pins=seedPins(pin(a).toUpperCase()+"\n"+pin(b)+" "+pin(a));
+  assert.deepEqual(pins,[pin(a),pin(b)]);
+  assert.equal(seedPins(pins.join(" "),true),null);
+  assert.equal(seedPins(pin(a)+" bad"),null);
+  assert.equal(seedPins(Array(5).fill(pin(a)).join(" ")),null);
+  assert.deepEqual(trustedSeeds([b,a,other,{...c,content:other.content}],d,pins),
+    [{pin:pin(a),event:a},{pin:pin(b),event:b}]);
+  assert.deepEqual(trustedSeeds([c,b,a],d,pins),[{pin:pin(a),event:c},{pin:pin(b),event:b}]);
+  assert.deepEqual(trustedSeeds([a,b],d,pins),[{pin:pin(b),event:b}]);
 });

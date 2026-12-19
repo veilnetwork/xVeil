@@ -10,7 +10,7 @@ import { webCalls } from "./web-calls.js";
 import { contactId } from "./invite.js";
 import { commitAll, journal, recentPeers } from "./journal.js";
 import { conversation } from "./chat.js";
-import { label, newest, query } from "./discovery.js";
+import { label, newest, query, seedPins, trustedSeeds } from "./discovery.js";
 
 const relays = [
   "wss://relay.damus.io",
@@ -1001,7 +1001,9 @@ async function open(url, pin, session, progress) {
 }
 
 async function connect(name, key, manual, pin = "", session) {
-  if (pin && !/^[0-9a-f]{64}$/i.test(pin)) return "badpin";
+  const pins = seedPins(pin, !!manual);
+  if (!pins) return "badpin";
+  pin = pins[0] ?? "";
   // Report the furthest stage reached by any candidate. An upgraded tunnel
   // with no incoming frames says nothing about the identity of the node.
   const progress = {opened:false, received:false};
@@ -1030,6 +1032,30 @@ async function connect(name, key, manual, pin = "", session) {
     d = label(name, key);
   } catch {
     return "invalid";
+  }
+  if (pins.length > 1) {
+    // Resolve once, without sending the trusted IDs to any Nostr relay.
+    // Keep at most one authenticated session in flight. A linked device must
+    // never try another node to override an explicit revocation.
+    const cacheKey = "veil." + d + "." + pins.join(".");
+    const replies = await Promise.allSettled([...relays, ...fallbackRelays].map(r =>
+      query(r, d, 4500, session?.signal, pins)));
+    if (session?.signal.aborted) return "offline";
+    const records = replies.flatMap(r => r.value?.events ?? []);
+    const candidates = trustedSeeds([...records, ...(workerCache.get(cacheKey) ?? [])], d, pins);
+    if (session) workerCache.set(cacheKey, candidates.map(c => c.event));
+    if (!candidates.length) return replies.some(r => r.value?.complete) ? "empty" : "relays";
+    for (const candidate of candidates) {
+      if (session?.signal.aborted || session?.linkRejected) break;
+      // Previous timeouts may have consumed the remaining lifetime, or a
+      // concurrent check may already have seen a replacement for this node.
+      if (!newest([candidate.event], d, candidate.pin).length) continue;
+      if (await open(candidate.event.content, candidate.pin, session, progress)) return "verified";
+    }
+    // A bad handshake on one route cannot disable retries on the others.
+    // Only an authenticated link rejection is terminal across all pins.
+    if (session && !session.linkRejected) session.rejected = false;
+    return failure();
   }
   const required = session?.credential ? pin : "";
   if (session?.credential && !required) return "badpin";
@@ -1240,7 +1266,7 @@ globalThis.profileCheck = (create, password, onProgress, hybrid = false) =>
 // replacement, manual logout, pagehide or expiration of its delegation.
 globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) => {
   globalThis.stopVeil();
-  if (!/^[a-f0-9]{64}$/i.test(pin)) return notify("badpin");
+  if (!seedPins(pin, !!address)?.length) return notify("badpin");
   if (!address && !name) return notify("address");
   const controller = current = new AbortController();
   controller.onHide = () => notify("closed");

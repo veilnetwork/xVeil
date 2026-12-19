@@ -1,6 +1,7 @@
 import { testMedia } from "./media.js";
 import { nativeMedia } from "./native-rtc.js";
 import { testCalls } from "./rtc.js";
+import { blake3 } from "@noble/hashes/blake3.js";
 import { signedEndpoint } from "./rotation.js";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -15,6 +16,11 @@ import fixture from "./fixture.json" with { type: "json" };
 import assert from "node:assert/strict";
 import WebSocket, { WebSocketServer } from "ws";
 
+const firstSeed = process.env.VEIL_CLI_TEST && process.env.VEIL_ROTATION
+  ? signedEndpoint("silent", 72, Math.floor(Date.now()/1000),
+      JSON.parse(process.env.VEIL_ROTATION)[0].tags[0][1], 97) : null;
+const firstPin = firstSeed &&
+  Buffer.from(blake3(Buffer.from(firstSeed.tags[2][1],"hex"))).toString("hex");
 const dir = mkdtempSync(tmpdir() + "/veil-test-");
 const browser = await chromium.launch({ channel: "chrome", headless: true, args:(process.env.VEIL_CLI_TEST || process.env.PAIR_TARGET) ? ["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--mute-audio"] : [] });
 let server, site;
@@ -113,11 +119,13 @@ try {
         // reach the same live peer, so a stale cache would appear to work.
         file = `
           const realSocket = self.WebSocket;
+          const firstSeed = ${JSON.stringify(firstSeed)};
           const [oldSeed,newSeed] = ${JSON.stringify(records)};
           // Exercise two transient failures before the stock client's cold login.
           let queries = ${process.env.VEIL_CLI_TEST ? -2 : 0};
           self.WebSocket = class extends realSocket {
             constructor(url) {
+              if (firstSeed && url === firstSeed.content) return new realSocket("wss://${host}/ws","silent");
               if (!newSeed && url === oldSeed.content) return new realSocket("wss://${host}/ws");
               if (url === oldSeed.content || url === newSeed?.content)
                 return new realSocket("wss://${host}/ws", url===oldSeed.content ? "old" : "new");
@@ -134,6 +142,7 @@ try {
                   if (queries < 0) return this.onclose?.();
                   const entries = queries===0 || (primary && newSeed && queries===1) ? []
                     : !primary && queries===2 ? [newSeed] : [oldSeed];
+                  if (firstSeed && entries.length) entries.push(firstSeed);
                   for (const e of entries) this.onmessage({data:JSON.stringify(["EVENT",id,e])});
                   this.onmessage({data:JSON.stringify(["EOSE",id])});
                 }
@@ -185,6 +194,13 @@ try {
   if (process.env.VEIL_NATIVE_TEST) {
     wss.on("connection", (ws) => {
       if (ws.protocol) seedAttempts.push(ws.protocol);
+      if (ws.protocol==="silent") {
+        // First stall, then echo an invalid response, then close outright.
+        // Every attempt must fall through to the other pinned identity.
+        if (seedAttempts.length===3) ws.on("message", data=>ws.send(data));
+        else if (seedAttempts.length>1) ws.close();
+        return;
+      }
       if (tunnelFault) {
         const mode = tunnelFault;
         ws.on("message", data => {
@@ -1633,7 +1649,7 @@ try {
     assert.notEqual(otherId,id);
     async function waitFor(client, event) {
       try {
-        await client.waitForFunction(e => globalThis.dialog.includes(e), event, {timeout:12000});
+        await client.waitForFunction(e => globalThis.dialog.includes(e), event, {timeout:firstPin && event==="online" ? 22000 : 12000});
       } catch {
         throw Error("Expected "+event+"; got "+await client.evaluate(()=>globalThis.dialog.map(s=>s.split(":")[0])));
       }
@@ -1662,7 +1678,7 @@ try {
             globalThis.dialog.push(s);
             if(!resume && s==="online") globalThis.publishVeil();
           },"testnet","",id=>globalThis.ownIdentity=id);
-        },[host,pin,password,resume,discover]);
+        },[host,discover && firstPin ? firstPin+"\n"+pin : pin,password,resume,discover]);
         await waitFor(client,resume?"online":"published");
         if (discover && process.env.VEIL_CLI_TEST) {
           assert.deepEqual(await client.evaluate(()=>globalThis.dialog.slice(0,3)),
@@ -1752,7 +1768,7 @@ try {
         console.log("Verified browser-owned shared note and viewer collections",resume?"after login":"on creation");
       }
       if (resume && process.env.VEIL_CLI_TEST) {
-        if (process.env.VEIL_ROTATION) assert.deepEqual(seedAttempts,["old"]);
+        if (process.env.VEIL_ROTATION) assert.deepEqual(seedAttempts,["silent","old"]);
         for (const client of [page,other]) {
           assert.equal(await client.evaluate(()=>globalThis.dialog.includes("published")),false);
         }
@@ -1770,8 +1786,8 @@ try {
           assert.equal(await other.evaluate(()=>globalThis.dialog.includes("published")),false);
         }
         if (process.env.VEIL_ROTATION) {
-          assert.deepEqual(seedAttempts,["old","new","new"]);
-          console.log("Authenticated worker used fallback discovery, switched to the newer signed tunnel and rejected stale replay");
+          assert.deepEqual(seedAttempts,["silent","old","silent","new","silent","new"]);
+          console.log("Authenticated worker recovered from a silent, echoing and closed first seed, switched to the second seed’s newer signed tunnel and rejected stale replay");
         }
       }
       for(const [client,target,text] of [[page,otherId,"Первое"],[other,id,"Второе"]]){
