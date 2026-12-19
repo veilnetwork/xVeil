@@ -21,6 +21,7 @@ import '../../lib/domain/group.dart';
 import '../../lib/domain/device_sync.dart';
 import '../../lib/domain/group_epoch.dart';
 import '../../lib/domain/group_message.dart';
+import '../../lib/domain/group_reaction.dart';
 import '../../lib/domain/group_payload.dart';
 import '../../lib/domain/space_channel.dart';
 import '../../lib/domain/space_moderation.dart';
@@ -313,6 +314,26 @@ Future<void> main(List<String> args) async {
     ),
   ]);
 
+  final reactions = <Map<String, dynamic>>[];
+  if (extraOp == 'reactions') {
+    for (final emoji in ['👍', '🔥', '']) {
+      final seq = reactions.length;
+      final ts = createdAtMs + 2000 + seq;
+      final payload = await encryptGroupReactionPayload(
+        groupId: gid, membershipEpoch: 1, author: author, seq: seq,
+        createdAtMs: ts, epochKey: key, reactionVersion: 4,
+        clearText: GroupReactionCleartext(
+          target: '${author.hex}:0', emoji: emoji, schemaVersion: 2,
+        ).encode(),
+      );
+      GroupReaction row(Uint8List signature) => GroupReaction(
+        groupId: gid, author: author, seq: seq, target: '', emoji: '',
+        createdAtMs: ts, signature: signature, authorPubKey: pub, version: 4,
+        membershipEpoch: 1, encryptedPayload: payload,
+      );
+      reactions.add(row(await sigOf(row(Uint8List(0)).canonicalBytes())).toJson());
+    }
+  }
   if (extraOp == 'moderated') {
     await push(ControlOp.moderate, target: me, action: SpaceModerationAction(
       kind: SpaceModerationKind.deleteMessage,
@@ -342,6 +363,7 @@ Future<void> main(List<String> args) async {
   stdout.writeln(
     jsonEncode({
       'g': messageRows,
+      if (reactions.isNotEmpty) 'r': reactions,
       'm': manifest.toJson(),
       'c': [for (final e in before) e.toJson()],
       if (extraOp == 'withRemoval') 'removed': [for (final e in entries) e.toJson()],

@@ -2,8 +2,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil_browser/communities.dart';
 import 'package:xveil_browser/editor_dialogs.dart';
+import 'package:xveil_browser/reaction_value.dart';
 
 void main() {
+  test('one emoji can include modifiers, flags or joined characters', () {
+    for (final emoji in ['🧑🏽‍💻', '🇦🇲', '❤️', '1️⃣']) {
+      expect(validReactionEmoji(emoji), isTrue);
+    }
+    for (final text in ['', 'hi', '👍👍', '👍\u202e', '🔥\n']) {
+      expect(validReactionEmoji(text), isFalse);
+    }
+  });
   const comment = {'id': 'reply', 'revision': 1};
   const post = {
     'id': 'post',
@@ -167,6 +176,10 @@ void main() {
                           ],
                         'title': '',
                         'body': 'Запись $n',
+                        if (n == 2)
+                          'reactions': [
+                            {'emoji': '🔥', 'count': 2, 'mine': true},
+                          ],
                         'ts': n,
                         'edited': n == 2,
                         'author': '0123456789abcdef',
@@ -185,6 +198,8 @@ void main() {
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
     }
+    expect(find.text('🔥 · 2'), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('Ваша реакция')), findsOneWidget);
     expect(find.text('Группа 2 · 0123456789abc · изменено'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('Запись 2')).dy,
@@ -259,6 +274,10 @@ void main() {
                             'id': 'a$n',
                             'title': '',
                             'body': 'Запись $n',
+                            if (n == 2)
+                              'reactions': [
+                                {'emoji': '🔥', 'count': 2, 'mine': true},
+                              ],
                             'media': [],
                             'ts': n,
                             'author': 'author$n',
@@ -301,24 +320,35 @@ void main() {
     final two = '12345678${'b' * 56}';
     final space = <String, dynamic>{
       'name': 'Друзья',
+      'react': true,
       'desc': 'Пример',
       'gid': 'group',
       'channels': [
         for (final id in [one, two]) {'name': 'чат', 'id': id},
       ],
       'messages': [
-        {'channel': one, 'body': 'первый', 'owner': true},
+        {
+          'channel': one,
+          'body': 'первый',
+          'owner': true,
+          'reactions': [
+            {'emoji': '👍', 'count': 1, 'mine': false},
+          ],
+        },
         {'channel': two, 'body': 'второй', 'mine': true},
       ],
       'write': [two],
     };
     String? selected;
+    String? reaction;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
             child: Communities(
               spaces: [space],
+              onReaction: (_, kind, item, emoji, previous) =>
+                  reaction = "$kind:${item['channel']}:$emoji:$previous",
               onReply: (_, channel) => selected = channel['id'],
             ),
           ),
@@ -335,6 +365,13 @@ void main() {
     await tap('Друзья');
     await tap('#чат · 12345678a');
     expect(find.text('первый'), findsOneWidget);
+    expect(find.text('👍 · 1'), findsOneWidget);
+    final picker = find.byTooltip('Реакция');
+    await tester.ensureVisible(picker);
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    await tap('🔥');
+    expect(reaction, 'message:$one:🔥:null');
     expect(find.text('второй'), findsNothing);
     expect(find.byIcon(Icons.reply), findsNothing);
     await tap('#чат · 12345678a');

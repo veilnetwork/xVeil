@@ -420,3 +420,21 @@ fn authenticated_detach_and_rekey_retire_the_session_without_revoking_the_link()
         }
     }
 }
+
+#[test]
+fn reaction_signer_accepts_only_canonical_encrypted_rows_for_own_identity() {
+    let identity = [7; 32];
+    let author = "07".repeat(32);
+    let id = "11".repeat(32);
+    let row = format!(
+        r#"{{"v":4,"gid":"{id}","author":"{author}","seq":0,"epoch":1,"enc":{{"v":1,"nonce":"AAAAAAAAAAAAAAAA","ct":"AQ==","mac":"AAAAAAAAAAAAAAAAAAAAAA=="}},"ts":1}}"#
+    );
+    let allowed = |text: &str| reaction_shape(text.as_bytes(), &identity).is_some();
+    assert!(allowed(&row));
+    assert!(!allowed(&row.replace(&author, &id)));
+    assert!(!allowed(&row.replace("AQ==", "")));
+    assert!(!allowed(&row.replace("epoch\":1", "epoch\":0")));
+    assert!(!allowed(&row.replace("v\":4", "v\":2")));
+    assert!(!allowed(&row.replace("seq\":0", "seq\":5,\"seq\":0")));
+    assert!(!allowed(&row.replace("seq\":0", "seq\":0,\"op\":\"ban\"")));
+}

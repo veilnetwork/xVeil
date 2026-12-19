@@ -160,6 +160,23 @@ test("linked channel writers keep independent chains across concurrent rows, rep
     }
   }
   assert.equal(signatures,0);
+  const react={reaction:true,kind:"message",target:initial.messages[0].id,
+    audience:initial.audience,emoji:"🧑🏽‍💻",previous:null};
+  const reactor={...a,signReaction:bytes=>{signatures++;return a.sign(bytes);}};
+  for (const invalid of [{target:"missing"},{kind:"spacePost"},{emoji:""},
+        {previous:"👍"},{audience:"invalid"},{emoji:"unknown"}]) {
+    assert.equal(await view(b,reactor,{...react,...invalid}),undefined);
+  }
+  assert.equal(signatures,0);
+  const added=await view(b,reactor,react);
+  assert.ok(added?.reactionRow,globalThis.xveilReadRefusal());
+  const withReaction={...b,r:[added.reactionRow]};
+  assert.deepEqual((await view(withReaction)).messages[0].reactions,[{emoji:"🧑🏽‍💻",count:1,mine:true}]);
+  assert.equal(await view(withReaction,reactor,react),undefined);
+  assert.equal(signatures,1);
+  const removed=await view(withReaction,reactor,{...react,previous:"🧑🏽‍💻",emoji:""});
+  assert.equal(removed.reactionRow.seq,1);
+  assert.equal((await view({...b,r:[removed.reactionRow,added.reactionRow]})).messages[0].reactions,undefined);
   const local=(await view(b,a,draft("browser"))).row;
   const sibling=(await view(b,other,draft("phone"))).row;
   assert.equal(local.seq,0);
@@ -179,7 +196,7 @@ test("linked channel writers keep independent chains across concurrent rows, rep
   const {conversation}=await import("../src/chat.js");
   const notices=[];
   const dialog=saved=>conversation(b.m.owner,()=>true,e=>notices.push(e),saved,{},b.me,authorize,open,{
-    ...a,canWrite:false,canWriteChannel:true,document:()=>new Uint8Array([9]),
+    ...a,signReaction:a.sign,canWrite:false,canWriteChannel:true,document:()=>new Uint8Array([9]),
   });
   const chat=dialog({accepted:true,roots:[{m:b.m,c:b.c,g:combined.g,ke:[b.ke],own:[local]}]});
   await chat.present();
@@ -189,10 +206,20 @@ test("linked channel writers keep independent chains across concurrent rows, rep
   const parts=reply[0].packets.map(bytes=>JSON.parse(new TextDecoder().decode(bytes)));
   assert.ok(parts.every(frame=>frame.t===25 && JSON.parse(frame.b).a===1));
   assert.equal(new Set(parts.map(frame=>JSON.parse(frame.b).tid)).size,1);
+  const delivery=await chat.react(JSON.stringify({...react,gid:b.m.gid}));
+  assert.deepEqual(delivery.map(d=>d.id),[b.m.owner]);
+  const {snapshots}=await import("../src/spaces.js");
+  const receive=snapshots(b.m.owner);
+  const reaction=delivery[0].packets.map(bytes=>receive(JSON.parse(new TextDecoder().decode(bytes)))).at(-1);
+  assert.equal(reaction.r.length,1);
+  assert.equal(reaction.r[0].author,b.me);
+  assert.equal(reaction.r[0].emoji,undefined);
+  assert.ok(reaction.r[0].enc.ct);
   const reopened=dialog(JSON.parse(chat.snapshot()));
   await reopened.present();
   const latest=JSON.parse(notices.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
   assert.deepEqual(latest[0].messages.filter(m=>m.mine).map(m=>m.body).sort(),["after login","browser","phone"]);
+  assert.deepEqual(latest[0].messages.find(m=>m.id===react.target).reactions,[{emoji:"🧑🏽‍💻",count:1,mine:true}]);
   const fork=(await view(b,other,draft("fork"))).row;
   assert.equal(extendChannel(combined,{...delta,g:[fork]}),undefined);
 });
@@ -237,4 +264,49 @@ test("full channel receipt covers verified rows on first delivery and replay onl
   const echo=await send({...full,pc:[],pr:[],docs:{[b.me]:"Kg=="}});
   assert.deepEqual(receipts,[id,id,echo.id]);
   assert.equal(JSON.parse(chat.snapshot()).roots[0].docs?.[b.me],undefined);
+});
+
+test("encrypted reactions survive replay and reopen, reject forgery and fold removals",async()=>{
+  const {groupFrames}=await import("../src/spaces.js");
+  const {conversation}=await import("../src/chat.js");
+  const b=mint("reactions");
+  const owner=Buffer.from(b.m.gpk,"base64"), receipts=[], notices=[];
+  function make(saved={accepted:true}) {
+    return conversation(b.m.owner,(_,bytes)=>{
+      const ack=JSON.parse(new TextDecoder().decode(bytes));
+      assert.equal(ack.t,5);
+      receipts.push(ack.i);
+      return true;
+    },event=>notices.push(event),saved,{},b.me,(id,pk)=>id===b.m.owner && owner.equals(pk),
+    ()=>new Uint8Array(Buffer.from(b.open,"base64")),{pk:new Uint8Array(32)});
+  }
+  let chat=make();
+  async function send(rows,full=false){
+    const bundle=full?{m:b.m,g:b.g,c:b.c,ke:[b.ke],r:rows}:{m:b.m,g:[],c:[],r:rows};
+    for (const frame of groupFrames(bundle,b.me,false,true))
+      await chat.receive(Buffer.from(JSON.stringify(frame)));
+  }
+  function visible(){
+    const view=JSON.parse(notices.findLast(e=>e.startsWith("chat:spaces:")).slice(12))[0];
+    return view.messages[0].reactions;
+  }
+  await send([b.r[0]],true);
+  assert.deepEqual(visible(),[{emoji:"👍",count:1,mine:false}]);
+  assert.equal(receipts.length,1);
+  await send([{...b.r[1],sig:b.r[2].sig}]);
+  assert.equal(receipts.length,1);
+  await send([b.r[1]]);
+  assert.equal(receipts.length,2);
+  assert.equal(visible()[0].emoji,"🔥");
+  await send([b.r[2]]);
+  assert.equal(receipts.length,3);
+  assert.equal(visible(),undefined);
+  const saved=JSON.parse(chat.snapshot());
+  assert.deepEqual(saved.roots[0].r,b.r);
+  chat=make(saved);
+  notices.length=0;
+  await chat.present();
+  await send([b.r[0]],true);
+  assert.equal(visible(),undefined);
+  assert.equal(receipts.length,4);
 });

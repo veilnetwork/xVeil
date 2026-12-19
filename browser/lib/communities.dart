@@ -1,6 +1,7 @@
 import 'dart:js_interop';
 
 import 'package:flutter/material.dart';
+import 'reaction_picker.dart';
 
 /// Save bytes the page already holds. The shared saver forces
 /// `application/octet-stream` and sanitises the name, so a peer cannot name a
@@ -78,11 +79,14 @@ class Communities extends StatelessWidget {
     required this.spaces,
     required this.onReply,
     this.onPublish,
+    this.onReaction,
     this.onEdit,
     this.onDelete,
     this.onComment,
     this.onCommentAction,
   });
+  final void Function(Map<String, dynamic>, String, Map, String, String?)?
+  onReaction;
   final void Function(Map<String, dynamic>)? onPublish;
   final void Function(Map<String, dynamic>, Map)? onEdit;
   final void Function(Map<String, dynamic>, Map)? onDelete;
@@ -163,6 +167,7 @@ class Communities extends StatelessWidget {
                       if (post['body'] != '') SelectableText(post['body']),
                       for (final media in post['media'])
                         _attachment(media, context, space['gid']),
+                      _reactions(space, post, 'spacePost'),
                       if ((post['comments'] as List?)?.isNotEmpty == true)
                         ExpansionTile(
                           tilePadding: EdgeInsets.zero,
@@ -291,6 +296,50 @@ class Communities extends StatelessWidget {
     );
   }
 
+  Widget _reactions(Map<String, dynamic> space, Map item, String kind) {
+    final rows = item['reactions'] as List? ?? const [];
+    final mine =
+        rows.where((r) => r['mine'] == true).firstOrNull?['emoji'] as String?;
+    final enabled = onReaction != null && space['react'] == true;
+    if (!enabled && rows.isEmpty) return const SizedBox.shrink();
+    return Wrap(
+      spacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (final reaction in rows)
+          Chip(
+            visualDensity: VisualDensity.compact,
+            avatar: reaction['mine'] == true
+                ? const Icon(
+                    Icons.check,
+                    size: 16,
+                    semanticLabel: 'Ваша реакция',
+                  )
+                : null,
+            label: Text(
+              "${reaction['emoji']} · ${reaction['count']}",
+              style: const TextStyle(fontFamilyFallback: ['NotoEmoji']),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        if (enabled)
+          Builder(
+            builder: (context) => IconButton(
+              tooltip: 'Реакция',
+              icon: const Icon(Icons.add_reaction_outlined, size: 20),
+              onPressed: () async {
+                final emoji = await pickReaction(context, mine ?? '');
+                if (context.mounted && emoji != null) {
+                  onReaction!(space, kind, item, emoji, mine);
+                }
+              },
+            ),
+          ),
+      ],
+    );
+  }
+
   /// An inline attachment: its bytes came with the row, so no media path is
   /// needed. Offered as a download only — never rendered inline as an image or
   /// HTML, because the type is the peer's claim.
@@ -365,6 +414,7 @@ class Communities extends StatelessWidget {
               children: [
                 if ((msg['body'] as String).isNotEmpty)
                   SelectableText(msg['body']),
+                _reactions(space, msg, 'message'),
                 // An inline attachment carries its own bytes, so it can be saved
                 // without a media path. Only an allow-list of types is offered as
                 // a link: a peer must not be able to name a type the browser would

@@ -696,8 +696,8 @@ try {
     await page.waitForFunction(()=>{
       const views=globalThis.events.filter(e=>e.startsWith("chat:spaces:"))
         .map(e=>JSON.parse(e.slice(12)).find(s=>s.name==="Тест №2")).filter(Boolean);
-      return views.some(v=>v.posts?.[0]?.body==="Публикация") &&
-        views.some(v=>v.posts?.[0]?.edited && v.posts[0].body==="Исправлено") &&
+      return views.some(v=>v.posts?.[0]?.body==="Публикация" && v.posts[0].reactions?.[0]?.emoji==="👍") &&
+        views.some(v=>v.posts?.[0]?.edited && v.posts[0].body==="Исправлено" && v.posts[0].reactions?.[0]?.emoji==="👍") &&
         views.at(-1)?.posts?.length===0;
     },null,{timeout:36000});
     console.log("Verified publication, edit and permanent removal");
@@ -708,12 +708,14 @@ try {
     console.log("Verified native compact and chunked channel deltas");
     const moderated = () => page.waitForFunction(()=>globalThis.events.some(e=>
       e.startsWith("chat:spaces:") && JSON.parse(e.slice(12)).some(s=>s.name==="Тест №2" &&
+        s.messages.some(m=>m.body==="Отдельное сообщение" && m.reactions?.[0]?.emoji==="🔥" &&
+          m.reactions[0].count===1 && !m.reactions[0].mine) &&
         s.messages.length===6 && s.posts?.length===0 && s.messages.some(m=>m.mine && m.body==="Ещё один") &&
         !s.messages.some(m=>m.body==="Ответ из Chrome"))),null,{timeout:16000});
     await moderated();
     await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
     await moderated();
-    console.log("Owner moderation survived reopen and kept the next reply");
+    console.log("Owner moderation and encrypted channel reaction survived reopen and kept the next reply");
     const memberUpdate=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.length===5 &&
         s.messages.some(m=>!m.owner && !m.mine && m.body==="Обновление участника"))),null,{timeout:16000});
@@ -737,11 +739,26 @@ try {
     }
     console.log("Verified browser publication chain across reopen");
     const originals=await publicationSpace();
+    assert.equal(originals.react,true);
+    const reacted=originals.messages.find(m=>m.body==="Отдельное сообщение");
+    async function react(kind,target,emoji,previous=null){
+      await send("groupReaction",JSON.stringify({kind,target,emoji,previous,
+        gid:originals.gid,audience:originals.audience}));
+      await page.waitForFunction(([kind,target,emoji])=>{
+        const space=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №2");
+        const item=space[kind==="message"?"messages":"posts"].find(row=>row.id===target);
+        return (item.reactions?.find(r=>r.mine)?.emoji??"")===emoji;
+      },[kind,target,emoji],{timeout:10000});
+    }
+    await react("message",reacted.id,"👍");
+    await react("message",reacted.id,"","👍");
+    await react("spacePost",id+":0","❤️");
+    console.log("Verified browser channel reaction, removal and separate publication reaction");
     const edit={gid:originals.gid,audience:originals.audience,operation:"edit",target:id+":0",revision:0,title:"Новый заголовок",body:"Новый текст"};
     const remove={gid:originals.gid,audience:originals.audience,operation:"delete",target:id+":1",revision:1,title:"",body:""};
     const revised=count=>page.waitForFunction(count=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(s=>s.name==="Тест №2" && s.posts?.length===count &&
-        s.posts.some(p=>p.revision===2 && p.edited && p.body==="Новый текст"))),count,{timeout:16000});
+        s.posts.some(p=>p.revision===2 && p.edited && p.body==="Новый текст" && p.reactions?.some(r=>r.mine && r.emoji==="❤️")))),count,{timeout:16000});
     const refused=async draft=>{
       await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
       await send("post",JSON.stringify(draft));

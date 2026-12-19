@@ -38,6 +38,36 @@ use veil_types::{NodeRole, SignatureAlgorithm};
 use wasm_bindgen::prelude::*;
 use zeroize::Zeroizing;
 
+// Rebuild the native v4 encrypted reaction exactly, including field order.
+// Reject unknown, duplicate or unencrypted fields before device signing.
+fn reaction_shape(data: &[u8], identity: &[u8; 32]) -> Option<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    if data.len() > 1024 {
+        return None;
+    }
+    let row: serde_json::Value = serde_json::from_slice(data).ok()?;
+    let gid = blake3::Hash::from_hex(row["gid"].as_str()?).ok()?.to_hex();
+    let author = blake3::Hash::from(*identity).to_hex();
+    let seq = row["seq"].as_u64()?;
+    let epoch = row["epoch"].as_u64()?;
+    let ts = row["ts"].as_u64()?;
+    let enc = &row["enc"];
+    let nonce = enc["nonce"].as_str()?;
+    let ct = enc["ct"].as_str()?;
+    let mac = enc["mac"].as_str()?;
+    if epoch == 0 || seq > 9_007_199_254_740_991 || ts == 0
+        || STANDARD.decode(nonce).ok()?.len() != 12
+        || STANDARD.decode(mac).ok()?.len() != 16
+        || !(1..=512).contains(&STANDARD.decode(ct).ok()?.len())
+    {
+        return None;
+    }
+    let canonical = format!(
+        r#"{{"v":4,"gid":"{gid}","author":"{author}","seq":{seq},"epoch":{epoch},"enc":{{"v":1,"nonce":"{nonce}","ct":"{ct}","mac":"{mac}"}},"ts":{ts}}}"#
+    );
+    (canonical.as_bytes() == data).then_some(())
+}
+
 fn publication_shape(data: &[u8], identity: &[u8; 32]) -> Option<()> {
     let author = blake3::Hash::from(*identity).to_hex();
     let text = std::str::from_utf8(data).ok()?;
@@ -655,6 +685,15 @@ impl Probe {
         {
             return None;
         }
+        Some(self.signer.sign(data).to_bytes().to_vec())
+    }
+
+    pub fn sign_group_reaction(&self, data: &[u8], now: u64) -> Option<Vec<u8>> {
+        if !self.direct_ready(now) {
+            return None;
+        }
+        let doc = self.group_document_inner(now)?;
+        reaction_shape(data, &doc.node_id)?;
         Some(self.signer.sign(data).to_bytes().to_vec())
     }
 

@@ -7,9 +7,12 @@ import 'package:crypto/crypto.dart' as digest;
 import 'package:cryptography/cryptography.dart';
 import 'package:cryptography/dart.dart';
 import 'device_roster.dart';
+import 'package:xveil_browser/reaction_value.dart';
 
 // ignore: avoid_relative_lib_imports
 import '../../lib/domain/group_message.dart';
+// ignore: avoid_relative_lib_imports
+import '../../lib/domain/group_reaction.dart';
 // ignore: avoid_relative_lib_imports
 import '../../lib/domain/group_payload.dart';
 // ignore: avoid_relative_lib_imports
@@ -45,6 +48,7 @@ import '../../lib/domain/cloud_collection_crdt.dart';
 
 part 'cloud.dart';
 part 'feed.dart';
+part 'reactions.dart';
 
 @JS('xveilFold')
 external set fold(JSFunction value);
@@ -470,6 +474,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             }
 
             texts.add({
+              'id': msg.ref,
               'channel': channel!.channelId.hex,
               // The row's membership epoch. A scoped content request must name the
               // epoch the reference was published under, and the caller cannot guess
@@ -515,6 +520,28 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           post['comments'] = _discussion(comments[post['id']] ?? [],sealed.recipient,bundle['pk']);
         }
         result['posts'] = posts;
+      }
+      if (bundle['r'] != null) {
+        await _readReactions(bundle['r'] as List, manifest, state, key.key,
+            sealed.recipient, bundle['pk'], epochRow.createdAtMs, texts,
+            result['posts'] ?? <Map<String, dynamic>>[]);
+      }
+      final reacting = bundle['draft']?['reaction'] == true;
+      if (state.lifecycleTransitionHash == null &&
+          state.members.length >= 2 && state.members.length <= 9 &&
+          (bundle['r']?.length ?? 0) < 128 &&
+          acl.allows(sealed.recipient, SpacePermission.publishMessages,
+              atMs: DateTime.now().millisecondsSinceEpoch)) {
+        result['react'] = true;
+        result['targets'] = state.members.keys
+            .where((id) => id != sealed.recipient.hex).toList();
+        if (reacting) {
+          result['reactionRow'] = await _react(bundle['draft'], bundle, result,
+              manifest, state, key.key, sealed.recipient, epochRow.createdAtMs);
+          return jsonEncode(result).toJS;
+        }
+      } else if (reacting) {
+        return ''.toJS;
       }
       if (entries.length < 64 && (bundle['p']?.length ?? 0) < 32 &&
           state.members.length >= 2 && state.members.length <= 9 &&

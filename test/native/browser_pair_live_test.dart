@@ -1247,11 +1247,20 @@ void main() {
         broadcast: false,
       );
       expect(publication, isNotNull);
+      expect(
+        await groups.reactToSpacePost(
+          replyId,
+          publication!.postId,
+          '👍',
+          broadcast: false,
+        ),
+        isTrue,
+      );
       final originalPost = await sendFeed(1);
       expect(
         await groups.editSpacePost(
           replyId,
-          publication!.postId,
+          publication.postId,
           title: '',
           body: 'Исправлено',
           broadcast: false,
@@ -1306,6 +1315,21 @@ void main() {
         expect(await pendingDelta(jsonEncode(forged)), isTrue);
       }
       final channelId = defaultSpaceChannelId(replyId);
+      final reacted = (await groups.messagesOf(replyId, channelId: channelId))
+          .singleWhere((m) => m.body == 'Отдельное сообщение');
+      final beforeReaction = deltas.length;
+      expect(await groups.react(replyId, reacted.ref, '🔥'), isTrue);
+      await until(
+        'native reaction delta',
+        () async => deltas.length > beforeReaction,
+      );
+      final reactionWire = deltas.last;
+      expect(jsonDecode(reactionWire)['r'], hasLength(1));
+      await messaging.sendGroupSnapshot(peer, replyId.hex, reactionWire);
+      await until(
+        'encrypted channel reaction acknowledged',
+        () async => !await pendingDelta(reactionWire),
+      );
       final deletion = await groups.moderateSpace(
         replyId,
         kind: SpaceModerationKind.deleteMessage,
@@ -1354,6 +1378,18 @@ void main() {
             posts.single.effective.body == 'Новый текст';
       });
       final discussionId = '${peer.hex}:0';
+      await until('browser channel and post reactions', () async {
+        final bundle = (await groups.load(replyId))!;
+        expect(bundle.publicReactions, isEmpty);
+        final reactions = bundle.reactions.where((r) => r.author == peer);
+        final messages = await groups.reactionsOf(replyId);
+        final posts = await groups.spacePostReactionsOf(replyId);
+        return reactions.length == 3 &&
+            reactions.every((r) => r.isMembershipEncrypted) &&
+            messages[reacted.ref]?['👍'] == null &&
+            messages[reacted.ref]?['🔥']?.length == 1 &&
+            posts[discussionId]?['❤️']?.single == peer;
+      });
       await until('encrypted browser comments', () async {
         final comments = await groups.spacePostCommentsOf(
           replyId,

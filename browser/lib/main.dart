@@ -1,3 +1,4 @@
+import 'reaction_picker.dart';
 import 'editor_dialogs.dart';
 import 'dart:convert';
 import 'profile.dart';
@@ -1472,6 +1473,25 @@ class _ConnectionState extends State<Connection> {
                         Communities(
                           spaces: spaces,
                           onReply: replyToChannel,
+                          onReaction: (space, kind, item, emoji, previous) {
+                            final peer = selected;
+                            if (peer == null || chat != 'ready' ||
+                                !spaces.contains(space)) {
+                              return;
+                            }
+                            sendVeil(
+                              peer.toJS,
+                              'groupReaction'.toJS,
+                              jsonEncode({
+                                'gid': space['gid'],
+                                'audience': space['audience'],
+                                'kind': kind,
+                                'target': item['id'],
+                                'emoji': emoji,
+                                'previous': previous,
+                              }).toJS,
+                            );
+                          },
                           onCommentAction: (space, entry, item, action) {
                             if (action == 'delete') {
                               deletePublication(space, item, discussion: entry);
@@ -1588,66 +1608,10 @@ class _Bubble extends StatelessWidget {
   final void Function(String, String) onAction;
   final Map<String, dynamic> line;
 
-  static const emojiStyle = TextStyle(fontFamily: 'NotoEmoji', fontSize: 20);
 
   Future<void> reactions(BuildContext context) async {
     final current = line['ownEmoji'] as String? ?? '';
-    final emoji = await showModalBottomSheet<String>(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      builder: (context) => SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          20,
-          20,
-          20 + MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Wrap(
-                children: [
-                  for (final value in [
-                    '👍',
-                    '❤️',
-                    '😂',
-                    '🔥',
-                    '👏',
-                    '😢',
-                    '😮',
-                    '👎',
-                  ])
-                    IconButton(
-                      isSelected: current == value,
-                      onPressed: () =>
-                          Navigator.pop(context, current == value ? '' : value),
-                      icon: Text(value, style: emojiStyle),
-                    ),
-                ],
-              ),
-              TextField(
-                style: const TextStyle(fontFamilyFallback: ['NotoEmoji']),
-                maxLength: 1,
-                decoration: const InputDecoration(
-                  labelText: 'Другой эмодзи',
-                  hintText: 'Введите эмодзи и нажмите Enter',
-                ),
-                onSubmitted: (value) {
-                  if (value.isNotEmpty) Navigator.pop(context, value);
-                },
-              ),
-              if (current.isNotEmpty)
-                TextButton(
-                  onPressed: () => Navigator.pop(context, ''),
-                  child: const Text('Убрать реакцию'),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
+    final emoji = await pickReaction(context, current);
     if (emoji != null && context.mounted) {
       onAction('react', jsonEncode({'id': line['i'], 'emoji': emoji}));
     }
