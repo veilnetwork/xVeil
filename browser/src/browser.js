@@ -1249,8 +1249,16 @@ async function connect(name, key, manual, pin = "", session, fallback = false) {
 }
 
 globalThis.veilContactId = contactId;
-globalThis.checkVeil = (name, key, manual, pin, fallback) =>
-  connect(name, key, manual, pin, undefined, fallback === true);
+// The browser's connectivity flag is only a hint after a transport failure.
+// Never block local routes or mask a bad signature, ID or configuration.
+function networkFailure(reason) {
+  return navigator.onLine === false &&
+    [undefined,"offline","silent","interrupted","relays"].includes(reason)
+    ? "disconnected" : reason;
+}
+
+globalThis.checkVeil = async (name, key, manual, pin, fallback) =>
+  networkFailure(await connect(name, key, manual, pin, undefined, fallback === true));
 
 let current;
 globalThis.openVeilMedia = peer => current?.media?.(peer);
@@ -1289,6 +1297,8 @@ globalThis.stopVeil = () => {
   current?.abort();
   current = undefined;
 };
+globalThis.resumeVeilNetwork = () => current?.resumeNetwork?.();
+if (globalThis.document) globalThis.addEventListener("online",globalThis.resumeVeilNetwork);
 globalThis.addEventListener("pagehide", () => {
   const notify = current?.onHide;
   globalThis.stopVeil();
@@ -1313,6 +1323,14 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
   let reconnecting = false;
   let previousRoute;
   let timer;
+  // Both the deadline and a network change consume the same retry. Ignore
+  // duplicate notifications and callbacks queued for an older connection.
+  controller.resumeNetwork = () => {
+    if (signal.aborted || timer === undefined) return;
+    clearTimeout(timer);
+    timer = undefined;
+    void attempt();
+  };
   signal.addEventListener("abort", () => clearTimeout(timer), {once:true});
   async function attempt() {
     if (signal.aborted) return;
@@ -1335,8 +1353,11 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       publication.disconnect(session);
       controller.find = undefined;
       controller.send = undefined;
-      timer = setTimeout(attempt, delay);
-      const detail = ["empty","relays","offline","silent","interrupted"].includes(reason) ||
+      const scheduled = timer = setTimeout(() => {
+        if (timer === scheduled) controller.resumeNetwork();
+      }, delay);
+      reason = networkFailure(reason);
+      const detail = ["empty","relays","offline","silent","interrupted","disconnected"].includes(reason) ||
         reason === "unverified";
       notify(detail ? "retrying:"+reason : "retrying");
       delay = Math.min(delay * 2, 60000);
@@ -1508,7 +1529,11 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity, f
   worker.onmessage = ({data}) => {
     if (controller.signal.aborted) return;
     clearTimeout(deadline);
-    if (data?.connecting === true) return;
+    if (data?.connecting === true) {
+      // Only after unlock: the worker initially accepts profile operations.
+      controller.resumeNetwork = () => worker.postMessage("network-restored");
+      return;
+    }
     if (data?.dialogEvent) {
       if (!online || data.selection!==selection) return;
       data=data.dialogEvent;

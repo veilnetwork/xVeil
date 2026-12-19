@@ -219,6 +219,7 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
       if (typeof data?.target === "string") globalThis.sendVeil(data.target, data.action, data.body);
       if (typeof data?.find === "string") globalThis.findVeil(data.find,data.selection);
       if (data?.clearSelection) globalThis.clearVeilSelection(data.selection);
+      if (data === "network-restored") return globalThis.resumeVeilNetwork();
       if (data === "publish") globalThis.publishVeil();
     };
     // Storage is ready. Four serial WSS attempts can legitimately exceed

@@ -12,6 +12,7 @@ void main() {
             'empty',
             'relays',
             'offline',
+            'disconnected',
             'silent',
             'interrupted',
             'unverified',
@@ -19,7 +20,7 @@ void main() {
           ])
             networkReason(code, pinned: pinned),
         };
-        expect(reasons, hasLength(7));
+        expect(reasons, hasLength(8));
         expect(reasons, isNot(contains(null)));
         expect(networkReason('online', pinned: pinned), isNull);
         expect(networkReason('published', pinned: pinned), isNull);

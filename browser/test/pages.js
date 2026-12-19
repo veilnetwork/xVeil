@@ -118,10 +118,10 @@ try {
   };
   // Use real Flutter controls with empty relay subscriptions. The error
   // should be visible without having to scroll below the address inputs.
-  let manualOpened = false;
+  let manualAttempts = 0;
   await page.routeWebSocket(/^wss:/, socket => {
     if (socket.url() === "wss://seed.example/ws") {
-      manualOpened = true;
+      if (++manualAttempts > 1) return socket.close();
       return socket.onMessage(() => {});
     }
     socket.onMessage(request => {
@@ -149,12 +149,23 @@ try {
   await click("Подключиться");
   await page.getByRole("group",{name:/Соединение WSS открылось, но узел не ответил/})
     .waitFor({timeout:13000});
-  assert.equal(manualOpened,true);
+  assert.equal(manualAttempts,1);
   await stop.click();
   await page.getByRole("button",{name:"Подключиться",exact:true}).waitFor();
+  await page.context().setOffline(true);
+  await page.waitForFunction(()=>navigator.onLine === false);
+  await click("Подключиться");
+  await page.getByRole("group",{name:/устройство не в сети/}).waitFor();
+  await stop.click();
+  await page.getByRole("button",{name:"Подключиться",exact:true}).waitFor();
+  const stoppedAt = manualAttempts;
+  await page.context().setOffline(false);
+  await page.waitForFunction(()=>navigator.onLine === true);
   await enter("Адреса WSS вручную","bad-address");
   await click("Подключиться");
   await page.getByText(/Проверьте имя сети, ключ точки встречи или адрес WSS/).waitFor();
+  assert.equal(manualAttempts,stoppedAt);
+  console.log("Offline state explained and stopped session stayed closed on network return");
   console.log("Empty relay subscriptions, silent WSS and invalid address explained, retries stopped, fallback off by default");
   await page.context().setOffline(true);
   await page.reload();

@@ -2240,9 +2240,31 @@ try {
         await waitFor(page,"chat:sent:После обрыва");
         await dropped;
         await select(page,thirdId);
+        // Hold the normal backoff past the test deadline. The page must wake
+        // its authenticated worker on network return, even after a quiet chat.
+        const wakeWorker = page.workers().find(w=>w.url().endsWith("/profile-worker.js"));
+        assert.ok(wakeWorker);
+        await wakeWorker.evaluate(()=>{
+          const schedule = globalThis.setTimeout;
+          globalThis.setTimeout = (fn,ms,...args)=>{
+            if (ms === 1000 && !globalThis.heldReconnect) {
+              globalThis.heldReconnect = () => fn(...args);
+              return schedule(fn,60000,...args);
+            }
+            return schedule(fn,ms,...args);
+          };
+        });
         sender[0].terminate();
         await waitFor(page,"retrying");
+        assert.ok(await wakeWorker.evaluate(()=>!!globalThis.heldReconnect));
+        const countBeforeWake = seedAttempts.length;
+        await page.context().setOffline(true);
+        await page.waitForFunction(()=>navigator.onLine === false);
+        await page.context().setOffline(false);
         await waitFor(page,"route:manual-b.example");
+        await page.evaluate(()=>dispatchEvent(new Event("online")));
+        await wakeWorker.evaluate(()=>globalThis.heldReconnect());
+        console.log("Browser network return woke the pending authenticated retry before its deadline");
         await waitFor(page,"chat:ready");
         await history(other,...texts,"Фоновое","Ответ","После обрыва");
         await history(page,"Активное","Ещё одно");
@@ -2252,6 +2274,7 @@ try {
         const live = [...wss.clients].filter(ws=>!previousSockets.has(ws));
         assert.equal(live.length,1);
         assert.equal(live[0].protocol,"manual-b");
+        assert.deepEqual(seedAttempts.slice(countBeforeWake),["manual-b"]);
         live[0].removeAllListeners("message");
         await send(page,otherId,"message","Ручной повтор");
         await waitFor(page,"chat:sent:Ручной повтор");
