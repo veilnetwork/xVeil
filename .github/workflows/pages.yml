@@ -1,0 +1,54 @@
+name: Website and browser preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '.github/workflows/pages.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: docs
+      - name: Verify the exact preview before adding it to the site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: v0.14.12
+          SHA256: 98a001177dd01a5361aaca5d1a1bfbf93df1b55bf1990d58c0c1e2f9645bb961
+        run: |
+          set -euo pipefail
+          archive=xveil-web-preview.zip
+          gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
+          echo "$SHA256  $archive" | sha256sum --check -
+          mkdir docs/app
+          unzip -q "$archive" -d docs/app
+          test -s docs/app/index.html
+          test -s docs/app/protocol/veil_bg.wasm
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: docs
+  deploy:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
