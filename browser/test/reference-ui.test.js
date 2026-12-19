@@ -11,7 +11,7 @@ test("the page offers an ask for a reference and a save for inline bytes", () =>
   const dart = read("../lib/communities.dart");
   // A reference carries no bytes, so it must not be offered as a download.
   assert.match(dart, /if \(att\['reference'\] == true\)/);
-  assert.match(dart, /_fetchVeilReference\(cid\.toJS\)/);
+  assert.match(dart, /_fetchVeilReference\(\s*cid\.toJS,\s*gid\.toJS,?\s*\)/);
   assert.match(dart, /'Запросить \$name'/);
   // And the inline path still saves directly.
   assert.match(dart, /_saveVeilFile\(name\.toJS, \(att\['data'\] as String\)\.toJS\)/);
@@ -21,15 +21,15 @@ test("the page offers an ask for a reference and a save for inline bytes", () =>
 
 test("the ask reaches the conversation through the ordinary send action", () => {
   const js = read("../src/browser.js");
-  assert.match(js, /globalThis\.fetchVeilReference = async \(cid\)/);
-  assert.match(js, /current\.send\(target, "fetchReference", \{ cid \}\)/);
+  assert.match(js, /globalThis\.fetchVeilReference = async \(cid, gid\)/);
+  assert.match(js, /current\.send\(target, "fetchReference", \{ cid, gid, request \}\)/);
   assert.match(js, /if\(action==="fetchReference"\)/);
-  assert.match(js, /await dialog\.chat\.fetchReference\(body\.cid\)/);
+  assert.match(js, /await dialog\.chat\.fetchReference\(body\.cid,body\.gid\)/);
   // The answer must travel as a STRING: the page's handler only forwards strings, and
   // an object notification would be dropped.
-  assert.match(js, /session\.notify\("reference:"\+\(sent\?"sent":"refused"\)\+":"\+body\.cid\)/);
+  assert.match(js, /session\.notify\("reference:"\+\(sent\?"sent":"refused"\)\+":"\+body\.request\)/);
   assert.match(js, /data\.startsWith\("reference:"\)/);
-  assert.match(js, /globalThis\.veilReferenceAnswer\?\.\(data\)/);
+  assert.match(js, /pendingReferences\.get\(request\)\?\.\(status\)/);
   // The selected id is published for the helper, which runs where `selected` is not in scope.
   assert.match(js, /globalThis\.veilReferenceTarget = selected/);
 });
@@ -44,10 +44,9 @@ test("the ask reports sending, never receipt", () => {
   const body = next < 0 ? rest : rest.slice(0, next);
   assert.ok(body.length > 0);
   // Only sent/refused are resolved; there is no success-on-bytes path here.
-  assert.match(body, /resolve\(true\)/);
+  assert.match(body, /resolve\(status === "sent"\)/);
   assert.match(body, /resolve\(false\)/);
-  assert.match(body, /msg === "reference:sent:" \+ cid/);
-  assert.match(body, /msg === "reference:refused:" \+ cid/);
+  assert.match(body, /pendingReferences\.delete\(request\)/);
   // Judge the CODE, not the comment that states the rule.
   const code = body.replace(/\/\/[^\n]*/g, "");
   assert.ok(

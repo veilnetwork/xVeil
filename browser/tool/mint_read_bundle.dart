@@ -39,7 +39,7 @@ Future<void> main(List<String> args) async {
 
   final devices = extraOp == 'devices';
   final owner = devices ? NodeId(blake3Hash(pub)) : id(1);
-  final gid = id(2);
+  final gid = id(extraOp == "second" ? 5 : 2);
   // args: [extraOp, readerHex, referenceCid]. The reader defaults to a synthetic id
   // for the older cases; a scoped content request needs the real BLAKE3(pub) identity.
   final me = args.length > 1 && args[1].length == 64
@@ -224,11 +224,22 @@ Future<void> main(List<String> args) async {
     ),
   ]);
 
+  final before = entries.toList();
+  if (extraOp == 'withRemoval') {
+    final revoked = buildGroupEpochSealSet(
+      groupId: gid,
+      epoch: 2,
+      keyCommitment: groupEpochKeyCommitment(groupId: gid, epoch: 2, key: Uint8List(32)),
+      entries: [(recipient: owner, sealed: Uint8List.fromList([7, 7, 7]))],
+    );
+    await push(ControlOp.removeMember, target: me, ek: revoked.descriptor);
+  }
   stdout.writeln(
     jsonEncode({
       'g': messageRows,
       'm': manifest.toJson(),
-      'c': [for (final e in entries) e.toJson()],
+      'c': [for (final e in before) e.toJson()],
+      if (extraOp == 'withRemoval') 'removed': [for (final e in entries) e.toJson()],
       'ke': sealSet.envelopeFor(me)!.toJson(),
       'me': extraOp == 'removedViewer' ? id(4).hex : me.hex,
       'open': base64.encode(

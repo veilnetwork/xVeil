@@ -1,3 +1,4 @@
+import { groupFrames } from "../src/spaces.js";
 // The GROUP path through the app, with the gate actually deciding.
 //
 // An earlier case claimed this and did not do it: with no verified reference row the
@@ -34,8 +35,8 @@ const spaceApp = await compile(await readFile(new URL("../build/web/protocol/spa
 const enc = new TextEncoder();
 const frame = (o) => enc.encode(JSON.stringify(o));
 
-function mintBundle(cid) {
-  const out = execFileSync("dart", ["run", "tool/mint_read_bundle.dart", "none", ME, cid], {
+function mintBundle(cid, op) {
+  const out = execFileSync("dart", ["run", "tool/mint_read_bundle.dart", op, ME, cid], {
     cwd: root, encoding: "utf8",
   });
   return JSON.parse(out.split("\n").find((l) => l.startsWith("{")));
@@ -45,7 +46,9 @@ function mintBundle(cid) {
 test("a verified reference row makes the group gate decide, and the ask opens the scope", async () => {
   // The manifest id must BE the reference cid the row names, so the gate applies to it.
   const M = manifest("ref.bin", PAYLOAD, "mid-group", 1);
-  const b = mintBundle(M.id);
+  const b = mintBundle(M.id, "withRemoval");
+  const second = mintBundle(M.id, "second");
+  const keys = [b,second];
   // present() restores roots from the saved state through remember(), which is the
   // app's own ingestion path. applyDelta only EXTENDS a space already held.
   const written = [];
@@ -56,7 +59,7 @@ test("a verified reference row makes the group gate decide, and the ask opens th
     "01".repeat(32),
     (_p, x) => { written.push(JSON.parse(new TextDecoder().decode(x))); return true; },
     (n) => { notices.push(n); },
-    { accepted: true, roots: [entry] },
+    { accepted: true, roots: [entry, {m:second.m,c:second.c,g:second.g,ke:[second.ke],own:[]}] },
     {
       stageFile: (s, d) => { if (d === null) staged.delete(s); else staged.set(s, d); },
       readFile: async (s) => staged.get(s),
@@ -64,7 +67,7 @@ test("a verified reference row makes the group gate decide, and the ask opens th
     },
     ME,
     () => true,
-    () => new Uint8Array(Buffer.from(b.open, "base64")),
+    () => new Uint8Array(Buffer.from(keys.shift().open, "base64")),
     {
       pk: PK,
       canWrite: false,
@@ -88,11 +91,14 @@ test("a verified reference row makes the group gate decide, and the ask opens th
   assert.equal(a.chat.active(),false);
   assert.equal(a.written.length,0);
   // The group ask opens the scope and a kind-26 request leaves.
-  assert.equal(await a.chat.fetchReference(M.id), true, "the group ask must be sent");
+  assert.equal(await a.chat.fetchReference(M.id,"00".repeat(32)),false);
+  assert.equal(a.written.length,0);
+  assert.equal(await a.chat.fetchReference(M.id,b.m.gid), true, "the group ask must be sent");
   const ask = a.written.find((f) => f.t === 26);
   assert.ok(ask, "a groupContentRequest must leave");
   const body = JSON.parse(ask.b);
   assert.equal(body.cid, M.id);
+  assert.equal(body.gid,b.m.gid);
   assert.equal(body.req, ME);
 
   assert.equal(body.chid,undefined);
@@ -140,4 +146,15 @@ test("a verified reference row makes the group gate decide, and the ask opens th
   assert.equal(files[0].file.name,M.name);
   a.chat.receive(frame({t:40,v:2,b:JSON.stringify(offer)}));
   assert.equal(a.chat.active(),false);
+  // The same bytes remain visible in another group. This cannot extend
+  // a pull that was authorized by the revoked group.
+  assert.equal(await chat.fetchReference(M.id,b.m.gid),true);
+  chat.receive(frame({t:40,v:2,b:JSON.stringify(offer)}));
+  assert.equal(chat.active(),true);
+  for(const f of groupFrames({m:b.m,c:b.removed,g:[]},ME)) await chat.receive(frame(f));
+  await chat.pump();
+  assert.equal(chat.active(),false);
+  assert.equal(await chat.fetchReference(M.id,b.m.gid),false);
+  assert.equal(await chat.fetchReference(M.id,second.m.gid),true);
+  assert.equal(notices.filter(n=>n?.file).length,1);
 });

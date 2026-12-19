@@ -76,7 +76,7 @@ test("chat.js supplies the predicate and gates only group references", () => {
   // A direct-message offer is not a known group reference, so it keeps the old path.
   assert.match(
     chat,
-    /allowed:cid=>refWhere\.has\(cid\) && pullScope\.allowed\(peer,cid,performance\.now\(\)\)/,
+    /allowed:cid=>refWhere\.get\(cid\)\?\.has\(requestedGroups\.get\(cid\)\) && pullScope\.allowed\(peer,cid,performance\.now\(\)\)/,
     "only ids seen as group references may be gated",
   );
   // And the set is filled from verified rows, not from the wire frame.

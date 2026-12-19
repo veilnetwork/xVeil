@@ -139,7 +139,6 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   }
   function showRoots(){
     if(!roots.length) return;
-    const previousRefs=new Set(refWhere.keys());
     refWhere.clear();
     const visible=roots.filter(e=>previews.has(e.m.gid)).map(({m,c})=>{
       const view=previews.get(m.gid);
@@ -152,7 +151,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
           groupRefs.add(a.cid);
           // Only ordinary Space channels reach this verified view. A chid/cep
           // scope would instead ask for a protected-channel key generation.
-          refWhere.set(a.cid,{gid:m.gid});
+          if(!refWhere.has(a.cid)) refWhere.set(a.cid,new Set());
+          refWhere.get(a.cid).add(m.gid);
         }
       }
       return {
@@ -162,7 +162,12 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         missing:signer?.canWrite ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
       };
     });
-    for(const cid of previousRefs) if(!refWhere.has(cid)) pullScope.close(peer,cid);
+    for(const [cid,gid] of requestedGroups) {
+      if(!refWhere.get(cid)?.has(gid)) {
+        pullScope.close(peer,cid);
+        requestedGroups.delete(cid);
+      }
+    }
     notify("chat:spaces:"+JSON.stringify(visible));
   }
   function write(frame) {
@@ -171,11 +176,13 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   }
   const groupRefs=new Set();
   const refWhere=new Map();
+  const requestedGroups=new Map();
   const pullScope=groupPullScope();
   const transfer=content(lines,history,write,append,show,notify,m=>!groupRefs.has(m.id),{
-    allowed:cid=>refWhere.has(cid) && pullScope.allowed(peer,cid,performance.now()),
+    allowed:cid=>refWhere.get(cid)?.has(requestedGroups.get(cid)) && pullScope.allowed(peer,cid,performance.now()),
     complete(m,bytes){
       pullScope.close(peer,m.id);
+      requestedGroups.delete(m.id);
       notify({file:{name:m.name,bytes},target:peer});
     },
   });
@@ -233,9 +240,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     // requestGroupContent BEFORE the frame leaves, so the answer is admissible on
     // arrival; a refused send rolls the scope back. Nothing here claims to have fetched
     // bytes - it only asks, and the receive gate decides what may be appended.
-    async fetchReference(cid) {
-      const where=refWhere.get(cid);
-      if(transfer.progress() || !where || !accepted || !signer?.signRequest || !signer?.requestBytes || !signer?.pk) return false;
+    async fetchReference(cid,gid) {
+      if(transfer.progress() || !refWhere.get(cid)?.has(gid) || !accepted || !signer?.signRequest || !signer?.requestBytes || !signer?.pk) return false;
       const pk=signer.pk;
       if(!(pk instanceof Uint8Array) || pk.length!==32) return false;
       const requester=recipient;
@@ -251,13 +257,15 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       let canonical;
       try {
         canonical=await signer.requestBytes(
-          where.gid,cid,requester,nonce,BigInt(ts),
+          gid,cid,requester,nonce,BigInt(ts),
           undefined,undefined,pk,
         );
       } catch { return false; }
-      if(typeof canonical!=="string") return false;
+      if(typeof canonical!=="string" || !refWhere.get(cid)?.has(gid) || transfer.progress()) return false;
+      if(pullScope.allowed(peer,cid,performance.now()) && requestedGroups.get(cid)!==gid) return false;
+      requestedGroups.set(cid,gid);
       return requestGroupContent({
-        gid:where.gid,
+        gid,
         cid,
         requester,
         nonce,

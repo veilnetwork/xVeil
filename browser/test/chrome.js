@@ -585,8 +585,9 @@ try {
     const scopedDownload=page.waitForEvent("download",{timeout:15000});
     const asked=await page.evaluate(()=>{
       const view=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
-      const ref=view.flatMap(space=>space.messages).find(m=>m.attachment?.reference);
-      return globalThis.fetchVeilReference(ref.attachment.cid);
+      const space=view.find(s=>s.messages.some(m=>m.attachment?.reference));
+      const ref=space.messages.find(m=>m.attachment?.reference);
+      return globalThis.fetchVeilReference(ref.attachment.cid,space.gid);
     });
     assert.equal(asked,true);
     const downloaded=await scopedDownload;

@@ -57,7 +57,7 @@ test("the ask signs the same timestamp it sends", async () => {
   // The signed bytes and the body must carry ONE ts. Reading Date.now() twice would
   // sign a different ts than the holder receives, and its verify is over the body.
   const src = readFileSync(new URL("../src/chat.js", import.meta.url), "utf8");
-  const body = src.slice(src.indexOf("async fetchReference(cid)"), src.indexOf("async present()"));
+  const body = src.slice(src.indexOf("async fetchReference(cid,gid)"), src.indexOf("async present()"));
   assert.ok(body.length > 0, "fetchReference is present");
   // Count clock readings in CODE, not in the comment that explains the rule.
   const code = body.replace(/\/\/[^\n]*/g, "");
@@ -76,7 +76,7 @@ test("the wiring takes its scope from the verified row and opens it before sendi
   // Pin the WIRING: a unit test of requestGroupContent alone would pass with the
   // conversation left unwired, which is how earlier increments went wrong.
   const src = readFileSync(new URL("../src/chat.js", import.meta.url), "utf8");
-  assert.match(src, /refWhere\.set\(a\.cid,\{gid:m\.gid\}\)/);
+  assert.match(src, /refWhere\.get\(a\.cid\)\.add\(m\.gid\)/);
   assert.match(src, /canonical:\(\)=>canonical/, "the produced bytes are passed through, not reassembled");
   assert.match(src, /holder:peer/);
   assert.match(src, /scope:pullScope/);
