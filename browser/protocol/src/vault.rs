@@ -442,7 +442,6 @@ impl Credential {
             pin,
             self.device.clone(),
             self.proof.clone(),
-            now,
             self.direct.clone(),
             self.issued,
         )

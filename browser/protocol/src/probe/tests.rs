@@ -397,3 +397,26 @@ fn publication_signer_limits_revisions_to_earlier_rows_of_this_identity() {
     assert!(!allowed(&edit.replace("v\":7", "v\":5")));
     assert!(!allowed(&edit.replace("edit\",", "ban\",\"op\":\"edit\",")));
 }
+
+#[test]
+fn authenticated_detach_and_rekey_retire_the_session_without_revoking_the_link() {
+    for msg in [SessionMsg::Detach, SessionMsg::RekeyInit] {
+        for step in [6, 7] {
+            let mut probe = Probe::new(&"11".repeat(32)).unwrap();
+            probe.step = step;
+            probe.ciphers = Some((
+                SessionCipher::new(&[8; 32], true),
+                SessionCipher::new(&[8; 32], true),
+            ));
+            let header = FrameHeader::new(FrameFamily::Session as u8, msg as u16);
+            let wire = probe.seal(header, &[]).unwrap();
+            assert!(probe.receive(&wire[..11], NOW).unwrap().is_empty());
+            assert!(!probe.wants_reconnect());
+            assert!(probe.receive(&wire[11..], NOW).unwrap().is_empty());
+            assert!(probe.wants_reconnect());
+            assert!(!probe.link_rejected());
+            assert!(!probe.confirmed());
+            assert!(probe.ciphers.is_none());
+        }
+    }
+}

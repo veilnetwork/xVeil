@@ -56,6 +56,20 @@ try {
         // Discard one part before encryption and one receipt after decryption.
         // Leave the transport sequence and the production client untouched.
         file += `
+          // Interrupt the first linked lookup per worker at the socket boundary.
+          const check=Probe.prototype.check_link, send=WebSocket.prototype.send;
+          let lookup;
+          Probe.prototype.check_link=function(){
+            Probe.prototype.check_link=check;
+            return lookup=check.call(this);
+          };
+          WebSocket.prototype.send=function(data){
+            if(lookup && data===lookup){
+              WebSocket.prototype.send=send;
+              throw new DOMException("Test socket interrupted","InvalidStateError");
+            }
+            return send.call(this,data);
+          };
           const sendSibling=Probe.prototype.send_sibling;
           Probe.prototype.send_sibling=function(target,data,now){
             if(globalThis.dropPull && decodeFrame(data).t===26){
@@ -924,6 +938,28 @@ try {
       assert.deepEqual(await sibling.evaluate(()=>globalThis.linked),{id:target,linked:true});
     }
     await loginSibling();
+    if(process.env.XVEIL_TEST_FILE_LOSS){
+      assert.deepEqual(await sibling.evaluate(()=>globalThis.events.slice(0,2)),["retrying","online"]);
+    }
+    const publisher=sibling.workers().find(w=>w.url().endsWith("/profile-worker.js"));
+    await publisher.evaluate(async ()=>{
+      const {Probe}=await import("./protocol/veil.js");
+      const check=Probe.prototype.check_link, publish=Probe.prototype.publish;
+      let requested=false;
+      Probe.prototype.check_link=function(){
+        requested=true;
+        return check.call(this);
+      };
+      Probe.prototype.publish=function(now){
+        globalThis.checkedPublication=requested && !this.link_pending();
+        Probe.prototype.check_link=check;
+        Probe.prototype.publish=publish;
+        return publish.call(this,now);
+      };
+    });
+    await sibling.evaluate(()=>globalThis.publishVeil());
+    await sibling.waitForFunction(()=>globalThis.events.filter(e=>e==="published").length===2);
+    assert.equal(await publisher.evaluate(()=>globalThis.checkedPublication),true);
     console.log("Browser linked to native identity and published device certificate");
     const visitor=await browser.newPage({ignoreHTTPSErrors:true});
     await visitor.goto(page.url());

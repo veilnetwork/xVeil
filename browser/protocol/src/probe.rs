@@ -16,10 +16,13 @@ struct Delegation {
     checking: Option<u32>,
     direct: std::rc::Rc<std::cell::RefCell<crate::delivery::Direct>>,
     proof: IdentityProof,
-    now: u64,
     challenge: [u8; 32],
     secret: Option<Zeroizing<[u8; 32]>>,
 }
+// Terminal states, never accepted as wire steps. Only an authenticated
+// frame can request a new connection or fail the linked-device check.
+const RECONNECT: u16 = u16::MAX - 1;
+const LINK_REJECTED: u16 = u16::MAX - 2;
 const PROOF: u16 = SessionMsg::IdentityProof as u16;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -323,6 +326,12 @@ impl Probe {
     pub fn confirmed(&self) -> bool {
         self.step == 7
     }
+    pub fn wants_reconnect(&self) -> bool {
+        self.step == RECONNECT
+    }
+    pub fn link_rejected(&self) -> bool {
+        self.step == LINK_REJECTED
+    }
     pub fn awaiting_ack(&self) -> bool {
         self.awaiting
     }
@@ -348,7 +357,7 @@ impl Probe {
             .is_some_and(|auth| auth.checking.is_some())
     }
     pub fn publish(&mut self, now: u64) -> Result<Vec<u8>, JsError> {
-        if !self.confirmed() || !self.publication.is_empty() {
+        if !self.confirmed() || self.link_pending() || !self.publication.is_empty() {
             return Err(invalid());
         }
         let p = &self.delegation.as_ref().ok_or_else(invalid)?.proof;
@@ -1120,6 +1129,7 @@ impl Probe {
                     && let Some(auth) = &mut self.delegation
                     && auth.checking == Some(h.request_id)
                 {
+                    self.step = LINK_REJECTED;
                     let Ok(FindValueResponse::Value(bytes)) = FindValueResponse::decode(&plain)
                     else {
                         return Err(invalid());
@@ -1135,6 +1145,7 @@ impl Probe {
                     auth.linked_since = Some(doc.issued_at_unix);
                     auth.latest = Some((doc, idx));
                     auth.checking = None;
+                    self.step = u16::MAX;
                 }
                 if h.family == FrameFamily::Discovery as u8
                     && h.msg_type == DiscoveryMsg::FindValueResponse as u16
@@ -1201,8 +1212,11 @@ impl Probe {
                     && (h.msg_type == SessionMsg::Detach as u16
                         || h.msg_type == SessionMsg::RekeyInit as u16)
                 {
-                    // Start a fresh handshake until in-band rekey is supported.
-                    return Err(invalid());
+                    // Discard any queued output and never reuse this session.
+                    self.step = RECONNECT;
+                    self.ciphers = None;
+                    self.pending.clear();
+                    return Ok(vec![]);
                 }
                 self.step = step;
                 continue;
@@ -1213,7 +1227,7 @@ impl Probe {
             let step = self.step;
             self.step = u16::MAX;
             let response =
-                self.advance(SessionMsg::try_from(step).map_err(|_| invalid())?, &body)?;
+                self.advance(SessionMsg::try_from(step).map_err(|_| invalid())?, &body, now)?;
             self.step = match step {
                 3 if self.delegation.is_some() => PROOF,
                 PROOF => 4,
@@ -1239,7 +1253,6 @@ impl Probe {
         pin: &str,
         signer: SigningKey,
         proof: IdentityProof,
-        now: u64,
         direct: std::rc::Rc<std::cell::RefCell<crate::delivery::Direct>>,
         linked_since: Option<u64>,
     ) -> Result<Self, JsError> {
@@ -1253,7 +1266,6 @@ impl Probe {
             checking: None,
             direct,
             proof,
-            now,
             challenge: [0; 32],
             secret: None,
         });
@@ -1282,7 +1294,7 @@ impl Probe {
         out.extend(tx.seal(data, &frame_aad(&h)).map_err(|_| invalid())?);
         Ok(out)
     }
-    fn advance(&mut self, msg: SessionMsg, b: &[u8]) -> Result<Vec<u8>, JsError> {
+    fn advance(&mut self, msg: SessionMsg, b: &[u8], now: u64) -> Result<Vec<u8>, JsError> {
         let algo = SignatureAlgorithm::Ed25519.wire_byte();
         match msg {
             SessionMsg::Hello => {
@@ -1414,8 +1426,9 @@ impl Probe {
                     || proof.ephemeral_x25519_pk != auth.challenge
                     || proof.freshness_hour != 0
                     || proof.proof_valid_until_unix != 0
-                    || proof.key_valid_from_unix > auth.now
-                    || proof.key_valid_until_unix <= auth.now
+                    || proof.key_valid_from_unix > now
+                    || proof.key_valid_until_unix <= now
+                    || !(auth.proof.key_valid_from_unix..auth.proof.key_valid_until_unix).contains(&now)
                     || proof.key_valid_until_unix - proof.key_valid_from_unix
                         > MAX_FRESHNESS_WINDOW_SECS
                     || compute_node_id(&proof.identity_pubkey) != proof.device_id

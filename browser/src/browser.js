@@ -53,7 +53,7 @@ async function open(url, pin, session) {
       if (closed) return;
       clearTimeout(linkTimer);
       checkingAgain = true;
-      ws.send(probe.check_link());
+      try { ws.send(probe.check_link()); } catch { return stop(); }
       linkTimer = setTimeout(stop, 8000);
     }
     const local = linked && session.groupPin && globalThis.xveilDeviceHistory
@@ -668,7 +668,7 @@ async function open(url, pin, session) {
       session.pending.add(stop);
     }
     ws.binaryType = "arraybuffer";
-    ws.onopen = () => ws.send(request);
+    ws.onopen = () => { try { ws.send(request); } catch { stop(); } };
     const buffer = new Uint8Array(65560);
     let used = 0;
     ws.onmessage = ({ data }) => sequence(async () => {
@@ -681,7 +681,26 @@ async function open(url, pin, session) {
       if (probe) {
         try {
           const waiting = probe.awaiting_ack();
-          const output = probe.receive(new Uint8Array(data), BigInt(Math.floor(Date.now()/1000)));
+          const handshake = !probe.confirmed();
+          let output;
+          try {
+            output = probe.receive(new Uint8Array(data), BigInt(Math.floor(Date.now()/1000)));
+          } catch {
+            // Only a failed response to our authenticated lookup rejects a link.
+            // A broken stream during a check must reconnect and check again.
+            if (linked && probe.link_rejected()) {
+              session.linkRejected = session.rejected = true;
+              if (active) {
+                globalThis.stopVeil();
+                session.notify("delegation");
+                return;
+              }
+            } else if (handshake && session?.credential) {
+              session.rejected = true;
+            }
+            return finish(false);
+          }
+          if (probe.wants_reconnect()) return finish(false);
           if (output.length) ws.send(output);
           if (linked && probe.confirmed()) {
             if (!linkTimer) {
@@ -826,7 +845,9 @@ async function open(url, pin, session) {
               }
               active = session.active = true;
               lookupGroup();
-              session.publish = () => sequence(publish);
+              // Manual publication and automatic mailbox rotation both need
+              // fresh authority, even when the periodic refresh is suspended.
+              session.publish = () => sequence(() => linked ? gate.enqueue(publish) : publish());
               // Advance the selection only inside the serialized worker queue.
               // A previous journal commit may still be releasing UI events.
               session.find = (id,selection) => sequence(() => {
@@ -926,15 +947,6 @@ async function open(url, pin, session) {
             }
           }
         } catch {
-          if (linked && checkingAgain) {
-            session.linkRejected = true;
-            if (active) {
-              globalThis.stopVeil();
-              session.notify("delegation");
-              return;
-            }
-          }
-          if (session?.credential) session.rejected=true;
           finish(false);
         }
         return;
