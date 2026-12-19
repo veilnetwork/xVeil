@@ -126,12 +126,17 @@ export function newest(events, d, pin = "", preferred = "") {
     .slice(0, 16);
 }
 
-export function query(relay, d, timeout = 4500, signal) {
+export function query(relay, d, timeout = 4500, signal, preferred = "") {
+  if (signal?.aborted) return Promise.resolve([]);
+  // The node ID never enters the relay filter. Search a larger bounded
+  // window locally when looking for a specific seed. Only newest() can
+  // admit an event after verifying both signatures and the time window.
+  const limit = preferred ? 64 : 16;
   return new Promise((resolve) => {
     const list = [];
     const socket = new WebSocket(relay);
     const id = crypto.randomUUID();
-    let count = 0;
+    let count = 0, events = 0;
     function done() {
       signal?.removeEventListener("abort", done);
       clearTimeout(timer);
@@ -143,18 +148,28 @@ export function query(relay, d, timeout = 4500, signal) {
     if (signal?.aborted) return done();
     signal?.addEventListener("abort", done, {once:true});
     socket.onclose = socket.onerror = done;
-    socket.onopen = () =>
-      socket.send(
-        JSON.stringify(["REQ", id, { kinds: [30078], "#d": [d], limit: 16 }]),
-      );
+    socket.onopen = () => {
+      try {
+        socket.send(JSON.stringify(["REQ", id, { kinds: [30078], "#d": [d], limit }]));
+      } catch {
+        done();
+      }
+    };
     socket.onmessage = ({ data }) => {
-      if (++count > 32 || typeof data !== "string" || data.length > 4096)
+      if (++count > limit + 16 || typeof data !== "string" || data.length > 4096)
         return done();
       try {
         const [type, sub, event] = JSON.parse(data);
         if (sub !== id) return;
-        if (type === "EVENT") list.push(event);
-        if (type === "EOSE" || type === "CLOSED" || list.length >= 16) done();
+        if (type === "EVENT") {
+          events++;
+          const key = event?.tags?.[2]?.[1];
+          if (events <= 16 || (typeof key === "string" && /^[0-9a-f]{64}$/.test(key) &&
+              bytesToHex(blake3(hexToBytes(key))) === preferred.toLowerCase())) {
+            list.push(event);
+          }
+        }
+        if (type === "EOSE" || type === "CLOSED" || events >= limit) done();
       } catch {
         done();
       }

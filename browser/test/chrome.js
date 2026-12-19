@@ -121,13 +121,17 @@ try {
               if (url === oldSeed.content || url === newSeed?.content)
                 return new realSocket("wss://${host}/ws", url===oldSeed.content ? "old" : "new");
               if (url === "wss://${host}/ws") return new realSocket(url);
-              if (!url.includes("nos.lol")) throw Error("offline");
+              const primary = url === "wss://nos.lol";
+              if (!primary && !(newSeed && url === "wss://offchain.pub")) throw Error("offline");
               return new class {
                 constructor(){ setTimeout(()=>this.onopen?.(),0); }
                 send(data){
                   const [,id]=JSON.parse(data);
-                  // First return the old record, then both, then only the stale one.
-                  const entries = newSeed && ++queries===2 ? [newSeed,oldSeed] : [oldSeed];
+                  // Cold login needs a fallback. On reconnect the primary only
+                  // knows the old address, even after the backup sees rotation.
+                  if (primary) queries++;
+                  const entries = primary && newSeed && queries===1 ? []
+                    : !primary && queries===2 ? [newSeed] : [oldSeed];
                   for (const e of entries) this.onmessage({data:JSON.stringify(["EVENT",id,e])});
                   this.onmessage({data:JSON.stringify(["EOSE",id])});
                 }
@@ -366,15 +370,17 @@ try {
       ),
     ]),
   );
-  let queries = 0, adverts = [fixture];
+  let queries = 0, adverts = [fixture], backup = [];
   await page.routeWebSocket(
-    /^wss:\/\/(relay\.damus\.io|nos\.lol|relay\.primal\.net)\//,
+    /^wss:\/\/(relay\.damus\.io|nos\.lol|relay\.primal\.net|nostr\.mom|nostr\.oxtr\.dev|offchain\.pub|relay\.snort\.social)\//,
     (socket) => {
       socket.onMessage((message) => {
         queries++;
-        if (!socket.url().includes("nos.lol")) return socket.close();
+        const rows = socket.url().includes("nos.lol") ? adverts
+          : socket.url().includes("relay.snort.social") ? backup : null;
+        if (!rows) return socket.close();
         const [, id] = JSON.parse(message);
-        for (const advert of adverts) socket.send(JSON.stringify(["EVENT", id, advert]));
+        for (const advert of rows) socket.send(JSON.stringify(["EVENT", id, advert]));
         socket.send(JSON.stringify(["EOSE", id]));
       });
     },
@@ -432,6 +438,20 @@ try {
     assert.equal(queries,9);
     assert.deepEqual(attempts,[first.content,first.content,second.content,second.content]);
     console.log("Chrome refreshed the cached tunnel after a seed restart");
+    await page.evaluate(() => sessionStorage.clear());
+    adverts = [];
+    backup = [second];
+    assert.equal(await discover(),new URL(second.content).host);
+    assert.equal(queries,16);
+    console.log("Chrome found the seed through the last fallback relay");
+    await page.evaluate(() => sessionStorage.clear());
+    adverts = [signedEndpoint("before-restart", 3)];
+    backup = [signedEndpoint("after-restart", 4)];
+    attempts.length = 0;
+    assert.equal(await discover(),new URL(second.content).host);
+    assert.deepEqual(attempts,[first.content,second.content]);
+    assert.equal(queries,23);
+    console.log("Chrome recovered through backup discovery after a dead primary tunnel");
   }
   if (negative) {
     await page.evaluate(([host,pin])=>{
@@ -542,18 +562,23 @@ try {
   }
   if (process.env.PAIR_TARGET) {
     const target=process.env.PAIR_TARGET;
-    await page.evaluate(([host,pin])=>{
+    const discoverPair = !!process.env.VEIL_ROTATION;
+    await page.evaluate(([host,pin,discover])=>{
       globalThis.events=[];
-      globalThis.loginVeil("wss://"+host+"/ws",pin,"sample-test-pass",s=>{
+      globalThis.loginVeil(discover ? "" : "wss://"+host+"/ws",pin,"sample-test-pass",s=>{
         globalThis.events.push(s);
         if(s==="online") globalThis.publishVeil();
-      }, "", "", (id,invite)=>{globalThis.share={id,invite};});
-    },[host,pin]);
+      }, "testnet", "pair-fixture", (id,invite)=>{globalThis.share={id,invite};});
+    },[host,pin,discoverPair]);
     const wait = async event=>{
       try { await page.waitForFunction(e=>globalThis.events.includes(e),event,{timeout:15000}); }
       catch {throw Error("Expected "+event+"; got "+await page.evaluate(()=>globalThis.events.map(s=>s.slice(0,22))));}
     };
     await wait("published");
+    if (discoverPair) {
+      assert.deepEqual(seedAttempts,["old"]);
+      console.log("PASS authenticated pair through keyed fallback discovery");
+    }
     const share=await page.evaluate(()=>globalThis.share);
     assert.equal(share.id,id);
     const resolved=await page.evaluate(uri=>globalThis.veilContactId(uri),process.env.PAIR_INVITE);
@@ -1713,7 +1738,7 @@ try {
         }
         if (process.env.VEIL_ROTATION) {
           assert.deepEqual(seedAttempts,["old","new","new"]);
-          console.log("Authenticated worker switched to the newer signed tunnel and rejected stale replay");
+          console.log("Authenticated worker used fallback discovery, switched to the newer signed tunnel and rejected stale replay");
         }
       }
       for(const [client,target,text] of [[page,otherId,"Первое"],[other,id,"Второе"]]){

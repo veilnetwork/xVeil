@@ -278,3 +278,26 @@ test("a replay in a LATER query is refused even with the cache gone", () => {
   assert.deepEqual(newest([newer], d), [newer]);
   resetSeenFloors();
 });
+
+test("the selected node can follow a full page of unrelated relay events", async t => {
+  const d = label("testnet", "crowded");
+  const now = Math.floor(Date.now()/1000);
+  const target = signedEndpoint("chosen", 1, now-1, d);
+  const pin = Buffer.from(blake3(Buffer.from(target.tags[2][1],"hex"))).toString("hex");
+  const others = Array.from({length:20}, (_,i)=>signedEndpoint("other"+i,i+2,now,d,i+50));
+  const relay = new WebSocketServer({port:0,host:"127.0.0.1"});
+  t.after(()=>relay.close());
+  await once(relay,"listening");
+  let filter;
+  relay.on("connection",ws=>ws.on("message",data=>{
+    const [,id,request] = JSON.parse(data);
+    filter = request;
+    for (const e of [...others,target].slice(0,request.limit)) {
+      ws.send(JSON.stringify(["EVENT",id,e]));
+    }
+    ws.send(JSON.stringify(["EOSE",id]));
+  }));
+  const events = await query("ws://127.0.0.1:"+relay.address().port,d,2000,undefined,pin);
+  assert.deepEqual(newest(events,d,pin),[target]);
+  assert.deepEqual(filter,{kinds:[30078],"#d":[d],limit:64});
+});

@@ -194,6 +194,8 @@ jobs:
       - run: flutter test --no-pub --platform chrome
       - run: npm test
       - run: node test/policy.js
+      - name: Verify browser discovery, fallback relays and cached address rotation on loopback
+        run: node test/chrome.js
       # Full offline creation mines a production profile with variable runtime.
       - run: node test/pages.js
         if: github.event_name == 'workflow_dispatch'

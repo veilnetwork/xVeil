@@ -17,6 +17,13 @@ const relays = [
   "wss://nos.lol",
   "wss://relay.primal.net",
 ];
+// Remaining destinations in veil_nostr::client::PUBLIC_RELAYS.
+const fallbackRelays = [
+  "wss://nostr.mom",
+  "wss://nostr.oxtr.dev",
+  "wss://offchain.pub",
+  "wss://relay.snort.social",
+];
 // Dedicated login workers have no sessionStorage. Revalidate cached events
 // (including the pinned node signature) before every reconnect.
 const workerCache = new Map();
@@ -1038,30 +1045,34 @@ async function connect(name, key, manual, pin = "", session) {
   if (tried && await dial(tried))
     return pin ? "verified" : new URL(tried).host;
   if (session?.signal.aborted) return "offline";
-  const replies = await Promise.allSettled(relays.map((r) => query(r, d, 4500, session?.signal)));
-  const records = newest(
-    [...replies.flatMap((r) => r.value ?? []), ...cache],
-    d, required, pin,
-  );
-  try {
-    if (required) workerCache.set(cacheKey,records);
-    else sessionStorage.setItem(cacheKey, JSON.stringify(records));
-  } catch {}
-  // The cached endpoint already failed during this attempt. Do not retry
-  // the same dead tunnel twice or let it occupy a fallback slot.
-  const urls = [...new Set(records.map((e) => e.content))]
-    .filter(url => url !== tried).slice(0, 4);
-  if (!urls.length) return tried ? failure() : "empty";
-  try {
-    return await Promise.any(
-      urls.map(async (url) => {
+  // A stale primary may still advertise a reachable old tunnel. Consult
+  // every publisher destination before selecting a replacement on reconnect.
+  const waves = session?.reconnecting
+    ? [[...relays, ...fallbackRelays]] : [relays, fallbackRelays];
+  const attempted = new Set(tried ? [tried] : []);
+  for (const sources of waves) {
+    const replies = await Promise.allSettled(sources.map(r =>
+      query(r, d, 4500, session?.signal, pin)));
+    if (session?.signal.aborted) return "offline";
+    cache = newest([...replies.flatMap(r => r.value ?? []), ...cache], d, required, pin);
+    try {
+      if (required) workerCache.set(cacheKey,cache);
+      else sessionStorage.setItem(cacheKey, JSON.stringify(cache));
+    } catch {}
+    const urls = [...new Set(cache.map(e => e.content))]
+      .filter(url => !attempted.has(url)).slice(0, 4);
+    if (!urls.length) continue;
+    try {
+      return await Promise.any(urls.map(async url => {
+        attempted.add(url);
         if (!(await dial(url))) throw Error();
         return pin ? "verified" : new URL(url).host;
-      }),
-    );
-  } catch {
-    return failure();
+      }));
+    } catch {
+      if (session?.signal.aborted || session?.rejected) break;
+    }
   }
+  return attempted.size ? failure() : "empty";
 }
 
 globalThis.veilContactId = contactId;

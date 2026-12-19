@@ -59,10 +59,6 @@ console.log("Tunnel verifier rejected the wrong ID and confirmed the local Veil 
 JS
 if [ "${XVEIL_TEST_TUNNEL:-0}" = 1 ]; then
   node test/tunnel-live.js --native
-elif [ "${XVEIL_WEB_PAIR:-0}" = 1 ]; then
-  export PAIR_PK=$(awk '/^public_key /{gsub(/"/,"",$3);print $3}' "$dir/test.toml")
-  export PAIR_NONCE=$(awk '/^nonce /{gsub(/"/,"",$3);print $3}' "$dir/test.toml")
-  (cd ..; flutter test --no-pub -r expanded test/native/browser_pair_live_test.dart)
 else
   # Sign both disposable addresses on the stand. Only public records
   # are passed to Chrome, never the temporary node's signing key.
@@ -73,13 +69,19 @@ import { label, valid } from "./src/discovery.js";
 import assert from "node:assert/strict";
 const [,key] = /^private_key = "([^"]+)"$/m.exec(readFileSync(process.argv[2],"utf8"));
 const seed = Buffer.from(key,"base64"), now = Math.floor(Date.now()/1000);
-const d = label("testnet","");
+const d = label("testnet", process.env.XVEIL_WEB_PAIR === "1" ? "pair-fixture" : "");
 const events = ["old","new"].map((host,i)=>signedEndpoint(host,i+1,now-1+i,d,seed));
 for (const event of events) assert.ok(valid(event,d,now,process.env.VEIL_TEST_PIN));
 console.log(JSON.stringify(events));
 JS
   VEIL_ROTATION=$(cat "$dir/rotation.json")
   export VEIL_ROTATION
-  VEIL_NATIVE_TEST=1 VEIL_CLI_TEST=1 node test/chrome.js
+  if [ "${XVEIL_WEB_PAIR:-0}" = 1 ]; then
+    export PAIR_PK=$(awk '/^public_key /{gsub(/"/,"",$3);print $3}' "$dir/test.toml")
+    export PAIR_NONCE=$(awk '/^nonce /{gsub(/"/,"",$3);print $3}' "$dir/test.toml")
+    (cd ..; flutter test --no-pub -r expanded test/native/browser_pair_live_test.dart)
+  else
+    VEIL_NATIVE_TEST=1 VEIL_CLI_TEST=1 node test/chrome.js
+  fi
 fi
 grep -q session.open "$dir/node.log"
