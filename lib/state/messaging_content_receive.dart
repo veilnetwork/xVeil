@@ -243,8 +243,15 @@ extension _MessagingContentReceive on MessagingService {
       manifest.contentId,
       null,
     );
+    if (decoded['datagramsOnly'] == true && await _isSiblingDevice(peer)) {
+      _datagramOnlyHolders[manifest] = peer;
+    } else {
+      _warmStreamPeer(peer, contentId: manifest.contentId);
+    }
     _rememberOfferedManifest(peer, manifest);
-    _warmStreamPeer(peer, contentId: manifest.contentId);
+    if (_datagramOnlyHolders[manifest] == peer) {
+      _waitingForHolder[manifest.contentId]?.call(peer);
+    }
     devLog(
       () =>
           'xVeil[content]: group holder manifest '

@@ -110,3 +110,33 @@ test("linked receipts wait for a roster across reopen without resending the dire
   assert.deepEqual(done.pendingMirrors(),[]);
   assert.equal(scheduled,1);
 });
+
+test("linked files survive reopen and are scoped to the original device and content",async()=>{
+  for (const kind of ["file","offer"]) {
+    const slots=new Map();
+    const history={stageFile:(id,data)=>slots.set(id,data),readFile:id=>slots.get(id)};
+    const open=saved=>conversation("peer",()=>true,()=>{},saved,history,null,null,null,
+      {mirror:()=>{}});
+    const chat=open({accepted:true});
+    const bytes=Buffer.alloc(kind==="offer"?280017:17,5);
+    assert.ok(chat.action("peer",kind,JSON.stringify({name:"a.bin",data:bytes.toString("base64")})));
+    const id=JSON.parse(chat.snapshot()).lines[0].i;
+    assert.deepEqual(chat.pendingMirrors(),[]);
+    chat.receive(new TextEncoder().encode(JSON.stringify({t:5,b:"",i:id})));
+    const resumed=open(JSON.parse(chat.snapshot()));
+    const [line]=resumed.pendingMirrors();
+    assert.equal(line.i,id);
+    line.mirrorSource="device";
+    line.mirrorCid=line.manifest?.id ?? "cid";
+    delete line.pendingMirror;
+    const saved=JSON.parse(resumed.snapshot());
+    const done=open(saved);
+    assert.ok(!done.mirroredFile("another",line.mirrorCid));
+    assert.ok(!done.mirroredFile("device","wrong"));
+    const copy=done.mirroredFile("device",line.mirrorCid);
+    assert.deepEqual(Buffer.from((await done.preview(copy.i)).bytes),bytes);
+    assert.deepEqual(done.pendingMirrors(),[]);
+    saved.lines[0].expired=true;
+    assert.ok(!open(saved).mirroredFile("device",line.mirrorCid));
+  }
+});

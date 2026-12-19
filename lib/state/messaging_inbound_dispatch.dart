@@ -1180,7 +1180,12 @@ extension _MessagingInboundDispatch on MessagingService {
         // A live holder hint for an already-scoped group pull. The group
         // receive path validates the exact (peer,cid) scope and deliberately
         // creates no chat offer, auto-download, ACK, or membership oracle.
-        await _onGroupContentManifest(m.src, env.body);
+        if (ownDeviceSender && !m.provenance.isAuthenticated) return;
+        final holder = ownDeviceSender ? m.srcDevice ?? m.src : m.src;
+        if (holder != m.src && !(await isOwnDevice?.call(holder) ?? false)) {
+          return;
+        }
+        await _onGroupContentManifest(holder, env.body);
         return;
       case WireKind.contentReoffer:
         // A peer lost the manifest handle (restart) but still holds the offer —
@@ -1215,14 +1220,22 @@ extension _MessagingInboundDispatch on MessagingService {
       case WireKind.pieceChunk:
         // One chunk of one piece: buffer + verify-on-complete; finish the
         // transfer when every piece is verified.
-        if (existing?.status != ContactStatus.accepted) return;
+        final sibling = ownDeviceSender && m.provenance.isAuthenticated;
+        if (!sibling && existing?.status != ContactStatus.accepted) return;
         final chunk = parsePieceChunk(env.body);
-        if (m.provenance.isAuthenticated &&
-            (_contentFetching.acceptProbeChunk(m.src, chunk) ||
-                _contentFetching.requestUpdatedChunkLayout(m.src, chunk))) {
+        final holder = sibling ? m.srcDevice ?? m.src : m.src;
+        if (sibling &&
+            (!_groupPullSourceAllowed(holder, chunk.contentId) ||
+                (holder != m.src &&
+                    !(await isOwnDevice?.call(holder) ?? false)))) {
           return;
         }
-        await _onPieceChunk(m.src, chunk);
+        if (m.provenance.isAuthenticated &&
+            (_contentFetching.acceptProbeChunk(holder, chunk) ||
+                _contentFetching.requestUpdatedChunkLayout(holder, chunk))) {
+          return;
+        }
+        await _onPieceChunk(holder, chunk);
         return;
       case WireKind.signRequest:
         // A peer asks us to attest authorship of one of OUR messages. Consent-

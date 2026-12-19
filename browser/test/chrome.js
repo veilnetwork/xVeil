@@ -814,6 +814,12 @@ try {
     assert.equal(deviceFile.suggestedFilename(),"linked-device.bin");
     assert.deepEqual(readFileSync(await deviceFile.path()),Buffer.from(Array.from({length:12719},(_,i)=>i%223)));
     console.log("PASS linked device file after reload");
+    await sibling.evaluate(([id,data])=>globalThis.sendVeil(id,"file",
+      JSON.stringify({name:"from-linked.bin",data})),
+      [visitorId,Buffer.from(Array.from({length:13401},(_,i)=>i%227)).toString("base64")]);
+    const returned=process.env.PAIR_ID+".returnedFile";
+    for(let i=0;i<600 && !existsSync(returned);i++) await sibling.waitForTimeout(100);
+    assert.ok(existsSync(returned),"missing linked browser file on native device");
     const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId],
       {cwd:new URL("../",import.meta.url),encoding:"utf8"}),"base64");
     const picker=sibling.waitForEvent("filechooser");

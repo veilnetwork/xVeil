@@ -237,10 +237,14 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const bytes=await history.readFile(line.slot);
       if(bytes) return {name:line.b,bytes};
     },
+    mirroredFile(source,cid) {
+      return accepted && lines.find(l=>l.mine && l.delivered && !l.expired &&
+        (l.data || l.slot) && l.mirrorSource===source && l.mirrorCid===cid);
+    },
     pendingMirrors() {
       if (!accepted || !signer?.mirror) return [];
       return lines.filter(l=>l.pendingMirror && l.mine && l.delivered &&
-        !l.manifest && !l.data && !l.expired && uuid.test(l.i));
+        (!l.manifest || l.slot) && !l.expired && uuid.test(l.i));
     },
     snapshot() {
       return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen], ...(archive?.length?{archive}:{}), ...(documents.length?{documents}:{}), ...(roots.length?{roots}:{})});
@@ -449,7 +453,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         const item = lines.find(line=>line.mine && line.i===m.i);
         if (item && !item.delivered) {
           item.delivered = true;
-          if (signer?.mirror && !item.manifest && !item.data && !item.expired && uuid.test(item.i)) {
+          if (signer?.mirror && !item.expired && uuid.test(item.i)) {
             item.pendingMirror = true;
             signer.mirror();
           }

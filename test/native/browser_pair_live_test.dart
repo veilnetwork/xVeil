@@ -243,6 +243,10 @@ void main() {
         ),
         epochService: GroupEpochService(transport.mailboxCrypto()),
         grantContentServe: messaging.grantGroupContentServe,
+        sendContentRequest: messaging.sendGroupContentRequest,
+        startContentPullFromAny: (holders, cid) async =>
+            await messaging.downloadGroupContentFromAny(holders, cid) !=
+            ContentDownloadResult.noOffer,
         send: (dst, gid, json) async {
           if (dst == linkedDevice) {
             await messaging.sendGroupSnapshot(dst, gid.hex, json);
@@ -1225,6 +1229,28 @@ void main() {
       expect(mirror.payload['st'], 'delivered');
       expect(mirror.payload['dir'], 'outgoing');
       stdout.writeln('PASS browser to native mirror');
+      final returnedFile = await groups.deviceIncoming
+          .map((row) => DeviceSyncEvent.fromBody(row.body))
+          .firstWhere((e) => e?.payload['fname'] == 'from-linked.bin')
+          .timeout(const Duration(seconds: 65));
+      expect(returnedFile!.payload['st'], 'delivered');
+      expect(returnedFile.payload['peer'], await sync.readAsString());
+      final returnedCid = returnedFile.payload['cid'] as String;
+      expect(
+        await groups.fetchGroupContent(
+          NodeId.fromHex((await groups.deviceGroupIdHex())!),
+          returnedCid,
+          device.nodeId,
+        ),
+        isTrue,
+      );
+      await until('linked file', () => storage.hasFile(returnedCid));
+      expect(
+        await storage.loadFile(returnedCid),
+        orderedEquals(List.generate(13401, (i) => i % 227)),
+      );
+      stdout.writeln('PASS linked browser to native file');
+      await File('${target.path}.returnedFile').writeAsString('ok');
       await until(
         'browser certificate published',
         () async => File('${target.path}.revoke').exists(),

@@ -3677,6 +3677,11 @@ class MessagingService {
   int get servingCount => _contentServing.count;
   int get fetchingCount => _contentFetching.count;
 
+  // This transport hint expires with the exact in-memory offer. It never
+  // grants consent or changes the transport for other files or members.
+  final _datagramOnlyHolders = Expando<NodeId>();
+  final _waitingForHolder = <String, void Function(NodeId)>{};
+
   /// RAM-only handles for offered-but-not-yet-downloaded files. Full manifests
   /// and compact refs share one bounded registry in [_contentAvailability].
   Map<String, Map<NodeId, ContentManifest>> get _offered =>
@@ -4117,15 +4122,16 @@ class MessagingService {
       }
       final offered = _offered[contentId];
       final offeredRef = _offeredRefs[contentId];
-      Future<bool> tryDatagrams() async {
+      Future<bool> tryDatagrams({bool siblingsOnly = false}) async {
         final known = _offered[contentId];
         for (final peer in sources) {
           final manifest = known?[peer];
           if (manifest == null) continue;
+          if (siblingsOnly && _datagramOnlyHolders[manifest] != peer) continue;
           return preparation.wait(
             () => _tryDatagramFallback(
               peer,
-              sources,
+              siblingsOnly ? [peer] : sources,
               manifest,
               preparation.isCurrent,
             ),
@@ -4134,7 +4140,7 @@ class MessagingService {
         return false;
       }
 
-      if (_transport is! StreamTransport && await tryDatagrams()) {
+      if (await tryDatagrams(siblingsOnly: _transport is StreamTransport)) {
         return ContentDownloadResult.started;
       }
       if (offered != null) {
@@ -4180,9 +4186,31 @@ class MessagingService {
       // instead of spending one full native stream-open timeout per offline or
       // non-holding member. The probe asks for one payload byte, validates the
       // content-addressed manifest, and closes; the first real holder wins.
-      final discovered = await preparation.wait(
-        () => _raceManifestHeaders(sources, contentId),
-      );
+      final earlyOffer = Completer<void>();
+      void onHolder(NodeId peer) {
+        if (sources.contains(peer) && !earlyOffer.isCompleted) {
+          earlyOffer.complete();
+        }
+      }
+
+      _waitingForHolder[contentId] = onHolder;
+      final discovered = await preparation
+          .wait(
+            () => Future.any([
+              _raceManifestHeaders(sources, contentId, stop: earlyOffer),
+              earlyOffer.future.then<(NodeId, ContentManifest)?>((_) => null),
+            ]),
+          )
+          .whenComplete(() {
+            if (_waitingForHolder[contentId] == onHolder) {
+              _waitingForHolder.remove(contentId);
+            }
+          });
+      // A linked browser can answer the signed request while the native
+      // stream probe is in flight. Recheck before another stream attempt.
+      if (discovered == null && await tryDatagrams(siblingsOnly: true)) {
+        return ContentDownloadResult.started;
+      }
       if (discovered != null) {
         seen.add(discovered.$1.hex);
         attempted++;

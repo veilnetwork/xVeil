@@ -102,6 +102,10 @@ async function open(url, pin, session) {
             if (!copy) continue;
             for (const bytes of copy.packets)
               output.push(...probe.send_sibling(copy.source,bytes,now()));
+            if (copy.cid) {
+              line.mirrorSource=bytesToHex(copy.source);
+              line.mirrorCid=copy.cid;
+            }
             delete line.pendingMirror;
             changed=true;
             if (--remaining===0) break;
@@ -128,6 +132,18 @@ async function open(url, pin, session) {
       if (event?.mirrorFile) completedFile=event;
       else session.notify("mirror-file:failed");
     }
+    async function readMirroredFile(source,cid) {
+      for (const [peer,d] of dialogs) {
+        const line=d.chat.mirroredFile(source,cid);
+        if (!line || !usable(peer,d) || !probe.select_contact(peer,now())) continue;
+        try {
+          const file=await d.chat.preview(line.i);
+          if (file && !closed) return {...file,mid:line.i,mts:line.s};
+        } finally {
+          if (!closed) probe.select_siblings(now());
+        }
+      }
+    }
     function writeSibling(device,frame) {
       if (closed || !probe.sibling_available(device,now())) return false;
       const data=new TextEncoder().encode(JSON.stringify(frame));
@@ -151,6 +167,7 @@ async function open(url, pin, session) {
       if (!group || probe.link_pending()) return;
       if (!probe.select_siblings(now())) {
         if (group.files.active()) session.notify("mirror-file:failed");
+        group.files.close();
         group = undefined;
         showMirrors();
         return;
@@ -440,6 +457,7 @@ async function open(url, pin, session) {
     function finish(ok) {
       if (closed) return;
       closed = true;
+      group?.files.close();
       gate.close();
       clearTimeout(linkTimer);
       for (const dialog of dialogs.values()) {
@@ -538,7 +556,8 @@ async function open(url, pin, session) {
                     key=>probe.sibling_author(key,now()),history.saved);
                   const files=deviceFiles(view,bytesToHex(session.groupPin.slice(0,32)),
                     local,probe.channel_public_key(),
-                    (...args)=>probe.sign_sibling_request(...args,now()),writeSibling,reportFile);
+                    (...args)=>probe.sign_sibling_request(...args,now()),writeSibling,reportFile,{owner,readMirroredFile,
+                      active:key=>!closed && probe.sibling_author(key,now())});
                   group = {history,view,files};
                   scheduleMirrors();
                   showMirrors();

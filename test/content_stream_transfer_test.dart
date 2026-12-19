@@ -6343,6 +6343,65 @@ void main() {
     },
   );
 
+  test(
+    'linked browser can interrupt a pending stream probe only for its own file',
+    () async {
+      final device = _id(61);
+      final other = _id(62);
+      final data = _rnd(100, 25);
+      final manifest = ContentManifest.fromBytes('linked.bin', data);
+      final cid = manifest.contentId;
+      mB.isOwnDevice = (p) async => p == b || p == device || p == other;
+      final opening = Completer<void>();
+      final release = Completer<void>();
+      tB.beforeP2POpen = () {
+        if (!opening.isCompleted) opening.complete();
+        return release.future;
+      };
+      addTearDown(() => release.complete());
+      final hint = groupContentManifestEnvelope(
+        jsonEncode({...manifest.toJson(), 'datagramsOnly': true}),
+      );
+      Future<void> receive(
+        WireEnvelope env,
+        NodeId source, [
+        SenderProvenance provenance = SenderProvenance.signed,
+      ]) => mB.deliverInbound(
+        InboundMessage(
+          src: b,
+          srcDevice: source,
+          payload: env.encode(),
+          provenance: provenance,
+        ),
+      );
+      await receive(hint, device);
+      expect(mB.offeredContentCount, 0);
+      final pull = mB.downloadGroupContentFromAny([device], cid);
+      await opening.future.timeout(const Duration(seconds: 2));
+      await receive(hint, device, SenderProvenance.claimed);
+      await receive(hint, other);
+      expect(mB.offeredContentCount, 0);
+      await receive(hint, device);
+      expect(
+        await pull.timeout(const Duration(seconds: 1)),
+        ContentDownloadResult.started,
+      );
+      final chunk = pieceChunkEnvelope(
+        contentId: cid,
+        pieceIndex: 0,
+        chunkIndex: 0,
+        chunkCount: 1,
+        data: data,
+      );
+      await receive(chunk, other);
+      await receive(chunk, device, SenderProvenance.claimed);
+      expect(await sB.hasFile(cid), isFalse);
+      await receive(chunk, device);
+      expect(await sB.loadFile(cid), data);
+      expect(await sB.loadMessages(device.hex), isEmpty);
+    },
+  );
+
   for (final offset in clockStandOffsets) {
     for (final public in [false, true]) {
       test(

@@ -1,12 +1,59 @@
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
-import { content } from "./content.js";
+import { blake3 } from "@noble/hashes/blake3.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { content, manifest } from "./content.js";
 import { groupPullScope, requestGroupContent } from "./group-content.js";
 
 // One explicit pull per linked browser. The history author, not the peer
 // named inside the mirror, is the device allowed to return these bytes.
-export function deviceFiles(view, gid, local, pk, sign, write, notify) {
+export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
   const scope = groupPullScope();
-  let pending;
+  let pending, ask, offer, expiry;
+  let closed=false;
+  const recent=new Set();
+  function authorized(request) {
+    return !closed && request && performance.now()<request.until &&
+      view.canServe(request.sender) && holder.active(request.key);
+  }
+  function consider(sender,frame) {
+    if (!holder || ask || offer?.transfer.active() || !view.canServe(sender)) return;
+    try {
+      const r=JSON.parse(frame.b);
+      const {cid,req,n,ts}=r;
+      if (r.gid!==gid || (req!==holder.owner && req!==sender) ||
+          Object.keys(r).length!==7 || typeof cid!=="string" || !/^[a-f0-9]{64}$/.test(cid) ||
+          typeof n!=="string" || !/^[a-f0-9]{24}$/.test(n) || recent.has(n) ||
+          !Number.isSafeInteger(ts) || Math.abs(Date.now()-ts)>600000) return;
+      const decode=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+      const key=decode(r.apk);
+      const data=new TextEncoder().encode(JSON.stringify({gid,cid,req,n,ts}));
+      if (key.length!==32 || bytesToHex(blake3(key))!==sender ||
+          !ed25519.verify(decode(r.sig),data,key,{zip215:false})) return;
+      const request={sender,key,cid,until:performance.now()+600000};
+      if (!authorized(request)) return;
+      recent.add(n);
+      if (recent.size>256) recent.delete(recent.values().next().value);
+      ask=request;
+    } catch { return; }
+  }
+  async function serve(request) {
+    if (!authorized(request)) return;
+    const {sender,cid}=request;
+    const file=await holder.readMirroredFile(sender,cid);
+    if (!file || !authorized(request)) return;
+    const m=manifest(file.name,file.bytes,file.mid,file.mts);
+    if (m?.id!==cid) return;
+    const send=frame=>authorized(request) && write(hexToBytes(sender),frame);
+    // Holder hints are eventless. A sibling must never create a new chat offer.
+    const {mid,mts,...hint}=m;
+    if (!send({t:40,v:2,b:JSON.stringify({...hint,datagramsOnly:true})})) return;
+    const transfer=content([{mine:true,slot:cid,manifest:m}],
+      {readFile:async()=>file.bytes},send);
+    offer={...request,transfer};
+    clearTimeout(expiry);
+    expiry=setTimeout(()=>{offer=undefined;},600000);
+    expiry.unref?.();
+  }
   function allowed(cid) {
     return pending && pending.cid === cid &&
       scope.allowed(pending.source,cid,performance.now()) &&
@@ -26,9 +73,15 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify) {
       },
     });
   return {
-    active:()=>!!pending,
+    close() {
+      closed=true;
+      clearTimeout(expiry);
+      pending=ask=offer=undefined;
+      recent.clear();
+    },
+    active:()=>!!pending || !!ask || !!offer?.transfer.active(),
     request(peer,cid) {
-      if (pending || transfer.active() || typeof cid!=="string") return false;
+      if (closed || pending || transfer.active() || typeof cid!=="string") return false;
       const source=view.messages(peer).find(m=>m.cid===cid)?.source;
       if (!source) return false;
       const nonce=bytesToHex(crypto.getRandomValues(new Uint8Array(12)));
@@ -43,15 +96,32 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify) {
       return sent;
     },
     receive(packet) {
-      if (!pending || bytesToHex(packet.subarray(0,32))!==pending.source) return;
+      if (closed) return;
+      const sender=bytesToHex(packet.subarray(0,32));
       let frame;
       try { frame=JSON.parse(new TextDecoder().decode(packet.subarray(32))); }
       catch { return; }
+      if (frame?.v!==2) return;
+      if (frame.t===26) return consider(sender,frame);
+      if (frame.t===15 && sender===offer?.sender && authorized(offer))
+        return offer.transfer.receive(frame);
+      if (sender!==pending?.source) return;
       if (frame?.t===40 || frame?.t===16) transfer.receive(frame);
     },
     async pump() {
+      if (closed) return;
       if (pending && (!allowed(pending.cid) ||
           (!transfer.active() && performance.now()>pending.until))) finish("chat:failed");
+      if (ask) {
+        const request=ask;
+        ask=undefined;
+        await serve(request);
+      }
+      if (offer && !authorized(offer)) {
+        clearTimeout(expiry);
+        offer=undefined;
+      }
+      if (offer) await offer.transfer.pump();
       await transfer.pump();
     },
   };

@@ -812,7 +812,7 @@ impl Probe {
         self.delivery_frames(body)
     }
 
-    // Only sign a device journal text mirror. In particular a browser cannot
+    // Only sign a delivered device journal mirror. In particular a browser cannot
     // use this entry point for membership, credentials or contact decisions.
     pub fn sign_device_mirror(&mut self, data: &[u8], now: u64) -> Option<Vec<u8>> {
         if data.len() > 12288 || !self.select_siblings(now) {
@@ -829,11 +829,24 @@ impl Probe {
         let event: serde_json::Value = serde_json::from_str(body).ok()?;
         let p = &event["p"];
         blake3::Hash::from_hex(p["peer"].as_str()?).ok()?;
-        let canonical = format!(r#"{{"gid":"{gid}","author":"{author}","seq":{seq},"prev":"","body":{},"pv":{pv},"ts":{ts}}}"#, serde_json::to_string(body).ok()?);
+        let attachment = if let Some(value) = p.get("cid") {
+            let cid = value.as_str()?;
+            if blake3::Hash::from_hex(cid).ok()?.to_hex().as_str() != cid
+                || p["fname"] != p["body"] || p["fname"].as_str()?.len() > 720
+                || !(1..=16_777_216).contains(&p["fsize"].as_u64()?)
+                || p.as_object()?.len() != 7 {
+                return None;
+            }
+            format!(r#","att":{{"k":"file","d":"AA==","w":1,"h":1,"cid":"{cid}"}}"#)
+        } else {
+            if p.as_object()?.len() != 4 { return None; }
+            String::new()
+        };
+        let canonical = format!(r#"{{"gid":"{gid}","author":"{author}","seq":{seq},"prev":"","body":{},"pv":{pv},"ts":{ts}{attachment}}}"#, serde_json::to_string(body).ok()?);
         if canonical.as_bytes() != data || event["v"] != 1 || event["k"] != "msgMirror"
             || event["id"].as_str()?.is_empty() || event["ts"] != ts
             || p["dir"] != "outgoing" || p["st"] != "delivered" || p["body"].as_str()?.is_empty()
-            || p.as_object()?.len() != 4 {
+            || event.as_object()?.len() != 5 {
             return None;
         }
         Some(self.signer.sign(data).to_bytes().to_vec())

@@ -89,15 +89,20 @@ extension _MessagingContentPull on MessagingService {
 
   Future<(NodeId, ContentManifest)?> _raceManifestHeaders(
     Iterable<NodeId> peers,
-    String cid,
-  ) {
+    String cid, {
+    Completer<void>? stop,
+  }) {
     final candidates = _uniquePeers(peers);
     // Use the same bounded hedged selection as payload opens. Manifest
     // probes also consume native stream slots.
     return _selectContentSource<ContentManifest>(
       candidates,
-      (peer, finished) =>
-          _readManifestHeader(peer, cid, selectionFinished: finished),
+      (peer, finished) => _readManifestHeader(
+        peer,
+        cid,
+        selectionFinished: finished,
+        stop: stop,
+      ),
       hedgeAfter: const Duration(milliseconds: 250),
     );
   }
@@ -1149,10 +1154,15 @@ extension _MessagingContentPull on MessagingService {
           offers?[peer] ??
           ((offers?.isNotEmpty != true && peer == preferred) ? manifest : null);
       if (offer == null) continue;
-      // Chunk frames are served and admitted only for accepted contacts.
+      // A linked browser has no native stream or direct contact record.
       final contact = await _storage.getContact(peer);
       if (!isCurrent()) return false;
-      if (contact?.status != ContactStatus.accepted) continue;
+      if (contact?.status != ContactStatus.accepted &&
+          !(_datagramOnlyHolders[offer] == peer &&
+              _groupPullSourceAllowed(peer, cid) &&
+              await _isSiblingDevice(peer))) {
+        continue;
+      }
       final allowed = await _eligiblePullSource(peer, cid);
       if (!isCurrent()) return false;
       if (!allowed) continue;

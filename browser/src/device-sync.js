@@ -1,4 +1,5 @@
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
+import { manifest, validate } from "./content.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { groupFrames, snapshots } from "./spaces.js";
 
@@ -28,18 +29,25 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
     snapshot: () => JSON.stringify(current),
     peers: () => Object.keys(chats),
     messages: peer => chats[peer] ?? [],
-    // Send only completed text sends to the source named in the grant.
+    canServe: sender => policy?.members?.includes(identity) && sender===bytesToHex(source) && sender!==local && source.some(Boolean),
+    // Send only completed sends to the source named in the grant.
     // Never let the native client enqueue the user's message for a second send.
     mirror(peer, line, pk, sign) {
       if (!policy?.members?.includes(identity) || !source.some(Boolean) ||
           bytesToHex(source)===local || !line.mine || !line.delivered ||
-          line.data || line.manifest || line.expired || !line.b ||
+          line.expired || !line.b ||
           !/^[a-f0-9]{64}$/.test(peer)) return;
+      const file = line.data ? manifest(line.b, Uint8Array.from(atob(line.data),
+        c=>c.charCodeAt(0)),line.i,line.s) : line.manifest;
+      if ((line.data || line.manifest) && (!validate(file) || file.name!==line.b ||
+          file.mid!==line.i || (line.manifest && !line.slot))) return;
       const seq = current.next ?? 0;
       if (!Number.isSafeInteger(seq) || seq<0 || seq>=2147483647) return;
       const body = JSON.stringify({v:1,k:"msgMirror",id:line.i,ts:line.s,
-        p:{peer,dir:"outgoing",body:line.b,st:"delivered"}});
+        p:{peer,dir:"outgoing",body:line.b,st:"delivered",
+          ...(file ? {cid:file.id,fname:file.name,fsize:file.size} : {})}});
       const row = {gid,author:identity,seq,prev:"",body,pv:policy.pv,ts:line.s};
+      if (file) row.att={k:"file",d:"AA==",w:1,h:1,cid:file.id};
       const sig = sign(encode.encode(JSON.stringify(row)));
       if (!sig) return;
       const delta = {mid:gid,mh:bytesToHex(pin.slice(32,48)),c:[],
@@ -48,7 +56,7 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       const updated = {...current,next:seq+1};
       if (encode.encode(JSON.stringify(updated)).length > 1048576) return;
       current = updated;
-      return {source, packets:frames.map(f=>encode.encode(JSON.stringify(f)))};
+      return {source, cid:file?.id, packets:frames.map(f=>encode.encode(JSON.stringify(f)))};
     },
     receive(packet) {
       if (packet.length <= 32 || packet.length > 6176) return false;
