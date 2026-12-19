@@ -220,6 +220,18 @@ test("linked channel writers keep independent chains across concurrent rows, rep
   const latest=JSON.parse(notices.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
   assert.deepEqual(latest[0].messages.filter(m=>m.mine).map(m=>m.body).sort(),["after login","browser","phone"]);
   assert.deepEqual(latest[0].messages.find(m=>m.id===react.target).reactions,[{emoji:"🧑🏽‍💻",count:1,mine:true}]);
+  let previous=react.emoji;
+  for(let i=1;i<=130;i++){
+    const emoji=i%2?"🔥":"👍";
+    assert.ok(await reopened.react(JSON.stringify({...react,gid:b.m.gid,previous,emoji})));
+    previous=emoji;
+  }
+  const compact=JSON.parse(reopened.snapshot());
+  assert.deepEqual(compact.roots[0].r.map(row=>row.seq),[130]);
+  const again=dialog(compact);
+  await again.present();
+  assert.ok(await again.react(JSON.stringify({...react,gid:b.m.gid,previous,emoji:previous})));
+  assert.deepEqual(JSON.parse(again.snapshot()).roots[0].r.map(row=>row.seq),[131]);
   const fork=(await view(b,other,draft("fork"))).row;
   assert.equal(extendChannel(combined,{...delta,g:[fork]}),undefined);
 });
@@ -302,11 +314,28 @@ test("encrypted reactions survive replay and reopen, reject forgery and fold rem
   assert.equal(receipts.length,3);
   assert.equal(visible(),undefined);
   const saved=JSON.parse(chat.snapshot());
-  assert.deepEqual(saved.roots[0].r,b.r);
+  assert.deepEqual(saved.roots[0].r,[b.r[2]]);
   chat=make(saved);
   notices.length=0;
   await chat.present();
   await send([b.r[0]],true);
   assert.equal(visible(),undefined);
   assert.equal(receipts.length,4);
+  await send(b.r,true);
+  await send([b.r[1]]);
+  assert.equal(receipts.length,6);
+  await send([{...b.r[0],sig:b.r[1].sig}],true);
+  assert.equal(receipts.length,6);
+  assert.equal(visible(),undefined);
+  assert.deepEqual(JSON.parse(chat.snapshot()).roots[0].r,[b.r[2]]);
+});
+
+test("reaction compaction preserves a clock-skewed sequence head and removal",async()=>{
+  const {readChannel}=await import("../src/spaces.js");
+  const b=mint("manyReactions");
+  const owner=Buffer.from(b.m.gpk,"base64");
+  const view=await readChannel(b,b.me,(id,pk)=>id===b.m.owner && owner.equals(pk),
+    ()=>new Uint8Array(Buffer.from(b.open,"base64")),{pk:new Uint8Array(32)});
+  assert.deepEqual(view?.keepReactions,[150,151]);
+  assert.equal(view.messages[0].reactions,undefined);
 });

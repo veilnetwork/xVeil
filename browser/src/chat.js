@@ -58,15 +58,22 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       (Array.isArray(bundle[k]) && !bundle[k].length));
   }
   function reactionsMatch(bundle,held){
-    return bundle.r===undefined || (Array.isArray(bundle.r) && bundle.r.length<=128 &&
-      bundle.r.every(row=>held.r?.some(r=>JSON.stringify(r)===JSON.stringify(row))));
+    if(bundle.r===undefined) return true;
+    const saved=new Set(held.r?.map(row=>JSON.stringify(row)));
+    return Array.isArray(bundle.r) && bundle.r.length<=256 && bundle.r.every(row=>saved.has(JSON.stringify(row)));
+  }
+  function retainedReactions(rows,view){
+    const keep=view?.keepReactions;
+    if(!Array.isArray(keep) || !keep.length || keep.length>128 ||
+       keep.some((i,n)=>!Number.isInteger(i) || i<0 || i>=rows.length || (n && i<=keep[n-1]))) return;
+    return keep.map(i=>rows[i]);
   }
   function postsMatch(bundle,held){
     return bundle.p===undefined || (Array.isArray(bundle.p) && bundle.p.length<=32 &&
       bundle.p.every(row=>Number.isInteger(row?.seq) &&
         held.p?.some(r=>JSON.stringify(r)===JSON.stringify(row))));
   }
-  function confirmSnapshot(frame,bundle,held){
+  function confirmSnapshot(frame,bundle,held,covered){
     if(!held?.ke || !Object.keys(bundle).every(k=>
         ["m","c","g","p","ke","docs","r","pc","pr","ov","tx","rcpt"].includes(k)) ||
         !emptySidecars(bundle) ||
@@ -84,7 +91,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         } else if(held.docs?.[id]!==doc) return;
       }
     }
-    if(!postsMatch(bundle,held) || !reactionsMatch(bundle,held)) return;
+    if(!postsMatch(bundle,held) || (!covered && !reactionsMatch(bundle,held))) return;
     const saved=new Set([...held.g,...held.own].map(row=>JSON.stringify(row)));
     if(bundle.g.every(row=>saved.has(JSON.stringify(row)))) receipt(frame);
   }
@@ -138,6 +145,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(ke===undefined) ke=existing.ke;
       if(!g?.length && (candidate.c.length>existing.c.length || bundle.p?.length || bundle.r?.length)) g=existing.g;
     }
+    const bounded=Array.isArray(bundle.r) && bundle.r.length<=256;
+    let covered=bundle.r===undefined || (bounded && !bundle.r.length);
     let messages;
     if(candidate.c.length && Array.isArray(g) && g.length<=32 && Array.isArray(ke) && ke.length===1){
       // An owner can echo our rows. Keep only the locally committed copy,
@@ -148,7 +157,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const members={};
       const incoming=Array.isArray(bundle.p) && bundle.p.length<=32 ? bundle.p : [];
       const heldReactions=JSON.stringify(existing?.ke)===JSON.stringify(ke) ? existing?.r??[] : [];
-      const incomingReactions=Array.isArray(bundle.r) && bundle.r.length<=128 ? bundle.r : [];
+      const incomingReactions=bounded ? bundle.r : [];
       for(const row of [...g,...heldReactions,...incomingReactions,...c.filter(e=>e.op==="checkpoint"),...existing?.p??[],...incoming]){
         const id=row?.author;
         if(!/^[a-f0-9]{64}$/.test(id)) continue;
@@ -191,8 +200,13 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         // cannot evict a valid log or hide otherwise readable messages.
         const merged=new Map(heldReactions.map(r=>[JSON.stringify(r),r]));
         for(const row of incomingReactions) merged.set(JSON.stringify(row),row);
-        candidate.r=[...merged.values()];
-        let verified=candidate.r.length<=128 && await read();
+        // Authenticate the bounded union before enforcing the journal size.
+        // Only a fully verified fold can acknowledge superseded operations.
+        const rows=[...merged.values()];
+        let verified=await readChannel({...candidate,ke:ke[0],r:rows},recipient,authorized,open,signer);
+        candidate.r=retainedReactions(rows,verified);
+        if(!candidate.r || !fits()) verified=undefined;
+        if(verified && bounded) covered=true;
         if(!verified && heldReactions.length){
           candidate.r=heldReactions;
           verified=await read();
@@ -213,19 +227,19 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       delete candidate.ke;
     }
     if(existing && existing.c.length===c.length &&
-       (!messages || (g.length<=(existing.g?.length??-1) && (candidate.p?.length??0)<=(existing.p?.length??0) && (candidate.r?.length??0)<=(existing.r?.length??0)) ||
+       (!messages || (!deltaOnly && g.length<=(existing.g?.length??-1) && (candidate.p?.length??0)<=(existing.p?.length??0) && JSON.stringify(candidate.r)===JSON.stringify(existing.r)) ||
         existing.g?.some(row=>!g.some(r=>r.author===row.author && r.seq===row.seq && r.sig===row.sig)))){
-      if(frame && messages) confirmSnapshot(frame,bundle,existing);
+      if(frame && messages) confirmSnapshot(frame,bundle,existing,covered && reactionsMatch(candidate,existing));
       return false;
     }
     // A routed delta must commit atomically. Do not change the in-memory
     // view if a failed publication would suppress the journal transaction.
-    if(deltaOnly && (!messages || !postsMatch(bundle,candidate) || !reactionsMatch(bundle,candidate))) return false;
+    if(deltaOnly && (!messages || !postsMatch(bundle,candidate) || !covered)) return false;
     if(restoring && (candidate.c.length!==c.length || (g?.length && !messages))) return false;
     if(existing) roots[roots.indexOf(existing)]=candidate;
     else roots.push(candidate);
     previews.set(root.gid,messages??[]);
-    if(frame && messages) confirmSnapshot(frame,bundle,candidate);
+    if(frame && messages) confirmSnapshot(frame,bundle,candidate,covered);
     return true;
   }
   async function applyDelta(bundle){
@@ -256,7 +270,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   async function delta(bundle,frame){
     const gid=bundle.mid??bundle.m.gid;
     const local=roots.some(r=>r.m.gid===gid);
-    if(bundle.r!==undefined && (!Array.isArray(bundle.r) || bundle.r.length>128 ||
+    if(bundle.r!==undefined && (!Array.isArray(bundle.r) || bundle.r.length>256 ||
         (!local && !bundle.r.every(row=>row?.author===peer)))) return false;
     if(!local && (!bundle.c.every(row=>row?.author===peer) || !bundle.g.every(row=>row?.author===peer) ||
         (bundle.p!==undefined && (!Array.isArray(bundle.p) || !bundle.p.every(row=>row?.author===peer))))) return false;
@@ -469,9 +483,10 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(!validReaction(emoji)) return false;
       const signed=await read(entry.r,{reaction:true,audience,kind,target,emoji,previous});
       if(!signed?.reactionRow || !canReach(signed)) return false;
-      const r=[...(entry.r??[]),signed.reactionRow];
-      if(encoder.encode(JSON.stringify(roots.map(e=>e===entry?{...e,r}:e))).length>spaceRoom()) return false;
-      const view=await read(r);
+      const rows=[...(entry.r??[]),signed.reactionRow];
+      const view=await read(rows);
+      const r=retainedReactions(rows,view);
+      if(!r || encoder.encode(JSON.stringify(roots.map(e=>e===entry?{...e,r}:e))).length>spaceRoom()) return false;
       const doc=signer.document();
       if(!view || !doc?.length) return false;
       const docs={[recipient]:btoa(String.fromCharCode(...doc))};

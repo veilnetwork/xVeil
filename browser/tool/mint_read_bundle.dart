@@ -315,10 +315,12 @@ Future<void> main(List<String> args) async {
   ]);
 
   final reactions = <Map<String, dynamic>>[];
-  if (extraOp == 'reactions') {
-    for (final emoji in ['👍', '🔥', '']) {
+  final many = extraOp == 'manyReactions';
+  if (extraOp == 'reactions' || many) {
+    final choices = many ? [...List.filled(150, '🔥'), '', '👍'] : ['👍', '🔥', ''];
+    for (final emoji in choices) {
       final seq = reactions.length;
-      final ts = createdAtMs + 2000 + seq;
+      final ts = createdAtMs + 2000 + (many && seq == 151 ? 1 : seq);
       final payload = await encryptGroupReactionPayload(
         groupId: gid, membershipEpoch: 1, author: author, seq: seq,
         createdAtMs: ts, epochKey: key, reactionVersion: 4,

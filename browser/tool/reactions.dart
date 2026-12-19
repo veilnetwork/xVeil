@@ -2,7 +2,7 @@ part of 'space_policy.dart';
 
 // GroupReaction signs ciphertext. Only the authenticated, decrypted target
 // tells us which namespace to fold, and removal rows must survive reload.
-Future<void> _readReactions(
+Future<List<int>> _readReactions(
   List rows,
   SpaceManifest manifest,
   GroupState state,
@@ -13,7 +13,7 @@ Future<void> _readReactions(
   List<Map<String, dynamic>> messages,
   List<Map<String, dynamic>> posts,
 ) async {
-  if (rows.length > 128) throw const FormatException('reaction limit');
+  if (rows.length > 384) throw const FormatException('reaction limit');
   final acl = SpaceAcl(state);
   final slots = <String>{};
   final checked = <GroupReaction>[];
@@ -84,6 +84,22 @@ Future<void> _readReactions(
 
   project(ReactionTargetKind.message, messages);
   project(ReactionTargetKind.spacePost, posts);
+
+  // The decrypted target never enters the journal. Keep the winning signed
+  // row even for removals, plus the sequence head if the clock moved back.
+  final latest = <(String, ReactionTargetKind, String), int>{};
+  final heads = <String, int>{};
+  for (final (i, row) in checked.indexed) {
+    final author = row.author.hex;
+    final slot = (author, row.targetKind, row.target);
+    final previous = latest[slot];
+    if (previous == null || isNewerGroupReaction(row, checked[previous])) {
+      latest[slot] = i;
+    }
+    final head = heads[author];
+    if (head == null || row.seq > checked[head].seq) heads[author] = i;
+  }
+  return {...latest.values, ...heads.values}.toList()..sort();
 }
 
 @JS('xveilSignReaction')

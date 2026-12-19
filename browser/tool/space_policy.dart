@@ -522,14 +522,13 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         result['posts'] = posts;
       }
       if (bundle['r'] != null) {
-        await _readReactions(bundle['r'] as List, manifest, state, key.key,
+        result['keepReactions'] = await _readReactions(bundle['r'] as List, manifest, state, key.key,
             sealed.recipient, bundle['pk'], epochRow.createdAtMs, texts,
             result['posts'] ?? <Map<String, dynamic>>[]);
       }
       final reacting = bundle['draft']?['reaction'] == true;
       if (state.lifecycleTransitionHash == null &&
           state.members.length >= 2 && state.members.length <= 9 &&
-          (bundle['r']?.length ?? 0) < 128 &&
           acl.allows(sealed.recipient, SpacePermission.publishMessages,
               atMs: DateTime.now().millisecondsSinceEpoch)) {
         result['react'] = true;
