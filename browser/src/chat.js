@@ -24,6 +24,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   const receiveFile = receiver();
   const snapshot=snapshots(recipient);
   const documents=saved.documents??[];
+  let archive=saved.archive;
+  function showArchive(){notify("chat:archive:"+JSON.stringify(archive??[]));}
   const notes=sharedNotes(documents,peer,recipient,authorized,signer?.openCloud,write,notify,signer);
   const roots=[];
   const previews=new Map();
@@ -220,7 +222,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(bytes) return {name:line.b,bytes};
     },
     snapshot() {
-      return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen], ...(documents.length?{documents}:{}), ...(roots.length?{roots}:{})});
+      return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen], ...(archive?.length?{archive}:{}), ...(documents.length?{documents}:{}), ...(roots.length?{roots}:{})});
     },
     // Ask a holder for the bytes behind a reference attachment. The scope is opened by
     // requestGroupContent BEFORE the frame leaves, so the answer is admissible on
@@ -274,6 +276,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       }
       notify("chat:"+(accepted ? "ready" : invitation ? "invite" : pending ? "waiting" : "available"));
       if (lines.length) show();
+      if (accepted && archive?.length) showArchive();
       if (accepted) showRoots();
       if(accepted) await notes.present();
     },
@@ -306,6 +309,18 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if (target !== peer) return false;
       const i = crypto.randomUUID();
       const s = Date.now();
+      if (action === "archive" && accepted) {
+        if(typeof body!=="string" || encoder.encode(body).length>60000) return false;
+        let rows;
+        try { rows=JSON.parse(body); } catch { return false; }
+        if(!Array.isArray(rows) || rows.length>100 || rows.some(r=>
+          typeof r?.b!=="string" || typeof r.mine!=="boolean" ||
+          !Number.isSafeInteger(r.s))) return false;
+        // An offline copy must never generate receipts or advance live state.
+        archive=rows.map(({s,mine,b})=>({s,mine,b}));
+        showArchive();
+        return true;
+      }
       if (action === "rtc") {
         return accepted && !!parseRtc(body) && write({t:rtcKind,b:body});
       }

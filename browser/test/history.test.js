@@ -1,0 +1,31 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { compile } from "../build/web/protocol/history.mjs";
+import { conversation } from "../src/chat.js";
+
+test("native sealed archive is authenticated in full and imported only into its own chat",async()=>{
+  const module=await compile(readFileSync("build/web/protocol/history.wasm"));
+  (await module.instantiate({})).invokeMain();
+  const raw=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",...(process.env.XVEIL_FULL_ARCHIVE_TEST?["production"]:[])],{encoding:"utf8"}),"base64");
+  const owner="a".repeat(64), peer="b".repeat(64);
+  const read=(bytes,password="history-password",id=owner)=>globalThis.xveilHistory(Uint8Array.from(bytes),password,id,peer);
+  assert.equal(await read(raw,"wrong"),"");
+  assert.equal(await read(raw,undefined,peer),"");
+  assert.equal(await read(raw.subarray(0,-1)),"");
+  const result=await read(raw);
+  assert.deepEqual(JSON.parse(result),[{b:"visible",s:1,mine:false}]);
+  const events=[];
+  const dialog=saved=>conversation(peer,assert.fail,e=>events.push(e),saved,{},owner);
+  const chat=dialog({accepted:true,lines:[]});
+  assert.ok(chat.action(peer,"archive",result));
+  const saved=JSON.parse(chat.snapshot());
+  assert.deepEqual(saved.lines,[]);
+  events.length=0;
+  const reopened=dialog(saved);
+  await reopened.present();
+  assert.ok(events.includes("chat:archive:"+result));
+  assert.ok(reopened.action(peer,"archive","[]"));
+  assert.equal(JSON.parse(reopened.snapshot()).archive,undefined);
+});

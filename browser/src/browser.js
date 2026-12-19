@@ -1,3 +1,4 @@
+import { readArchive } from "./files.js";
 import { linkGate } from "./link-gate.js";
 import { library } from "./media.js";
 import { webCalls } from "./web-calls.js";
@@ -424,7 +425,7 @@ async function open(url, pin, session) {
               const dispatch = linked ? action => sequence(() => gate.enqueue(action)) : sequence;
               session.send = (target, action, body) => dispatch(async () => {
                 const dialog = dialogs.get(target);
-                if (target !== targetId || !dialog) return session.notify("chat:failed");
+                if (target !== targetId || !dialog || (action === "archive" && !linked)) return session.notify("chat:failed");
                 if (!usable(target,dialog)) return;
                 if (!probe.select_contact(target,now())) {
                   removeDialog(target);
@@ -730,7 +731,18 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   const calls = webCalls((peer, signal) => {
     if (peer === selected && online) controller.send(peer,"rtc",JSON.stringify(signal));
   });
+  let archiveReader;
+  globalThis.readVeilHistory = async (owner, peer, password) => {
+    if (!online || selected !== peer || controller.signal.aborted || archiveReader) return "cancel";
+    archiveReader = new AbortController();
+    try {
+      return await readArchive(owner, peer, password, archiveReader.signal);
+    } finally {
+      archiveReader = undefined;
+    }
+  };
   function resetPresentation(){
+    archiveReader?.abort();
     media.close();
     calls.reset();
   }
@@ -752,6 +764,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
     resetPresentation();
     clearTimeout(deadline);
     worker.terminate();
+    delete globalThis.readVeilHistory;
   }, {once:true});
   function finish(state) {
     if (controller.signal.aborted) return;

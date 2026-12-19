@@ -45,6 +45,12 @@ external void dialVeil(JSString target, JSBoolean video);
 external void sendVeil(JSString target, JSString action, JSString body);
 @JS('pickVeilFile')
 external JSPromise<JSString> pickVeilFile([JSBoolean channelImage]);
+@JS('readVeilHistory')
+external JSPromise<JSString> readVeilHistory(
+  JSString owner,
+  JSString peer,
+  JSString password,
+);
 @JS('saveVeilFile')
 external void saveVeilFile(JSString name, JSString data);
 @JS('publishVeil')
@@ -97,11 +103,16 @@ class _ConnectionState extends State<Connection> {
   final unread = <String>{};
   String? myId, myInvite;
   String? selected;
+  final archived = <Map<String, dynamic>>[];
+  bool importing = false;
+  int conversationGeneration = 0;
   final documents = <Map<String, dynamic>>[];
   final spaces = <Map<String, dynamic>>[];
   final lines = <Map<String, dynamic>>[];
   final scroll = ScrollController();
   void resetChat() {
+    conversationGeneration++;
+    archived.clear();
     chat = null;
     documents.clear();
     spaces.clear();
@@ -220,6 +231,84 @@ class _ConnectionState extends State<Connection> {
         'body': answer,
       }).toJS,
     );
+  }
+
+  Future<void> importHistory() async {
+    final owner = myId;
+    final peer = selected;
+    final generation = conversationGeneration;
+    if (importing || owner == null || peer == null || !linked) return;
+    final password = await showDialog<String>(
+      context: context,
+      builder: (context) {
+        var value = '';
+        return AlertDialog(
+          title: const Text('История из архива'),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Экспортируйте архив этой личности без ключей на основном устройстве. Подойдёт зашифрованный файл до 32 МиБ. До 100 последних текстовых сообщений этого чата заменят предыдущую архивную копию. Текущая переписка сохранится.',
+              ),
+              TextField(
+                obscureText: true,
+                autofocus: true,
+                decoration: const InputDecoration(labelText: 'Пароль архива'),
+                onChanged: (v) => value = v,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (value.isNotEmpty) Navigator.pop(context, value);
+              },
+              child: const Text('Выбрать архив'),
+            ),
+          ],
+        );
+      },
+    );
+    bool current() =>
+        mounted &&
+        generation == conversationGeneration &&
+        selected == peer &&
+        myId == owner &&
+        linked &&
+        chat == 'ready';
+    if (!current() || password == null) return;
+    setState(() => importing = true);
+    var result = '';
+    try {
+      result = (await readVeilHistory(
+        owner.toJS,
+        peer.toJS,
+        password.toJS,
+      ).toDart).toDart;
+    } catch (_) {
+      result = '';
+    } finally {
+      if (mounted) setState(() => importing = false);
+    }
+    if (!mounted || !current() || result == 'cancel') return;
+    if (result.isEmpty || result == '[]') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.isEmpty
+                ? 'Проверьте пароль, личность и формат архива.'
+                : 'В архиве нет текстовых сообщений этого чата.',
+          ),
+        ),
+      );
+      return;
+    }
+    sendVeil(peer.toJS, 'archive'.toJS, result.toJS);
   }
 
   Future<void> attach() async {
@@ -347,6 +436,14 @@ class _ConnectionState extends State<Connection> {
           if (event.startsWith('sent:')) {
             unconfirmed = false;
             if (draft.text.trim() == event.substring(5)) draft.clear();
+          } else if (event.startsWith('archive:')) {
+            if (chat != 'ready') return;
+            archived
+              ..clear()
+              ..addAll(
+                (jsonDecode(event.substring(8)) as List)
+                    .cast<Map<String, dynamic>>(),
+              );
           } else if (event.startsWith('documents:')) {
             if (chat != 'ready') return;
             documents
@@ -744,6 +841,14 @@ class _ConnectionState extends State<Connection> {
                             icon: const Icon(Icons.perm_media_outlined),
                             label: const Text('Медиа чата'),
                           ),
+                          if (linked)
+                            OutlinedButton.icon(
+                              onPressed: importing ? null : importHistory,
+                              icon: const Icon(Icons.archive_outlined),
+                              label: Text(
+                                importing ? 'Чтение архива…' : 'Из архива',
+                              ),
+                            ),
                           for (final video in [false, true])
                             OutlinedButton.icon(
                               onPressed: () {
@@ -760,6 +865,30 @@ class _ConnectionState extends State<Connection> {
                             ),
                         ],
                       ),
+                      if (archived.isNotEmpty && linked)
+                        ExpansionTile(
+                          key: ValueKey('archive-$selected'),
+                          title: Text('Из архива · ${archived.length}'),
+                          children: [
+                            for (final row in archived)
+                              ListTile(
+                                title: SelectableText(row['b'] as String),
+                                subtitle: Text(
+                                  row['mine'] == true ? 'Вы' : 'Собеседник',
+                                ),
+                              ),
+                            TextButton(
+                              onPressed: () => sendVeil(
+                                selected!.toJS,
+                                'archive'.toJS,
+                                '[]'.toJS,
+                              ),
+                              child: const Text(
+                                'Убрать архивную копию из чата',
+                              ),
+                            ),
+                          ],
+                        ),
                       if (documents.isNotEmpty)
                         ExpansionTile(
                           key: ValueKey(selected),

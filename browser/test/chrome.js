@@ -730,6 +730,22 @@ try {
     await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") &&
       JSON.parse(e.slice(11)).some(l=>!l.mine && l.b==="Second device")),null,{timeout:8000});
     console.log("New contact reached linked browser");
+    const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId],
+      {cwd:new URL("../",import.meta.url),encoding:"utf8"}),"base64");
+    const picker=sibling.waitForEvent("filechooser");
+    const imported=sibling.evaluate(async ([id,peer])=>{
+      const result=await globalThis.readVeilHistory(id,peer,"history-password");
+      if (result) globalThis.sendVeil(peer,"archive",result);
+      return result;
+    },[target,visitorId]);
+    await (await picker).setFiles({name:"history.xv",mimeType:"application/octet-stream",buffer:archive});
+    const rows=await imported;
+    assert.deepEqual(JSON.parse(rows),[{b:"visible",s:1,mine:false}]);
+    await expectEvent(sibling,"chat:archive:"+rows);
+    await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
+    await sibling.waitForFunction(e=>globalThis.events.filter(v=>v===e).length===2,"chat:archive:"+rows);
+    assert.ok(!await visitor.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:archive:"))));
+    console.log("Linked browser reopened private archive alongside live messages");
     writeFileSync(process.env.PAIR_ID+".revoke","ok");
     try {
       await sibling.waitForFunction(()=>globalThis.events.includes("delegation"),null,{timeout:78000});

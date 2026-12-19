@@ -1,5 +1,5 @@
 import '../core/ids.dart';
-import '../core/boot_session_clock_native.dart' show BootElapsedStamp;
+import '../core/boot_elapsed_stamp.dart' show BootElapsedStamp;
 import 'clear_policy.dart';
 import 'inline_custom_emoji.dart';
 import 'p2p_policy.dart';

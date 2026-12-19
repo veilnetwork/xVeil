@@ -109,3 +109,33 @@ if (typeof document !== "undefined") {
     setTimeout(()=>URL.revokeObjectURL(a.href),30000);
   };
 }
+
+export async function readArchive(owner, peer, password, signal) {
+  const input = document.createElement("input");
+  input.type = "file";
+  const file = await new Promise(resolve => {
+    input.onchange = () => resolve(input.files?.[0]);
+    input.oncancel = () => resolve();
+    signal.addEventListener("abort", () => resolve(), {once:true});
+    input.click();
+  });
+  if (!file || signal.aborted) return "cancel";
+  if (!file.size || file.size > 32*1024*1024) return "";
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let worker, timer;
+  try {
+    if (signal.aborted) return "cancel";
+    worker = new Worker("./history-worker.js",{type:"module"});
+    return await new Promise(resolve => {
+      signal.addEventListener("abort", () => resolve("cancel"), {once:true});
+      worker.onmessage = e => resolve(e.data);
+      worker.onerror = () => resolve("");
+      timer = setTimeout(()=>resolve(""),60000);
+      worker.postMessage({bytes,owner,peer,password},[bytes.buffer]);
+    });
+  } finally {
+    if (bytes.byteLength) bytes.fill(0);
+    clearTimeout(timer);
+    worker?.terminate();
+  }
+}

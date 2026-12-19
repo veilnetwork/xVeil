@@ -20,3 +20,4 @@ wasm-bindgen --target web --out-dir web/protocol --out-name veil \
   "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/xveil_browser_protocol.wasm"
 
 dart compile wasm --no-source-maps -o web/protocol/space.wasm tool/space_policy.dart
+dart compile wasm --no-source-maps -o web/protocol/history.wasm tool/history_reader.dart
