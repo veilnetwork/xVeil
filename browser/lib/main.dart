@@ -156,13 +156,16 @@ class _ConnectionState extends State<Connection> {
             padding: const EdgeInsets.symmetric(horizontal: 24),
             child: SelectableText(peer),
           ),
-          SimpleDialogOption(
-            onPressed: () =>
-                Navigator.pop(context, editor ? 'viewer' : 'editor'),
-            child: Text(
-              editor ? 'Оставить только просмотр' : 'Разрешить редактирование',
+          if (doc['waiting'] != true)
+            SimpleDialogOption(
+              onPressed: () =>
+                  Navigator.pop(context, editor ? 'viewer' : 'editor'),
+              child: Text(
+                editor
+                    ? 'Оставить только просмотр'
+                    : 'Разрешить редактирование',
+              ),
             ),
-          ),
           if (revoked)
             SimpleDialogOption(
               onPressed: () => Navigator.pop(context, 'viewer'),
@@ -194,7 +197,7 @@ class _ConnectionState extends State<Connection> {
         generation != conversationGeneration ||
         peer != selected ||
         linked ||
-        !_collectionCurrent(doc)) {
+        !_collectionCurrent(doc, ignoreReceipt: access == 'revoke')) {
       return;
     }
     sendVeil(
@@ -1139,14 +1142,17 @@ class _ConnectionState extends State<Connection> {
     }
   }
 
-  bool _collectionCurrent(CollectionRowData doc) =>
+  bool _collectionCurrent(
+    CollectionRowData doc, {
+    bool ignoreReceipt = false,
+  }) =>
       mounted &&
       chat == 'ready' &&
       documents.any(
         (other) =>
             other['id'] == doc['id'] &&
             other['version'] == doc['version'] &&
-            other['waiting'] == doc['waiting'] &&
+            (ignoreReceipt || other['waiting'] == doc['waiting']) &&
             other['editable'] == doc['editable'] &&
             other['conflict'] == doc['conflict'],
       );
@@ -1566,7 +1572,8 @@ class _ConnectionState extends State<Connection> {
                                   alignment: Alignment.centerLeft,
                                   child: TextButton.icon(
                                     onPressed:
-                                        doc['waiting'] == true ||
+                                        (doc['waiting'] == true &&
+                                                doc['access'] == 'revoke') ||
                                             doc['conflict'] == true
                                         ? null
                                         : () => changeDocumentAccess(doc),
@@ -1580,7 +1587,10 @@ class _ConnectionState extends State<Connection> {
                                         'Собеседник может просматривать',
                                       'editor' =>
                                         'Собеседник может редактировать',
-                                      _ => 'Доступ отозван · Пригласить снова',
+                                      _ =>
+                                        doc['waiting'] == true
+                                            ? 'Отзыв отправлен · Ждём подтверждения'
+                                            : 'Доступ отозван · Пригласить снова',
                                     }),
                                   ),
                                 ),

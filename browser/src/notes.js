@@ -250,7 +250,11 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     const old=notes.get(request?.id);
     if(!old || !held?.frame || held.pending || held.revoked || held.conflict) return false;
     let frame=held.frame, local=held.local;
-    if(held.out){
+    // A lost receipt must never prevent revocation. Replace the old
+    // transfer only after validating the new signed snapshot. Its receipt
+    // has a different digest so a late ACK cannot clear the revocation.
+    const retry=!!held.out && !(local && request.access==="revoke" && request.retry===undefined);
+    if(retry){
       if(request.retry!==true || request.body!==undefined || request.access!==undefined) return false;
     }else if(request.access!==undefined){
       if(!signer?.canWrite || !local || request.version!==version(old) || request.body!==undefined ||
@@ -268,13 +272,13 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
         (request.access!==undefined && updated.access!==request.access)) return false;
     // Keep the exact public delegation with the pending transfer: regenerating
     // it after a login would change the content digest and receipt ID.
-    let outDocument=held.outDocument;
-    if(!outDocument && !(held.local && held.out)){
+    let outDocument=retry ? held.outDocument : undefined;
+    if(!outDocument && !(held.local && retry)){
       const doc=signer.document?.();
       if(!doc?.length || doc.length>16384) return false;
       outDocument=btoa(String.fromCharCode(...doc));
     }
-    const transfer=held.outLength ? {...frame,
+    const transfer=retry && held.outLength ? {...frame,
       operations:frame.operations.slice(0,held.outLength),
       payloads:frame.payloads.slice(0,held.outLength),
     } : frame;
@@ -284,8 +288,8 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     if(held.local && encoder.encode(JSON.stringify(wire)).length>96000) return false;
     const wires=groupFrames(wire,peer,true);
     const out=wires.length===1 ? wires[0].fid : "doca:"+JSON.parse(wires[0].b).tid;
-    if(held.out && held.out!==out) return false;
-    const patch={frame,out,outDocument,...(local ? {local} : {})};
+    if(retry && held.out!==out) return false;
+    const patch={frame,out,outDocument,outLength:retry ? held.outLength : undefined,...(local ? {local} : {})};
     const next=documents.map(d=>d===held ? {...d,...patch} : d);
     if(encoder.encode(JSON.stringify(next)).length>room()) return false;
     Object.assign(held,patch);

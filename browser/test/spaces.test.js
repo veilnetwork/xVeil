@@ -357,10 +357,10 @@ test("owner access change is bound to the local journal and retries use the same
     if(create) return JSON.stringify({frame:base,local:"local-key-one"});
     if(access){
       changes++;
-      return JSON.stringify({frame:{...base,kind:"snapshot",controls:[access]},local:"local-key-two"});
+      return JSON.stringify({frame:{...base,kind:"snapshot",controls:[...frame.controls,access]},local:"local-key-two"});
     }
     return JSON.stringify({id:gid,root:"root",log:frame.controls,ops:[],editable:true,
-      text:"value",access:owned?(frame.controls[0]??"editor"):undefined});
+      text:"value",access:owned?(frame.controls.at(-1)??"editor"):undefined});
   };
   t.after(()=>delete globalThis.xveilCloud);
   const chat=dialog(docs);
@@ -389,4 +389,16 @@ test("owner access change is bound to the local journal and retries use the same
   await reopened.present();
   assert.deepEqual(await reopened.append(JSON.stringify({id:gid,retry:true})),delivery);
   assert.equal(changes,1);
+  const old=docs[0].out;
+  const revoke=await chat.append(JSON.stringify({id:gid,version:view().version,access:"revoke"}));
+  assert.ok(revoke);
+  assert.notEqual(docs[0].out,old);
+  assert.equal(chat.confirm(old),false);
+  assert.equal(view().access,"revoke");
+  assert.ok(view().waiting);
+  const pending=dialog(structuredClone(docs));
+  await pending.present();
+  assert.deepEqual(await pending.append(JSON.stringify({id:gid,retry:true})),revoke);
+  assert.ok(pending.confirm(docs[0].out));
+  assert.ok(!view().waiting);
 });
