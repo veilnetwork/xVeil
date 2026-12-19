@@ -754,11 +754,38 @@ void main() {
         envelopes: [initial, shared, closed],
         payloads: received.payloads,
       );
+      // The native receiver must be able to adopt a browser-created grant
+      // and read the subsequent update through the ordinary document store.
+      String? browserOwned;
+      messaging.onCloudDocumentFrame = (from, wire) async {
+        final update = CloudDocumentFrame.decode(wire);
+        if (from != peer || update == null || update.root.owner != peer) {
+          return false;
+        }
+        final key = update.root.documentId.hex;
+        if (browserOwned != null && browserOwned != key) return false;
+        if (!await replication.ingest(from, wire)) return false;
+        if (browserOwned == null) {
+          if (update.kind != CloudDocumentFrameKind.invite ||
+              !await replication.adopt(key)) {
+            return false;
+          }
+          browserOwned = key;
+        }
+        return true;
+      };
       await messaging.sendCloudDocumentFrame(
         peer,
         did.hex,
         revokedNote.encode(),
       );
+      await until('native adopted browser-owned note', () async {
+        final key = browserOwned;
+        if (key == null) return false;
+        final doc = await replication.loadRichText(key);
+        return doc?.localRole == CloudDocumentRole.editor &&
+            doc?.snapshot.text == 'Browser owner';
+      });
       final reference = await messaging.registerGroupContent(
         Uint8List.fromList(List.generate(12017, (i) => i % 241)),
         name: 'space-reference.bin',

@@ -47,6 +47,7 @@ import '../../lib/domain/cloud_rich_text_crdt.dart';
 import '../../lib/domain/cloud_collection_crdt.dart';
 
 part 'cloud.dart';
+part 'cloud_create.dart';
 part 'feed.dart';
 part 'reactions.dart';
 

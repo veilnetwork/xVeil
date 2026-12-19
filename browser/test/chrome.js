@@ -617,6 +617,17 @@ try {
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
     await expectEvent(page,"chat:documents:[]");
     console.log("Verified signed note revocation survives reload of dialog");
+    {
+      const owned=async text=>(await page.waitForFunction(text=>{
+        const state=globalThis.events.findLast(e=>e.startsWith("chat:documents:"));
+        return state && JSON.parse(state.slice(15)).find(d=>d.text===text && !d.waiting && d.editable);
+      },text,{timeout:24000})).jsonValue();
+      await send("note",JSON.stringify({peer:target,create:{kind:"note",role:"editor"}}));
+      const first=await owned("");
+      await send("note",JSON.stringify({id:first.id,version:first.version,body:"Browser owner"}));
+      await owned("Browser owner");
+      console.log("Verified native receipt of browser invite and edit");
+    }
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(r=>r.name==="Тест №2" && r.channels.map(c=>c.name).join()==="general")),null,{timeout:42000});
     assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
@@ -1450,6 +1461,42 @@ try {
         await send(other,id,"accept");
         await waitFor(page,"chat:ready");
         if(process.env.VEIL_CLI_TEST) await testCalls(page,other,otherId);
+      }
+      if (process.env.VEIL_CLI_TEST) {
+        const document=async (client,text,kind)=> {
+          const handle=await client.waitForFunction(([text,kind])=>{
+            const e=globalThis.dialog.findLast(e=>e.startsWith("chat:documents:"));
+            return e && JSON.parse(e.slice(15)).find(d=>!d.waiting && (kind!=="note" || d.text===text) && (d.kind??"note")===kind);
+          },[text,kind],{timeout:15000}).catch(async error=>{
+            for(const tab of [page,other]) console.log("document status",kind,await tab.evaluate(()=>
+              globalThis.dialog.slice(-10).map(e=>e.startsWith("chat:documents:") ?
+                JSON.parse(e.slice(15)).map(d=>[d.kind??"note",!!d.waiting]) : e.split(":")[0])));
+            throw error;
+          });
+          return handle.jsonValue();
+        };
+        if(!resume){
+          await send(page,otherId,"note",JSON.stringify({peer:otherId,create:{kind:"note",role:"editor"}}));
+          const note=await document(other,"","note");
+          assert.ok(note.editable);
+          await document(page,"","note");
+          await send(other,id,"note",JSON.stringify({id:note.id,version:note.version,body:"editor"}));
+          const owner=await document(page,"editor","note");
+          await document(other,"editor","note");
+          await send(page,otherId,"note",JSON.stringify({id:owner.id,version:owner.version,body:"owner"}));
+          // Intentionally submit the next invite before the edit receipt.
+          for(const kind of ["calendar","taskList"]){
+            await send(page,otherId,"note",JSON.stringify({peer:otherId,create:{kind,role:"viewer"}}));
+            assert.equal(!!(await document(other,undefined,kind)).editable,false);
+            await document(page,undefined,kind);
+          }
+        }
+        for(const client of [other,page]){
+          await document(client,"editor\nowner","note");
+          for(const kind of ["calendar","taskList"])
+            assert.equal(!!(await document(client,undefined,kind)).editable,client===page);
+        }
+        console.log("Verified browser-owned shared note and viewer collections",resume?"after login":"on creation");
       }
       if (resume && process.env.VEIL_CLI_TEST) {
         for (const client of [page,other]) await client.evaluate(()=>{globalThis.dialog=[];});

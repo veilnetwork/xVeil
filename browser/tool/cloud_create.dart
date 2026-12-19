@@ -1,0 +1,152 @@
+part of 'space_policy.dart';
+
+@JS('xveilSealDocument')
+external JSUint8Array _sealDocument(JSString id, JSUint8Array data);
+@JS('xveilKeepDocument')
+external JSUint8Array _keepDocument(JSString id, JSUint8Array data);
+@JS('xveilSignOwner')
+external JSUint8Array _signOwner(JSUint8Array data);
+
+Future<Map<String, dynamic>> _createShared(
+  NodeId me,
+  NodeId peer,
+  Uint8List pk,
+  Map request,
+) async {
+  final kind = CloudDocumentKind.values.byName(request['kind']);
+  final role = CloudDocumentRole.values.byName(request['role']);
+  if (me == peer ||
+      kind == CloudDocumentKind.fileCollection ||
+      (role != CloudDocumentRole.editor && role != CloudDocumentRole.viewer)) {
+    throw const FormatException();
+  }
+  final note = kind == CloudDocumentKind.note;
+  final random = Random.secure();
+  Uint8List randomBytes() =>
+      Uint8List.fromList(List.generate(32, (_) => random.nextInt(256)));
+  String id() => NodeId(randomBytes()).hex;
+  final did = NodeId(randomBytes());
+  final now = DateTime.now().millisecondsSinceEpoch;
+  final epochKey = randomBytes();
+  final initial = randomBytes();
+  Uint8List? local;
+  Uint8List? clear;
+  CloudDocumentEpochEnvelopeBundle seal(
+    int epoch,
+    Uint8List key,
+    List<NodeId> members,
+  ) {
+    final data = encodeCloudDocumentEpochKeyPayload(
+      documentId: did,
+      epoch: epoch,
+      key: key,
+    );
+    try {
+      if (epoch == 1) local = _keepDocument(did.hex.toJS, data.toJS).toDart;
+      members.sort((a, b) => a.hex.compareTo(b.hex));
+      return CloudDocumentEpochEnvelopeBundle(
+        documentId: did,
+        epoch: epoch,
+        keyCommitment: cloudDocumentEpochKeyCommitment(
+          documentId: did,
+          epoch: epoch,
+          key: key,
+        ),
+        envelopes: [
+          for (final member in members)
+            CloudDocumentRecipientEnvelope(
+              recipient: member,
+              sealed: _sealDocument(member.hex.toJS, data.toJS).toDart,
+            ),
+        ],
+      );
+    } finally {
+      data.fillRange(0, data.length, 0);
+    }
+  }
+
+  try {
+    final first = seal(0, initial, [me]);
+    final shared = seal(1, epochKey, [me, peer]);
+    final base = CloudDocumentRoot(
+      documentId: did,
+      owner: me,
+      ownerPubKey: pk,
+      kind: kind,
+      codec: note ? cloudRichTextCodecV1 : cloudCollectionCodec(kind)!,
+      epochKeyCommitment: first.keyCommitment,
+      epochEnvelopeHash: first.bundleHash,
+      controlLogRoot: id(),
+      createdAtMs: now,
+      signature: Uint8List(64),
+    );
+    final root = base.withSignature(
+      _signOwner(base.canonicalBytes().toJS).toDart,
+      pk,
+    );
+    final grant = CloudDocumentControlEntry(
+      documentId: did,
+      author: me,
+      seq: 0,
+      prevControlHash: root.controlLogRoot,
+      controlId: id(),
+      membershipEpoch: 0,
+      nextEpoch: 1,
+      op: CloudDocumentControlOp.grant,
+      target: peer,
+      role: role,
+      epochKeyCommitment: shared.keyCommitment,
+      epochEnvelopeHash: shared.bundleHash,
+      closedEpochFrontier: const {},
+      createdAtMs: now,
+      authorPubKey: pk,
+      signature: Uint8List(64),
+    );
+    final signed = grant.withSignature(
+      _signOwner(grant.canonicalBytes().toJS).toDart,
+      pk,
+    );
+    final op = CloudDocumentOperation(
+      documentId: did,
+      membershipEpoch: 1,
+      author: me,
+      seq: 0,
+      prevAuthorHash: '',
+      operationId: id(),
+      parentOperationIds: const [],
+      opType: note
+          ? cloudRichTextOperationType
+          : cloudCollectionOperationType(kind)!,
+      payloadHash: '0' * 64,
+      createdAtMs: now,
+      authorPubKey: pk,
+      signature: Uint8List(64),
+    );
+    clear = note
+        ? CloudRichTextEdit.checkpoint(text: '', styles: const []).encode()
+        : CloudCollectionEdit.checkpoint(const []).encode();
+    final payload = await encryptCloudDocumentPayload(
+      operation: op,
+      clearText: clear,
+      epochKey: epochKey,
+    );
+    final unsigned = op.withPayloadHash(payload.payloadHash);
+    final checkpoint = unsigned.withSignature(
+      signRow(unsigned.canonicalBytes().toJS).toDart,
+      pk,
+    );
+    final frame = CloudDocumentFrame(
+      kind: CloudDocumentFrameKind.invite,
+      root: root,
+      controls: [signed],
+      operations: [checkpoint],
+      envelopes: [first, shared],
+      payloads: [payload],
+    );
+    return {'frame': frame.toJson(), 'local': base64Encode(local!)};
+  } finally {
+    for (final bytes in [initial, epochKey, clear]) {
+      bytes?.fillRange(0, bytes.length, 0);
+    }
+  }
+}

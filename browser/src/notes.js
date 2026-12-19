@@ -39,7 +39,10 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
   const assemble = snapshots(recipient, {cloud:true});
   const notes = new Map();
   const canWrite = signer?.canWriteNote ?? signer?.canWrite;
-  const read = (frame,draft) => readNote(frame, peer, recipient, authorized, open, signer,draft);
+  // Only the local journal may supply a private key wrapper. Never take
+  // ownership from a peer-provided frame or include local in a transfer.
+  const read = (frame,draft,local=documents.find(d=>d.id===frame.root?.did)?.local) =>
+    readNote(frame,peer,recipient,authorized,open,signer,draft,local);
 
   function show() {
     const visible = [];
@@ -70,6 +73,16 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
   async function receive(wire) {
     let frame = assemble(wire);
     if (!frame || !["invite","snapshot","delta"].includes(frame.kind)) return false;
+    const owned=documents.find(d=>d.id===frame.root?.did && d.local);
+    if(owned){
+      if(frame.kind==="invite" ||
+          JSON.stringify(frame.controls)!==JSON.stringify(owned.frame.controls)) return false;
+      // Device authority is checked against the live dialog, not this sidecar.
+      if(frame.editorDocument!==undefined) {
+        if(typeof frame.editorDocument!=="string") return false;
+        delete frame.editorDocument;
+      }
+    }
     let note = await read(frame);
     if (!note) {
       // A stale device signature or unreadable ciphertext must not
@@ -150,6 +163,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     next[index < 0 ? next.length : index] = note.revoked ?
       {id:note.id,revoked:true,root:note.root,count:note.log.length,last:note.log.at(-1)} :
       {id:note.id,frame,...(pending ? {pending:true} : {})};
+    if(owned) next[index].local=owned.local;
     // Merging an unrelated delta does not prove that the owner incorporated
     // our branch. Only a verified covering snapshot can resolve the warning.
     if (joined && previous.conflict && !note.revoked) next[index].conflict=true;
@@ -196,6 +210,23 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     if(!canWrite) return false;
     let request;
     try{request=JSON.parse(input);}catch{return false;}
+    if(request?.create){
+      if(!signer?.canWrite || documents.length>=8 || request.peer!==peer) return false;
+      const created=await readNote(undefined,peer,recipient,authorized,open,signer,undefined,undefined,request.create);
+      if(!created?.frame || !created.local) return false;
+      const {frame,local}=created;
+      const view=await read(frame,undefined,local);
+      if(!view?.editable || documents.some(d=>d.id===view.id)) return false;
+      if(encoder.encode(JSON.stringify(frame)).length>96000) return false;
+      const wires=groupFrames(frame,peer,true);
+      const out=wires.length===1 ? wires[0].fid : "doca:"+JSON.parse(wires[0].b).tid;
+      const entry={id:view.id,frame,local,out};
+      if(encoder.encode(JSON.stringify([...documents,entry])).length>room()) return false;
+      documents.push(entry);
+      notes.set(view.id,view);
+      show();
+      return [{id:peer,packets:wires.map(w=>encoder.encode(JSON.stringify(w)))}];
+    }
     const held=documents.find(d=>d.id===request?.id);
     const old=notes.get(request?.id);
     if(!old || !held?.frame || held.pending || held.revoked || held.conflict) return false;
@@ -212,7 +243,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     // Keep the exact public delegation with the pending transfer: regenerating
     // it after a login would change the content digest and receipt ID.
     let outDocument=held.outDocument;
-    if(!outDocument){
+    if(!held.local && !outDocument){
       const doc=signer.document?.();
       if(!doc?.length || doc.length>16384) return false;
       outDocument=btoa(String.fromCharCode(...doc));
@@ -221,7 +252,9 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
       operations:frame.operations.slice(0,held.outLength),
       payloads:frame.payloads.slice(0,held.outLength),
     } : frame;
-    const wires=groupFrames({...transfer,editorDocument:outDocument},peer,true);
+    const wire=held.local ? transfer : {...transfer,editorDocument:outDocument};
+    if(held.local && encoder.encode(JSON.stringify(wire)).length>96000) return false;
+    const wires=groupFrames(wire,peer,true);
     const out=wires.length===1 ? wires[0].fid : "doca:"+JSON.parse(wires[0].b).tid;
     if(held.out && held.out!==out) return false;
     const next=documents.map(d=>d===held ? {...d,frame,out,outDocument} : d);

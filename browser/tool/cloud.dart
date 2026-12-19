@@ -13,6 +13,12 @@ Future<JSString> note(JSString input, JSFunction open) async {
   try {
     final data = jsonDecode(input.toDart);
     final me = NodeId.fromHex(data['me']);
+    final peer = NodeId.fromHex(data['peer']);
+    if (data['create'] != null) {
+      return jsonEncode(
+        await _createShared(me, peer, base64Decode(data['pk']), data['create']),
+      ).toJS;
+    }
     final frame = CloudDocumentFrame.fromJson(data['frame'])!;
     // Do not receipt extensions this client does not understand.
     if (frame.encode() != jsonEncode(data['frame'])) return empty;
@@ -27,8 +33,9 @@ Future<JSString> note(JSString input, JSFunction open) async {
     final type = rich
         ? cloudRichTextOperationType
         : cloudCollectionOperationType(root.kind);
-    if (root.owner.hex != data['peer'] ||
-        root.owner == me ||
+    final owned = data['owned'] == true;
+    if (me == peer ||
+        root.owner != (owned ? me : peer) ||
         root.kind == CloudDocumentKind.fileCollection ||
         type == null ||
         root.codec !=
@@ -37,8 +44,9 @@ Future<JSString> note(JSString input, JSFunction open) async {
         frame.operations.length > 32) {
       return empty;
     }
-    bool signed(Uint8List pk, Uint8List body, Uint8List sig) =>
-        verify(pk.toJS, body.toJS, sig.toJS).toDart;
+    bool signed(Uint8List pk, Uint8List body, Uint8List sig) => owned
+        ? verifyOwn(pk.toJS, body.toJS, sig.toJS).toDart
+        : verify(pk.toJS, body.toJS, sig.toJS).toDart;
     final result = foldCloudDocumentLog(
       root: root,
       controls: frame.controls,
@@ -53,8 +61,12 @@ Future<JSString> note(JSString input, JSFunction open) async {
               o.canonicalBytes().toJS,
               o.signature.toJS,
             ).toDart
-          : o.author == root.owner &&
-                signed(o.authorPubKey, o.canonicalBytes(), o.signature),
+          : o.author == peer &&
+                verify(
+                  o.authorPubKey.toJS,
+                  o.canonicalBytes().toJS,
+                  o.signature.toJS,
+                ).toDart,
     );
     if (!result.rootValid ||
         result.rejectedControls.isNotEmpty ||
@@ -65,6 +77,9 @@ Future<JSString> note(JSString input, JSFunction open) async {
     }
     final state =
         result.epochs[root.baseEpoch + result.acceptedControls.length]!;
+    if (owned && (state.members.length != 2 || state.roleOf(peer) == null)) {
+      return empty;
+    }
     var grant = state.epoch;
     while (grant > root.baseEpoch &&
         result.epochs[grant - 1]!.roleOf(me) != null) {
@@ -156,7 +171,7 @@ Future<JSString> note(JSString input, JSFunction open) async {
     }
     if (current.length != ops.length && !checkpoint) return empty;
     final editable =
-        state.roleOf(me) == CloudDocumentRole.editor &&
+        (owned || state.roleOf(me) == CloudDocumentRole.editor) &&
         state.members.length == 2 &&
         ops.length < 32;
     final draft = data['draft'];
@@ -172,7 +187,7 @@ Future<JSString> note(JSString input, JSFunction open) async {
     final display = {
       ...info,
       'editable': editable,
-      'editor': state.roleOf(me) == CloudDocumentRole.editor,
+      'editor': owned || state.roleOf(me) == CloudDocumentRole.editor,
     };
     final Uint8List change;
     if (rich) {

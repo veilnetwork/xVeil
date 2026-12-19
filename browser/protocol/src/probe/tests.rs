@@ -465,3 +465,78 @@ fn full_community_keeps_independent_device_chains_for_every_recipient() {
     }
     assert_eq!(local[0].store.keys().len(), peers.len() * 2);
 }
+
+#[test]
+fn cloud_key_sealing_is_bound_to_the_dialog_and_all_verified_devices() {
+    use sha2::{Digest, Sha256};
+    let pass = "test document owner";
+    let profile = crate::vault::create_profile(pass.into()).unwrap();
+    let owner = crate::vault::unlock_profile(pass.into(), &profile).unwrap();
+    let cred = owner.delegate(NOW).unwrap();
+    let mut probe = cred.session(&"11".repeat(32), NOW).unwrap();
+    let (contact, devices, peer_doc) = signed_family(3, &[4, 5]);
+    let peer = peer_doc.node_id;
+    let address = blake3::Hash::from_bytes(peer).to_hex().to_string();
+    probe.step = 7;
+    probe.verified.insert(peer, contact);
+    assert!(probe.select_contact(&address, NOW));
+    let doc = probe.group_document_inner(NOW).unwrap();
+    let me = cred.identity_hex();
+    let h = "a".repeat(64);
+    let root = format!(r#"{{"v":1,"did":"{h}","owner":"{me}","kind":"note","codec":"xveil.note.rga.v1","epoch":0,"ekc":"{h}","ekh":"{h}","control":"{h}","ts":123}}"#);
+    let grant = format!(r#"{{"v":1,"did":"{h}","author":"{me}","seq":0,"prev":"{h}","id":"{h}","epoch":0,"next":1,"op":"grant","target":"{address}","role":"editor","ekc":"{h}","ekh":"{h}","frontier":{{}},"ts":123}}"#);
+    let revoke = format!(r#"{{"v":1,"did":"{h}","author":"{me}","seq":1,"prev":"{h}","id":"{h}","epoch":1,"next":2,"op":"revoke","target":"{address}","ekc":"{h}","ekh":"{h}","frontier":{{"{me}":{{"seq":0,"hash":"{h}"}}}},"ts":124}}"#);
+    for record in [&root, &grant, &revoke] {
+        let sig = probe.sign_cloud_owner(record.as_bytes(), NOW).unwrap();
+        probe.signer.verifying_key().verify_strict(
+            record.as_bytes(), &Signature::from_slice(&sig).unwrap(),
+        ).unwrap();
+    }
+    for forged in [
+        root.replace(&me, &address),
+        root.replace("rga", "map"),
+        grant.replace(&address, &me),
+        grant.replace("editor", "owner"),
+        revoke.replace(r#""next":2"#, r#""next":1"#),
+        revoke.replace(&me, &h),
+        format!("{root} "),
+    ] {
+        assert!(probe.sign_cloud_owner(forged.as_bytes(), NOW).is_none());
+    }
+    let mut data = vec![1; 69];
+    let hash = Sha256::new()
+        .chain_update(b"xveil.cloud-document-key.commitment.v1\0")
+        .chain_update(&data[1..])
+        .finalize();
+    data.extend_from_slice(&hash);
+    let id = "01".repeat(32);
+    let wrapped = probe.local_cloud_key(&id, &data, true, NOW).unwrap();
+    assert_eq!(probe.local_cloud_key(&id, &wrapped, false, NOW).unwrap(), data);
+    assert!(probe.local_cloud_key(&h, &wrapped, false, NOW).is_none());
+    let sealed = probe.seal_cloud_key(&address, &data, NOW).unwrap();
+    let own = probe.seal_cloud_key(&cred.identity_hex(), &data, NOW).unwrap();
+    let open = |direct: &Direct, recipient: &IdentityDocument, i: usize, blob: &[u8]| {
+        let instance = recipient.identity_keys[i].device_id[..16].try_into().unwrap();
+        let seed = direct.ring().decrypt_seeds();
+        veil_identity::mailbox_seal::open_mailbox_blob(
+            blob, &instance, &recipient.node_id, &doc.node_id, &seed[0], 1, &doc, NOW, 86400,
+        )
+    };
+    for (i, device) in devices.iter().enumerate() {
+        let auth = open(device, &peer_doc, i, &sealed).unwrap();
+        assert_eq!(auth.app_id[..], Sha256::digest(b"xveil.cloud-document-key.app.v1")[..]);
+        assert_eq!(auth.endpoint_id, 62);
+        assert_eq!(auth.data, data);
+        assert!(open(device, &peer_doc, i, &own).is_err());
+    }
+    let local = probe.delegation.as_ref().unwrap().direct.clone();
+    assert_eq!(open(&local.borrow(), &doc, 0, &own).unwrap().data, data);
+    assert!(probe.seal_cloud_key(&"aa".repeat(32), &data, NOW).is_none());
+    assert!(probe.seal_cloud_key(&address, &data, NOW + 3600).is_none());
+    data[38] ^= 1;
+    assert!(probe.seal_cloud_key(&address, &data, NOW).is_none());
+    data[38] ^= 1;
+    probe.delegation.as_mut().unwrap().linked_since = Some(NOW);
+    assert!(probe.sign_cloud_owner(grant.as_bytes(), NOW).is_none());
+    assert!(probe.seal_cloud_key(&address, &data, NOW).is_none());
+}

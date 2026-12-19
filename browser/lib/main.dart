@@ -139,6 +139,52 @@ class _ConnectionState extends State<Connection> {
     draft.clear();
   }
 
+  Future<void> createDocument(String kind, String title) async {
+    final peer = selected;
+    final generation = conversationGeneration;
+    if (peer == null || linked || chat != 'ready') return;
+    final role = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text('Поделиться с собеседником · $title'),
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: SelectableText(peer),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'viewer'),
+            child: const Text('Только просмотр'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'editor'),
+            child: const Text('Разрешить редактирование'),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Отмена'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        generation != conversationGeneration ||
+        selected != peer ||
+        role == null ||
+        linked ||
+        chat != 'ready') {
+      return;
+    }
+    sendVeil(
+      peer.toJS,
+      'note'.toJS,
+      jsonEncode({
+        'peer': peer,
+        'create': {'kind': kind, 'role': role},
+      }).toJS,
+    );
+  }
+
   Future<void> replyToChannel(Map<String, dynamic> space, Map channel) =>
       composeShared(space, channel: channel);
 
@@ -1410,13 +1456,41 @@ class _ConnectionState extends State<Connection> {
                             ),
                           ],
                         ),
-                      if (documents.isNotEmpty)
+                      if (!linked || documents.isNotEmpty)
                         ExpansionTile(
                           key: ValueKey(selected),
                           leading: const Icon(Icons.cloud_outlined),
                           title: const Text('Общие документы'),
 
                           children: [
+                            if (!linked && documents.length < 8)
+                              PopupMenuButton<String>(
+                                tooltip: 'Создать общий документ',
+                                onSelected: (kind) =>
+                                    createDocument(kind, switch (kind) {
+                                      'note' => 'Заметка',
+                                      'taskList' => 'Список задач',
+                                      _ => 'Календарь',
+                                    }),
+                                itemBuilder: (_) => const [
+                                  PopupMenuItem(
+                                    value: 'note',
+                                    child: Text('Заметка'),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'taskList',
+                                    child: Text('Список задач'),
+                                  ),
+                                  PopupMenuItem(
+                                    value: 'calendar',
+                                    child: Text('Календарь'),
+                                  ),
+                                ],
+                                child: const ListTile(
+                                  leading: Icon(Icons.add),
+                                  title: Text('Создать общий документ'),
+                                ),
+                              ),
                             for (final doc in documents)
                               if (doc['kind'] != null)
                                 SharedCollection(

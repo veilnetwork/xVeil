@@ -421,6 +421,7 @@ async function open(url, pin, session) {
     }
     // Never let an earlier background refresh release a later user send.
     // Wait outside the socket queue, then recheck our own link if needed.
+    const sendLimit = 65536;
     function dispatch(target,action,body,run) {
       sequence(()=>{
         const original=dialogs.get(target);
@@ -433,7 +434,16 @@ async function open(url, pin, session) {
         if (!targets?.includes(target)) return fail();
         const recipients=targets.map(id=>[id,dialogs.get(id)]);
         if (recipients.some(([id,d])=>!d || !usable(id,d))) return fail();
-        const checked=()=>{
+        const checked=async ()=>{
+          // Wait before mutating a draft or advancing any ratchet. The
+          // previous committed batch may still be draining to the socket.
+          const deadline=performance.now()+5000;
+          while (!closed && !localOnly && ws.bufferedAmount>sendLimit) {
+            if (performance.now()>=deadline) return fail();
+            await new Promise(resolve=>setTimeout(resolve,20));
+          }
+          if (closed) return;
+          if (performance.now()>=linkUntil) return stop();
           if (session.selection!==selection) return;
           // Even a valid refresh must not authorize a replacement dialog.
           if (recipients.some(([id,d])=>dialogs.get(id)!==d || !usable(id,d))) return fail();
@@ -579,7 +589,7 @@ async function open(url, pin, session) {
     function send(target, bytes) {
       if (closed || !active || !session.credential ||
           !(bytes instanceof Uint8Array) || bytes.length > 6144 ||
-          ws.bufferedAmount > 65536) return false;
+          ws.bufferedAmount > sendLimit) return false;
       try {
         frames.push(...probe.send_direct(target, bytes, now()));
       } catch {
@@ -802,6 +812,9 @@ async function open(url, pin, session) {
                       canWriteNote:true,
                       pk:probe.channel_public_key(),
                       signNote:data=>probe.sign_note_edit(data,now()),
+                      signOwner:data=>probe.sign_cloud_owner(data,now()),
+                      sealDocument:(id,data)=>probe.seal_cloud_key(id,data,now()),
+                      localDocument:(id,data,seal)=>probe.local_cloud_key(id,data,seal,now()),
                       signReaction:data=>probe.sign_group_reaction(data,now()),
                       signPost:data=>probe.sign_space_publication(data,now()),
                       sign:data=>probe.sign_channel_message(data,now()),
@@ -932,9 +945,9 @@ async function open(url, pin, session) {
                   for(const {id,packets} of deliveries){
                     const d=dialogs.get(id);
                     if(!d?.chat.accepted || !usable(id,d) || !probe.select_contact(id,now()))
-                      throw Error("channel recipient unavailable");
+                      return stop();
                     for(const bytes of packets){
-                      if(!send(id,bytes)) throw Error("incomplete channel send");
+                      if(!send(id,bytes)) return stop();
                     }
                     changes.push(d.history.prepare(d.chat.snapshot()));
                   }

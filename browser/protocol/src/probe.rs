@@ -1,5 +1,6 @@
 //! Outbound OVL1 session. Never expose the user's master key
 //! or reuse a transport identity across candidate endpoints.
+mod cloud_keys;
 use super::{frame, greeting};
 use veil_crypto::identity::{certify_message, compute_node_id};
 use veil_proto::identity_document::{ALGO_ED25519, MAX_FRESHNESS_WINDOW_SECS};
