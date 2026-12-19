@@ -18,7 +18,7 @@ test("signals only pass through accepted dialogs and never enter saved messages"
   dialog.receive(new TextEncoder().encode(JSON.stringify({t:1,b:"",cr:output[0].cr})));
   const before=dialog.snapshot();
   assert.ok(dialog.action("peer","rtc",body));
-  assert.deepEqual(output.at(-1),{t:rtcKind,b:body});
+  assert.deepEqual(output.at(-1),{t:rtcKind,v:2,b:body});
   dialog.receive(input);
   assert.deepEqual(events.at(-1),{peer:"peer",rtc:{id:signal.id,k:"ring",video:false}});
   assert.equal(dialog.snapshot(),before);

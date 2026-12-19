@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../../domain/browser_call_signal.dart';
 import '../../domain/inline_custom_emoji.dart';
 import '../../domain/space_recommendation.dart';
 
@@ -819,7 +820,8 @@ class WireEnvelope {
         // Out of this build's range. A structured v:2 frame (a kind a newer build
         // added) MUST be dropped, never shown as chat (RULE WC); a non-v2 unknown
         // t is legacy garble → fall through to the plain-message fallback.
-        if (decoded['v'] == 2) return unknown;
+        // Early browser builds omitted v:2. Never persist SDP as a message.
+        if (decoded['v'] == 2 || t == BrowserCallSignal.wireKind) return unknown;
       }
     } catch (_) {
       // fall through to plain-message fallback

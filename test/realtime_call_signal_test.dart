@@ -15,6 +15,7 @@ import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/translation_model_store.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
+import 'package:xveil/domain/browser_call_signal.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group_call.dart';
@@ -273,6 +274,77 @@ void main() {
     addTearDown(transport.dispose);
     addTearDown(storage.close);
   });
+
+  test(
+    'browser calls require live authenticated consent in both directions',
+    () async {
+      final service = MessagingService(transport, storage, anonymous: false);
+      final events = <String>[];
+      final received = Completer<void>();
+      service.onBrowserCallSignal = (from, m) {
+        events.add(m.kind);
+        if (m.kind == 'end') received.complete();
+      };
+      service.start();
+      addTearDown(service.dispose);
+      BrowserCallSignal frame(String kind) => BrowserCallSignal.tryParse(
+        jsonEncode({
+          'v': 1,
+          'k': kind,
+          'video': false,
+          'id': 'ffbbaacc-0101-4100-8000-010203040506',
+        }),
+      )!;
+      final ring = frame('ring');
+      final replay = InboundMessage(
+        src: peer,
+        payload: ring.encode(),
+        provenance: SenderProvenance.signed,
+      );
+      await service.deliverInbound(replay);
+      transport.inbound.add(InboundMessage(src: peer, payload: ring.encode()));
+      transport.inbound.add(
+        InboundMessage(
+          src: _id(3),
+          payload: ring.encode(),
+          provenance: SenderProvenance.signed,
+        ),
+      );
+      transport.inbound.add(
+        InboundMessage(
+          src: peer,
+          payload: frame('end').encode(),
+          provenance: SenderProvenance.signed,
+        ),
+      );
+      await received.future.timeout(const Duration(seconds: 3));
+      expect(events, ['end']);
+      expect(await storage.loadMessages(peer.hex), isEmpty);
+      final count = transport.normalSends;
+      expect(
+        await service.sendBrowserCallSignal(
+          peer,
+          ring,
+          allows: () async => false,
+          isCurrent: () => true,
+        ),
+        isFalse,
+      );
+      expect(
+        await service.sendBrowserCallSignal(
+          peer,
+          ring,
+          allows: () async {
+            await service.blockContact(peer);
+            return true;
+          },
+          isCurrent: () => true,
+        ),
+        isFalse,
+      );
+      expect(transport.normalSends, count);
+    },
+  );
 
   test('cancelling while the offer is writing retires its late row', () async {
     final blocked = _BlockingOutboxStorage(onlyOffer: true);

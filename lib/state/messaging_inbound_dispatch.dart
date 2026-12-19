@@ -371,6 +371,20 @@ extension _MessagingInboundDispatch on MessagingService {
       _realtimeControl._cacheAccepted(m.src, consent.epoch);
     }
 
+    if (env.kind == WireKind.unknown) {
+      final receive = onBrowserCallSignal;
+      if (receive != null &&
+          live &&
+          !_anonymous &&
+          m.provenance.isAuthenticated &&
+          existing?.status == ContactStatus.accepted &&
+          _realtimeControl._consentCurrent(m.src, consent.epoch)) {
+        final signal = BrowserCallSignal.tryDecode(m.payload);
+        if (signal != null) receive(m.src, signal);
+      }
+      return;
+    }
+
     if (env.kind == WireKind.deviceLinkFreshness) {
       final pairing = _devicePairingOverlay;
       if (live && env.frameId == null && pairing != null) {

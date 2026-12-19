@@ -1,3 +1,5 @@
+import 'package:uuid/uuid.dart';
+import 'package:xveil/domain/browser_call_signal.dart';
 import 'package:xveil/domain/cloud_document.dart';
 import 'package:xveil/domain/cloud_document_replication.dart';
 import 'package:xveil/domain/cloud_document_payload.dart';
@@ -162,7 +164,46 @@ void main() {
               m.direction == MessageDirection.incoming,
         ),
       );
+      final signals = <BrowserCallSignal>[];
+      messaging.onBrowserCallSignal = (from, signal) {
+        if (from == peer) signals.add(signal);
+      };
+      Future<void> signal(String id, String kind, {String? token}) async {
+        final frame = BrowserCallSignal.tryParse(
+          jsonEncode({
+            'v': 1,
+            'id': id,
+            'k': kind,
+            'token': ?token,
+            if (kind == 'ring') 'video': true,
+          }),
+        )!;
+        expect(
+          await messaging.sendBrowserCallSignal(
+            peer,
+            frame,
+            allows: () async => true,
+            isCurrent: () => true,
+          ),
+          isTrue,
+        );
+      }
+
       await messaging.sendText(peer, 'Hello from native');
+      await until('browser ring', () async => signals.isNotEmpty);
+      final ring = signals.removeAt(0);
+      expect(ring.kind, 'ring');
+      expect(ring.video, isFalse);
+      final proof = const Uuid().v4();
+      await signal(ring.id, 'check', token: proof);
+      await until(
+        'browser freshness',
+        () async => signals.any(
+          (s) => s.kind == 'live' && s.id == ring.id && s.token == proof,
+        ),
+      );
+      await signal(ring.id, 'end', token: proof);
+
       await until(
         'delivery receipt',
         () async => (await storage.loadMessages(peer.hex)).any(
@@ -179,6 +220,29 @@ void main() {
         () async =>
             (await messaging.loadReactions(peer.hex))[messageId]?[peer.hex] ==
             '🔥',
+      );
+      final outgoing = const Uuid().v4();
+      await signal(outgoing, 'ring');
+      await until(
+        'browser challenge',
+        () async => signals.any((s) => s.kind == 'check' && s.id == outgoing),
+      );
+      final challenge = signals
+          .firstWhere((s) => s.kind == 'check' && s.id == outgoing)
+          .token!;
+      await signal(outgoing, 'live', token: challenge);
+      await until(
+        'browser decline',
+        () async => signals.any(
+          (s) => s.kind == 'end' && s.id == outgoing && s.token == challenge,
+        ),
+      );
+      messaging.onBrowserCallSignal = null;
+      expect(
+        (await storage.loadMessages(
+          peer.hex,
+        )).any((m) => m.body.contains(ring.id) || m.body.contains(outgoing)),
+        isFalse,
       );
       await messaging.sendReaction(peer, messageId, '👍');
       await until(

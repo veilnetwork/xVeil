@@ -372,7 +372,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         return true;
       }
       if (action === "rtc") {
-        return accepted && !!parseRtc(body) && write({t:rtcKind,b:body});
+        return accepted && !!parseRtc(body) && write({t:rtcKind,v:2,b:body});
       }
       if (action === "request" && !accepted && !invitation) {
         const cr = pending ?? crypto.randomUUID();

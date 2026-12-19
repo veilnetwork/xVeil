@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import WebSocket, { WebSocketServer } from "ws";
 
 const dir = mkdtempSync(tmpdir() + "/veil-test-");
-const browser = await chromium.launch({ channel: "chrome", headless: true, args:process.env.VEIL_CLI_TEST ? ["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--mute-audio"] : [] });
+const browser = await chromium.launch({ channel: "chrome", headless: true, args:(process.env.VEIL_CLI_TEST || process.env.PAIR_TARGET) ? ["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--mute-audio"] : [] });
 let server, site;
 try {
   execFileSync(
@@ -477,10 +477,19 @@ try {
         JSON.parse(v.slice(11)).map(m=>[m.mine,m.delivered,m.b.length]):v.slice(0,14))));
       throw e;
     });
+    const callDialog=page.locator("dialog.xv-call");
+    await page.evaluate(id=>globalThis.dialVeil(id,false),target);
+    await callDialog.getByRole("button",{name:"Позвонить",exact:true}).click({timeout:8000});
+    await callDialog.waitFor({state:"detached",timeout:12000});
     const nativeText = () => JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:lines:")).slice(11)).find(l=>l.b==="Hello from native");
     const textId = (await page.evaluate(nativeText)).i;
     for (const [emoji, expected] of [["🔥","👍"],["",""]]) {
       await send("react", JSON.stringify({id:textId,emoji}));
+      if (emoji) {
+        await callDialog.getByText("Входящий видеозвонок",{exact:true}).waitFor({timeout:12000});
+        await callDialog.getByRole("button",{name:"Отклонить",exact:true}).click();
+        console.log("WebRTC challenge and decline in both directions");
+      }
       await page.waitForFunction(([id,own,peer])=>{
         const lines=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:lines:")).slice(11));
         return lines.some(l=>l.i===id && l.ownEmoji===own && l.peerEmoji===peer);

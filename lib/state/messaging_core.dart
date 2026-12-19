@@ -43,6 +43,7 @@ import '../data/transport/wire_envelope.dart';
 import '../data/transport/large_frame.dart';
 import '../domain/device_history_ask.dart' show kHeavyHistoryMediaUntilKey;
 import '../domain/device_sync.dart';
+import '../domain/browser_call_signal.dart';
 import '../domain/call_signal.dart';
 import '../domain/group_call.dart';
 import '../domain/group_content.dart';
@@ -467,6 +468,35 @@ class MessagingService {
       await _transport.send(destination, wire, anonymous: true);
     }
     await _persistRatchet('pairing');
+  }
+
+  void Function(NodeId peer, BrowserCallSignal signal)? onBrowserCallSignal;
+
+  /// Ephemeral signaling. No mailbox, persisted retry or direct route warming.
+  Future<bool> sendBrowserCallSignal(
+    NodeId peer,
+    BrowserCallSignal signal, {
+    required Future<bool> Function() allows,
+    required bool Function() isCurrent,
+  }) async {
+    if (_anonymous || _disposed || !isCurrent()) return false;
+    final consent = await _realtimeControl._readContactConsent(peer);
+    if (consent == null || consent.contact?.status != ContactStatus.accepted) {
+      return false;
+    }
+    bool current() =>
+        _realtimeControl._consentCurrent(peer, consent.epoch) && isCurrent();
+    if (!current() || !await allows() || !current()) return false;
+    var admitted = false;
+    await _send(
+      peer,
+      signal.encode(),
+      requireIdentityAddress: true,
+      warmDirectRoute: false,
+      cancelOnDispose: true,
+      admitTransport: () => admitted = current(),
+    );
+    return admitted;
   }
 
   /// Set by the call service to receive inbound [WireKind.callSignal] frames
