@@ -359,7 +359,7 @@ try {
   // hybrid master after a real vault reopen at a nonzero mailbox epoch.
   const hybrid = process.env.XVEIL_TEST_HYBRID
     ? JSON.parse(readFileSync(process.env.XVEIL_TEST_HYBRID, "utf8")) : null;
-  const id = await page.evaluate(async ([password, hybrid]) => {
+  const seedProfile = (client,password,hybrid=null) => client.evaluate(async ([password, hybrid]) => {
     const proto = await import("./protocol/veil.js");
     await proto.default();
     const record = hybrid
@@ -386,7 +386,8 @@ try {
       req.onerror = () => reject(Error("seed"));
     });
     return hex;
-  }, ["sample-test-pass", hybrid]);
+  }, [password, hybrid]);
+  const id = await seedProfile(page,"sample-test-pass",hybrid);
   assert.match(id, /^[a-f0-9]{64}$/);
   assert.equal(await profile(true), "exists");
   assert.equal(await profile(false, "wrong-password"), "invalid");
@@ -454,8 +455,14 @@ try {
     assert.equal(resolved,target);
     writeFileSync(process.env.PAIR_ID+".invite",share.invite,{flag:"wx"});
     writeFileSync(process.env.PAIR_ID,id,{flag:"wx"});
-    await page.evaluate(t=>globalThis.findVeil(t),target);
+    await page.evaluate(t=>{
+      globalThis.findVeil("bad");
+      globalThis.findVeil("0".repeat(64));
+      globalThis.clearVeilSelection();
+      globalThis.findVeil(t);
+    },target);
     await wait("chat:available");
+    assert.equal(await page.evaluate(()=>globalThis.events.filter(e=>e.startsWith("lookup:")).length),1);
     const send=(action,body="")=>page.evaluate(a=>globalThis.sendVeil(...a),[target,action,body]);
     await send("request");
     await wait("chat:ready");
@@ -733,37 +740,14 @@ try {
     const visitor=await browser.newPage({ignoreHTTPSErrors:true});
     await visitor.goto(page.url());
     await visitor.waitForSelector("flutter-view",{state:"attached"});
-    // Seed an unmined visitor profile instead of the worker's create path: that path
-    // mines proof-of-work at the production target for minutes, and this stage's
-    // subject is the certificate and the wire, not PoW. Same reasoning as the host
-    // profile above; unlock_profile accepts an unmined record.
-    const visitorId=await visitor.evaluate(async ([host,pin])=>{
+    const visitorId=await seedProfile(visitor,"visitor-password");
+    await visitor.evaluate(([host,pin,password])=>{
       globalThis.events=[];
-      const proto=await import("./protocol/veil.js");
-      await proto.default();
-      const password="visitor-password";
-      const record=proto.create_profile(password);
-      const opened=proto.unlock_profile(password,record);
-      const id=Array.from(opened.id(),b=>b.toString(16).padStart(2,"0")).join("");
-      opened.free();
-      await new Promise((resolve,reject)=>{
-        const req=indexedDB.open("xveil-browser-test-v1",1);
-        req.onupgradeneeded=()=>req.result.createObjectStore("vault");
-        req.onsuccess=()=>{
-          const db=req.result;
-          const tx=db.transaction("vault","readwrite");
-          tx.objectStore("vault").put(record,"identity");
-          tx.oncomplete=()=>{db.close();resolve();};
-          tx.onabort=()=>reject(Error("seed"));
-        };
-        req.onerror=()=>reject(Error("seed"));
-      });
       globalThis.loginVeil("wss://"+host+"/ws",pin,password,s=>{
         globalThis.events.push(s);
         if(s==="online") globalThis.publishVeil();
       },"","",()=>{});
-      return id;
-    },[host,pin]);
+    },[host,pin,"visitor-password"]);
     async function expectEvent(client,event) {
       try { await client.waitForFunction(e=>globalThis.events.includes(e),event,{timeout:10000}); }
       catch {throw Error("Expected "+event+"; got "+await client.evaluate(()=>globalThis.events.map(s=>s.slice(0,20))));}
@@ -874,7 +858,7 @@ try {
     const other = await browser.newPage({ignoreHTTPSErrors:true});
     await other.goto(page.url());
     await other.waitForSelector("flutter-view",{state:"attached"});
-    const otherId = await other.evaluate(()=>globalThis.profileCheck(true,"second-test-pass"));
+    const otherId = await seedProfile(other,"second-test-pass");
     assert.match(otherId,/^[a-f0-9]{64}$/);
     assert.notEqual(otherId,id);
     async function waitFor(client, event) {
@@ -950,16 +934,14 @@ try {
         const third = await browser.newPage({ignoreHTTPSErrors:true});
         await third.goto(page.url());
         await third.waitForSelector("flutter-view",{state:"attached"});
-        const thirdId = await third.evaluate(([host,pin])=> (async()=>{
-          const password="third-test-pass";
-          const identity=await globalThis.profileCheck(true,password);
+        const thirdId = await seedProfile(third,"third-test-pass");
+        await third.evaluate(([host,pin,password])=>{
           globalThis.dialog=[];
           globalThis.loginVeil("wss://"+host+"/ws",pin,password,s=>{
             globalThis.dialog.push(s);
             if (s==="online") globalThis.publishVeil();
           });
-          return identity;
-        })(),[host,pin]);
+        },[host,pin,"third-test-pass"]);
         await waitFor(third,"published");
         const select = (client,target)=>client.evaluate(id=>{
           globalThis.dialog=[];

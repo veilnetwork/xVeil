@@ -217,17 +217,19 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
     self.onmessage = ({ data }) => {
       if (performance.now() >= until) return expire();
       if (typeof data?.target === "string") globalThis.sendVeil(data.target, data.action, data.body);
-      if (typeof data?.find === "string") globalThis.findVeil(data.find);
-      if (data === "clearSelection") globalThis.clearVeilSelection();
+      if (typeof data?.find === "string") globalThis.findVeil(data.find,data.selection);
+      if (data?.clearSelection) globalThis.clearVeilSelection(data.selection);
       if (data === "publish") globalThis.publishVeil();
     };
-    globalThis.startVeil(login.name, login.key, login.address, login.pin, state => {
+    globalThis.startVeil(login.name, login.key, login.address, login.pin, (state,selection) => {
       if (performance.now() >= until) return expire();
       if (state === "online") {
         const pk = btoa(String.fromCharCode(...credential.contact_public_key()));
         const algo = {0:"ed25519",3:"ed25519+falcon512",4:"ed25519+falcon1024"}[credential.master_algo()];
         postMessage({id, linked:credential.linked(), invite: "veil:bootstrap?pk=" + pk + "&a="+algo+"&nc="});
       }
+      if (typeof state==="string" && (state.startsWith("lookup:") || state.startsWith("chat:")))
+        return postMessage({dialogEvent:state,selection});
       postMessage(state === "invalid" ? "address" : state);
     }, credential, db, groupPin);
     db = null; // Held by the session until worker termination.

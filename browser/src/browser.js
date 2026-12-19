@@ -272,8 +272,10 @@ async function open(url, pin, session) {
     function dispatch(target,action,run) {
       sequence(()=>{
         const original=dialogs.get(target);
+        const selection=session.selection;
         const submit=()=>{
           const checked=()=>{
+            if (session.selection!==selection) return;
             if (!original || dialogs.get(target)!==original) return session.notify("chat:failed");
             return run();
           };
@@ -346,9 +348,10 @@ async function open(url, pin, session) {
           amended = probe.take_amended();
         } catch {}
         for (const id of amended.split(",")) {
-          if (!id || closed || lookupTimer) continue;
-          dialogs.delete(id);
-          find(id);
+          if (!id || closed) continue;
+          if (id===targetId) {
+            if (!lookupTimer || siblingLookup) find(id);
+          } else removeDialog(id);
         }
         schedulePump();
       }),40);
@@ -429,12 +432,22 @@ async function open(url, pin, session) {
       }
       return true;
     }
+    function clearDialogLookup() {
+      targetId = undefined;
+      // The background roster lookup has no dependency on the chat UI.
+      if (siblingLookup || !lookupTimer) return;
+      clearTimeout(lookupTimer);
+      clearTimeout(activationRetry);
+      lookupTimer = undefined;
+      probe.cancel_lookup();
+    }
     function find(id) {
-      if (id.toLowerCase()===owner) return session.notify("lookup:badid");
+      if (closed || !active || !session.credential) return;
+      clearDialogLookup();
+      if (!/^[0-9a-f]{64}$/i.test(id) || id.toLowerCase()===owner)
+        return session.notify("lookup:badid");
       cancelGroupLookup();
-      if (closed || !active || lookupTimer || !session.credential) return;
       targetId = id.toLowerCase();
-      if (!/^[0-9a-f]{64}$/i.test(id)) return session.notify("lookup:badid");
       try {
         removeDialog(targetId);
         if (dialogs.size >= 8) {
@@ -651,8 +664,16 @@ async function open(url, pin, session) {
               active = session.active = true;
               lookupGroup();
               session.publish = () => sequence(publish);
-              session.find = id => sequence(() => find(id));
-              session.clearSelection = () => sequence(() => { targetId = undefined; });
+              // Advance the selection only inside the serialized worker queue.
+              // A previous journal commit may still be releasing UI events.
+              session.find = (id,selection) => sequence(() => {
+                session.selection=selection;
+                find(id);
+              });
+              session.clearSelection = selection => sequence(() => {
+                session.selection=selection;
+                clearDialogLookup();
+              });
               session.send = (target, action, body) => action==="mirrorFile" && linked
                 ? sequence(()=>gate.enqueue(async ()=>{
                     if (!group || !probe.select_siblings(now()) || !group.files.request(target,body))
@@ -809,8 +830,8 @@ let current;
 globalThis.openVeilMedia = peer => current?.media?.(peer);
 globalThis.dialVeil = (peer,video) => current?.dial?.(peer,video);
 globalThis.sendVeil = (target, action, body) => current?.send?.(target, action, body);
-globalThis.clearVeilSelection = () => current?.clearSelection?.();
-globalThis.findVeil = id => current?.find?.(id);
+globalThis.clearVeilSelection = ticket => current?.clearSelection?.(ticket);
+globalThis.findVeil = (id,ticket) => current?.find?.(id,ticket);
 globalThis.publishVeil = () => current?.publish?.();
 // Ask for a reference attachment's bytes. Resolves to whether the ask was SENT; nothing
 // here claims the bytes arrived. The answer travels as the ordinary string notification
@@ -868,7 +889,10 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       notify("retrying");
       delay = Math.min(delay * 2, 60000);
     };
-    const session = { db, credential, groupPin, notify, signal, disconnected, pending: new Set(), active: false };
+    const session = {
+      db, credential, groupPin, signal, disconnected, pending: new Set(), active: false,
+      notify: state => notify(state, session.selection),
+    };
     let result;
     try {
       result = await connect(name, key, manual, pin, session);
@@ -959,7 +983,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   const controller = current = new AbortController();
   controller.onHide = () => notify("closed");
   const worker = new Worker("./profile-worker.js", {type:"module"});
-  let selected, online = false;
+  let selected, selection=0, online = false;
   controller.publish = () => worker.postMessage("publish");
   controller.send = (target, action, body) => worker.postMessage({target,action,body});
   const media=library((action,body)=>controller.send(selected,action,body));
@@ -987,7 +1011,11 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   controller.dial = (peer,video) => {
     if (online && peer === selected) calls.dial(peer,video);
   };
-  controller.clearSelection = () => { resetPresentation(); selected = undefined; worker.postMessage("clearSelection"); };
+  controller.clearSelection = () => {
+    resetPresentation();
+    selected = globalThis.veilReferenceTarget = undefined;
+    worker.postMessage({clearSelection:true,selection:++selection});
+  };
   controller.find = id => {
     if (!online) return;
     resetPresentation();
@@ -995,7 +1023,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
     // The reference-ask helper needs the selected conversation id; it runs in the
     // worker, where `selected` is not in scope.
     globalThis.veilReferenceTarget = selected;
-    worker.postMessage({find:id});
+    worker.postMessage({find:id,selection:++selection});
   };
   const deadline = setTimeout(() => finish("storage"), 30000);
   controller.signal.addEventListener("abort", () => {
@@ -1013,6 +1041,10 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   worker.onmessage = ({data}) => {
     if (controller.signal.aborted) return;
     clearTimeout(deadline);
+    if (data?.dialogEvent) {
+      if (!online || data.selection!==selection) return;
+      data=data.dialogEvent;
+    }
     if (data?.media) {
       if(online && data.target===selected) media.receive(data.media);
       return;
@@ -1040,7 +1072,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
     if (data === "retrying") online = false;
     if (data === "online") {
       online = true;
-      if (selected) worker.postMessage({find:selected});
+      if (selected) worker.postMessage({find:selected,selection:++selection});
     }
     if (data.startsWith("mirror-queue:") || data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
       // The reference answer is consumed by the ask helper, not shown as a state.
