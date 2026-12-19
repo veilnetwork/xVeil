@@ -1408,6 +1408,17 @@ void main() {
         isTrue,
       );
       await deliverComment();
+      await until('browser comment mutations and reply', () async {
+        final thread = await groups.spacePostCommentsOf(replyId, discussionId);
+        final root = thread
+            .where((c) => c.body == 'Исправленный отзыв' && c.edited)
+            .firstOrNull;
+        return thread.length == 2 &&
+            root != null &&
+            thread.any(
+              (c) => c.body == 'Ответ из браузера' && c.replyTo == root.ref,
+            );
+      });
       await until(
         'member invitation',
         () async =>

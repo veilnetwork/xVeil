@@ -22,11 +22,13 @@ class Communities extends StatelessWidget {
     this.onEdit,
     this.onDelete,
     this.onComment,
+    this.onCommentAction,
   });
   final void Function(Map<String, dynamic>)? onPublish;
   final void Function(Map<String, dynamic>, Map)? onEdit;
   final void Function(Map<String, dynamic>, Map)? onDelete;
   final void Function(Map<String, dynamic>, Map)? onComment;
+  final void Function(Map<String, dynamic>, Map, Map, String)? onCommentAction;
   final List<Map<String, dynamic>> spaces;
   final void Function(Map<String, dynamic>, Map) onReply;
 
@@ -112,6 +114,36 @@ class Communities extends StatelessWidget {
                             for (final item in post['comments'])
                               ListTile(
                                 contentPadding: EdgeInsets.zero,
+                                trailing:
+                                    space['comment'] == true &&
+                                        onCommentAction != null
+                                    ? PopupMenuButton<String>(
+                                        tooltip: 'Действия с комментарием',
+                                        onSelected: (action) =>
+                                            onCommentAction!(
+                                              space,
+                                              post,
+                                              item,
+                                              action,
+                                            ),
+                                        itemBuilder: (_) => [
+                                          const PopupMenuItem(
+                                            value: 'reply',
+                                            child: Text('Ответить'),
+                                          ),
+                                          if (item['revision'] is int) ...[
+                                            const PopupMenuItem(
+                                              value: 'edit',
+                                              child: Text('Изменить'),
+                                            ),
+                                            const PopupMenuItem(
+                                              value: 'delete',
+                                              child: Text('Удалить'),
+                                            ),
+                                          ],
+                                        ],
+                                      )
+                                    : null,
                                 title: Text(
                                   [
                                     item['mine'] == true
@@ -123,6 +155,18 @@ class Communities extends StatelessWidget {
                                 subtitle: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
+                                    if (item['replyTo'] != null)
+                                      Text(
+                                        _quote(
+                                          post['comments'],
+                                          item['replyTo'],
+                                        ),
+                                        style: Theme.of(
+                                          context,
+                                        ).textTheme.bodySmall,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     if (item['body'] != '')
                                       SelectableText(item['body']),
                                     if (item['attachment'] != null)
@@ -223,6 +267,12 @@ class Communities extends StatelessWidget {
       icon: const Icon(Icons.download),
       label: Text('Скачать $name · ${(size / 1024).ceil()} КиБ'),
     );
+  }
+
+  String _quote(List comments, String ref) {
+    final parent = comments.where((c) => c['id'] == ref).firstOrNull;
+    if (parent == null) return 'Ответ на удалённый комментарий';
+    return "↪ ${parent['body'] == '' ? 'Вложение' : parent['body']}";
   }
 
   Widget _channel(

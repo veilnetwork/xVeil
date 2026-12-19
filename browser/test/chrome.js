@@ -723,6 +723,32 @@ try {
     await memberUpdate();
     assert.equal((await publicationSpace()).posts[0].comments.length,2);
     console.log("Verified encrypted post discussion, revisions and deletion isolated from channel history");
+    const discussionRows=async()=> (await publicationSpace()).posts[0].comments;
+    const firstComment=(await discussionRows()).find(c=>c.body==="Первый отзыв");
+    const secondComment=(await discussionRows()).find(c=>c.body==="Второй отзыв");
+    const respond=(operation,c,body)=>send("channel",JSON.stringify({
+      gid:originals.gid,comment:edit.target,target:c.id,revision:c.revision,operation,body
+    }));
+    await respond("reply",firstComment,"Ответ из браузера");
+    await waitDiscussion("Ответ из браузера");
+    await respond("edit",firstComment,"Исправленный отзыв");
+    await waitDiscussion("Исправленный отзыв");
+    await respond("edit",firstComment,"Устаревший отзыв");
+    await wait("chat:failed");
+    await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
+    await respond("delete",secondComment,"");
+    await page.waitForFunction(()=>{
+      const latest=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
+      const rows=latest.find(s=>s.name==="Тест №2").posts[0].comments;
+      return rows.length===2 && rows.some(c=>c.edited && c.body==="Исправленный отзыв");
+    });
+    await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
+    await waitDiscussion("Исправленный отзыв");
+    await memberUpdate();
+    const surviving=await discussionRows();
+    assert.equal(surviving.length,2);
+    assert.ok(surviving.some(c=>c.replyTo===firstComment.id && c.body==="Ответ из браузера"));
+    console.log("Browser comment reply, revision and deletion survived reopening");
     const member=readFileSync(process.env.PAIR_ID+".member","utf8");
     const tripleStatus=()=>page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №3"));
     const locked=await tripleStatus();

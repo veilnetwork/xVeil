@@ -372,7 +372,11 @@ Future<Map<String, dynamic>> _publish(
   return {'postControl': control.toJson(), 'postRow': post.toJson()};
 }
 
-List<Map<String, dynamic>> _discussion(List<GroupMessage> rows, NodeId viewer) {
+List<Map<String, dynamic>> _discussion(
+  List<GroupMessage> rows,
+  NodeId viewer,
+  String? pk,
+) {
   rows.sort((a, b) {
     final t = a.createdAtMs.compareTo(b.createdAtMs);
     return t != 0 ? t : a.ref.compareTo(b.ref);
@@ -383,6 +387,10 @@ List<Map<String, dynamic>> _discussion(List<GroupMessage> rows, NodeId viewer) {
         'id': item.ref,
         'author': item.author.hex,
         'mine': item.author == viewer,
+        if (item.author == viewer &&
+            base64Encode(item.root.authorPubKey) == pk &&
+            base64Encode((item.revision ?? item.root).authorPubKey) == pk)
+          'revision': (item.revision ?? item.root).seq,
         'edited': item.edited,
         'body': item.body,
         'replyTo': ?item.replyTo,

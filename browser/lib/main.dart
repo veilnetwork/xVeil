@@ -133,16 +133,19 @@ class _ConnectionState extends State<Connection> {
 
   Future<void> deletePublication(
     Map<String, dynamic> space,
-    Map original,
-  ) async {
+    Map original, {
+    Map? discussion,
+  }) async {
     final peer = selected;
     if (peer == null || chat != 'ready') return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Удалить публикацию?'),
+        title: Text(
+          discussion == null ? 'Удалить публикацию?' : 'Удалить комментарий?',
+        ),
         content: Text(
-          "${space['name']} · ${original['title'] == '' ? original['body'] : original['title']}",
+          "${space['name']} · ${discussion != null || original['title'] == '' ? original['body'] : original['title']}",
           maxLines: 4,
           overflow: TextOverflow.ellipsis,
         ),
@@ -163,8 +166,9 @@ class _ConnectionState extends State<Connection> {
     }
     sendVeil(
       peer.toJS,
-      'post'.toJS,
+      (discussion == null ? 'post' : 'channel').toJS,
       jsonEncode({
+        if (discussion != null) 'comment': discussion['id'],
         'gid': space['gid'],
         'operation': 'delete',
         'target': original['id'],
@@ -181,6 +185,7 @@ class _ConnectionState extends State<Connection> {
     bool post = false,
     Map? original,
     Map? discussion,
+    Map? replyingTo,
   }) async {
     String title = original?['title'] ?? '';
     final peer = selected;
@@ -207,13 +212,20 @@ class _ConnectionState extends State<Connection> {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (discussion != null) ...[
-                Text(
-                  discussion['title'] == ''
-                      ? discussion['body']
-                      : discussion['title'],
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                ),
+                if (replyingTo != null)
+                  Text(
+                    "↪ ${replyingTo['body']}",
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                else
+                  Text(
+                    discussion['title'] == ''
+                        ? discussion['body']
+                        : discussion['title'],
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 const Text('Комментарий увидят только участники сообщества.'),
                 const SizedBox(height: 12),
               ],
@@ -333,6 +345,15 @@ class _ConnectionState extends State<Connection> {
         } else if (discussion != null) ...{
           'gid': space['gid'],
           'comment': discussion['id'],
+          if (original != null) ...{
+            'operation': 'edit',
+            'target': original['id'],
+            'revision': original['revision'],
+          },
+          if (replyingTo != null) ...{
+            'operation': 'reply',
+            'target': replyingTo['id'],
+          },
         } else if (channel == null)
           'id': space['id']
         else ...{
@@ -1263,6 +1284,18 @@ class _ConnectionState extends State<Connection> {
                         Communities(
                           spaces: spaces,
                           onReply: replyToChannel,
+                          onCommentAction: (space, entry, item, action) {
+                            if (action == 'delete') {
+                              deletePublication(space, item, discussion: entry);
+                            } else {
+                              composeShared(
+                                space,
+                                discussion: entry,
+                                original: action == 'edit' ? item : null,
+                                replyingTo: action == 'reply' ? item : null,
+                              );
+                            }
+                          },
                           onComment: (space, entry) =>
                               composeShared(space, discussion: entry),
                           onDelete: deletePublication,

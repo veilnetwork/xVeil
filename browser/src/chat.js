@@ -456,15 +456,21 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
             !preview.posts?.some(p=>p.id===request.comment) || !canReach(preview)) return false;
       } else if(!preview?.write?.includes(request.channel)) return false;
       const read=(own,draft)=>readChannel({...entry,ke:entry.ke[0],own},recipient,authorized,open,signer,draft);
-      const signed=await read(entry.own,{channel:request.channel,comment:request.comment,body:request.body,image:request.image});
+      const {channel,comment,operation,target,revision,body,image}=request;
+      const signed=await read(entry.own,{channel,comment,operation,target,revision,body,image});
       if(!signed?.row || !canReach(signed)) return false;
       const own=[...entry.own,signed.row];
       if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?{...r,own}:r))).length>spaceRoom()) return false;
       const view=await read(own);
       const doc=signer.document();
       if(!view || !doc?.length) return false;
-      if(request.comment!==undefined && !view.posts?.some(p=>p.id===request.comment &&
-          p.comments?.some(c=>c.id===recipient+":"+signed.row.seq))) return false;
+      if(comment!==undefined){
+        const thread=view.posts?.find(p=>p.id===comment)?.comments;
+        if(!thread) return false;
+        const id=operation==="edit" || operation==="delete" ? target : recipient+":"+signed.row.seq;
+        const visible=thread.find(c=>c.id===id);
+        if(operation==="delete" ? !!visible : visible?.revision!==signed.row.seq) return false;
+      }
       const docs={[recipient]:btoa(String.fromCharCode(...doc))};
       const bundle={m:entry.m,c:entry.c,g:own,docs};
       // Request one native receipt for the verified transfer. Per-slice

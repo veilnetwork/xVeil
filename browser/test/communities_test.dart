@@ -21,6 +21,8 @@ void main() {
             child: Communities(
               onReply: (_, _) {},
               onPublish: (space) => published = space['gid'],
+              onCommentAction: (_, _, c, action) =>
+                  commented = "$action:${c['id']}",
               onComment: (space, p) => commented = "${space['gid']}:${p['id']}",
               spaces: [
                 for (final n in [1, 2])
@@ -40,6 +42,15 @@ void main() {
                             {
                               'author': '0123456789abfedc',
                               'body': 'Комментарий',
+                              'id': 'other',
+                            },
+                            {
+                              'body': 'Мой ответ',
+                              'author': 'abcdef',
+                              'mine': true,
+                              'replyTo': 'other',
+                              'id': 'self',
+                              'revision': 2,
                             },
                           ],
                         'title': '',
@@ -67,10 +78,27 @@ void main() {
       tester.getTopLeft(find.text('Запись 2')).dy,
       lessThan(tester.getTopLeft(find.text('Запись 1')).dy),
     );
-    await tester.tap(find.text('Комментарии · 1'));
+    await tester.tap(find.text('Комментарии · 2'));
     await tester.pumpAndSettle();
     expect(find.text('Комментарий'), findsOneWidget);
     expect(find.text('0123456789abf'), findsOneWidget);
+    expect(find.text('↪ Комментарий'), findsOneWidget);
+    final actions = find.byTooltip('Действия с комментарием');
+    await tester.ensureVisible(actions.first);
+    await tester.tap(actions.first);
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить'), findsNothing);
+    expect(find.text('Изменить'), findsNothing);
+    await tester.tap(find.text('Ответить'));
+    await tester.pumpAndSettle();
+    expect(commented, 'reply:other');
+    await tester.ensureVisible(actions.last);
+    await tester.tap(actions.last);
+    await tester.pumpAndSettle();
+    expect(find.text('Удалить'), findsOneWidget);
+    await tester.tap(find.text('Изменить'));
+    await tester.pumpAndSettle();
+    expect(commented, 'edit:self');
     await tester.ensureVisible(find.text('Комментировать'));
     await tester.tap(find.text('Комментировать'));
     expect(commented, 'gid2:same');

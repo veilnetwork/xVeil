@@ -494,7 +494,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         final posts = await _feed(bundle, manifest, entries, state,
             sealed.recipient, key.key, moderationTime);
         for (final post in posts) {
-          post['comments'] = _discussion(comments[post['id']] ?? [],sealed.recipient);
+          post['comments'] = _discussion(comments[post['id']] ?? [],sealed.recipient,bundle['pk']);
         }
         result['posts'] = posts;
       }
@@ -546,6 +546,21 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             return ''.toJS;
           }
           final text = (draft['body'] as String).trim();
+          final action = draft['operation'] as String?;
+          final target = draft['target'] as String?;
+          if (action != null) {
+            if (postId == null || target == null || !{'reply','edit','delete'}.contains(action)) {
+              return ''.toJS;
+            }
+            final post = (result['posts'] as List).singleWhere((p)=>p['id']==postId);
+            final root = (post['comments'] as List).singleWhere((c)=>c['id']==target);
+            if (action != 'reply' && (root['mine'] != true ||
+                root['revision'] is! int || root['revision'] != draft['revision'])) {
+              return ''.toJS;
+            }
+          } else if (target != null) {
+            return ''.toJS;
+          }
           MediaObject? attachment;
           if (draft['image'] case final Map image) {
             final width = image['width'] as int;
@@ -563,7 +578,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           } else if (draft['image'] != null) {
             return ''.toJS;
           }
-          if ((text.isEmpty && attachment == null) ||
+          if ((text.isEmpty && attachment == null) != (action == 'delete') ||
               utf8.encode(text).length > 1024) {
             return ''.toJS;
           }
@@ -572,7 +587,12 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           final chain = postId == null ? channel!.channelId.hex : 'post:$postId';
           final prev = ownPrevious[chain] ?? '';
           final now = DateTime.now().millisecondsSinceEpoch;
-          final clear = GroupMessageCleartext(body: text, attachment: attachment).encode();
+          final clear = GroupMessageCleartext(
+            body: text, attachment: attachment,
+            replyTo: action=='reply'?target:null,
+            editOf: action=='edit'?target:null,
+            deleteOf: action=='delete'?target:null,
+          ).encode();
           try {
             final encrypted = await encryptGroupPayload(
               groupId: manifest.groupId,
