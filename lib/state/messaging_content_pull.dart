@@ -2558,7 +2558,23 @@ extension _MessagingContentPull on MessagingService {
               }),
             );
           }
-          bool canNegotiate() => !stopNegotiating.isCompleted && isCurrent();
+          // A manual download can race an automatic datagram fetch. Once
+          // the verified encrypted blob is committed we no longer need the
+          // handshake. A plaintext export still needs its own destination.
+          final stored = Completer<void>();
+          final completion = sink == null
+              ? contentReceived.listen((event) {
+                  if (event.contentId == cid &&
+                      event.savedToPath == null &&
+                      !stored.isCompleted) {
+                    stored.complete();
+                  }
+                })
+              : null;
+          bool canNegotiate() =>
+              !stored.isCompleted &&
+              !stopNegotiating.isCompleted &&
+              isCurrent();
 
           Future<({ReliableStream stream, Uint8List request, Uint8List prefix})>
           readPrefix() async {
@@ -2641,16 +2657,25 @@ extension _MessagingContentPull on MessagingService {
           final ({ReliableStream stream, Uint8List request, Uint8List prefix})?
           start;
           try {
-            start = offer == null
-                ? await readPrefix()
-                : await _contentFetching.raceStreamStart(
+            final opening = offer == null
+                ? readPrefix()
+                : _contentFetching.raceStreamStart(
                     attemptPeer,
                     offer,
                     canNegotiate,
                     readPrefix(),
                     onProbeSent: () => datagramProbeAtPiece = resumePiece,
                   );
+            start = completion == null
+                ? await opening
+                : await Future.any([opening, stored.future.then((_) => null)]);
+            if (stored.isCompleted) {
+              attemptFailed = true;
+              ok = true;
+              break;
+            }
           } finally {
+            await completion?.cancel();
             if (offer != null && !stopNegotiating.isCompleted) {
               stopNegotiating.complete();
             }

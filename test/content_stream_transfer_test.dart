@@ -1713,6 +1713,47 @@ void main() {
     },
   );
 
+  test(
+    'automatic datagrams retire a concurrent manual stream handshake',
+    () async {
+      const name = 'concurrent-offer.bin';
+      final bytes = _rnd(280017, 290);
+      final cid = await advertiseFromA(bytes, name: name);
+      final opened = Completer<_ConnectionGateStream>();
+      tB.openStreamWrappers.add((stream) {
+        final gate = _ConnectionGateStream(stream, null);
+        opened.complete(gate);
+        return gate;
+      });
+      final errors = <String>[];
+      final failed = mB.contentDownloadFailed.listen(errors.add);
+      addTearDown(failed.cancel);
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+      final gate = await opened.future.timeout(const Duration(seconds: 2));
+      await mB.setFileDownloadPolicy(
+        mB.fileDownloadPolicy.copyWith(autoMaxBytes: 1000000),
+      );
+      await mB.deliverInbound(
+        InboundMessage(
+          src: a,
+          payload: contentManifestEnvelope(
+            jsonEncode(ContentManifest.fromBytes(name, bytes).toJson()),
+          ).encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      await received.timeout(const Duration(seconds: 5));
+      expect(await sB.loadFile(cid), bytes);
+      for (var i = 0; i < 50 && !gate.ended; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(gate.ended, isTrue);
+      expect(tB.openStreamAttemptCount, 1);
+      expect(errors, isEmpty);
+    },
+  );
+
   for (final plain in [false, true]) {
     test('a stalled stream resumes over datagrams during reoffer '
         '(plain=$plain)', () async {
