@@ -133,6 +133,7 @@ void main() {
         workingDirectory: 'browser',
         environment: {
           'PAIR_RTC': rtc.path,
+          'PAIR_LINKED_NOTE': '1',
           'PAIR_TARGET': id.hex,
           'PAIR_INVITE': stack.myInvite.toUri(),
           'PAIR_ID': '${root.path}/browser-id',
@@ -767,6 +768,7 @@ void main() {
       final participantPosts = <String>[];
       late GroupService memberGroups;
       late MessagingService memberMessaging;
+      late CloudDocumentEnvelopeService memberEnvelopes;
       late HiddenVolumeStorage memberStorage;
       Future<(NodeId, Uint8List, String)> startMember() async {
         final storage = HiddenVolumeStorage.async(
@@ -812,6 +814,9 @@ void main() {
           () async => (await transport.peers()).any((p) => p.isActive),
         );
         memberStorage = storage;
+        memberEnvelopes = CloudDocumentEnvelopeService(
+          transport.mailboxCrypto(),
+        );
         final member = stack.myInvite.nodeId;
         memberMessaging = MessagingService(transport, storage, anonymous: false)
           ..ratchet = ratchetPersistenceFor(stack, storage)
@@ -1568,6 +1573,118 @@ void main() {
       final staged = File('${grant.path}.tmp');
       await staged.writeAsString(token.toUri());
       await staged.rename(grant.path);
+      // An independent owner grants the linked identity an empty note.
+      // Verify its device signature and plaintext through native replication.
+      await until(
+        'linked editor request',
+        () async =>
+            (await memberStorage.getContact(id))?.status ==
+            ContactStatus.pendingIncoming,
+      );
+      final linkedStore = CloudDocumentStore(memberStorage);
+      final linkedNotes = CloudDocumentReplicationService(
+        localNodeId: member,
+        ourCertVersion: 1,
+        store: linkedStore,
+        envelopes: memberEnvelopes,
+        signer: NativeCloudDocumentSigner(
+          identityToml: memberIdentity,
+          selfId: member,
+          lib: library,
+        ),
+        sendFrame: memberMessaging.sendCloudDocumentFrame,
+        verifyRoot: (r) => verifyCloudDocumentRoot(r, lib: library),
+        verifyControl: (c) => verifyCloudDocumentControl(c, lib: library),
+        verifyOperation: (o) => verifyCloudDocumentOperation(o, lib: library),
+      )..learnEditorDocument = memberGroups.learnEditorDocument;
+      addTearDown(linkedNotes.close);
+      memberMessaging.onCloudDocumentFrame = (from, wire) async {
+        final update = CloudDocumentFrame.decode(wire);
+        if (from != id ||
+            update == null ||
+            update.operations.isEmpty ||
+            NodeId(blake3Hash(update.operations.last.authorPubKey)) !=
+                device.nodeId) {
+          return false;
+        }
+        return linkedNotes.ingest(from, wire);
+      };
+      await memberMessaging.acceptContact(id);
+      final linkedId = (await linkedNotes.createDocument())!.documentId;
+      expect(
+        await linkedNotes.grant(linkedId, id, CloudDocumentRole.editor),
+        isNotNull,
+      );
+      await until(
+        'linked device signed note edit',
+        () async =>
+            (await linkedNotes.loadRichText(linkedId))?.snapshot.text ==
+            'Связанное устройство',
+      );
+      await until(
+        'linked editor reopened',
+        () => File('${target.path}.linkedEdited').exists(),
+      );
+      // Simulate a competing edit signed by the original device before it
+      // observed the browser's append. Never commit the fork on the owner.
+      final branch = (await linkedStore.load(linkedId, requireCurrent: true))!;
+      try {
+        final browserEdit = branch.operations.singleWhere(
+          (o) => o.author == id,
+        );
+        final competing = CloudDocumentOperation(
+          documentId: browserEdit.documentId,
+          membershipEpoch: browserEdit.membershipEpoch,
+          author: id,
+          seq: browserEdit.seq,
+          prevAuthorHash: browserEdit.prevAuthorHash,
+          operationId: '4' * 64,
+          parentOperationIds: browserEdit.parentOperationIds,
+          opType: browserEdit.opType,
+          payloadHash: '0' * 64,
+          createdAtMs: DateTime.now().millisecondsSinceEpoch,
+          authorPubKey: Uint8List(32),
+          signature: Uint8List(64),
+        );
+        final competingPayload = await encryptCloudDocumentPayload(
+          operation: competing,
+          clearText: CloudRichTextEdit.insert(
+            afterAtomId: null,
+            text: 'Другой вариант',
+          ).encode(),
+          epochKey: branch.localEpochKeys[competing.membershipEpoch]!,
+        );
+        final fork = CloudDocumentFrame(
+          kind: CloudDocumentFrameKind.snapshot,
+          root: branch.root,
+          controls: branch.controls,
+          operations: [
+            ...branch.operations.where((o) => o.author != id),
+            signer.signOperation(
+              competing.withPayloadHash(competingPayload.payloadHash),
+            ),
+          ],
+          envelopes: branch.envelopes,
+          payloads: [
+            ...branch.payloads.where(
+              (p) => p.operationId != browserEdit.operationId,
+            ),
+            competingPayload,
+          ],
+        );
+        await memberMessaging.sendCloudDocumentFrame(
+          id,
+          linkedId,
+          fork.encode(),
+        );
+      } finally {
+        branch.wipeLocalEpochKeys();
+      }
+      await until(
+        'linked editor preserved competing edits',
+        () => File('${target.path}.linkedFork').exists(),
+      );
+      expect(await linkedNotes.revoke(linkedId, id), isNotNull);
       final sync = File('${target.path}.sync');
       await until(
         'sync recipient',

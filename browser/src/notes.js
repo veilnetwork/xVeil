@@ -1,6 +1,10 @@
 import {groupFrames, readNote, snapshots} from "./spaces.js";
+import {sha256} from "@noble/hashes/sha2.js";
+import {bytesToHex} from "@noble/hashes/utils.js";
 
 const encoder = new TextEncoder();
+const version = note => bytesToHex(sha256(encoder.encode(
+  JSON.stringify([note.root,note.log,[...note.ops].sort()]))));
 const covers = (latest, prior) => latest.root === prior.root &&
   prior.log.every((hash, i) => latest.log[i] === hash) &&
   prior.ops.every(hash => latest.ops.includes(hash));
@@ -34,6 +38,7 @@ function joinDelta(base, incoming) {
 export function sharedNotes(documents, peer, recipient, authorized, open, write, notify, signer) {
   const assemble = snapshots(recipient, {cloud:true});
   const notes = new Map();
+  const canWrite = signer?.canWriteNote ?? signer?.canWrite;
   const read = (frame,draft) => readNote(frame, peer, recipient, authorized, open, signer,draft);
 
   function show() {
@@ -42,8 +47,11 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
       const note = notes.get(entry.id);
       if (!entry.pending && note && !note.revoked) visible.push({
         id:entry.id, text:note.text,
-        ...(signer?.canWrite && note.editable ? {editable:true} : {}),
-        ...(entry.out ? {waiting:true} : {})
+        version:version(note),
+        ...(entry.conflict ? {conflict:true} : {
+          ...(canWrite && note.editable ? {editable:true} : {}),
+          ...(entry.out ? {waiting:true} : {})
+        })
       });
     }
     notify("chat:documents:" + JSON.stringify(visible));
@@ -65,6 +73,18 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     let note = await read(frame);
     const cached = documents.find(d=>d.id===frame.root?.did);
     const current = notes.get(cached?.id);
+    // Native notes have one sequence per identity. Two devices signing the
+    // same slot are a fork, not two independent inserts. Only flag it after
+    // verifying each complete branch, and never let it mask a withdrawal.
+    if (current && note && !note.revoked && cached.frame && current.root===note.root &&
+        current.log.length===note.log.length && current.log.every((h,i)=>h===note.log[i]) &&
+        frame.operations?.some(op=>op.author===recipient && cached.frame.operations.some(
+          local=>local.author===recipient && local.seq===op.seq && local.apk!==op.apk))) {
+      if(cached.conflict) return false;
+      cached.conflict=true;
+      show();
+      return true;
+    }
     let joined = false;
     if (current && cached.frame && (!note || (!covers(note,current) && !covers(current,note)))) {
       const union = joinDelta(cached.frame,frame);
@@ -110,6 +130,9 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     next[index < 0 ? next.length : index] = note.revoked ?
       {id:note.id,revoked:true,root:note.root,count:note.log.length,last:note.log.at(-1)} :
       {id:note.id,frame,...(pending ? {pending:true} : {})};
+    // Merging an unrelated delta does not prove that the owner incorporated
+    // our branch. Only a verified covering snapshot can resolve the warning.
+    if (joined && previous.conflict && !note.revoked) next[index].conflict=true;
     if (joined && previous.out && !note.revoked) {
       Object.assign(next[index], {
         out:previous.out, outDocument:previous.outDocument,
@@ -147,17 +170,17 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
   }
 
   async function append(input){
-    if(!signer?.canWrite) return false;
+    if(!canWrite) return false;
     let request;
     try{request=JSON.parse(input);}catch{return false;}
     const held=documents.find(d=>d.id===request?.id);
     const old=notes.get(request?.id);
-    if(!old || !held?.frame || held.pending || held.revoked) return false;
+    if(!old || !held?.frame || held.pending || held.revoked || held.conflict) return false;
     let frame=held.frame;
     if(held.out){
       if(request.retry!==true || request.body!==undefined) return false;
     }else{
-      if(!old.editable || typeof request.body!=="string" || !request.body.trim()) return false;
+      if(!old.editable || request.version!==version(old) || typeof request.body!=="string" || !request.body.trim()) return false;
       frame=(await read(frame,request.body))?.delta;
       if(!frame) return false;
     }

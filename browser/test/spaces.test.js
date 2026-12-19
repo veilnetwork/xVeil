@@ -177,7 +177,8 @@ test("only an editor can append and retry reuses the saved encrypted delta",asyn
     verified:{id:gid,root:"same",ops:["base"],log:revoked?["allow","remove"]:["allow"],
       editable,revoked,text:"visible"}});
   const wire=frame=>Buffer.from(JSON.stringify(groupFrames(frame,me,true)[0]));
-  const draft=JSON.stringify({id:gid,body:"private draft"});
+  const draft=JSON.stringify({id:gid,body:"private draft",
+    version:createHash("sha256").update(JSON.stringify(["same",["allow"],["base"]])).digest("hex")});
   const reader=dialog({accepted:true});
   await reader.receive(wire(grant(false)));
   assert.equal(await reader.appendNote(draft),false);
@@ -221,7 +222,8 @@ test("concurrent owner delta preserves exact pending editor transfer across reop
   const wire=f=>groupFrames(f,me,true)[0];
   const editor=dialog(docs);
   await editor.receive(wire({...frame(["base"]),kind:"invite"}));
-  const sent=await editor.append(JSON.stringify({id:gid,body:"edit"}));
+  const version=JSON.parse(events.at(-1).slice(15))[0].version;
+  const sent=await editor.append(JSON.stringify({id:gid,body:"edit",version}));
   assert.ok(sent);
   assert.ok(await editor.receive(wire(frame(["base","other"]))));
   assert.ok(await editor.receive(wire({...frame(["later"]),controls:[],envelopes:[]})));
@@ -257,4 +259,57 @@ test("linked note reader requires a live sibling grant and a valid signature",as
   signature[0]^=1;
   live=false;
   assert.equal(await read(),undefined);
+});
+
+test("linked editor pins the displayed version and never signs over a sibling fork",async t=>{
+  const {sharedNotes}=await import("../src/notes.js");
+  const docs=[],events=[],acks=[];
+  const dialog=saved=>sharedNotes(saved,owner,me,null,null,w=>acks.push(w),e=>events.push(e),
+    {canWrite:false,canWriteNote:true,document:()=>new Uint8Array([42])});
+  const frame=(ops,kind="snapshot")=>({v:2,kind,root:{did:gid},controls:[1],operations:ops,
+    envelopes:[1],payloads:ops.map(o=>({id:o.id}))});
+  const mine={id:"mine",author:me,apk:"device1",seq:0};
+  const sibling={...mine,id:"other",apk:"device2"};
+  let signatures=0;
+  globalThis.xveilCloud=async data=>{
+    const {frame:f,draft}=JSON.parse(data);
+    if(f.invalid) return "";
+    if(draft){
+      signatures++;
+      return JSON.stringify({delta:frame([...f.operations,mine],"delta")});
+    }
+    const ops=f.operations.map(o=>o.id);
+    return JSON.stringify({id:gid,root:"root",log:f.withdrawn ? ["grant","revoke"] : ["grant"],
+      revoked:!!f.withdrawn,ops,text:ops.join(" "),editable:true});
+  };
+  t.after(()=>delete globalThis.xveilCloud);
+  const wire=f=>groupFrames(f,me,true)[0];
+  const editor=dialog(docs);
+  const view=()=>JSON.parse(events.at(-1).slice(15))[0];
+  const append=version=>editor.append(JSON.stringify({id:gid,body:"edit",version}));
+  await editor.receive(wire(frame([],"invite")));
+  const stale=view().version;
+  assert.equal(view().editable,true);
+  const base={id:"base",author:owner};
+  await editor.receive(wire(frame([base])));
+  assert.equal(await append(stale),false);
+  assert.equal(await append(undefined),false);
+  assert.equal(signatures,0);
+  assert.ok(await append(view().version));
+  assert.equal(signatures,1);
+  assert.equal(await editor.receive(wire({...frame([base,sibling]),invalid:true})),false);
+  assert.equal(view().waiting,true);
+  assert.equal(await editor.receive(wire(frame([base,sibling]))),true);
+  assert.equal(acks.length,2);
+  assert.equal(view().conflict,true);
+  assert.equal(view().text,"base mine");
+  assert.equal(view().editable,undefined);
+  assert.equal(await append(view().version),false);
+  const reopened=dialog(structuredClone(docs));
+  await reopened.present();
+  assert.equal(view().conflict,true);
+  assert.equal(await reopened.append(JSON.stringify({id:gid,retry:true})),false);
+  await reopened.receive(wire({...frame([base,sibling]),withdrawn:true}));
+  assert.equal(view(),undefined);
+  assert.equal(signatures,1);
 });

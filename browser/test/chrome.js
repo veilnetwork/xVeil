@@ -599,8 +599,9 @@ try {
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
     await noteVisible();
     console.log("Verified native encrypted note invitation and history");
+    const noteVersion=await page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:documents:")).slice(15))[0].version);
     await page.evaluate(()=>globalThis.events=[]);
-    await send("note",JSON.stringify({id:"d".repeat(64),body:"Из браузера"}));
+    await send("note",JSON.stringify({id:"d".repeat(64),version:noteVersion,body:"Из браузера"}));
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") &&
       JSON.parse(e.slice(15)).some(n=>n.text==="Заметка из xVeil 🔒 + правка\nИз браузера" && !n.waiting)),null,{timeout:16000});
     console.log("Verified note edit and native transport receipt");
@@ -961,6 +962,46 @@ try {
     await sibling.waitForFunction(()=>globalThis.events.filter(e=>e==="published").length===2);
     assert.equal(await publisher.evaluate(()=>globalThis.checkedPublication),true);
     console.log("Browser linked to native identity and published device certificate");
+    if(process.env.PAIR_LINKED_NOTE){
+      const linkedNote=()=>sibling.waitForFunction(()=>globalThis.events.some(e=>
+        e.startsWith("chat:documents:") && JSON.parse(e.slice(15)).some(n=>
+          n.text==="Связанное устройство" && !n.waiting)));
+      await sibling.evaluate(id=>globalThis.findVeil(id),member);
+      await expectEvent(sibling,"chat:available");
+      await sibling.evaluate(id=>globalThis.sendVeil(id,"request",""),member);
+      await expectEvent(sibling,"chat:ready");
+      const draft=await (await sibling.waitForFunction(()=>{
+        const e=globalThis.events.findLast(e=>e.startsWith("chat:documents:"));
+        return e && JSON.parse(e.slice(15)).find(n=>n.editable);
+      })).jsonValue();
+      await sibling.evaluate(([peer,{id,version}])=>globalThis.sendVeil(peer,"note",
+        JSON.stringify({id,version,body:"Связанное устройство"})),[member,draft]);
+      await linkedNote();
+      await sibling.reload();
+      await sibling.waitForSelector("flutter-view",{state:"attached"});
+      await loginSibling();
+      await sibling.evaluate(id=>globalThis.findVeil(id),member);
+      await linkedNote();
+      await sibling.evaluate(()=>globalThis.events=[]);
+      writeFileSync(process.env.PAIR_ID+".linkedEdited","ok");
+      const conflict=()=>sibling.waitForFunction(()=>globalThis.events.some(e=>
+        e.startsWith("chat:documents:") && JSON.parse(e.slice(15)).some(n=>
+          n.text==="Связанное устройство" && n.conflict && !n.editable)));
+      await conflict();
+      await sibling.reload();
+      await sibling.waitForSelector("flutter-view",{state:"attached"});
+      await loginSibling();
+      await sibling.evaluate(id=>globalThis.findVeil(id),member);
+      await conflict();
+      await sibling.evaluate(()=>globalThis.events=[]);
+      writeFileSync(process.env.PAIR_ID+".linkedFork","ok");
+      await expectEvent(sibling,"chat:documents:[]");
+      await sibling.evaluate(([peer,{id,version}])=>globalThis.sendVeil(peer,"note",
+        JSON.stringify({id,version,body:"После отзыва"})),[member,draft]);
+      await expectEvent(sibling,"chat:failed");
+      await sibling.evaluate(()=>globalThis.events=[]);
+      console.log("PASS linked note edit, reload and withdrawal");
+    }
     const visitor=await browser.newPage({ignoreHTTPSErrors:true});
     await visitor.goto(page.url());
     await visitor.waitForSelector("flutter-view",{state:"attached"});

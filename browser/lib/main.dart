@@ -192,6 +192,7 @@ class _ConnectionState extends State<Connection> {
     String title = original?['title'] ?? '';
     final peer = selected;
     if (peer == null || chat != 'ready') return;
+    final note = !post && channel == null && discussion == null;
     String text = original?['body'] ?? '';
     Map<String, dynamic>? image;
     var picking = false;
@@ -311,7 +312,23 @@ class _ConnectionState extends State<Connection> {
             FilledButton(
               onPressed: picking || (text.trim().isEmpty && image == null)
                   ? null
-                  : () => Navigator.pop(context, text.trim()),
+                  : () {
+                      if (note &&
+                          !documents.any(
+                            (d) =>
+                                d['id'] == space['id'] &&
+                                d['version'] == space['version'] &&
+                                d['editable'] == true &&
+                                d['waiting'] != true,
+                          )) {
+                        redraw(
+                          () => error =
+                              'Заметка изменилась или доступ закрыт. Скопируйте текст и откройте заметку заново.',
+                        );
+                        return;
+                      }
+                      Navigator.pop(context, text.trim());
+                    },
               child: Text(
                 original != null
                     ? 'Сохранить'
@@ -356,9 +373,10 @@ class _ConnectionState extends State<Connection> {
             'operation': 'reply',
             'target': replyingTo['id'],
           },
-        } else if (channel == null)
-          'id': space['id']
-        else ...{
+        } else if (channel == null) ...{
+          'id': space['id'],
+          'version': space['version'],
+        } else ...{
           'gid': space['gid'],
           'channel': channel['id'],
           'image': ?image,
@@ -1323,7 +1341,11 @@ class _ConnectionState extends State<Connection> {
                                       ? 'Пустая заметка'
                                       : doc['text'] as String,
                                 ),
-                                subtitle: doc['waiting'] == true
+                                subtitle: doc['conflict'] == true
+                                    ? const Text(
+                                        'Два устройства изменили одну версию. Здесь сохранён ваш вариант. Скопируйте текст и сверьте его с владельцем заметки.',
+                                      )
+                                    : doc['waiting'] == true
                                     ? TextButton.icon(
                                         icon: const Icon(Icons.refresh),
                                         label: const Text(

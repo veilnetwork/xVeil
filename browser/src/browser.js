@@ -795,6 +795,7 @@ async function open(url, pin, session) {
                         probe.channel_member_signer(session.credential.identity_hex(),key,new Uint8Array(),now()),
                       canWrite:!session.credential.linked(),
                       canWriteChannel:true,
+                      canWriteNote:true,
                       pk:probe.channel_public_key(),
                       signNote:data=>probe.sign_note_edit(data,now()),
                       signPost:data=>probe.sign_space_publication(data,now()),
