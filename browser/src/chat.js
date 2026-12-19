@@ -58,8 +58,12 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     }
     if(!fits() || (existing && !candidate.c.length)) return false;
     // A native follow-up may omit a key already delivered. The signed
-    // policy must match exactly. readChannel rechecks the inclusion proof.
-    if(ke===undefined && existing && candidate.c.length===existing.c.length) ke=existing.ke;
+    // prefix was checked above. A role-only suffix preserves the key and
+    // membership. Reverify the envelope and rows against the new policy.
+    if(existing && candidate.c.slice(existing.c.length).every(e=>e.op==="setRole")){
+      if(ke===undefined) ke=existing.ke;
+      if(candidate.c.length>existing.c.length && !g?.length) g=existing.g;
+    }
     let messages;
     if(candidate.c.length && Array.isArray(g) && g.length<=32 && Array.isArray(ke) && ke.length===1){
       // An owner can echo our rows. Keep only the locally committed copy,

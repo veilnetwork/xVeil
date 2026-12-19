@@ -137,12 +137,24 @@ Future<void> main(List<String> args) async {
 
   await push(ControlOp.createChannel, ch: channel);
   await push(ControlOp.addMember, target: me, role: GroupRole.admin);
-  if (extraOp == 'setRole') {
+  final withdrawal = ['removeOther', 'banOther', 'removedViewer'].contains(extraOp);
+  if (withdrawal) {
+    await push(ControlOp.addMember, target: id(4), role: GroupRole.member);
+    await push(
+      extraOp == 'banOther' ? ControlOp.ban : ControlOp.removeMember,
+      target: id(4),
+      ek: sealSet.descriptor,
+    );
+  } else if (extraOp == 'setRole') {
     await push(ControlOp.setRole, target: me, role: GroupRole.member);
   } else if (extraOp == 'removeMember') {
     await push(ControlOp.removeMember, target: me);
   }
-  await push(ControlOp.rotateEpoch, ek: sealSet.descriptor);
+  if (!withdrawal) await push(ControlOp.rotateEpoch, ek: sealSet.descriptor);
+
+  if (extraOp == 'laterRole') {
+    await push(ControlOp.setRole, target: me, role: GroupRole.member);
+  }
 
   // Owner-authored channel rows under the FINAL epoch this log establishes, chained
   // per author and signed over canonicalBytes. Minted with the shipped constructors so
@@ -151,7 +163,7 @@ Future<void> main(List<String> args) async {
     final out = <Map<String, dynamic>>[];
     var prev = '';
     for (var i = 0; i < clears.length; i++) {
-      final ts = createdAtMs + 1000 + i;
+      final ts = createdAtMs + (extraOp == 'laterRole' ? 2 : 1000) + i;
       final enc = await encryptGroupPayload(
         groupId: gid, membershipEpoch: 1, author: owner, seq: i, prevHash: prev,
         policyVersion: 0, createdAtMs: ts, clearText: clears[i].encode(), epochKey: key,
@@ -186,7 +198,7 @@ Future<void> main(List<String> args) async {
       'm': manifest.toJson(),
       'c': [for (final e in entries) e.toJson()],
       'ke': sealSet.envelopeFor(me)!.toJson(),
-      'me': me.hex,
+      'me': extraOp == 'removedViewer' ? id(4).hex : me.hex,
       'open': base64.encode(
         encodeGroupEpochKeyPayload(groupId: gid, epoch: 1, key: key),
       ),

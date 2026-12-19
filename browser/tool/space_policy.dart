@@ -205,8 +205,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       lastReadRefusal = 'the verified log establishes no epoch';
       return ''.toJS;
     }
-    // These control operations are admitted here, and the last row must
-    // establish the epoch.
+    // Role changes may follow the current epoch without replacing its key.
     //
     // `setRole` is admitted because a role change does NOT change who may hold
     // the epoch key. Checked in the native grant tracker, not assumed: a grant is
@@ -218,13 +217,15 @@ Future<JSString> preview(JSString data, JSFunction open) async {
     // `publishMessages`. That permission is role-independent
     // (group_policy.dart:404-410); role rank gates `managePosts`/`manageMembers`.
     //
-    // The grant-CLEARING operations stay refused. An attempt to admit
-    // `removeMember` was made and could not be demonstrated: the property that
-    // matters is that the REMAINING members still read after a withdrawal, and the
-    // minted log for that case was rejected by the fold before the reader saw it.
-    // Adding a member appears to require re-sealing the epoch to the larger roster,
-    // which the minter does not model. Without a log that reaches the reader there
-    // is no evidence, so the list is left as it was rather than widened on a guess.
+    // Native removal and ban can carry a new epoch in the same signed
+    // entry. The shared fold above drops stale key proposals. Require its
+    // current descriptor and proof for a member of the resulting roster.
+    const rekeys = {
+      ControlOp.rotateEpoch,
+      ControlOp.removeMember,
+      ControlOp.ban,
+    };
+    final epochRow = entries.lastWhere((e) => e.op != ControlOp.setRole);
     if (sealed.recipient.hex != bundle['me'] ||
         !state.isMember(sealed.recipient) ||
         entries.any(
@@ -232,15 +233,15 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             ControlOp.createChannel,
             ControlOp.addMember,
             ControlOp.setRole,
-            ControlOp.rotateEpoch,
+            ...rekeys,
           }.contains(e.op),
         ) ||
-        entries.last.op != ControlOp.rotateEpoch ||
+        !rekeys.contains(epochRow.op) ||
         !verifyGroupEpochEnvelope(descriptor: descriptor, envelope: sealed)) {
       lastReadRefusal = 'admission: recipient=${sealed.recipient.hex == bundle['me']} '
           'member=${state.isMember(sealed.recipient)} '
           'ops=${entries.map((e) => e.op.name).join(',')} '
-          'lastIsRotate=${entries.last.op == ControlOp.rotateEpoch} '
+          'lastRekeys=${rekeys.contains(epochRow.op)} '
           'envelope=${verifyGroupEpochEnvelope(descriptor: descriptor, envelope: sealed)}';
       return ''.toJS;
     }
@@ -312,7 +313,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               msg.prevHash != (previous[scope] ?? '') ||
               msg.membershipEpoch != state.epoch ||
               msg.policyVersion != state.policyVersion ||
-              (!mine && msg.createdAtMs < entries.last.createdAtMs) ||
+              (!mine && msg.createdAtMs < epochRow.createdAtMs) ||
               !(mine
                       ? verifyOwn(pk, payload, sig)
                       : msg.author == manifest.owner
@@ -326,7 +327,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
                 'archived=${channel.archived} kind=${channel.kind} access=${channel.access} '
                 'seq=${msg.seq}/$seq prev=${msg.prevHash == (previous[scope] ?? '')} '
                 'mep=${msg.membershipEpoch}/${state.epoch} pv=${msg.policyVersion}/${state.policyVersion} '
-                'ts=${msg.createdAtMs}/${entries.last.createdAtMs} '
+                'ts=${msg.createdAtMs}/${epochRow.createdAtMs} '
                 'sig=${(mine ? verifyOwn(pk, payload, sig) : msg.author == manifest.owner ? verify(pk, payload, sig) : verifyMember(author.toJS, pk, payload, sig)).toDart}';
             return ''.toJS;
           }

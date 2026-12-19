@@ -25,8 +25,8 @@ function mint(op) {
   return JSON.parse(line);
 }
 
-async function read(op) {
-  const b = mint(op);
+async function read(op, onOpen = () => {}) {
+  const b = typeof op === "string" ? mint(op) : op;
   const ownerPk = new Uint8Array(Buffer.from(b.m.gpk, "base64"));
   const payload = new Uint8Array(Buffer.from(b.open, "base64"));
   globalThis.xveilVerifyEntry = (pk, msg, sig) =>
@@ -39,7 +39,7 @@ async function read(op) {
   try {
     return await globalThis.xveilRead(
       JSON.stringify({ m: b.m, c: b.c, g: b.g ?? [], ke: b.ke, me: b.me, own: [], pk: b.m.gpk }),
-      () => payload,
+      () => { onOpen(); return payload; },
     );
   } finally {
     delete globalThis.xveilVerifyEntry;
@@ -90,4 +90,28 @@ test("a REFERENCE attachment leaves the row readable and claims no bytes", async
   // No bytes are claimed: a fetch has not happened.
   assert.equal("data" in ref.attachment, false);
   assert.equal("size" in ref.attachment, false);
+});
+
+test("a fresh owner key after withdrawal serves only the remaining roster", async () => {
+  for (const op of ["removeOther", "banOther"]) {
+    const result = await read(op);
+    assert.ok(result, globalThis.xveilReadRefusal());
+    const view = JSON.parse(result);
+    assert.deepEqual(view.targets, ["01".repeat(32)]);
+    assert.equal(view.messages[0].body, "Простое");
+  }
+  let opened = false;
+  const withdrawn = mint("removedViewer");
+  assert.equal(await read(withdrawn, () => { opened = true; }), "");
+  assert.match(globalThis.xveilReadRefusal(), /recipient=false/);
+  withdrawn.ke.recipient = withdrawn.me;
+  assert.equal(await read(withdrawn, () => { opened = true; }), "");
+  assert.equal(opened, false);
+  assert.match(globalThis.xveilReadRefusal(), /member=false/);
+});
+
+test("a later role change preserves signed messages predating that change", async () => {
+  const view = JSON.parse(await read("laterRole"));
+  assert.equal(view.messages[0].body, "Простое");
+  assert.equal(view.messages.length, 2);
 });
