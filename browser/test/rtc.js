@@ -29,6 +29,7 @@ export async function testCalls(a,b,target) {
     navigator.mediaDevices.getUserMedia=async constraints=>{
       const s=await get(constraints);
       tracks.push(...s.getTracks());
+      if(constraints.video) window.cameraTrack=s.getVideoTracks()[0];
       return s;
     };
     navigator.mediaDevices.getDisplayMedia=async ()=>{
@@ -36,6 +37,7 @@ export async function testCalls(a,b,target) {
       canvas.width=480;
       canvas.height=270;
       const s=canvas.captureStream(12);
+      window.screenTrack=s.getVideoTracks()[0];
       tracks.push(...s.getTracks());
       const paint=()=>{
         if(s.getTracks()[0].readyState!=="live") return;
@@ -89,11 +91,24 @@ export async function testCalls(a,b,target) {
     assert.equal(await a.evaluate(()=>pc.getSenders().find(s=>s.track?.kind==="audio").track.enabled),false);
     await click(a,"Включить микрофон");
     await click(a,"Показать экран");
-    await b.waitForFunction(()=>document.querySelector("dialog video")?.videoWidth===480,null,{timeout:8000});
-    assert.equal(await a.evaluate(()=>tracks.find(t=>t.kind==="video").enabled),false);
+    // WebRTC can rescale a 640x480 camera to 480x360 before switching.
+    // Verify the exact sender track and the remote frame aspect, not width.
+    await a.waitForFunction(()=>window.screenTrack && pc.getSenders().some(s=>s.track===screenTrack)
+      && !cameraTrack.enabled && screenTrack.readyState==="live",null,{timeout:8000});
+    const aspect=async ratio=>b.waitForFunction(ratio=>{
+      const video=document.querySelector("dialog video");
+      return video && !video.hidden && Math.abs(video.videoWidth/video.videoHeight-ratio)<0.04;
+    },ratio,{timeout:8000});
+    const cameraRatio=await a.evaluate(()=>{
+      const {width,height}=cameraTrack.getSettings();
+      return width/height;
+    });
+    assert.ok(Math.abs(cameraRatio-480/270)>0.08);
+    await aspect(480/270);
     await click(a,"Остановить показ");
-    assert.equal(await a.evaluate(()=>tracks.find(t=>t.kind==="video").enabled),true);
-    await b.waitForFunction(()=>document.querySelector("dialog video")?.videoWidth>480,null,{timeout:8000});
+    await a.waitForFunction(()=>pc.getSenders().some(s=>s.track===cameraTrack) &&
+      cameraTrack.enabled && screenTrack.readyState==="ended",null,{timeout:8000});
+    await aspect(cameraRatio);
     await click(b,"Завершить");
     await idle();
     await a.evaluate(id=>globalThis.dialVeil(id,false),target);
