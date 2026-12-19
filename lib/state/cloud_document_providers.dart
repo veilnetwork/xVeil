@@ -77,6 +77,7 @@ final cloudDocumentReplicationServiceProvider =
     Provider<CloudDocumentReplicationService?>((ref) {
       final self = ref.watch(sessionWorkIdentityProvider);
       if (self == null) return null;
+      ref.watch(pipelineRevisionProvider);
       final session = ref.watch(sessionProvider);
       final active = ref.watch(activeIdentityProvider);
       final signerState = ref.watch(cloudDocumentSignerProvider);

@@ -36,6 +36,8 @@ class _Mem implements Storage {
   final settings = <String, String>{};
   final files = <String, Uint8List>{};
   String? config;
+  bool rejectWrite = false;
+  bool loseReply = false;
 
   @override
   Future<String?> loadNodeConfig() async => config;
@@ -51,7 +53,11 @@ class _Mem implements Storage {
     Uint8List b, {
     String? name,
     List<String> retireHints = const [],
-  }) async => files[id] = Uint8List.fromList(b);
+  }) async {
+    if (rejectWrite) throw StateError('write refused');
+    files[id] = Uint8List.fromList(b);
+    if (loseReply) throw StateError('lost reply');
+  }
   @override
   Future<Uint8List?> loadFile(String id, {int? maxBytes}) async => files[id];
   @override
@@ -75,6 +81,52 @@ void main() {
   tearDown(() async {
     if (await tmp.exists()) await tmp.delete(recursive: true);
   });
+
+  test('in-place repair validates the owner and secret before commit', () async {
+    final lib = DynamicLibrary.open(dylib!);
+    final phrase = veilGeneratePhrase()!;
+    final storage = _Mem()..config = EmbeddedNode.configFromPhrase(phrase, lib: lib);
+    Uint8List issue(String words, String code) =>
+        veil.exportSovereignRecoveryCertificate(
+          EmbeddedNode.createHybridSovereignBundle(words, lib: lib),
+          words,
+          code,
+        );
+    final secret = veil.generateSovereignRecoveryCode();
+    final cert = issue(phrase, secret);
+    final foreign = issue(veilGeneratePhrase()!, secret);
+    await storage.storeFile(kSovereignBundleSetting, cert);
+    Future<void> repair(Uint8List bytes, String code) =>
+        RealVeilStack.repairSovereignIdentity(
+          storage,
+          stagingBase: tmp.path,
+          certificate: bytes,
+          code: code,
+          check: () {},
+          lib: lib,
+        );
+    for (final (input, code) in [(foreign, secret), (cert, 'wrong')]) {
+      await expectLater(repair(input, code), throwsA(anything));
+      expect(storage.files, {kSovereignBundleSetting: cert});
+      expect(storage.settings, isEmpty);
+    }
+    storage.rejectWrite = true;
+    await expectLater(repair(cert, secret), throwsStateError);
+    expect(storage.files, {kSovereignBundleSetting: cert});
+    storage.rejectWrite = false;
+    storage.loseReply = true;
+    await repair(cert, secret);
+    final saved = (await readSovereignMaterial(storage, strict: true))!;
+    final doc = decodeSovereignIdentity(saved)![kIdentityDocumentFile]!;
+    expect(EmbeddedNode.identityDocumentNodeId(doc, lib: lib), cert.sublist(6, 38));
+    await expectLater(repair(cert, 'wrong'), throwsA(anything));
+    storage.rejectWrite = true;
+    await repair(cert, secret);
+    expect(await readSovereignMaterial(storage), saved);
+    expect(storage.files[kSovereignBundleSetting], cert);
+    expect(storage.settings, isEmpty);
+    expect(tmp.listSync(), isEmpty);
+  }, skip: skip);
 
   test(
     'password and file-only certificates restore the same sovereign identity',

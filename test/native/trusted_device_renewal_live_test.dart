@@ -214,6 +214,26 @@ void main() {
           latestUnix: wall ~/ 1000 + offset + 26,
         );
         VerifiedDelegationTime? interval = witnessed;
+        final edit = Uint8List.fromList([1, 2, 3]);
+        final signed = EmbeddedNode.signMessage(targetConfig, edit);
+        bool acceptEditor(Uint8List held) => verifyEditorDocument(
+          held: held,
+          supplied: delegated,
+          author: author,
+          publicKey: targetKey,
+          message: edit,
+          signature: signed.signature,
+          publicationTime: () => (interval: interval),
+        );
+        currentDocument = original;
+        expect(acceptEditor(original), isTrue);
+        interval = null;
+        expect(acceptEditor(original), isFalse);
+        interval = witnessed;
+        edit[0] ^= 1;
+        expect(acceptEditor(original), isFalse);
+        edit[0] ^= 1;
+        currentDocument = delegated;
         final signer = NativeGroupSigner(
           identityToml: targetConfig,
           selfId: author,
@@ -348,6 +368,7 @@ void main() {
         );
         final revoked = (await RealVeilStack.storedSovereignDocument(source))!;
         currentDocument = revoked;
+        expect(acceptEditor(revoked), isFalse);
         expect(signer.verifyMessage(post), isFalse);
         expect(signer.verifyCallSignal(signal), isFalse);
         expect(

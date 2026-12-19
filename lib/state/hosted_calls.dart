@@ -51,6 +51,7 @@ class HostedIdentity {
 /// One service per live pipeline. The selected identity is already served by
 /// the root providers. Keep UI navigation and storage out of the other scopes.
 final hostedIdentitiesProvider = Provider<List<HostedIdentity>>((ref) {
+  ref.watch(pipelineRevisionProvider);
   final session = ref.watch(sessionProvider);
   if (session == null || ref.watch(sessionWorkIdentityProvider) == null) {
     return const [];

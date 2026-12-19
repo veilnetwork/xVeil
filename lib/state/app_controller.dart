@@ -4338,6 +4338,27 @@ class AppController extends Notifier<AppState> {
         ? restore.label!
         : roster.first.label;
     await _activateOnline(selected, [for (final e in roster) e.label]);
+    if (!ref.mounted || _supersededSince(gen)) return;
+    session.startRecovery((label) {
+      if (!ref.mounted ||
+          _supersededSince(gen) ||
+          !identical(ref.read(sessionProvider), session)) {
+        return;
+      }
+      final stack = session.stackFor(label);
+      if (label == _activeLabel && stack != null && state.phase == AppPhase.ready) {
+        final identity = state.identity;
+        ref.read(nodeBootStateProvider.notifier).state = null;
+        ref.read(nodeRuntimeFailureProvider.notifier).state = null;
+        ref.read(realStackProvider.notifier).state = stack;
+        state = state.copyWith(identity: Identity(
+          nodeId: stack.myInvite.nodeId,
+          displayName: identity?.displayName,
+          username: identity?.username,
+        ));
+      }
+      ref.read(pipelineRevisionProvider.notifier).state++;
+    });
   }
 
   /// Point the providers (active storage/messaging via [activeIdentityProvider],
@@ -4413,7 +4434,6 @@ class AppController extends Notifier<AppState> {
     // Read through the target's hosted handle while the old screen and its
     // services still point at the same identity.
     final storage = session.storageFor(label);
-    final stack = session.stackFor(label);
     final UserProfile? loaded;
     try {
       loaded = await storage?.loadProfile();
@@ -4452,13 +4472,15 @@ class AppController extends Notifier<AppState> {
     }
     if (!isCurrent()) return;
     final profile = loaded ?? _profileOfSpaceWithNoRecord();
-    final nodeId =
-        stack?.myInvite.nodeId ??
+    final initialId =
+        session.stackFor(label)?.myInvite.nodeId ??
         await ref.read(fallbackVeilTransportProvider).nodeId();
     if (!isCurrent()) return;
     await _dropPostedNotifications();
     if (!isCurrent()) return;
 
+    final stack = session.stackFor(label);
+    final nodeId = stack?.myInvite.nodeId ?? initialId;
     // A call may have acquired the shared media slot during profile I/O.
     // Keep its owning scope alive until teardown finishes.
     if (_activeLabel != null && ref.read(callSlotProvider).owner != null) {
@@ -5805,115 +5827,46 @@ class AppController extends Notifier<AppState> {
   /// with no sessions the delegation check read `unavailable`, which the home
   /// screen shows as "could not verify the device certificate".
   ///
-  /// Both places that said what to do about it named an action the app did not
-  /// offer: the certificate input existed only in onboarding and in add-
-  /// identity, so an identity already in this container had no way back. The
-  /// person was told to restore and given nothing to restore with.
-  ///
-  /// This is that way back. It reuses the sequence add-identity already proves
-  /// — journal, credential, config, material, clear the marker — and then
-  /// reboots the hosted nodes, so the identity comes up at the address the
-  /// certificate names without the person recreating anything.
+  /// Keep the session lease through publication and reboot. The public reboot
+  /// entry point excludes edits, so use the same owner for both operations.
   Future<bool> restoreCurrentIdentityFromCertificate({
     required Uint8List certificate,
     required String code,
     bool fromFile = false,
-  }) => _withIdentityEdit(
-    (edit) => _restoreCurrentIdentityFromCertificateOwned(
-      edit,
-      certificate: certificate,
-      code: code,
-      fromFile: fromFile,
-    ),
-    supportsManagedMaster: true,
-  );
-
-  Future<bool> _restoreCurrentIdentityFromCertificateOwned(
-    _IdentityEdit edit,
-    {
-    required Uint8List certificate,
-    required String code,
-    required bool fromFile,
-  }) async {
-    final boot = ref.read(deniableBootProvider);
-    final staging = boot?.runtimeDir;
-    if (staging == null || state.phase != AppPhase.ready) return false;
-    if (!isRecoveryCertificate(certificate)) {
-      throw const IdentitySetupFailure(IdentitySetupFailureKind.invalid);
-    }
-    final storage = ref.read(storageProvider);
-    final locator =
-        ref.read(profileStorageRouterProvider)?.location ??
-        const LegacyStorageLocator();
-    final keys = await edit.step(() => storage.exportSpaceKeys());
-    final profile = await edit.step(() => storage.loadProfile());
-    final intent = IdentitySetupIntent.create(
-      root: locator,
-      keys: keys,
-      mode: StorageMode.hiddenSpace,
-      persistLegacyMode: false,
-      displayName: profile?.displayName,
-      phrase: code,
-      restoring: true,
-      certificateOffered: true,
-      certificateSaved: fromFile,
-      credential: certificate,
-    );
-    try {
-      await edit.step(
-        () => IdentitySetupJournal.save(storage, intent, edit.check),
+  }) {
+    final snapshot = Uint8List.fromList(certificate);
+    return _withIdentityEdit((edit) async {
+      final staging = ref.read(deniableBootProvider)?.runtimeDir;
+      if (staging == null ||
+          state.phase != AppPhase.ready ||
+          ref.read(callSlotProvider).owner != null) {
+        return false;
+      }
+      final storage = ref.read(storageProvider);
+      final marker = await edit.step(
+        () => storage.getSetting(kPendingIdentitySetupSetting),
       );
+      if (marker != null && marker.isNotEmpty && marker != '0') return false;
       await edit.step(
-        () => storage.storeFile(
-          kSovereignBundleSetting,
-          certificate,
-          name: 'sovereign-credential',
-        ),
-      );
-      await edit.step(
-        () => storage.putSetting(kPendingIdentitySetupSetting, '2'),
-      );
-      await edit.step(
-        () => IdentitySetupJournal.validate(
-          storage,
-          intent,
-          locator,
-          keys,
-          edit.check,
-          payloadComplete: true,
-        ),
-      );
-      await edit.step(
-        () => RealVeilStack.ensureNodeConfig(
-          storage,
-          identityPhrase: code,
-          restoringIdentity: true,
-        ),
-      );
-      final material = await edit.step(
-        () => RealVeilStack.ensureSovereignIdentity(
+        () => RealVeilStack.repairSovereignIdentity(
           storage,
           stagingBase: staging,
-          identityPhrase: code,
-          restoringIdentity: true,
+          certificate: snapshot,
+          code: code,
+          check: edit.check,
         ),
       );
-      if (material == null) {
-        throw const IdentitySetupFailure(IdentitySetupFailureKind.unavailable);
+      if (fromFile) {
+        try {
+          await storage.putSetting(kRecoveryCertificateSavedSetting, '1');
+        } catch (_) {
+          // A missing hint cannot undo an already committed repair.
+        }
       }
-      for (final bytes in material.values) {
-        wipeSecretBytes(bytes);
-      }
-      await edit.step(
-        () => storage.putSetting(kPendingIdentitySetupSetting, '0'),
-      );
-      await edit.step(() => IdentitySetupJournal.cleanup(storage, edit.check));
-    } finally {
-      intent.destroy();
-    }
-    // The material is in the container now; the node that refused to boot has
-    // to be asked again, or the screen keeps showing the failure it just fixed.
-    return rebootHostedNodes();
+      edit.check();
+      edit.interrupted = true;
+      return _rebootHostedNodesOwned(edit);
+    }, supportsManagedMaster: true);
   }
 
   /// Bind an EXISTING identity (proven by [identityPassword]) into this master

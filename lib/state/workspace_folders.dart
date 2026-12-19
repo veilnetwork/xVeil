@@ -37,6 +37,7 @@ final workspaceFoldersProvider = Provider.autoDispose<WorkspaceFolders>((ref) {
   final labels = ref.watch(unifiedInboxIdentitiesProvider);
   if (labels.length < 2) return WorkspaceFolders({'': local}, '');
   final active = ref.watch(activeIdentityProvider)!;
+  ref.watch(pipelineRevisionProvider);
   final session = ref.watch(sessionProvider)!;
   return WorkspaceFolders({
     for (final label in labels)
@@ -57,6 +58,7 @@ final folderEditorsProvider = Provider.autoDispose<List<MessagingService>>((
 ) {
   final labels = ref.watch(unifiedInboxIdentitiesProvider);
   if (labels.length < 2) return [ref.watch(messagingServiceProvider)];
+  ref.watch(pipelineRevisionProvider);
   final session = ref.watch(sessionProvider)!;
   return [for (final label in labels) session.messagingFor(label)!];
 });

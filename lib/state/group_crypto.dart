@@ -141,6 +141,63 @@ int? debugDocumentLookupBytes(NodeId identity) =>
 
 /// Require current authority for a device, independent of any timestamp
 /// provided by the author. A configured witness with no interval fails closed.
+/// Verify the proposed binding itself. Ordinary verification deliberately
+/// prefers the registered document and must never override a known revocation.
+bool verifyEditorDocument({
+  required Uint8List? held,
+  required Uint8List supplied,
+  required NodeId author,
+  required Uint8List publicKey,
+  required Uint8List message,
+  required Uint8List signature,
+  GroupPublicationTime? publicationTime,
+  DynamicLibrary? lib,
+}) {
+  if (publicKey.length != 32 || supplied.isEmpty || supplied.length > 65536) {
+    return false;
+  }
+  final device = blake3Hash(publicKey);
+  if (_sameBytes(device, author.bytes)) return false;
+  bool revoked(Uint8List doc) {
+    try {
+      // A tombstone is permanent. Check the signed binding even after expiry.
+      return EmbeddedNode.identityDocumentDeviceRevoked(
+        document: doc,
+        nodeId: author.bytes,
+        deviceId: device,
+        localDocument: true,
+        lib: lib,
+      );
+    } catch (_) {
+      return true;
+    }
+  }
+
+  bool endorses(Uint8List doc) => _verifyAuthored(
+    candidateDocument: doc,
+    author: author,
+    publicKey: publicKey,
+    message: message,
+    signature: signature,
+    atUnixSecs: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    liveDevice: true,
+    publicationTime: publicationTime,
+    lib: lib,
+  );
+
+  final registered = _lookupIdentityDocument(author);
+  if (registered != null && !identical(registered, held) && revoked(registered)) {
+    return false;
+  }
+  if (held == null) return !revoked(supplied) && endorses(supplied);
+  return editorDocumentRenewalAllowed(
+    held: held,
+    supplied: supplied,
+    revokesDevice: revoked,
+    endorsesNow: endorses,
+  );
+}
+
 bool verifyLiveDeviceSignature({
   Uint8List? fallbackDocument,
   required NodeId author,
@@ -175,6 +232,7 @@ bool verifyLiveDeviceSignature({
 /// (report27 V02). The hash-binding path never consults a window: there is no
 /// document, no delegation and therefore nothing that can lapse.
 bool _verifyAuthored({
+  Uint8List? candidateDocument,
   Uint8List? fallbackDocument,
   required NodeId author,
   required Uint8List publicKey,
@@ -192,6 +250,7 @@ bool _verifyAuthored({
   // would take the whole log down with one bad row.
   try {
     return _verifyAuthoredCached(
+      candidateDocument: candidateDocument,
       fallbackDocument: fallbackDocument,
       author: author,
       publicKey: publicKey,
@@ -208,6 +267,7 @@ bool _verifyAuthored({
 }
 
 bool _verifyAuthoredCached({
+  Uint8List? candidateDocument,
   Uint8List? fallbackDocument,
   required NodeId author,
   required Uint8List publicKey,
@@ -228,7 +288,7 @@ bool _verifyAuthoredCached({
   final checksLiveKey = liveDevice || atUnixSecs > 0;
   final document = hashBound
       ? null
-      : _lookupIdentityDocument(author) ?? fallbackDocument;
+      : candidateDocument ?? _lookupIdentityDocument(author) ?? fallbackDocument;
   final key = _verdictKey(
     author: author,
     publicKey: publicKey,

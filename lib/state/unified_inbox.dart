@@ -229,6 +229,7 @@ final unifiedInboxIdentitiesProvider = Provider.autoDispose<List<String>>((
   // Same locked-phase gate as conversationsProvider: an eager listener must not
   // touch a container before unlock completes.
   if (ref.watch(sessionWorkIdentityProvider) == null) return const [];
+  ref.watch(pipelineRevisionProvider);
   final session = ref.watch(sessionProvider);
   if (session == null) return const [];
   if (ref.watch(activeIdentityProvider) == null) return const [];
@@ -266,6 +267,7 @@ final unifiedInboxProvider = StreamProvider.autoDispose<List<UnifiedInboxEntry>>
   if (ref.watch(sessionWorkIdentityProvider) == null) {
     return Stream.value(const <UnifiedInboxEntry>[]);
   }
+  ref.watch(pipelineRevisionProvider);
   final session = ref.watch(sessionProvider);
   final labels = ref.watch(unifiedInboxIdentitiesProvider);
   if (session == null || labels.length < 2) {

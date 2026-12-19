@@ -148,6 +148,67 @@ class _Carrier extends _FakeTransport implements MailboxTransport {
 }
 
 void main() {
+  test('a second identity recovers only after its late node stops', () async {
+    final late = Completer<IdentityNode>();
+    final stopping = Completer<void>();
+    final recovered = Completer<String>();
+    final attempts = <String, int>{};
+    final session = MultiIdentitySession(
+      SyncWrappedAsyncMultiSpaceBacking(FakeMultiSpaceBacking()),
+      runtimeDirBase: '/run',
+      listenPortBase: 9000,
+      bootTimeout: const Duration(milliseconds: 25),
+      boot: (spec, storage) async {
+        final n = attempts.update(spec.label, (v) => v + 1, ifAbsent: () => 1);
+        if (spec.label == 'bob') {
+          if (n == 1) return late.future;
+          if (n == 2) throw TimeoutException('still offline');
+        }
+        final t = _FakeTransport(_nid(spec.spaceId + 100));
+        return IdentityNode(transport: t, dispose: t.dispose);
+      },
+    );
+    addTearDown(session.disposeAll);
+    await session.bootAll([_e('alice', 1), _e('bob', 2)]);
+    final first = session.messagingFor('alice');
+    final storage = session.storageFor('bob');
+    expect(first, isNotNull);
+    expect(session.bootFailureFor('bob'), isA<TimeoutException>());
+    session.startRecovery(recovered.complete, initialDelay: const Duration(milliseconds: 5));
+    late.complete(IdentityNode(
+      transport: _FakeTransport(_nid(100)),
+      dispose: () => stopping.future,
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(attempts['bob'], 1);
+    stopping.complete();
+    expect(await recovered.future.timeout(const Duration(seconds: 2)), 'bob');
+    expect(attempts, {'alice': 1, 'bob': 3});
+    expect(session.messagingFor('alice'), same(first));
+    expect(session.storageFor('bob'), same(storage));
+    expect(session.bootFailureFor('bob'), isNull);
+    expect(session.messagingFor('bob'), isNotNull);
+  });
+
+  test('closing a session cancels pending automatic reconnects', () async {
+    var attempts = 0;
+    final session = MultiIdentitySession(
+      SyncWrappedAsyncMultiSpaceBacking(FakeMultiSpaceBacking()),
+      runtimeDirBase: '/run',
+      listenPortBase: 9000,
+      boot: (_, _) async {
+        attempts++;
+        throw TimeoutException('offline');
+      },
+    );
+    await session.bootAll([_e('alice', 1)]);
+    session.startRecovery((_) => fail('reopened after lock'),
+        initialDelay: const Duration(milliseconds: 20));
+    await session.disposeAll();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(attempts, 1);
+  });
+
   test(
     'each unlocked identity registers independently and drops late mailboxes',
     () async {

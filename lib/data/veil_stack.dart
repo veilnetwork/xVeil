@@ -2222,6 +2222,105 @@ class RealVeilStack {
     }
   }
 
+  /// Repair an existing space without starting a second onboarding journal.
+  /// The transport ID may be a placeholder when boot failed. Only a local
+  /// credential or document can establish which master belongs to this space.
+  static Future<void> repairSovereignIdentity(
+    Storage storage, {
+    required String stagingBase,
+    required Uint8List certificate,
+    required String code,
+    required void Function() check,
+    DynamicLibrary? lib,
+  }) => runIdentityMaterialMutation(storage, () async {
+    const refused = SovereignRestoreRefused('Certificate repair refused');
+    check();
+    if (!isRecoveryCertificate(certificate) ||
+        certificate.length < 38 ||
+        certificate.length > kMaxSovereignCredentialBytes ||
+        code.isEmpty ||
+        code.contains('\u0000')) {
+      throw refused;
+    }
+    final promised = certificate.sublist(6, 38);
+    final held = await _sovereignCredential(storage);
+    final anchored = held != null && isRecoveryCertificate(held);
+    if (anchored &&
+        (held.length < 38 || !_sameBytes(held.sublist(6, 38), promised))) {
+      throw refused;
+    }
+    final config = await storage.loadNodeConfig();
+    if (config == null || config.isEmpty) throw refused;
+    final raw = await _readMutableSovereignMaterial(storage);
+    final previous = raw == null ? null : decodeSovereignIdentity(raw);
+    final files = <String, Uint8List>{};
+    try {
+      final doc = previous?[kIdentityDocumentFile];
+      if (doc != null) {
+        final owner = EmbeddedNode.identityDocumentNodeId(doc, lib: lib);
+        if (!_sameBytes(owner, promised)) throw refused;
+      } else if (!anchored) {
+        throw refused;
+      }
+      check();
+      final dir = createPrivateStagingDirectory(stagingBase, 'xveil-idprov');
+      try {
+        // The native provisioner authenticates the code and certificate and
+        // binds the recovered identity to the existing transport key.
+        EmbeddedNode.provisionIdentityFromCertificate(
+          certificate,
+          code,
+          veilDir: dir.path,
+          instanceLabel: 'xveil',
+          nodeConfigToml: config,
+          lib: lib,
+        );
+        files.addAll(await collectSovereignIdentity(dir.path));
+        if (missingSovereignIdentityFiles(files).isNotEmpty ||
+            !_sameBytes(
+              EmbeddedNode.identityDocumentNodeId(
+                files[kIdentityDocumentFile]!,
+                lib: lib,
+              ),
+              promised,
+            )) {
+          throw refused;
+        }
+      } finally {
+        await _removeRuntimeStagingDirectory(dir);
+      }
+      // Never discard an intact delegation (including its linked devices).
+      if (previous != null &&
+          missingSovereignIdentityFiles(previous).isEmpty) {
+        return;
+      }
+      final bytes = Uint8List.fromList(utf8.encode(encodeSovereignIdentity(files)));
+      try {
+        check();
+        // One atomic manifest replacement. The previous material remains
+        // authoritative until commit. Keep the original encrypted credential,
+        // which may be wrapped with a different trusted-device secret.
+        try {
+          await storage.storeFile(
+            kSovereignIdentitySetting,
+            bytes,
+            name: 'sovereign-identity',
+          );
+        } catch (_) {
+          // A lost commit reply is distinguishable by exact readback.
+          final actual = await storage.loadFile(kSovereignIdentitySetting);
+          if (actual == null || !_sameBytes(actual, bytes)) rethrow;
+        }
+      } finally {
+        wipeSecretBytes(bytes);
+      }
+    } finally {
+      for (final bytes in [...?previous?.values, ...files.values]) {
+        wipeSecretBytes(bytes);
+      }
+    }
+  });
+
   static Future<Map<String, Uint8List>?> ensureSovereignIdentity(
     Storage storage, {
     required String stagingBase,

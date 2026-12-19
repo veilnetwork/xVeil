@@ -191,6 +191,9 @@ final sessionBuilderProvider = Provider<SessionBuilder>(
 /// unlocked with `keepAllOnline`; null otherwise (single / one-active mode).
 final sessionProvider = StateProvider<MultiIdentitySession?>((ref) => null);
 
+/// A previously offline pipeline joined the existing session in place.
+final pipelineRevisionProvider = StateProvider<int>((ref) => 0);
+
 /// Synchronous admission boundary while lock/start-over/profile wipe still keep
 /// the previous AppState.identity for teardown. Retained async signer values
 /// must not construct a replacement service against the fallback/closed store.

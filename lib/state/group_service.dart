@@ -9056,7 +9056,7 @@ class GroupService implements ArchiveGroups {
     bool onlyMissing = false,
   }) async {
     if (raw is! Map || raw.isEmpty) return;
-    await loadPeerDocuments();
+    if (!_peerDocumentsLoaded) await loadPeerDocuments();
     var changed = false;
     for (final entry in raw.entries) {
       final key = entry.key;
@@ -9154,47 +9154,17 @@ class GroupService implements ArchiveGroups {
     }
     final held = peerDocument(author) ?? identityDocumentFor(author);
     if (held != null && _listEquals(held, document)) return;
-    if (!verifyLiveDeviceSignature(
+    if (!verifyEditorDocument(
+      held: held,
+      supplied: document,
       author: author,
       publicKey: key,
       message: message,
       signature: signature,
-      fallbackDocument: document,
       publicationTime: _signer.publicationTime,
       lib: _signer.lib,
     )) {
       return;
-    }
-    if (held != null) {
-      final lib = _signer.lib;
-      bool revoked(Uint8List doc) {
-        try {
-          return EmbeddedNode.identityDocumentDeviceRevoked(
-            document: doc,
-            nodeId: author.bytes,
-            deviceId: Uint8List.fromList(blake3Hash(key)),
-            lib: lib,
-          );
-        } catch (_) {
-          // Unreadable is not "not revoked": refuse the replacement.
-          return true;
-        }
-      }
-
-      if (!editorDocumentRenewalAllowed(
-        held: held,
-        supplied: document,
-        revokesDevice: revoked,
-        endorsesNow: (doc) => EmbeddedNode.identityDocumentAuthorizedAt(
-          document: doc,
-          nodeId: author.bytes,
-          publicKey: key,
-          atUnixSecs: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-          lib: lib,
-        ),
-      )) {
-        return;
-      }
     }
     await learnPeerDocuments({
       author.hex: base64Encode(document),

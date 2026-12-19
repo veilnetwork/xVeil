@@ -586,119 +586,188 @@ class MultiIdentitySession {
       final storage = viewOf(spec.spaceId);
       _storages[spec.label] = storage;
       _bundledSeeds[spec.label] = spec.useBundledSeeds;
-      try {
-        // Bound the boot: a node that can't bind its port (e.g. one just freed
-        // by a previous mode) otherwise retries the admin-connect for ~90s and
-        // would hang the whole unlock. On timeout we skip it (best-effort).
-        //
-        // `Future.timeout` abandons the WAIT, not the WORK (audit XV-05): the
-        // boot keeps running, and a node that finishes late used to land
-        // nowhere — not in `_nodes`, so `disposeAll` never stopped it. It kept
-        // its port, its sockets and its network presence for the life of the
-        // process, invisible to the only code that could shut it down.
-        //
-        // The boot future is therefore tracked, and a late arrival is stopped
-        // rather than dropped. The `whenComplete` runs on the ORIGINAL future,
-        // so it fires for the late case too.
-        final booting = _boot(spec, storage);
-        final IdentityNode node;
-        try {
-          node = await booting.timeout(_bootTimeout);
-        } on TimeoutException {
-          // The boot is still running and we are no longer waiting for it.
-          // Attach the reaper HERE, not before the await: registered up front
-          // it fires ahead of the success continuation and disposes a node we
-          // actually wanted.
-          final reaped = booting.then<void>(
-            _stopIdentityNode,
-            // A failed opener acquired no published node; successful openers
-            // must instead prove their actual disposal completed.
-            onError: (Object _, StackTrace _) {},
-          );
-          _lateBoots[reaped] = spec.label;
-          // Observe failure immediately even if the user has not locked yet.
-          // Retain its original outcome for the next disposal admission check.
-          unawaited(
-            reaped.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
-          );
-          rethrow;
-        }
-        _nodes[spec.label] = node;
-        if (_stopping) continue;
-        late final MessagingService messaging;
-        final Object? authority = node.stack?.ratchetState;
-        messaging = MessagingService(
-          node.transport,
-          storage,
-          downloadBootClock: discoverBootSessionClock,
-          deviceAuthorization: authority is PeerDeviceAuthorizationHandle
-              ? authority
-              : null,
-          anonymous: spec.anonymous,
-          streamRangeParallelism: xveilConfiguredStreamRangeParallelism(),
-          streamRangeEnabled: xveilConfiguredStreamRangeEnabled(),
-          p2pStreamAllowed: (peer) async {
-            // A direct stream names the authenticated physical device.
-            // Resolve it only through THIS identity's proven mapping;
-            // the device itself is normally not a contact row.
-            final contact = await policyContactFor(
-              peer,
-              getContact: storage.getContact,
-              identityOfDevice: messaging.identityOfDevice,
-              deviceProofAllowed: messaging.deviceProofAllowed,
-            );
-            final global = p2pGlobalPolicyFromName(
-              await storage.getSetting(kP2PGlobalPolicySettingKey),
-            );
-            return p2pPolicyAllows(
-              global: global,
-              override: contact?.p2pOverride ?? kDefaultContactP2POverride,
-              contactKnown: contact != null,
-              contactAccepted: contact?.status == ContactStatus.accepted,
-              contactBlocked: contact?.status == ContactStatus.blocked,
-              localAnonymous: spec.anonymous,
-            );
-          },
-        );
-        // Keep ownership even if configuring or starting this service throws.
-        // It must still be stopped on teardown, but never published live.
-        _messaging[spec.label] = messaging;
-        messaging
-          ..sourceOpener =
-              veilSourceOpener // DURABLE offers: re-open by path
-          // Per identity, over THIS identity's own storage and its own
-          // node. Sharing either would put one identity's chain keys in
-          // another's container, which is the whole thing separate spaces
-          // exist to prevent.
-          ..ratchet = ratchetPersistenceFor(node.stack, storage)
-          ..start();
-        final transport = node.transport;
-        if (transport is MailboxTransport) {
-          final mailbox = IdentityMailbox(
-            messaging,
-            transport,
-            storage,
-            mailboxRelayCandidates(spec.bootstrapPeers),
-          );
-          _mailboxes[spec.label] = mailbox;
-          final controller = node.stack?.controller;
-          if (controller != null) mailbox.follow(controller.status());
-        }
-      } catch (error, stack) {
-        // Node didn't come up — keep the storage view so the UI shows history;
-        // this identity just can't send/receive live until re-booted. Record
-        // the actual failure without exporting the identity label or text.
-        _bootFailures[spec.label] = error;
-        errorJournal.record(
-          kind: 'all-online-node-start',
-          error: error,
-          stack: stack,
-          atMs: DateTime.now().millisecondsSinceEpoch,
-        );
-        devLog(() => 'xVeil[all-online]: node boot failed: $error\n$stack');
-      }
+      await _startPipeline(spec, storage);
+      if (_bootFailures.containsKey(spec.label)) _failedSpecs.add(spec);
     }
     await _vacuumOpenedSpaces(specs);
+  }
+
+  final _failedSpecs = <IdentityBootSpec>[];
+  final _retryTimers = <String, Timer>{};
+  final _retryWork = <String, Future<void>>{};
+  bool _recoveryStarted = false;
+
+  /// Start only after the session is published. No new opener may compete
+  /// with a late arrival, a failed disposer or a partially started pipeline.
+  void startRecovery(
+    void Function(String label) recovered, {
+    Duration initialDelay = const Duration(seconds: 3),
+  }) {
+    if (_recoveryStarted || _stopping) return;
+    _recoveryStarted = true;
+    void schedule(IdentityBootSpec spec, Duration delay) {
+      final label = spec.label;
+      final failure = _bootFailures[label];
+      if (_stopping || _nodes.containsKey(label) ||
+          !(failure is TimeoutException ||
+              failure is SocketException ||
+              (failure is StateError &&
+                  failure.message.startsWith('deniable node did not connect:')))) {
+        return;
+      }
+      _retryTimers[label] = Timer(delay, () {
+        _retryTimers.remove(label);
+        if (_stopping) return;
+        final work = _retryPipeline(spec);
+        _retryWork[label] = work;
+        unawaited(work.then((_) {
+          _retryWork.remove(label);
+          if (_stopping) return;
+          if (!_bootFailures.containsKey(label)) {
+            recovered(label);
+          } else {
+            final next = delay * 2;
+            const cap = Duration(minutes: 2);
+            schedule(spec, next > cap ? cap : next);
+          }
+        }, onError: (Object error, StackTrace stack) {
+          _retryWork.remove(label);
+          // An unconfirmed stop is retained in _lateBoots for disposal.
+          errorJournal.record(
+            kind: 'identity-retry', error: error, stack: stack,
+            atMs: DateTime.now().millisecondsSinceEpoch,
+          );
+        }));
+      });
+    }
+    for (final spec in _failedSpecs) {
+      schedule(spec, initialDelay);
+    }
+  }
+
+  Future<void> _retryPipeline(IdentityBootSpec spec) async {
+    for (final entry in _lateBoots.entries.toList()) {
+      if (entry.value != spec.label) continue;
+      await entry.key;
+      _lateBoots.remove(entry.key);
+    }
+    if (_stopping) return;
+    await _startPipeline(spec, _storages[spec.label]!);
+  }
+
+  Future<void> _startPipeline(IdentityBootSpec spec, Storage storage) async {
+    try {
+      // Bound the boot: a node that can't bind its port (e.g. one just freed
+      // by a previous mode) otherwise retries the admin-connect for ~90s and
+      // would hang the whole unlock. On timeout we skip it (best-effort).
+      //
+      // `Future.timeout` abandons the WAIT, not the WORK (audit XV-05): the
+      // boot keeps running, and a node that finishes late used to land
+      // nowhere — not in `_nodes`, so `disposeAll` never stopped it. It kept
+      // its port, its sockets and its network presence for the life of the
+      // process, invisible to the only code that could shut it down.
+      //
+      // The boot future is therefore tracked, and a late arrival is stopped
+      // rather than dropped. The `whenComplete` runs on the ORIGINAL future,
+      // so it fires for the late case too.
+      final booting = _boot(spec, storage);
+      final IdentityNode node;
+      try {
+        node = await booting.timeout(_bootTimeout);
+      } on TimeoutException {
+        // The boot is still running and we are no longer waiting for it.
+        // Attach the reaper HERE, not before the await: registered up front
+        // it fires ahead of the success continuation and disposes a node we
+        // actually wanted.
+        final reaped = booting.then<void>(
+          _stopIdentityNode,
+          // A failed opener acquired no published node; successful openers
+          // must instead prove their actual disposal completed.
+          onError: (Object _, StackTrace _) {},
+        );
+        _lateBoots[reaped] = spec.label;
+        // Observe failure immediately even if the user has not locked yet.
+        // Retain its original outcome for the next disposal admission check.
+        unawaited(
+          reaped.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+        );
+        rethrow;
+      }
+      _nodes[spec.label] = node;
+      if (_stopping) return;
+      late final MessagingService messaging;
+      final Object? authority = node.stack?.ratchetState;
+      messaging = MessagingService(
+        node.transport,
+        storage,
+        downloadBootClock: discoverBootSessionClock,
+        deviceAuthorization: authority is PeerDeviceAuthorizationHandle
+            ? authority
+            : null,
+        anonymous: spec.anonymous,
+        streamRangeParallelism: xveilConfiguredStreamRangeParallelism(),
+        streamRangeEnabled: xveilConfiguredStreamRangeEnabled(),
+        p2pStreamAllowed: (peer) async {
+          // A direct stream names the authenticated physical device.
+          // Resolve it only through THIS identity's proven mapping;
+          // the device itself is normally not a contact row.
+          final contact = await policyContactFor(
+            peer,
+            getContact: storage.getContact,
+            identityOfDevice: messaging.identityOfDevice,
+            deviceProofAllowed: messaging.deviceProofAllowed,
+          );
+          final global = p2pGlobalPolicyFromName(
+            await storage.getSetting(kP2PGlobalPolicySettingKey),
+          );
+          return p2pPolicyAllows(
+            global: global,
+            override: contact?.p2pOverride ?? kDefaultContactP2POverride,
+            contactKnown: contact != null,
+            contactAccepted: contact?.status == ContactStatus.accepted,
+            contactBlocked: contact?.status == ContactStatus.blocked,
+            localAnonymous: spec.anonymous,
+          );
+        },
+      );
+      // Keep ownership even if configuring or starting this service throws.
+      // It must still be stopped on teardown, but never published live.
+      _messaging[spec.label] = messaging;
+      messaging
+        ..sourceOpener =
+            veilSourceOpener // DURABLE offers: re-open by path
+        // Per identity, over THIS identity's own storage and its own
+        // node. Sharing either would put one identity's chain keys in
+        // another's container, which is the whole thing separate spaces
+        // exist to prevent.
+        ..ratchet = ratchetPersistenceFor(node.stack, storage)
+        ..start();
+      final transport = node.transport;
+      if (transport is MailboxTransport) {
+        final mailbox = IdentityMailbox(
+          messaging,
+          transport,
+          storage,
+          mailboxRelayCandidates(spec.bootstrapPeers),
+        );
+        _mailboxes[spec.label] = mailbox;
+        final controller = node.stack?.controller;
+        if (controller != null) mailbox.follow(controller.status());
+      }
+      _bootFailures.remove(spec.label);
+    } catch (error, stack) {
+      // Node didn't come up — keep the storage view so the UI shows history;
+      // this identity just can't send/receive live until re-booted. Record
+      // the actual failure without exporting the identity label or text.
+      _bootFailures[spec.label] = error;
+      errorJournal.record(
+        kind: 'all-online-node-start',
+        error: error,
+        stack: stack,
+        atMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      devLog(() => 'xVeil[all-online]: node boot failed: $error\n$stack');
+    }
   }
 
   /// Erase what deletion only unlinked, for every space this unlock opened.
@@ -830,6 +899,11 @@ class MultiIdentitySession {
 
   Future<void> _disposeOwned() async {
     _stopping = true;
+    for (final timer in _retryTimers.values) {
+      timer.cancel();
+    }
+    _retryTimers.clear();
+    _failedSpecs.clear();
     _abandoned.clear();
     _containerLockReleased = true;
     // Never close/dismiss a host while its asynchronous opener can still adopt
@@ -839,6 +913,12 @@ class MultiIdentitySession {
         !await _bounded('identity storage opening', () => booting)) {
       _containerLockReleased = false;
       return;
+    }
+    for (final entry in _retryWork.entries.toList()) {
+      if (!await _bounded('retry shutdown (${entry.key})', () => entry.value)) {
+        _containerLockReleased = false;
+        return;
+      }
     }
     for (final entry in _lateBoots.entries.toList()) {
       if (await _bounded(
