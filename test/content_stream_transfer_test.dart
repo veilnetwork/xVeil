@@ -1030,10 +1030,15 @@ void main() {
       final sibling = _id(3);
       final owner = _id(4);
       final other = _id(5);
-      final cid = await mA.registerGroupContent(
-        _rnd(128, 97),
-        name: 'mirror.bin',
-      );
+      final data = _rnd(12719, 97);
+      final cid = await mA.registerGroupContent(data, name: 'mirror.bin');
+      expect(cid, ContentManifest.fromBytes('mirror.bin', data).contentId);
+      final stored = await sA.loadFile('mf:$cid');
+      final manifest = ContentManifest.fromJson(
+        jsonDecode(utf8.decode(stored!)),
+      )!;
+      expect(manifest.chunkBytes, 4096);
+      expect(manifest.chunkCount(0), 4);
       final different = await mA.registerGroupContent(
         _rnd(128, 98),
         name: 'other.bin',
@@ -1076,10 +1081,19 @@ void main() {
       expect(destinations(), isEmpty);
       linked = true;
       await ask(sibling, cid);
-      for (var i = 0; i < 100 && destinations().isEmpty; i++) {
+      for (var i = 0; i < 100 && destinations().length < 4; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
       }
-      expect(destinations(), [sibling.hex]);
+      expect(destinations(), List.filled(4, sibling.hex));
+      final chunks =
+          tA.sentPayloads
+              .map((payload) => WireEnvelope.decode(payload))
+              .where((frame) => frame.kind == WireKind.pieceChunk)
+              .map((frame) => parsePieceChunk(frame.body))
+              .toList()
+            ..sort((a, b) => a.chunkIndex.compareTo(b.chunkIndex));
+      expect(chunks.map((part) => part.chunkCount), everyElement(4));
+      expect(chunks.expand((part) => part.data), orderedEquals(data));
     },
   );
 

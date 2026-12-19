@@ -232,7 +232,13 @@ class _MessagingGroupContent {
     Uint8List bytes, {
     required String name,
   }) async {
-    final m = ContentManifest.fromBytes(name, bytes);
+    // Match streamed offers. The legacy 256-byte fallback would enqueue
+    // sixteen times as many relay sends ahead of interactive traffic.
+    final m = ContentManifest.fromBytes(
+      name,
+      bytes,
+      chunkBytes: MessagingService._contentChunkBytes,
+    );
     final cid = m.contentId;
     if (!await _owner._storage.hasFile(cid)) {
       await _owner._storage.storeFile(cid, bytes, name: name);
