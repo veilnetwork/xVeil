@@ -376,6 +376,15 @@ test("trusted seeds keep independent rotation floors, priorities and pins", () =
   assert.equal(seedPins(Array(5).fill(pin(a)).join(" ")),null);
   assert.deepEqual(trustedSeeds([b,a,other,{...c,content:other.content}],d,pins),
     [{pin:pin(a),event:a},{pin:pin(b),event:b}]);
+  const dropped = {pin:pin(a),url:a.content};
+  const all = [...pins,pin(other)];
+  const order = route => trustedSeeds([a,b,other],d,all,route).map(c=>c.pin);
+  assert.deepEqual(order(dropped), [pin(b),pin(other),pin(a)]);
+  assert.deepEqual(order({pin:pin(b),url:b.content}), [pin(other),pin(a),pin(b)]);
+  assert.deepEqual(order({pin:pin(other),url:other.content}), all);
+  assert.deepEqual(order({pin:pin(a),url:b.content}), all);
+  assert.deepEqual(trustedSeeds([a],d,pins,dropped),[{pin:pin(a),event:a}]);
+  assert.deepEqual(trustedSeeds([c,b,a],d,pins,dropped).map(c=>c.pin),pins);
   assert.deepEqual(trustedSeeds([c,b,a],d,pins),[{pin:pin(a),event:c},{pin:pin(b),event:b}]);
   assert.deepEqual(trustedSeeds([a,b],d,pins),[{pin:pin(b),event:b}]);
 });

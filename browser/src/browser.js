@@ -881,6 +881,7 @@ async function open(url, pin, session, progress) {
                 timer = setTimeout(() => sequence(heartbeat), 20000);
               }
               active = session.active = true;
+              session.route = {pin, url};
               lookupGroup();
               // Manual publication and automatic mailbox rotation both need
               // fresh authority, even when the periodic refresh is suspended.
@@ -1042,7 +1043,8 @@ async function connect(name, key, manual, pin = "", session) {
       query(r, d, 4500, session?.signal, pins)));
     if (session?.signal.aborted) return "offline";
     const records = replies.flatMap(r => r.value?.events ?? []);
-    const candidates = trustedSeeds([...records, ...(workerCache.get(cacheKey) ?? [])], d, pins);
+    const candidates = trustedSeeds([...records, ...(workerCache.get(cacheKey) ?? [])], d, pins,
+      session?.previousRoute);
     if (session) workerCache.set(cacheKey, candidates.map(c => c.event));
     if (!candidates.length) return replies.some(r => r.value?.complete) ? "empty" : "relays";
     for (const candidate of candidates) {
@@ -1161,6 +1163,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
     controller.refreshPublication = publication.rotate;
   }
   let reconnecting = false;
+  let previousRoute;
   let timer;
   signal.addEventListener("abort", () => clearTimeout(timer), {once:true});
   async function attempt() {
@@ -1170,6 +1173,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       if (signal.aborted || retrying) return;
       retrying = true;
       reconnecting = true;
+      if (session.route) previousRoute = session.route;
       publication.disconnect(session);
       controller.find = undefined;
       controller.send = undefined;
@@ -1178,7 +1182,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       delay = Math.min(delay * 2, 60000);
     };
     const session = {
-      db, credential, groupPin, signal, disconnected, reconnecting, publication, pending: new Set(), active: false,
+      db, credential, groupPin, signal, disconnected, reconnecting, previousRoute, publication, pending: new Set(), active: false,
       notify: state => notify(state, session.selection),
     };
     let result;
@@ -1200,6 +1204,8 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
         controller.send = session.send;
       }
       notify("online");
+      if (!signal.aborted && session.route && seedPins(pin)?.length > 1)
+        notify("seed:" + session.route.pin);
       if (credential) {
         try {
           const {peers,unread} = await recentPeers(db, credential);
@@ -1364,6 +1370,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       return onIdentity?.(data.id, data.invite, data.linked);
     }
     if (data === "cloud-write:locked") cloudPlayer.close();
+    if (online && /^seed:[a-f0-9]{64}$/.test(data)) return notify(data);
     if (retry) online = false;
     if (data === "online") {
       online = true;

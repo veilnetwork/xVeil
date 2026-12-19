@@ -144,13 +144,21 @@ function advertisedPin(e) {
 
 // Select independently per trusted signing key. An unrelated node's newer
 // timestamp must never displace a backup or bind its URL to another pin.
-export function trustedSeeds(events, d, pins) {
+export function trustedSeeds(events, d, pins, disconnected) {
   const groups = new Map(pins.map(pin => [pin, []]));
   for (const e of events) groups.get(advertisedPin(e))?.push(e);
   const candidates = [];
   for (const [pin, group] of groups) {
     const [event] = newest(group, d, pin);
     if (event) candidates.push({pin, event});
+  }
+  // A tunnel can authenticate successfully and then repeatedly drop the
+  // session. Give every other pin a turn before reusing that same route.
+  // A newly signed replacement address retains its original priority.
+  if (disconnected) {
+    const index = candidates.findIndex(({pin, event}) =>
+      disconnected.pin === pin && disconnected.url === event.content);
+    if (index >= 0) return candidates.slice(index+1).concat(candidates.slice(0,index+1));
   }
   return candidates;
 }

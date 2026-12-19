@@ -108,6 +108,7 @@ class _ConnectionState extends State<Connection> {
   final peers = <String>{};
   final unread = <String>{};
   String? myId, myInvite;
+  String? activeSeed;
   String? selected;
   String? communityOwner;
   int queuedMirrors = 0;
@@ -789,6 +790,7 @@ class _ConnectionState extends State<Connection> {
   }
 
   void clearContact() {
+    activeSeed = null;
     linked = false;
     myId = myInvite = selected = null;
     resetChat();
@@ -858,6 +860,10 @@ class _ConnectionState extends State<Connection> {
       if (!mounted || !running) return;
       setState(() {
         final state = value.toDart;
+        if (state.startsWith('seed:')) {
+          activeSeed = state.substring(5);
+          return;
+        }
         if (state.startsWith('unread:')) {
           if (signedIn) unread.add(state.substring(7));
           return;
@@ -1072,6 +1078,7 @@ class _ConnectionState extends State<Connection> {
           return;
         }
         final retrying = state == 'retrying' || state.startsWith('retrying:');
+        if (retrying) activeSeed = null;
         if (authenticated && state == 'online') {
           signedIn = true;
           searching = selected != null;
@@ -1336,6 +1343,20 @@ class _ConnectionState extends State<Connection> {
                   Padding(
                     padding: const EdgeInsets.only(top: 16),
                     child: Semantics(liveRegion: true, child: Text(status!)),
+                  ),
+                if (activeSeed case final seed?)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.hub_outlined),
+                    title: const Text('Подключённый узел'),
+                    subtitle: Text(
+                      '${seed.substring(0, 12)}…${seed.substring(56)}',
+                    ),
+                    trailing: IconButton(
+                      tooltip: 'Скопировать ID узла',
+                      icon: const Icon(Icons.copy),
+                      onPressed: () => copyContact(seed, 'ID узла скопирован'),
+                    ),
                   ),
                 if (signedIn) ...[
                   const Divider(height: 32),
@@ -1880,10 +1901,12 @@ class _ConnectionState extends State<Connection> {
                   Text(
                     linked
                         ? 'Будет опубликован открытый ключ шифрования браузера. Список устройств обновляется на основном устройстве.'
-                        : 'Будут опубликованы постоянный ID, список устройств и открытые ключи. Другие узлы смогут получить и сохранить его.',
+                        : 'Будут опубликованы постоянный ID, список устройств и открытые ключи. Другие узлы смогут получить и сохранить эти данные.',
                   ),
-                  const Text(
-                    'До выхода из этого сеанса браузер повторит публикацию при смене ключей или восстановлении связи с узлом.',
+                  Text(
+                    activeSeed == null
+                        ? 'До выхода из этого сеанса браузер повторит публикацию при смене ключей или восстановлении связи с узлом.'
+                        : 'До выхода браузер повторит публикацию при смене ключей и после переподключения, в том числе через другой узел из вашего списка.',
                   ),
                   OutlinedButton(
                     onPressed: () {

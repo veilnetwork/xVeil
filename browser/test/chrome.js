@@ -21,6 +21,9 @@ const firstSeed = process.env.VEIL_CLI_TEST && process.env.VEIL_ROTATION
       JSON.parse(process.env.VEIL_ROTATION)[0].tags[0][1], 97) : null;
 const firstPin = firstSeed &&
   Buffer.from(blake3(Buffer.from(firstSeed.tags[2][1],"hex"))).toString("hex");
+const backupSeed = firstSeed && JSON.parse(process.env.VEIL_ROTATION)[2];
+const backupPin = backupSeed &&
+  Buffer.from(blake3(Buffer.from(backupSeed.tags[2][1],"hex"))).toString("hex");
 const dir = mkdtempSync(tmpdir() + "/veil-test-");
 const browser = await chromium.launch({ channel: "chrome", headless: true, args:(process.env.VEIL_CLI_TEST || process.env.PAIR_TARGET) ? ["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream","--mute-audio"] : [] });
 let server, site;
@@ -120,12 +123,15 @@ try {
         file = `
           const realSocket = self.WebSocket;
           const firstSeed = ${JSON.stringify(firstSeed)};
-          const [oldSeed,newSeed] = ${JSON.stringify(records)};
+          const [oldSeed,newSeed,backup] = ${JSON.stringify(records)};
           // Exercise two transient failures before the stock client's cold login.
           let queries = ${process.env.VEIL_CLI_TEST ? -2 : 0};
           self.WebSocket = class extends realSocket {
             constructor(url) {
               if (firstSeed && url === firstSeed.content) return new realSocket("wss://${host}/ws","silent");
+              if (backup && url === backup.content) return new realSocket("wss://${host}/ws","backup");
+              if (backup && url === "wss://127.0.0.1:18089/ws")
+                return new realSocket("wss://${host}/ws","recipient");
               if (!newSeed && url === oldSeed.content) return new realSocket("wss://${host}/ws");
               if (url === oldSeed.content || url === newSeed?.content)
                 return new realSocket("wss://${host}/ws", url===oldSeed.content ? "old" : "new");
@@ -143,6 +149,7 @@ try {
                   const entries = queries===0 || (primary && newSeed && queries===1) ? []
                     : !primary && queries===2 ? [newSeed] : [oldSeed];
                   if (firstSeed && entries.length) entries.push(firstSeed);
+                  if (backup && queries >= 4) entries.push(backup);
                   for (const e of entries) this.onmessage({data:JSON.stringify(["EVENT",id,e])});
                   this.onmessage({data:JSON.stringify(["EOSE",id])});
                 }
@@ -193,7 +200,7 @@ try {
   let droppedFrames = 0;
   if (process.env.VEIL_NATIVE_TEST) {
     wss.on("connection", (ws) => {
-      if (ws.protocol) seedAttempts.push(ws.protocol);
+      if (ws.protocol && ws.protocol !== "recipient") seedAttempts.push(ws.protocol);
       if (ws.protocol==="silent") {
         // First stall, then echo an invalid response, then close outright.
         // Every attempt must fall through to the other pinned identity.
@@ -209,7 +216,8 @@ try {
         });
         return;
       }
-      const upstream = new WebSocket("ws://127.0.0.1:18088/ws");
+      const upstream = new WebSocket(["backup","recipient"].includes(ws.protocol)
+        ? "ws://127.0.0.1:18089/ws" : "ws://127.0.0.1:18088/ws");
       upstream.on("error", () => ws.close());
       ws.on("message", (data) => {
         received = true;
@@ -1678,9 +1686,10 @@ try {
             globalThis.dialog.push(s);
             if(!resume && s==="online") globalThis.publishVeil();
           },"testnet","",id=>globalThis.ownIdentity=id);
-        },[host,discover && firstPin ? firstPin+"\n"+pin : pin,password,resume,discover]);
+        },[host,discover && firstPin ? [firstPin,pin,backupPin].filter(Boolean).join("\n") : pin,password,resume,discover]);
         await waitFor(client,resume?"online":"published");
         if (discover && process.env.VEIL_CLI_TEST) {
+          await waitFor(client,"seed:"+pin);
           assert.deepEqual(await client.evaluate(()=>globalThis.dialog.slice(0,3)),
             ["retrying:relays","retrying:empty","online"]);
           console.log("Login recovered after both unavailable relays and empty subscriptions");
@@ -1787,6 +1796,39 @@ try {
         }
         if (process.env.VEIL_ROTATION) {
           assert.deepEqual(seedAttempts,["silent","old","silent","new","silent","new"]);
+          if (backupPin) {
+            for (const [from,to] of [["new","backup"],["backup","new"]]) {
+              // Move the existing peer independently. The nodes are isolated
+              // and cannot deliver a frame to a peer on the other node.
+              await other.reload();
+              await other.waitForSelector("flutter-view",{state:"attached"});
+              await other.evaluate(([address,pin])=>{
+                globalThis.dialog=[];
+                globalThis.loginVeil("wss://"+address+"/ws",pin,"second-test-pass",s=>{
+                  globalThis.dialog.push(s);
+                  if (s==="online") globalThis.publishVeil();
+                },"testnet","");
+              },to==="backup" ? ["127.0.0.1:18089",backupPin] : [host,pin]);
+              await waitFor(other,"published");
+              await page.evaluate(()=>{globalThis.dialog=[];});
+              const socket = [...wss.clients].find(ws=>ws.protocol===from);
+              assert.ok(socket);
+              socket.terminate();
+              await waitFor(page,"retrying");
+              await waitFor(page,"published");
+              await waitFor(page,"seed:"+(to==="backup" ? backupPin : pin));
+              assert.equal(seedAttempts.at(-1),to);
+              await waitFor(page,"chat:ready");
+              await other.evaluate(t=>globalThis.findVeil(t),id);
+              await waitFor(other,"chat:ready");
+              for (const [sender,target,body] of [[page,otherId,"Запрос"],[other,id,"Ответ"]]) {
+                texts.push(body+" "+to);
+                await send(sender,target,"message",texts.at(-1));
+                await Promise.all([history(page,...texts),history(other,...texts)]);
+              }
+            }
+            console.log("Verified mailbox readback and bidirectional delivery on a second independent node and return to the first");
+          }
           console.log("Authenticated worker recovered from a silent, echoing and closed first seed, switched to the second seed’s newer signed tunnel and rejected stale replay");
         }
       }

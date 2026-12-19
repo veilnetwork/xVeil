@@ -1,4 +1,4 @@
-// One authenticated login, including changes of transport for the pinned node.
+// One authenticated login, including failover within its trusted pin list.
 // Keep consent in memory only. Every attempt goes through session.publish,
 // which rechecks linked-device authority before constructing any records.
 export function publicationSession() {
