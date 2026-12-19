@@ -667,6 +667,28 @@ try {
     assert.equal(await link(grant),"linked");
     await sibling.reload();
     assert.equal(await sibling.evaluate(()=>globalThis.profileCheck(false,"linked-test-password")),target);
+    const storedPin = await sibling.evaluate(async () => {
+      const proto = await import("./protocol/veil.js");
+      await proto.default();
+      const sealed = await new Promise((resolve,reject) => {
+        const db = indexedDB.open("xveil-browser-test-v1",1);
+        db.onerror = () => reject(db.error);
+        db.onsuccess = () => {
+          const read = db.result.transaction("vault").objectStore("vault").get("identity");
+          read.onsuccess = () => resolve(read.result);
+          read.onerror = () => reject(read.error);
+          db.result.close();
+        };
+      });
+      const opened = proto.unlock_profile("linked-test-password",sealed);
+      try { return Array.from(opened.device_group_pin()); }
+      finally { opened.free(); }
+    });
+    const fields = new URLSearchParams(grant.split("?")[1]);
+    assert.deepEqual(Buffer.from(storedPin),Buffer.concat([
+      Buffer.from(fields.get("gid"),"hex"), Buffer.from(fields.get("mh"),"base64url"),
+      fields.has("sd") ? Buffer.from(fields.get("sd"),"hex") : Buffer.alloc(32),
+    ]));
     await sibling.evaluate(([host,pin])=>{
       globalThis.events=[];
       globalThis.loginVeil("wss://"+host+"/ws",pin,"linked-test-password",s=>{

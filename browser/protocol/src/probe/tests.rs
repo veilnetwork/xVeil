@@ -14,7 +14,7 @@ fn family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>) {
     (contact, members)
 }
 
-fn signed_family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>, IdentityDocument) {
+pub(crate) fn signed_family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>, IdentityDocument) {
     family_at_epoch(root, ids, 0)
 }
 

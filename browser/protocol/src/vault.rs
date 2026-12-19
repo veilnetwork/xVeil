@@ -114,10 +114,17 @@ fn seal_profile(password: &str, kind: &[u8; 4], bytes: &[u8]) -> Option<Vec<u8>>
 pub struct Profile {
     hybrid: bool,
     linked: Option<IdentityDocument>,
+    group_pin: Option<[u8; PIN_LEN]>,
     seed: Zeroizing<[u8; 32]>,
 }
 #[wasm_bindgen]
 impl Profile {
+    // Only the out-of-band grant supplies these anchors. Never learn them
+    // from a snapshot. Older XVW2 profiles have no device-group authority.
+    pub fn device_group_pin(&self) -> Option<Vec<u8>> {
+        self.group_pin.map(|pin| pin.to_vec())
+    }
+
     pub fn id(&self) -> Vec<u8> {
         if let Some(doc) = &self.linked {
             return doc.node_id.to_vec();
@@ -136,10 +143,12 @@ impl Profile {
 #[wasm_bindgen]
 pub fn unlock_profile(password: String, record: &[u8]) -> Option<Profile> {
     let password = Zeroizing::new(password);
-    let linked = record.starts_with(LINKED);
+    let pinned = record.starts_with(LINKED_GROUP);
+    let linked = record.starts_with(LINKED) || pinned;
+    let offset = if pinned { PIN_LEN } else { 0 };
     let hybrid = record.starts_with(MINED_HYBRID);
     let mined = (hybrid || record.starts_with(MINED)) && record.len() == MINED_LEN;
-    if !(linked && (LEN + 1..=LEN + 16384).contains(&record.len())
+    if !(linked && (LEN + offset + 1..=LEN + offset + 16384).contains(&record.len())
         || record.starts_with(MAGIC) && record.len() == LEN
         || mined)
     {
@@ -196,11 +205,16 @@ pub fn unlock_profile(password: String, record: &[u8]) -> Option<Profile> {
         }
     }
     let linked = if linked {
-        Some(IdentityDocument::decode(&plain[32..]).ok()?)
+        Some(IdentityDocument::decode(&plain[32 + offset..]).ok()?)
     } else {
         None
     };
-    Some(Profile { seed, linked, hybrid })
+    let group_pin = if pinned {
+        Some(plain[32..32 + PIN_LEN].try_into().ok()?)
+    } else {
+        None
+    };
+    Some(Profile { seed, linked, hybrid, group_pin })
 }
 
 use ed25519_dalek::Signer;
@@ -487,6 +501,9 @@ impl Credential {
     }
 }
 const LINKED: &[u8; 4] = b"XVW2";
+const LINKED_GROUP: &[u8; 4] = b"XVW5";
+// Group ID, SHA-256 of the native manifest, optional source device (zero if absent).
+const PIN_LEN: usize = 96;
 
 // Only a fresh per-device seed exists during pairing. It never leaves WASM.
 #[wasm_bindgen]
@@ -532,10 +549,11 @@ impl Pairing {
         password: String,
         expected: &str,
         bytes: &[u8],
+        pin: &[u8],
         now: u64,
     ) -> Option<Vec<u8>> {
         let password = Zeroizing::new(password);
-        if password.chars().count() < 12 || bytes.len() > 16384 {
+        if password.chars().count() < 12 || bytes.len() > 16384 || pin.len() != PIN_LEN {
             return None;
         }
         let doc = IdentityDocument::decode(bytes).ok()?;
@@ -548,8 +566,9 @@ impl Pairing {
             return None;
         }
         let mut plain = Zeroizing::new(self.seed.to_vec());
+        plain.extend_from_slice(pin);
         plain.extend_from_slice(bytes);
-        seal_profile(&password, LINKED, &plain)
+        seal_profile(&password, LINKED_GROUP, &plain)
     }
 }
 
@@ -853,4 +872,28 @@ mod hybrid_delegation_tests {
         assert_eq!(plain.proof.identity_pubkey, hybrid.proof.identity_pubkey);
         assert_eq!(plain.proof.device_id, hybrid.proof.device_id);
     }
+}
+
+#[test]
+fn device_group_pin_survives_login_and_old_grants_stay_unpinned() {
+    let (_, _, doc) = crate::probe::tests::signed_family(11, &[12, 13]);
+    let password = "test profile password";
+    let seed = [13; 32];
+    let pairing = Pairing { seed: Zeroizing::new(seed) };
+    let expected = blake3::Hash::from_bytes(doc.node_id).to_hex();
+    let pin = [27; PIN_LEN];
+    let mut record = pairing.complete(
+        password.into(), expected.as_str(), &doc.encode(), &pin, doc.issued_at_unix,
+    ).unwrap();
+    let opened = unlock_profile(password.into(), &record).unwrap();
+    assert_eq!(opened.device_group_pin().unwrap(), pin);
+    assert_eq!(opened.id(), doc.node_id);
+    record[HEADER + 32] ^= 1;
+    assert!(unlock_profile(password.into(), &record).is_none());
+    let mut old = seed.to_vec();
+    old.extend(doc.encode());
+    let legacy = seal_profile(password, LINKED, &old).unwrap();
+    let before = unlock_profile(password.into(), &legacy).unwrap();
+    assert_eq!(before.id(), opened.id());
+    assert!(before.device_group_pin().is_none());
 }

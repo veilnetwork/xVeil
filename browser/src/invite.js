@@ -1,5 +1,5 @@
 import { blake3 } from "@noble/hashes/blake3.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
+import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 
 // Match BootstrapInvite.toUri. The native format contains raw standard
 // base64 and '+' in algorithm names. URLSearchParams would corrupt both.
@@ -38,6 +38,10 @@ export function contactId(input) {
 // Manual v1 only. A v2 offer requires the native online challenge.
 // The signed document, not the URI fields, authorizes this device in WASM.
 export function linkDocument(token, expected, now = Date.now()) {
+  return linkGrant(token, expected, now)?.document;
+}
+
+export function linkGrant(token, expected, now = Date.now()) {
   if (!expected || typeof token !== "string" || token.length > 30038 ||
       !token.startsWith("veil:xveil-device?") || token.includes("#")) return;
   const p = new URLSearchParams(token.slice(token.indexOf("?")+1));
@@ -50,6 +54,18 @@ export function linkDocument(token, expected, now = Date.now()) {
   const doc = p.get("doc");
   if (!doc || doc.length > 21846 || !/^[a-zA-Z0-9_-]+$/.test(doc)) return;
   try {
-    return Uint8Array.from(atob(doc.replaceAll("-", "+").replaceAll("_", "/")), c=>c.charCodeAt(0));
+    const decode = value => {
+      const raw = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
+      if (btoa(raw).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"") !== value)
+        throw Error("noncanonical encoding");
+      return Uint8Array.from(raw, c=>c.charCodeAt(0));
+    };
+    const source = p.get("sd");
+    if (source !== null && (!/^[0-9a-f]{64}$/.test(source) || /^0+$/.test(source))) return;
+    const pin = new Uint8Array(96);
+    pin.set(hexToBytes(p.get("gid")));
+    pin.set(decode(p.get("mh")), 32);
+    if (source) pin.set(hexToBytes(source), 64);
+    return { document:decode(doc), pin, expires:Number(p.get("exp")) };
   } catch { return; }
 }

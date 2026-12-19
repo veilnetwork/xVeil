@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { contactId, linkDocument } from "../src/invite.js";
+import { contactId, linkDocument, linkGrant } from "../src/invite.js";
 import { blake3 } from "@noble/hashes/blake3.js";
 
 test("identity-only invites preserve raw + and ignore transport hints", () => {
@@ -27,6 +27,11 @@ test("manual grants bind both identity fields and expire at the deadline", () =>
   const token = "veil:xveil-device?"+params;
   const now = 1799999999999;
   assert.deepEqual(linkDocument(token,id,now),Uint8Array.of(1,2));
+  const source="bc".repeat(32);
+  const grant=linkGrant(token+"&sd="+source,id,now);
+  assert.equal(Buffer.from(grant.pin).toString("hex"),other+"00".repeat(32)+source);
+  assert.equal(linkGrant(token+"&sd=bad",id,now),undefined);
+  assert.equal(linkGrant(token.replace("A".repeat(43),"A".repeat(42)+"B"),id,now),undefined);
   assert.equal(linkDocument(token,id,now+1),undefined);
   assert.equal(linkDocument(token,other,now),undefined);
   for(const bad of [token+"&doc=AQI",token+"&to="+id,token.replace("v=1","v=2"),

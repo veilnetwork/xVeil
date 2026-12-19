@@ -125,7 +125,7 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
       const delay = pairing?.activation_delay(pair.document,BigInt(Math.floor(Date.now()/1000)));
       if (delay) await new Promise(resolve => setTimeout(resolve,delay*1000));
       if (!Number.isSafeInteger(pair.expires) || Date.now() >= pair.expires) return postMessage("expired");
-      const record = pairing?.complete(password,pair.expected,pair.document,BigInt(Math.floor(Date.now()/1000)));
+      const record = pairing?.complete(password,pair.expected,pair.document,pair.pin,BigInt(Math.floor(Date.now()/1000)));
       if (!record) return postMessage("invalid");
       pairing.free();
       pairing = undefined;
@@ -138,7 +138,7 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
     // The answer stays "invalid": callers and tests branch on it. The reason goes
     // to the console instead of into the answer - an earlier change put it in the
     // answer and broke an existing assertion that expected "invalid".
-    if (!(record instanceof Uint8Array) || record.length > 16476) {
+    if (!(record instanceof Uint8Array) || record.length > 16572) {
       console.error("profile: invalid record");
       return postMessage("invalid");
     }

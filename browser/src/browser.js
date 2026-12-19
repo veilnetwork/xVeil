@@ -807,7 +807,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   worker.postMessage({password, login:{address,pin,name,key}});
 };
 
-import { linkDocument } from "./invite.js";
+import { linkGrant } from "./invite.js";
 let pairing;
 globalThis.cancelVeilPairing = () => pairing?.close();
 globalThis.beginVeilPairing = source => {
@@ -844,8 +844,7 @@ globalThis.beginVeilPairing = source => {
 globalThis.finishVeilPairing = (token,password) => {
   if (!pairing || performance.now() >= pairing.deadline) return Promise.resolve("expired");
   const {expected,run} = pairing;
-  const document = linkDocument(token.trim(),expected);
-  if (!document) return Promise.resolve("invalid");
-  const expires = Number(new URLSearchParams(token.trim().split("?")[1]).get("exp"));
-  return run({pair:{expected,document,expires},password});
+  const grant = linkGrant(token.trim(),expected);
+  if (!grant) return Promise.resolve("invalid");
+  return run({pair:{expected,...grant},password});
 };
