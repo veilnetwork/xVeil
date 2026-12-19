@@ -74,7 +74,11 @@ async function open(url, pin, session) {
       probe.cancel_lookup();
       retryGroupAt = performance.now() + 5000;
     }
+    function showSync(){
+      session.notify("mirror-queue:"+(group?.view.pending() ?? 0));
+    }
     function showMirrors(){
+      showSync();
       const chats = group?.view.peers().map(id=>[id, group.view.messages(id)]) ?? [];
       session.notify("mirrors:"+JSON.stringify(Object.fromEntries(chats)));
     }
@@ -121,10 +125,24 @@ async function open(url, pin, session) {
         changes.push(group.history.prepare(group.view.snapshot()));
         await commitAll(session.db,changes);
         if (!closed) {
+          showSync();
           for (const packet of output) ws.send(packet);
           if (!remaining) scheduleMirrors();
         }
       }));
+    }
+    // A verified link check runs on every reconnect and every ten seconds.
+    // Retry from the device journal even when no direct chat is open.
+    async function retryMirrors() {
+      if (closed || !group || probe.link_pending() || !probe.select_siblings(now()) ||
+          !probe.sibling_available(session.groupPin.subarray(64),now())) return;
+      const copies=group.view.retries();
+      if (!copies.length) return;
+      for (const copy of copies) {
+        for (const bytes of copy.packets)
+          siblingFrames.push(...probe.send_sibling(copy.source,bytes,now()));
+      }
+      await flushSiblings();
     }
     const siblingFrames=[];
     let completedFile;
@@ -510,6 +528,7 @@ async function open(url, pin, session) {
               clearTimeout(linkTimer);
               linkTimer = setTimeout(()=>sequence(gate.check),10000);
               await gate.verified();
+              await retryMirrors();
               lookupGroup();
               if (closed) return;
             }
@@ -559,6 +578,7 @@ async function open(url, pin, session) {
                     (...args)=>probe.sign_sibling_request(...args,now()),writeSibling,reportFile,{owner,readMirroredFile,
                       active:key=>!closed && probe.sibling_author(key,now())});
                   group = {history,view,files};
+                  await retryMirrors();
                   scheduleMirrors();
                   showMirrors();
                 }
@@ -1020,7 +1040,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       online = true;
       if (selected) worker.postMessage({find:selected});
     }
-    if (data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
+    if (data.startsWith("mirror-queue:") || data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
       // The reference answer is consumed by the ask helper, not shown as a state.
       if(data.startsWith("reference:")) {
         const [,status,request] = data.split(":");

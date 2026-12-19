@@ -103,6 +103,7 @@ class _ConnectionState extends State<Connection> {
   final unread = <String>{};
   String? myId, myInvite;
   String? selected;
+  int queuedMirrors = 0;
   String? mirrorDownload;
   final mirrors = <String, List<dynamic>>{};
   final archived = <Map<String, dynamic>>[];
@@ -351,6 +352,7 @@ class _ConnectionState extends State<Connection> {
     pending.clear();
     peers.clear();
     mirrors.clear();
+    queuedMirrors = 0;
     mirrorDownload = null;
     unread.clear();
     signedIn = searching = false;
@@ -427,6 +429,12 @@ class _ConnectionState extends State<Connection> {
                 ),
               ),
             );
+          }
+          return;
+        }
+        if (state.startsWith('mirror-queue:')) {
+          if (signedIn && linked) {
+            queuedMirrors = int.tryParse(state.substring(13)) ?? 0;
           }
           return;
         }
@@ -556,6 +564,7 @@ class _ConnectionState extends State<Connection> {
           lines.clear();
           pending.clear();
           mirrors.clear();
+          queuedMirrors = 0;
           mirrorDownload = null;
         } else if (state != 'published' && state != 'unconfirmed') {
           clearContact();
@@ -802,6 +811,15 @@ class _ConnectionState extends State<Connection> {
                         contact.text = id;
                         findContact();
                       },
+                    ),
+                  if (linked && queuedMirrors > 0)
+                    ListTile(
+                      leading: const Icon(Icons.sync),
+                      title: const Text('Синхронизация с основным устройством'),
+                      subtitle: Text(
+                        'Ожидают подтверждения: $queuedMirrors. '
+                        'Браузер повторит отправку автоматически.',
+                      ),
                     ),
                   if (linked && mirrors.isNotEmpty)
                     ExpansionTile(

@@ -1174,8 +1174,20 @@ void main() {
       linkedDevice = device.nodeId;
       messaging.isOwnDevice = groups.isMyDeviceOrMaster;
       messaging.allowStrangerGroupSync = groups.allowStrangerGroupSync;
-      messaging.onGroupEntryFromStranger = (sender, json) =>
-          groups.receiveGroupFrame(sender, json, fromStranger: true);
+      String? lostCopy;
+      messaging.onGroupEntryFromStranger = (sender, json) async {
+        if (json.contains('history from browser')) {
+          if (lostCopy == null) {
+            // Refuse the first copy before storage or receipt. Chrome must
+            // restore the exact signed delta after restarting its session.
+            lostCopy = json;
+            await File('${target.path}.dropped').writeAsString('ok');
+            return false;
+          }
+          if (lostCopy != json) return false;
+        }
+        return groups.receiveGroupFrame(sender, json, fromStranger: true);
+      };
       final returned = groups.deviceIncoming
           .map((row) => DeviceSyncEvent.fromBody(row.body))
           .firstWhere((e) => e?.payload['body'] == 'history from browser');
@@ -1228,7 +1240,8 @@ void main() {
       expect(mirror.payload['peer'], await sync.readAsString());
       expect(mirror.payload['st'], 'delivered');
       expect(mirror.payload['dir'], 'outgoing');
-      stdout.writeln('PASS browser to native mirror');
+      expect(lostCopy, isNotNull);
+      stdout.writeln('PASS browser to native mirror after dropped delivery');
       final returnedFile = await groups.deviceIncoming
           .map((row) => DeviceSyncEvent.fromBody(row.body))
           .firstWhere((e) => e?.payload['fname'] == 'from-linked.bin')

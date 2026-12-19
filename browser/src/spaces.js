@@ -158,7 +158,7 @@ export async function readChannel({m,c,g,ke,own=[],docs={}},me,authorized,open,s
   }
 }
 
-export function groupFrames(bundle,peer,cloud=false){
+export function groupFrames(bundle,peer,cloud=false,transferAck=cloud){
   const tag=cloud?"doc":"grp", domain=cloud?"cloud-document":"group-snapshot";
   const b=JSON.stringify(bundle), payload=utf8ToBytes(b), id=cloud?bundle.root.did:bundle.m?.gid??bundle.mid;
   const sum=sha256.create().update(utf8ToBytes("xveil.replication."+domain+".v1\0"+id+"\0")).update(payload).digest();
@@ -168,7 +168,7 @@ export function groupFrames(bundle,peer,cloud=false){
   if(n===1) return [{t:cloud?28:24,b,fid:tid}];
   return Array.from({length:n},(_,i)=>{
     const d=btoa(String.fromCharCode(...payload.subarray(i*chunkSize,(i+1)*chunkSize)));
-    return {t:cloud?29:25,b:JSON.stringify({tid,i,n,d,...(cloud?{a:1}:{})}),fid:tag+"c:"+tid+":"+i};
+    return {t:cloud?29:25,b:JSON.stringify({tid,i,n,d,...(transferAck?{a:1}:{})}),fid:tag+"c:"+tid+":"+i};
   });
 }
 

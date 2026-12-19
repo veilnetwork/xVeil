@@ -793,6 +793,10 @@ try {
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
     await expectEvent(sibling,"chat:ready");
     writeFileSync(process.env.PAIR_ID+".sync",visitorId);
+    const dropped=process.env.PAIR_ID+".dropped";
+    for(let i=0;i<200 && !existsSync(dropped);i++) await sibling.waitForTimeout(100);
+    assert.ok(existsSync(dropped),"the first linked copy never arrived");
+    await expectEvent(sibling,"mirror-queue:1");
     await sibling.waitForFunction(id=>globalThis.events.some(e=>e.startsWith("mirrors:") &&
       JSON.parse(e.slice(8))[id]?.some(row=>row.b==="history from Mac")),visitorId,{timeout:20000});
     await sibling.reload();
@@ -820,6 +824,11 @@ try {
     const returned=process.env.PAIR_ID+".returnedFile";
     for(let i=0;i<600 && !existsSync(returned);i++) await sibling.waitForTimeout(100);
     assert.ok(existsSync(returned),"missing linked browser file on native device");
+    await sibling.waitForFunction(()=>{
+      const counts=globalThis.events.filter(e=>e.startsWith("mirror-queue:"));
+      return counts.includes("mirror-queue:1") && counts.at(-1)==="mirror-queue:0";
+    },null,{timeout:30000});
+    console.log("PASS linked mirror queue drained after reload");
     const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId],
       {cwd:new URL("../",import.meta.url),encoding:"utf8"}),"base64");
     const picker=sibling.waitForEvent("filechooser");

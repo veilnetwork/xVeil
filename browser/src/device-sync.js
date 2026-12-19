@@ -6,7 +6,7 @@ import { groupFrames, snapshots } from "./spaces.js";
 const encode = new TextEncoder();
 const decode = new TextDecoder("utf-8",{fatal:true});
 
-// No chat frames or receipts here. The remote device is authenticated by the
+// No direct chat frames here. The remote device is authenticated by the
 // transport, the roster by its own sovereign key, and each event by its writer.
 export function deviceHistory(pin, local, identity, active, saved = {}) {
   const device = hexToBytes(local);
@@ -21,20 +21,54 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
     if (!result) return;
     return JSON.parse(result);
   }
-  let policy = saved.m && verify(saved);
+  // The outbox is local state. Never merge it from a peer's snapshot.
+  const roster = {...saved};
+  delete roster.outbox;
+  let policy = saved.m && verify(roster);
   if (policy) chats = policy.chats;
   const source = pin.slice(64,96);
+  const destination = bytesToHex(source);
+  const retryAt = new Map();
+  function authorized() {
+    return policy?.members?.includes(identity) && source.some(Boolean) && destination!==local;
+  }
+  function transfer(row) {
+    const delta = {mid:gid,mh:bytesToHex(pin.slice(32,48)),c:[],g:[row]};
+    const frames = groupFrames(delta,destination,false,true);
+    const id = frames.length===1 ? frames[0].fid : "grpa:"+JSON.parse(frames[0].b).tid;
+    return {id, source, packets:frames.map(f=>encode.encode(JSON.stringify(f)))};
+  }
+  function defer(id,now) {
+    const delay=Math.min(120000,(retryAt.get(id)?.delay ?? 7500)*2);
+    retryAt.set(id,{delay,until:now+delay});
+  }
   const base64 = bytes => btoa(String.fromCharCode(...bytes));
   return {
     snapshot: () => JSON.stringify(current),
+    pending: () => Object.keys(current.outbox ?? {}).length,
     peers: () => Object.keys(chats),
     messages: peer => chats[peer] ?? [],
-    canServe: sender => policy?.members?.includes(identity) && sender===bytesToHex(source) && sender!==local && source.some(Boolean),
+    canServe: sender => authorized() && sender===destination,
+    // Retry the same signed row in fresh transport ciphertext. The digest,
+    // sequence number and message id must survive a lost receipt or reload.
+    retries(now=performance.now()) {
+      if (!authorized()) return [];
+      const due=[];
+      for (const [id,row] of Object.entries(current.outbox ?? {})) {
+        if (now<(retryAt.get(id)?.until ?? 0)) continue;
+        const copy=transfer(row);
+        if (copy.id!==id) continue;
+        defer(id,now);
+        due.push(copy);
+        if (due.length===4) break;
+      }
+      return due;
+    },
     // Send only completed sends to the source named in the grant.
     // Never let the native client enqueue the user's message for a second send.
     mirror(peer, line, pk, sign) {
-      if (!policy?.members?.includes(identity) || !source.some(Boolean) ||
-          bytesToHex(source)===local || !line.mine || !line.delivered ||
+      if (!authorized() || Object.keys(current.outbox ?? {}).length>=64 ||
+          !line.mine || !line.delivered ||
           line.expired || !line.b ||
           !/^[a-f0-9]{64}$/.test(peer)) return;
       const file = line.data ? manifest(line.b, Uint8Array.from(atob(line.data),
@@ -50,13 +84,15 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       if (file) row.att={k:"file",d:"AA==",w:1,h:1,cid:file.id};
       const sig = sign(encode.encode(JSON.stringify(row)));
       if (!sig) return;
-      const delta = {mid:gid,mh:bytesToHex(pin.slice(32,48)),c:[],
-        g:[{...row,sig:base64(sig),apk:base64(pk)}]};
-      const frames = groupFrames(delta,bytesToHex(source));
-      const updated = {...current,next:seq+1};
-      if (encode.encode(JSON.stringify(updated)).length > 1048576) return;
+      const signed = {...row,sig:base64(sig),apk:base64(pk)};
+      const copy=transfer(signed);
+      const queue={...current.outbox,[copy.id]:signed};
+      const updated = {...current,next:seq+1,outbox:queue};
+      if (encode.encode(JSON.stringify(queue)).length > 131072 ||
+          encode.encode(JSON.stringify(updated)).length > 1048576) return;
       current = updated;
-      return {source, cid:file?.id, packets:frames.map(f=>encode.encode(JSON.stringify(f)))};
+      defer(copy.id,performance.now());
+      return {...copy,cid:file?.id};
     },
     receive(packet) {
       if (packet.length <= 32 || packet.length > 6176) return false;
@@ -65,6 +101,13 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       let frame;
       try { frame = JSON.parse(decode.decode(packet.subarray(32))); }
       catch { return false; }
+      if (frame?.t===5 && sender===destination && typeof frame.i==="string" &&
+          Object.hasOwn(current.outbox ?? {},frame.i)) {
+        delete current.outbox[frame.i];
+        retryAt.delete(frame.i);
+        if (!Object.keys(current.outbox).length) delete current.outbox;
+        return true;
+      }
       if (!frame || ![24,25].includes(frame.t)) return false;
       if (!sources.has(sender)) {
         if (sources.size >= 8) return false;
@@ -91,8 +134,11 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
         checked = verify({...next,g:[]});
         if (!checked?.removed) return false;
       }
+      const updated = {m:next.m,c:next.c,g:checked.rows,next:current.next};
+      if (current.outbox && !checked.removed) updated.outbox=current.outbox;
+      if (encode.encode(JSON.stringify(updated)).length>1048576) return false;
       policy = checked;
-      current = {m:next.m,c:next.c,g:checked.rows,next:current.next};
+      current = updated;
       chats = checked.chats;
       return true;
     },
