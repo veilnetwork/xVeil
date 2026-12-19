@@ -139,6 +139,67 @@ class _ConnectionState extends State<Connection> {
     draft.clear();
   }
 
+  Future<void> changeDocumentAccess(CollectionRowData doc) async {
+    final peer = selected;
+    final generation = conversationGeneration;
+    if (peer == null || linked || !_collectionCurrent(doc)) return;
+    final editor = doc['access'] == 'editor';
+    final access = await documentDialogs.show<String>(
+      context: context,
+      matches: (item) =>
+          item['id'] == doc['id'] && item['version'] == doc['version'],
+      builder: (context) => SimpleDialog(
+        title: const Text('Доступ собеседника'),
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: SelectableText(peer),
+          ),
+          SimpleDialogOption(
+            onPressed: () =>
+                Navigator.pop(context, editor ? 'viewer' : 'editor'),
+            child: Text(
+              editor ? 'Оставить только просмотр' : 'Разрешить редактирование',
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 24),
+            child: Text(
+              'После отзыва собеседник больше не получит обновлений. Уже сохранённые копии останутся у него.',
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context, 'revoke'),
+            child: Text(
+              'Отозвать доступ',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Отмена'),
+          ),
+        ],
+      ),
+    );
+    if (access == null ||
+        generation != conversationGeneration ||
+        peer != selected ||
+        linked ||
+        !_collectionCurrent(doc)) {
+      return;
+    }
+    sendVeil(
+      peer.toJS,
+      'note'.toJS,
+      jsonEncode({
+        'id': doc['id'],
+        'version': doc['version'],
+        'access': access,
+      }).toJS,
+    );
+  }
+
   Future<void> createDocument(String kind, String title) async {
     final peer = selected;
     final generation = conversationGeneration;
@@ -1491,7 +1552,31 @@ class _ConnectionState extends State<Connection> {
                                   title: Text('Создать общий документ'),
                                 ),
                               ),
-                            for (final doc in documents)
+                            for (final doc in documents) ...[
+                              if (doc['access'] != null)
+                                Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: TextButton.icon(
+                                    onPressed:
+                                        doc['waiting'] == true ||
+                                            doc['conflict'] == true ||
+                                            doc['access'] == 'revoke'
+                                        ? null
+                                        : () => changeDocumentAccess(doc),
+                                    icon: Icon(
+                                      doc['access'] == 'revoke'
+                                          ? Icons.lock_outline
+                                          : Icons.manage_accounts_outlined,
+                                    ),
+                                    label: Text(switch (doc['access']) {
+                                      'viewer' =>
+                                        'Собеседник может просматривать',
+                                      'editor' =>
+                                        'Собеседник может редактировать',
+                                      _ => 'Доступ отозван',
+                                    }),
+                                  ),
+                                ),
                               if (doc['kind'] != null)
                                 SharedCollection(
                                   key: ValueKey(doc['id']),
@@ -1555,6 +1640,7 @@ class _ConnectionState extends State<Connection> {
                                         )
                                       : null,
                                 ),
+                            ],
                           ],
                         ),
                       if (spaces.isNotEmpty)

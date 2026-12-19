@@ -757,6 +757,9 @@ void main() {
       // The native receiver must be able to adopt a browser-created grant
       // and read the subsequent update through the ordinary document store.
       String? browserOwned;
+      var sawEditor = false;
+      var sawViewer = false;
+      var sawRevoke = false;
       messaging.onCloudDocumentFrame = (from, wire) async {
         final update = CloudDocumentFrame.decode(wire);
         if (from != peer || update == null || update.root.owner != peer) {
@@ -772,6 +775,20 @@ void main() {
           }
           browserOwned = key;
         }
+        final doc = await replication.loadRichText(key);
+        if (doc?.snapshot.text == 'Browser owner') {
+          if (doc?.localRole == CloudDocumentRole.editor) sawEditor = true;
+          if (sawEditor && doc?.localRole == CloudDocumentRole.viewer) {
+            sawViewer = true;
+          }
+        }
+        if (sawViewer &&
+            update.controls.last.op == CloudDocumentControlOp.revoke) {
+          final list = await replication.listDocuments();
+          sawRevoke = list.any(
+            (d) => d.root.documentId.hex == key && d.localRole == null,
+          );
+        }
         return true;
       };
       await messaging.sendCloudDocumentFrame(
@@ -779,13 +796,9 @@ void main() {
         did.hex,
         revokedNote.encode(),
       );
-      await until('native adopted browser-owned note', () async {
-        final key = browserOwned;
-        if (key == null) return false;
-        final doc = await replication.loadRichText(key);
-        return doc?.localRole == CloudDocumentRole.editor &&
-            doc?.snapshot.text == 'Browser owner';
-      });
+      await until('native adopted browser-owned note', () async => sawEditor);
+      await until('native received browser downgrade', () async => sawViewer);
+      await until('native received browser withdrawal', () async => sawRevoke);
       final reference = await messaging.registerGroupContent(
         Uint8List.fromList(List.generate(12017, (i) => i % 241)),
         name: 'space-reference.bin',
@@ -1342,8 +1355,10 @@ void main() {
         expect(await pendingDelta(jsonEncode(forged)), isTrue);
       }
       final channelId = defaultSpaceChannelId(replyId);
-      final reacted = (await groups.messagesOf(replyId, channelId: channelId))
-          .singleWhere((m) => m.body == 'Отдельное сообщение');
+      final reacted = (await groups.messagesOf(
+        replyId,
+        channelId: channelId,
+      )).singleWhere((m) => m.body == 'Отдельное сообщение');
       final beforeReaction = deltas.length;
       expect(await groups.react(replyId, reacted.ref, '🔥'), isTrue);
       await until(

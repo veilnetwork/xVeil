@@ -343,3 +343,43 @@ test("shared collections borrow spare attachment capacity but never evict held b
   assert.equal(full.snapshot(),before);
   assert.equal(acks.length,count);
 });
+
+test("owner access change is bound to the local journal and retries use the same public frame",async t=>{
+  const {sharedNotes}=await import("../src/notes.js");
+  const docs=[],events=[];
+  const dialog=(saved,canWrite=true)=>sharedNotes(saved,owner,me,()=>true,null,()=>{},
+    e=>events.push(e),{canWrite,localDocument:()=>new Uint8Array(101)});
+  const view=()=>JSON.parse(events.at(-1).slice(15))[0];
+  const base={v:2,kind:"invite",root:{did:gid},controls:[],operations:[],payloads:[],envelopes:[]};
+  let changes=0;
+  globalThis.xveilCloud=async data=>{
+    const {create,frame,access,owned}=JSON.parse(data);
+    if(create) return JSON.stringify({frame:base,local:"local-key-one"});
+    if(access){
+      changes++;
+      return JSON.stringify({frame:{...base,kind:"snapshot",controls:[access]},local:"local-key-two"});
+    }
+    return JSON.stringify({id:gid,root:"root",log:frame.controls,ops:[],editable:true,
+      text:"value",access:owned?(frame.controls[0]??"editor"):undefined});
+  };
+  t.after(()=>delete globalThis.xveilCloud);
+  const chat=dialog(docs);
+  const create=JSON.stringify({peer:owner,create:{kind:"note",role:"editor"}});
+  assert.equal(await dialog([],false).append(create),false);
+  assert.ok(await chat.append(create));
+  assert.ok(chat.confirm(docs[0].out));
+  const change=JSON.stringify({id:gid,version:view().version,access:"viewer"});
+  assert.equal(await chat.append(JSON.stringify({id:gid,version:"stale",access:"viewer"})),false);
+  const remote=dialog([{frame:base,id:gid}]);
+  await remote.present();
+  assert.equal(await remote.append(change),false);
+  assert.equal(changes,0);
+  const delivery=await chat.append(change);
+  assert.equal(view().access,"viewer");
+  assert.equal(docs[0].local,"local-key-two");
+  assert.doesNotMatch(new TextDecoder().decode(delivery[0].packets[0]),/local-key/);
+  const reopened=dialog(structuredClone(docs));
+  await reopened.present();
+  assert.deepEqual(await reopened.append(JSON.stringify({id:gid,retry:true})),delivery);
+  assert.equal(changes,1);
+});

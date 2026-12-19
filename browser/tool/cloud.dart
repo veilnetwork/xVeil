@@ -41,7 +41,10 @@ Future<JSString> note(JSString input, JSFunction open) async {
         root.codec !=
             (rich ? cloudRichTextCodecV1 : cloudCollectionCodec(root.kind)) ||
         frame.controls.length > (controlsOnly ? 128 : 32) ||
-        frame.operations.length > 32) {
+        frame.operations.length >
+            (frame.controls.lastOrNull?.op == CloudDocumentControlOp.revoke
+                ? 33
+                : 32)) {
       return empty;
     }
     bool signed(Uint8List pk, Uint8List body, Uint8List sig) => owned
@@ -77,7 +80,18 @@ Future<JSString> note(JSString input, JSFunction open) async {
     }
     final state =
         result.epochs[root.baseEpoch + result.acceptedControls.length]!;
-    if (owned && (state.members.length != 2 || state.roleOf(peer) == null)) {
+    final access = data['access'] as String?;
+    final peerRole = state.roleOf(peer)?.name;
+    if (access != null &&
+        (!owned ||
+            peerRole == null ||
+            access == peerRole ||
+            data['draft'] != null ||
+            !const ['editor', 'viewer', 'revoke'].contains(access) ||
+            (access != 'revoke' && frame.operations.length >= 32))) {
+      return empty;
+    }
+    if (owned && state.members.length != (peerRole == null ? 1 : 2)) {
       return empty;
     }
     var grant = state.epoch;
@@ -187,6 +201,7 @@ Future<JSString> note(JSString input, JSFunction open) async {
     final display = {
       ...info,
       'editable': editable,
+      if (owned) 'access': peerRole ?? 'revoke',
       'editor': owned || state.roleOf(me) == CloudDocumentRole.editor,
     };
     final Uint8List change;
@@ -200,6 +215,20 @@ Future<JSString> note(JSString input, JSFunction open) async {
           view.unavailableOperationIds.isNotEmpty ||
           view.hasConcurrentRecovery) {
         return empty;
+      }
+      if (access != null) {
+        return jsonEncode(
+          await _changeAccess(
+            frame,
+            peer,
+            base64Decode(data['pk']),
+            access,
+            CloudRichTextEdit.checkpoint(
+              text: view.text,
+              styles: view.atoms.map((a) => a.style).toList(),
+            ).encode(),
+          ),
+        ).toJS;
       }
       if (draft == null) {
         return jsonEncode({...display, 'text': view.text}).toJS;
@@ -219,6 +248,17 @@ Future<JSString> note(JSString input, JSFunction open) async {
       if (view.invalidOperationIds.isNotEmpty ||
           view.unavailableOperationIds.isNotEmpty) {
         return empty;
+      }
+      if (access != null) {
+        return jsonEncode(
+          await _changeAccess(
+            frame,
+            peer,
+            base64Decode(data['pk']),
+            access,
+            CloudCollectionEdit.checkpoint(view.rows).encode(),
+          ),
+        ).toJS;
       }
       final rows = view.rows.toList();
       final sortKey = root.kind == CloudDocumentKind.taskList

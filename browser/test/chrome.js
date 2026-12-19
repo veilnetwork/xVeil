@@ -625,7 +625,14 @@ try {
       await send("note",JSON.stringify({peer:target,create:{kind:"note",role:"editor"}}));
       const first=await owned("");
       await send("note",JSON.stringify({id:first.id,version:first.version,body:"Browser owner"}));
-      await owned("Browser owner");
+      let doc=await owned("Browser owner");
+      for(const access of ["viewer","revoke"]){
+        await send("note",JSON.stringify({id:doc.id,version:doc.version,access}));
+        doc=await (await page.waitForFunction(access=>{
+          const state=globalThis.events.findLast(e=>e.startsWith("chat:documents:"));
+          return state && JSON.parse(state.slice(15)).find(d=>d.text==="Browser owner" && !d.waiting && d.access===access);
+        },access,{timeout:24000})).jsonValue();
+      }
       console.log("Verified native receipt of browser invite and edit");
     }
     await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
@@ -1495,6 +1502,24 @@ try {
           await document(client,"editor\nowner","note");
           for(const kind of ["calendar","taskList"])
             assert.equal(!!(await document(client,undefined,kind)).editable,client===page);
+        }
+        if(resume){
+          const change=async (kind,access)=>{
+            const old=await document(page,"editor\nowner",kind);
+            await send(page,otherId,"note",JSON.stringify({id:old.id,version:old.version,access}));
+            await page.waitForFunction(([id,access])=>{
+              const e=globalThis.dialog.findLast(e=>e.startsWith("chat:documents:"));
+              return e && JSON.parse(e.slice(15)).some(d=>d.id===id && d.access===access && !d.waiting);
+            },[old.id,access],{timeout:15000});
+          };
+          await change("note","viewer");
+          assert.ok(!(await document(other,"editor\nowner","note")).editable);
+          await change("taskList","editor");
+          assert.ok((await document(other,undefined,"taskList")).editable);
+          await change("note","revoke");
+          assert.ok(await other.evaluate(()=>!JSON.parse(globalThis.dialog.findLast(e=>e.startsWith("chat:documents:")).slice(15))
+            .some(d=>!d.kind)));
+          console.log("Verified editor downgrade, viewer upgrade and withdrawal");
         }
         console.log("Verified browser-owned shared note and viewer collections",resume?"after login":"on creation");
       }

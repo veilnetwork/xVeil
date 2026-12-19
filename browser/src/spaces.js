@@ -230,7 +230,7 @@ export function extendChannel(entry,bundle){
 
 // Call only from the serialized worker queue. The device signer must be
 // authorized by the contact we actually authenticated, even after reload.
-export async function readNote(frame,peer,me,authorized,open,signer,draft,local,create){
+export async function readNote(frame,peer,me,authorized,open,signer,draft,local,create,access){
   try{
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
       authorized(peer,pk) && ed25519.verify(sig,msg,pk,{zip215:false});
@@ -238,14 +238,14 @@ export async function readNote(frame,peer,me,authorized,open,signer,draft,local,
       (pk.every((b,i)=>signer.pk[i]===b) || signer.sibling?.(pk)===true) &&
       ed25519.verify(sig,msg,pk,{zip215:false});
     globalThis.xveilSignRow=data=>signer.signNote(data);
-    if(create){
+    if(create || access){
       globalThis.xveilSignOwner=data=>signer.signOwner(data);
       globalThis.xveilSealDocument=(id,data)=>signer.sealDocument(id,data);
       globalThis.xveilKeepDocument=(id,data)=>signer.localDocument(id,data,true);
     }
     const unlock=local ? ()=>signer.localDocument(frame.root.did,bytes(local),false) : open;
     const pk=signer?.pk && btoa(String.fromCharCode(...signer.pk));
-    const result=await globalThis.xveilCloud(JSON.stringify({frame,me,peer,pk,draft,owned:!!local,create}),unlock);
+    const result=await globalThis.xveilCloud(JSON.stringify({frame,me,peer,pk,draft,owned:!!local,create,access}),unlock);
     if(result) return JSON.parse(result);
   }catch{return;}
   finally{

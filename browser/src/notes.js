@@ -50,6 +50,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
       const note = notes.get(entry.id);
       if (!entry.pending && note && !note.revoked) visible.push({
         id:entry.id, ...(note.kind ? {kind:note.kind,rows:note.rows} : {text:note.text}),
+        ...(entry.local ? {access:note.access} : {}),
         version:version(note), grant:note.grant, editor:note.editor,
         ...(entry.conflict ? {conflict:true} : {
           ...(canWrite && note.editable ? {editable:true} : {}),
@@ -84,6 +85,8 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
       }
     }
     let note = await read(frame);
+    // Never acknowledge a partial withdrawal proof as the full snapshot.
+    const completeWithdrawal = note?.revoked && frame.operations?.length>0;
     if (!note) {
       // A stale device signature or unreadable ciphertext must not
       // suppress an independently verifiable withdrawal.
@@ -127,6 +130,11 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     if (!previous) {
       if (documents.length >= 8) return false;
     } else if (previous.revoked) {
+      if (completeWithdrawal && note.root===previous.root && note.log.length===previous.count &&
+          note.log.at(-1)===previous.last) {
+        receipt(wire);
+        return false;
+      }
       // Only a signed extension of the withdrawn grant may replace it.
       if (note.root !== previous.root || note.log.length <= previous.count ||
           note.log[previous.count - 1] !== previous.last) return false;
@@ -178,7 +186,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     if (note.revoked) notes.delete(note.id);
     else notes.set(note.id,note);
     show();
-    if (!note.revoked) receipt(wire);
+    if (!note.revoked || completeWithdrawal) receipt(wire);
     // A withdrawal of a previously visible document is a change. Do not
     // mark an unknown, pending or already hidden document as unread.
     if (note.revoked) return !!previous && !previous.revoked && !previous.pending;
@@ -230,16 +238,23 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     const held=documents.find(d=>d.id===request?.id);
     const old=notes.get(request?.id);
     if(!old || !held?.frame || held.pending || held.revoked || held.conflict) return false;
-    let frame=held.frame;
+    let frame=held.frame, local=held.local;
     if(held.out){
-      if(request.retry!==true || request.body!==undefined) return false;
+      if(request.retry!==true || request.body!==undefined || request.access!==undefined) return false;
+    }else if(request.access!==undefined){
+      if(!signer?.canWrite || !local || request.version!==version(old) || request.body!==undefined ||
+          !["editor","viewer","revoke"].includes(request.access)) return false;
+      const change=await readNote(frame,peer,recipient,authorized,open,signer,undefined,local,undefined,request.access);
+      if(!change?.frame || !change.local) return false;
+      ({frame,local}=change);
     }else{
       if(!old.editable || request.version!==version(old) || typeof request.body!=="string" || !request.body.trim()) return false;
       frame=(await read(frame,request.body))?.delta;
       if(!frame) return false;
     }
-    const updated=await read(frame);
-    if(!updated || updated.revoked || !covers(updated,old)) return false;
+    const updated=await read(frame,undefined,local);
+    if(!updated || updated.revoked || !covers(updated,old) ||
+        (request.access!==undefined && updated.access!==request.access)) return false;
     // Keep the exact public delegation with the pending transfer: regenerating
     // it after a login would change the content digest and receipt ID.
     let outDocument=held.outDocument;
@@ -257,9 +272,10 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     const wires=groupFrames(wire,peer,true);
     const out=wires.length===1 ? wires[0].fid : "doca:"+JSON.parse(wires[0].b).tid;
     if(held.out && held.out!==out) return false;
-    const next=documents.map(d=>d===held ? {...d,frame,out,outDocument} : d);
+    const patch={frame,out,outDocument,...(local ? {local} : {})};
+    const next=documents.map(d=>d===held ? {...d,...patch} : d);
     if(encoder.encode(JSON.stringify(next)).length>room()) return false;
-    Object.assign(held,{frame,out,outDocument});
+    Object.assign(held,patch);
     notes.set(held.id,updated);
     show();
     return [{id:peer,packets:wires.map(w=>encoder.encode(JSON.stringify(w)))}];
