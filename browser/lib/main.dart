@@ -275,8 +275,12 @@ class _ConnectionState extends State<Connection> {
     final draft = await communityDialogs.show<Map>(
       matches: matches,
       context: context,
-      builder: (_) =>
-          ChannelDialog(action: action, channel: channel, space: space['name']),
+      builder: (_) => ChannelDialog(
+        action: action,
+        channel: channel,
+        space: space['name'],
+        channels: space['manageChannels'],
+      ),
     );
     if (!mounted ||
         draft == null ||

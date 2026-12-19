@@ -417,7 +417,9 @@ void main() {
       'desc': 'Пример',
       'gid': 'group',
       'channels': [
-        for (final id in [one, two]) {'name': 'чат', 'id': id},
+        {'name': 'чат', 'id': one},
+        {'name': 'Команда', 'kind': 'category', 'id': 'folder'},
+        {'name': 'чат', 'id': two, 'category': 'folder'},
       ],
       'messages': [
         {
@@ -456,6 +458,10 @@ void main() {
 
     await tap('Сообщества собеседника');
     await tap('Друзья');
+    await tap('Команда');
+    expect(find.text('#чат · 12345678b'), findsNothing);
+    expect(find.text('#чат · 12345678a'), findsOneWidget);
+    await tap('Команда');
     await tap('#чат · 12345678a');
     expect(find.text('первый'), findsOneWidget);
     expect(find.text('👍 · 1'), findsOneWidget);

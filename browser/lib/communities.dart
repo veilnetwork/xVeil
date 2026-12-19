@@ -279,8 +279,7 @@ class Communities extends StatelessWidget {
                   change: (action, channel) =>
                       onManageChannel!(space, action, channel),
                 ),
-              for (final channel in space['channels'])
-                _channel(space, channel, authors),
+              ..._channels(space, authors),
               if (space['tooLarge'] == true)
                 const ListTile(
                   leading: Icon(Icons.info_outline),
@@ -446,6 +445,34 @@ class Communities extends StatelessWidget {
     final parent = comments.where((c) => c['id'] == ref).firstOrNull;
     if (parent == null) return 'Ответ на удалённый комментарий';
     return "↪ ${parent['body'] == '' ? 'Вложение' : parent['body']}";
+  }
+
+  Iterable<Widget> _channels(
+    Map<String, dynamic> space,
+    Set<String> authors,
+  ) sync* {
+    final channels = space['channels'] as List;
+    final folders = {
+      for (final c in channels)
+        if (c['kind'] == 'category') c['id'],
+    };
+    for (final c in channels) {
+      if (c['kind'] == 'category') {
+        yield ExpansionTile(
+          key: ValueKey(c['id']),
+          initiallyExpanded: true,
+          leading: const Icon(Icons.folder_outlined),
+          title: Text(c['name']),
+          childrenPadding: const EdgeInsetsDirectional.only(start: 12),
+          children: [
+            for (final child in channels)
+              if (child['category'] == c['id']) _channel(space, child, authors),
+          ],
+        );
+      } else if (!folders.contains(c['category'])) {
+        yield _channel(space, c, authors);
+      }
+    }
   }
 
   Widget _channel(

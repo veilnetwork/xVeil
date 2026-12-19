@@ -554,9 +554,9 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       try {request=JSON.parse(input);} catch {return false;}
       const entry=roots.find(e=>e.m.gid===request?.gid);
       if(!entry?.ke || !previews.get(entry.m.gid)?.manageChannels) return false;
-      const {action,id,audience,name,description}=request;
+      const {action,id,audience,name,description,category}=request;
       const read=(root,draft)=>readChannel({...root,ke:root.ke[0]},recipient,authorized,open,signer,draft);
-      const signed=await read(entry,{manageChannel:true,action,id,audience,name,description});
+      const signed=await read(entry,{manageChannel:true,action,id,audience,name,description,category});
       if(!signed?.channelControl || !canReach(signed)) return false;
       const candidate={...entry,c:[...entry.c,signed.channelControl]};
       if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?candidate:r))).length>spaceRoom()) return false;

@@ -1625,11 +1625,18 @@ void main() {
                   .where((e) => e.author == peer && e.channel != null)
                   .toList()
                 ..sort((a, b) => a.seq.compareTo(b.seq));
-          if (rows.length != 4) return false;
+          if (rows.length != 5) return false;
           expect(rows.first.op, ControlOp.createChannel);
-          expect(rows.map((e) => e.channel!.channelId).toSet().length, 1);
+          final folder = rows.first.channel!;
+          expect(folder.kind, SpaceChannelKind.category);
+          expect(folder.name, 'Команда');
+          expect(rows[1].channel!.categoryId, isNull);
+          for (final row in rows.skip(2)) {
+            expect(row.channel!.categoryId, folder.channelId);
+            expect(row.channel!.channelId, rows[1].channel!.channelId);
+          }
           expect(
-            rows.map((e) => e.channel!.archived),
+            rows.skip(1).map((e) => e.channel!.archived),
             orderedEquals([false, false, true, false]),
           );
           expect(rows.last.channel!.name, 'Обсуждения');

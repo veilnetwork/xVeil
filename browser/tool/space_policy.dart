@@ -135,7 +135,7 @@ JSString _channels(JSString data, String? viewer) {
     }
     final acl = who == null ? null : SpaceAcl(state);
     return jsonEncode([
-      for (final channel in state.channels.values)
+      for (final channel in orderSpaceChannelsForDisplay(state.channels.values))
         if (!channel.archived &&
             channel.access == SpaceChannelAccess.space &&
             (acl == null ||
@@ -144,7 +144,11 @@ JSString _channels(JSString data, String? viewer) {
                   SpacePermission.view,
                   channelId: channel.channelId,
                 )))
-          {'id': channel.channelId.hex, 'name': channel.name},
+          {
+            'id': channel.channelId.hex, 'name': channel.name,
+            if (channel.kind == SpaceChannelKind.category) 'kind': 'category',
+            if (channel.categoryId != null) 'category': channel.categoryId!.hex,
+          },
     ]).toJS;
   } catch (_) {
     return ''.toJS;
@@ -561,12 +565,19 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           state.lifecycleTransitionHash == null &&
           acl.allows(sealed.recipient, SpacePermission.manageChannels)) {
         result['manageChannels'] = [
-          for (final channel in state.channels.values)
-            if (channel.kind == SpaceChannelKind.text &&
+          for (final channel in orderSpaceChannelsForDisplay(state.channels.values))
+            if ((channel.kind == SpaceChannelKind.text || channel.kind == SpaceChannelKind.category) &&
                 channel.access == SpaceChannelAccess.space &&
                 acl.allows(sealed.recipient, SpacePermission.manageChannels,
                   channelId: channel.channelId, categoryId: channel.categoryId))
-              channel.toJson(),
+              {
+                ...channel.toJson(),
+                if (channel.kind == SpaceChannelKind.category && state.channels.values
+                    .any((c) => c.categoryId == channel.channelId && !c.archived))
+                  'hasChildren': true,
+                if (channel.categoryId != null && state.channels[channel.categoryId!.hex]?.archived == true)
+                  'parentArchived': true,
+              },
         ];
         result['targets'] = state.members.keys
             .where((id) => id != sealed.recipient.hex).toList();

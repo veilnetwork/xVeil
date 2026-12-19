@@ -7,6 +7,20 @@ void main() {
     'channel admin choices and confirmation retain the exact channel',
     (tester) async {
       Map? submitted;
+      final categories = [
+        {
+          'kind': 'category',
+          'cid': '00000004',
+          'name': 'Команда',
+          'hasChildren': true,
+        },
+        {
+          'kind': 'category',
+          'cid': '00000005',
+          'name': 'Архив',
+          'archived': true,
+        },
+      ];
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -14,6 +28,7 @@ void main() {
               child: Builder(
                 builder: (context) => ChannelSettings(
                   channels: [
+                    ...categories,
                     for (final id in ['00000001', '00000002', '00000003'])
                       {
                         'cid': id,
@@ -30,6 +45,7 @@ void main() {
                         action: action,
                         channel: channel,
                         space: 'Команда',
+                        channels: categories,
                       ),
                     );
                   },
@@ -46,6 +62,21 @@ void main() {
       }
 
       await tap(find.text('Управление каналами'));
+      await tap(find.text('Создать категорию'));
+      expect(find.text('Категория'), findsNothing);
+      await tester.enterText(find.byType(TextFormField).first, 'Общее');
+      await tester.pumpAndSettle();
+      await tap(find.text('Создать'));
+      expect(submitted, {
+        'action': 'createCategory',
+        'name': 'Общее',
+        'description': '',
+      });
+      await tap(find.byTooltip('Действия с категорией').first);
+      expect(find.text('Сделать основным'), findsNothing);
+      expect(find.text('В архив'), findsNothing);
+      await tap(find.text('Изменить'));
+      await tap(find.text('Отмена'));
       await tap(find.text('Создать текстовый канал'));
       expect(
         tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
@@ -61,9 +92,13 @@ void main() {
       );
       await tester.enterText(find.byType(TextFormField).last, '');
       await tester.pumpAndSettle();
+      await tap(find.text('Без категории'));
+      expect(find.text('Архив · 00000005'), findsNothing);
+      await tap(find.text('Команда · 00000004').last);
       await tap(find.text('Создать'));
       expect(submitted, {
         'action': 'create',
+        'category': '00000004',
         'name': 'Работа',
         'description': '',
       });

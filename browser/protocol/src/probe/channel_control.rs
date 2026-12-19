@@ -8,7 +8,7 @@ fn hash(value: &str) -> Option<&str> {
     .then_some(value)
 }
 
-// Admit only the canonical v2 ordinary text channel schema. Membership,
+// Admit only the canonical v2 ordinary text channel and category schema. Membership,
 // access controls and epoch changes are never signable through this API.
 fn channel_shape(data: &[u8], identity: &[u8; 32]) -> Option<()> {
     if data.len() > 8192 {
@@ -50,6 +50,12 @@ fn channel_shape(data: &[u8], identity: &[u8; 32]) -> Option<()> {
         return None;
     }
     let default = c["default"].as_bool()?;
+    let kind = c["kind"].as_str()?;
+    match kind {
+        "text" => (),
+        "category" if !default && category.is_empty() => (),
+        _ => return None,
+    }
     let archived = c["archived"].as_bool()?;
     let history = c["history"].as_str()?;
     let since = match history {
@@ -75,7 +81,7 @@ fn channel_shape(data: &[u8], identity: &[u8; 32]) -> Option<()> {
         return None;
     }
     let expected = format!(
-        r#"{{"v":2,"gid":"{gid}","author":"{author}","seq":{seq},"prev":"{prev}","op":"{op}","channel":{{"v":1,"sid":"{gid}","cid":"{cid}","kind":"text","name":{name},"desc":{desc}{category},"position":{position},"default":{default},"archived":{archived},"history":"{history}"{since},"creator":"{creator}","createdAt":{created}}},"seen":"{seen}","pv":{pv},"ts":{ts}}}"#
+        r#"{{"v":2,"gid":"{gid}","author":"{author}","seq":{seq},"prev":"{prev}","op":"{op}","channel":{{"v":1,"sid":"{gid}","cid":"{cid}","kind":"{kind}","name":{name},"desc":{desc}{category},"position":{position},"default":{default},"archived":{archived},"history":"{history}"{since},"creator":"{creator}","createdAt":{created}}},"seen":"{seen}","pv":{pv},"ts":{ts}}}"#
     );
     (data == expected.as_bytes()).then_some(())
 }
@@ -105,7 +111,12 @@ fn restricted_channel_control_signatures() {
     )
     .unwrap();
     assert!(channel_shape(row.as_bytes(), &[2; 32]).is_none());
+    let folder = row.replace("text", "category");
+    channel_shape(folder.as_bytes(), &id).unwrap();
     for bad in [
+        folder.replace("false", "true"),
+        folder.replace(r#""default":false"#, r#""default":true"#),
+        folder.replace(r#""position""#, &format!(r#""category":"{a}","position""#)),
         row.replace("createChannel", "addMember"),
         row.replace("text", "voice"),
         row.replace("Новости", ""),

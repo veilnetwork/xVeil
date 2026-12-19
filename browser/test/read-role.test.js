@@ -494,3 +494,46 @@ test("the first channel is a profile, subsequent owner controls are verified del
   assert.equal((await send({c:[b.c[4]]})).channels[0].name,"renamed");
   assert.equal(receipts.length,count+1);
 });
+
+test("signed categories preserve nesting rules, movement, archive and viewing order",async()=>{
+  const {readChannel,signedChannels}=await import("../src/spaces.js");
+  const b=mint("none"),owner=Buffer.from(b.m.gpk,"base64"),seed=new Uint8Array(32).fill(17);
+  let count=0;
+  const signer={pk:ed25519.getPublicKey(seed),signChannelControl:bytes=>{count++;return ed25519.sign(bytes,seed);}};
+  const authorized=(id,pk)=>id===b.m.owner && owner.equals(pk);
+  const view=draft=>readChannel(b,b.me,authorized,
+    ()=>new Uint8Array(Buffer.from(b.open,"base64")),signer,draft);
+  const change=async(action,id,category,refuse=false)=>{
+    const {audience}=await view(),before=count;
+    const result=await view({manageChannel:true,action,id,category,audience,name:action,description:""});
+    if(refuse){
+      assert.equal(result,undefined);
+      assert.equal(count,before);
+      return;
+    }
+    assert.ok(result?.channelControl,globalThis.xveilReadRefusal());
+    b.c.push(result.channelControl);
+    return result.channelControl.channel.cid;
+  };
+  const root=await change("createCategory");
+  assert.ok(!(await view()).write.includes(root));
+  await change("default",root,undefined,true);
+  await change("createCategory",undefined,root,true);
+  const child=await change("create",undefined,root);
+  await change("edit",child,child,true);
+  await change("archive",root,undefined,true);
+  assert.ok((await view()).manageChannels.find(c=>c.cid===root).hasChildren);
+  const list=()=>signedChannels(b.m,b.c,authorized,b.me,signer);
+  const visible=list(),i=visible.findIndex(c=>c.id===root);
+  assert.equal(visible[i].kind,"category");
+  assert.equal(visible[i+1].category,root);
+  await change("edit",child,"");
+  assert.equal(list().find(c=>c.id===child).category,undefined);
+  await change("archive",root);
+  await change("edit",child,root,true);
+  assert.ok(!list().some(c=>c.id===root));
+  await change("restore",root);
+  await change("edit",root);
+  await change("edit",child,root);
+  assert.equal(list().find(c=>c.id===child).category,root);
+});
