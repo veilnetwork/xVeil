@@ -87,7 +87,11 @@ async function open(url, pin, session, progress) {
       if (closed) return;
       clearTimeout(linkTimer);
       checkingAgain = true;
-      try { ws.send(probe.check_link()); } catch { return stop(); }
+      // The node handshake already passed. A socket write failure here
+      // interrupted the link lookup, it is not evidence against the node ID.
+      let query;
+      try { query = probe.check_link(); } catch { return stop(); }
+      try { ws.send(query); } catch { return finish(false, "interrupted"); }
       linkTimer = setTimeout(timeout, 8000);
     }
     const local = linked && session.groupPin && globalThis.xveilDeviceHistory
@@ -811,7 +815,9 @@ async function open(url, pin, session, progress) {
             }
           }
           if (probe.wants_reconnect()) return finish(false);
-          if (output.length) ws.send(output);
+          if (output.length) {
+            try { ws.send(output); } catch { return finish(false, "interrupted"); }
+          }
           if (linked && probe.confirmed()) {
             if (!linkTimer) {
               gate.check();
@@ -1127,7 +1133,10 @@ async function open(url, pin, session, progress) {
       const result = check_hello_reply(buffer.subarray(0, used), request);
       if (result !== 0) finish(result === 1);
     });
-    ws.onerror = ws.onclose = () => finish(false);
+    ws.onerror = ws.onclose = () => {
+      if (!active && received) return finish(false, "interrupted");
+      finish(false);
+    };
   });
 }
 

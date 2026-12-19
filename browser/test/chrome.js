@@ -1374,7 +1374,7 @@ try {
     }
     await loginSibling();
     if(process.env.XVEIL_TEST_FILE_LOSS){
-      assert.deepEqual(await sibling.evaluate(()=>globalThis.events.slice(0,2)),["retrying","online"]);
+      assert.deepEqual(await sibling.evaluate(()=>globalThis.events.slice(0,2)),["retrying:interrupted","online"]);
     }
     const publisher=sibling.workers().find(w=>w.url().endsWith("/profile-worker.js"));
     await publisher.evaluate(async ()=>{
