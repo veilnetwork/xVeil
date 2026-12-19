@@ -6,8 +6,17 @@ typedef _ChannelGrant = ({
   int issued,
 });
 
-// The callback authenticates the established owner contact. Do not feed it
-// invitations issued by other administrators, even with a valid Merkle path.
+// Only the outgoing row in this scope needs to follow its signed grant.
+// Never adjust the device clock, credential checks or another conversation.
+int _channelTimestamp(int epochStart, _ChannelGrant? grant) {
+  final local = DateTime.now().millisecondsSinceEpoch;
+  final start = max(epochStart, grant?.issued ?? 0);
+  if (start > local + 5000) throw const FormatException('epoch');
+  return max(local, start);
+}
+
+// Bind each seal to the author of the verified control. The callback
+// authenticates that issuer independently of the current dialog.
 Future<void> _openChannelGrants(
   Map bundle,
   List<ControlEntry> entries,
@@ -34,7 +43,6 @@ Future<void> _openChannelGrants(
     final control = entry.channelControl!;
     final roster = recipients.putIfAbsent(slot, () => {});
     if (roster.containsKey(envelope.index) ||
-        entry.author != manifest.owner ||
         !verifyGroupEpochEnvelope(
           descriptor: control.keyDescriptor,
           envelope: envelope,
@@ -45,7 +53,8 @@ Future<void> _openChannelGrants(
     if (envelope.recipient != viewer) continue;
     if (grants.containsKey(slot)) throw const FormatException();
     final raw =
-        (open.callAsFunction(null, envelope.sealed.toJS) as JSUint8Array)
+        (open.callAsFunction(null, envelope.sealed.toJS, entry.author.hex.toJS)
+                as JSUint8Array)
             .toDart;
     GroupOpenedEpochKey? opened;
     Uint8List? bytes;

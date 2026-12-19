@@ -12,7 +12,13 @@ import { compile } from "../build/web/protocol/space.mjs";
 import { ed25519 } from "@noble/curves/ed25519.js";
 
 const app = await compile(readFileSync(new URL("../build/web/protocol/space.wasm", import.meta.url)));
-(await app.instantiate({})).invokeMain();
+// Dart captures Date.now when the WASM imports are constructed.
+let policyTime;
+const realNow=Date.now;
+try {
+  Date.now=()=>policyTime??realNow();
+  (await app.instantiate({})).invokeMain();
+} finally { Date.now=realNow; }
 
 const root = new URL("..", import.meta.url).pathname;
 function mint(op) {
@@ -694,11 +700,24 @@ test("restricted replies use only granted recipients and never leak into a later
   const draft=(channel,body)=>JSON.stringify({gid:b.m.gid,audience:view().audience,channel:channel.id,body});
   const unpack=({id,packets})=>packets.map(bytes=>JSON.parse(new TextDecoder().decode(bytes))).map(snapshots(id)).at(-1);
   const stale=draft(hidden,"before rotation");
-  assert.equal(unpack((await chat.reply(stale))[0]).g[0].cepoch,1);
-  const oldTarget=view().messages.at(-1).id;
+  const issued=held.c.at(-1).ts;
+  try {
+    policyTime=issued-6000;
+    assert.equal(await chat.reply(stale),false);
+    policyTime=issued-2800;
+    const row=unpack((await chat.reply(stale))[0]).g[0];
+    assert.equal(row.cepoch,1);
+    assert.equal(row.ts,issued);
+  } finally { policyTime=undefined; }
+  const oldTarget=view().messages.find(m=>m.protected && m.mine).id;
   const before=JSON.stringify({gid:b.m.gid,audience:view().audience,kind:"message",
     target:oldTarget,emoji:"👍",previous:null});
-  const oldReaction=unpack((await chat.react(before))[0]);
+  let oldReaction;
+  try {
+    policyTime=issued-2800;
+    oldReaction=unpack((await chat.react(before))[0]);
+    assert.equal(oldReaction.r[0].ts,issued);
+  } finally { policyTime=undefined; }
   assert.equal(oldReaction.r[0].cepoch,1);
   const staleRemoval=JSON.stringify({...JSON.parse(before),emoji:"",previous:"👍"});
   assert.ok(await chat.applyDelta({m:b.m,c:[b.c.at(-1)],g:[]}));

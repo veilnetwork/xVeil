@@ -174,8 +174,9 @@ export async function readChannel({m,c,g,ke,cke,own=[],docs={},p,received,r,pc,p
     globalThis.xveilSignPost=data=>signer.signPost(data);
     globalThis.xveilSignRow=data=>signer.sign(data);
     const pk=signer && btoa(String.fromCharCode(...signer.pk));
-    const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,cke,me,own,pk,draft,p,received,r,pc,pr}),blob=>{
-      const raw=open(blob);
+    const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,cke,me,own,pk,draft,p,received,r,pc,pr}),(blob,issuer)=>{
+      const raw=issuer===undefined || issuer===m.owner ? open(blob) :
+        signer?.openChannel?.(issuer,blob,bytes(docs[issuer]??""));
       if(!raw) throw Error("epoch");
       return raw;
     });

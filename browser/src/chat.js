@@ -343,7 +343,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     // A receipt applies to the whole transfer, including any non-message
     // records. Only acknowledge the supported, fully committed subset.
     const committed=roots.find(r=>r.m.gid===gid);
-    if(grantsMatch(bundle,committed) &&
+    const granted=!local && bundle.cke!==undefined ? changed?.granted===true : grantsMatch(bundle,committed);
+    if(granted &&
         Object.keys(bundle).every(k=>["m","mid","mh","c","g","p","docs","ov","rcpt","r","pc","pr","cke"].includes(k))){
       receipt(frame);
     }
@@ -465,6 +466,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   return {
     ownsSpace:gid=>accepted && previews.has(gid),
     applyDelta,
+    hasGrants:(gid,bundle)=>grantsMatch(bundle,roots.find(r=>r.m.gid===gid)),
     active:()=>transfer.active() || probes.active(),
     pump:async()=>probes.pump() || await transfer.pump(),
     catalog:()=>catalog(lines),
@@ -777,7 +779,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         if(!bundle) return false;
         // A first owner snapshot may contain only the default channel.
         // It creates the root even when this viewer has no epoch grant.
-        const change=channelOnly(bundle) && (bundle.c[0].author!==peer ||
+        const change=channelOnly(bundle) && (bundle.m?.owner!==peer || bundle.c[0].author!==peer ||
           roots.some(r=>r.m.gid===bundle.m?.gid && r.ke));
         if(change || (!bundle.c.length && (bundle.g.length || bundle.r?.length)) ||
             (bundle.p?.length && bundle.c.every(e=>e?.op==="checkpoint"))) return delta(bundle,m);

@@ -555,6 +555,9 @@ async function open(url, pin, session) {
           const change=d.history.prepare(d.chat.snapshot(),owner!==targetId);
           routed.set(owner,{change,updates:events.splice(start)});
         }
+        if(changed!==undefined && bundle.cke!==undefined){
+          return {changed,granted:d.chat.hasGrants(gid,bundle)};
+        }
         return changed;
       } finally {
         if(!probe.select_contact(sender,now())) throw Error("sender expired");
@@ -803,6 +806,7 @@ async function open(url, pin, session) {
                         const d=dialogs.get(id);
                         return d?.chat.accepted && performance.now()<d.until;
                       },
+                      openChannel:(issuer,blob,doc)=>probe.open_channel_key(issuer,blob,doc,now()),
                       member:(author,key,doc)=>probe.channel_member_signer(author,key,doc,now()),
                       // Only the pinned local roster may vouch for a sibling.
                       sibling:key=>session.credential.linked() &&

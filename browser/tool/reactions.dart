@@ -198,10 +198,7 @@ Future<Map<String, dynamic>> _react(
     throw const FormatException('reaction visibility');
   }
   var seq = 0;
-  final now = DateTime.now().millisecondsSinceEpoch;
-  if (now < epochStart || (grant != null && now < grant.issued)) {
-    throw const FormatException('epoch');
-  }
+  final now = _channelTimestamp(epochStart, grant);
   for (final row in bundle['r'] ?? const []) {
     if (row['author'] == recipient.hex) {
       if (row['ts'] > now) throw const FormatException('reaction clock');

@@ -809,11 +809,29 @@ impl Probe {
     // Open only the native group and document key endpoints. Do not expose a general
     // decapsulation interface or accept a document supplied by the envelope.
     pub fn open_group_key(&self, blob: &[u8], now: u64) -> Option<Vec<u8>> {
-        self.open_epoch_key(blob, now, 63, b"xveil.group-epoch-key.app.v1")
+        self.open_epoch_key(blob, now, 63, b"xveil.group-epoch-key.app.v1", None)
     }
 
     pub fn open_cloud_key(&self, blob: &[u8], now: u64) -> Option<Vec<u8>> {
-        self.open_epoch_key(blob, now, 62, b"xveil.cloud-document-key.app.v1")
+        self.open_epoch_key(blob, now, 62, b"xveil.cloud-document-key.app.v1", None)
+    }
+
+    // The verified channel control identifies the issuer. Keep the owner
+    // selected so a routed grant never switches the active direct session.
+    pub fn open_channel_key(
+        &self,
+        issuer: &str,
+        blob: &[u8],
+        document: &[u8],
+        now: u64,
+    ) -> Option<Vec<u8>> {
+        let id = *blake3::Hash::from_hex(issuer).ok()?.as_bytes();
+        if self.selected == Some(id) || document.len() > 32768 {
+            return None;
+        }
+        self.open_epoch_key(
+            blob, now, 63, b"xveil.group-epoch-key.app.v1", Some((id, document)),
+        )
     }
 
     fn open_epoch_key(
@@ -822,6 +840,7 @@ impl Probe {
         now: u64,
         endpoint: u32,
         domain: &[u8],
+        issuer: Option<([u8; 32], &[u8])>,
     ) -> Option<Vec<u8>> {
         use sha2::{Digest, Sha256};
         let p = &self.delegation.as_ref()?.proof;
@@ -831,8 +850,25 @@ impl Probe {
         {
             return None;
         }
-        let contact = self.current_contact()?;
-        let doc = contact.document.as_ref()?;
+        let supplied;
+        let (doc, contact) = match issuer {
+            Some((id, _)) if id == p.node_id => return None,
+            Some((id, bytes)) if !self.verified.contains_key(&id) => {
+                supplied = IdentityDocument::decode(bytes).ok()?;
+                if supplied.node_id != id {
+                    return None;
+                }
+                veil_identity::verify::verify_identity_document(&supplied, now).ok()?;
+                (&supplied, None)
+            }
+            _ => {
+                let known = match issuer {
+                    Some((id, _)) => self.verified.get(&id)?,
+                    None => self.current_contact()?,
+                };
+                (known.document.as_ref()?, Some(known))
+            }
+        };
         let direct = self.delegation.as_ref()?.direct.borrow();
         let instance = p.device_id[..16].try_into().ok()?;
         let mut auth = direct.ring().decrypt_seeds().iter().find_map(|seed| {
@@ -846,7 +882,14 @@ impl Probe {
         let app: [u8; 32] = Sha256::digest(domain).into();
         if auth.endpoint_id != endpoint
             || auth.app_id != app
-            || !contact.active_signer(&key.pubkey, now)
+            || !match contact {
+                Some(known) => known.active_signer(&key.pubkey, now),
+                None => {
+                    let pk = key.pubkey.as_slice().try_into().ok()?;
+                    crate::vault::authorized_public_key(doc, pk, now)
+                        == Some(auth.sig_key_idx as usize)
+                }
+            }
         {
             return None;
         }

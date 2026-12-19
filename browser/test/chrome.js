@@ -995,12 +995,22 @@ try {
     assert.equal((await tripleStatus()).messages.find(m=>m.mine && m.body==="Эскиз").attachment.data,image.data);
     console.log("Sent encrypted replies with an image across two channels to two native recipients");
     const receivedDirect=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
-      JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.length===9 &&
+      JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.filter(m=>!m.protected).length===9 &&
         s.messages.some(m=>!m.owner && !m.mine && m.body==="Напрямую от участника"))),null,{timeout:16000});
     await receivedDirect();
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
     await receivedDirect();
     console.log("Verified direct member delivery to owner channel and durable history");
+    if(publicThread){
+      await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+        JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" &&
+          s.channels.some(c=>c.name==="Канал администратора"))),null,{timeout:35000});
+      const room=await tripleStatus();
+      const section=room.channels.find(c=>c.name==="Канал администратора");
+      assert.ok(section?.protected && room.write.includes(section.id));
+      await send("channel",JSON.stringify({gid:room.gid,audience:room.audience,
+        channel:section.id,body:"Ответ администратору"}));
+    }
     await page.waitForFunction(member=>{
       const views=globalThis.events.filter(e=>e.startsWith("chat:spaces:"))
         .map(e=>JSON.parse(e.slice(12)).find(s=>s.name==="Тест №3")?.posts).filter(Boolean);
@@ -1011,6 +1021,10 @@ try {
     },member,{timeout:24000});
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},target);
     await receivedDirect();
+    if(publicThread){
+      assert.ok((await tripleStatus()).messages.some(m=>m.protected && m.mine && m.body==="Ответ администратору"));
+      console.log("Verified restricted grant from second administrator and reply after reopen");
+    }
     const posts=(await tripleStatus()).posts;
     assert.equal(posts.length,1);
     assert.equal(posts[0].body,"Запись владельца");

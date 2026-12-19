@@ -846,6 +846,7 @@ void main() {
       };
       messaging.onGroupEntry = (sender, json) =>
           groups.receiveGroupFrame(sender, json, fromStranger: false);
+      final adminGrants = <String>[];
       final participantPosts = <String>[];
       late GroupService memberGroups;
       late MessagingService memberMessaging;
@@ -918,6 +919,9 @@ void main() {
           send: (dst, _, wire) async {
             if (dst == peer && jsonDecode(wire)['p'] != null) {
               participantPosts.add(wire);
+            }
+            if (dst == peer && jsonDecode(wire)['cke'] != null) {
+              adminGrants.add(wire);
             }
           },
         );
@@ -1055,7 +1059,7 @@ void main() {
                   op: adding ? ControlOp.addMember : ControlOp.rotateEpoch,
                   target: newMember,
                   role: adding
-                      ? (n == 2 && publicPosts
+                      ? (publicPosts && (n == 2 || newMember == member)
                             ? GroupRole.admin
                             : GroupRole.member)
                       : null,
@@ -1765,6 +1769,44 @@ void main() {
         () async => !await pendingDelta(directDelta, tripleId, memberStorage),
       );
       expect(await pendingDelta(badDirect, tripleId, memberStorage), isTrue);
+      if (publicPosts) {
+        final hidden = await memberGroups.createChannel(
+          tripleId,
+          name: 'Канал администратора',
+          kind: SpaceChannelKind.text,
+          access: SpaceChannelAccess.restricted,
+          members: [peer],
+        );
+        expect(hidden, isNotNull);
+        await until('admin invitation', () async => adminGrants.isNotEmpty);
+        final grant = adminGrants.last;
+        // The signed control is valid even when the recipient proof is
+        // corrupt. Persisting the control alone must not acknowledge the key.
+        final damaged = jsonDecode(grant);
+        damaged['cke'].first['sealed'] = base64Encode(Uint8List(32));
+        final invalidGrant = jsonEncode(damaged);
+        await memberMessaging.sendGroupSnapshot(
+          peer,
+          tripleId.hex,
+          invalidGrant,
+        );
+        await memberMessaging.sendGroupSnapshot(peer, tripleId.hex, grant);
+        await until(
+          'admin grant acknowledged',
+          () async => !await pendingDelta(grant, tripleId, memberStorage),
+        );
+        expect(
+          await pendingDelta(invalidGrant, tripleId, memberStorage),
+          isTrue,
+        );
+        await until(
+          'admin received restricted reply',
+          () async => (await memberGroups.messagesOf(
+            tripleId,
+            channelId: hidden,
+          )).any((m) => m.author == peer && m.body == 'Ответ администратору'),
+        );
+      }
       final otherPost = await memberGroups.publishSpacePost(
         tripleId,
         body: 'Запись участника',

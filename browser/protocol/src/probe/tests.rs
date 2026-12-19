@@ -572,3 +572,83 @@ fn restricted_messages_require_exact_channel_scope() {
         assert!(!valid(&malformed));
     }
 }
+
+#[test]
+fn admin_channel_key_checks_issuer_and_prefers_live_device_records() {
+    use sha2::{Digest, Sha256};
+    use veil_identity::{mailbox_seal::seal_mailbox_blob, mlkem_fanout::verify_mlkem_cert};
+    use veil_proto::AuthAppDeliver;
+
+    let pass = "test channel recipient";
+    let profile = crate::vault::create_profile(pass.into()).unwrap();
+    let user = crate::vault::unlock_profile(pass.into(), &profile).unwrap();
+    let cred = user.delegate(NOW).unwrap();
+    let mut probe = cred.session(&"11".repeat(32), NOW).unwrap();
+    let (owner, _, owner_doc) = signed_family(8, &[9]);
+    let selected = owner_doc.node_id;
+    probe.step = 7;
+    probe.verified.insert(selected, owner);
+    assert!(probe.select_contact(&blake3::Hash::from(selected).to_string(), NOW));
+
+    let recipient = probe.group_document_inner(NOW).unwrap();
+    let index = crate::vault::authorized(&recipient, &probe.signer, NOW).unwrap();
+    let (_, bytes) = crate::contacts::certificate(
+        &recipient,
+        &probe.signer,
+        &probe.delegation.as_ref().unwrap().direct.borrow(),
+        index,
+    )
+    .unwrap();
+    let cert = MlKemKeyCert::decode(&bytes).unwrap();
+    let certs = [verify_mlkem_cert(&cert, &recipient, NOW).unwrap()];
+    let (admin, _, doc) = signed_family(3, &[4]);
+    let issuer = blake3::Hash::from(doc.node_id).to_string();
+    let mut auth = AuthAppDeliver {
+        version: AuthAppDeliver::VERSION,
+        sender_node_id: doc.node_id,
+        sig_key_idx: 0,
+        timestamp: NOW,
+        nonce: 1,
+        dst_node_id: recipient.node_id,
+        app_id: Sha256::digest(b"xveil.group-epoch-key.app.v1").into(),
+        endpoint_id: 63,
+        data: vec![42; 32],
+        reply_blocks: vec![],
+        signature: vec![],
+    };
+    auth.signature = SigningKey::from_bytes(&[4; 32])
+        .sign(&auth.signing_bytes())
+        .to_bytes()
+        .to_vec();
+    let blob = seal_mailbox_blob(&auth, &certs, &doc.node_id, &recipient.node_id, &doc).unwrap();
+    let mut damaged = doc.clone();
+    damaged.document_sig[0] ^= 1;
+    assert!(probe.open_group_key(&blob, NOW).is_none());
+    assert!(
+        probe
+            .open_channel_key(&issuer, &blob, &owner_doc.encode(), NOW)
+            .is_none()
+    );
+    assert!(
+        probe
+            .open_channel_key(&issuer, &blob, &damaged.encode(), NOW)
+            .is_none()
+    );
+    assert_eq!(
+        probe.open_channel_key(&issuer, &blob, &doc.encode(), NOW),
+        Some(auth.data.clone())
+    );
+    probe.verified.insert(doc.node_id, admin);
+    assert_eq!(
+        probe.open_channel_key(&issuer, &blob, &[], NOW),
+        Some(auth.data)
+    );
+    let (replacement, _) = family(3, &[5]);
+    probe.verified.insert(doc.node_id, replacement);
+    assert!(
+        probe
+            .open_channel_key(&issuer, &blob, &doc.encode(), NOW)
+            .is_none()
+    );
+    assert_eq!(probe.selected, Some(selected));
+}

@@ -774,9 +774,9 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           final epoch = restrictedTargets.containsKey(chain)
               ? state.protectedChannels[chain]!.channelEpoch : null;
           final prev = ownPrevious[epoch == null ? chain : '$chain/$epoch'] ?? '';
-          final now = DateTime.now().millisecondsSinceEpoch;
+          final now = _channelTimestamp(epochRow.createdAtMs,
+              epoch == null ? null : grants[(chain, epoch)]!);
           if (epoch != null) {
-            if (now < grants[(chain, epoch)]!.issued) return ''.toJS;
             result['targets'] = restrictedTargets[chain]!;
           }
           final clear = GroupMessageCleartext(
