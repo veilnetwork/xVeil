@@ -24,11 +24,12 @@ CARGO_TARGET_DIR="$native_test_veil_target" cargo build --release --locked \
 
 # The multi-device harness drives real nodes through veil-cli, so the deploy
 # gate needs the CLI from the SAME build as the library above, not whatever a
-# runner happens to have on PATH.
+# runner happens to have on PATH. Match the embedded node: BoringSSL and
+# no optional C++ RocksDB cold store (which needs Veil-specific CXXFLAGS).
 CARGO_TARGET_DIR="$native_test_veil_target" cargo build --release --locked \
   --manifest-path "$native_test_root/third_party/veil/Cargo.toml" \
-  -p veil-cli \
-  --features allow-empty-seeds,test-low-difficulty
+  -p veil-cli --no-default-features \
+  --features tls-boring,allow-empty-seeds,test-low-difficulty
 
 export XVEIL_HV_DYLIB="$native_test_hv_target/release/libhidden_volume_ffi.so"
 export VEIL_FFI_DYLIB="$native_test_veil_target/release/libveilclient_ffi.so"

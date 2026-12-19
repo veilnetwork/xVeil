@@ -45,7 +45,11 @@ try {
     const p = new URL(r.url()).pathname;
     if (p.endsWith(".wasm") || p.endsWith("main.dart.js")) fetched.add(p.split("/").pop());
   });
+  // Headless Chrome on Linux reports synchronous GPU readback while
+  // sampling camera frames. Keep every other warning and all errors fatal.
+  const readback = /^\[\.WebGL-0x[\da-f]+\]GL Driver Message \(OpenGL, Performance, GL_CLOSE_PATH_NV, High\): GPU stall due to ReadPixels(?: \(this message will no longer repeat\))?$/i;
   page.on("console", (m) => {
+    if (m.type() === "warning" && readback.test(m.text())) return;
     if (m.type() === "error" || m.type() === "warning")
       failures.push(m.text().slice(0, 200));
   });
