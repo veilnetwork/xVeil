@@ -32,7 +32,30 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   const localRow=row=>row?.author===recipient && (!localKey || row.apk===localKey);
   const roots=[];
   const previews=new Map();
-  async function remember({m,c,g,ke,docs},local=[],restoring=false){
+  function receipt(frame) {
+    if(frame.t===24) write({t:5,b:"",i:frame.fid});
+    else {
+      const part=JSON.parse(frame.b);
+      if(part.a===1) write({t:5,b:"",i:"grpa:"+part.tid});
+    }
+  }
+  // Opening a preview is not sufficient. A full snapshot can also contain
+  // unsupported sidecars, ignored echoes or a different key envelope. Even
+  // on a retry, require all signed rows to match what the journal retains.
+  function confirmSnapshot(frame,bundle,held){
+    if(!held?.ke || !Object.keys(bundle).every(k=>
+        ["m","c","g","ke","docs","r","ov","tx","rcpt"].includes(k)) ||
+        (bundle.r!==undefined && (!Array.isArray(bundle.r) || bundle.r.length)) ||
+        JSON.stringify(bundle.c)!==JSON.stringify(held.c) ||
+        (bundle.ke!==undefined && JSON.stringify(bundle.ke)!==JSON.stringify(held.ke))) return;
+    if(bundle.docs!==undefined && (!bundle.docs || typeof bundle.docs!=="object" ||
+        Array.isArray(bundle.docs) || Object.entries(bundle.docs).some(([id,doc])=>
+          typeof doc!=="string" || held.docs?.[id]!==doc))) return;
+    const saved=new Set([...held.g,...held.own].map(row=>JSON.stringify(row)));
+    if(bundle.g.every(row=>saved.has(JSON.stringify(row)))) receipt(frame);
+  }
+  async function remember(bundle,local=[],restoring=false,frame){
+    let {m,c,g,ke,docs}=bundle;
     const root=spaceRoot(m,peer,authorized);
     if(!root) return false;
     const existing=roots.find(entry=>entry.m.gid===root.gid);
@@ -98,11 +121,15 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     }
     if(existing && existing.c.length===c.length &&
        (!messages || g.length<=(existing.g?.length??-1) ||
-        existing.g?.some(row=>!g.some(r=>r.author===row.author && r.seq===row.seq && r.sig===row.sig)))) return false;
+        existing.g?.some(row=>!g.some(r=>r.author===row.author && r.seq===row.seq && r.sig===row.sig)))){
+      if(frame && messages) confirmSnapshot(frame,bundle,existing);
+      return false;
+    }
     if(restoring && (candidate.c.length!==c.length || (g?.length && !messages))) return false;
     if(existing) roots[roots.indexOf(existing)]=candidate;
     else roots.push(candidate);
     previews.set(root.gid,messages??[]);
+    if(frame && messages) confirmSnapshot(frame,bundle,candidate);
     return true;
   }
   async function applyDelta(bundle){
@@ -129,11 +156,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     // records. Only acknowledge the supported, fully committed subset.
     if(Object.keys(bundle).every(k=>["m","mid","mh","c","g","docs","ov","rcpt","r"].includes(k)) &&
         (bundle.r===undefined || (Array.isArray(bundle.r) && !bundle.r.length))){
-      if(frame.t===24) write({t:5,b:"",i:frame.fid});
-      else {
-        const part=JSON.parse(frame.b);
-        if(part.a===1) write({t:5,b:"",i:"grpa:"+part.tid});
-      }
+      receipt(frame);
     }
     return local && changed;
   }
@@ -393,7 +416,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         const bundle=snapshot(m);
         if(!bundle) return false;
         if(!bundle.c.length && bundle.g.length) return delta(bundle,m);
-        return remember(bundle).then(changed=>{if(changed) showRoots();return changed;});
+        return remember(bundle,[],false,m).then(changed=>{if(changed) showRoots();return changed;});
       }
       if (m.t === rtcKind && accepted) {
         const rtc = parseRtc(m.b);

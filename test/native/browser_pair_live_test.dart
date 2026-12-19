@@ -696,6 +696,8 @@ void main() {
       late NodeId replyId;
       late NodeId tripleId;
       final extraChannelId = NodeId(Uint8List(32)..fillRange(0, 32, 99));
+      late String initialChannel;
+      late String invalidChannel;
       late String memberDelta;
       late String directDelta;
       for (final n in [1, 2, 3]) {
@@ -956,30 +958,25 @@ void main() {
         if (n == 2) {
           final corrupt = jsonDecode(jsonEncode(extra)) as Map;
           corrupt['g'][1]['sig'] = base64Encode(Uint8List(64));
-          await messaging.sendGroupSnapshot(
-            peer,
-            gid.hex,
-            jsonEncode({
-              'm': manifest.toJson(),
-              'c': controls.map((r) => r.toJson()).toList(),
-              ...corrupt,
-            }),
-          );
+          invalidChannel = jsonEncode({
+            'm': manifest.toJson(),
+            'c': controls.map((r) => r.toJson()).toList(),
+            ...corrupt,
+          });
+          await messaging.sendGroupSnapshot(peer, gid.hex, invalidChannel);
           await until(
             'invalid channel chain rejected',
             () => File('${target.path}.checked').exists(),
           );
         }
-        await messaging.sendGroupSnapshot(
-          peer,
-          gid.hex,
-          jsonEncode({
-            'm': manifest.toJson(),
-            'c': controls.map((r) => r.toJson()).toList(),
-            'g': [],
-            ...extra,
-          }),
-        );
+        final channelWire = jsonEncode({
+          'm': manifest.toJson(),
+          'c': controls.map((r) => r.toJson()).toList(),
+          'g': [],
+          ...extra,
+        });
+        if (n == 2) initialChannel = channelWire;
+        await messaging.sendGroupSnapshot(peer, gid.hex, channelWire);
       }
       await File('${target.path}.complete').writeAsString('ok');
       await until(
@@ -1033,6 +1030,11 @@ void main() {
         );
       }
 
+      await until(
+        'full channel snapshot acknowledged',
+        () async => !await pendingDelta(initialChannel),
+      );
+      expect(await pendingDelta(invalidChannel), isTrue);
       for (final body in [
         'Отдельное сообщение',
         'Длинная запись ${'я' * 950}',

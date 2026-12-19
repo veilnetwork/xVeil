@@ -184,3 +184,37 @@ test("linked channel writers keep independent chains across concurrent rows, rep
   const fork=(await view(b,other,draft("fork"))).row;
   assert.equal(extendChannel(combined,{...delta,g:[fork]}),undefined);
 });
+
+test("full channel receipt covers verified rows on first delivery and replay only",async()=>{
+  const {groupFrames}=await import("../src/spaces.js");
+  const {conversation}=await import("../src/chat.js");
+  const b=mint("none");
+  const owner=Buffer.from(b.m.gpk,"base64");
+  const authorize=(id,pk)=>id===b.m.owner && owner.equals(pk);
+  const receipts=[];
+  const chat=conversation(b.m.owner,(_,bytes)=>{
+    const ack=JSON.parse(new TextDecoder().decode(bytes));
+    assert.equal(ack.t,5);
+    receipts.push(ack.i);
+    return true;
+  },()=>{},{accepted:true},{},b.me,authorize,()=>new Uint8Array(Buffer.from(b.open,"base64")));
+  const full={m:b.m,c:b.c,g:b.g,ke:[b.ke],r:[]};
+  async function send(bundle){
+    const frames=groupFrames(bundle,b.me,false,true);
+    assert.ok(frames.length>1);
+    for(const frame of frames.slice(1)) await chat.receive(Buffer.from(JSON.stringify(frame)));
+    const count=receipts.length;
+    await chat.receive(Buffer.from(JSON.stringify(frames[0])));
+    return {count,id:"grpa:"+JSON.parse(frames[0].b).tid};
+  }
+  const {count,id}=await send(full);
+  assert.equal(count,0);
+  assert.deepEqual(receipts,[id]);
+  await send(full);
+  assert.deepEqual(receipts,[id,id]);
+  await send({...full,r:[{}]});
+  await send({...full,cke:[{}]});
+  await send({...full,docs:{[b.me]:"unverified"}});
+  await send({...full,g:[{...b.g[0],sig:b.g[1].sig},b.g[1]]});
+  assert.deepEqual(receipts,[id,id]);
+});
