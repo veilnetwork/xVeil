@@ -304,3 +304,29 @@ fn reopening_only_restores_unexpired_mail_in_flight() {
         assert_eq!(decrypt(&reopened[0], &alice, &frames[0]).is_some(), expected);
     }
 }
+
+
+#[test]
+fn fresh_certificate_requires_a_new_check_at_actual_activation() {
+    let (_, members, doc) = signed_family(7, &[8]);
+    let signer = SigningKey::from_bytes(&[8; 32]);
+    let data = records(&doc, &signer, &members[0]).unwrap();
+    let mut cert = MlKemKeyCert::decode(&data[2].1).unwrap();
+    let check = |cert: &MlKemKeyCert, now| {
+        let mut contact = Contact::default();
+        for (_, bytes) in &data[..2] {
+            contact.accept(doc.node_id, &FindValueResponse::Value(bytes.clone()).encode(), now).unwrap();
+        }
+        let result = contact.accept(doc.node_id, &FindValueResponse::Value(cert.encode()).encode(), now);
+        assert_eq!(contact.devices(now).is_some(), result.is_ok());
+        result.err()
+    };
+    cert.valid_from_unix = NOW + 3;
+    cert.sig = signer.sign(&cert.signing_message()).to_bytes().to_vec();
+    assert_eq!(check(&cert, NOW), Some("activating"));
+    assert_eq!(check(&cert, NOW + 3), None);
+    cert.sig[0] ^= 1;
+    assert_eq!(check(&cert, NOW + 3), Some("certificate"));
+    cert.valid_from_unix = NOW + 60;
+    assert_eq!(check(&cert, NOW), Some("certificate"));
+}

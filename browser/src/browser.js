@@ -40,7 +40,8 @@ async function open(url, pin, session) {
     const stop = () => finish(false);
     session?.signal.addEventListener("abort", stop, {once: true});
     let timer = setTimeout(stop, 8000);
-    let publicationTimer, lookupTimer, linkTimer;
+    let publicationTimer, lookupTimer, linkTimer, activationRetry;
+    let retriedLookup;
     const linked = session?.credential?.linked();
     let checked = !linked, checkingAgain = false;
     let linkUntil = Infinity;
@@ -415,6 +416,7 @@ async function open(url, pin, session) {
       clearTimeout(pumpTimer);
       clearTimeout(pendingTimer);
       clearTimeout(lookupTimer);
+      clearTimeout(activationRetry);
       clearTimeout(publicationTimer);
       session?.signal.removeEventListener("abort", stop);
       if (session) session.pending.delete(stop);
@@ -471,7 +473,22 @@ async function open(url, pin, session) {
             } else stale(id);
           }
           if (lookupTimer) {
-            const found = probe.take_contact(BigInt(Math.floor(Date.now()/1000)));
+            let found = probe.take_contact(now());
+            if (found==="activating") {
+              // No key was accepted. Repeat the entire lookup once inside
+              // its original deadline, without changing any clock.
+              const ticket=lookupTimer;
+              const id=siblingLookup ? owner : targetId;
+              if (id && retriedLookup!==ticket) {
+                retriedLookup=ticket;
+                clearTimeout(activationRetry);
+                activationRetry=setTimeout(()=>sequence(()=>{
+                  if (lookupTimer===ticket && id===(siblingLookup ? owner : targetId))
+                    ws.send(probe.find_contact(id));
+                }),4000);
+                found=undefined;
+              } else found="certificate";
+            }
             if (found === undefined) {
               const next = probe.next_lookup();
               if (next.length) ws.send(next);

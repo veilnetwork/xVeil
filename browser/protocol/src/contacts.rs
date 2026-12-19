@@ -5,7 +5,7 @@ use veil_crypto::{
     x3dh::PreparedEncapsulator,
 };
 use veil_identity::{
-    mlkem_fanout::{MAX_FANOUT_CERTS, VerifiedMlkemCert, verify_mlkem_cert},
+    mlkem_fanout::{MAX_FANOUT_CERTS, MlkemFanoutError, VerifiedMlkemCert, verify_mlkem_cert},
     verify::{authorize_device_key_at, verify_identity_document},
 };
 use veil_proto::{
@@ -74,7 +74,13 @@ impl Contact {
             {
                 return Err("certificate");
             }
-            let key = verify_mlkem_cert(&cert, doc, now).map_err(|_| "certificate")?;
+            // A newly published key may start a few seconds ahead. This is
+            // only a hint to repeat the lookup, never authority to move time.
+            let key = verify_mlkem_cert(&cert, doc, now).map_err(|error| match error {
+                MlkemFanoutError::CertNotValidNow { from, until, .. }
+                    if from > now && from - now <= 4 && from < until => "activating",
+                _ => "certificate",
+            })?;
             PreparedEncapsulator::from_bytes(&key.mlkem_pubkey).map_err(|_| "certificate")?;
             compute_shared_secret(generate_ephemeral(), &key.ratchet_x25519_pubkey)
                 .map_err(|_| "certificate")?;
