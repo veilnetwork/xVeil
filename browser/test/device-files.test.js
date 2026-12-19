@@ -40,6 +40,10 @@ test("linked history accepts only requested bytes from the signed author while t
   receive(40,m);
   receive(16,{...chunk,d:"BwgK"});
   assert.equal(events.length,1);
+  const beforeRetry=sent.length;
+  await files.pump();
+  assert.equal(sent.length,beforeRetry+1);
+  assert.equal(sent.at(-1).t,15);
   receive(16,chunk);
   receive(16,chunk);
   assert.deepEqual(events[1].mirrorFile,{name:"mirror.bin",bytes:data});

@@ -56,3 +56,65 @@ test("older attachment bytes expire within journal budget",()=>{
   assert.equal(a.lines().filter(line=>line.expired).length,3);
   assert.ok(a.chat.snapshot().length<480000);
 });
+
+const unpack=bytes=>JSON.parse(new TextDecoder().decode(bytes));
+const pack=frame=>new TextEncoder().encode(JSON.stringify(frame));
+
+test("lost inline part or metadata and lost receipt recover without duplicates",async t=>{
+  let now=0;
+  t.mock.method(performance,"now",()=>now);
+  for(const loseMeta of [false,true]){
+    const a=create(), b=create();
+    a.chat.action(peer,"file",file(8100));
+    const [meta,first,,last]=a.frames.splice(0);
+    if(!loseMeta) for(const frame of [meta,first,last]) b.chat.receive(frame);
+    now+=4000;
+    assert.equal(await a.chat.pump(),true);
+    b.chat.receive(a.frames.shift());
+    const nack=b.frames.shift();
+    const missing=loseMeta?[0,1,2]:[1];
+    assert.deepEqual(JSON.parse(unpack(nack).b).m,missing);
+    a.chat.receive(nack);
+    a.chat.receive(nack);
+    assert.deepEqual(a.frames.map(f=>JSON.parse(unpack(f).b).i),missing);
+    for(const frame of a.frames.splice(0)) b.chat.receive(frame);
+    assert.equal(b.lines()[0].data,JSON.parse(file(8100)).data);
+    assert.equal(unpack(b.frames.shift()).t,5);
+    now+=6000;
+    await a.chat.pump();
+    b.chat.receive(a.frames.shift());
+    a.chat.receive(b.frames.shift());
+    assert.equal(b.lines().length,1);
+    assert.equal(a.lines()[0].delivered,true);
+    a.chat.receive(nack);
+    assert.equal(a.frames.length,0);
+    assert.equal(a.chat.active(),false);
+  }
+});
+
+test("only bounded requests during three outstanding probes may resend bytes",async t=>{
+  let now=0;
+  t.mock.method(performance,"now",()=>now);
+  const a=create();
+  a.chat.action(peer,"file",file(4001));
+  const tid=a.lines()[0].i;
+  a.frames.length=0;
+  const ask=(m,id=tid)=>a.chat.receive(pack({t:11,b:JSON.stringify({tid:id,m})}));
+  ask(null);
+  assert.equal(a.frames.length,0);
+  for(now of [4000,10000,20000]){
+    assert.equal(await a.chat.pump(),true);
+    assert.equal(unpack(a.frames.shift()).t,10);
+    ask(null,"other");
+    for(const m of [[-1],[2],[1,1],[],[0.5],["1"],{}]) ask(m);
+    assert.equal(a.frames.length,0);
+    ask(null);
+    ask(null);
+    assert.equal(a.frames.splice(0).length,2);
+  }
+  now=36000;
+  assert.equal(await a.chat.pump(),false);
+  ask(null);
+  assert.equal(a.frames.length,0);
+  assert.equal(a.chat.active(),false);
+});

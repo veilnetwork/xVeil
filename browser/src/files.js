@@ -32,11 +32,66 @@ export function outgoing(body, tid, s, write) {
   return {i:tid,s,b:name,data:btoa(data),mine:true,delivered:false};
 }
 
+// A probe does not resend a payload. Only the same accepted conversation
+// may request missing pieces, once per outstanding probe, while bytes exist.
+export function fileProbes(lines,write,notify,clock=()=>performance.now()){
+  const pending=new Map();
+  function prune(){
+    for(const [id,{line}] of pending){
+      if(line.delivered || !line.data || !lines.includes(line)) pending.delete(id);
+    }
+  }
+  return {
+    track(line){
+      prune();
+      pending.set(line.i,{line,due:clock()+4000,attempts:0,waiting:false});
+    },
+    active(){prune();return pending.size>0;},
+    pump(){
+      prune();
+      const now=clock();
+      for(const [tid,state] of pending){
+        if(now<state.due) continue;
+        if(state.attempts===3){
+          pending.delete(tid);
+          notify("chat:unconfirmed");
+          continue;
+        }
+        const {b:name,data,s}=state.line;
+        const size=atob(data).length;
+        state.due=now+[6000,10000,16000][state.attempts++];
+        state.waiting=write({t:10,b:JSON.stringify({tid,name,s,size,count:Math.ceil(size/chunk)})});
+        if(state.waiting) return true;
+      }
+      return false;
+    },
+    nack(body){
+      prune();
+      let request;
+      try {request=JSON.parse(body);} catch {return;}
+      const tid=request?.tid;
+      const state=pending.get(tid);
+      if(!state?.waiting) return;
+      const raw=atob(state.line.data);
+      const total=Math.ceil(raw.length/chunk);
+      const missing=request.m??Array.from({length:total},(_,i)=>i);
+      if(!Array.isArray(missing) || !missing.length || missing.length>total ||
+          new Set(missing).size!==missing.length ||
+          missing.some(i=>!Number.isInteger(i) || i<0 || i>=total)) return;
+      state.waiting=false;
+      for(const i of missing){
+        const d=btoa(raw.slice(i*chunk,(i+1)*chunk));
+        if(!write({t:4,b:JSON.stringify({tid,i,total,d})})) break;
+      }
+    },
+  };
+}
+
 // Incomplete files stay in memory only. Never allocate based on the peer's
 // declared size without checking the count and the length of every part.
 export function receiver() {
   const transfers = new Map();
-  return (m, seen, acknowledge) => {
+  return (m, seen, acknowledge, requestMissing) => {
     let part;
     try { part = JSON.parse(m.b); } catch { return; }
     const tid = part?.tid;
@@ -44,15 +99,23 @@ export function receiver() {
     const now = performance.now();
     for (const [id, file] of transfers)
       if (now-file.started > 120000) transfers.delete(id);
-    if (m.t === 3) {
+    if (m.t === 10 && seen.has(tid)) return acknowledge(tid);
+    if (m.t === 3 || (m.t === 10 && !transfers.has(tid))) {
       const {size,count,name} = part;
       if (!validSize(size) || count !== Math.ceil(size/chunk) || part.cid != null) return;
       if (seen.has(tid)) return acknowledge(tid);
       if (transfers.size < 2 && !transfers.has(tid))
         transfers.set(tid,{size,count,name:filename(name),started:now,parts:new Map()});
-      return;
+      if(m.t===3) return;
     }
     const file = transfers.get(tid);
+    if(m.t===10){
+      if(!file || (file.lastQuery!==undefined && now-file.lastQuery<3000)) return;
+      file.lastQuery=now;
+      const missing=Array.from({length:file.count},(_,i)=>i).filter(i=>!file.parts.has(i));
+      requestMissing({t:11,b:JSON.stringify({tid,m:missing})});
+      return;
+    }
     const {i,total,d} = part;
     if (!file || total !== file.count || !Number.isInteger(i) || i<0 || i>=total ||
         file.parts.has(i) || typeof d !== "string" || d.length > 5336) return;

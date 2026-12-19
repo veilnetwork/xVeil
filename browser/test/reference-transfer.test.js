@@ -95,8 +95,7 @@ test("a corrupted piece is refused at once, and only a retry with good bytes com
   const r = rig(true);
   r.transfer.receive({ t: 14, v: 2, b: JSON.stringify(M) });
   r.transfer.action("fetch", M.mid);
-  // The ack (t=5) is written first, so take the first PIECE request.
-  r.step();
+  // Intercept the first window before any part reaches the receiver.
   const first = r.written.splice(0).find((f) => f.t === 15);
   assert.ok(first, "a piece request must have been written");
   const answers = holder()(first);
@@ -106,6 +105,10 @@ test("a corrupted piece is refused at once, and only a retry with good bytes com
   raw[0] ^= 0xff;
   bad.d = btoa(String.fromCharCode(...raw));
   r.transfer.receive({ t: 16, v: 2, b: JSON.stringify(bad) });
+  for (const answer of answers.slice(1)) r.transfer.receive(answer);
+  // Finish all windows of this piece, without pumping the retry yet.
+  while (r.written.length) r.step();
+  assert.equal(r.transfer.active(), true);
   // The piece hash must reject it immediately: nothing staged yet. A later retry with
   // the holder's real bytes may then complete - that is recovery, not acceptance of the
   // corrupted ones, and the final assembly is byte-exact below.
@@ -138,4 +141,26 @@ test("inside an opened scope the pieces assemble to the exact bytes", async () =
   const line = r.lines[0];
   assert.ok(line.slot, "the assembled bytes must be staged under a slot on the line");
   assert.deepEqual(new Uint8Array(r.staged.get(line.slot)), PAYLOAD);
+});
+
+test("a missing chunk is retried in a bounded window without re-requesting stored chunks", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const r = rig(true);
+  r.transfer.receive({ t: 14, v: 2, b: JSON.stringify(M) });
+  r.transfer.action("fetch", M.mid);
+  const take = () => holder()(r.written.splice(0).find(f => f.t === 15));
+  const first = take();
+  assert.equal(first.length, 16);
+  const lost = first.splice(3, 1)[0];
+  for (const f of first) r.transfer.receive(f);
+  now = 4000;
+  await r.transfer.pump();
+  const next = take();
+  assert.deepEqual(next.map(f => JSON.parse(f.b).c), [3, ...Array.from({ length: 15 }, (_, i) => 16+i)]);
+  r.transfer.receive(lost);
+  for (const f of next) r.transfer.receive(f);
+  for (let i = 0; i < 8 && r.transfer.active(); i++) r.step();
+  assert.equal(r.transfer.active(), false);
+  assert.deepEqual(r.staged.get(r.lines[0].slot), PAYLOAD);
 });

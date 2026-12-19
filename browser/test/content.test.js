@@ -63,12 +63,12 @@ test("no unsolicited download, corrupt piece is retried and all bytes verified",
   assert.equal(b.files.size, 0);
   assert.ok(b.chat.action(peer, "fetch", id));
   b.frames.shift();
-  for (let cycle = 0; cycle < 3; cycle++) {
+  for (let cycle = 0; cycle < 9; cycle++) {
     const request = b.frames.shift();
     assert.equal(request.t, 15);
     a.rx(request);
     while (a.chat.active()) await a.chat.pump();
-    assert.ok(a.frames.length > 0);
+    assert.equal(a.frames.length, cycle === 8 ? 2 : 16);
     if (!cycle) {
       const f = a.frames[0],
         x = JSON.parse(f.b);
@@ -76,7 +76,7 @@ test("no unsolicited download, corrupt piece is retried and all bytes verified",
       f.b = JSON.stringify(x);
     }
     for (const f of a.frames.splice(0).reverse()) b.rx(f);
-    if (!cycle) {
+    if (cycle === 3) {
       assert.equal(b.files.size, 0);
       await b.chat.pump();
     }

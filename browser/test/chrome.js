@@ -52,6 +52,37 @@ try {
     }[path.split(".").pop()];
     try {
       let file = readFileSync(path === "/journal-test.js" ? "src/journal.js" : "build/web" + path);
+      if (path === "/protocol/veil.js" && process.env.PAIR_TARGET && process.env.XVEIL_TEST_FILE_LOSS) {
+        // Discard one part before encryption and one receipt after decryption.
+        // Leave the transport sequence and the production client untouched.
+        file += `
+          const sendFrame=Probe.prototype.send_direct, readFrame=Probe.prototype.take_direct;
+          let lostPart=false, lostReceipt=false, tid;
+          const decodeFrame=data=>JSON.parse(new TextDecoder().decode(data));
+          Probe.prototype.send_direct=function(target,data,now){
+            const frame=decodeFrame(data);
+            if(frame.t===3 && !tid) tid=JSON.parse(frame.b).tid;
+            if(frame.t===4 && !lostPart && JSON.parse(frame.b).tid===tid && JSON.parse(frame.b).i===2){
+              lostPart=true;
+              console.log("QA dropped file part");
+              return [];
+            }
+            return sendFrame.call(this,target,data,now);
+          };
+          Probe.prototype.take_direct=function(now){
+            let data=readFrame.call(this,now);
+            if(data && tid && !lostReceipt){
+              const frame=decodeFrame(data);
+              if(frame.t===5 && frame.i===tid){
+                lostReceipt=true;
+                console.log("QA dropped file receipt");
+                data=readFrame.call(this,now);
+              }
+            }
+            return data;
+          };
+        `;
+      }
       if (path === "/profile-worker.js" && process.env.VEIL_ADVERT) {
         const advert = JSON.parse(process.env.VEIL_ADVERT);
         // Only substitute network endpoints. The worker verifies real
@@ -173,6 +204,8 @@ try {
   const host = "127.0.0.1:" + server.address().port;
   site.listen(0, "127.0.0.1");
   await once(site, "listening");
+  const losses=new Set();
+  page.on("console",msg=>{if(msg.text().startsWith("QA dropped file ")) losses.add(msg.text());});
   await page.goto("http://127.0.0.1:" + site.address().port + "/index.html");
   await page.waitForSelector("flutter-view", {
     state: "attached",
@@ -506,6 +539,10 @@ try {
       return lines.some(m=>m.mine && m.delivered && m.b==="browser.bin") &&
         lines.some(m=>!m.mine && m.b==="native.bin" && m.data===data);
     },sample,{timeout:30000});
+    if(process.env.XVEIL_TEST_FILE_LOSS){
+      assert.deepEqual([...losses],["QA dropped file part","QA dropped file receipt"]);
+      console.log("Recovered dropped file part and receipt");
+    }
     console.log("File bytes and delivery receipts matched");
     const large=Buffer.from(Array.from({length:280017},(_,i)=>i%251));
     const findOffer = async ready => (await page.waitForFunction(ready=>{

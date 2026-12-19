@@ -130,8 +130,15 @@ export function content(lines, history, write, append, show, notify, admit, grou
   function request() {
     const { m, parts, p } = download;
     const mask = new Uint8Array(Math.ceil(count(m, p) / 8));
-    for (let i = 0; i < count(m, p); i++)
-      if (!parts.has(i)) mask[i >> 3] |= 1 << (i & 7);
+    // A whole piece can exhaust the socket queue while the journal commits.
+    // Ask for a bounded window even if the peer can serve the entire file.
+    const outstanding = new Set();
+    for (let i = 0; i < count(m, p) && outstanding.size < 16; i++) {
+      if (parts.has(i)) continue;
+      outstanding.add(i);
+      mask[i >> 3] |= 1 << (i & 7);
+    }
+    download.outstanding = outstanding;
     download.next = performance.now() + 4000;
     return write(packet(15, { cid: m.id, bm: { [p]: encode(mask) } }));
   }
@@ -241,7 +248,7 @@ export function content(lines, history, write, append, show, notify, admit, grou
       !Number.isInteger(r.c) ||
       r.c < 0 ||
       r.c >= r.n ||
-      parts.has(r.c) ||
+      !download.outstanding.has(r.c) ||
       typeof r.d !== "string"
     )
       return false;
@@ -256,8 +263,13 @@ export function content(lines, history, write, append, show, notify, admit, grou
       return false;
     data.set(bytes, offset);
     parts.add(r.c);
+    download.outstanding.delete(r.c);
     download.next = performance.now() + 4000;
-    if (parts.size !== r.n) return false;
+    if (download.outstanding.size) return false;
+    if (parts.size !== r.n) {
+      request();
+      return false;
+    }
     if (
       hash(data.subarray(p * m.ps, (p + 1) * m.ps)) !==
       m.ph.slice(64 * p, 64 * p + 64)

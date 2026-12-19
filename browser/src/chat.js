@@ -4,7 +4,7 @@ import { catalog } from "./media.js";
 import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
 import { groupPullScope, requestGroupContent } from "./group-content.js";
-import { outgoing, receiver } from "./files.js";
+import { outgoing, receiver, fileProbes } from "./files.js";
 // WireEnvelope v1 subset. The caller commits the snapshot before flushing
 // the staged ciphertext (including delivery receipts) or UI events.
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -22,6 +22,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   let pending = request, invitation = offer, accepted = saved.accepted === true;
   const seen = new Set(ids);
   const receiveFile = receiver();
+  const probes=fileProbes(lines,write,notify);
   const snapshot=snapshots(recipient);
   const documents=saved.documents??[];
   let archive=saved.archive;
@@ -326,8 +327,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   return {
     ownsSpace:gid=>accepted && previews.has(gid),
     applyDelta,
-    active:transfer.active,
-    pump:transfer.pump,
+    active:()=>transfer.active() || probes.active(),
+    pump:async()=>probes.pump() || await transfer.pump(),
     catalog:()=>catalog(lines),
     async preview(id) {
       const line=lines.find(l=>(l.slot || l.data) && l.i===id);
@@ -526,6 +527,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         const file = outgoing(body,i,s,write);
         if (!file) return false;
         append(file);
+        probes.track(file);
       } else if (action === "message" && accepted && typeof body === "string" &&
                  body.trim() && !body.trim().startsWith("xveil:space-recommendation:v1:")) {
         if (!write({t:2,b:body.trim(),i,s})) return false;
@@ -578,9 +580,12 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         write({t:5,b:"",i:m.i});
       } else if (accepted && [14,15,16,40].includes(m.t)) {
         return transfer.receive(m);
-      } else if (accepted && (m.t === 3 || m.t === 4)) {
+      } else if (accepted && m.t===11) {
+        probes.nack(m.b);
+        return false;
+      } else if (accepted && (m.t === 3 || m.t === 4 || m.t === 10)) {
         const ack = i => { write({t:5,b:"",i}); };
-        const file = receiveFile(m,seen,ack);
+        const file = receiveFile(m,seen,ack,write);
         if (!file || seen.has(file.i) || lines.some(l=>l.i===file.i)) return false;
         changed = true;
         seen.add(file.i);
