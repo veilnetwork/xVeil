@@ -13,21 +13,56 @@ export function endpoint(line) {
   return match && "wss://" + match[1] + "/ws";
 }
 
-export async function nodeVerifier(pin) {
-  if (!/^[0-9a-f]{64}$/.test(pin)) throw Error("Invalid VEIL_WSS_NODE_ID");
-  const { initSync, Probe } = await import("../web/protocol/veil.js");
-  initSync({module: readFileSync(new URL("../web/protocol/veil_bg.wasm", import.meta.url))});
-  return url => probe(url, () => new Probe(pin));
+let wasm;
+function protocol() {
+  return wasm ??= import("../web/protocol/veil.js").then(api => {
+    api.initSync({module: readFileSync(new URL("../web/protocol/veil_bg.wasm", import.meta.url))});
+    return api;
+  });
 }
 
-export function probe(url, session) {
+export async function nodeVerifier(pin) {
+  if (!/^[0-9a-f]{64}$/.test(pin)) throw Error("Invalid VEIL_WSS_NODE_ID");
+  const { Probe } = await protocol();
+  return url => checkSocket(url, () => new Probe(pin));
+}
+
+// An HTTP upgrade can succeed while the tunnel drops all binary frames.
+// Without a configured pin, require at least a non-echo Veil HELLO.
+export async function probe(url) {
+  const { hello, check_hello_reply } = await protocol();
+  return checkSocket(url, () => {
+    const request = hello();
+    const buffer = Buffer.alloc(65536 + 24);
+    let used = 0, confirmed = false;
+    return {
+      start: () => request,
+      receive(chunk) {
+        if (!chunk.length || chunk.length > buffer.length - used) throw Error("HELLO size");
+        buffer.set(chunk, used);
+        used += chunk.length;
+        const status = check_hello_reply(buffer.subarray(0, used), request);
+        if (status < 0) throw Error("invalid HELLO");
+        confirmed = status === 1;
+        return [];
+      },
+      confirmed: () => confirmed,
+      free() {},
+    };
+  });
+}
+
+function checkSocket(url, session) {
   return new Promise((resolve) => {
     const ws = new WebSocket(url, {
       handshakeTimeout: 8000,
       maxPayload: 65536,
     });
-    let peer, deadline;
-    function finish(ok) {
+    let peer, deadline, finished = false, received = false;
+    function finish(ok, reason) {
+      if (finished) return;
+      finished = true;
+      if (!ok) console.warn("Tunnel probe failed", reason);
       clearTimeout(deadline);
       peer?.free();
       peer = undefined;
@@ -36,30 +71,29 @@ export function probe(url, session) {
     }
     ws.on("error", (err) => {
       const status = /^Unexpected server response: (\d{3})$/.exec(err.message);
-      console.warn("Tunnel probe failed", err.code || status?.[1] || "upgrade");
-      finish(false);
+      finish(false, err.code || status?.[1] || "socket");
     });
     ws.once("open", () => {
-      if (!session) return finish(true);
       try {
         peer = session();
-        deadline = setTimeout(() => finish(false), 8000);
+        deadline = setTimeout(() => finish(false, received ? "incomplete Veil handshake" : "no Veil reply"), 8000);
         ws.send(peer.start());
       } catch {
-        finish(false);
+        finish(false, "HELLO send");
       }
     });
     ws.on("message", (chunk, binary) => {
-      if (!binary || !peer) return finish(false);
+      if (!binary || !peer) return finish(false, "unexpected frame");
+      received = true;
       try {
         const reply = peer.receive(chunk, BigInt(Math.floor(Date.now()/1000)));
         if (reply.length) ws.send(reply);
         if (peer.confirmed()) finish(true);
       } catch {
-        finish(false);
+        finish(false, "invalid Veil reply");
       }
     });
-    ws.once("close", () => finish(false));
+    ws.once("close", () => finish(false, "early close"));
   });
 }
 
@@ -162,5 +196,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const file = process.env.VEIL_WSS_ENDPOINT_FILE;
   const pin = process.env.VEIL_WSS_NODE_ID;
   if (file && isAbsolute(file)) rmSync(file, {force:true});
+  if (pin === undefined) await protocol();
   supervise(file, {verify: pin === undefined ? probe : await nodeVerifier(pin)});
 }

@@ -35,7 +35,7 @@ fn frame(kind: u16, payload: &[u8]) -> Result<Vec<u8>, JsError> {
 
 // The WS stream can split a frame or coalesce it with the next flight.
 #[wasm_bindgen]
-pub fn check_hello(bytes: &[u8]) -> i32 {
+pub fn check_hello_reply(bytes: &[u8], request: &[u8]) -> i32 {
     if bytes.len() < HEADER_SIZE {
         return 0;
     }
@@ -48,12 +48,30 @@ pub fn check_hello(bytes: &[u8]) -> i32 {
     let Some(body) = bytes.get(HEADER_SIZE..HEADER_SIZE + h.body_len as usize) else {
         return 0;
     };
-    if HelloPayload::decode(body).is_ok_and(|msg| msg.ovl1_major == u16::from(VERSION)) {
+    // The local HELLO uses a fresh random ID. An echo server or proxy
+    // reflecting the request has not demonstrated a working Veil listener.
+    let Some(sent) = request.get(HEADER_SIZE..).and_then(|b| HelloPayload::decode(b).ok()) else {
+        return -1;
+    };
+    if HelloPayload::decode(body).is_ok_and(|msg| {
+        msg.ovl1_major == u16::from(VERSION) && msg.node_id != sent.node_id
+    }) {
         1
     } else {
         -1
     }
 }
+#[test]
+fn hello_needs_a_full_response_from_another_peer() {
+    let request = greeting([1; 32]).unwrap();
+    let response = greeting([2; 32]).unwrap();
+    assert_eq!(check_hello_reply(&response[..response.len()-1], &request), 0);
+    assert_eq!(check_hello_reply(&response, &request), 1);
+    assert_eq!(check_hello_reply(&request, &request), -1);
+    assert_eq!(check_hello_reply(&greeting([1; 32]).unwrap(), &request), -1);
+    assert_eq!(check_hello_reply(&response, &[]), -1);
+}
+
 mod admission;
 mod contacts;
 mod content_request;

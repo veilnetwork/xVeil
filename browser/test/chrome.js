@@ -148,8 +148,18 @@ try {
   const identities=[];
   const negative = process.env.VEIL_NEGATIVE_TEST;
   const corrupted = [];
+  let tunnelFault;
+  let droppedFrames = 0;
   if (process.env.VEIL_NATIVE_TEST) {
     wss.on("connection", (ws) => {
+      if (tunnelFault) {
+        const mode = tunnelFault;
+        ws.on("message", data => {
+          droppedFrames++;
+          if (mode === "echo") ws.send(data);
+        });
+        return;
+      }
       const upstream = new WebSocket("ws://127.0.0.1:18088/ws");
       upstream.on("error", () => ws.close());
       ws.on("message", (data) => {
@@ -294,6 +304,16 @@ try {
     ([host, id]) => globalThis.checkVeil("testnet", "", "wss://" + host + "/ws", id),
     [host, id],
   );
+  if (process.env.VEIL_CLI_TEST && !negative && pin) {
+    // A real tunnel may upgrade successfully and still drop all frames.
+    tunnelFault = "echo";
+    assert.equal(await probe(""), "offline");
+    tunnelFault = "silent";
+    assert.equal(await probe(pin), "unverified");
+    assert.equal(droppedFrames, 2);
+    tunnelFault = undefined;
+    console.log("Rejected echo and stalled WSS before retrying the native node");
+  }
   if (negative) {
     assert.equal(await probe("0".repeat(64)), "unverified");
     assert.equal(await probe(pin), "unverified");

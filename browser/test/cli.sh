@@ -48,10 +48,11 @@ done
 export VEIL_TEST_PIN="$pin"
 node --input-type=module <<'JS'
 import assert from "node:assert/strict";
-import { nodeVerifier } from "./src/tunnel.js";
+import { nodeVerifier, probe } from "./src/tunnel.js";
 const local = "ws://127.0.0.1:18088/ws";
 const pin = process.env.VEIL_TEST_PIN;
 const wrong = (pin[0] === "0" ? "1" : "0") + pin.slice(1);
+assert.equal(await probe(local), true);
 assert.equal(await (await nodeVerifier(wrong))(local), false);
 assert.equal(await (await nodeVerifier(pin))(local), true);
 console.log("Tunnel verifier rejected the wrong ID and confirmed the local Veil node");

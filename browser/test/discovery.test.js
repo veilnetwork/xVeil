@@ -21,16 +21,33 @@ test("native Veil event, key separation, tamper, expiration", () => {
   );
   assert.throws(() => label("invalid-"));
 });
-test("a successful WebSocket upgrade cannot pass the pinned seed check", async t => {
+test("a WebSocket echo cannot pass either tunnel check", async t => {
   const server = new WebSocketServer({host:"127.0.0.1", port:0});
   t.after(() => server.close());
   await once(server, "listening");
   server.on("connection", ws => ws.once("message", data => ws.send(data)));
   const url = "ws://127.0.0.1:" + server.address().port + "/ws";
   await assert.rejects(nodeVerifier(""), /VEIL_WSS_NODE_ID/);
-  assert.equal(await probe(url), true);
+  assert.equal(await probe(url), false);
   const verify = await nodeVerifier("1".repeat(64));
   assert.equal(await verify(url), false);
+});
+test("unconfigured seed check requires a complete binary Veil response", async t => {
+  const server = new WebSocketServer({host:"127.0.0.1", port:0});
+  t.after(() => server.close());
+  await once(server, "listening");
+  const url = "ws://127.0.0.1:" + server.address().port + "/ws";
+  for (const mode of ["closed","short","invalid","fragmented"]) {
+    server.once("connection", ws => ws.once("message", request => {
+      if (mode==="closed") return ws.close();
+      request[26] ^= 1;
+      if (mode==="invalid") request[0] ^= 1;
+      ws.send(request.subarray(0,17));
+      if (mode==="short") return ws.close();
+      ws.send(request.subarray(17));
+    }));
+    assert.equal(await probe(url), mode==="fragmented",mode);
+  }
 });
 test("extract only Quick Tunnel host", () => {
   assert.equal(

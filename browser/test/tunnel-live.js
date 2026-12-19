@@ -117,20 +117,30 @@ async function chromeProbe(url) {
   try {
     const result = await page.evaluate(async ([url, pin, ticket]) => {
       const Socket = globalThis.WebSocket;
+      const start = performance.now();
+      const elapsed = () => Math.round(performance.now()-start);
+      const stats = {opened:null, sent:0, received:0};
       globalThis.WebSocket = class extends Socket {
         constructor(address) {
           if (address !== url) throw Error("unexpected socket");
           super(address, ticket);
+          this.addEventListener("open", () => {stats.opened=elapsed();});
+          this.addEventListener("message", () => {stats.received++;});
+        }
+        send(data) {
+          stats.sent++;
+          return super.send(data);
         }
       };
       try {
-        return await globalThis.checkVeil("testnet", "", url, pin);
+        const result = await globalThis.checkVeil("testnet", "", url, pin);
+        return {result,...stats,ms:elapsed()};
       } finally {
         globalThis.WebSocket = Socket;
       }
     }, [url, pin, ticket]);
-    console.log("Native probe", {admitted: !ticket, result});
-    return result === "verified" && !ticket;
+    console.log("Native probe", {admitted: !ticket, ...result});
+    return result.result === "verified" && !ticket;
   } finally {
     ticket = undefined;
   }
@@ -140,6 +150,8 @@ const stop = supervise(file, {
     child = spawn(cmd, args, { ...opts, env: { ...process.env, HOME: tmp } });
     child.stderr.on("data", chunk => {
       // Avoid recording the temporary public hostname or tunnel credentials.
+      const category = chunk.toString().match(/timeout|deadline exceeded|connection reset|stream error|no such host|failed to dial|context canceled|connection refused|connection terminated|EOF/i);
+      if (category) console.warn("Tunnel diagnostic", category[0]);
       for (const match of chunk.toString().matchAll(/protocol=(quic|http2)\b/g))
         console.log("Tunnel transport", match[1]);
     });

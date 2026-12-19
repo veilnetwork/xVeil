@@ -25,7 +25,7 @@ async function open(url, pin, session) {
     await module.default();
     return module;
   });
-  const { hello, check_hello, Probe } = await protocol;
+  const { hello, check_hello_reply, Probe } = await protocol;
   if (session?.signal.aborted || session?.active) return false;
   const probe = session?.credential
     ? session.credential.session(pin, BigInt(Math.floor(Date.now()/1000)))
@@ -982,7 +982,7 @@ async function open(url, pin, session) {
       buffer.set(new Uint8Array(data), used);
       used += data.byteLength;
       if (used < 24) return;
-      const result = check_hello(buffer.subarray(0, used));
+      const result = check_hello_reply(buffer.subarray(0, used), request);
       if (result !== 0) finish(result === 1);
     });
     ws.onerror = ws.onclose = () => finish(false);
