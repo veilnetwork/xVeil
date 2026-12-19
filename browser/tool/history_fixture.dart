@@ -7,6 +7,8 @@ import '../../lib/domain/data_transfer.dart';
 import '../../lib/domain/device_sync.dart';
 
 Future<void> main(List<String> args) async {
+  final long = args.contains('long');
+  args = args.where((arg) => arg != 'long').toList();
   final bytes = BytesBuilder();
   final writer = await DataTransferWriter.open(
     sink: (chunk) async => bytes.add(chunk),
@@ -50,14 +52,14 @@ Future<void> main(List<String> args) async {
       ),
     );
   }
-  if (args.contains('long')) {
+  if (long) {
     for (var n = 2; n <= 205; n++) {
       final event = DeviceSyncEvent(
         kind: DeviceSyncKind.msgMirror,
         key: 'older-$n',
         tsMs: n,
         payload: {
-          'peer': 'b' * 64,
+          'peer': args.length == 2 ? args.last : 'b' * 64,
           'dir': 'outgoing',
           'body': '$n ${'я' * 350}',
         },

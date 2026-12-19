@@ -1,3 +1,4 @@
+import { chatArchive } from "./chat-archive.js";
 import { sharedNotes } from "./notes.js";
 import { controlLimit, extendChannel, groupFrames, snapshots, spaceRoot, readChannel, channelAccess, signedChannels } from "./spaces.js";
 import { catalog } from "./media.js";
@@ -25,8 +26,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   const probes=fileProbes(lines,write,notify);
   const snapshot=snapshots(recipient);
   const documents=saved.documents??[];
-  let archive=saved.archive;
-  function showArchive(){notify("chat:archive:"+JSON.stringify(archive??[]));}
+  const archive = chatArchive(saved, history, notify);
   const canWriteChannel=signer?.canWriteChannel ?? signer?.canWrite;
   const localKey=signer?.pk && btoa(String.fromCharCode(...signer.pk));
   const localRow=row=>row?.author===recipient && (!localKey || row.apk===localKey);
@@ -492,7 +492,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         (!l.manifest || l.slot) && !l.expired && uuid.test(l.i));
     },
     snapshot() {
-      return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen], ...(archive?.length?{archive}:{}), ...(documents.length?{documents}:{}), ...(roots.length?{roots}:{})});
+      return JSON.stringify({pending, invitation, accepted, lines, seen:[...seen], ...archive.snapshot(), ...(documents.length?{documents}:{}), ...(roots.length?{roots}:{})});
     },
     // Ask a holder for the bytes behind a reference attachment. The scope is opened by
     // requestGroupContent BEFORE the frame leaves, so the answer is admissible on
@@ -548,7 +548,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       }
       notify("chat:"+(accepted ? "ready" : invitation ? "invite" : pending ? "waiting" : "available"));
       if (lines.length) show();
-      if (accepted && archive?.length) showArchive();
+      if (accepted) await archive.present();
       if (accepted) showRoots();
       if(accepted) await notes.present();
     },
@@ -720,18 +720,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if (target !== peer) return false;
       const i = crypto.randomUUID();
       const s = Date.now();
-      if (action === "archive" && accepted) {
-        if(typeof body!=="string" || encoder.encode(body).length>60000) return false;
-        let rows;
-        try { rows=JSON.parse(body); } catch { return false; }
-        if(!Array.isArray(rows) || rows.length>100 || rows.some(r=>
-          typeof r?.b!=="string" || typeof r.mine!=="boolean" ||
-          !Number.isSafeInteger(r.s))) return false;
-        // An offline copy must never generate receipts or advance live state.
-        archive=rows.map(({s,mine,b})=>({s,mine,b}));
-        showArchive();
-        return true;
-      }
+      if (action === "archive" && accepted) return archive.replace(body);
       if (action === "rtc") {
         return accepted && !!parseRtc(body) && write({t:rtcKind,v:2,b:body});
       }

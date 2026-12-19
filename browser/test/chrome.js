@@ -299,16 +299,25 @@ try {
       const attempts=await Promise.allSettled(pair.map((j,i)=>j.commit(String(n+i))));
       results.push(attempts.map(a=>a.status).sort());
     }
-    const independent={...fake,history_slot:()=>"other"};
+    const independent={...fake,history_slot:()=>"other",file_record:(_,bytes)=>bytes};
+    const original=await journal(handles[1],independent,()=>0,fake,"other");
+    original.stageFile("old",new Uint8Array([17]));
+    await original.commit("{}");
     const other=await journal(handles[0],independent,()=>0,fake,"other");
     const stale=await journal(handles[0],fake,()=>0,fake,"peer");
     const winner=await journal(handles[1],fake,()=>0,fake,"peer");
+    other.stageFile("old",null);
+    other.stageFile("new",new Uint8Array([21]));
     await winner.commit("88");
     const conflict=await Promise.allSettled([commitAll(handles[0],[other.prepare("77"),stale.prepare("55")])]);
     if(conflict[0].status!=="rejected") throw Error("expected multi-writer conflict");
     const recovered=await journal(handles[0],independent,()=>0,fake,"other");
     if(Object.keys(recovered.saved).length || typeof recovered.saved!=="object") throw Error("partial group commit");
+    if((await recovered.readFile("old"))?.[0]!==17 || await recovered.readFile("new"))
+      throw Error("archive parts changed on transaction abort");
     await commitAll(handles[1],[other.prepare("77"),winner.prepare("66")]);
+    if(await recovered.readFile("old") || (await recovered.readFile("new"))?.[0]!==21)
+      throw Error("archive parts did not switch atomically");
     if((await journal(handles[0],independent,()=>0,fake,"other")).saved!==77 ||
        (await journal(handles[0],fake,()=>0,fake,"peer")).saved!==66) throw Error("incomplete group commit");
     const first="1".repeat(64), second="2".repeat(64);
@@ -1276,7 +1285,7 @@ try {
     },[host,pin,"visitor-password"]);
     async function expectEvent(client,event) {
       try { await client.waitForFunction(e=>globalThis.events.includes(e),event,{timeout:10000}); }
-      catch {throw Error("Expected "+event+"; got "+await client.evaluate(()=>globalThis.events.map(s=>s.slice(0,20))));}
+      catch {throw Error("Expected "+event.slice(0,40)+"; got "+await client.evaluate(()=>globalThis.events.map(s=>s.slice(0,20))));}
     }
     await expectEvent(visitor,"published");
     for (const [client,other] of [[visitor,target],[sibling,visitorId]]) {
@@ -1563,7 +1572,7 @@ try {
     console.log("PASS signed personal note creation, edit, stale write refusal and reopen");
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
     await expectEvent(sibling,"chat:ready");
-    const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId],
+    const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId,"long"],
       {cwd:new URL("../",import.meta.url),encoding:"utf8"}),"base64");
     const picker=sibling.waitForEvent("filechooser");
     const imported=sibling.evaluate(async ([id,peer])=>{
@@ -1573,10 +1582,19 @@ try {
     },[target,visitorId]);
     await (await picker).setFiles({name:"history.xv",mimeType:"application/octet-stream",buffer:archive});
     const rows=await imported;
-    assert.deepEqual(JSON.parse(rows),[{b:"visible",s:1,mine:false}]);
+    assert.equal(JSON.parse(rows).length,205);
+    assert.deepEqual(JSON.parse(rows)[0],{b:"visible",s:1,mine:false});
     await expectEvent(sibling,"chat:archive:"+rows);
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
     await sibling.waitForFunction(e=>globalThis.events.filter(v=>v===e).length===2,"chat:archive:"+rows);
+    await sibling.reload();
+    await sibling.waitForSelector("flutter-view",{state:"attached"});
+    await loginSibling();
+    await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
+    await expectEvent(sibling,"chat:ready");
+    await sibling.waitForFunction(e=>globalThis.events.includes(e),"chat:archive:"+rows);
+    await sibling.evaluate(t=>globalThis.sendVeil(t,"archive","[]"),visitorId);
+    await expectEvent(sibling,"chat:archive:[]");
     assert.ok(!await visitor.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:archive:"))));
     console.log("Linked browser reopened private archive alongside live messages");
     // Suspend the visitor's periodic refresh. Sending must still check

@@ -118,7 +118,7 @@ class _ConnectionState extends State<Connection> {
   final cloud = <Map<String, dynamic>>[];
   final mirrors = <String, List<dynamic>>{};
   List<HistoryRow> archived = const [];
-  List<HistoryRow>? fullHistory;
+  bool archiveDamaged = false;
   bool importing = false;
   int conversationGeneration = 0;
   final documentDialogs = EditorDialogs();
@@ -131,7 +131,7 @@ class _ConnectionState extends State<Connection> {
     conversationGeneration++;
     communityOwner = null;
     archived = const [];
-    fullHistory = null;
+    archiveDamaged = false;
     chat = null;
     documents.clear();
     documentDialogs.reconcile(documents);
@@ -635,7 +635,7 @@ class _ConnectionState extends State<Connection> {
             mainAxisSize: MainAxisSize.min,
             children: [
               const Text(
-                'Экспортируйте архив этой личности без ключей на основном устройстве. Подойдёт зашифрованный файл до 32 МиБ. Можно прочитать все текстовые сообщения этого чата. Последние 100 сообщений в пределах 60 КБ заменят предыдущую архивную копию. Текущая переписка сохранится.',
+                'Экспортируйте архив этой личности без ключей на основном устройстве. Подойдёт зашифрованный файл до 32 МиБ. Можно прочитать все текстовые сообщения этого чата. Зашифрованная копия в браузере заменит предыдущую копию этого чата. Текущая переписка сохранится.',
               ),
               TextField(
                 obscureText: true,
@@ -694,10 +694,7 @@ class _ConnectionState extends State<Connection> {
       );
       return;
     }
-    final rows = (jsonDecode(result) as List).cast<HistoryRow>();
-    final recent = recentHistory(rows);
-    setState(() => fullHistory = recent.length < rows.length ? rows : null);
-    sendVeil(peer.toJS, 'archive'.toJS, jsonEncode(recent).toJS);
+    sendVeil(peer.toJS, 'archive'.toJS, result.toJS);
   }
 
   Future<void> upload(String? parent, Map<String, dynamic>? replace) async {
@@ -981,7 +978,11 @@ class _ConnectionState extends State<Connection> {
           if (event.startsWith('sent:')) {
             unconfirmed = false;
             if (draft.text.trim() == event.substring(5)) draft.clear();
+          } else if (event == 'archiveDamaged') {
+            archived = const [];
+            archiveDamaged = true;
           } else if (event.startsWith('archive:')) {
+            archiveDamaged = false;
             if (chat != 'ready') return;
             archived = (jsonDecode(event.substring(8)) as List)
                 .cast<HistoryRow>();
@@ -1591,16 +1592,30 @@ class _ConnectionState extends State<Connection> {
                             ),
                         ],
                       ),
-                      if (linked &&
-                          (fullHistory != null || archived.isNotEmpty))
+                      if (linked && archiveDamaged)
+                        ListTile(
+                          title: const Text(
+                            'Не удалось прочитать архивную копию. Откройте исходный файл ещё раз.',
+                          ),
+                          trailing: IconButton(
+                            tooltip: 'Убрать архивную копию из чата',
+                            icon: const Icon(Icons.delete_outline),
+                            onPressed: () => sendVeil(
+                              selected!.toJS,
+                              'archive'.toJS,
+                              '[]'.toJS,
+                            ),
+                          ),
+                        ),
+                      if (linked && archived.isNotEmpty)
                         HistoryView(
-                          key: ObjectKey(fullHistory ?? archived),
-                          rows: fullHistory ?? archived,
-                          temporary: fullHistory != null,
-                          remove: () {
-                            setState(() => fullHistory = null);
-                            sendVeil(selected!.toJS, 'archive'.toJS, '[]'.toJS);
-                          },
+                          key: ObjectKey(archived),
+                          rows: archived,
+                          remove: () => sendVeil(
+                            selected!.toJS,
+                            'archive'.toJS,
+                            '[]'.toJS,
+                          ),
                         ),
                       if (!linked || documents.isNotEmpty)
                         ExpansionTile(
