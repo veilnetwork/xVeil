@@ -79,6 +79,11 @@ subprocess.run([os.environ['TEST_CC'], '-shared', '-fPIC', str(source), '-o', st
             args = command['args']
             self.assertEqual(args[:3], ['build', '--release', '--locked'])
             self.assertEqual(args[args.index('-p') + 1], package)
+        cli = commands[2]['args']
+        self.assertIn('--no-default-features', cli)
+        self.assertEqual(set(cli[cli.index('--features') + 1].split(',')), {
+            'tls-boring', 'allow-empty-seeds', 'test-low-difficulty',
+        })
         features = commands[1]['args'][-1].split(',')
         self.assertIn('node-embedded', features)
         self.assertIn('packet-tunnel', features)
