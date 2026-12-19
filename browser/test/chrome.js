@@ -911,7 +911,19 @@ try {
       const mixed=await publicationSpace();
       const sealed=mixed.channels.find(c=>c.name==="Закрытый раздел");
       assert.ok(sealed?.protected && !mixed.write.includes(sealed.id));
-      assert.ok(mixed.messages.some(m=>m.channel===sealed.id && m.body==="Только участникам"));
+      const attachment=mixed.messages.find(m=>m.channel===sealed.id && m.body==="Только участникам").attachment;
+      assert.equal(attachment.channelId,sealed.id);
+      assert.ok(attachment.reference && attachment.channelEpoch>0);
+      const ask=(channelId,epoch)=>page.evaluate(([cid,gid,ch,ep])=>
+        globalThis.fetchVeilReference(cid,gid,ch,ep),[attachment.cid,mixed.gid,channelId,epoch]);
+      assert.equal(await ask(),false);
+      assert.equal(await ask(sealed.id,attachment.channelEpoch+1),false);
+      const fileReady=page.waitForEvent("download",{timeout:35000});
+      assert.equal(await ask(sealed.id,attachment.channelEpoch),true);
+      const file=await fileReady;
+      assert.equal(file.suggestedFilename(),"restricted.bin");
+      assert.deepEqual(readFileSync(await file.path()),Buffer.from(Array.from({length:5119},(_,i)=>i%233)));
+      console.log("PASS protected attachment with native scoped grant");
       console.log("Browser channel administration survived reopening and a native protected message decrypted");
     }else assert.equal((await publicationSpace()).manageChannels,undefined);
     const member=readFileSync(process.env.PAIR_ID+".member","utf8");

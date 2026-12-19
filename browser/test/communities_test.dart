@@ -437,7 +437,13 @@ void main() {
           'protected': true,
           'body': 'для участников',
           'owner': true,
-          'attachment': {'protectedReference': true},
+          'attachment': {
+            'reference': true,
+            'channelId': 'ab' * 32,
+            'channelEpoch': 1,
+            'name': 'private.bin',
+            'cid': 'cd' * 32,
+          },
         },
       ],
       'write': [two],
@@ -491,7 +497,7 @@ void main() {
     expect(find.byIcon(Icons.lock_outline), findsOneWidget);
     await tap('#Секрет');
     expect(find.text('для участников'), findsOneWidget);
-    expect(find.text('Откройте вложение в приложении xVeil'), findsOneWidget);
+    expect(find.text('Запросить private.bin'), findsOneWidget);
     expect(find.byTooltip('Реакция'), findsNothing);
     expect(find.byIcon(Icons.reply), findsNothing);
   });

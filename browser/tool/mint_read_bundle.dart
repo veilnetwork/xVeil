@@ -321,7 +321,11 @@ Future<void> main(List<String> args) async {
       final payload = await encryptSpaceChannelMessagePayload(
         spaceId: gid, channelId: cid, channelEpoch: epoch, author: owner,
         seq: epoch + 1, prevHash: '', policyVersion: 0, createdAtMs: ts,
-        clearText: GroupMessageCleartext(body: 'sealed text $epoch').encode(),
+        clearText: GroupMessageCleartext(
+          body: 'sealed text $epoch',
+          attachment: MediaObject(kind: 'file', name: 'sealed.bin',
+            mimeType: 'application/octet-stream', contentId: refCid, size: 263144),
+        ).encode(),
         channelKey: channelKey,
       );
       GroupMessage row(Uint8List sig) => GroupMessage(

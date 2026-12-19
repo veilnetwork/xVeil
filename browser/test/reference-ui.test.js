@@ -11,7 +11,7 @@ test("the page offers an ask for a reference and a save for inline bytes", () =>
   const dart = read("../lib/communities.dart");
   // A reference carries no bytes, so it must not be offered as a download.
   assert.match(dart, /if \(att\['reference'\] == true\)/);
-  assert.match(dart, /_fetchVeilReference\(\s*cid\.toJS,\s*gid\.toJS,?\s*\)/);
+  assert.match(dart, /_fetchVeilReference\(\s*cid\.toJS,\s*gid\.toJS,\s*\(att\['channelId'\] as String\?\)\?\.toJS,\s*\(att\['channelEpoch'\] as int\?\)\?\.toJS,\s*\)/);
   assert.match(dart, /'Запросить \$name'/);
   // And the inline path still saves directly.
   assert.match(dart, /_saveVeilFile\(name\.toJS, \(att\['data'\] as String\)\.toJS\)/);
@@ -21,10 +21,10 @@ test("the page offers an ask for a reference and a save for inline bytes", () =>
 
 test("the ask reaches the conversation through the ordinary send action", () => {
   const js = read("../src/browser.js");
-  assert.match(js, /globalThis\.fetchVeilReference = async \(cid, gid\)/);
-  assert.match(js, /current\.send\(target, "fetchReference", \{ cid, gid, request \}\)/);
+  assert.match(js, /globalThis\.fetchVeilReference = async \(cid, gid, channelId, epoch\)/);
+  assert.match(js, /current\.send\(target, "fetchReference", \{ cid, gid, channelId, epoch, request \}\)/);
   assert.match(js, /if\(action==="fetchReference"\)/);
-  assert.match(js, /await dialog\.chat\.fetchReference\(body\.cid,body\.gid\)/);
+  assert.match(js, /await dialog\.chat\.fetchReference\(body\.cid,body\.gid,body\.channelId,body\.epoch\)/);
   // The answer must travel as a STRING: the page's handler only forwards strings, and
   // an object notification would be dropped.
   assert.match(js, /session\.notify\("reference:"\+\(sent\?"sent":"refused"\)\+":"\+body\.request\)/);

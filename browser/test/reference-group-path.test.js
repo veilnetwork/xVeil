@@ -158,3 +158,56 @@ test("a verified reference row makes the group gate decide, and the ask opens th
   assert.equal(await chat.fetchReference(M.id,second.m.gid),true);
   assert.equal(notices.filter(n=>n?.file).length,1);
 });
+
+test("rotation cancels a protected transfer even when the ordinary channel references the same CID", async () => {
+  const m=manifest("sealed.bin",PAYLOAD,"protected",1);
+  const b=mintBundle(m.id,"mixed");
+  const frames=[],views=[];
+  let hold=false,release;
+  const chat=conversation(b.m.owner,(_,x)=>{
+    frames.push(JSON.parse(new TextDecoder().decode(x)));
+    return true;
+  },e=>views.push(e),{accepted:true},{},ME,
+    (id,pk)=>id===b.m.owner && Buffer.from(b.m.gpk,"base64").equals(pk),
+    blob=>new Uint8Array(Buffer.from(blob[0]===9?b.open:b.opened[blob[0]-1],"base64")),{
+      pk:PK,signRequest:bytes=>ed25519.sign(bytes,SK),
+      requestBytes:async(...a)=>{
+        const canonical=content_request(...a);
+        if(hold) await new Promise(resolve=>{release=resolve;});
+        return canonical;
+      },
+    });
+  const ingest=async delta=>{
+    for(const f of groupFrames({m:b.m,g:[],...delta},ME,false,true)) await chat.receive(frame(f));
+    return JSON.parse(views.findLast(e=>e.startsWith("chat:spaces:")).slice(12))[0];
+  };
+  const initial={c:b.c.slice(0,4),g:[...b.g,b.hidden[0]],ke:[b.ke],cke:[b.ownerGrants[0],b.cke[0]]};
+  const first=await ingest(initial);
+  const ch=first.messages[2].attachment.channelId;
+  assert.equal(first.messages[2].attachment.channelEpoch,1);
+  const ask=ep=>chat.fetchReference(m.id,b.m.gid,ch,ep);
+  assert.equal(await ask(undefined),false);
+  assert.equal(await ask(2),false);
+  hold=true;
+  const delayed=ask(1);
+  hold=false;
+  assert.equal(await ask(1),true);
+  const body=JSON.parse(frames.find(f=>f.t===26).b);
+  assert.equal(body.chid,ch);
+  assert.equal(body.cep,1);
+  assert.equal(await chat.fetchReference(m.id,b.m.gid),false);
+  const offer=frame({t:40,v:2,b:JSON.stringify(m)});
+  chat.receive(offer);
+  assert.equal(chat.active(),true);
+  const hidden=await ingest({c:[b.c[4]]});
+  assert.equal(hidden.messages.length,2);
+  release();
+  assert.equal(await delayed,false);
+  assert.equal(chat.active(),false);
+  chat.receive(offer);
+  assert.equal(chat.active(),false);
+  const renewed=await ingest({c:b.c,cke:[b.cke[1],b.ownerGrants[1]],g:[...initial.g,b.hidden[1]]});
+  assert.equal(renewed.messages[2].attachment.channelEpoch,2);
+  assert.equal(await ask(1),false);
+  assert.equal(await ask(2),true);
+});

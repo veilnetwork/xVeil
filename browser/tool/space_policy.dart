@@ -501,8 +501,12 @@ Future<JSString> preview(JSString data, JSFunction open) async {
                   'name': media.name ?? 'attachment.bin',
                   'mime': media.mimeType ?? 'application/octet-stream',
                   'cid': cid,
-                  if (!private) 'reference': true,
-                  if (private) 'protectedReference': true,
+                  'reference': true,
+                  // Native holders check the current grant even for historical rows.
+                  if (private) ...{
+                    'channelId': id,
+                    'channelEpoch': state.protectedChannels[id]!.channelEpoch,
+                  },
                 };
               } else {
                 if (inline.length > 4 * (128 * 1024 ~/ 3) + 4) {

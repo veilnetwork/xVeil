@@ -610,10 +610,16 @@ impl Probe {
         self.signer.verifying_key().as_bytes().to_vec()
     }
 
-    pub fn space_request(&self, gid: &str, cid: &str, nonce: &str, ts: u64) -> Option<String> {
+    pub fn space_request(
+        &self, gid: &str, cid: &str, nonce: &str, ts: u64,
+        channel: Option<String>, epoch: Option<u64>,
+    ) -> Option<String> {
+        if channel.is_some() != epoch.is_some() {
+            return None;
+        }
         let id = self.delegation.as_ref()?.proof.node_id;
         let req = blake3::Hash::from_bytes(id).to_hex();
-        let text = crate::content_request::canonical(gid,cid,&req,nonce,ts,None,None);
+        let text = crate::content_request::canonical(gid,cid,&req,nonce,ts,channel.as_deref(),epoch);
         content_request_shape_ok(&text,&id).then_some(text)
     }
 

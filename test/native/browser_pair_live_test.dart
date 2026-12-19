@@ -1671,6 +1671,16 @@ void main() {
             replyId,
             'Только участникам',
             channelId: hidden,
+            attachment: MediaObject(
+              kind: 'file',
+              name: 'restricted.bin',
+              mimeType: 'application/octet-stream',
+              size: 5119,
+              contentId: await messaging.registerGroupContent(
+                Uint8List.fromList(List.generate(5119, (i) => i % 233)),
+                name: 'restricted.bin',
+              ),
+            ),
           ),
           isTrue,
         );

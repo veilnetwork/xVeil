@@ -13,7 +13,12 @@ external void _saveVeilFile(JSString name, JSString data);
 /// Ask for the bytes behind a reference attachment. Returns whether the ask was sent,
 /// not whether bytes arrived: nothing is claimed about a fetch that has not completed.
 @JS('fetchVeilReference')
-external JSPromise<JSBoolean> _fetchVeilReference(JSString cid, JSString gid);
+external JSPromise<JSBoolean> _fetchVeilReference(
+  JSString cid,
+  JSString gid,
+  JSString? channelId,
+  JSNumber? epoch,
+);
 
 /// Keep the editor tied to the verified audience, channel and original
 /// revision. A temporarily missing transport session does not revoke rights.
@@ -419,6 +424,8 @@ class Communities extends StatelessWidget {
           final sent = (await _fetchVeilReference(
             cid.toJS,
             gid.toJS,
+            (att['channelId'] as String?)?.toJS,
+            (att['channelEpoch'] as int?)?.toJS,
           ).toDart).toDart;
           if (!context.mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(
@@ -514,9 +521,7 @@ class Communities extends StatelessWidget {
                 // without a media path. Only an allow-list of types is offered as
                 // a link: a peer must not be able to name a type the browser would
                 // execute in this origin.
-                if (msg['attachment']?['protectedReference'] == true)
-                  const Text('Откройте вложение в приложении xVeil')
-                else if (msg['attachment'] != null)
+                if (msg['attachment'] != null)
                   Builder(
                     builder: (rowContext) => _attachment(
                       msg['attachment'] as Map,

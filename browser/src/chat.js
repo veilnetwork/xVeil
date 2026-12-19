@@ -353,6 +353,14 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     return canWriteChannel && view?.targets?.includes(peer) &&
       view.targets.every(id=>id===peer || signer.available(id));
   }
+  // The UI can select a verified grant, never supply a new one.
+  function referenceScope(gid,channelId,channelEpoch) {
+    if(typeof gid!=="string" || !/^[0-9a-f]{64}$/.test(gid)) return null;
+    if(channelId==null && channelEpoch==null) return gid;
+    if(typeof channelId!=="string" || !/^[0-9a-f]{64}$/.test(channelId) ||
+       !Number.isSafeInteger(channelEpoch) || channelEpoch<=0) return null;
+    return gid+"/"+channelId+"/"+channelEpoch;
+  }
   function showRoots(){
     if(!roots.length) return;
     refWhere.clear();
@@ -366,10 +374,10 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
           ...(view?.posts??[]).flatMap(post=>(post.comments??[]).map(c=>c.attachment))]){
         if(a?.reference && typeof a.cid==="string") {
           groupRefs.add(a.cid);
-          // Only ordinary Space channels reach this verified view. A chid/cep
-          // scope would instead ask for a protected-channel key generation.
+          const scope=referenceScope(m.gid,a.channelId,a.channelEpoch);
+          if(!scope) continue;
           if(!refWhere.has(a.cid)) refWhere.set(a.cid,new Set());
-          refWhere.get(a.cid).add(m.gid);
+          refWhere.get(a.cid).add(scope);
         }
       }
       return {
@@ -389,8 +397,9 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         missing:canWriteChannel ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
       };
     });
-    for(const [cid,gid] of requestedGroups) {
-      if(!refWhere.get(cid)?.has(gid)) {
+    for(const [cid,scope] of requestedGroups) {
+      if(!refWhere.get(cid)?.has(scope)) {
+        if(transfer.progress()?.id===cid) transfer.cancelScoped();
         pullScope.close(peer,cid);
         requestedGroups.delete(cid);
       }
@@ -476,8 +485,9 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     // requestGroupContent BEFORE the frame leaves, so the answer is admissible on
     // arrival; a refused send rolls the scope back. Nothing here claims to have fetched
     // bytes - it only asks, and the receive gate decides what may be appended.
-    async fetchReference(cid,gid) {
-      if(transfer.progress() || !refWhere.get(cid)?.has(gid) || !accepted || !signer?.signRequest || !signer?.requestBytes || !signer?.pk) return false;
+    async fetchReference(cid,gid,channelId,epoch) {
+      const scope=referenceScope(gid,channelId,epoch);
+      if(!scope || transfer.progress() || !refWhere.get(cid)?.has(scope) || !accepted || !signer?.signRequest || !signer?.requestBytes || !signer?.pk) return false;
       const pk=signer.pk;
       if(!(pk instanceof Uint8Array) || pk.length!==32) return false;
       const requester=recipient;
@@ -490,23 +500,24 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       // bytes and for the body would sign a different ts than the one sent, and the
       // holder verifies the signature over the body it receives.
       const ts=Date.now();
+      const channelEpoch=epoch==null ? undefined : BigInt(epoch);
       let canonical;
       try {
         canonical=await signer.requestBytes(
           gid,cid,requester,nonce,BigInt(ts),
-          undefined,undefined,pk,
+          channelId,channelEpoch,pk,
         );
       } catch { return false; }
-      if(typeof canonical!=="string" || !refWhere.get(cid)?.has(gid) || transfer.progress()) return false;
-      if(pullScope.allowed(peer,cid,performance.now()) && requestedGroups.get(cid)!==gid) return false;
-      requestedGroups.set(cid,gid);
+      if(typeof canonical!=="string" || !accepted || !refWhere.get(cid)?.has(scope) || transfer.progress()) return false;
+      if(pullScope.allowed(peer,cid,performance.now()) && requestedGroups.get(cid)!==scope) return false;
+      requestedGroups.set(cid,scope);
       return requestGroupContent({
         gid,
         cid,
         requester,
         nonce,
         tsMs:BigInt(ts),
-
+        channelId,channelEpoch,
         pubKey:pk,
         // Already produced by the wasm module above; pass it through unchanged rather
         // than assembling it a second time here.

@@ -826,7 +826,7 @@ async function open(url, pin, session) {
                       signRequest:data=>probe.sign_content_request(data,now()),
                       // The canonical bytes come from the same wasm module, so the
                       // conversation never assembles them itself.
-                      requestBytes:(gid,cid,requester,nonce,ts)=>probe.space_request(gid,cid,nonce,ts),
+                      requestBytes:(gid,cid,requester,nonce,ts,ch,ep)=>probe.space_request(gid,cid,nonce,ts,ch,ep),
                       document:()=>probe.channel_document(now())
                     });
                   await history.markRead();
@@ -928,7 +928,7 @@ async function open(url, pin, session) {
                 }
                 if(action==="fetchReference"){
                   // Asking is not receiving: report only whether the ask was sent.
-                  const sent=await dialog.chat.fetchReference(body.cid,body.gid);
+                  const sent=await dialog.chat.fetchReference(body.cid,body.gid,body.channelId,body.epoch);
                   if (sent) await flush(target,dialog);
                   if(!closed) session.notify("reference:"+(sent?"sent":"refused")+":"+body.request);
                   return;
@@ -1064,7 +1064,7 @@ globalThis.publishVeil = () => current?.publish?.();
 // "reference:sent:<request>" / "reference:refused:<request>", which the session already forwards;
 // an object notification would be dropped by the page's string-only handling.
 const pendingReferences = new Map();
-globalThis.fetchVeilReference = async (cid, gid) => {
+globalThis.fetchVeilReference = async (cid, gid, channelId, epoch) => {
   if(typeof gid !== "string" || !/^[0-9a-f]{64}$/.test(gid)) return false;
   const request = crypto.randomUUID();
   if (!current?.send || typeof cid !== "string" || !/^[0-9a-f]{64}$/.test(cid)) return false;
@@ -1081,7 +1081,7 @@ globalThis.fetchVeilReference = async (cid, gid) => {
       resolve(status === "sent");
     });
   });
-  current.send(target, "fetchReference", { cid, gid, request });
+  current.send(target, "fetchReference", { cid, gid, channelId, epoch, request });
   return answer;
 };
 globalThis.stopVeil = () => {
