@@ -388,3 +388,54 @@ test("trusted seeds keep independent rotation floors, priorities and pins", () =
   assert.deepEqual(trustedSeeds([c,b,a],d,pins),[{pin:pin(a),event:c},{pin:pin(b),event:b}]);
   assert.deepEqual(trustedSeeds([a,b],d,pins),[{pin:pin(b),event:b}]);
 });
+
+test("failed WSS upgrade reports only the Cloudflare error code, with bounded reads", async (t) => {
+  const { createServer } = await import("node:http");
+  const server = createServer();
+  const warnings = [];
+  t.mock.method(console, "warn", (...args) => warnings.push(args.join(" ")));
+  let reply;
+  server.on("upgrade", (_, socket) => {
+    socket.on("error", () => socket.destroy());
+    socket.write(
+      "HTTP/1.1 " +
+        reply.status +
+        " Error\r\nConnection: close\r\nContent-Type: text/plain\r\n\r\n",
+    );
+    socket.write(reply.body.slice(0, 8));
+    if (reply.stall) socket.write(reply.body.slice(8));
+    else socket.end(reply.body.slice(8));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => server.close());
+  for (reply of [
+    {
+      status: 530,
+      body: "error code: 1033\nprivate",
+      expected: "530 (Cloudflare 1033)",
+    },
+    {
+      status: 530,
+      body: '<span data-translate="error">Error</span> <span>1016</span> private',
+      expected: "530 (Cloudflare 1016)",
+    },
+    { status: 530, body: "private 1033", expected: "530" },
+    {
+      status: 530,
+      body: "x".repeat(20000) + "error code: 1033",
+      stall: true,
+      expected: "530",
+    },
+    { status: 530, body: "private", stall: true, expected: "530" },
+    { status: 502, body: "error code: 1033", expected: "502" },
+  ]) {
+    assert.equal(
+      await probe("ws://127.0.0.1:" + server.address().port + "/ws"),
+      false,
+    );
+    assert.deepEqual(warnings.splice(0), [
+      "Tunnel probe failed " + reply.expected,
+    ]);
+  }
+});

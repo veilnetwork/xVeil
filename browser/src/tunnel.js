@@ -52,6 +52,40 @@ export async function probe(url) {
   });
 }
 
+// Chrome hides the response body of a refused WebSocket upgrade. The
+// supervisor can extract the provider's 1xxx code without logging the body.
+function rejectedUpgrade(response, finish) {
+  const status = String(response.statusCode);
+  if (status !== "530") {
+    finish(false, status);
+    response.destroy();
+    return;
+  }
+  const limit = 16384;
+  let body = "",
+    done = false;
+  const timer = setTimeout(close, 1000);
+  function close() {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    const code =
+      /\berror code:\s*(1\d{3})\b/i.exec(body)?.[1] ??
+      /data-translate="error">Error<\/span>\s*<span[^>]{0,100}>\s*(1\d{3})\b/i.exec(
+        body,
+      )?.[1];
+    finish(false, code ? status + " (Cloudflare " + code + ")" : status);
+    response.destroy();
+  }
+  response.on("data", (chunk) => {
+    body += chunk.toString("latin1", 0, limit - body.length);
+    if (body.length >= limit) close();
+  });
+  response.once("end", close);
+  response.once("close", close);
+  response.once("error", close);
+}
+
 function checkSocket(url, session) {
   return new Promise((resolve) => {
     const ws = new WebSocket(url, {
@@ -69,6 +103,7 @@ function checkSocket(url, session) {
       resolve(ok);
       if (ws.readyState === WebSocket.OPEN) ws.terminate();
     }
+    ws.once("unexpected-response", (_,response) => rejectedUpgrade(response,finish));
     ws.on("error", (err) => {
       const status = /^Unexpected server response: (\d{3})$/.exec(err.message);
       finish(false, err.code || status?.[1] || "socket");
