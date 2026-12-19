@@ -21,6 +21,17 @@ BootstrapInvite _invite(int seed, {String? transport}) => BootstrapInvite(
 );
 
 void main() {
+  test('browser QR preserves base64 plus and requests manual pairing', () {
+    final link = DeviceLinkInvite.parse(
+      'veil:device?pk=KCgIwsqKsOk8DE5yIdUIl3ri8xDqJwjgo/+iIa961DA=&a=ed25519&nc=',
+    );
+    expect(link.namesTheDevice, isTrue);
+    expect(link.supportsOnlineFreshness, isFalse);
+    expect(link.device.nonce, isEmpty);
+    expect(link.device.publicKey, hasLength(32));
+    expect(link.device.publicKey.sublist(24, 27), [163, 255, 162]);
+  });
+
   test('a device-link invite round-trips its own key', () {
     final src = DeviceLinkInvite(device: _invite(7));
     final back = DeviceLinkInvite.parse(src.toUri());

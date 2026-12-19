@@ -1,3 +1,5 @@
+import jsQR from "jsqr";
+import { PNG } from "pngjs";
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
@@ -194,11 +196,36 @@ try {
     button => button.getBoundingClientRect().bottom < innerHeight - 1,
     await prepare.elementHandle(),
   );
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async value => { window.copiedRequest = value; };
+    const schedule = window.setTimeout;
+    window.setTimeout = (fn, delay, ...args) => {
+      if (delay === 1800000) {
+        window.setTimeout = schedule;
+        window.expirePair = fn;
+      }
+      return schedule(fn, delay, ...args);
+    };
+  });
   await prepare.click();
   await page
     .getByRole("button", { name: "Скопировать код устройства" })
     .waitFor({ state: "attached", timeout: 60000 });
+  const qr = page.getByText("QR-код привязки браузера", {exact: true});
+  await qr.waitFor({state: "attached"});
+  await click("Скопировать код устройства");
+  await page.waitForFunction(() => window.copiedRequest?.startsWith("veil:device?"));
+  const request = await page.evaluate(() => window.copiedRequest);
+  await page.waitForFunction(el => el.getBoundingClientRect().bottom <= innerHeight && el.getBoundingClientRect().height >= 250, await qr.elementHandle());
+  const image = PNG.sync.read(await page.screenshot());
+  assert.equal(jsQR(image.data, image.width, image.height)?.data, request);
+  await page.evaluate(() => window.expirePair());
+  await qr.waitFor({state: "detached"});
+  await page.getByText("Время ожидания истекло. Создайте новый код.", {exact:true}).first().waitFor({state:"attached"});
+  await click("Получить код устройства");
+  await qr.waitFor({state: "attached"});
   await click("Отмена");
+  await qr.waitFor({state: "detached"});
   assert.equal(await page.evaluate(()=>globalThis.finishVeilPairing("","")),"expired");
   console.log("Offline pairing form and temporary key cancellation passed");
   await click("Создать");

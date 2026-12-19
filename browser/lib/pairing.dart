@@ -1,9 +1,10 @@
 import 'dart:js_interop';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 @JS('beginVeilPairing')
-external JSPromise<JSString> _begin(JSString id);
+external JSPromise<JSString> _begin(JSString id, JSFunction onExpired);
 
 @JS('cancelVeilPairing')
 external void _cancel();
@@ -24,6 +25,7 @@ class _PairBrowserState extends State<PairBrowser> {
   final confirm = TextEditingController();
   bool busy = false;
   bool done = false;
+  final invitation = GlobalKey();
   String? code;
   String? status;
 
@@ -34,6 +36,17 @@ class _PairBrowserState extends State<PairBrowser> {
       c.dispose();
     }
     super.dispose();
+  }
+
+  void _expire() {
+    if (!mounted || code == null) return;
+    setState(() {
+      code = null;
+      token.clear();
+      password.clear();
+      confirm.clear();
+      status = 'Время ожидания истекло. Создайте новый код.';
+    });
   }
 
   Future<void> run() async {
@@ -52,13 +65,19 @@ class _PairBrowserState extends State<PairBrowser> {
     try {
       final result =
           (await (code == null
-                      ? _begin(id.text.trim().toJS)
+                      ? _begin(id.text.trim().toJS, _expire.toJS)
                       : _finish(token.text.toJS, password.text.toJS))
                   .toDart)
               .toDart;
       if (!mounted) return;
       if (result.startsWith('veil:device?')) {
         code = result;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final target = invitation.currentContext;
+          if (target != null) {
+            Scrollable.ensureVisible(target, alignment: 0.1);
+          }
+        });
         return;
       }
       done = result == 'linked';
@@ -110,8 +129,21 @@ class _PairBrowserState extends State<PairBrowser> {
           ),
         ),
         if (code case final value?) ...[
-          const Text(
-            'На основном устройстве откройте «Мои устройства» и нажмите «Связать новое устройство». Выберите ручную привязку и вставьте этот код.',
+          Text(
+            'В разделе «Мои устройства» нажмите «Связать новое устройство» и выберите «Сканировать».\nОтсканируйте QR-код или вставьте код браузера в течение 30 минут.',
+            key: invitation,
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Center(
+              child: QrImageView(
+                data: value,
+                size: 252,
+                padding: const EdgeInsets.all(24),
+                backgroundColor: Colors.white,
+                semanticsLabel: 'QR-код привязки браузера',
+              ),
+            ),
           ),
           SelectableText(value),
           TextButton.icon(

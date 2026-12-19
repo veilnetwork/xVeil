@@ -1595,7 +1595,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity, f
 import { linkGrant } from "./invite.js";
 let pairing;
 globalThis.cancelVeilPairing = () => pairing?.close();
-globalThis.beginVeilPairing = source => {
+globalThis.beginVeilPairing = (source, onExpired) => {
   globalThis.cancelVeilPairing();
   const expected = contactId(source);
   if (!expected) return Promise.resolve("invalid");
@@ -1608,7 +1608,10 @@ globalThis.beginVeilPairing = source => {
     if (pairing?.worker === worker) pairing = undefined;
     resolvePending?.("expired");
   };
-  const timer = setTimeout(close,1800000);
+  const timer = setTimeout(() => {
+    close();
+    onExpired?.();
+  },1800000);
   function run(data) {
     return new Promise(resolve => {
       if(resolvePending) return resolve("busy");
