@@ -1,5 +1,3 @@
-// Full-difficulty nonce searches have variable cost on shared runners.
-// Keep a finite budget for this native suite, including the worker isolate.
 @Timeout(Duration(minutes: 3))
 library;
 
@@ -30,6 +28,7 @@ class _MemStorage implements Storage {
     configWrites++;
     config = configToml;
   }
+
   @override
   Future<void> putSetting(String key, String value) async =>
       settings[key] = value;
@@ -55,6 +54,11 @@ void main() {
   final hasDylib = dylib?.isNotEmpty ?? false;
   final skip = hasDylib ? false : 'set VEIL_FFI_DYLIB to libveilclient_ffi';
 
+  // Public BIP-39 zero-entropy test vector. A fixed input keeps the real
+  // worker's canonical proof-of-work repeatable across nightly runs.
+  // Random phrase generation is covered by veil_bip39_live_test.dart.
+  final fixturePhrase = [...List.filled(23, 'abandon'), 'art'].join(' ');
+
   test(
     'fresh provision from a phrase works with open storage and a worker isolate',
     () async {
@@ -66,7 +70,7 @@ void main() {
       addTearDown(storage.close);
       final toml = await RealVeilStack.ensureNodeConfig(
         storage,
-        identityPhrase: veilGeneratePhrase()!,
+        identityPhrase: fixturePhrase,
       );
       expect(toml, isNotEmpty);
       expect(await storage.loadNodeConfig(), toml, reason: 'config persisted');
@@ -75,12 +79,18 @@ void main() {
     skip: skip,
   );
 
-  test('fresh provision without a phrase records origin=mined', () async {
-    final lib = DynamicLibrary.open(dylib!);
-    final storage = _MemStorage();
-    await RealVeilStack.ensureNodeConfig(storage, lib: lib);
-    expect(storage.settings[kIdentityOriginSetting], 'mined');
-  }, skip: skip);
+  // Only this case must perform an unpredictable full-difficulty search.
+  test(
+    'fresh provision without a phrase records origin=mined',
+    () async {
+      final lib = DynamicLibrary.open(dylib!);
+      final storage = _MemStorage();
+      await RealVeilStack.ensureNodeConfig(storage, lib: lib);
+      expect(storage.settings[kIdentityOriginSetting], 'mined');
+    },
+    skip: skip,
+    timeout: const Timeout(Duration(minutes: 8)),
+  );
 
   test('two simultaneous first boots persist only one config', () async {
     final lib = DynamicLibrary.open(dylib!);
@@ -88,7 +98,7 @@ void main() {
     final configs = await Future.wait([
       RealVeilStack.ensureNodeConfig(
         storage,
-        identityPhrase: veilGeneratePhrase()!,
+        identityPhrase: fixturePhrase,
         lib: lib,
       ),
       RealVeilStack.ensureNodeConfig(
@@ -103,8 +113,7 @@ void main() {
     expect(storage.settings[kIdentityOriginSetting], 'phrase');
   }, skip: skip);
 
-  test(
-      'an existing config short-circuits: nothing rewritten, a legacy space '
+  test('an existing config short-circuits: nothing rewritten, a legacy space '
       'never gains a marker (stays honestly "no phrase")', () async {
     final lib = DynamicLibrary.open(dylib!);
     final storage = _MemStorage()..config = 'stored = "legacy"';
