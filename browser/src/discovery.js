@@ -72,12 +72,8 @@ export function valid(e, d, now = Math.floor(Date.now() / 1000), pin = "") {
 
 // The newest record seen per signing node, kept across queries in this document.
 //
-// `newest` already refuses an older record WITHIN one batch, and the caller merges
-// its cache into the batch - but that cache is a Map that dies with the worker, and
-// the unpinned one lives in sessionStorage. A relay that replays an older record
-// after the cache is gone therefore faces nothing to compare against. This floor
-// closes that: once a newer record has been seen for a node, an older one is refused
-// even in a later query.
+// The per-worker comparison also covers diagnostics and repeated queries
+// when persistent storage is unavailable or the bounded cache was evicted.
 //
 // It is a floor on created_at, not a claim about truth: a record must still pass
 // `valid`, including the transport signature and the pin. Bounded so a long session
@@ -187,6 +183,56 @@ export function trustedSeeds(events, d, pins, disconnected) {
     const index = candidates.findIndex(({pin, event}) =>
       disconnected.pin === pin && disconnected.url === event.content);
     if (index >= 0) return candidates.slice(index+1).concat(candidates.slice(0,index+1));
+  }
+  return candidates;
+}
+
+// Merge atomically across tabs. The encrypted entry is only a source of
+// candidates. Recheck both signatures, network label, pin and expiry on every
+// read. Relay extensions, manual addresses and network secrets stay out.
+export async function savedSeeds(session, d, pins, live) {
+  if (!session?.credential || !pins.length || session.signal.aborted) return live;
+  const {db,credential} = session;
+  let candidates = live;
+  try {
+    await new Promise((resolve,reject)=>{
+      const tx = db.transaction("vault","readwrite");
+      const store = tx.objectStore("vault");
+      const key = "seed-cache.v1";
+      const req = store.get(key);
+      tx.oncomplete = resolve;
+      tx.onabort = reject;
+      req.onsuccess = () => {
+        if (session.signal.aborted) return;
+        try {
+          const raw = req.result;
+          let previous = [];
+          if (raw instanceof Uint8Array && raw.length <= 16424) {
+            const json = credential.open_routes(raw);
+            if (json) {
+              const list = JSON.parse(json);
+              if (Array.isArray(list)) previous = list.slice(0,16);
+            }
+          }
+          candidates = trustedSeeds([...live,...previous],d,pins).map(c=>c.event);
+          const now = Math.floor(Date.now()/1000);
+          const others = previous.filter(e=>e.created_at+300 > now &&
+            (e.tags[0][1] !== d || !pins.includes(advertisedPin(e))));
+          const next = [...candidates,...others].slice(0,16).map(
+            ({id,pubkey,kind,tags,created_at,content,sig})=>({id,pubkey,kind,tags,created_at,content,sig}));
+          if (!next.length) {
+            if (raw !== undefined) store.delete(key);
+            return;
+          }
+          const encoded = JSON.stringify(next);
+          if (encoded === JSON.stringify(previous)) return;
+          const sealed = credential.seal_routes(encoded);
+          if (sealed) store.put(sealed,key);
+        } catch { tx.abort(); }
+      };
+    });
+  } catch {
+    // A missing cache or insufficient disk space must not disable live discovery.
   }
   return candidates;
 }

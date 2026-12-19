@@ -454,3 +454,55 @@ test("manual WSS failover preserves explicit ID positions and rejects the whole 
     "wss://test/a/../ws",x+"?",x+"#",x+"?token=x",x+" "+y,"",list+"\n"+y])
     assert.equal(manualRoutes(x+"\n"+extra,a).error,"invalid");
 });
+
+test("cold discovery revalidates the signed route, pin, network and expiry independently of the worker",async t=>{
+  const {savedSeeds} = await import("../src/discovery.js");
+  let stored;
+  // Only model the slot here. Chrome covers real transactions and the
+  // encrypted round trip through a new worker on the native stand.
+  const session = {
+    signal:new AbortController().signal,
+    credential:{
+      seal_routes: text=>new TextEncoder().encode(text),
+      open_routes: bytes=>new TextDecoder().decode(bytes),
+    },
+    db:{transaction(){
+      const req={result:stored};
+      const tx={
+        objectStore:()=>({get:()=>req,put:value=>stored=value,delete:()=>stored=undefined}),
+        abort:()=>tx.onabort(),
+      };
+      queueMicrotask(()=>{ req.onsuccess(); tx.oncomplete(); });
+      return tx;
+    }},
+  };
+  const time=1700000000;
+  let now=time;
+  t.mock.method(Date,"now",()=>now*1000);
+  t.after(resetSeenFloors);
+  const d=label("testnet","ключ"), other=label("testnet","другой");
+  const latest=signedEndpoint("current",12,time,d);
+  const earlier=signedEndpoint("before",11,time-15,d);
+  const id=Buffer.from(blake3(Buffer.from(latest.tags[2][1],"hex"))).toString("hex");
+  const cold=(events=[],network=d,pins=[id])=>{
+    resetSeenFloors();
+    return savedSeeds(session,network,pins,events);
+  };
+  await cold([{...latest,untrusted:"relay metadata"}]);
+  assert.deepEqual(JSON.parse(session.credential.open_routes(stored)),[latest]);
+  assert.deepEqual(await cold([],other),[]);
+  assert.deepEqual(await cold([],d,["b".repeat(64)]),[]);
+  assert.deepEqual(await cold([earlier]),[latest]);
+  const original=stored;
+  stored=session.credential.seal_routes(JSON.stringify([{...latest,content:earlier.content}]));
+  assert.deepEqual(await cold(),[]);
+  stored=original;
+  now+=299;
+  assert.deepEqual(await cold(),[latest]);
+  now++;
+  assert.deepEqual(await cold(),[]);
+  assert.equal(stored,undefined);
+  session.db.transaction=()=>{throw Error("storage unavailable");};
+  const fresh=signedEndpoint("new",13,now,d);
+  assert.deepEqual(await cold([fresh]),[fresh]);
+});

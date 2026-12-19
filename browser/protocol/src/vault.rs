@@ -449,6 +449,14 @@ impl Credential {
 }
 
 impl Credential {
+    fn route_cipher(&self) -> XChaCha20Poly1305 {
+        let key = Zeroizing::new(blake3::derive_key(
+            "xveil/browser/seed-cache/v1",
+            self.device.as_bytes(),
+        ));
+        XChaCha20Poly1305::new((&*key).into())
+    }
+
     fn index_cipher(&self) -> XChaCha20Poly1305 {
         let key = Zeroizing::new(blake3::derive_key(
             "xveil/browser/peer-index/v1",
@@ -460,6 +468,34 @@ impl Credential {
 
 #[wasm_bindgen]
 impl Credential {
+    // Discovery is an optional cache, never an identity or trust anchor.
+    // Device-specific protection survives mailbox rotation, with no shared
+    // cipher domain with peer records or chat checkpoints.
+    pub fn seal_routes(&self, data: &str) -> Option<Vec<u8>> {
+        if data.is_empty() || data.len() > 16384 {
+            return None;
+        }
+        let mut bytes = vec![0; 24];
+        getrandom::getrandom(&mut bytes).ok()?;
+        let body = self.route_cipher().encrypt(
+            XNonce::from_slice(&bytes),
+            data.as_bytes(),
+        ).ok()?;
+        bytes.extend(body);
+        Some(bytes)
+    }
+
+    pub fn open_routes(&self, bytes: &[u8]) -> Option<String> {
+        if !(41..=16424).contains(&bytes.len()) {
+            return None;
+        }
+        let plain = self.route_cipher().decrypt(
+            XNonce::from_slice(&bytes[..24]),
+            &bytes[24..],
+        ).ok()?;
+        String::from_utf8(plain).ok()
+    }
+
     /// Opaque per-profile index. No public peer or device IDs in IndexedDB.
     pub fn retired_slot(&self, peer: &str, device: &str) -> Option<String> {
         let mut hash = blake3::Hasher::new_keyed(self.device.as_bytes());
@@ -757,6 +793,24 @@ mod checkpoint_wiring_tests {
         let explicit = p.delegate_at_epoch(now, 0).unwrap();
         assert_eq!(plain.mailbox_epoch(), 0);
         assert_eq!(plain.mailbox_ek(), explicit.mailbox_ek());
+    }
+
+    #[test]
+    fn discovery_cache_is_scoped_to_the_device_across_mailbox_epochs() {
+        let p = profile();
+        let now = 1_700_000_000;
+        let first = p.delegate(now).unwrap();
+        let next = p.delegate_at_epoch(now, 1).unwrap();
+        let other = profile().delegate(now).unwrap();
+        let routes = "wss://sample.trycloudflare.com/ws";
+        let mut sealed = first.seal_routes(routes).unwrap();
+        assert_ne!(sealed, first.seal_routes(routes).unwrap());
+        assert_eq!(next.open_routes(&sealed).as_deref(), Some(routes));
+        assert!(other.open_routes(&sealed).is_none());
+        assert!(next.open_routes(&sealed[..40]).is_none());
+        sealed[32] ^= 1;
+        assert!(next.open_routes(&sealed).is_none());
+        assert!(first.seal_routes(&"x".repeat(16385)).is_none());
     }
 
     /// The checkpoint key is profile-specific: another profile must not be able to

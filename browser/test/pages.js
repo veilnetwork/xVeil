@@ -161,9 +161,16 @@ try {
   const stoppedAt = manualAttempts;
   await page.context().setOffline(false);
   await page.waitForFunction(()=>navigator.onLine === true);
-  await enter("Адреса WSS вручную","bad-address");
-  await click("Подключиться");
-  await page.getByText(/Проверьте имя сети, ключ точки встречи или адрес WSS/).waitFor();
+  // Restoring focus after the disabled field is rebuilt can put the cursor
+  // inside the host, where appending plain letters is still a valid address.
+  const address = page.getByRole("textbox",{name:"Адреса WSS вручную",exact:true});
+  await address.click();
+  await page.waitForFunction(()=>document.activeElement?.value === "wss://seed.example/ws");
+  await page.keyboard.insertText("#invalid");
+  await page.waitForFunction(()=>document.activeElement?.value?.includes("#invalid"));
+  await page.getByRole("button",{name:"Подключиться",exact:true}).click();
+  // Flutter also mirrors live-region text in a transient screen reader announcement.
+  await page.getByRole("group").getByText(/Проверьте имя сети, ключ точки встречи или адрес WSS/).waitFor();
   assert.equal(manualAttempts,stoppedAt);
   console.log("Offline state explained and stopped session stayed closed on network return");
   console.log("Empty relay subscriptions, silent WSS and invalid address explained, retries stopped, fallback off by default");

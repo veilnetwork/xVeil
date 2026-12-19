@@ -192,11 +192,15 @@ try {
           const realSocket = self.WebSocket;
           const firstSeed = ${JSON.stringify(firstSeed)};
           const [oldSeed,newSeed,backup] = ${JSON.stringify(records)};
-          let single = false, manualOnly = false;
+          let single = false, manualOnly = false, cold = false;
           if (backup) self.addEventListener("message", ({data})=>{
             if (data?.login) single = !data.login.address && !data.login.pin.includes("\\n");
           });
           self.addEventListener("message", ({data})=>{
+            if (data?.qaOfflineRelays) {
+              cold = true;
+              single = false;
+            }
             if (!data?.login?.address) return;
             manualOnly = !data.login.fallback;
             if (!manualOnly) queries = 1;
@@ -219,6 +223,7 @@ try {
                 return new realSocket("wss://${host}/ws", url===oldSeed.content ? "old" : "new");
               if (url === "wss://${host}/ws") return new realSocket(url);
               if (manualOnly) return new realSocket("wss://${host}/ws","unexpected-discovery");
+              if (cold) throw Error("offline relays");
               const primary = url === "wss://nos.lol";
               if (!primary && !(newSeed && url === "wss://offchain.pub")) throw Error("offline");
               return new class {
@@ -2208,6 +2213,23 @@ try {
           assert.deepEqual(seedAttempts.slice(-2),["manual-stall","new"]);
           assert.ok(!seedAttempts.includes("unexpected-discovery"));
           console.log("Explicit fallback recovered a stalled manual path through the same signed seed");
+          // Destroy the login worker and page cache. Only the encrypted
+          // vault survives. Suppress every relay response for this login.
+          await page.reload();
+          await page.waitForSelector("flutter-view",{state:"attached"});
+          const previous = seedAttempts.length;
+          await page.evaluate(pin=>{
+            const post = Worker.prototype.postMessage;
+            Worker.prototype.postMessage = function(data,...options) {
+              if (data?.login) data.qaOfflineRelays = true;
+              return post.call(this,data,...options);
+            };
+            globalThis.dialog=[];
+            globalThis.loginVeil("",pin,"sample-test-pass",s=>globalThis.dialog.push(s),"testnet","");
+          },pin);
+          await waitFor(page,"online");
+          assert.deepEqual(seedAttempts.slice(previous),["new"]);
+          console.log("Cold login verified the rotated seed from the vault with all relays offline");
         }
         async function reopen() {
           await page.reload();

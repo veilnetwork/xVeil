@@ -12,7 +12,7 @@ import { webCalls } from "./web-calls.js";
 import { contactId } from "./invite.js";
 import { checkRecipientsAgainstVault, commitAll, journal, recentPeers } from "./journal.js";
 import { conversation } from "./chat.js";
-import { label, newest, query, seedPins, manualRoutes, trustedSeeds } from "./discovery.js";
+import { label, newest, query, seedPins, manualRoutes, trustedSeeds, savedSeeds } from "./discovery.js";
 
 const relays = [
   "wss://relay.damus.io",
@@ -1174,8 +1174,9 @@ async function connect(name, key, manual, pin = "", session, fallback = false) {
       query(r, d, 4500, session?.signal, pins)));
     if (session?.signal.aborted) return "offline";
     const records = replies.flatMap(r => r.value?.events ?? []);
-    const candidates = trustedSeeds([...records, ...(workerCache.get(cacheKey) ?? [])], d, pins,
-      session?.previousRoute);
+    const merged = await savedSeeds(session,d,pins,[...records,...(workerCache.get(cacheKey) ?? [])]);
+    if (session?.signal.aborted) return "offline";
+    const candidates = trustedSeeds(merged,d,pins,session?.previousRoute);
     if (session) workerCache.set(cacheKey, candidates.map(c => c.event));
     // A failed manual connection is more informative than empty fallback relays.
     if (!candidates.length && manual) return failure();
@@ -1219,6 +1220,12 @@ async function connect(name, key, manual, pin = "", session, fallback = false) {
     if (session?.signal.aborted) return "offline";
     answered ||= replies.some(r => r.value?.complete);
     cache = newest([...replies.flatMap(r => r.value?.events ?? []), ...cache], d, required, pin);
+    // Give fallback relays a chance to replace a cold cache before using it.
+    if (required && (cache.length || sources === waves.at(-1))) {
+      cache = await savedSeeds(session,d,[required],cache);
+      if (session.signal.aborted) return "offline";
+      cache = newest(cache,d,required,pin);
+    }
     try {
       if (required) workerCache.set(cacheKey,cache);
       else sessionStorage.setItem(cacheKey, JSON.stringify(cache));
