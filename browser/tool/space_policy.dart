@@ -249,15 +249,19 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               .contains(e.moderationAction?.reference?.kind)) ||
          (e.moderationAction?.kind == SpaceModerationKind.deletePost &&
           e.moderationAction?.reference?.kind == SpaceModerationReferenceKind.spacePost));
+    // Ordinary channel metadata uses the existing space key. Protected
+    // channels have their own key and must not enter this path.
+    bool channelChange(ControlEntry e) =>
+        (e.op == ControlOp.createChannel || e.op == ControlOp.updateChannel) &&
+        e.channel?.access == SpaceChannelAccess.space && e.channelControl == null;
     final epochRow = entries.lastWhere(
-      (e) => e.op != ControlOp.setRole && e.op != ControlOp.checkpoint && !deletion(e),
+      (e) => e.op != ControlOp.setRole && e.op != ControlOp.checkpoint && !deletion(e) && !channelChange(e),
     );
     if (sealed.recipient.hex != bundle['me'] ||
         !state.isMember(sealed.recipient) ||
         entries.any(
-          (e) => !deletion(e) && !{
+          (e) => !deletion(e) && !channelChange(e) && !{
             ControlOp.checkpoint,
-            ControlOp.createChannel,
             ControlOp.addMember,
             ControlOp.setRole,
             ...rekeys,
@@ -343,15 +347,13 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           if (msg.version != 2 ||
               msg.groupId != manifest.groupId ||
               (msg.author == sealed.recipient && deviceKey == bundle['pk']) != mine ||
-              (mine && postId == null && !writable.containsKey(chain)) ||
               !state.isMember(msg.author) ||
               !acl.allows(
                 msg.author,
                 SpacePermission.publishMessages,
                 channelId: msg.channelId,
               ) ||
-              (channel != null && (channel.archived ||
-                  channel.kind != SpaceChannelKind.text ||
+              (channel != null && (channel.kind != SpaceChannelKind.text ||
                   channel.access != SpaceChannelAccess.space)) ||
               msg.seq < seq || msg.seq >= 32 ||
               msg.prevHash != (previous[scope] ?? '') ||
@@ -381,6 +383,22 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           (slots[author] ??= <int>{}).add(msg.seq);
           previous[scope] = groupMessageHash(msg);
           if (mine) ownPrevious[chain] = previous[scope]!;
+          if (channel != null) {
+            // Retain authenticated predecessors for other channels and
+            // unarchiving, without opening hidden attachments or text.
+            if (channel.archived ||
+                !acl.allows(sealed.recipient, SpacePermission.view,
+                    channelId: channel.channelId)) {
+              continue;
+            }
+            final visible = switch (channel.history) {
+              SpaceChannelHistory.fromJoin =>
+                msg.createdAtMs > state.memberOf(sealed.recipient)!.joinedAtMs,
+              SpaceChannelHistory.since => msg.createdAtMs >= channel.historySinceMs!,
+              SpaceChannelHistory.full => true,
+            };
+            if (!visible) continue;
+          }
           if (state.isModeratedContentRemoved(
             kind: postId == null ? SpaceModerationReferenceKind.message
                 : SpaceModerationReferenceKind.spacePostComment,
@@ -516,6 +534,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         descriptor.keyCommitment,
         state.policyVersion,
         state.members.keys.toList()..sort(),
+        entries.where(channelChange).map(controlEntryHash).toList(),
       ]))).toString();
       if (bundle['draft'] != null && bundle['draft']['audience'] != audience) {
         lastReadRefusal = 'community audience changed';

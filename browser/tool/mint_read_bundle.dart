@@ -284,6 +284,22 @@ Future<void> main(List<String> args) async {
   }
   if (!withdrawal) await push(ControlOp.rotateEpoch, ek: sealSet.descriptor);
 
+  if (extraOp == 'channels') {
+    final second = SpaceChannel(
+      spaceId: gid, channelId: id(11), kind: SpaceChannelKind.text,
+      name: 'other', description: '', position: 1, isDefault: true,
+      archived: false, history: SpaceChannelHistory.fromJoin,
+      createdBy: owner, createdAtMs: createdAtMs + entries.length,
+    );
+    await push(ControlOp.createChannel, ch: second);
+    final renamed = channel.copyWith(name: 'renamed', isDefault: false);
+    await push(ControlOp.updateChannel, ch: renamed);
+    await push(ControlOp.updateChannel, ch: renamed.copyWith(
+      history: SpaceChannelHistory.since, historySinceMs: createdAtMs + 1001,
+    ));
+    await push(ControlOp.updateChannel, ch: renamed.copyWith(archived: true));
+    await push(ControlOp.updateChannel, ch: renamed);
+  }
   if (extraOp == 'laterRole') {
     await push(ControlOp.setRole, target: me, role: GroupRole.member);
   }

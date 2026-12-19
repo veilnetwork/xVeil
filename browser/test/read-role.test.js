@@ -391,3 +391,45 @@ test("32 members get addressed channel deltas, no partial send and no owner log 
   assert.equal(over.write?.length??0,0);
   assert.ok(!over.react && !over.publish && !over.comment);
 });
+
+test("owner channel changes preserve the epoch and enforce history before exposing files",async()=>{
+  const {groupFrames}=await import("../src/spaces.js");
+  const {conversation}=await import("../src/chat.js");
+  const b=mint("channels");
+  const owner=Buffer.from(b.m.gpk,"base64"), notices=[];
+  const authorize=(id,pk)=>id===b.m.owner && owner.equals(pk);
+  function open(saved={accepted:true}){
+    return conversation(b.m.owner,()=>true,event=>notices.push(event),saved,{},b.me,authorize,
+      ()=>new Uint8Array(Buffer.from(b.open,"base64")),{pk:new Uint8Array(32)});
+  }
+  let chat=open();
+  function view(){
+    return JSON.parse(notices.findLast(e=>e.startsWith("chat:spaces:")).slice(12))[0];
+  }
+  async function send(count){
+    const bundle={m:b.m,c:b.c.slice(0,count),g:count===3?b.g:[]};
+    if(count===3) bundle.ke=[b.ke];
+    for(const frame of groupFrames(bundle,b.me,false,true)) await chat.receive(Buffer.from(JSON.stringify(frame)));
+    return view();
+  }
+  const first=await send(3);
+  assert.equal(first.messages.length,2);
+  const added=await send(4);
+  assert.equal(added.channels.length,2);
+  assert.equal(added.messages.length,2);
+  assert.notEqual(added.audience,first.audience);
+  const updated=await send(5);
+  assert.ok(updated.channels.some(c=>c.name==="renamed"));
+  assert.equal(updated.messages.length,2);
+  assert.deepEqual((await send(6)).messages.map(m=>m.body),["Со ссылкой"]);
+  const archived=await send(7);
+  assert.deepEqual(archived.channels.map(c=>c.name),["other"]);
+  assert.deepEqual(archived.messages,[]);
+  assert.deepEqual(archived.rights.write,archived.channels.map(c=>c.id));
+  chat=open(JSON.parse(chat.snapshot()));
+  notices.length=0;
+  await chat.present();
+  assert.deepEqual(view().messages,[]);
+  assert.deepEqual((await send(5)).messages,[]);
+  assert.equal((await send(8)).messages.length,2);
+});

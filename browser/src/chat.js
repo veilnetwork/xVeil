@@ -142,6 +142,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     // prefix was checked above. Role changes and message removals preserve the key and
     // membership. Reverify the envelope and rows against the new policy.
     if(existing && candidate.c.slice(existing.c.length).every(e=>e.op==="setRole" || e.op==="checkpoint" ||
+        (["createChannel","updateChannel"].includes(e.op) && e.channel) ||
         (e.op==="moderate" && ["deleteMessage","deletePost"].includes(e.moderationAction?.kind)))){
       if(ke===undefined) ke=existing.ke;
       if(!g?.length && (candidate.c.length>existing.c.length || bundle.p?.length || bundle.r?.length || bundle.pr?.length)) g=existing.g;
