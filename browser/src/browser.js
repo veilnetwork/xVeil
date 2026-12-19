@@ -1,4 +1,5 @@
 import { publicationSession } from "./publication.js";
+import { textRetries } from "./text-retry.js";
 import { manifest } from "./content.js";
 import { deviceFiles } from "./device-files.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -364,7 +365,8 @@ async function open(url, pin, session, progress) {
         showMirrors();
       }
     }
-    let targetId;
+    let targetId, backgroundLookup, retryTimer;
+    const lookupCooldown = new Map();
     const dialogs = new Map();
     let pending = "", pendingTimer;
     function refreshPending() {
@@ -430,12 +432,12 @@ async function open(url, pin, session, progress) {
     // Never let an earlier background refresh release a later user send.
     // Wait outside the socket queue, then recheck our own link if needed.
     const sendLimit = 65536;
-    function dispatch(target,action,body,run) {
+    function dispatch(target,action,body,run,background=false) {
       sequence(()=>{
         const original=dialogs.get(target);
         const selection=session.selection;
         const fail=()=>{
-          if (!closed && session.selection===selection) session.notify("chat:failed");
+          if (!background && !closed && session.selection===selection) session.notify("chat:failed");
         };
         const community=action==="manageChannel" || action==="groupReaction" || action==="channel" || action==="post";
         const targets=community ? original?.chat.communityRecipients(body,action) : [target];
@@ -452,7 +454,7 @@ async function open(url, pin, session, progress) {
           }
           if (closed) return;
           if (performance.now()>=linkUntil) return stop();
-          if (session.selection!==selection) return;
+          if (!background && session.selection!==selection) return;
           // Even a valid refresh must not authorize a replacement dialog.
           if (recipients.some(([id,d])=>dialogs.get(id)!==d || !usable(id,d))) return fail();
           return run();
@@ -462,38 +464,46 @@ async function open(url, pin, session, progress) {
         return checkRecipients(gates,()=>linked ? gate.enqueue(checked) : checked(),fail);
       });
     }
+    function scheduleTextRetries() {
+      if (closed || retryTimer || !session.texts.size) return;
+      retryTimer=setTimeout(()=>sequence(()=>{
+        retryTimer=undefined;
+        let refresh;
+        const entry=session.texts.next(({peer})=>{
+          if (peer===targetId) refresh=dialogs.get(peer);
+        });
+        if (refresh) {
+          const start=events.length;
+          refresh.chat.refreshLines();
+          for (const event of events.splice(start)) session.notify(event);
+        }
+        if (entry) {
+          const {peer,id}=entry;
+          const d=dialogs.get(peer);
+          if (!d) {
+            if (!lookupTimer && !probe.link_pending() && dialogs.size < probe.dialog_capacity() &&
+                performance.now() >= (lookupCooldown.get(peer) ?? 0)) {
+              lookupCooldown.set(peer,performance.now()+10000);
+              startLookup(peer,true);
+            }
+          } else if (!d.chat.pendingText(id)) {
+            session.texts.reconcile(peer,d.chat);
+          } else if (session.texts.claim(entry)) {
+            dispatch(peer,"message",null,async()=>{
+              if (!session.texts.current(entry) || dialogs.get(peer)!==d || !probe.select_contact(peer,now())) return;
+              if (d.chat.retryText(id)) await flush(peer,d);
+            },true);
+          }
+        }
+        scheduleTextRetries();
+      }),500);
+    }
     function usable(id,dialog) {
       if (performance.now() < dialog.until) return true;
       stale(id);
       return false;
     }
     let pumpTimer;
-    // Transport envelopes that went unacknowledged. The chat's own delivery flag
-    // comes from its t:5 receipt; this is the weaker, earlier signal that the path
-    // is not carrying traffic at all, so the page can say so instead of leaving a
-    // spinner forever. Bounded: a few attempts, then it is reported, not retried
-    // endlessly.
-    const unacked = new Map();
-    function noteUnacked() {
-      if (closed || !active || !session.credential) return;
-      let ids;
-      try {
-        ids = probe.overdue_delivery(now(), 20);
-      } catch {
-        return;
-      }
-      if (!ids) return;
-      for (const id of ids.split(",")) {
-        if (!id) continue;
-        const attempts = probe.note_retry(id);
-        unacked.set(id, attempts);
-        if (attempts >= 3) {
-          probe.abandon_delivery(id);
-          unacked.delete(id);
-          session.notify("chat:unconfirmed");
-        }
-      }
-    }
     function schedulePump() {
       if(closed || pumpTimer || (!group?.files.active() && ![...dialogs.values()].some(d=>d.chat.active()))) return;
       pumpTimer=setTimeout(()=>sequence(async()=>{
@@ -512,7 +522,6 @@ async function open(url, pin, session, progress) {
           }
           if(await d.chat.pump()) await flush(id,d);
         }
-        noteUnacked();
         // A contact whose published document changed was dropped immediately: an
         // amendment may revoke a device, and keeping the old keys would leave a
         // withdrawn device usable. Look it up again here so the person does not
@@ -530,12 +539,18 @@ async function open(url, pin, session, progress) {
         schedulePump();
       }),40);
     }
-    async function flush(id, {history,chat}, changed=false) {
+    async function flush(id, {history,chat}, changed=false, textId) {
       await history.commit(chat.snapshot(),changed && id!==targetId);
+      if (textId) {
+        session.texts.track(id,textId);
+        scheduleTextRetries();
+      }
       releaseFrames(id,changed);
     }
     function releaseFrames(id,changed){
       if (closed) return;
+      const dialog=dialogs.get(id);
+      if (dialog && session.texts.size) session.texts.reconcile(id,dialog.chat);
       for (const packet of frames.splice(0)) ws.send(packet);
       schedulePump();
       const updates = events.splice(0);
@@ -613,6 +628,7 @@ async function open(url, pin, session, progress) {
       targetId = undefined;
       // The background roster lookup has no dependency on the chat UI.
       if (siblingLookup || !lookupTimer) return;
+      backgroundLookup = undefined;
       clearTimeout(lookupTimer);
       clearTimeout(activationRetry);
       lookupTimer = undefined;
@@ -625,18 +641,24 @@ async function open(url, pin, session, progress) {
         return session.notify("lookup:badid");
       cancelGroupLookup();
       targetId = id.toLowerCase();
+      startLookup(targetId,false);
+    }
+    function startLookup(peer,background) {
       try {
-        removeDialog(targetId);
+        if (background) backgroundLookup=peer;
+        else removeDialog(peer);
         if (dialogs.size >= probe.dialog_capacity()) {
           const oldest = dialogs.keys().next().value;
           removeDialog(oldest);
         }
-        ws.send(probe.find_contact(targetId));
-        lookupTimer = setTimeout(() => {
+        ws.send(probe.find_contact(peer));
+        const ticket = lookupTimer = setTimeout(() => sequence(()=>{
+          if (lookupTimer!==ticket) return;
           lookupTimer = undefined;
+          backgroundLookup = undefined;
           probe.cancel_lookup();
-          session.notify("lookup:timeout");
-        }, 8000);
+          if (!background) session.notify("lookup:timeout");
+        }), 8000);
       } catch {
         stop();
       }
@@ -675,6 +697,7 @@ async function open(url, pin, session, progress) {
         dialog.recipientGate.close();
       }
       clearTimeout(pumpTimer);
+      clearTimeout(retryTimer);
       clearTimeout(pendingTimer);
       clearTimeout(lookupTimer);
       clearTimeout(activationRetry);
@@ -729,6 +752,9 @@ async function open(url, pin, session, progress) {
             }
             return finish(false);
           }
+          // Transport receipts have no chat ID. Only a peer's t:5 can
+          // confirm an individual message or stop its scheduled retries.
+          probe.take_delivered();
           if (probe.wants_reconnect()) return finish(false);
           if (output.length) ws.send(output);
           if (linked && probe.confirmed()) {
@@ -770,12 +796,12 @@ async function open(url, pin, session, progress) {
               // No key was accepted. Repeat the entire lookup once inside
               // its original deadline, without changing any clock.
               const ticket=lookupTimer;
-              const id=siblingLookup ? owner : targetId;
+              const id=siblingLookup ? owner : backgroundLookup ?? targetId;
               if (id && retriedLookup!==ticket) {
                 retriedLookup=ticket;
                 clearTimeout(activationRetry);
                 activationRetry=setTimeout(()=>sequence(()=>{
-                  if (lookupTimer===ticket && id===(siblingLookup ? owner : targetId))
+                  if (lookupTimer===ticket && id===(siblingLookup ? owner : backgroundLookup ?? targetId))
                     ws.send(probe.find_contact(id));
                 }),4000);
                 found=undefined;
@@ -805,14 +831,18 @@ async function open(url, pin, session, progress) {
                   showMirrors();
                 }
               } else {
+              const background=!!backgroundLookup;
+              const peer=backgroundLookup ?? targetId;
+              backgroundLookup=undefined;
               if (/^[0-9a-f]{64}$/.test(found) && probe.direct_ready(BigInt(Math.floor(Date.now()/1000)))) {
                 try {
-                  const history = await journal(session.db, probe, now, session.credential, targetId);
+                  const history = await journal(session.db, probe, now, session.credential, peer);
                   if (closed) return;
-                  const chat = conversation(targetId, send, e => events.push(e), history.saved,history,
+                  const chat = conversation(peer, send, e => events.push(e), history.saved,history,
                     session.credential.identity_hex(),(peer,key)=>probe.active_contact_signer(peer,key,now()),blob=>probe.open_group_key(blob,now()),{
                       openCloud:blob=>probe.open_cloud_key(blob,now()),
                       route,
+                      retrying:id=>session.texts.has(id),
                       mirror:owner && session.groupPin.subarray(64).some(Boolean) ? scheduleMirrors : undefined,
                       available:id=>{
                         const d=dialogs.get(id);
@@ -845,21 +875,25 @@ async function open(url, pin, session, progress) {
                       requestBytes:(gid,cid,requester,nonce,ts,ch,ep)=>probe.space_request(gid,cid,nonce,ts,ch,ep),
                       document:()=>probe.channel_document(now())
                     });
-                  await history.markRead();
+                  if (!background) await history.markRead();
                   if (closed) return;
                   const dialog = {chat,history};
-                  dialogs.set(targetId,dialog);
-                  watch(targetId,dialog);
+                  lookupCooldown.delete(peer);
+                  dialogs.set(peer,dialog);
+                  watch(peer,dialog);
                   scheduleMirrors();
                 } catch { return storageFailure(); }
               }
-              const chat = dialogs.get(targetId)?.chat;
-              if (!chat) probe.forget_contact(targetId);
-              session.notify("lookup:" + found);
+              const chat = dialogs.get(peer)?.chat;
+              if (!chat) probe.forget_contact(peer);
+              if (!background) session.notify("lookup:" + found);
               if (chat) {
+                // Restore signed community and document state before any
+                // checkpoint, even when the dialog remains off screen.
                 await chat.present();
                 if(closed)return;
-                for (const event of events.splice(0)) session.notify(event);
+                const initial = events.splice(0);
+                if (!background) for (const event of initial) session.notify(event);
               }
               }
             }
@@ -882,6 +916,7 @@ async function open(url, pin, session, progress) {
               }
               active = session.active = true;
               session.route = {pin, url};
+              scheduleTextRetries();
               lookupGroup();
               // Manual publication and automatic mailbox rotation both need
               // fresh authority, even when the periodic refresh is suspended.
@@ -974,8 +1009,18 @@ async function open(url, pin, session, progress) {
                   await commitAll(session.db,changes);
                   return releaseFrames(target,false);
                 }
+                if (action==="resendText") {
+                  if (session.texts.has(body)) return;
+                  if (!dialog.chat.retryText(body)) return session.notify("chat:failed");
+                  await flush(target,dialog,false,body);
+                  if (!closed && target===targetId) {
+                    dialog.chat.refreshLines();
+                    for (const event of events.splice(0)) session.notify(event);
+                  }
+                  return;
+                }
                 if (!dialog.chat.action(target, action, body)) return session.notify("chat:failed");
-                await flush(target,dialog);
+                await flush(target,dialog,false,action==="message" ? dialog.chat.lastTextId() : undefined);
               });
               session.pending.delete(stop);
               for (const cancel of session.pending) cancel();
@@ -1167,6 +1212,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
   const { signal } = controller;
   let delay = 1000;
   const publication = publicationSession();
+  const texts = textRetries();
   if (credential) {
     controller.publish = publication.request;
     controller.refreshPublication = publication.rotate;
@@ -1193,7 +1239,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       delay = Math.min(delay * 2, 60000);
     };
     const session = {
-      db, credential, groupPin, signal, disconnected, reconnecting, previousRoute, publication, pending: new Set(), active: false,
+      db, credential, groupPin, signal, disconnected, reconnecting, previousRoute, publication, texts, pending: new Set(), active: false,
       notify: state => notify(state, session.selection),
     };
     let result;

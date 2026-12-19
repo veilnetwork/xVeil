@@ -216,6 +216,13 @@ void main() {
       );
       await signal(ring.id, 'end', token: proof);
 
+      expect(
+        (await storage.loadMessages(
+          peer.hex,
+        )).where((m) => m.body == 'Hello from Chrome'),
+        hasLength(1),
+        reason: 'Retrying after receipt loss must not duplicate the chat row',
+      );
       await until(
         'delivery receipt',
         () async => (await storage.loadMessages(peer.hex)).any(

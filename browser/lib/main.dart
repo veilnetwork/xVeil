@@ -103,7 +103,6 @@ class _ConnectionState extends State<Connection> {
 
   /// The transport got no receipt after a few tries: the message may not have
   /// arrived. Distinct from `failed`, which means it could not be sent at all.
-  bool unconfirmed = false;
   final pending = <String>{};
   final peers = <String>{};
   final unread = <String>{};
@@ -140,7 +139,6 @@ class _ConnectionState extends State<Connection> {
     communityDialogs.reconcile(spaces);
     lines.clear();
     failed = false;
-    unconfirmed = false;
     draft.clear();
   }
 
@@ -974,15 +972,7 @@ class _ConnectionState extends State<Connection> {
           final event = state.substring(5);
           failed = event == 'failed';
           if (failed) return;
-          // The transport could not get a receipt for what was sent, after a few
-          // tries. Said plainly instead of leaving the person watching a spinner:
-          // the message may not have arrived, and only they can decide to resend.
-          if (event == 'unconfirmed') {
-            unconfirmed = true;
-            return;
-          }
           if (event.startsWith('sent:')) {
-            unconfirmed = false;
             if (draft.text.trim() == event.substring(5)) draft.clear();
           } else if (event == 'archiveDamaged') {
             archived = const [];
@@ -1888,14 +1878,6 @@ class _ConnectionState extends State<Connection> {
                       const Text(
                         'Отправить не удалось. Проверьте ключи и подключение.',
                       ),
-                    if (unconfirmed && !failed)
-                      Text(
-                        'Подтверждения доставки нет. Сообщение могло не дойти — '
-                        'отправьте его ещё раз, если оно важно.',
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.tertiary,
-                        ),
-                      ),
                   ],
                 ],
                 if (canPublish) ...[
@@ -2032,7 +2014,13 @@ class _Bubble extends StatelessWidget {
                   ).formatTimeOfDay(time, alwaysUse24HourFormat: true),
                   style: Theme.of(context).textTheme.labelSmall,
                 ),
-                if (mine) ...[
+                if (mine && !delivered && line['canRetry'] == true)
+                  IconButton(
+                    tooltip: 'Нет подтверждения доставки. Повторить отправку',
+                    icon: const Icon(Icons.refresh, size: 18),
+                    onPressed: () => onAction('resendText', line['i']),
+                  )
+                else if (mine) ...[
                   const SizedBox(width: 4),
                   Icon(
                     delivered ? Icons.done_all : Icons.done,

@@ -89,10 +89,17 @@ try {
             return sendSibling.call(this,target,data,now);
           };
           const sendFrame=Probe.prototype.send_direct, readFrame=Probe.prototype.take_direct;
-          let lostPart=false, lostReceipt=false, tid;
+          let lostPart=false, lostReceipt=false, tid, directId, repeated=false;
           const decodeFrame=data=>JSON.parse(new TextDecoder().decode(data));
           Probe.prototype.send_direct=function(target,data,now){
             const frame=decodeFrame(data);
+            if(frame.t===2 && frame.b==="Hello from Chrome"){
+              if (!directId) directId=frame.i;
+              else if (frame.i===directId) {
+                repeated=true;
+                console.log("QA repeated text");
+              }
+            }
             if(frame.t===3 && !tid) tid=JSON.parse(frame.b).tid;
             if(frame.t===4 && !lostPart && JSON.parse(frame.b).tid===tid && JSON.parse(frame.b).i===2){
               lostPart=true;
@@ -103,6 +110,12 @@ try {
           };
           Probe.prototype.take_direct=function(now){
             let data=readFrame.call(this,now);
+            while(data && directId && !repeated){
+              const frame=decodeFrame(data);
+              if(frame.t!==5 || frame.i!==directId) break;
+              console.log("QA dropped text receipt");
+              data=readFrame.call(this,now);
+            }
             if(data && tid && !lostReceipt){
               const frame=decodeFrame(data);
               if(frame.t===5 && frame.i===tid){
@@ -312,6 +325,10 @@ try {
   await once(site, "listening");
   const losses=new Set();
   page.on("console",msg=>{if(msg.text().startsWith("QA dropped file ")) losses.add(msg.text());});
+  const textLosses=new Set();
+  page.on("console",msg=>{
+    if (["QA dropped text receipt","QA repeated text"].includes(msg.text())) textLosses.add(msg.text());
+  });
   await page.goto("http://127.0.0.1:" + site.address().port + "/index.html");
   await page.waitForSelector("flutter-view", {
     state: "attached",
@@ -665,6 +682,10 @@ try {
         JSON.parse(v.slice(11)).map(m=>[m.mine,m.delivered,m.b.length]):v.slice(0,14))));
       throw e;
     });
+    if (process.env.XVEIL_TEST_FILE_LOSS) {
+      assert.deepEqual([...textLosses],["QA dropped text receipt","QA repeated text"]);
+      console.log("Native peer confirmed the original text ID again after a lost receipt");
+    }
     const callDialog=page.locator("dialog.xv-call");
     await page.evaluate(id=>globalThis.dialVeil(id,false),target);
     await callDialog.getByRole("button",{name:"Позвонить",exact:true}).click({timeout:8000});
@@ -1251,8 +1272,10 @@ try {
           n.text==="Связанное устройство" && !n.waiting)));
       await sibling.evaluate(id=>globalThis.findVeil(id),member);
       await expectEvent(sibling,"chat:available");
+      const inviteStarted=Date.now();
       await sibling.evaluate(id=>globalThis.sendVeil(id,"request",""),member);
       await expectEvent(sibling,"chat:ready");
+      console.log("Linked editor acceptance ms",Date.now()-inviteStarted);
       const draft=await (await sibling.waitForFunction(()=>{
         const e=globalThis.events.findLast(e=>e.startsWith("chat:documents:"));
         return e && JSON.parse(e.slice(15)).find(n=>n.editable);
@@ -1918,10 +1941,49 @@ try {
         assert.equal(await page.evaluate(()=>globalThis.dialog.filter(s=>s.startsWith("unread:")).length),1);
         await select(page,thirdId);
         await history(page,"Активное","Ещё одно");
+        const previousSockets = new Set(wss.clients);
         await reopen();
         await select(page,thirdId);
         await history(page,"Активное","Ещё одно");
         assert.equal(await page.evaluate(()=>globalThis.dialog.some(s=>s.startsWith("unread:"))),false);
+        const sender = [...wss.clients].filter(ws=>!previousSockets.has(ws));
+        assert.equal(sender.length,1);
+        await select(page,otherId);
+        await waitFor(page,"chat:ready");
+        sender[0].removeAllListeners("message");
+        const dropped = once(sender[0],"message");
+        await send(page,otherId,"message","После обрыва");
+        await waitFor(page,"chat:sent:После обрыва");
+        await dropped;
+        await select(page,thirdId);
+        sender[0].terminate();
+        await waitFor(page,"retrying");
+        await waitFor(page,"chat:ready");
+        await history(other,...texts,"Фоновое","Ответ","После обрыва");
+        await history(page,"Активное","Ещё одно");
+        assert.ok(!await page.evaluate(()=>globalThis.dialog.some(s=>s.includes("После обрыва"))));
+        await select(page,otherId);
+        await history(page,...texts,"Фоновое","Ответ","После обрыва");
+        const live = [...wss.clients].filter(ws=>!previousSockets.has(ws));
+        assert.equal(live.length,1);
+        live[0].removeAllListeners("message");
+        await send(page,otherId,"message","Ручной повтор");
+        await waitFor(page,"chat:sent:Ручной повтор");
+        const original=await page.evaluate(()=>JSON.parse(globalThis.dialog.findLast(
+          s=>s.startsWith("chat:lines:")).slice(11)).at(-1));
+        assert.ok(!original.canRetry && !original.delivered);
+        await reopen();
+        await select(page,otherId);
+        await page.waitForFunction(id=>globalThis.dialog.some(s=>s.startsWith("chat:lines:") &&
+          JSON.parse(s.slice(11)).some(l=>l.i===id && l.canRetry)),original.i);
+        await send(page,otherId,"resendText",original.i);
+        for (const client of [other,page])
+          await history(client,...texts,"Фоновое","Ответ","После обрыва","Ручной повтор");
+        for (const client of [other,page]) assert.equal(await client.evaluate(()=>JSON.parse(
+          globalThis.dialog.findLast(s=>s.startsWith("chat:lines:")).slice(11)).at(-1).i),original.i);
+        await select(page,thirdId);
+        await history(page,"Активное","Ещё одно");
+        console.log("Lost text delivered once after reconnect with another chat open");
         await testMedia(page,third,id,thirdId,send,reopen,select);
         await third.evaluate(()=>globalThis.stopVeil());
         await third.close();

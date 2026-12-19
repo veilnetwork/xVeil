@@ -434,11 +434,17 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       notify({file:{name:m.name,bytes},target:peer});
     },
   });
-  function show() {
+  function pendingText(id) {
+    return accepted && uuid.test(id) && lines.find(l=>l.i===id && l.mine && !l.manifest &&
+      !l.data && !l.expired && l.delivered===false);
+  }
+  function show(staged) {
     const progress=transfer.progress();
     notify("chat:lines:"+JSON.stringify(lines.map(l=>l.manifest ?
       {i:l.i,b:l.b,mine:l.mine,s:l.s,size:l.manifest.size,ownEmoji:l.ownEmoji,peerEmoji:l.peerEmoji,available:!!l.slot,delivered:l.delivered,
-       percent:l.i===progress?.id ? progress.percent : undefined} : l)));
+       percent:l.i===progress?.id ? progress.percent : undefined} :
+      signer?.retrying && l.i!==staged && !signer.retrying(l.i) && pendingText(l.i)
+        ? {...l,canRetry:true} : l)));
   }
   function append(item,display=true) {
     lines.push(item);
@@ -461,10 +467,17 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         line.expired = true;
       }
     }
-    if(display) show();
+    if(display) show(item.i);
   }
   return {
     ownsSpace:gid=>accepted && previews.has(gid),
+    lastTextId:()=>lines.at(-1)?.i,
+    pendingText,
+    refreshLines:show,
+    retryText(id) {
+      const line = this.pendingText(id);
+      return !!line && write({t:2,b:line.b,i:id,s:line.s});
+    },
     applyDelta,
     hasGrants:(gid,bundle)=>grantsMatch(bundle,roots.find(r=>r.m.gid===gid)),
     active:()=>transfer.active() || probes.active(),
