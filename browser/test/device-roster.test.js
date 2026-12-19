@@ -103,6 +103,32 @@ test("device group is bound to the pairing manifest and signed roster", async ()
   assert.equal(mirror(restored),undefined);
   assert.equal(restored.pending(),0);
   assert.deepEqual(restored.retries(999999),[]);
+  const receiver=publisher();
+  const receipts=[];
+  function deliver(bundle,device=8) {
+    const frames=groupFrames(bundle,local,false,true);
+    for(const frame of frames) {
+      const packet=Buffer.concat([Buffer.alloc(32,device),Buffer.from(JSON.stringify(frame))]);
+      receiver.receive(packet,(dst,ack)=>{
+        assert.equal(Buffer.from(dst).toString("hex"),"08".repeat(32));
+        receipts.push(ack.i);
+      });
+    }
+    return frames;
+  }
+  const supported={m,c:active,g:[g[0]],r:[]};
+  const frames=deliver(supported);
+  const receipt=frames.length===1 ? frames[0].fid : "grpa:"+JSON.parse(frames[0].b).tid;
+  assert.deepEqual(receipts,[receipt]);
+  deliver(supported);
+  deliver(supported,7);
+  deliver({...supported,kk:{secret:"unsupported"}});
+  deliver({...supported,r:[{}]});
+  deliver({...supported,g:[{...g[0],body:"tampered"}]});
+  assert.deepEqual(receipts,[receipt,receipt]);
+  const delta=deliver({mid:m.gid,mh:pin.subarray(32,48).toString("hex"),g:[g[1]],c:[]});
+  assert.equal(delta.length,1);
+  assert.equal(receipts[2],delta[0].fid);
   const backlog=publisher();
   assert.ok(send(backlog,[g[0]]));
   const pending=Array.from({length:64},(_,i)=>mirror(backlog,{i:String(i)}));

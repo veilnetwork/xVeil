@@ -193,7 +193,9 @@ async function open(url, pin, session) {
       let packet, received = false, changed = false;
       while ((packet=probe.take_sibling(now())) !== undefined) {
         received=true;
-        if(group.view.receive(packet)) changed=true;
+        // writeSibling stages ciphertext only. flushSiblings commits the
+        // verified rows and session checkpoint before releasing any ACK.
+        if(group.view.receive(packet,writeSibling)) changed=true;
         else group.files.receive(packet);
       }
       if(received) await flushSiblings();

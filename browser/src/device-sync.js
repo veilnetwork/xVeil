@@ -94,7 +94,7 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       defer(copy.id,performance.now());
       return {...copy,cid:file?.id};
     },
-    receive(packet) {
+    receive(packet,stageReceipt) {
       if (packet.length <= 32 || packet.length > 6176) return false;
       const sender = bytesToHex(packet.subarray(0,32));
       if (sender === local) return false;
@@ -140,6 +140,21 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       policy = checked;
       current = updated;
       chats = checked.chats;
+      // A receipt covers the entire native transfer. A partially supported
+      // snapshot (e.g. preferences or keys) must remain retryable. Compare
+      // duplicates to the committed row, not just its untrusted signature.
+      if (stageReceipt && authorized() && sender===destination &&
+          Object.keys(bundle).every(k=>["mid","mh","m","c","g","docs","r","ov","rcpt","tx"].includes(k)) &&
+          (bundle.r===undefined || (Array.isArray(bundle.r) && !bundle.r.length))) {
+        const accepted=new Map(checked.rows.map(row=>[row.sig,JSON.stringify(row)]));
+        if (bundle.g.every(row=>accepted.get(row.sig)===JSON.stringify(row))) {
+          if (frame.t===24) stageReceipt(source,{t:5,b:"",i:frame.fid});
+          else {
+            const part=JSON.parse(frame.b);
+            if (part.a===1) stageReceipt(source,{t:5,b:"",i:"grpa:"+part.tid});
+          }
+        }
+      }
       return true;
     },
   };

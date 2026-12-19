@@ -1018,6 +1018,7 @@ void main() {
         String wire, [
         NodeId? groupId,
         HiddenVolumeStorage? senderStorage,
+        NodeId? recipient,
       ]) async {
         final gid = groupId ?? replyId;
         final hash = crypto.sha256.convert(
@@ -1025,7 +1026,7 @@ void main() {
             'xveil.replication.group-snapshot.v1\u0000${gid.hex}\u0000$wire',
           ),
         );
-        final tid = 'grp:${gid.hex}:$hash:${peer.hex}';
+        final tid = 'grp:${gid.hex}:$hash:${(recipient ?? peer).hex}';
         final source = senderStorage ?? storage;
         return (await source.pendingOutboxFrames()).any(
           (f) => f.frameId == tid || f.frameId.startsWith('grpc:$tid:'),
@@ -1263,6 +1264,30 @@ void main() {
         orderedEquals(List.generate(13401, (i) => i % 227)),
       );
       stdout.writeln('PASS linked browser to native file');
+      // Isolate supported signed history from any native-only sidecars.
+      final deviceGid = NodeId.fromHex((await groups.deviceGroupIdHex())!);
+      final held = (await groups.load(deviceGid))!;
+      final historyWire = jsonEncode({
+        'm': held.manifest.toJson(),
+        'c': [for (final c in held.control) c.toJson()],
+        'g': [
+          for (final row in held.messages)
+            if (row.body.contains('test-mirror')) row.toJson(),
+        ],
+      });
+      expect(jsonDecode(historyWire)['g'], hasLength(2));
+      await messaging.sendGroupSnapshot(
+        device.nodeId,
+        deviceGid.hex,
+        historyWire,
+        requireEnqueue: true,
+        awaitInitialSend: false,
+      );
+      await until(
+        'linked browser committed snapshot',
+        () async =>
+            !await pendingDelta(historyWire, deviceGid, storage, device.nodeId),
+      );
       await File('${target.path}.returnedFile').writeAsString('ok');
       await until(
         'browser certificate published',
