@@ -509,7 +509,11 @@ try {
     assert.ok(existsSync(process.env.PAIR_ID+".deltaStored"));
     await expectEvent(page,"chat:documents:[]");
     await page.evaluate(id=>globalThis.findVeil(id),target);
-    await page.waitForFunction(()=>globalThis.events.filter(e=>e==="chat:documents:[]").length>=2);
+    try {
+      await page.waitForFunction(()=>globalThis.events.filter(e=>e==="chat:documents:[]").length>=2,null,{timeout:15000});
+    } catch {
+      throw Error("Reopen note: "+await page.evaluate(()=>globalThis.events.map(e=>e.startsWith("lookup:") && e.length<32?e:e.split(":")[0]).slice(-20)));
+    }
     assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") && JSON.parse(e.slice(15)).length)),false);
     writeFileSync(process.env.PAIR_ID+".checkedNote","ok");
     const noteVisible=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:documents:") &&
@@ -624,12 +628,23 @@ try {
     await page.evaluate(()=>{globalThis.events=[];});
     await send("channel",JSON.stringify({gid:triple.gid,channel:"a".repeat(64),body:"Неверный канал"}));
     await wait("chat:failed");
+    const image = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 96;
+      const ctx = canvas.getContext("2d");
+      for(let x=0;x<96;x+=4) {
+        ctx.fillStyle = x%8===0 ? "#0051ff" : "#ffd000";
+        ctx.fillRect(x,0,4,96);
+      }
+      return {width:96,height:96,data:canvas.toDataURL("image/jpeg",0.8).split(",")[1]};
+    });
     for(const [channel,body] of [[design,"Эскиз"],[main,"Ответ всей группе"],[design,"Макет"]]){
-      await send("channel",JSON.stringify({gid:triple.gid,channel,body}));
+      await send("channel",JSON.stringify({gid:triple.gid,channel,body,image:body==="Эскиз"?image:undefined}));
       await page.waitForFunction(([channel,body])=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
         JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.some(m=>m.mine && m.body===body && m.channel===channel))),[channel,body],{timeout:8000});
     }
-    console.log("Sent encrypted replies across two channels to two native recipients");
+    assert.equal((await tripleStatus()).messages.find(m=>m.mine && m.body==="Эскиз").attachment.data,image.data);
+    console.log("Sent encrypted replies with an image across two channels to two native recipients");
     const receivedDirect=()=>page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.length===9 &&
         s.messages.some(m=>!m.owner && !m.mine && m.body==="Напрямую от участника"))),null,{timeout:16000});

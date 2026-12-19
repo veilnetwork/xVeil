@@ -98,6 +98,11 @@ export function spaceRoot(m,peer,authorized) {
 // removal changes the answer. The id is passed through as given: the shared policy
 // refuses a malformed one rather than falling back to the unfiltered list.
 export function signedChannels(m,c,authorized,viewer) {
+  const result = channelAccess(m,c,authorized,viewer);
+  return Array.isArray(result) ? result : undefined;
+}
+
+export function channelAccess(m,c,authorized,viewer) {
   if(!Array.isArray(c) || !c.length || c.length>64 || !globalThis.xveilFold) return;
   try {
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>
@@ -110,6 +115,7 @@ export function signedChannels(m,c,authorized,viewer) {
     const result=viewer===undefined
       ? globalThis.xveilFold(data)
       : (globalThis.xveilFoldFor && globalThis.xveilFoldFor(data,String(viewer)));
+    if (result === "removed") return result;
     if(result) return JSON.parse(result);
   } catch { return; }
   finally { delete globalThis.xveilVerifyEntry; }

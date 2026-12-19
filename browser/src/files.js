@@ -69,9 +69,10 @@ export function receiver() {
 }
 
 if (typeof document !== "undefined") {
-  globalThis.pickVeilFile = async () => {
+  globalThis.pickVeilFile = async (channelImage = false) => {
     const input = document.createElement("input");
     input.type = "file";
+    if (channelImage) input.accept = "image/png,image/jpeg,image/webp";
     const file = await new Promise(resolve => {
       input.onchange = () => resolve(input.files?.[0]);
       input.oncancel = () => resolve();
@@ -79,6 +80,24 @@ if (typeof document !== "undefined") {
     });
     if (!file) return "";
     if (!file.size || file.size > 16*1024*1024) return "size";
+    if (channelImage) {
+      if (!["image/png","image/jpeg","image/webp"].includes(file.type)) return "size";
+      const bitmap = await createImageBitmap(file);
+      try {
+        // The entire signed channel chain has to fit in the local snapshot.
+        const canvas = document.createElement("canvas");
+        for (const side of [640, 384, 240, 160, 96]) {
+          const scale = Math.min(1, side / Math.max(bitmap.width, bitmap.height));
+          canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+          canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+          canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          const data = canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+          if (data && data.length <= 16384)
+            return JSON.stringify({width:canvas.width,height:canvas.height,data});
+        }
+        return "size";
+      } finally { bitmap.close(); }
+    }
     return JSON.stringify({large:file.size>limit,name:filename(file.name),data:encode(new Uint8Array(await file.arrayBuffer()))});
   };
   globalThis.saveVeilFile = (name,data) => {

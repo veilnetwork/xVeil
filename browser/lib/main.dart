@@ -44,7 +44,7 @@ external void dialVeil(JSString target, JSBoolean video);
 @JS('sendVeil')
 external void sendVeil(JSString target, JSString action, JSString body);
 @JS('pickVeilFile')
-external JSPromise<JSString> pickVeilFile();
+external JSPromise<JSString> pickVeilFile([JSBoolean channelImage]);
 @JS('saveVeilFile')
 external void saveVeilFile(JSString name, JSString data);
 @JS('publishVeil')
@@ -88,6 +88,7 @@ class _ConnectionState extends State<Connection> {
   final draft = TextEditingController();
   String? chat;
   bool failed = false;
+
   /// The transport got no receipt after a few tries: the message may not have
   /// arrived. Distinct from `failed`, which means it could not be sent at all.
   bool unconfirmed = false;
@@ -117,38 +118,89 @@ class _ConnectionState extends State<Connection> {
     final peer = selected;
     if (peer == null || chat != 'ready') return;
     var text = '';
+    Map<String, dynamic>? image;
+    var picking = false;
+    String? error;
     final answer = await showDialog<String>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          channel == null
-              ? 'Добавить строку в заметку'
-              : "${space['name']} · ${channelLabel(space, channel)}",
+      builder: (context) => StatefulBuilder(
+        builder: (context, redraw) => AlertDialog(
+          title: Text(
+            channel == null
+                ? 'Добавить строку в заметку'
+                : "${space['name']} · ${channelLabel(space, channel)}",
+          ),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                autofocus: true,
+                maxLength: 240,
+                maxLines: 4,
+                decoration: InputDecoration(
+                  labelText: channel == null
+                      ? 'Текст для владельца заметки'
+                      : 'Ответ в канале',
+                ),
+                onChanged: (value) => redraw(() => text = value),
+              ),
+              if (channel != null && image == null)
+                TextButton.icon(
+                  onPressed: picking
+                      ? null
+                      : () async {
+                          redraw(() {
+                            picking = true;
+                            error = null;
+                          });
+                          try {
+                            final result = (await pickVeilFile(
+                              true.toJS,
+                            ).toDart).toDart;
+                            if (!context.mounted || result.isEmpty) return;
+                            image = jsonDecode(result) as Map<String, dynamic>;
+                          } catch (_) {
+                            error = 'Выберите PNG, JPEG или WebP до 16 МиБ.';
+                          } finally {
+                            if (context.mounted) redraw(() => picking = false);
+                          }
+                        },
+                  icon: const Icon(Icons.add_photo_alternate_outlined),
+                  label: const Text('Добавить сжатое фото'),
+                ),
+              if (error != null) Text(error!),
+              if (image != null)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Image.memory(
+                      base64Decode(image!['data'] as String),
+                      height: 72,
+                      width: 96,
+                    ),
+                    IconButton(
+                      tooltip: 'Убрать фото',
+                      onPressed: () => redraw(() => image = null),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: picking || (text.trim().isEmpty && image == null)
+                  ? null
+                  : () => Navigator.pop(context, text.trim()),
+              child: const Text('Отправить'),
+            ),
+          ],
         ),
-        scrollable: true,
-        content: TextField(
-          autofocus: true,
-          maxLength: 240,
-          maxLines: 4,
-          decoration: InputDecoration(
-            labelText: channel == null
-                ? 'Текст для владельца заметки'
-                : 'Ответ в канале',
-          ),
-          onChanged: (value) => text = value,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            onPressed: () {
-              if (text.trim().isNotEmpty) Navigator.pop(context, text.trim());
-            },
-            child: const Text('Отправить'),
-          ),
-        ],
       ),
     );
     if (!mounted || selected != peer || chat != 'ready' || answer == null) {
@@ -163,6 +215,7 @@ class _ConnectionState extends State<Connection> {
         else ...{
           'gid': space['gid'],
           'channel': channel['id'],
+          'image': ?image,
         },
         'body': answer,
       }).toJS,

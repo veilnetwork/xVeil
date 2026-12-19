@@ -122,6 +122,9 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
         const pk = btoa(String.fromCharCode(...pairing.public_key()));
         return postMessage("veil:device?pk="+pk+"&a=ed25519&nc=");
       }
+      const delay = pairing?.activation_delay(pair.document,BigInt(Math.floor(Date.now()/1000)));
+      if (delay) await new Promise(resolve => setTimeout(resolve,delay*1000));
+      if (!Number.isSafeInteger(pair.expires) || Date.now() >= pair.expires) return postMessage("expired");
       const record = pairing?.complete(password,pair.expected,pair.document,BigInt(Math.floor(Date.now()/1000)));
       if (!record) return postMessage("invalid");
       pairing.free();

@@ -101,12 +101,20 @@ JSString evaluateFor(JSString data, JSString viewer) {
 
 JSString _channels(JSString data, String? viewer) {
   try {
-    final state = verified(jsonDecode(data.toDart) as Map);
+    final bundle = jsonDecode(data.toDart) as Map;
+    final state = verified(bundle);
     if (state == null) return ''.toJS;
     NodeId? who;
     if (viewer != null) {
       who = NodeId.fromHex(viewer);
-      if (!state.isMember(who)) return ''.toJS;
+      // Distinguish an authenticated withdrawal from a broken log. The
+      // journal needs the former to prevent replay of a previous grant.
+      if (!state.isMember(who)) {
+        final joined = (bundle['c'] as List).any(
+          (entry) => entry['op'] == 'addMember' && entry['target'] == viewer,
+        );
+        return (joined ? 'removed' : '').toJS;
+      }
     }
     final acl = who == null ? null : SpaceAcl(state);
     return jsonEncode([
@@ -443,12 +451,32 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           final draft = bundle['draft'] as Map;
           final channel = writable[draft['channel']]!;
           final text = (draft['body'] as String).trim();
-          if (text.isEmpty || utf8.encode(text).length > 1024) return ''.toJS;
+          MediaObject? attachment;
+          if (draft['image'] case final Map image) {
+            final width = image['width'] as int;
+            final height = image['height'] as int;
+            final data = image['data'] as String;
+            if (width < 1 || height < 1 || width > 640 || height > 640 ||
+                data.length > 16384 || !data.startsWith('/9j/') ||
+                base64Encode(base64Decode(data)) != data) {
+              return ''.toJS;
+            }
+            attachment = MediaObject(
+              kind: 'image', name: 'image.jpg', mimeType: 'image/jpeg',
+              width: width, height: height, inlinePreviewB64: data,
+            );
+          } else if (draft['image'] != null) {
+            return ''.toJS;
+          }
+          if ((text.isEmpty && attachment == null) ||
+              utf8.encode(text).length > 1024) {
+            return ''.toJS;
+          }
           final seq = own.length;
           // The author sequence spans all channels, the hash chain does not.
           final prev = ownPrevious[channel.channelId.hex] ?? '';
           final now = DateTime.now().millisecondsSinceEpoch;
-          final clear = GroupMessageCleartext(body: text).encode();
+          final clear = GroupMessageCleartext(body: text, attachment: attachment).encode();
           try {
             final encrypted = await encryptGroupPayload(
               groupId: manifest.groupId,

@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { compile } from "../build/web/protocol/space.mjs";
-import { signedChannels } from "../src/spaces.js";
+import { conversation } from "../src/chat.js";
+import { groupFrames, signedChannels } from "../src/spaces.js";
 
 const app = await compile(readFileSync("build/web/protocol/space.wasm"));
 (await app.instantiate({})).invokeMain();
@@ -52,12 +53,12 @@ push("addMember", { target: other, role: "member" });
 // the only way to pin the WIRING: a test that calls the function directly would
 // pass even with the callers left unwired, which is exactly what happened.
 const chat = readFileSync(new URL("../src/chat.js", import.meta.url), "utf8");
-const calls = [...chat.matchAll(/signedChannels\([^)]*\)/g)].map((x) => x[0]);
+const calls = [...chat.matchAll(/(?:signedChannels|channelAccess)\([^)]*\)/g)].map((x) => x[0]);
 assert.ok(calls.length >= 2, "chat.js has the two call sites");
 for (const call of calls) {
   assert.match(
     call,
-    /signedChannels\([^)]*,\s*recipient\s*\)/,
+    /(?:signedChannels|channelAccess)\([^)]*,\s*recipient\s*\)/,
     `every production call must pass the viewer: ${call}`,
   );
 }
@@ -72,3 +73,23 @@ assert.equal(signedChannels(m, rows, bound, owner)?.length, 1);
 assert.equal(signedChannels(m, rows, bound)?.length, 1);
 
 console.log("rights wiring: both chat.js call sites pass the viewer; removal takes the channel away");
+
+const events=[];
+const dialog=saved=>conversation(owner,()=>true,e=>events.push(e),saved,{},other,bound);
+const deliver=async (chat,c)=>{
+  for (const frame of groupFrames({m,c,g:[]},other))
+    await chat.receive(new TextEncoder().encode(JSON.stringify(frame)));
+};
+const chatSession=dialog({accepted:true});
+await deliver(chatSession,rows.slice(0,-1));
+assert.equal(JSON.parse(events.at(-1).slice(12))[0].channels.length,1);
+const before=chatSession.snapshot();
+await deliver(chatSession,[...rows.slice(0,-1),{...rows.at(-1),sig:rows[0].sig}]);
+assert.equal(chatSession.snapshot(),before);
+await deliver(chatSession,rows);
+assert.equal(events.at(-1),"chat:spaces:[]");
+const restored=dialog(JSON.parse(chatSession.snapshot()));
+await restored.present();
+await deliver(restored,rows.slice(0,-1));
+assert.equal(events.at(-1),"chat:spaces:[]");
+assert.equal(JSON.parse(restored.snapshot()).roots[0].c.length,rows.length);

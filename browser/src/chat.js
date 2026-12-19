@@ -1,5 +1,5 @@
 import { sharedNotes } from "./notes.js";
-import { extendChannel, groupFrames, snapshots, spaceRoot, readChannel, signedChannels } from "./spaces.js";
+import { extendChannel, groupFrames, snapshots, spaceRoot, readChannel, channelAccess, signedChannels } from "./spaces.js";
 import { catalog } from "./media.js";
 import { parseRtc, rtcKind } from "./rtc-wire.js";
 import { content } from "./content.js";
@@ -38,7 +38,21 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     const fits=()=>encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),candidate])).length<=48000;
     if(Array.isArray(c) && c.length<=64){
       candidate.c=c;
-      if(!fits() || !signedChannels(root,c,authorized,recipient)) candidate.c=[];
+      const access=channelAccess(root,c,authorized,recipient);
+      if(access==="removed"){
+        // Retain only the signed control prefix. Never let a stale grant
+        // restore a cached view, local writes or pending media access.
+        const removed={m:root,c,own:[]};
+        if(!existing && !restoring) return false;
+        if(!restoring && existing.c.length===c.length) return false;
+        if(encoder.encode(JSON.stringify([...roots.filter(r=>r!==existing),removed])).length>48000)
+          throw Error("cannot persist membership change");
+        if(existing) roots[roots.indexOf(existing)]=removed;
+        else roots.push(removed);
+        previews.delete(root.gid);
+        return true;
+      }
+      if(!fits() || !access) candidate.c=[];
     }
     if(!fits() || (existing && !candidate.c.length)) return false;
     // A native follow-up may omit a key already delivered. The signed
@@ -119,6 +133,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   }
   function showRoots(){
     if(!roots.length) return;
+    const previousRefs=new Set(refWhere.keys());
+    refWhere.clear();
     const visible=roots.filter(e=>previews.has(e.m.gid)).map(({m,c})=>{
       const view=previews.get(m.gid);
       // Reference content ids seen in VERIFIED channel rows. Only these are gated by
@@ -140,6 +156,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         missing:signer?.canWrite ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
       };
     });
+    for(const cid of previousRefs) if(!refWhere.has(cid)) pullScope.close(peer,cid);
     notify("chat:spaces:"+JSON.stringify(visible));
   }
   function write(frame) {
@@ -269,7 +286,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const entry=roots.find(e=>e.m.gid===request?.gid);
       if(!entry?.ke || !previews.get(entry.m.gid)?.write?.includes(request.channel) || typeof request.body!=="string") return false;
       const read=(own,draft)=>readChannel({...entry,ke:entry.ke[0],own},recipient,authorized,open,signer,draft);
-      const signed=await read(entry.own,{channel:request.channel,body:request.body});
+      const signed=await read(entry.own,{channel:request.channel,body:request.body,image:request.image});
       if(!signed?.row || !canReach(signed)) return false;
       const own=[...entry.own,signed.row];
       if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?{...r,own}:r))).length>48000) return false;

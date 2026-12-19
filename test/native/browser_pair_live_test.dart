@@ -1063,6 +1063,13 @@ void main() {
                 await inChannel(extraChannelId) == 'Эскиз,Макет';
           },
         );
+        final sketch = (await receiver.messagesOf(
+          tripleId,
+          channelId: extraChannelId,
+        )).singleWhere((m) => m.author == peer && m.body == 'Эскиз');
+        expect(sketch.attachment?.width, 96);
+        expect(sketch.attachment?.height, 96);
+        expect(sketch.attachment?.dataB64, startsWith('/9j/'));
       }
       final corruptDirect = jsonDecode(directDelta);
       corruptDirect['g'].single['sig'] = base64Encode(Uint8List(64));

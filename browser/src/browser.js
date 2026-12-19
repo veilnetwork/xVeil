@@ -1,3 +1,4 @@
+import { linkGate } from "./link-gate.js";
 import { library } from "./media.js";
 import { webCalls } from "./web-calls.js";
 import { contactId } from "./invite.js";
@@ -41,8 +42,10 @@ async function open(url, pin, session) {
     const linked = session?.credential?.linked();
     let checked = !linked, checkingAgain = false;
     let linkUntil = Infinity;
+    const gate = linkGate(checkLink, stop);
     function checkLink() {
       if (closed) return;
+      clearTimeout(linkTimer);
       checkingAgain = true;
       ws.send(probe.check_link());
       linkTimer = setTimeout(stop, 8000);
@@ -94,7 +97,8 @@ async function open(url, pin, session) {
     function watch(id,dialog) {
       clearTimeout(dialog.refreshTimer);
       dialog.checking = false;
-      dialog.until = performance.now() + 68000;
+      const interval = probe.multiple_devices(id) ? 10000 : 60000;
+      dialog.until = performance.now() + interval + 8000;
       dialog.refreshTimer = setTimeout(()=>sequence(()=>{
         if (dialogs.get(id)!==dialog) return;
         dialog.checking = true;
@@ -103,7 +107,7 @@ async function open(url, pin, session) {
         dialog.refreshTimer = setTimeout(()=>sequence(()=>{
           if (dialogs.get(id)===dialog && dialog.checking) stale(id);
         }),8000);
-      }),60000);
+      }),interval);
     }
     function usable(id,dialog) {
       if (performance.now() < dialog.until) return true;
@@ -290,6 +294,7 @@ async function open(url, pin, session) {
     function finish(ok) {
       if (closed) return;
       closed = true;
+      gate.close();
       clearTimeout(linkTimer);
       for (const dialog of dialogs.values()) clearTimeout(dialog.refreshTimer);
       clearTimeout(pumpTimer);
@@ -327,15 +332,17 @@ async function open(url, pin, session) {
           if (output.length) ws.send(output);
           if (linked && probe.confirmed()) {
             if (!linkTimer) {
-              checkLink();
+              gate.check();
               return;
             }
             if (!probe.link_pending() && (!checked || checkingAgain)) {
               checked = true;
-              linkUntil = performance.now() + 68000;
+              linkUntil = performance.now() + 18000;
               checkingAgain = false;
               clearTimeout(linkTimer);
-              linkTimer = setTimeout(()=>sequence(checkLink),60000);
+              linkTimer = setTimeout(()=>sequence(gate.check),10000);
+              await gate.verified();
+              if (closed) return;
             }
             if (!checked) return;
           }
@@ -414,7 +421,8 @@ async function open(url, pin, session) {
               session.publish = () => sequence(publish);
               session.find = id => sequence(() => find(id));
               session.clearSelection = () => sequence(() => { targetId = undefined; });
-              session.send = (target, action, body) => sequence(async () => {
+              const dispatch = linked ? action => sequence(() => gate.enqueue(action)) : sequence;
+              session.send = (target, action, body) => dispatch(async () => {
                 const dialog = dialogs.get(target);
                 if (target !== targetId || !dialog) return session.notify("chat:failed");
                 if (!usable(target,dialog)) return;
@@ -825,5 +833,6 @@ globalThis.finishVeilPairing = (token,password) => {
   const {expected,run} = pairing;
   const document = linkDocument(token.trim(),expected);
   if (!document) return Promise.resolve("invalid");
-  return run({pair:{expected,document},password});
+  const expires = Number(new URLSearchParams(token.trim().split("?")[1]).get("exp"));
+  return run({pair:{expected,document,expires},password});
 };

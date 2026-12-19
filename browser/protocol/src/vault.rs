@@ -510,6 +510,23 @@ impl Pairing {
             .to_vec()
     }
 
+    // A nearby phone can be a few seconds ahead. This is only a scheduling
+    // hint. complete() always checks the signature and actual current time.
+    pub fn activation_delay(&self, bytes: &[u8], now: u64) -> u32 {
+        if bytes.len() > 16384 {
+            return 0;
+        }
+        let Ok(doc) = IdentityDocument::decode(bytes) else {
+            return 0;
+        };
+        let pk = self.public_key();
+        let Some(key) = doc.identity_keys.iter().find(|k| k.pubkey == pk) else {
+            return 0;
+        };
+        let delay = doc.issued_at_unix.max(key.valid_from_unix).saturating_sub(now);
+        if delay <= 8 { delay as u32 } else { 0 }
+    }
+
     pub fn complete(
         &self,
         password: String,

@@ -306,6 +306,14 @@ impl Probe {
         self.awaiting = true;
         self.control(ControlMsg::Keepalive)
     }
+    pub fn multiple_devices(&self, id: &str) -> bool {
+        blake3::Hash::from_hex(id)
+            .ok()
+            .and_then(|node| self.verified.get(node.as_bytes()))
+            .and_then(|contact| contact.document.as_ref())
+            .is_some_and(|doc| doc.identity_keys.len() > 1)
+    }
+
     // Only completed DHT lookups enter this set. A partially verified
     // candidate cannot replace the keys used by a different conversation.
     pub fn refresh_contact(&mut self, id: &str) -> Result<Vec<u8>, JsError> {
@@ -420,7 +428,9 @@ impl Probe {
     // Only canonical encrypted GroupMessage v2 data from the worker.
     // The device signer is also used for identity proofs and DHT records.
     pub fn sign_channel_message(&self, data: &[u8], now: u64) -> Option<Vec<u8>> {
-        if !self.direct_ready(now) || data.len() > 4096 {
+        // A 12 KiB inline image is base64 encoded in both the cleartext
+        // attachment and the encrypted payload. Retain the canonical row checks.
+        if !self.direct_ready(now) || data.len() > 26 * 1024 {
             return None;
         }
         let doc = self.group_document_inner(now)?;
