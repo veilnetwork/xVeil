@@ -351,6 +351,9 @@ export function content(lines, history, write, append, show, notify, admit, grou
     receive,
     pump,
     clean,
+    cancelScoped() {
+      if (download?.scoped) download=undefined;
+    },
     active: () => !!upload || !!download,
     progress: () =>
       download && {

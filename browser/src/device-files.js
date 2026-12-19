@@ -83,7 +83,15 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
       recent.clear();
     },
     active:()=>!!pending || !!ask || !!offer?.transfer.active(),
-    request(peer,cid,done) {
+    cancelPreview(request) {
+      // Only a player request can be cancelled by closing the viewer.
+      // An export or an undo copy uses the same transport but has no ticket.
+      if (!request || pending?.preview!==request) return;
+      scope.close(pending.source,pending.cid);
+      transfer.cancelScoped();
+      pending=undefined;
+    },
+    request(peer,cid,done,preview) {
       if (closed || pending || transfer.active() || typeof cid!=="string") return false;
       const source=view.messages(peer).find(m=>m.cid===cid)?.source;
       if (!source) return false;
@@ -95,7 +103,7 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
         holder:source,scope,write:frame=>write(hexToBytes(source),frame),
         now:performance.now(),
       });
-      if (sent) pending={peer,cid,source,done,until:performance.now()+20000};
+      if (sent) pending={peer,cid,source,done,preview,until:performance.now()+20000};
       return sent;
     },
     receive(packet) {

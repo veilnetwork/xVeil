@@ -30,6 +30,7 @@ void main() {
       },
     ];
     Map<String, dynamic>? change;
+    var opened = false;
     String? requested;
     String? upload;
     String? folder;
@@ -43,6 +44,7 @@ void main() {
                   rows: rows,
                   downloading: null,
                   editEntry: (data) => change = data,
+                  openMedia: () => opened = true,
                   saveTrash: (row) => requested = row['id'],
                   upload: (parent, old) => upload = '$parent/${old?['id']}',
                   createFolder: (parent, name) => folder = '$parent/$name',
@@ -59,6 +61,8 @@ void main() {
     await render();
     await tester.tap(find.text('Личное облако'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Медиа облака'));
+    expect(opened, isTrue);
     await tester.tap(find.text('Фото').last);
     await tester.pumpAndSettle();
     expect(find.text('image.png'), findsOneWidget);

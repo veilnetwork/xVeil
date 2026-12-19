@@ -138,3 +138,30 @@ test("remote undo pull fails once on timeout or lost access and ignores late pac
   assert.deepEqual(results,["chat:failed","chat:failed"]);
   assert.equal(files.active(),false);
 });
+
+test("closing the viewer cancels only its own active pull and frees the next request",async()=>{
+  const source="aa".repeat(32), peer="cloud:remote";
+  const m=manifest("preview.gif",Uint8Array.of(7,8,9),"remote",1);
+  const files=deviceFiles({messages:()=>[{source,cid:m.id}]},"bb".repeat(32),"cc".repeat(32),
+    new Uint8Array(32),()=>new Uint8Array(64),()=>true,()=>assert.fail());
+  function receive(t,b) {
+    files.receive(Buffer.concat([Buffer.from(source,"hex"),
+      Buffer.from(JSON.stringify({v:2,t,b:JSON.stringify(b)}))]));
+  }
+  assert.ok(files.request(peer,m.id,()=>assert.fail("cancelled preview"),"active"));
+  receive(40,m);
+  files.cancelPreview("stale");
+  assert.ok(files.active());
+  files.cancelPreview("active");
+  assert.equal(files.active(),false);
+  const chunk={cid:m.id,p:0,n:1,c:0,d:"BwgJ"};
+  receive(16,chunk);
+  let result;
+  assert.ok(files.request(peer,m.id,r=>result=r));
+  receive(40,m);
+  files.cancelPreview("active");
+  files.cancelPreview(undefined);
+  receive(16,chunk);
+  assert.deepEqual(result.mirrorFile.bytes,Uint8Array.of(7,8,9));
+  assert.equal(files.active(),false);
+});

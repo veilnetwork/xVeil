@@ -10,10 +10,12 @@ class PersonalCloud extends StatefulWidget {
     this.createFolder,
     this.editEntry,
     this.saveTrash,
+    this.openMedia,
     this.saving = false,
   });
 
   final List<Map<String, dynamic>> rows;
+  final VoidCallback? openMedia;
   final String? downloading;
   final bool saving;
   final void Function(String?, Map<String, dynamic>?)? upload;
@@ -242,6 +244,12 @@ class _PersonalCloudState extends State<PersonalCloud> {
           ),
         Wrap(
           children: [
+            if (widget.openMedia != null)
+              TextButton.icon(
+                icon: const Icon(Icons.perm_media_outlined),
+                label: const Text('Медиа облака'),
+                onPressed: widget.openMedia,
+              ),
             if (widget.upload != null)
               TextButton.icon(
                 icon: const Icon(Icons.upload_file),

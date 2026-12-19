@@ -14,5 +14,6 @@
 .xv-library section img,.xv-library section video,.xv-library audio{display:block;width:100%;max-height:36dvh;object-fit:contain}
 .xv-library nav{max-height:32dvh;overflow:auto;margin-top:12px}
 .xv-library button{background:#263e3a;color:#ecfaf9;padding:10px 12px}
+.xv-library [aria-current=true] small{color:inherit}
 .xv-library nav button{text-align:left;width:100%;margin-bottom:5px;border-radius:10px}
 .xv-library [aria-current=true],.xv-library [aria-pressed=true]{background:#82d8c8;color:#063730}

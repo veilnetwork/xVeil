@@ -990,6 +990,11 @@ try {
     assert.equal(deviceFile.suggestedFilename(),"linked-device.bin");
     assert.deepEqual(readFileSync(await deviceFile.path()),Buffer.from(Array.from({length:12719},(_,i)=>i%223)));
     console.log("PASS linked device file after reload");
+    const picture=(size,modulus)=>{
+      const bytes=Buffer.from(Array.from({length:size},(_,i)=>i%modulus));
+      Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==","base64").copy(bytes);
+      return bytes;
+    };
     const cloudDownload=sibling.waitForEvent("download",{timeout:30000});
     await sibling.evaluate(()=>{
       const index=JSON.parse(globalThis.events.filter(e=>e.startsWith("cloud:")).at(-1).slice(6));
@@ -1001,7 +1006,7 @@ try {
     });
     const cloudFile=await cloudDownload;
     assert.equal(cloudFile.suggestedFilename(),"personal.bin");
-    assert.deepEqual(readFileSync(await cloudFile.path()),Buffer.from(Array.from({length:8197},(_,i)=>i%137)));
+    assert.deepEqual(readFileSync(await cloudFile.path()),picture(8197,137));
     console.log("PASS signed personal cloud folder, deletion and download after reload");
     await sibling.evaluate(([id,data])=>globalThis.sendVeil(id,"file",
       JSON.stringify({name:"from-linked.bin",data})),
@@ -1019,15 +1024,15 @@ try {
     await expectEvent(sibling,"cloud-write:saved");
     const folder=await sibling.evaluate(()=>JSON.parse(globalThis.events.filter(e=>e.startsWith("cloud:")).at(-1).slice(6))
       .find(r=>r.type==="folder" && r.name==="Из браузера").id);
-    const upload=Buffer.from(Array.from({length:17313},(_,i)=>i%219));
+    const upload=picture(17313,219);
     await sibling.evaluate(([id,data,parent])=>globalThis.sendVeil(id,"cloudWrite",
       JSON.stringify({parent,name:"browser-cloud.bin",data})),[target,upload.toString("base64"),folder]);
     await sibling.waitForFunction(()=>globalThis.events.filter(e=>e==="cloud-write:saved").length===2);
     await sibling.waitForFunction(()=>globalThis.events.filter(e=>e.startsWith("mirror-queue:")).at(-1)==="mirror-queue:0",null,{timeout:30000});
     for(const [prior,name,parent,operation] of [
-      ["browser-cloud.bin","renamed.bin",folder,"rename"],
+      ["browser-cloud.bin","renamed.gif",folder,"rename"],
       ["personal.bin","personal.bin",null,"move"],
-      ["personal.bin","remote.bin",null,"rename"],
+      ["personal.bin","remote.gif",null,"rename"],
     ]){
       const count=await sibling.evaluate(([id,prior,name,parent,operation])=>{
         const events=globalThis.events;
@@ -1043,23 +1048,37 @@ try {
     await sibling.waitForSelector("flutter-view",{state:"attached"});
     await loginSibling();
     await sibling.waitForFunction(parent=>globalThis.events.some(e=>e.startsWith("cloud:") &&
-      JSON.parse(e.slice(6)).some(r=>r.name==="renamed.bin" && r.parent===parent)),folder,{timeout:20000});
+      JSON.parse(e.slice(6)).some(r=>r.name==="renamed.gif" && r.parent===parent)),folder,{timeout:20000});
+    await sibling.evaluate(()=>globalThis.openVeilMedia("cloud"));
+    const player=sibling.getByRole("dialog",{name:"Медиа облака"});
+    await player.getByText("Фото",{exact:true}).click();
+    assert.equal(await player.locator("nav button").count(),2);
+    for(const name of ["renamed.gif","remote.gif"]){
+      await player.getByRole("button",{name:new RegExp("^"+name)}).click();
+      await sibling.waitForFunction(name=>{
+        const img=document.querySelector("dialog.xv-library img");
+        return img?.alt===name && img.naturalWidth===1 && img.src.startsWith("blob:");
+      },name,{timeout:25000});
+    }
+    await player.getByRole("button",{name:"Закрыть"}).click();
+    assert.equal(await player.count(),0);
+    console.log("PASS linked cloud gallery decoded local and remote images after rename and reload");
     const savedCloud=sibling.waitForEvent("download",{timeout:15000});
     await sibling.evaluate(()=>{
       const row=JSON.parse(globalThis.events.filter(e=>e.startsWith("cloud:")).at(-1).slice(6))
-        .find(r=>r.name==="renamed.bin");
+        .find(r=>r.name==="renamed.gif");
       globalThis.sendVeil("cloud:"+row.id,"mirrorFile",row.cid);
     });
-    assert.equal((await savedCloud).suggestedFilename(),"renamed.bin");
+    assert.equal((await savedCloud).suggestedFilename(),"renamed.gif");
     assert.deepEqual(readFileSync(await (await savedCloud).path()),upload);
     const remote=sibling.waitForEvent("download",{timeout:30000});
     await sibling.evaluate(()=>{
       const row=JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6)).find(r=>r.id==="personal");
-      if (row.name!=="remote.bin" || row.parent!==null || row.revision!==1) throw Error("stale metadata");
+      if (row.name!=="remote.gif" || row.parent!==null || row.revision!==1) throw Error("stale metadata");
       globalThis.sendVeil("cloud:"+row.id,"mirrorFile",row.cid);
     });
-    assert.equal((await remote).suggestedFilename(),"remote.bin");
-    assert.deepEqual(readFileSync(await (await remote).path()),Buffer.from(Array.from({length:8197},(_,i)=>i%137)));
+    assert.equal((await remote).suggestedFilename(),"remote.gif");
+    assert.deepEqual(readFileSync(await (await remote).path()),picture(8197,137));
     console.log("PASS renamed local and remote cloud downloads across reload");
     writeFileSync(process.env.PAIR_ID+".cloudReady","ok");
     const stored=process.env.PAIR_ID+".cloudStored";
@@ -1068,7 +1087,7 @@ try {
     console.log("PASS native fetch of encrypted browser cloud file after reload");
     await sibling.evaluate(([id,data])=>{
       const row=JSON.parse(globalThis.events.filter(e=>e.startsWith("cloud:")).at(-1).slice(6))
-        .find(r=>r.name==="renamed.bin");
+        .find(r=>r.name==="renamed.gif");
       globalThis.sendVeil(id,"cloudWrite",JSON.stringify({name:row.name,parent:row.parent,replace:row,data}));
     },[target,Buffer.alloc(129,17).toString("base64")]);
     await expectEvent(sibling,"cloud-write:saved");
@@ -1087,7 +1106,7 @@ try {
     }
     const afterDelete=await sibling.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6)));
     assert.ok(!afterDelete.some(r=>r.id===folder));
-    assert.equal(afterDelete.find(r=>r.name==="renamed.bin").parent,null);
+    assert.equal(afterDelete.find(r=>r.name==="renamed.gif").parent,null);
     console.log("PASS linked cloud folder rename, move and non-recursive removal");
     const recycle=async(operation,name)=>{
       const count=await sibling.evaluate(([id,operation,name])=>{
@@ -1107,7 +1126,7 @@ try {
       await worker.evaluate(()=>{globalThis.dropPull=true;});
       await sibling.evaluate(id=>{
         const replace=JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6))
-          .find(r=>r.type==="file" && r.name==="remote.bin");
+          .find(r=>r.type==="file" && r.name==="remote.gif");
         globalThis.sendVeil(id,"cloudWrite",JSON.stringify({folder:false,operation:"trash",replace}));
       },target);
       for(let i=0;i<100 && await worker.evaluate(()=>globalThis.dropPull);i++) await sibling.waitForTimeout(100);
@@ -1116,13 +1135,13 @@ try {
       await sibling.waitForSelector("flutter-view",{state:"attached"});
       await loginSibling();
       await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("cloud:") &&
-        JSON.parse(e.slice(6)).some(r=>r.name==="remote.bin" && r.type==="file")));
+        JSON.parse(e.slice(6)).some(r=>r.name==="remote.gif" && r.type==="file")));
       assert.ok(await sibling.evaluate(()=>globalThis.events.findLast(e=>e.startsWith("mirror-queue:"))==="mirror-queue:0" &&
         !JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6)).some(r=>r.type==="trash")));
       console.log("PASS interrupted remote trash request leaves original intact after reload");
     }
-    await recycle("trash","renamed.bin");
-    await recycle("trash","remote.bin");
+    await recycle("trash","renamed.gif");
+    await recycle("trash","remote.gif");
     await sibling.reload();
     await sibling.waitForSelector("flutter-view",{state:"attached"});
     await loginSibling();
@@ -1131,25 +1150,25 @@ try {
     const savedTrash=sibling.waitForEvent("download");
     await sibling.evaluate(id=>{
       const row=JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6))
-        .find(r=>r.type==="trash" && r.name==="renamed.bin");
+        .find(r=>r.type==="trash" && r.name==="renamed.gif");
       globalThis.sendVeil(id,"trashDownload",JSON.stringify({...row,name:"untrusted.bin"}));
     },target);
     const copy=await savedTrash;
-    assert.equal(copy.suggestedFilename(),"renamed.bin");
+    assert.equal(copy.suggestedFilename(),"renamed.gif");
     assert.deepEqual(readFileSync(await copy.path()),Buffer.alloc(129,17));
     console.log("PASS verified local trash download without restoring or trusting UI filename");
-    await recycle("restore","remote.bin");
-    await recycle("purge","renamed.bin");
+    await recycle("restore","remote.gif");
+    await recycle("purge","renamed.gif");
     const undo=sibling.waitForEvent("download");
     await sibling.evaluate(()=>{
       const rows=JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6));
       const row=rows.find(r=>r.id==="personal");
-      if(rows.some(r=>r.type==="trash" || r.name==="renamed.bin") || row.revision!==3)
+      if(rows.some(r=>r.type==="trash" || r.name==="renamed.gif") || row.revision!==3)
         throw Error("invalid restore");
       globalThis.sendVeil("cloud:"+row.id,"mirrorFile",row.cid);
     });
-    assert.equal((await undo).suggestedFilename(),"remote.bin");
-    assert.deepEqual(readFileSync(await (await undo).path()),Buffer.from(Array.from({length:8197},(_,i)=>i%137)));
+    assert.equal((await undo).suggestedFilename(),"remote.gif");
+    assert.deepEqual(readFileSync(await (await undo).path()),picture(8197,137));
     console.log("PASS local purge and remote file restore after browser reload");
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
     await expectEvent(sibling,"chat:ready");

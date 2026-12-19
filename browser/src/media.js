@@ -14,10 +14,23 @@ export function catalog(lines) {
     .map(l=>({id:l.i,name:l.b})).reverse();
 }
 
+// A file ID can have concurrent versions. Bind the viewer to the exact
+// verified entry, including its holder, rather than a filename or UI index.
+export function cloudCatalog(rows,local) {
+  return rows.filter(r=>r.type==="file" && r.source && r.cid && mediaType(r.name))
+    .sort((a,b)=>b.modified-a.modified)
+    .map(r=>({
+      id:JSON.stringify([r.id,r.cid,r.source,r.modified,r.revision,r.name]),
+      name:r.name,remote:r.source!==local,
+    }));
+}
+
 const tabs = [["","Все"],["audio","Музыка"],["video","Видео"],["image","Фото"]];
-export function library(send) {
+export function library(send,cloud=false) {
+  const heading=cloud?"Медиа облака":"Медиа чата";
   let dialog, url, stage, pending, selected, title, list, items, request;
   function unload() {
+    if(cloud && pending) send("cancelPreview",{request:pending});
     pending=undefined;
     const player=stage?.firstElementChild;
     if(player) {
@@ -48,7 +61,7 @@ export function library(send) {
     selected=index;
     Array.from(list.children).forEach((el,i)=>el.setAttribute("aria-current",String(i===index)));
     title.textContent=items[index].name;
-    stage.textContent="Открываем файл…";
+    stage.textContent=items[index].remote?"Получаем файл с другого устройства…":"Открываем файл…";
     pending=crypto.randomUUID();
     send("preview",{id:items[index].id,request:pending});
   }
@@ -56,7 +69,7 @@ export function library(send) {
     const {name}=items[selected];
     const type=mediaType(name);
     if(!file || file.name!==name || !type) {
-      stage.textContent="Файл больше не доступен в этом чате.";
+      stage.textContent=cloud?"Не удалось открыть файл. Проверьте связь с устройством и откройте медиатеку заново.":"Файл больше не доступен в этом чате.";
       return;
     }
     stage.replaceChildren();
@@ -64,14 +77,14 @@ export function library(send) {
     const player=add(stage,tag==="image"?"img":tag);
     player.onerror=()=>{
       unload();
-      stage.textContent="Браузер не смог открыть файл. Его можно сохранить из чата.";
+      stage.textContent=cloud?"Браузер не поддерживает этот файл. Его можно скачать из облака.":"Браузер не смог открыть файл. Его можно сохранить из чата.";
     };
     if(tag==="image") player.alt=name;
     else {
       player.controls=true;
       player.playsInline=true;
       player.onended=()=>{
-        if(tag==="audio" && mediaType(items[selected+1]?.name)?.startsWith("audio/"))
+        if(tag==="audio" && !items[selected+1]?.remote && mediaType(items[selected+1]?.name)?.startsWith("audio/"))
           choose(selected+1);
       };
     }
@@ -82,10 +95,10 @@ export function library(send) {
   function show(all) {
     dialog=add(document.body,"dialog");
     dialog.className="xv-call xv-library";
-    dialog.setAttribute("aria-label","Медиа чата");
+    dialog.setAttribute("aria-label",heading);
     dialog.oncancel=e=>{e.preventDefault();close();};
     const head=add(dialog,"header");
-    add(head,"h2","Медиа чата");
+    add(head,"h2",heading);
     add(head,"button","Закрыть").onclick=close;
     const filters=add(dialog,"div");
     title=add(dialog,"strong");
@@ -100,8 +113,12 @@ export function library(send) {
         list.replaceChildren();
         items=all.filter(item=>mediaType(item.name)?.startsWith(kind));
         for(const tab of filters.children) tab.setAttribute("aria-pressed",String(tab===button));
-        stage.textContent=items.length?"Выберите файл":"Здесь появятся загруженные файлы этого чата.";
-        items.forEach(({name},i)=>add(list,"button",name).onclick=()=>choose(i));
+        stage.textContent=items.length?"Выберите файл":cloud?"В облаке пока нет доступных медиа.":"Здесь появятся загруженные файлы этого чата.";
+        items.forEach(({name,remote},i)=>{
+          const row=add(list,"button",name);
+          if(remote) add(row,"small"," · С другого устройства");
+          row.onclick=()=>choose(i);
+        });
       };
     }
     filters.firstElementChild.click();

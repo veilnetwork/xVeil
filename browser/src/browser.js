@@ -4,7 +4,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { deviceHistory } from "./device-sync.js";
 import { readArchive } from "./files.js";
 import { linkGate } from "./link-gate.js";
-import { library } from "./media.js";
+import { cloudCatalog, library } from "./media.js";
 import { webCalls } from "./web-calls.js";
 import { contactId } from "./invite.js";
 import { commitAll, journal, recentPeers } from "./journal.js";
@@ -158,6 +158,31 @@ async function open(url, pin, session) {
       const bytes=await group.history.readFile(row.slot);
       if (closed || !bytes || manifest(row.manifestName,bytes,row.id,row.modified,row.ps)?.id!==cid) return;
       return {bytes,name:row.manifestName,ps:row.ps,mid:row.id,mts:row.modified,cloud:true};
+    }
+    async function cloudMedia(action,body) {
+      if(action==="cancelPreview") return group?.files.cancelPreview(body.request);
+      const notify=result=>session.notify({target:"cloud",media:{request:body.request,...result}});
+      const libraryRows=()=>group && probe.select_siblings(now()) && group.view.writable()
+        ? cloudCatalog(group.view.cloud(),local) : [];
+      const rows=libraryRows();
+      if(action==="catalog") return notify({catalog:rows});
+      const item=rows.find(row=>row.id===body.id);
+      if(!item) return notify({preview:null});
+      const [id,cid,source]=JSON.parse(item.id);
+      const original=group;
+      function present(file) {
+        if(closed) return;
+        const valid=file && original===group && libraryRows().some(row=>row.id===item.id);
+        notify({preview:valid?{name:item.name,bytes:file.bytes}:null});
+      }
+      if(!item.remote) return present(await readLocalCloud(cid));
+      const sent=group.files.request("cloud:"+id,cid,result=>{
+        if(!result?.mirrorFile || result.source!==source) return present(null);
+        // Recheck the delegation after a potentially slow remote pull.
+        sequence(()=>gate.enqueue(()=>present(result.mirrorFile)));
+      },body.request);
+      if(!sent) return present(null);
+      await flushSiblings();
     }
     async function writeCloud(input,download) {
       const fail=()=>session.notify("cloud-write:failed");
@@ -779,6 +804,8 @@ async function open(url, pin, session) {
               });
               session.send = (target, action, body) => action==="cloudWrite" && linked
                 ? sequence(()=>gate.enqueue(()=>target===owner ? writeCloud(body) : session.notify("cloud-write:failed")))
+                : target==="cloud" && linked && ["catalog","preview","cancelPreview"].includes(action)
+                ? sequence(()=>gate.enqueue(()=>cloudMedia(action,body)))
                 : action==="trashDownload" && linked
                 ? sequence(()=>gate.enqueue(async ()=>{
                     const fail=()=>session.notify("mirror-file:failed");
@@ -1113,7 +1140,9 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   controller.publish = () => worker.postMessage("publish");
   controller.send = (target, action, body) => worker.postMessage({target,action,body});
   const media=library((action,body)=>controller.send(selected,action,body));
+  const cloudPlayer=library((action,body)=>controller.send("cloud",action,body),true);
   controller.media=peer=>{
+    if(online && peer==="cloud") return cloudPlayer.open();
     if(online && selected===peer) media.open();
   };
   const calls = webCalls((peer, signal) => {
@@ -1132,6 +1161,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   function resetPresentation(leaving=false){
     archiveReader?.abort();
     media.close();
+    cloudPlayer.close();
     if(leaving) calls.leave();
     else calls.reset();
   }
@@ -1173,7 +1203,8 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       data=data.dialogEvent;
     }
     if (data?.media) {
-      if(online && data.target===selected) media.receive(data.media);
+      if(online && data.target==="cloud") cloudPlayer.receive(data.media);
+      else if(online && data.target===selected) media.receive(data.media);
       return;
     }
     if (data?.rtc) {
@@ -1196,6 +1227,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       if (!data.id || contactId(data.invite) !== data.id) return finish("invalid");
       return onIdentity?.(data.id, data.invite, data.linked);
     }
+    if (data === "cloud-write:locked") cloudPlayer.close();
     if (data === "retrying") online = false;
     if (data === "online") {
       online = true;

@@ -1607,8 +1607,15 @@ void main() {
         ),
         isTrue,
       );
+      // Retain multi-piece sizes while supplying a decodable preview after rename.
+      final pixel = base64Decode(
+        'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',
+      );
+      Uint8List picture(int size, int modulus) =>
+          Uint8List.fromList(List.generate(size, (i) => i % modulus))
+            ..setAll(0, pixel);
       final cloudId = await messaging.registerGroupContent(
-        Uint8List.fromList(List.generate(8197, (i) => i % 137)),
+        picture(8197, 137),
         name: 'personal.bin',
       );
       final created = DateTime.now().millisecondsSinceEpoch;
@@ -1775,7 +1782,7 @@ void main() {
           .where((row) {
             final e = DeviceSyncEvent.fromBody(row.body);
             return e?.kind == DeviceSyncKind.cloudEntry &&
-                (e?.key == 'personal' || e?.payload['name'] == 'renamed.bin');
+                (e?.key == 'personal' || e?.payload['name'] == 'renamed.gif');
           })
           .take(3)
           .toList();
@@ -1804,7 +1811,7 @@ void main() {
           expect(e.payload['cid'], entry.payload['cid']);
         }
       }
-      expect(names, {'personal.bin', 'remote.bin', 'renamed.bin'});
+      expect(names, {'personal.bin', 'remote.gif', 'renamed.gif'});
       stdout.writeln('PASS native received metadata without new file versions');
       final uploadId = entry.payload['cid'] as String;
       await until(
@@ -1818,7 +1825,7 @@ void main() {
       await until('cloud upload fetched', () => storage.hasFile(uploadId));
       expect(
         await storage.loadFile(uploadId),
-        orderedEquals(List.generate(17313, (i) => i % 219)),
+        orderedEquals(picture(17313, 219)),
       );
       final replacement = groups.deviceIncoming
           .map((row) => DeviceSyncEvent.fromBody(row.body))
@@ -1877,7 +1884,7 @@ void main() {
         (e) => e!.payload['rev'] == 3 && e.key == 'personal',
       )!;
       expect(undo.payload['cid'], cloudId);
-      expect(undo.payload['name'], 'remote.bin');
+      expect(undo.payload['name'], 'remote.gif');
       expect(undo.payload['mime'], 'application/octet-stream');
       expect(undo.payload['thumb'], cloudId);
       stdout.writeln('PASS signed cloud deletions and higher revision restore');

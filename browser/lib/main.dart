@@ -1064,6 +1064,9 @@ class _ConnectionState extends State<Connection> {
                             })
                           : null,
                       downloading: mirrorDownload,
+                      openMedia: cloudReady
+                          ? () => openVeilMedia('cloud'.toJS)
+                          : null,
                       saveTrash: (row) {
                         setState(() => mirrorDownload = row['cid']);
                         sendVeil(
