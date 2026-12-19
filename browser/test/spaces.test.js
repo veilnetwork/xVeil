@@ -348,7 +348,7 @@ test("owner access change is bound to the local journal and retries use the same
   const {sharedNotes}=await import("../src/notes.js");
   const docs=[],events=[];
   const dialog=(saved,canWrite=true)=>sharedNotes(saved,owner,me,()=>true,null,()=>{},
-    e=>events.push(e),{canWrite,localDocument:()=>new Uint8Array(101)});
+    e=>events.push(e),{canWrite,document:()=>new Uint8Array([9]),localDocument:()=>new Uint8Array(101)});
   const view=()=>JSON.parse(events.at(-1).slice(15))[0];
   const base={v:2,kind:"invite",root:{did:gid},controls:[],operations:[],payloads:[],envelopes:[]};
   let changes=0;
@@ -366,7 +366,14 @@ test("owner access change is bound to the local journal and retries use the same
   const chat=dialog(docs);
   const create=JSON.stringify({peer:owner,create:{kind:"note",role:"editor"}});
   assert.equal(await dialog([],false).append(create),false);
-  assert.ok(await chat.append(create));
+  const invitation=await chat.append(create);
+  assert.ok(invitation);
+  const packet=JSON.parse(new TextDecoder().decode(invitation[0].packets[0]));
+  assert.equal(JSON.parse(packet.b).ownerDocument,"CQ==");
+  assert.doesNotMatch(packet.b,/local-key|editorDocument/);
+  const restored=dialog(structuredClone(docs));
+  await restored.present();
+  assert.deepEqual(await restored.append(JSON.stringify({id:gid,retry:true})),invitation);
   assert.ok(chat.confirm(docs[0].out));
   const change=JSON.stringify({id:gid,version:view().version,access:"viewer"});
   assert.equal(await chat.append(JSON.stringify({id:gid,version:"stale",access:"viewer"})),false);

@@ -161,6 +161,7 @@ class CloudDocumentFrame {
     required List<CloudDocumentEpochEnvelopeBundle> envelopes,
     List<CloudDocumentEncryptedPayload> payloads = const [],
     this.editorDocument,
+    this.ownerDocument,
     this.quiescenceAck,
     this.quiescenceId,
   }) : controls = List.unmodifiable(controls),
@@ -178,6 +179,11 @@ class CloudDocumentFrame {
   /// Optional public delegation from the authenticated editor. Never
   /// forwarded in a merged snapshot or used to select the sender.
   final Uint8List? editorDocument;
+
+  /// Public delegation supplied by the owner for a direct document transfer.
+  /// Its binding to the authenticated sender and root signature is checked
+  /// separately. It is never forwarded in the merged state.
+  final Uint8List? ownerDocument;
   final CloudDocumentQuiescenceAck? quiescenceAck;
   final String? quiescenceId;
 
@@ -194,6 +200,7 @@ class CloudDocumentFrame {
     'envelopes': envelopes.map((entry) => entry.toJson()).toList(),
     'payloads': payloads.map((entry) => entry.toJson()).toList(),
     if (editorDocument != null) 'editorDocument': base64Encode(editorDocument!),
+    if (ownerDocument != null) 'ownerDocument': base64Encode(ownerDocument!),
     if (quiescenceAck != null) 'ack': quiescenceAck!.toJson(),
     if (quiescenceId != null) 'qid': quiescenceId,
   };
@@ -296,29 +303,33 @@ class CloudDocumentFrame {
           payload.nonce.length + payload.cipherText.length + payload.mac.length;
       if (payloadBytes > maxCloudDocumentFramePayloadBytes) return null;
     }
-    Uint8List? editorDocument;
-    if (value.containsKey('editorDocument')) {
-      final encoded = value['editorDocument'];
+    Uint8List? evidence;
+    final ownerEvidence = value.containsKey('ownerDocument');
+    final editorEvidence = value.containsKey('editorDocument');
+    if (ownerEvidence && editorEvidence) return null;
+    if (ownerEvidence || editorEvidence) {
+      final encoded = value[ownerEvidence ? 'ownerDocument' : 'editorDocument'];
       if (version != 2 ||
-          kind != CloudDocumentFrameKind.delta ||
+          (editorEvidence && kind != CloudDocumentFrameKind.delta) ||
           encoded is! String ||
           encoded.isEmpty ||
           encoded.length > 21848) {
         return null;
       }
       try {
-        editorDocument = base64Decode(encoded);
+        evidence = base64Decode(encoded);
       } on FormatException {
         return null;
       }
-      if (editorDocument.isEmpty ||
-          editorDocument.length > 16384 ||
-          base64Encode(editorDocument) != encoded) {
+      if (evidence.isEmpty ||
+          evidence.length > 16384 ||
+          base64Encode(evidence) != encoded) {
         return null;
       }
     }
     return CloudDocumentFrame(
-      editorDocument: editorDocument,
+      editorDocument: editorEvidence ? evidence : null,
+      ownerDocument: ownerEvidence ? evidence : null,
       kind: kind,
       root: root,
       controls: controls,

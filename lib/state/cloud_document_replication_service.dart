@@ -3796,6 +3796,21 @@ class CloudDocumentReplicationService {
     if (incoming.kind == CloudDocumentFrameKind.quiescenceAck) {
       return _ingestQuiescenceAck(sender, incoming);
     }
+    // A standalone browser may invite a contact before ever editing a
+    // native document. Learn only its own verified delegation. The ordinary
+    // fold below still verifies the root, controls and each operation.
+    final ownerEvidence = incoming.ownerDocument;
+    if (ownerEvidence != null) {
+      final root = incoming.root;
+      if (sender != root.owner) return false;
+      await learnEditorDocument?.call(
+        sender,
+        root.ownerPubKey,
+        root.canonicalBytes(),
+        root.signature,
+        ownerEvidence,
+      );
+    }
     if (incoming.kind == CloudDocumentFrameKind.invite) {
       return _ingestInvite(
         sender,

@@ -240,6 +240,32 @@ void main() {
     }
   });
 
+  test('only one canonical v2 delegation is accepted per transfer', () async {
+    final fixture = await _fixture();
+    final frame = CloudDocumentFrame(
+      kind: CloudDocumentFrameKind.invite,
+      root: fixture.bundle.root,
+      controls: fixture.bundle.controls,
+      operations: fixture.bundle.operations,
+      envelopes: fixture.bundle.envelopes,
+      payloads: fixture.bundle.payloads,
+      ownerDocument: _bytes(9, 16384),
+    );
+    final decoded = CloudDocumentFrame.decode(frame.encode())!;
+    expect(decoded.ownerDocument, orderedEquals(frame.ownerDocument!));
+    expect(decoded.editorDocument, isNull);
+    for (final invalid in [
+      {'kind': 'delta', 'editorDocument': 'AQ=='},
+      {'v': 1},
+      {'ownerDocument': null},
+      {'ownerDocument': ''},
+      {'ownerDocument': '#'},
+      {'ownerDocument': base64Encode(_bytes(1, 16385))},
+    ]) {
+      expect(CloudDocumentFrame.fromJson({...frame.toJson(), ...invalid}), isNull);
+    }
+  });
+
   test('quiescence frame codec is versioned, bounded and root-bound', () async {
     final fixture = await _fixture();
     final ack = CloudDocumentQuiescenceAck(

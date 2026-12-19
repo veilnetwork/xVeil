@@ -372,9 +372,15 @@ void main() {
       );
       addTearDown(groups.dispose);
       var ownerDoc = await stack.refreshSovereignDocument(storage);
+      var cold = false;
+      Uint8List? firstDocument;
       addTearDown(
         registerIdentityDocumentLookup(
-          (who) => who == id ? ownerDoc : groups.peerDocument(who),
+          (who) => who == id
+              ? ownerDoc
+              : cold && who == peer
+              ? firstDocument
+              : groups.peerDocument(who),
         ),
       );
       await until(
@@ -756,6 +762,22 @@ void main() {
       );
       // The native receiver must be able to adopt a browser-created grant
       // and read the subsequent update through the ordinary document store.
+      cold = true;
+      expect(identityDocumentFor(peer), isNull);
+      replication.learnEditorDocument = (from, pk, msg, sig, doc) async {
+        if (from == peer &&
+            verifyEditorDocument(
+              held: firstDocument,
+              supplied: doc,
+              author: from,
+              publicKey: pk,
+              message: msg,
+              signature: sig,
+              lib: library,
+            )) {
+          firstDocument = doc;
+        }
+      };
       String? browserOwned;
       var sawEditor = false;
       var sawViewer = false;
@@ -767,6 +789,14 @@ void main() {
         }
         final key = update.root.documentId.hex;
         if (browserOwned != null && browserOwned != key) return false;
+        if (browserOwned == null) {
+          expect(verifyCloudDocumentRoot(update.root, lib: library), isFalse);
+          final forged = jsonDecode(wire);
+          forged['ownerDocument'] = base64Encode(ownerDoc!);
+          if (await replication.ingest(from, jsonEncode(forged)) ||
+              firstDocument != null)
+            return false;
+        }
         if (!await replication.ingest(from, wire)) return false;
         if (browserOwned == null) {
           if (update.kind != CloudDocumentFrameKind.invite ||
@@ -799,6 +829,9 @@ void main() {
       await until('native adopted browser-owned note', () async => sawEditor);
       await until('native received browser downgrade', () async => sawViewer);
       await until('native received browser withdrawal', () async => sawRevoke);
+      expect(firstDocument, isNotNull);
+      cold = false;
+      replication.learnEditorDocument = groups.learnEditorDocument;
       final reference = await messaging.registerGroupContent(
         Uint8List.fromList(List.generate(12017, (i) => i % 241)),
         name: 'space-reference.bin',

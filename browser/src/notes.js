@@ -74,6 +74,13 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
   async function receive(wire) {
     let frame = assemble(wire);
     if (!frame || !["invite","snapshot","delta"].includes(frame.kind)) return false;
+    // A native client can learn the owner's delegation from this hint.
+    // The browser always uses the independently verified live contact.
+    if (frame.ownerDocument!==undefined) {
+      if (frame.editorDocument!==undefined || typeof frame.ownerDocument!=="string" ||
+          !frame.ownerDocument.length || frame.ownerDocument.length>21848) return false;
+      delete frame.ownerDocument;
+    }
     const owned=documents.find(d=>d.id===frame.root?.did && d.local);
     if(owned){
       if(frame.kind==="invite" ||
@@ -225,10 +232,14 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
       const {frame,local}=created;
       const view=await read(frame,undefined,local);
       if(!view?.editable || documents.some(d=>d.id===view.id)) return false;
-      if(encoder.encode(JSON.stringify(frame)).length>96000) return false;
-      const wires=groupFrames(frame,peer,true);
+      const doc=signer.document?.();
+      if(!doc?.length || doc.length>16384) return false;
+      const outDocument=btoa(String.fromCharCode(...doc));
+      const wire={...frame,ownerDocument:outDocument};
+      if(encoder.encode(JSON.stringify(wire)).length>96000) return false;
+      const wires=groupFrames(wire,peer,true);
       const out=wires.length===1 ? wires[0].fid : "doca:"+JSON.parse(wires[0].b).tid;
-      const entry={id:view.id,frame,local,out};
+      const entry={id:view.id,frame,local,out,outDocument};
       if(encoder.encode(JSON.stringify([...documents,entry])).length>room()) return false;
       documents.push(entry);
       notes.set(view.id,view);
@@ -258,7 +269,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     // Keep the exact public delegation with the pending transfer: regenerating
     // it after a login would change the content digest and receipt ID.
     let outDocument=held.outDocument;
-    if(!held.local && !outDocument){
+    if(!outDocument && !(held.local && held.out)){
       const doc=signer.document?.();
       if(!doc?.length || doc.length>16384) return false;
       outDocument=btoa(String.fromCharCode(...doc));
@@ -267,7 +278,9 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
       operations:frame.operations.slice(0,held.outLength),
       payloads:frame.payloads.slice(0,held.outLength),
     } : frame;
-    const wire=held.local ? transfer : {...transfer,editorDocument:outDocument};
+    // Older pending owner frames did not carry a delegation. Preserve
+    // their original digest when retrying after an upgrade.
+    const wire=held.local ? {...transfer,ownerDocument:outDocument} : {...transfer,editorDocument:outDocument};
     if(held.local && encoder.encode(JSON.stringify(wire)).length>96000) return false;
     const wires=groupFrames(wire,peer,true);
     const out=wires.length===1 ? wires[0].fid : "doca:"+JSON.parse(wires[0].b).tid;
