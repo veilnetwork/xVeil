@@ -36,7 +36,7 @@ const frame = (o) => enc.encode(JSON.stringify(o));
 
 function mintBundle(cid) {
   const out = execFileSync("dart", ["run", "tool/mint_read_bundle.dart", "none", ME, cid], {
-    cwd: root, encoding: "utf8", env: { ...process.env, TMPDIR: "/private/tmp" },
+    cwd: root, encoding: "utf8",
   });
   return JSON.parse(out.split("\n").find((l) => l.startsWith("{")));
 }

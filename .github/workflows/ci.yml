@@ -146,13 +146,59 @@ jobs:
         run: bash scripts/prepare_folder_fs_tests.sh
       - name: Build and load the native SDK and storage test libraries
         run: bash scripts/prepare_native_tests.sh
-      - run: flutter test
+      - name: Run Flutter suite with native multi-device fixtures
+        run: |
+          ulimit -n 4096
+          flutter test
       # A moved document leaves a link that still looks like a link.
       # README and INSTALL both described an app and a set of published
       # builds that had moved on without them; this catches the half of
       # that rot a machine can see. Self-test first.
       - run: python3 scripts/check-docs.py --self-test
       - run: python3 scripts/check-docs.py
+
+  browser:
+    name: Browser protocol and packaged WebAssembly
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: browser
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26'
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+        with:
+          toolchain: '1.97.1'
+          targets: wasm32-unknown-unknown
+      - run: |
+          google-chrome --version
+          npm ci
+          flutter pub get --enforce-lockfile
+          cargo install --locked wasm-bindgen-cli --version 0.2.130
+      - run: cargo test --locked --release --lib --manifest-path protocol/Cargo.toml
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/browser-tests
+      - run: npm run build
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/browser-wasm
+      - run: flutter test --no-pub --platform chrome
+      - run: npm test
+      - run: node test/policy.js
+      # Full offline creation mines a production profile with variable runtime.
+      - run: node test/pages.js --smoke
+        if: github.event_name != 'workflow_dispatch'
+      - run: node test/pages.js
+        if: github.event_name == 'workflow_dispatch'
+      - run: python3 src/package.py
 
   build-support:
     name: build support

@@ -19,7 +19,6 @@ function mint(op) {
   const out = execFileSync("dart", ["run", "tool/mint_read_bundle.dart", op], {
     cwd: root,
     encoding: "utf8",
-    env: { ...process.env, TMPDIR: "/private/tmp" },
   });
   const line = out.split("\n").find((l) => l.startsWith("{"));
   assert.ok(line, "minter produced a bundle for " + op);

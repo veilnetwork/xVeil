@@ -437,8 +437,8 @@ cargo install --locked wasm-bindgen-cli --version 0.2.130
 export CARGO_TARGET_DIR="$(mktemp -d)"
 npm ci
 flutter pub get
-npm test
 npm run build
+npm test
 node test/policy.js
 node test/chrome.js
 node test/pages.js
@@ -647,7 +647,7 @@ Chrome повторно проверяет сохранённый конверт
 отправка запрещена. После подтверждения оба нативных клиента должны
 расшифровать три ответа браузера и увидеть два из них в канале «дизайн»
 и один в «general». Попытка ответить в неизвестный канал отклоняется.
-Тест интерфейса `flutter test test/communities_test.dart` проверяет показ
+Тест интерфейса `flutter test --platform chrome test/communities_test.dart` проверяет показ
 одноимённых каналов с разными правами на узком экране.
 
 Затем второй участник напрямую

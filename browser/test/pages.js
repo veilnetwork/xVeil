@@ -163,28 +163,30 @@ try {
   assert.match(warning, /в среднем/);
   await enter("Тестовый пароль");
   await enter("Повторите пароль");
-  // Creation mines proof-of-work at the production target, which takes minutes
-  // in one thread, so this waits on the result rather than a 15 s wall clock
-  // that would abort a merely slow creation.
-  await click("Создать ключ");
   // The estimate is read from the module directly: the page asked for it when
   // this mode opened, before the test could wrap the call. Reading it here still
   // pins the number the warning is built from.
   const cost = await page.evaluate(() => globalThis.powEstimate());
   assert.equal(cost.bits, 24);
   assert.ok(cost.meanSeconds > 60, "the warning must not promise seconds");
-  await page.waitForFunction(() => !!globalThis.created, null, {
-    timeout: 1_800_000,
-  });
-  const id = await page.evaluate(() => globalThis.created);
-  assert.match(id, /^[0-9a-f]{64}$/);
-  assert.equal(
-    await page.evaluate(() =>
-      globalThis.profileCheck(false, "pages-test-password"),
-    ),
-    id,
-  );
-  console.log("Pages subdirectory, offline profile creation and unlock passed");
+  if (!process.argv.includes("--smoke")) {
+    // Creation mines proof-of-work at the production target, which takes minutes
+    // in one thread, so this waits on the result rather than a 15 s wall clock
+    // that would abort a merely slow creation.
+    await click("Создать ключ");
+    await page.waitForFunction(() => !!globalThis.created, null, {
+      timeout: 1_800_000,
+    });
+    const id = await page.evaluate(() => globalThis.created);
+    assert.match(id, /^[0-9a-f]{64}$/);
+    assert.equal(
+      await page.evaluate(() =>
+        globalThis.profileCheck(false, "pages-test-password"),
+      ),
+      id,
+    );
+    console.log("Pages subdirectory, offline profile creation and unlock passed");
+  }
   const sample = Buffer.from([0,1,127,128,255]);
   const chooser = page.waitForEvent("filechooser");
   const picked = page.evaluate(() => globalThis.pickVeilFile());
