@@ -21,10 +21,12 @@ class Communities extends StatelessWidget {
     this.onPublish,
     this.onEdit,
     this.onDelete,
+    this.onComment,
   });
   final void Function(Map<String, dynamic>)? onPublish;
   final void Function(Map<String, dynamic>, Map)? onEdit;
   final void Function(Map<String, dynamic>, Map)? onDelete;
+  final void Function(Map<String, dynamic>, Map)? onComment;
   final List<Map<String, dynamic>> spaces;
   final void Function(Map<String, dynamic>, Map) onReply;
 
@@ -32,7 +34,11 @@ class Communities extends StatelessWidget {
   Widget build(BuildContext context) {
     final authors = <String>{
       for (final space in spaces)
-        for (final row in [...?space['messages'], ...?space['posts']])
+        for (final row in [
+          ...?space['messages'],
+          ...?space['posts'],
+          for (final post in space['posts'] ?? const []) ...?post['comments'],
+        ])
           if (row['author'] case final String id) id,
     };
     final feed = [
@@ -96,6 +102,46 @@ class Communities extends StatelessWidget {
                       if (post['body'] != '') SelectableText(post['body']),
                       for (final media in post['media'])
                         _attachment(media, context, space['gid']),
+                      if ((post['comments'] as List?)?.isNotEmpty == true)
+                        ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          title: Text(
+                            "Комментарии · ${post['comments'].length}",
+                          ),
+                          children: [
+                            for (final item in post['comments'])
+                              ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(
+                                  [
+                                    item['mine'] == true
+                                        ? 'Вы'
+                                        : authorLabel(authors, item['author']),
+                                    if (item['edited'] == true) 'изменено',
+                                  ].join(' · '),
+                                ),
+                                subtitle: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (item['body'] != '')
+                                      SelectableText(item['body']),
+                                    if (item['attachment'] != null)
+                                      _attachment(
+                                        item['attachment'],
+                                        context,
+                                        space['gid'],
+                                      ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      if (space['comment'] == true && onComment != null)
+                        TextButton.icon(
+                          icon: const Icon(Icons.chat_bubble_outline),
+                          label: const Text('Комментировать'),
+                          onPressed: () => onComment!(space, post),
+                        ),
                     ],
                   ),
                 ),

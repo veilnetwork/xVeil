@@ -567,11 +567,26 @@ impl Probe {
         let author = blake3::Hash::from(doc.node_id).to_hex();
         let value: serde_json::Value = serde_json::from_str(text).ok()?;
         let gid = value["gid"].as_str()?;
-        let channel = value["channel"].as_str()?;
         blake3::Hash::from_hex(gid).ok()?;
-        blake3::Hash::from_hex(channel).ok()?;
+        let (scope, target) = match (value.get("channel"), value.get("post")) {
+            (Some(channel), None) => {
+                let id = channel.as_str()?;
+                blake3::Hash::from_hex(id).ok()?;
+                ("channel", id)
+            }
+            (None, Some(post)) => {
+                let id = post.as_str()?;
+                let (owner, seq) = id.split_once(':')?;
+                blake3::Hash::from_hex(owner).ok()?;
+                if seq.parse::<u64>().ok()?.to_string() != seq {
+                    return None;
+                }
+                ("post", id)
+            }
+            _ => return None,
+        };
         let prefix =
-            format!(r#"{{"v":2,"gid":"{gid}","channel":"{channel}","author":"{author}","seq":"#);
+            format!(r#"{{"v":2,"gid":"{gid}","{scope}":"{target}","author":"{author}","seq":"#);
         if !text.starts_with(&prefix)
             || value["author"] != author.as_str()
             || !value["enc"]["ct"].is_string()

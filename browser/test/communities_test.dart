@@ -13,6 +13,7 @@ void main() {
     tester,
   ) async {
     String? published;
+    String? commented;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -20,6 +21,7 @@ void main() {
             child: Communities(
               onReply: (_, _) {},
               onPublish: (space) => published = space['gid'],
+              onComment: (space, p) => commented = "${space['gid']}:${p['id']}",
               spaces: [
                 for (final n in [1, 2])
                   {
@@ -27,11 +29,19 @@ void main() {
                     'desc': '',
                     'gid': 'gid$n',
                     'publish': n == 2,
+                    'comment': n == 2,
                     'channels': [],
                     'messages': [],
                     'posts': [
                       {
                         'id': 'same',
+                        if (n == 2)
+                          'comments': [
+                            {
+                              'author': '0123456789abfedc',
+                              'body': 'Комментарий',
+                            },
+                          ],
                         'title': '',
                         'body': 'Запись $n',
                         'ts': n,
@@ -52,11 +62,19 @@ void main() {
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
     }
-    expect(find.text('Группа 2 · 0123456789ab · изменено'), findsOneWidget);
+    expect(find.text('Группа 2 · 0123456789abc · изменено'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('Запись 2')).dy,
       lessThan(tester.getTopLeft(find.text('Запись 1')).dy),
     );
+    await tester.tap(find.text('Комментарии · 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Комментарий'), findsOneWidget);
+    expect(find.text('0123456789abf'), findsOneWidget);
+    await tester.ensureVisible(find.text('Комментировать'));
+    await tester.tap(find.text('Комментировать'));
+    expect(commented, 'gid2:same');
+    await tester.ensureVisible(find.text('Лента'));
     for (final label in ['Лента', 'Группа 1', 'Группа 2']) {
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();

@@ -699,6 +699,30 @@ try {
     await refused({...edit,target:remove.target,revision:1});
     await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
     console.log("Verified edit, tombstone, stale and foreign draft rejection after reopen");
+    const discuss=(comment,body)=>send("channel",JSON.stringify({gid:originals.gid,comment,body}));
+    assert.equal((await publicationSpace()).comment,true);
+    await discuss(remove.target,"К удалённому");
+    await wait("chat:failed");
+    await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
+    const waitDiscussion=body=>page.waitForFunction(body=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(s=>s.name==="Тест №2" && s.posts?.some(p=>p.comments?.some(c=>c.body===body)) &&
+        !s.messages.some(m=>m.body===body))),body,{timeout:24000});
+    for(const body of ["Первый отзыв","Второй отзыв"]){
+      await discuss(edit.target,body);
+      await waitDiscussion(body);
+    }
+    await waitDiscussion("Ответ владельца");
+    await waitDiscussion("Исправленный ответ");
+    await page.waitForFunction(()=>{
+      const latest=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
+      const rows=latest.find(s=>s.name==="Тест №2").posts[0].comments;
+      return rows.length===2 && rows.every(c=>c.mine);
+    });
+    await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
+    await waitDiscussion("Второй отзыв");
+    await memberUpdate();
+    assert.equal((await publicationSpace()).posts[0].comments.length,2);
+    console.log("Verified encrypted post discussion, revisions and deletion isolated from channel history");
     const member=readFileSync(process.env.PAIR_ID+".member","utf8");
     const tripleStatus=()=>page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №3"));
     const locked=await tripleStatus();

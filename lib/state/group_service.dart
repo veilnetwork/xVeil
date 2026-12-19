@@ -18835,7 +18835,7 @@ class GroupService implements ArchiveGroups {
       applyLocalRetention: applyLocalRetention,
     );
     return _withoutBlockedSpaceAuthors(
-      _projectSpacePostComments(comments),
+      projectSpacePostComments(comments),
       (comment) => comment.author,
     );
   }
@@ -18907,54 +18907,9 @@ class GroupService implements ArchiveGroups {
       posts: posts,
       commentsByPost: Map<String, List<SpacePostCommentView>>.unmodifiable({
         for (final entry in grouped.entries)
-          entry.key: _projectSpacePostComments(entry.value),
+          entry.key: projectSpacePostComments(entry.value),
       }),
     );
-  }
-
-  List<SpacePostCommentView> _projectSpacePostComments(
-    List<GroupMessage> comments,
-  ) {
-    final roots = [
-      for (final comment in comments)
-        if (comment.editOf == null && comment.deleteOf == null) comment,
-    ];
-    final byRef = {for (final comment in roots) comment.ref: comment};
-    final revisions = <String, GroupMessage>{};
-    for (final revision in comments.where(
-      (comment) => comment.editOf != null || comment.deleteOf != null,
-    )) {
-      if (revision.editOf != null && revision.deleteOf != null) continue;
-      final target = byRef[revision.editOf ?? revision.deleteOf];
-      if (target == null ||
-          revision.author != target.author ||
-          revision.seq <= target.seq ||
-          revision.attachment != null ||
-          revision.replyTo != null ||
-          (revision.editOf != null &&
-              revision.body.trim().isEmpty &&
-              target.attachment == null) ||
-          (revision.deleteOf != null && revision.body.isNotEmpty)) {
-        continue;
-      }
-      final current = revisions[target.ref];
-      // A tombstone is irreversible even if a hostile signer appends a later
-      // edit or timestamps rows out of order. Any valid delete therefore wins
-      // over every edit for the same stable root.
-      if (current?.deleteOf != null) continue;
-      if (revision.deleteOf != null ||
-          current == null ||
-          revision.seq > current.seq) {
-        revisions[target.ref] = revision;
-      }
-    }
-    final refs = byRef.keys.toSet();
-    return List.unmodifiable([
-      for (final comment in roots)
-        if ((comment.replyTo == null || refs.contains(comment.replyTo)) &&
-            revisions[comment.ref]?.deleteOf == null)
-          SpacePostCommentView(root: comment, revision: revisions[comment.ref]),
-    ]);
   }
 
   /// Toggle our reaction [emoji] on [msgRef] (`<authorHex>:<seq>`):
@@ -19041,7 +18996,7 @@ class GroupService implements ArchiveGroups {
       }
     }
     final comments = <SpacePostCommentView>[
-      for (final rows in commentRows.values) ..._projectSpacePostComments(rows),
+      for (final rows in commentRows.values) ...projectSpacePostComments(rows),
     ];
     return {
       for (final m in msgs)

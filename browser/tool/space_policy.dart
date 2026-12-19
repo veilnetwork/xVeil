@@ -235,7 +235,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         e.op == ControlOp.moderate &&
         e.version == 8 &&
         ((e.moderationAction?.kind == SpaceModerationKind.deleteMessage &&
-          e.moderationAction?.reference?.kind == SpaceModerationReferenceKind.message) ||
+          {SpaceModerationReferenceKind.message, SpaceModerationReferenceKind.spacePostComment}
+              .contains(e.moderationAction?.reference?.kind)) ||
          (e.moderationAction?.kind == SpaceModerationKind.deletePost &&
           e.moderationAction?.reference?.kind == SpaceModerationReferenceKind.spacePost));
     final epochRow = entries.lastWhere(
@@ -299,6 +300,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
                 ))
               channel.channelId.hex: channel,
       };
+      final comments = <String,List<GroupMessage>>{};
       final ownPrevious = <String, String>{};
 
       // Each device owns its hash chains. Native writers allocate the next
@@ -313,28 +315,30 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           // decision. A `print` here is invisible through the node harness, which is
           // what left an earlier refusal undiagnosed.
           final msg = GroupMessage.fromJson(row)!;
-          final channel = state.channels[msg.channelId!.hex]!;
+          final postId = msg.spacePostId;
+          final channel = postId == null ? state.channels[msg.channelId!.hex]! : null;
+          final chain = postId == null ? msg.channelId!.hex : 'post:$postId';
           final author = msg.author.hex;
           final deviceKey = base64Encode(msg.authorPubKey);
           final writer = '$author/$deviceKey';
           final seq = sequences[writer] ?? 0;
-          final scope = '$writer/${msg.channelId!.hex}';
+          final scope = '$writer/$chain';
           final pk = msg.authorPubKey.toJS;
           final payload = msg.canonicalBytes().toJS;
           final sig = msg.signature.toJS;
           if (msg.version != 2 ||
               msg.groupId != manifest.groupId ||
               (msg.author == sealed.recipient && deviceKey == bundle['pk']) != mine ||
-              (mine && !writable.containsKey(channel.channelId.hex)) ||
+              (mine && postId == null && !writable.containsKey(chain)) ||
               !state.isMember(msg.author) ||
               !acl.allows(
                 msg.author,
                 SpacePermission.publishMessages,
                 channelId: msg.channelId,
               ) ||
-              channel.archived ||
-              channel.kind != SpaceChannelKind.text ||
-              channel.access != SpaceChannelAccess.space ||
+              (channel != null && (channel.archived ||
+                  channel.kind != SpaceChannelKind.text ||
+                  channel.access != SpaceChannelAccess.space)) ||
               msg.seq < seq || msg.seq >= 32 ||
               msg.prevHash != (previous[scope] ?? '') ||
               msg.membershipEpoch != state.epoch ||
@@ -350,7 +354,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
                 'mine=$mine authorIsRecipient=${msg.author == sealed.recipient} '
                 'member=${state.isMember(msg.author)} '
                 'acl=${acl.allows(msg.author, SpacePermission.publishMessages, channelId: msg.channelId)} '
-                'archived=${channel.archived} kind=${channel.kind} access=${channel.access} '
+                'archived=${channel?.archived} kind=${channel?.kind} access=${channel?.access} '
                 'seq=${msg.seq}/$seq prev=${msg.prevHash == (previous[scope] ?? '')} '
                 'mep=${msg.membershipEpoch}/${state.epoch} pv=${msg.policyVersion}/${state.policyVersion} '
                 'ts=${msg.createdAtMs}/${epochRow.createdAtMs} '
@@ -362,9 +366,10 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           sequences[writer] = msg.seq + 1;
           (slots[author] ??= <int>{}).add(msg.seq);
           previous[scope] = groupMessageHash(msg);
-          if (mine) ownPrevious[channel.channelId.hex] = previous[scope]!;
+          if (mine) ownPrevious[chain] = previous[scope]!;
           if (state.isModeratedContentRemoved(
-            kind: SpaceModerationReferenceKind.message,
+            kind: postId == null ? SpaceModerationReferenceKind.message
+                : SpaceModerationReferenceKind.spacePostComment,
             author: msg.author,
             seq: msg.seq,
             channelId: msg.channelId,
@@ -385,12 +390,14 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           );
           try {
             final content = GroupMessageCleartext.decode(clear)!;
-            // An edit or a delete on a channel row is refused deliberately, not as
-            // unfinished work. The native producer forbids it: `_postMessage`
-            // requires `spacePostId != null` whenever `editOf ?? deleteOf` is set
-            // (group_service.dart:12746-12753), and the only caller that sets one
-            // is `deleteSpacePostComment`. No native peer emits one here, so
-            // accepting it would invent semantics nobody produces.
+            if (postId != null) {
+              if (content.attachment != null && !content.attachment!.isReferenceStructurallyValid) {
+                return ''.toJS;
+              }
+              (comments[postId] ??= []).add(msg.withDecryptedContent(content));
+              continue;
+            }
+            // Native channel messages cannot contain comment mutations.
             if (content.deleteOf != null || content.editOf != null) {
               return ''.toJS;
             }
@@ -461,7 +468,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             }
 
             texts.add({
-              'channel': channel.channelId.hex,
+              'channel': channel!.channelId.hex,
               // The row's membership epoch. A scoped content request must name the
               // epoch the reference was published under, and the caller cannot guess
               // it from the channel id alone.
@@ -484,8 +491,12 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       texts.sort((a, b) => (a['ts'] as int).compareTo(b['ts'] as int));
       final result = <String, dynamic>{'messages': texts};
       if (bundle['p'] != null) {
-        result['posts'] = await _feed(bundle, manifest, entries, state,
+        final posts = await _feed(bundle, manifest, entries, state,
             sealed.recipient, key.key, moderationTime);
+        for (final post in posts) {
+          post['comments'] = _discussion(comments[post['id']] ?? [],sealed.recipient);
+        }
+        result['posts'] = posts;
       }
       if (entries.length < 64 && (bundle['p']?.length ?? 0) < 32 &&
           state.members.length >= 2 && state.members.length <= 9 &&
@@ -516,14 +527,24 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               sealed.recipient, key.key));
         }
       }
-      if (writable.isNotEmpty && rows.length + own.length < 32) {
+      final canComment = state.members.length >= 2 && state.members.length <= 9 &&
+          (result['posts'] as List?)?.isNotEmpty == true &&
+          acl.allows(sealed.recipient, SpacePermission.publishMessages);
+      if ((writable.isNotEmpty || canComment) && rows.length + own.length < 32) {
+        result['comment'] = canComment;
         result['write'] = writable.keys.toList();
         result['targets'] = state.members.keys
             .where((id) => id != sealed.recipient.hex)
             .toList();
         if (bundle['draft'] != null && bundle['draft']['post'] != true) {
           final draft = bundle['draft'] as Map;
-          final channel = writable[draft['channel']]!;
+          final postId = draft['comment'] as String?;
+          final channel = postId == null ? writable[draft['channel']]! : null;
+          if (postId != null && (!canComment || draft['channel'] != null ||
+              draft['image'] != null ||
+              !(result['posts'] as List).any((post)=>post['id']==postId))) {
+            return ''.toJS;
+          }
           final text = (draft['body'] as String).trim();
           MediaObject? attachment;
           if (draft['image'] case final Map image) {
@@ -548,7 +569,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           }
           final seq = slots[sealed.recipient.hex]?.length ?? 0;
           // The author sequence spans all channels, the hash chain does not.
-          final prev = ownPrevious[channel.channelId.hex] ?? '';
+          final chain = postId == null ? channel!.channelId.hex : 'post:$postId';
+          final prev = ownPrevious[chain] ?? '';
           final now = DateTime.now().millisecondsSinceEpoch;
           final clear = GroupMessageCleartext(body: text, attachment: attachment).encode();
           try {
@@ -565,7 +587,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             );
             final unsigned = GroupMessage(
               groupId: manifest.groupId,
-              channelId: channel.channelId,
+              channelId: channel?.channelId,
+              spacePostId: postId,
               author: sealed.recipient,
               seq: seq,
               prevHash: prev,

@@ -1332,8 +1332,9 @@ void main() {
             rows[2].targetSeq != 0 ||
             rows[2].operation.name != 'edit' ||
             rows[3].targetSeq != 1 ||
-            rows[3].operation.name != 'delete')
+            rows[3].operation.name != 'delete') {
           return false;
+        }
         final posts = await groups.postsOf(replyId);
         return posts.length == 1 &&
             posts.single.root.author == peer &&
@@ -1342,6 +1343,71 @@ void main() {
             posts.single.effective.title == 'Новый заголовок' &&
             posts.single.effective.body == 'Новый текст';
       });
+      final discussionId = '${peer.hex}:0';
+      await until('encrypted browser comments', () async {
+        final comments = await groups.spacePostCommentsOf(
+          replyId,
+          discussionId,
+        );
+        return comments.length == 2 &&
+            comments.every((c) => c.author == peer && c.root.isEncrypted) &&
+            comments.map((c) => c.body).toSet().containsAll({
+              'Первый отзыв',
+              'Второй отзыв',
+            });
+      });
+      Future<void> deliverComment() async {
+        final b = (await groups.load(replyId))!;
+        final row = b.messages
+            .where((m) => m.author == id && m.spacePostId == discussionId)
+            .reduce((a, b) => a.seq > b.seq ? a : b);
+        final wire = jsonEncode({
+          'm': b.manifest.toJson(),
+          'c': [],
+          'g': [row.toJson()],
+        });
+        await messaging.sendGroupSnapshot(peer, replyId.hex, wire);
+        await until(
+          'native comment ${row.seq} acknowledged',
+          () async => !await pendingDelta(wire),
+        );
+      }
+
+      expect(
+        await groups.commentOnSpacePost(
+          replyId,
+          discussionId,
+          'Ответ владельца',
+          broadcast: false,
+        ),
+        isTrue,
+      );
+      await deliverComment();
+      final ref = (await groups.spacePostCommentsOf(
+        replyId,
+        discussionId,
+      )).singleWhere((c) => c.author == id).ref;
+      expect(
+        await groups.editSpacePostComment(
+          replyId,
+          discussionId,
+          ref,
+          'Исправленный ответ',
+          broadcast: false,
+        ),
+        isTrue,
+      );
+      await deliverComment();
+      expect(
+        await groups.deleteSpacePostComment(
+          replyId,
+          discussionId,
+          ref,
+          broadcast: false,
+        ),
+        isTrue,
+      );
+      await deliverComment();
       await until(
         'member invitation',
         () async =>

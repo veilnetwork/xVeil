@@ -371,3 +371,27 @@ Future<Map<String, dynamic>> _publish(
   );
   return {'postControl': control.toJson(), 'postRow': post.toJson()};
 }
+
+List<Map<String, dynamic>> _discussion(List<GroupMessage> rows, NodeId viewer) {
+  rows.sort((a, b) {
+    final t = a.createdAtMs.compareTo(b.createdAtMs);
+    return t != 0 ? t : a.ref.compareTo(b.ref);
+  });
+  return [
+    for (final item in projectSpacePostComments(rows))
+      {
+        'id': item.ref,
+        'author': item.author.hex,
+        'mine': item.author == viewer,
+        'edited': item.edited,
+        'body': item.body,
+        'replyTo': ?item.replyTo,
+        if (item.attachment case final media?)
+          'attachment': {
+            'reference': true,
+            'name': media.name ?? 'attachment.bin',
+            'cid': media.contentId,
+          },
+      },
+  ];
+}

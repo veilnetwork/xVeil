@@ -250,7 +250,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       // the pull scope below; a direct-message offer is not in this set and keeps its
       // existing behaviour.
       for(const a of [...(view?.messages??[]).map(row=>row.attachment),
-          ...(view?.posts??[]).flatMap(post=>post.media)]){
+          ...(view?.posts??[]).flatMap(post=>post.media),
+          ...(view?.posts??[]).flatMap(post=>(post.comments??[]).map(c=>c.attachment))]){
         if(a?.reference && typeof a.cid==="string") {
           groupRefs.add(a.cid);
           // Only ordinary Space channels reach this verified view. A chid/cep
@@ -262,6 +263,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       return {
         gid:m.gid,name:m.name,desc:m.desc,
         channels:signedChannels(m,c,authorized,recipient,signer,docs)??[],messages:view?.messages??[],posts:view?.posts??[],
+        comment:!!(view?.comment && canReach(view)),
         removePost:!!(signer?.canWrite && view?.removePost && canReach(view)),
         publish:!!(signer?.canWrite && view?.publish && canReach(view)),public:view?.public,
         write:canReach(view) ? view.write : undefined,
@@ -447,15 +449,22 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       let request;
       try {request=JSON.parse(input);} catch {return false;}
       const entry=roots.find(e=>e.m.gid===request?.gid);
-      if(!entry?.ke || !previews.get(entry.m.gid)?.write?.includes(request.channel) || typeof request.body!=="string") return false;
+      if(!entry?.ke || typeof request.body!=="string") return false;
+      const preview=previews.get(entry.m.gid);
+      if(request.comment!==undefined){
+        if(request.channel!==undefined || request.image!==undefined || !preview?.comment ||
+            !preview.posts?.some(p=>p.id===request.comment) || !canReach(preview)) return false;
+      } else if(!preview?.write?.includes(request.channel)) return false;
       const read=(own,draft)=>readChannel({...entry,ke:entry.ke[0],own},recipient,authorized,open,signer,draft);
-      const signed=await read(entry.own,{channel:request.channel,body:request.body,image:request.image});
+      const signed=await read(entry.own,{channel:request.channel,comment:request.comment,body:request.body,image:request.image});
       if(!signed?.row || !canReach(signed)) return false;
       const own=[...entry.own,signed.row];
       if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?{...r,own}:r))).length>spaceRoom()) return false;
       const view=await read(own);
       const doc=signer.document();
       if(!view || !doc?.length) return false;
+      if(request.comment!==undefined && !view.posts?.some(p=>p.id===request.comment &&
+          p.comments?.some(c=>c.id===recipient+":"+signed.row.seq))) return false;
       const docs={[recipient]:btoa(String.fromCharCode(...doc))};
       const bundle={m:entry.m,c:entry.c,g:own,docs};
       // Request one native receipt for the verified transfer. Per-slice

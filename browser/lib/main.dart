@@ -180,6 +180,7 @@ class _ConnectionState extends State<Connection> {
     Map? channel,
     bool post = false,
     Map? original,
+    Map? discussion,
   }) async {
     String title = original?['title'] ?? '';
     final peer = selected;
@@ -193,7 +194,9 @@ class _ConnectionState extends State<Connection> {
       builder: (context) => StatefulBuilder(
         builder: (context, redraw) => AlertDialog(
           title: Text(
-            post
+            discussion != null
+                ? "Комментарий · ${space['name']}"
+                : post
                 ? "Публикация · ${space['name']}"
                 : channel == null
                 ? 'Добавить строку в заметку'
@@ -203,6 +206,17 @@ class _ConnectionState extends State<Connection> {
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (discussion != null) ...[
+                Text(
+                  discussion['title'] == ''
+                      ? discussion['body']
+                      : discussion['title'],
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const Text('Комментарий увидят только участники сообщества.'),
+                const SizedBox(height: 12),
+              ],
               if (post) ...[
                 Text(
                   space['public'] == true
@@ -222,7 +236,9 @@ class _ConnectionState extends State<Connection> {
                 maxLength: post ? 1000 : 240,
                 maxLines: 4,
                 decoration: InputDecoration(
-                  labelText: post
+                  labelText: discussion != null
+                      ? "Комментарий"
+                      : post
                       ? "Текст публикации"
                       : channel == null
                       ? 'Текст для владельца заметки'
@@ -301,7 +317,7 @@ class _ConnectionState extends State<Connection> {
       peer.toJS,
       (post
               ? 'post'
-              : channel == null
+              : channel == null && discussion == null
               ? 'note'
               : 'channel')
           .toJS,
@@ -314,6 +330,9 @@ class _ConnectionState extends State<Connection> {
             'target': original['id'],
             'revision': original['revision'],
           },
+        } else if (discussion != null) ...{
+          'gid': space['gid'],
+          'comment': discussion['id'],
         } else if (channel == null)
           'id': space['id']
         else ...{
@@ -1244,6 +1263,8 @@ class _ConnectionState extends State<Connection> {
                         Communities(
                           spaces: spaces,
                           onReply: replyToChannel,
+                          onComment: (space, entry) =>
+                              composeShared(space, discussion: entry),
                           onDelete: deletePublication,
                           onEdit: (space, original) => composeShared(
                             space,
