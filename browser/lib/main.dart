@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'profile.dart';
 import 'communities.dart';
+import 'cloud.dart';
 import 'dart:js_interop';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -105,6 +106,7 @@ class _ConnectionState extends State<Connection> {
   String? selected;
   int queuedMirrors = 0;
   String? mirrorDownload;
+  final cloud = <Map<String, dynamic>>[];
   final mirrors = <String, List<dynamic>>{};
   final archived = <Map<String, dynamic>>[];
   bool importing = false;
@@ -352,6 +354,7 @@ class _ConnectionState extends State<Connection> {
     pending.clear();
     peers.clear();
     mirrors.clear();
+    cloud.clear();
     queuedMirrors = 0;
     mirrorDownload = null;
     unread.clear();
@@ -435,6 +438,17 @@ class _ConnectionState extends State<Connection> {
         if (state.startsWith('mirror-queue:')) {
           if (signedIn && linked) {
             queuedMirrors = int.tryParse(state.substring(13)) ?? 0;
+          }
+          return;
+        }
+        if (state.startsWith('cloud:')) {
+          if (signedIn && linked) {
+            cloud
+              ..clear()
+              ..addAll(
+                (jsonDecode(state.substring(6)) as List)
+                    .cast<Map<String, dynamic>>(),
+              );
           }
           return;
         }
@@ -564,6 +578,7 @@ class _ConnectionState extends State<Connection> {
           lines.clear();
           pending.clear();
           mirrors.clear();
+          cloud.clear();
           queuedMirrors = 0;
           mirrorDownload = null;
         } else if (state != 'published' && state != 'unconfirmed') {
@@ -820,6 +835,15 @@ class _ConnectionState extends State<Connection> {
                         'Ожидают подтверждения: $queuedMirrors. '
                         'Браузер повторит отправку автоматически.',
                       ),
+                    ),
+                  if (linked && cloud.isNotEmpty)
+                    PersonalCloud(
+                      rows: cloud,
+                      downloading: mirrorDownload,
+                      download: (id, cid) {
+                        setState(() => mirrorDownload = cid);
+                        sendVeil('cloud:$id'.toJS, 'mirrorFile'.toJS, cid.toJS);
+                      },
                     ),
                   if (linked && mirrors.isNotEmpty)
                     ExpansionTile(

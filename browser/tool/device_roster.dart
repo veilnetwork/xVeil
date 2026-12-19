@@ -9,6 +9,7 @@ import '../../lib/core/ids.dart';
 import '../../lib/domain/group.dart';
 import '../../lib/domain/group_message.dart';
 import '../../lib/domain/device_sync.dart';
+import '../../lib/domain/cloud.dart';
 import '../../lib/crypto/blake3.dart';
 import '../../lib/domain/group_policy.dart';
 
@@ -138,6 +139,8 @@ JSString _readHistory(
     final gid = bundle['m']['gid'];
     if (rows.length > 4096) return ''.toJS;
     final accepted = <String, Map<String, dynamic>>{};
+    final cloud = <DeviceSyncEvent>[];
+    final holders = <(String, String, int), String>{};
     final chats = <String, List<DeviceSyncEvent>>{};
     final files = Map<DeviceSyncEvent, String>.identity();
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -171,13 +174,32 @@ JSString _readHistory(
         return ''.toJS;
       }
       final event = DeviceSyncEvent.fromBody(row.body, requireV1: true);
-      if (event == null ||
+      if (event == null) continue;
+      final item = CloudItem.fromEvent(event);
+      final isCloud = item != null || CloudFolder.fromEvent(event) != null;
+      if (!isCloud &&
           !const {
-                DeviceSyncKind.msgMirror,
-                DeviceSyncKind.msgEdit,
-                DeviceSyncKind.msgGone,
-              }.contains(event.kind) &&
-              deviceMessageDeletionBatch(event) == null) {
+            DeviceSyncKind.msgMirror,
+            DeviceSyncKind.msgEdit,
+            DeviceSyncKind.msgGone,
+          }.contains(event.kind) &&
+          deviceMessageDeletionBatch(event) == null) {
+        continue;
+      }
+      final index = '$writerId/${row.seq}';
+      final prior = accepted[index];
+      if (prior != null && prior['sig'] != raw['sig']) return ''.toJS;
+      accepted[index] = row.toJson();
+      if (isCloud) {
+        if (deviceSyncEffectiveAt(event, now)) {
+          cloud.add(event);
+          if (item != null &&
+              !item.deleted &&
+              row.attachment?.kind == 'cloud' &&
+              row.attachment?.contentId == item.contentId) {
+            holders[(item.id, item.contentId!, item.revision)] = writerId;
+          }
+        }
         continue;
       }
       final cid = event.payload['cid'];
@@ -191,10 +213,6 @@ JSString _readHistory(
       if (peer is! String || !RegExp(r'^[0-9a-f]{64}$').hasMatch(peer)) {
         return ''.toJS;
       }
-      final index = '$writerId/${row.seq}';
-      final prior = accepted[index];
-      if (prior != null && prior['sig'] != raw['sig']) return ''.toJS;
-      accepted[index] = row.toJson();
       if (deviceSyncEffectiveAt(event, now)) (chats[peer] ??= []).add(event);
     }
     final display = <String, List<Map<String, dynamic>>>{};
@@ -237,6 +255,7 @@ JSString _readHistory(
     }
     return jsonEncode({
       'rows': accepted.values.toList(),
+      'cloud': _cloudIndex(cloud, holders),
       'chats': display,
       'pv': status['pv'],
       'members': status['members'],
@@ -244,4 +263,39 @@ JSString _readHistory(
   } catch (_) {
     return ''.toJS;
   }
+}
+
+// Derived from the signed journal on every open. Never persist a separate
+// plaintext index or grant downloads for a superseded revision.
+List<Map<String, dynamic>> _cloudIndex(
+  List<DeviceSyncEvent> events,
+  Map<(String, String, int), String> holders,
+) {
+  final folders = foldCloudFolders(events);
+  final parents = cloudFolderParents(folders);
+  final heads = foldCloudNoteHeads(events);
+  return [
+    for (final folder in folders.values)
+      if (!folder.deleted)
+        {
+          'type': 'folder',
+          'id': folder.id,
+          'name': folder.name,
+          'parent': parents[folder.id],
+        },
+    for (final winner in foldCloudItems(events).values)
+      if (!winner.deleted)
+        for (final item in heads[winner.id] ?? [winner])
+          {
+            'id': item.id,
+            'type': item.kind.name,
+            'name': item.name,
+            'parent': nearestLiveCloudFolder(folders, item.folderId),
+            'size': item.size,
+            'revision': item.revision,
+            'cid': item.contentId,
+            'source': holders[(item.id, item.contentId!, item.revision)],
+            'conflict': (heads[item.id]?.length ?? 0) > 1,
+          },
+  ];
 }

@@ -13,7 +13,7 @@ test("device group is bound to the pairing manifest and signed roster", async ()
   globalThis.xveilVerifyDeviceAuthority = verify_device_authority;
   const app = await compile(readFileSync("build/web/protocol/space.wasm"));
   (await app.instantiate({})).invokeMain();
-  const {m,c,g,file,missing,mismatch} = JSON.parse(execFileSync("dart",["tool/mint_read_bundle.dart","devices"]));
+  const {m,c,g,file,missing,mismatch,cloud} = JSON.parse(execFileSync("dart",["tool/mint_read_bundle.dart","devices"]));
   const pin = Buffer.concat([Buffer.from(m.gid,"hex"),
     createHash("sha256").update(JSON.stringify(m)).digest(), Buffer.alloc(32)]);
   const verify = (rows, member=3, manifest=m, anchor=pin) =>
@@ -53,6 +53,23 @@ test("device group is bound to the pairing manifest and signed roster", async ()
   const withFile=open();
   assert.equal(send(withFile,[{...file,att:mismatch.att}]),false);
   assert.equal(send(withFile,[file]),true);
+  const drive=open();
+  assert.equal(send(drive,[{...cloud[0],body:cloud[1].body}]),false);
+  assert.deepEqual(drive.cloud(),[]);
+  assert.ok(send(drive,cloud.slice(0,3)));
+  assert.equal(drive.cloud().length,2);
+  assert.ok(drive.cloud().every(r=>r.conflict && r.source));
+  assert.deepEqual(drive.messages("cloud:note").map(r=>r.cid).sort(),["b".repeat(64),"c".repeat(64)]);
+  assert.deepEqual(drive.peers(),[]);
+  assert.deepEqual(open(JSON.parse(drive.snapshot()),false).cloud(),[]);
+  assert.ok(send(drive,[cloud[3]]));
+  assert.equal(drive.cloud().length,2);
+  assert.deepEqual(drive.messages("cloud:note").map(r=>r.cid),["c".repeat(64)]);
+  assert.ok(send(drive,[cloud[4]]));
+  const reopenedDrive=open(JSON.parse(drive.snapshot()));
+  assert.ok(send(reopenedDrive,cloud.slice(0,3)));
+  assert.deepEqual(reopenedDrive.cloud(),[]);
+  assert.deepEqual(reopenedDrive.messages("cloud:note"),[]);
   const loaded=open(JSON.parse(withFile.snapshot()));
   const [attachment]=loaded.messages(peer);
   assert.equal(attachment.name,"history.bin");

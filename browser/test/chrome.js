@@ -820,6 +820,19 @@ try {
     assert.equal(deviceFile.suggestedFilename(),"linked-device.bin");
     assert.deepEqual(readFileSync(await deviceFile.path()),Buffer.from(Array.from({length:12719},(_,i)=>i%223)));
     console.log("PASS linked device file after reload");
+    const cloudDownload=sibling.waitForEvent("download",{timeout:30000});
+    await sibling.evaluate(()=>{
+      const index=JSON.parse(globalThis.events.filter(e=>e.startsWith("cloud:")).at(-1).slice(6));
+      const file=index.find(r=>r.id==="personal");
+      if(index.length!==2 || !file?.source || file.name!=="personal.bin" ||
+        !index.some(r=>r.type==="folder" && r.name==="Документы" && r.id===file.parent))
+        throw Error("missing personal cloud entry or stale deletion");
+      globalThis.sendVeil("cloud:"+file.id,"mirrorFile",file.cid);
+    });
+    const cloudFile=await cloudDownload;
+    assert.equal(cloudFile.suggestedFilename(),"personal.bin");
+    assert.deepEqual(readFileSync(await cloudFile.path()),Buffer.from(Array.from({length:8197},(_,i)=>i%137)));
+    console.log("PASS signed personal cloud folder, deletion and download after reload");
     await sibling.evaluate(([id,data])=>globalThis.sendVeil(id,"file",
       JSON.stringify({name:"from-linked.bin",data})),
       [visitorId,Buffer.from(Array.from({length:13401},(_,i)=>i%227)).toString("base64")]);

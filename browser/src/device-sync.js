@@ -47,7 +47,10 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
     snapshot: () => JSON.stringify(current),
     pending: () => Object.keys(current.outbox ?? {}).length,
     peers: () => Object.keys(chats),
-    messages: peer => chats[peer] ?? [],
+    cloud: () => policy?.cloud ?? [],
+    messages: peer => typeof peer==="string" && peer.startsWith("cloud:")
+      ? (policy?.cloud ?? []).filter(r=>r.id===peer.slice(6) && r.source && r.cid)
+      : Object.hasOwn(chats,peer) ? chats[peer] : [],
     canServe: sender => authorized() && sender===destination,
     // Retry the same signed row in fresh transport ciphertext. The digest,
     // sequence number and message id must survive a lost receipt or reload.

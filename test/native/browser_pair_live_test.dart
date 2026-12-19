@@ -1358,6 +1358,68 @@ void main() {
         ),
         isTrue,
       );
+      final cloudId = await messaging.registerGroupContent(
+        Uint8List.fromList(List.generate(8197, (i) => i % 137)),
+        name: 'personal.bin',
+      );
+      final created = DateTime.now().millisecondsSinceEpoch;
+      for (final event in [
+        DeviceSyncEvent(
+          kind: DeviceSyncKind.cloudFolder,
+          key: 'root-folder',
+          tsMs: created,
+          payload: {'name': 'Документы', 'created': created, 'rev': 1},
+        ),
+        DeviceSyncEvent(
+          kind: DeviceSyncKind.cloudEntry,
+          key: 'personal',
+          tsMs: created,
+          payload: {
+            'type': 'file',
+            'name': 'personal.bin',
+            'size': 8197,
+            'cid': cloudId,
+            'created': created,
+            'rev': 1,
+            'folder': 'root-folder',
+          },
+        ),
+        DeviceSyncEvent(
+          kind: DeviceSyncKind.cloudEntry,
+          key: 'gone',
+          tsMs: created,
+          payload: {'del': true, 'rev': 2},
+        ),
+        DeviceSyncEvent(
+          kind: DeviceSyncKind.cloudEntry,
+          key: 'gone',
+          tsMs: created + 1,
+          payload: {
+            'type': 'file',
+            'name': 'stale.bin',
+            'size': 8197,
+            'cid': cloudId,
+            'created': created,
+            'rev': 1,
+          },
+        ),
+      ]) {
+        expect(
+          await groups.postDeviceEvent(
+            event,
+            attachment: event.payload['cid'] == null
+                ? null
+                : MediaObject(
+                    kind: 'cloud',
+                    dataB64: 'AA==',
+                    w: 1,
+                    h: 1,
+                    cid: cloudId,
+                  ),
+          ),
+          isTrue,
+        );
+      }
       final siblingFile = await messaging.registerGroupContent(
         Uint8List.fromList(List.generate(12719, (i) => i % 223)),
         name: 'linked-device.bin',
@@ -1423,10 +1485,15 @@ void main() {
         'c': [for (final c in held.control) c.toJson()],
         'g': [
           for (final row in held.messages)
-            if (row.body.contains('test-mirror')) row.toJson(),
+            if (row.body.contains('test-mirror') ||
+                const {
+                  'personal',
+                  'root-folder',
+                }.contains(DeviceSyncEvent.fromBody(row.body)?.key))
+              row.toJson(),
         ],
       });
-      expect(jsonDecode(historyWire)['g'], hasLength(2));
+      expect(jsonDecode(historyWire)['g'], hasLength(4));
       await messaging.sendGroupSnapshot(
         device.nodeId,
         deviceGid.hex,

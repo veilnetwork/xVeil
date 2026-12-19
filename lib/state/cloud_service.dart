@@ -1852,75 +1852,14 @@ class CloudService implements ArchiveCloud {
     }
   }
 
-  /// Nearest LIVE folder on the parent chain starting at [startId] (which
-  /// may itself be live), or null for the root. Dead folders are walked
-  /// through, so deleting a folder lifts its contents to the closest living
-  /// ancestor; a dangling id, an over-deep chain or a revisit lands at the
-  /// root. Pure view-time resolution — no rows are ever rewritten.
-  String? _nearestLiveAncestor(String? startId) {
-    var current = startId;
-    final visited = <String>{};
-    while (current != null) {
-      if (!visited.add(current) || visited.length > 128) return null;
-      final folder = _folders[current];
-      if (folder == null) return null;
-      if (!folder.deleted) return current;
-      current = folder.parentId;
-    }
-    return null;
-  }
-
   /// Where the item renders: the nearest live ancestor of its folder chain
   /// (the folder itself while alive), otherwise the root. Resolution lives
   /// here instead of rewriting item rows on folder delete, so a delete can
   /// never LWW-clobber a concurrent edit.
   String? effectiveFolderId(CloudItem item) =>
-      _nearestLiveAncestor(item.folderId);
+      nearestLiveCloudFolder(_folders, item.folderId);
 
-  /// The effective display parent of every LIVE folder: its nearest live
-  /// ancestor, with one deterministic exception — a cross-device merge can
-  /// weave live folders into a parent CYCLE, unreachable from the root.
-  /// Each such cycle is broken by promoting its smallest folder id to the
-  /// root, so every device renders the same tree and no subtree can vanish.
-  Map<String, String?> effectiveFolderParents() {
-    final parents = <String, String?>{
-      for (final folder in _folders.values)
-        if (!folder.deleted) folder.id: _nearestLiveAncestor(folder.parentId),
-    };
-    Set<String> reachable() {
-      final childrenOf = <String?, List<String>>{};
-      parents.forEach(
-        (id, parent) => childrenOf.putIfAbsent(parent, () => []).add(id),
-      );
-      final seen = <String>{};
-      final queue = <String?>[null];
-      while (queue.isNotEmpty) {
-        for (final child in childrenOf[queue.removeLast()] ?? const []) {
-          if (seen.add(child)) queue.add(child);
-        }
-      }
-      return seen;
-    }
-
-    for (var guard = 0; guard <= parents.length; guard++) {
-      final unreachable = parents.keys.toSet()..removeAll(reachable());
-      if (unreachable.isEmpty) break;
-      // An unreachable region contains exactly one cycle: every node in it
-      // has a non-null effective parent that is itself unreachable, so a
-      // walk from any member must revisit. Promote the cycle's smallest id.
-      var cursor = unreachable.first;
-      final trail = <String>[];
-      final seen = <String>{};
-      while (seen.add(cursor)) {
-        trail.add(cursor);
-        cursor = parents[cursor]!;
-      }
-      final cycle = trail.sublist(trail.indexOf(cursor));
-      final promoted = cycle.reduce((a, b) => a.compareTo(b) < 0 ? a : b);
-      parents[promoted] = null;
-    }
-    return parents;
-  }
+  Map<String, String?> effectiveFolderParents() => cloudFolderParents(_folders);
 
   /// Live folders rendered directly under [parentId] (null = root),
   /// name-sorted. Uses [effectiveFolderParents], so children of deleted

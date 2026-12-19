@@ -166,23 +166,29 @@ Future<void> main(List<String> args) async {
       final sig = await algo.sign(row.canonicalBytes(),keyPair:writer);
       messages.add(row.withSignature(Uint8List.fromList(sig.bytes),writerKey));
     }
-    Future<Map<String, dynamic>> fileRow(String? reference) async {
-      final event = DeviceSyncEvent(
-        kind: DeviceSyncKind.msgMirror,
-        key: 'id',
-        tsMs: createdAtMs,
-        payload: {
-          'peer': 'a' * 64,
-          'dir': 'incoming',
-          'body': '',
-          'cid': 'b' * 64,
-          'fname': 'history.bin',
-        },
-      );
+    Future<Map<String, dynamic>> fileRow(
+      String? reference, {
+      DeviceSyncEvent? cloud,
+      int seq = 0,
+    }) async {
+      final event =
+          cloud ??
+          DeviceSyncEvent(
+            kind: DeviceSyncKind.msgMirror,
+            key: 'id',
+            tsMs: createdAtMs,
+            payload: {
+              'peer': 'a' * 64,
+              'dir': 'incoming',
+              'body': '',
+              'cid': 'b' * 64,
+              'fname': 'history.bin',
+            },
+          );
       final row = GroupMessage(
         groupId: gid,
         author: id(4),
-        seq: 0,
+        seq: seq,
         prevHash: '',
         body: event.toBody(),
         policyVersion: 0,
@@ -190,13 +196,59 @@ Future<void> main(List<String> args) async {
         signature: Uint8List(0),
         attachment: reference == null
             ? null
-            : MediaObject(kind: 'file', cid: reference, dataB64: 'AA==', w: 1, h: 1),
+            : MediaObject(
+                kind: cloud == null ? 'file' : 'cloud',
+                cid: reference,
+                dataB64: 'AA==',
+                w: 1,
+                h: 1,
+              ),
       );
       final sig = await algo.sign(row.canonicalBytes(), keyPair: writer);
-      return row.withSignature(Uint8List.fromList(sig.bytes), writerKey).toJson();
+      return row
+          .withSignature(Uint8List.fromList(sig.bytes), writerKey)
+          .toJson();
+    }
+
+    final cloud = <Map<String, dynamic>>[];
+    for (final (label, rev, parent) in [
+      ('a', 1, null),
+      ('b', 2, 'a'),
+      ('c', 2, 'a'),
+      ('d', 3, 'b'),
+      ('e', 4, null),
+    ]) {
+      final event = DeviceSyncEvent(
+        kind: DeviceSyncKind.cloudEntry,
+        key: 'note',
+        tsMs: createdAtMs + cloud.length,
+        payload: label == 'e'
+            ? {'del': true, 'rev': rev}
+            : {
+                'type': 'note',
+                'name': 'note.txt',
+                'size': 12,
+                'created': createdAtMs,
+                'cid': label * 64,
+                'rev': rev,
+                if (parent != null) 'parents': [parent * 64],
+              },
+      );
+      cloud.add(
+        await fileRow(
+          label == 'e'
+              ? null
+              : label == 'd'
+              ? 'a' * 64
+              : label * 64,
+          cloud: event,
+          seq: cloud.length + 5,
+        ),
+      );
     }
     stdout.writeln(jsonEncode({'m': manifest.toJson(),
       'g':[for(final row in messages)row.toJson()],
+      'cloud': cloud,
       'file': await fileRow('b' * 64),
       'missing': await fileRow(null),
       'mismatch': await fileRow('c' * 64),

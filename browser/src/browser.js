@@ -80,6 +80,7 @@ async function open(url, pin, session) {
     function showMirrors(){
       showSync();
       const chats = group?.view.peers().map(id=>[id, group.view.messages(id)]) ?? [];
+      session.notify("cloud:"+JSON.stringify(group?.view.cloud() ?? []));
       session.notify("mirrors:"+JSON.stringify(Object.fromEntries(chats)));
     }
     // A receipt can arrive before the signed device roster. Keep the intent
@@ -1078,7 +1079,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       online = true;
       if (selected) worker.postMessage({find:selected,selection:++selection});
     }
-    if (data.startsWith("mirror-queue:") || data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
+    if (data.startsWith("cloud:") || data.startsWith("mirror-queue:") || data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
       // The reference answer is consumed by the ask helper, not shown as a state.
       if(data.startsWith("reference:")) {
         const [,status,request] = data.split(":");
