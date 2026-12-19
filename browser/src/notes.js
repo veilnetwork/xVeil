@@ -35,7 +35,7 @@ function joinDelta(base, incoming) {
   return combined;
 }
 
-export function sharedNotes(documents, peer, recipient, authorized, open, write, notify, signer) {
+export function sharedNotes(documents, peer, recipient, authorized, open, write, notify, signer, room=()=>48000) {
   const assemble = snapshots(recipient, {cloud:true});
   const notes = new Map();
   const canWrite = signer?.canWriteNote ?? signer?.canWrite;
@@ -46,7 +46,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     for (const entry of documents) {
       const note = notes.get(entry.id);
       if (!entry.pending && note && !note.revoked) visible.push({
-        id:entry.id, text:note.text,
+        id:entry.id, ...(note.kind ? {kind:note.kind,rows:note.rows} : {text:note.text}),
         version:version(note),
         ...(entry.conflict ? {conflict:true} : {
           ...(canWrite && note.editable ? {editable:true} : {}),
@@ -139,7 +139,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
         outLength:previous.outLength ?? previous.frame.operations.length,
       });
     }
-    if (encoder.encode(JSON.stringify(next)).length > 48000) return false;
+    if (encoder.encode(JSON.stringify(next)).length > room()) return false;
     documents.splice(0,documents.length,...next);
     if (note.revoked) notes.delete(note.id);
     else notes.set(note.id,note);
@@ -202,7 +202,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     const out=wires.length===1 ? wires[0].fid : "doca:"+JSON.parse(wires[0].b).tid;
     if(held.out && held.out!==out) return false;
     const next=documents.map(d=>d===held ? {...d,frame,out,outDocument} : d);
-    if(encoder.encode(JSON.stringify(next)).length>48000) return false;
+    if(encoder.encode(JSON.stringify(next)).length>room()) return false;
     Object.assign(held,{frame,out,outDocument});
     notes.set(held.id,updated);
     show();

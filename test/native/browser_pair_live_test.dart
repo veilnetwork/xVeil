@@ -1,6 +1,7 @@
 import 'package:xveil/features/chat/browser_call_page.dart';
 import 'package:uuid/uuid.dart';
 import 'package:xveil/domain/browser_call_signal.dart';
+import 'package:xveil/domain/cloud_collection_crdt.dart';
 import 'package:xveil/domain/cloud_document.dart';
 import 'package:xveil/domain/cloud_document_replication.dart';
 import 'package:xveil/domain/cloud_document_payload.dart';
@@ -134,6 +135,7 @@ void main() {
         environment: {
           'PAIR_RTC': rtc.path,
           'PAIR_LINKED_NOTE': '1',
+          'PAIR_COLLECTIONS': '1',
           'PAIR_TARGET': id.hex,
           'PAIR_INVITE': stack.myInvite.toUri(),
           'PAIR_ID': '${root.path}/browser-id',
@@ -1685,6 +1687,68 @@ void main() {
         () => File('${target.path}.linkedFork').exists(),
       );
       expect(await linkedNotes.revoke(linkedId, id), isNotNull);
+      await until(
+        'browser ready for shared collections',
+        () => File('${target.path}.collections').exists(),
+      );
+      final tasks = (await linkedNotes.createDocument(
+        kind: CloudDocumentKind.taskList,
+        codec: cloudTaskListCodecV1,
+      ))!.documentId;
+      final task = CloudTask(
+        id: linkedNotes.newCollectionEntityId(),
+        title: 'Отчёт',
+        notes: 'Версия 1',
+        completed: false,
+        position: 0,
+      );
+      expect(
+        await linkedNotes.appendCollectionEdits(tasks, [
+          CloudCollectionEdit.create(task.id, task.toFields()),
+        ]),
+        isNotNull,
+      );
+      expect(
+        await linkedNotes.grant(tasks, id, CloudDocumentRole.editor),
+        isNotNull,
+      );
+      await until('linked browser completed native task', () async {
+        final rows = (await linkedNotes.loadCollection(tasks))?.snapshot.rows;
+        return rows?.length == 1 &&
+            rows!.single.id == task.id &&
+            rows.single.fields['completed'] == true &&
+            rows.single.fields['notes'] == task.notes;
+      });
+      final calendar = (await linkedNotes.createDocument(
+        kind: CloudDocumentKind.calendar,
+        codec: cloudCalendarCodecV1,
+      ))!.documentId;
+      expect(
+        (await linkedNotes.grant(
+          calendar,
+          id,
+          CloudDocumentRole.editor,
+        ))!.failedRecipients,
+        isEmpty,
+      );
+      await until('linked browser created calendar event', () async {
+        final rows = (await linkedNotes.loadCollection(
+          calendar,
+        ))?.snapshot.rows;
+        return rows?.length == 1 &&
+            rows!.single.fields['location'] == 'Москва' &&
+            rows.single.fields['start'] == 1800000000000;
+      });
+      await until(
+        'linked browser removed event',
+        () async =>
+            (await linkedNotes.loadCollection(
+              calendar,
+            ))?.snapshot.rows.isEmpty ==
+            true,
+      );
+      expect(await linkedNotes.revoke(tasks, id), isNotNull);
+      expect(await linkedNotes.revoke(calendar, id), isNotNull);
       final sync = File('${target.path}.sync');
       await until(
         'sync recipient',

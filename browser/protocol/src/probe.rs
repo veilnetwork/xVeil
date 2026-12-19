@@ -695,9 +695,13 @@ impl Probe {
         for parent in parents {
             blake3::Hash::from_hex(parent.as_str()?).ok()?;
         }
+        let op = v["op"].as_str()?;
+        if !matches!(op, "rt.v1" | "tasks.v1" | "calendar.v1") {
+            return None;
+        }
         let parents = serde_json::to_string(parents).ok()?;
         let canonical = format!(
-            r#"{{"v":1,"did":"{did}","epoch":{epoch},"author":"{author}","seq":{seq},"prev":"{prev}","id":"{id}","parents":{parents},"op":"rt.v1","payload":"{payload}","ts":{ts}}}"#
+            r#"{{"v":1,"did":"{did}","epoch":{epoch},"author":"{author}","seq":{seq},"prev":"{prev}","id":"{id}","parents":{parents},"op":"{op}","payload":"{payload}","ts":{ts}}}"#
         );
         if data != canonical.as_bytes() {
             return None;

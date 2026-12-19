@@ -313,3 +313,33 @@ test("linked editor pins the displayed version and never signs over a sibling fo
   assert.equal(view(),undefined);
   assert.equal(signatures,1);
 });
+
+test("shared collections borrow spare attachment capacity but never evict held bytes",async t=>{
+  const {conversation}=await import("../src/chat.js");
+  globalThis.xveilCloud=async data=>{
+    const {frame:f}=JSON.parse(data);
+    return JSON.stringify({id:f.root.did,root:f.root.did,kind:f.root.kind,
+      rows:[],log:["grant"],ops:[]});
+  };
+  t.after(()=>delete globalThis.xveilCloud);
+  const acks=[],events=[];
+  const dialog=saved=>conversation(owner,(_,data)=>acks.push(data),e=>events.push(e),saved,{},me);
+  const offer=async(chat,kind,id,size)=>{
+    const wire=groupFrames({v:2,kind:"invite",root:{did:id,kind},payload:"A".repeat(size)},me,true);
+    let accepted=false;
+    for(const frame of wire) accepted=await chat.receive(Buffer.from(JSON.stringify(frame)));
+    return accepted;
+  };
+  const chat=dialog({accepted:true});
+  assert.ok(await offer(chat,"taskList",gid,34000));
+  assert.ok(await offer(chat,"calendar","4".repeat(64),52000));
+  const resumed=dialog(JSON.parse(chat.snapshot()));
+  await resumed.present();
+  assert.deepEqual(JSON.parse(events.at(-1).slice(15)).map(d=>d.kind),["taskList","calendar"]);
+  const full=dialog({accepted:true,lines:[{data:"D".repeat(480000)}]});
+  assert.ok(await offer(full,"taskList",gid,34000));
+  const before=full.snapshot(), count=acks.length;
+  assert.equal(await offer(full,"calendar","4".repeat(64),34000),false);
+  assert.equal(full.snapshot(),before);
+  assert.equal(acks.length,count);
+});

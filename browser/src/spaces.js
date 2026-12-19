@@ -55,7 +55,7 @@ export function snapshots(recipient,{cloud=false}={}) {
       const sum=sha256.create().update(utf8ToBytes(domain+"\0"+id+"\0")).update(payload).digest();
       if(bytesToHex(sum)!==digest) return;
       const bundle=JSON.parse(decoder.decode(payload));
-      if(cloud) return payload.length<=48000 && bundle?.v===2 && bundle.root?.did===id ? bundle : undefined;
+      if(cloud) return payload.length<=96000 && bundle?.v===2 && bundle.root?.did===id ? bundle : undefined;
       if(!Array.isArray(bundle?.c) || !Array.isArray(bundle.g)) return;
       if(bundle.m?.gid===id && !("mid" in bundle) && !("mh" in bundle)) return bundle;
       if(!("m" in bundle) && bundle.mid===id && /^[0-9a-f]{32}$/.test(bundle.mh) &&

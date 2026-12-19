@@ -1002,6 +1002,34 @@ try {
       await sibling.evaluate(()=>globalThis.events=[]);
       console.log("PASS linked note edit, reload and withdrawal");
     }
+    if(process.env.PAIR_COLLECTIONS){
+      const collection=async(kind,count,done=false)=> (await sibling.waitForFunction(([kind,count,done])=>{
+        const event=globalThis.events.findLast(e=>e.startsWith("chat:documents:"));
+        return event && JSON.parse(event.slice(15)).find(d=>d.kind===kind && d.editable &&
+          !d.waiting && d.rows.length===count && (kind!=="taskList" || d.rows[0].completed===done));
+      },[kind,count,done])).jsonValue();
+      const edit=({id,version},change)=>sibling.evaluate(([peer,id,version,change])=>
+        globalThis.sendVeil(peer,"note",JSON.stringify({id,version,body:JSON.stringify(change)})),
+        [member,id,version,change]);
+      writeFileSync(process.env.PAIR_ID+".collections","ok");
+      const tasks=await collection("taskList",1);
+      assert.equal(tasks.rows[0].title,"Отчёт");
+      await edit(tasks,{id:tasks.rows[0].id,fields:{completed:true}});
+      await collection("taskList",1,true);
+      const event={title:"Встреча",notes:"",location:"Москва",start:1800000000000,end:1800003600000,allDay:false};
+      const calendar=await collection("calendar",0);
+      await edit(calendar,{fields:{...event,end:1}});
+      await expectEvent(sibling,"chat:failed");
+      await sibling.evaluate(()=>globalThis.events=[]);
+      await edit(calendar,{fields:event});
+      const saved=await collection("calendar",1);
+      assert.equal(saved.rows[0].title,event.title);
+      await sibling.evaluate(()=>globalThis.events=[]);
+      await edit(saved,{id:saved.rows[0].id,delete:true});
+      await expectEvent(sibling,"chat:documents:[]");
+      await sibling.evaluate(()=>globalThis.events=[]);
+      console.log("PASS linked tasks, calendar validation, create, delete and withdrawal");
+    }
     const visitor=await browser.newPage({ignoreHTTPSErrors:true});
     await visitor.goto(page.url());
     await visitor.waitForSelector("flutter-view",{state:"attached"});

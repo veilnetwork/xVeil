@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'profile.dart';
 import 'communities.dart';
 import 'cloud.dart';
+import 'collections.dart';
 import 'dart:js_interop';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -963,6 +964,18 @@ class _ConnectionState extends State<Connection> {
     }
   }
 
+  bool _collectionCurrent(CollectionRowData doc) =>
+      mounted &&
+      chat == 'ready' &&
+      documents.any(
+        (other) =>
+            other['id'] == doc['id'] &&
+            other['version'] == doc['version'] &&
+            other['waiting'] == doc['waiting'] &&
+            other['editable'] == doc['editable'] &&
+            other['conflict'] == doc['conflict'],
+      );
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: SafeArea(
@@ -1330,49 +1343,72 @@ class _ConnectionState extends State<Connection> {
                         ExpansionTile(
                           key: ValueKey(selected),
                           leading: const Icon(Icons.cloud_outlined),
-                          title: const Text('Общие заметки'),
+                          title: const Text('Общие документы'),
 
                           children: [
                             for (final doc in documents)
-                              ListTile(
-                                key: ValueKey(doc['id']),
-                                title: SelectableText(
-                                  doc['text'] == ''
-                                      ? 'Пустая заметка'
-                                      : doc['text'] as String,
+                              if (doc['kind'] != null)
+                                SharedCollection(
+                                  key: ValueKey(doc['id']),
+                                  document: doc,
+                                  current: () => _collectionCurrent(doc),
+                                  send: (action) {
+                                    final peer = selected;
+                                    if (peer != null &&
+                                        _collectionCurrent(doc)) {
+                                      sendVeil(
+                                        peer.toJS,
+                                        'note'.toJS,
+                                        jsonEncode({
+                                          'id': doc['id'],
+                                          'version': doc['version'],
+                                          ...action,
+                                        }).toJS,
+                                      );
+                                    }
+                                  },
+                                )
+                              else
+                                ListTile(
+                                  key: ValueKey(doc['id']),
+                                  title: SelectableText(
+                                    doc['text'] == ''
+                                        ? 'Пустая заметка'
+                                        : doc['text'] as String,
+                                  ),
+                                  subtitle: doc['conflict'] == true
+                                      ? const Text(
+                                          'Два устройства изменили одну версию. Здесь сохранён ваш вариант. Скопируйте текст и сверьте его с владельцем заметки.',
+                                        )
+                                      : doc['waiting'] == true
+                                      ? TextButton.icon(
+                                          icon: const Icon(Icons.refresh),
+                                          label: const Text(
+                                            'Нет подтверждения · Повторить',
+                                          ),
+                                          onPressed: () {
+                                            final peer = selected;
+                                            if (peer != null &&
+                                                chat == 'ready') {
+                                              sendVeil(
+                                                peer.toJS,
+                                                'note'.toJS,
+                                                jsonEncode({
+                                                  'id': doc['id'],
+                                                  'retry': true,
+                                                }).toJS,
+                                              );
+                                            }
+                                          },
+                                        )
+                                      : doc['editable'] == true
+                                      ? TextButton.icon(
+                                          onPressed: () => composeShared(doc),
+                                          icon: const Icon(Icons.add),
+                                          label: const Text('Добавить строку'),
+                                        )
+                                      : null,
                                 ),
-                                subtitle: doc['conflict'] == true
-                                    ? const Text(
-                                        'Два устройства изменили одну версию. Здесь сохранён ваш вариант. Скопируйте текст и сверьте его с владельцем заметки.',
-                                      )
-                                    : doc['waiting'] == true
-                                    ? TextButton.icon(
-                                        icon: const Icon(Icons.refresh),
-                                        label: const Text(
-                                          'Нет подтверждения · Повторить',
-                                        ),
-                                        onPressed: () {
-                                          final peer = selected;
-                                          if (peer != null && chat == 'ready') {
-                                            sendVeil(
-                                              peer.toJS,
-                                              'note'.toJS,
-                                              jsonEncode({
-                                                'id': doc['id'],
-                                                'retry': true,
-                                              }).toJS,
-                                            );
-                                          }
-                                        },
-                                      )
-                                    : doc['editable'] == true
-                                    ? TextButton.icon(
-                                        onPressed: () => composeShared(doc),
-                                        icon: const Icon(Icons.add),
-                                        label: const Text('Добавить строку'),
-                                      )
-                                    : null,
-                              ),
                           ],
                         ),
                       if (spaces.isNotEmpty)

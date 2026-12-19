@@ -27,15 +27,21 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   const documents=saved.documents??[];
   let archive=saved.archive;
   function showArchive(){notify("chat:archive:"+JSON.stringify(archive??[]));}
-  const notes=sharedNotes(documents,peer,recipient,authorized,signer?.openCloud,write,notify,signer);
   const canWriteChannel=signer?.canWriteChannel ?? signer?.canWrite;
   const localKey=signer?.pk && btoa(String.fromCharCode(...signer.pk));
   const localRow=row=>row?.author===recipient && (!localKey || row.apk===localKey);
   const roots=[];
   // Share spare inline storage with signed histories without evicting
   // existing attachments or increasing the maximum checkpoint size.
-  const historyBudget=528000, maxSpaces=96000;
-  const spaceRoom=()=>Math.min(maxSpaces,historyBudget-lines.reduce((n,line)=>n+(line.data?.length??0),0));
+  // Reserve 48 kB each for documents and spaces. Hybrid key envelopes
+  // alone can occupy most of one reservation, so both may borrow unused
+  // inline capacity. Never consume the other class's guaranteed space.
+  const historyBudget=576000, reserve=48000;
+  const occupied=rows=>Math.max(reserve,encoder.encode(JSON.stringify(rows)).length);
+  const remaining=()=>historyBudget-lines.reduce((n,line)=>n+(line.data?.length??0),0);
+  const spaceRoom=()=>Math.min(96000,remaining()-occupied(documents));
+  const documentRoom=()=>Math.min(384000,remaining()-occupied(roots));
+  const notes=sharedNotes(documents,peer,recipient,authorized,signer?.openCloud,write,notify,signer,documentRoom);
   const previews=new Map();
   function receipt(frame) {
     if(frame.t===24) write({t:5,b:"",i:frame.fid});
@@ -314,7 +320,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         break;
       }
     }
-    let budget = Math.min(480000,historyBudget-encoder.encode(JSON.stringify(roots)).length);
+    let budget = historyBudget-occupied(roots)-occupied(documents);
     for (let n=lines.length-1;n>=0;n--) {
       const line = lines[n];
       if (line.data && (budget -= line.data.length) < 0) {

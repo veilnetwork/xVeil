@@ -40,6 +40,8 @@ import '../../lib/domain/cloud_document_envelope.dart';
 import '../../lib/domain/cloud_document_payload.dart';
 // ignore: avoid_relative_lib_imports
 import '../../lib/domain/cloud_rich_text_crdt.dart';
+// ignore: avoid_relative_lib_imports
+import '../../lib/domain/cloud_collection_crdt.dart';
 
 part 'cloud.dart';
 part 'feed.dart';
