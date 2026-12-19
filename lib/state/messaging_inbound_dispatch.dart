@@ -1198,8 +1198,19 @@ extension _MessagingInboundDispatch on MessagingService {
       case WireKind.pieceRequest:
         // A peer asks for pieces of content we serve — send the requested
         // pieces as chunks (paced).
-        if (existing?.status != ContactStatus.accepted) return;
-        _onPieceRequest(m.src, parsePieceRequest(env.body));
+        if (existing?.status == ContactStatus.accepted) {
+          _onPieceRequest(m.src, parsePieceRequest(env.body));
+          return;
+        }
+        if (!ownDeviceSender || !m.provenance.isAuthenticated) return;
+        // The authenticated sender may be our shared identity. Reply only
+        // to the specific member that holds the signed request's grant.
+        final recipient = m.srcDevice ?? m.src;
+        final request = parsePieceRequest(env.body);
+        if (_groupServeGranted(recipient, request.contentId) &&
+            (recipient == m.src || (await isOwnDevice?.call(recipient) ?? false))) {
+          _onPieceRequest(recipient, request);
+        }
         return;
       case WireKind.pieceChunk:
         // One chunk of one piece: buffer + verify-on-complete; finish the

@@ -1024,6 +1024,65 @@ void main() {
     });
   }
 
+  test(
+    'linked datagram pulls require an exact live grant and authenticated membership',
+    () async {
+      final sibling = _id(3);
+      final owner = _id(4);
+      final other = _id(5);
+      final cid = await mA.registerGroupContent(
+        _rnd(128, 97),
+        name: 'mirror.bin',
+      );
+      final different = await mA.registerGroupContent(
+        _rnd(128, 98),
+        name: 'other.bin',
+      );
+      var linked = true;
+      mA.isOwnDevice = (id) async => id == owner || (id == sibling && linked);
+      Future<void> ask(
+        NodeId recipient,
+        String content, {
+        bool signed = true,
+      }) => mA.deliverInbound(
+        InboundMessage(
+          src: owner,
+          srcDevice: recipient,
+          payload: pieceRequestEnvelope(
+            contentId: content,
+            indices: [0],
+          ).encode(),
+          provenance: signed
+              ? SenderProvenance.signed
+              : SenderProvenance.claimed,
+        ),
+      );
+      List<String> destinations() => [
+        for (var i = 0; i < tA.sentPayloads.length; i++)
+          if (WireEnvelope.decode(tA.sentPayloads[i]).kind ==
+              WireKind.pieceChunk)
+            tA.sentTo[i],
+      ];
+      await ask(sibling, cid);
+      expect(destinations(), isEmpty);
+      mA.grantGroupContentServe(sibling, cid);
+      mA.grantGroupContentServe(other, cid);
+      await ask(sibling, different);
+      await ask(other, cid);
+      await ask(sibling, cid, signed: false);
+      linked = false;
+      await ask(sibling, cid);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(destinations(), isEmpty);
+      linked = true;
+      await ask(sibling, cid);
+      for (var i = 0; i < 100 && destinations().isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(destinations(), [sibling.hex]);
+    },
+  );
+
   test('concurrent datagram recipients retain the second request', () async {
     final c = _id(3);
     await sA.upsertContact(Contact(nodeId: c, status: ContactStatus.accepted));

@@ -103,10 +103,24 @@ extension _MessagingContentServer on MessagingService {
         _pieceServeInterest[cid] = _retryNow();
         try {
           final consent = _realtimeControl;
-          final epoch = await consent
-              ._acceptedContactEpoch(peer)
+          final read = await consent
+              ._readContactConsent(peer)
               .timeout(const Duration(seconds: 3));
-          if (!consent._consentCurrent(peer, epoch) || _disposed) continue;
+          if (read == null || read.contact?.status == ContactStatus.blocked) {
+            continue;
+          }
+          // Linked devices do not need a contact row. A signed device-group
+          // request authorizes only this recipient and this content ID.
+          final sibling = read.contact?.status != ContactStatus.accepted;
+          if (sibling &&
+              (!_groupServeGranted(peer, cid) ||
+                  !(await isOwnDevice?.call(peer) ?? false))) {
+            continue;
+          }
+          bool authorized() =>
+              consent._consentCurrent(peer, read.epoch) &&
+              (!sibling || _groupServeGranted(peer, cid));
+          if (!authorized() || _disposed) continue;
           final served = _serving[cid];
           if (served == null) break;
           final m = served.manifest;
@@ -136,7 +150,7 @@ extension _MessagingContentServer on MessagingService {
             m,
             served,
             gaps,
-            () => consent._consentCurrent(peer, epoch),
+            authorized,
           );
         } catch (error) {
           devLog(
