@@ -173,6 +173,7 @@ async function open(url, pin, session) {
       }).catch(storageFailure);
     }
     function removeDialog(id) {
+      dialogs.get(id)?.recipientGate.close();
       clearTimeout(dialogs.get(id)?.refreshTimer);
       dialogs.delete(id);
       probe.forget_contact(id);
@@ -184,17 +185,39 @@ async function open(url, pin, session) {
     function watch(id,dialog) {
       clearTimeout(dialog.refreshTimer);
       dialog.checking = false;
-      const interval = probe.multiple_devices(id) ? 10000 : 60000;
+      dialog.multi = probe.multiple_devices(id);
+      const interval = dialog.multi ? 10000 : 60000;
       dialog.until = performance.now() + interval + 8000;
-      dialog.refreshTimer = setTimeout(()=>sequence(()=>{
-        if (dialogs.get(id)!==dialog) return;
+      dialog.recipientGate ??= linkGate(()=>{
+        if (dialogs.get(id)!==dialog || closed) return;
+        clearTimeout(dialog.refreshTimer);
         dialog.checking = true;
         try { ws.send(probe.refresh_contact(id)); }
         catch { return stop(); }
         dialog.refreshTimer = setTimeout(()=>sequence(()=>{
           if (dialogs.get(id)===dialog && dialog.checking) stale(id);
         }),8000);
-      }),interval);
+      },()=>stale(id));
+      dialog.refreshTimer = setTimeout(()=>sequence(dialog.recipientGate.check),interval);
+    }
+    // Never let an earlier background refresh release a later user send.
+    // Wait outside the socket queue, then recheck our own link if needed.
+    function dispatch(target,action,run) {
+      sequence(()=>{
+        const original=dialogs.get(target);
+        const submit=()=>{
+          const checked=()=>{
+            if (!original || dialogs.get(target)!==original) return session.notify("chat:failed");
+            return run();
+          };
+          if (linked) gate.enqueue(checked);
+          else return checked();
+        };
+        if (original?.multi && !["catalog","preview","save","archive"].includes(action)) {
+          if (!usable(target,original)) return;
+          original.recipientGate.enqueue(submit);
+        } else return submit();
+      });
     }
     function usable(id,dialog) {
       if (performance.now() < dialog.until) return true;
@@ -385,7 +408,10 @@ async function open(url, pin, session) {
       closed = true;
       gate.close();
       clearTimeout(linkTimer);
-      for (const dialog of dialogs.values()) clearTimeout(dialog.refreshTimer);
+      for (const dialog of dialogs.values()) {
+        clearTimeout(dialog.refreshTimer);
+        dialog.recipientGate.close();
+      }
       clearTimeout(pumpTimer);
       clearTimeout(pendingTimer);
       clearTimeout(lookupTimer);
@@ -438,8 +464,11 @@ async function open(url, pin, session) {
           }
           for (const [id,dialog] of dialogs) {
             if (!dialog.checking || probe.refreshing(id)) continue;
-            if (probe.select_contact(id,now())) watch(id,dialog);
-            else stale(id);
+            if (probe.select_contact(id,now())) {
+              watch(id,dialog);
+              await dialog.recipientGate.verified();
+              if (closed) return;
+            } else stale(id);
           }
           if (lookupTimer) {
             const found = probe.take_contact(BigInt(Math.floor(Date.now()/1000)));
@@ -529,8 +558,7 @@ async function open(url, pin, session) {
               session.publish = () => sequence(publish);
               session.find = id => sequence(() => find(id));
               session.clearSelection = () => sequence(() => { targetId = undefined; });
-              const dispatch = linked ? action => sequence(() => gate.enqueue(action)) : sequence;
-              session.send = (target, action, body) => dispatch(async () => {
+              session.send = (target, action, body) => dispatch(target,action,async () => {
                 const dialog = dialogs.get(target);
                 if (target !== targetId || !dialog || (action === "archive" && !linked)) return session.notify("chat:failed");
                 if (!usable(target,dialog)) return;

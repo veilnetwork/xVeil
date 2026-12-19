@@ -814,11 +814,24 @@ try {
     await sibling.waitForFunction(e=>globalThis.events.filter(v=>v===e).length===2,"chat:archive:"+rows);
     assert.ok(!await visitor.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:archive:"))));
     console.log("Linked browser reopened private archive alongside live messages");
+    // Suspend the visitor's periodic refresh. Sending must still check
+    // the recipient document before encrypting to a now-revoked device.
+    const visitorWorker=visitor.workers().find(w=>w.url().endsWith("/profile-worker.js"));
+    assert.ok(visitorWorker);
+    await visitorWorker.evaluate(()=>{
+      const schedule=globalThis.setTimeout;
+      globalThis.setTimeout=(fn,ms,...args)=>schedule(fn,ms===10000 ? 120000 : ms,...args);
+    });
+    await visitor.evaluate(t=>{ globalThis.events=[]; globalThis.findVeil(t); },target);
+    await expectEvent(visitor,"chat:ready");
     writeFileSync(process.env.PAIR_ID+".revoke","ok");
     try {
       await sibling.waitForFunction(()=>globalThis.events.includes("delegation"),null,{timeout:78000});
     } catch {throw Error("Revocation: "+await sibling.evaluate(()=>globalThis.events.map(e=>e.split(":")[0])));}
+    assert.ok(!await visitor.evaluate(()=>globalThis.events.includes("lookup:changed")));
+    await visitor.evaluate(t=>globalThis.sendVeil(t,"message","Blocked before encryption"),target);
     await visitor.waitForFunction(()=>globalThis.events.includes("lookup:changed"),null,{timeout:13000});
+    assert.ok(!await visitor.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:sent:"))));
     await visitor.evaluate(t=>globalThis.sendVeil(t,"message","Must not send"),target);
     await expectEvent(visitor,"chat:failed");
     await visitor.evaluate(()=>globalThis.stopVeil());
