@@ -221,6 +221,9 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
       if (data?.clearSelection) globalThis.clearVeilSelection(data.selection);
       if (data === "publish") globalThis.publishVeil();
     };
+    // Storage is ready. Four serial WSS attempts can legitimately exceed
+    // the UI's 30-second storage watchdog. Network deadlines now apply.
+    postMessage({connecting:true});
     globalThis.startVeil(login.name, login.key, login.address, login.pin, (state,selection) => {
       if (performance.now() >= until) return expire();
       if (state === "online") {

@@ -108,6 +108,7 @@ class _ConnectionState extends State<Connection> {
   final unread = <String>{};
   String? myId, myInvite;
   String? activeSeed;
+  String? activeRoute;
   String? selected;
   String? communityOwner;
   int queuedMirrors = 0;
@@ -789,6 +790,7 @@ class _ConnectionState extends State<Connection> {
 
   void clearContact() {
     activeSeed = null;
+    activeRoute = null;
     linked = false;
     myId = myInvite = selected = null;
     resetChat();
@@ -858,6 +860,10 @@ class _ConnectionState extends State<Connection> {
       if (!mounted || !running) return;
       setState(() {
         final state = value.toDart;
+        if (state.startsWith('route:')) {
+          activeRoute = state.substring(6);
+          return;
+        }
         if (state.startsWith('seed:')) {
           activeSeed = state.substring(5);
           return;
@@ -1068,7 +1074,10 @@ class _ConnectionState extends State<Connection> {
           return;
         }
         final retrying = state == 'retrying' || state.startsWith('retrying:');
-        if (retrying) activeSeed = null;
+        if (retrying) {
+          activeSeed = null;
+          activeRoute = null;
+        }
         if (authenticated && state == 'online') {
           signedIn = true;
           searching = selected != null;
@@ -1134,7 +1143,7 @@ class _ConnectionState extends State<Connection> {
           'retrying' =>
             'Нет подтверждённого соединения. Повторяем подключение. Проверьте адрес и ID узла.',
           'badpin' =>
-            'Для ручного адреса нужен один ID. Для автопоиска укажите до четырёх ID по 64 шестнадцатеричных символа.',
+            'Каждый ID содержит 64 шестнадцатеричных символа. Для ручного подключения введите один общий ID или по одному на каждый адрес.',
           _ => 'Проверьте имя сети и адрес WSS.',
         };
       });
@@ -1199,7 +1208,7 @@ class _ConnectionState extends State<Connection> {
       ).toDart).toDart;
       result = switch (host) {
         'badpin' =>
-          'Проверьте ID узлов. Каждый ID содержит 64 шестнадцатеричных символа. Для ручного адреса укажите один ID.',
+          'Каждый ID содержит 64 шестнадцатеричных символа. Для ручного подключения введите один общий ID или по одному на каждый адрес.',
         'verified' when expectedId.isNotEmpty =>
           'Узел подтвердил свой ID и ответил по зашифрованному каналу. Проверка завершена.',
         'silent' =>
@@ -1280,10 +1289,17 @@ class _ConnectionState extends State<Connection> {
                   ),
                   TextField(
                     controller: endpoint,
+                    minLines: 1,
+                    maxLines: 4,
+                    autocorrect: false,
+                    enableSuggestions: false,
                     enabled: !busy && !running,
                     decoration: const InputDecoration(
-                      labelText: 'Адрес WSS вручную',
+                      labelText: 'Адреса WSS вручную',
                       hintText: 'wss://example.org/ws',
+                      helperText:
+                          'До четырёх адресов по одному на строку. Оставьте пустым для автопоиска.',
+                      helperMaxLines: 3,
                     ),
                   ),
                   TextField(
@@ -1296,8 +1312,8 @@ class _ConnectionState extends State<Connection> {
                     decoration: const InputDecoration(
                       labelText: 'ID узла',
                       helperText:
-                          'Для автопоиска можно указать до четырёх доверенных ID по одному на строку. Для ручного адреса нужен один ID.',
-                      helperMaxLines: 3,
+                          'До четырёх доверенных ID. Для адресов одного узла введите один ID, для разных узлов — по ID в порядке адресов.',
+                      helperMaxLines: 5,
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -1344,7 +1360,7 @@ class _ConnectionState extends State<Connection> {
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.hub_outlined),
-                    title: const Text('Подключённый узел'),
+                    title: Text(activeRoute ?? 'Подключённый узел'),
                     subtitle: Text(
                       '${seed.substring(0, 12)}…${seed.substring(56)}',
                     ),

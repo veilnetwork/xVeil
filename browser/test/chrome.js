@@ -200,6 +200,9 @@ try {
           let queries = ${process.env.VEIL_CLI_TEST ? -2 : 0};
           self.WebSocket = class extends realSocket {
             constructor(url) {
+              if (url.startsWith("wss://timeout-")) return new realSocket("wss://${host}/ws","manual-stall");
+              if (url === "wss://manual-a.example/ws" || url === "wss://manual-b.example/ws")
+                return new realSocket("wss://${host}/ws",url.includes("manual-a")?"manual-a":"manual-b");
               if (single && url === oldSeed.content) return new realSocket("wss://${host}/ws","stale");
               if (single && url === newSeed.content) return new realSocket("wss://${host}/ws","replacement");
               if (firstSeed && url === firstSeed.content) return new realSocket("wss://${host}/ws","silent");
@@ -287,6 +290,7 @@ try {
         ws.once("message", data=>ws.send(data));
         return;
       }
+      if (ws.protocol==="manual-stall") return;
       if (ws.protocol==="silent") {
         // First stall, then echo an invalid response, then close outright.
         // Every attempt must fall through to the other pinned identity.
@@ -481,6 +485,11 @@ try {
     assert.ok(suppressed>0);
     tunnelFault = undefined;
     console.log("Distinguished HTTP 530, echo, silent and interrupted WSS before retrying the native node");
+    if (backupPin) {
+      const pair=await page.evaluate(([host,pin,backup])=>globalThis.checkVeil("testnet","",
+        "wss://"+host.replace("127.0.0.1","localhost")+"/ws\nwss://"+host+"/ws",backup+"\n"+pin),[host,pin,backupPin]);
+      assert.equal(pair,"verified");
+    }
   }
   if (negative) {
     assert.equal(await probe("0".repeat(64)), "unverified");
@@ -2012,12 +2021,23 @@ try {
         await send(page,otherId,"message","Ответ");
         await history(other,...texts,"Фоновое","Ответ");
         await history(page,...texts,"Фоновое","Ответ");
+        // Four independent eight-second timeouts must never look like a
+        // damaged profile, even when total dial time exceeds thirty seconds.
+        await page.evaluate(pin=>{
+          globalThis.dialog=[];
+          const urls=[1,2,3,4].map(n=>"wss://timeout-"+n+".example/ws").join("\n");
+          globalThis.loginVeil(urls,pin,"sample-test-pass",s=>globalThis.dialog.push(s));
+        },pin);
+        await page.waitForFunction(()=>globalThis.dialog.includes("retrying:silent") || globalThis.dialog.includes("storage"),null,{timeout:42000});
+        assert.deepEqual(await page.evaluate(()=>globalThis.dialog),["retrying:silent"]);
+        assert.deepEqual(seedAttempts.slice(-4),Array(4).fill("manual-stall"));
+        console.log("Four stalled manual paths retained the unlocked profile and reported network failure");
         async function reopen() {
           await page.reload();
           await page.waitForSelector("flutter-view",{state:"attached"});
           await page.evaluate(([host,pin])=>{
             globalThis.dialog=[];
-            globalThis.loginVeil("wss://"+host+"/ws",pin,"sample-test-pass",s=>globalThis.dialog.push(s));
+            globalThis.loginVeil("wss://manual-a.example/ws\nwss://manual-b.example/ws",pin,"sample-test-pass",s=>globalThis.dialog.push(s));
           },[host,pin]);
           await page.waitForFunction(()=>globalThis.dialog.some(e=>e.startsWith("peers:")),null,{timeout:15000});
         }
@@ -2028,6 +2048,7 @@ try {
         await history(page,"Активное","Ещё одно");
         const previousSockets = new Set(wss.clients);
         await reopen();
+        await waitFor(page,"route:manual-a.example");
         await select(page,thirdId);
         await history(page,"Активное","Ещё одно");
         assert.equal(await page.evaluate(()=>globalThis.dialog.some(s=>s.startsWith("unread:"))),false);
@@ -2035,6 +2056,7 @@ try {
         assert.equal(sender.length,1);
         await select(page,otherId);
         await waitFor(page,"chat:ready");
+        assert.equal(sender[0].protocol,"manual-a");
         sender[0].removeAllListeners("message");
         const dropped = once(sender[0],"message");
         await send(page,otherId,"message","После обрыва");
@@ -2043,6 +2065,7 @@ try {
         await select(page,thirdId);
         sender[0].terminate();
         await waitFor(page,"retrying");
+        await waitFor(page,"route:manual-b.example");
         await waitFor(page,"chat:ready");
         await history(other,...texts,"Фоновое","Ответ","После обрыва");
         await history(page,"Активное","Ещё одно");
@@ -2051,6 +2074,7 @@ try {
         await history(page,...texts,"Фоновое","Ответ","После обрыва");
         const live = [...wss.clients].filter(ws=>!previousSockets.has(ws));
         assert.equal(live.length,1);
+        assert.equal(live[0].protocol,"manual-b");
         live[0].removeAllListeners("message");
         await send(page,otherId,"message","Ручной повтор");
         await waitFor(page,"chat:sent:Ручной повтор");

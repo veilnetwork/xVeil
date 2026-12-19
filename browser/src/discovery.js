@@ -136,6 +136,34 @@ export function seedPins(value, manual = false) {
   return [...new Set(ids)];
 }
 
+// Bind addresses before dialing. A repeated ID may represent independent
+// paths to one node, so never deduplicate the list of IDs by itself.
+export function manualRoutes(value, rawPins, previous) {
+  if (typeof value !== "string" || value.length > 4096) return {error:"invalid"};
+  const addresses = value.split(/\r?\n/);
+  if (addresses.length > 4) return {error:"invalid"};
+  if (typeof rawPins !== "string" || rawPins.length > 512) return {error:"badpin"};
+  const pins = rawPins.trim().toLowerCase().split(/\s+/);
+  if ((pins.length !== 1 && pins.length !== addresses.length) ||
+      (!(addresses.length === 1 && rawPins === "") &&
+       pins.some(id => !/^[a-f0-9]{64}$/.test(id)))) return {error:"badpin"};
+  const routes = [];
+  for (const [i, line] of addresses.entries()) {
+    const address = line.trim();
+    if (!/^wss:\/\/[^\s\\/?#@]+\/ws$/i.test(address)) return {error:"invalid"};
+    let url;
+    try {
+      url = new URL(address);
+    } catch {
+      return {error:"invalid"};
+    }
+    if (url.pathname !== "/ws" || routes.some(r => r.url === url.href)) return {error:"invalid"};
+    routes.push({url:url.href, pin:pins[i] ?? pins[0]});
+  }
+  const start = routes.findIndex(r=>r.url===previous?.url && r.pin===previous.pin)+1;
+  return {routes:routes.slice(start).concat(routes.slice(0,start))};
+}
+
 function advertisedPin(e) {
   const key = e?.tags?.[2]?.[1];
   return typeof key === "string" && /^[0-9a-f]{64}$/.test(key)

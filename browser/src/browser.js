@@ -11,7 +11,7 @@ import { webCalls } from "./web-calls.js";
 import { contactId } from "./invite.js";
 import { commitAll, journal, recentPeers } from "./journal.js";
 import { conversation } from "./chat.js";
-import { label, newest, query, seedPins, trustedSeeds } from "./discovery.js";
+import { label, newest, query, seedPins, manualRoutes, trustedSeeds } from "./discovery.js";
 
 const relays = [
   "wss://relay.damus.io",
@@ -1056,9 +1056,6 @@ async function open(url, pin, session, progress) {
 }
 
 async function connect(name, key, manual, pin = "", session) {
-  const pins = seedPins(pin, !!manual);
-  if (!pins) return "badpin";
-  pin = pins[0] ?? "";
   // Report the furthest stage reached by any candidate. An upgraded tunnel
   // with no incoming frames says nothing about the identity of the node.
   const progress = {opened:false, interrupted:false, unverified:false};
@@ -1066,23 +1063,20 @@ async function connect(name, key, manual, pin = "", session) {
   const failure = () => progress.unverified ? "unverified" :
     progress.interrupted ? "interrupted" : progress.opened ? "silent" : "offline";
   if (manual) {
-    let url;
-    try {
-      url = new URL(manual);
-    } catch {
-      return "invalid";
+    const {routes,error}=manualRoutes(manual,pin,session?.previousRoute);
+    if (error) return error;
+    if (session?.credential && !routes[0].pin) return "badpin";
+    for (const route of routes) {
+      if (session?.signal.aborted || session?.linkRejected) break;
+      if (await open(route.url,route.pin,session,progress))
+        return route.pin ? "verified" : new URL(route.url).host;
     }
-    if (
-      url.protocol !== "wss:" ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash ||
-      url.pathname !== "/ws"
-    )
-      return "invalid";
-    return (await dial(url.href)) ? (pin ? "verified" : url.host) : failure();
+    if (session && routes.length>1 && !session.linkRejected) session.rejected=false;
+    return failure();
   }
+  const pins = seedPins(pin);
+  if (!pins) return "badpin";
+  pin = pins[0] ?? "";
   let d;
   try {
     d = label(name, key);
@@ -1273,8 +1267,11 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
         controller.send = session.send;
       }
       notify("online");
-      if (!signal.aborted && session.route && seedPins(pin)?.length > 1)
-        notify("seed:" + session.route.pin);
+      if (!signal.aborted && session.route) {
+        const multiple = manual ? manual.includes("\n") : seedPins(pin)?.length > 1;
+        if (multiple) notify("seed:" + session.route.pin);
+        if (multiple && manual) notify("route:" + new URL(session.route.url).host);
+      }
       if (credential) {
         try {
           const {peers,unread} = await recentPeers(db, credential);
@@ -1341,7 +1338,11 @@ globalThis.profileCheck = (create, password, onProgress, hybrid = false) =>
 // replacement, manual logout, pagehide or expiration of its delegation.
 globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) => {
   globalThis.stopVeil();
-  if (!seedPins(pin, !!address)?.length) return notify("badpin");
+  if (address) {
+    const {routes,error}=manualRoutes(address,pin);
+    if (error==="invalid") return notify("address");
+    if (error || !routes[0].pin) return notify("badpin");
+  } else if (!seedPins(pin)?.length) return notify("badpin");
   if (!address && !name) return notify("address");
   const controller = current = new AbortController();
   controller.onHide = () => notify("closed");
@@ -1408,6 +1409,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
   worker.onmessage = ({data}) => {
     if (controller.signal.aborted) return;
     clearTimeout(deadline);
+    if (data?.connecting === true) return;
     if (data?.dialogEvent) {
       if (!online || data.selection!==selection) return;
       data=data.dialogEvent;
@@ -1440,6 +1442,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
     }
     if (data === "cloud-write:locked") cloudPlayer.close();
     if (online && /^seed:[a-f0-9]{64}$/.test(data)) return notify(data);
+    if (online && typeof data==="string" && data.startsWith("route:")) return notify(data);
     if (retry) online = false;
     if (data === "online") {
       online = true;

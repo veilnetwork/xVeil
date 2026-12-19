@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { valid, label, query, seedPins, trustedSeeds } from "../src/discovery.js";
+import { valid, label, query, seedPins, manualRoutes, trustedSeeds } from "../src/discovery.js";
 import { endpoint, nodeVerifier, probe } from "../src/tunnel.js";
 import fixture from "./fixture.json" with { type: "json" };
 import { WebSocketServer } from "ws";
@@ -438,4 +438,19 @@ test("failed WSS upgrade reports only the Cloudflare error code, with bounded re
       "Tunnel probe failed " + reply.expected,
     ]);
   }
+});
+
+test("manual WSS failover preserves explicit ID positions and rejects the whole invalid list",()=>{
+  const a="a".repeat(64), b="b".repeat(64);
+  const x="wss://first.example/ws", y="wss://second.example:8443/ws", z="wss://[::1]/ws";
+  const list=[x,y,z].join("\r\n");
+  assert.deepEqual(manualRoutes(list,a).routes,[x,y,z].map(url=>({url,pin:a})));
+  assert.deepEqual(manualRoutes(list,[a,a,b].join("\n"),{url:y,pin:a}).routes,
+    [{url:z,pin:b},{url:x,pin:a},{url:y,pin:a}]);
+  assert.deepEqual(manualRoutes(x,"").routes,[{url:x,pin:""}]);
+  for(const ids of ["",a+" "+b,a+" wrong "+b,[a,a,b,b].join("\n")])
+    assert.equal(manualRoutes(list,ids).error,"badpin");
+  for(const extra of ["wss://first.example:443/ws","wss://user@other.example/ws","ws://host/ws",
+    "wss://test/a/../ws",x+"?",x+"#",x+"?token=x",x+" "+y,"",list+"\n"+y])
+    assert.equal(manualRoutes(x+"\n"+extra,a).error,"invalid");
 });
