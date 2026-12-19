@@ -585,3 +585,87 @@ test("sealed channel creation and rotation preserve open channels without a priv
   assert.equal(prefix.audience,rotated.audience);
   assert.equal(prefix.messages.length,2);
 });
+
+test("protected channel messages need the current signed grant even across cold starts",async()=>{
+  const {groupFrames}=await import("../src/spaces.js");
+  const {conversation}=await import("../src/chat.js");
+  const b=mint("mixed"),notices=[],receipts=[],keys=[];
+  const open=saved=>conversation(b.m.owner,(_,bytes)=>{
+    receipts.push(JSON.parse(new TextDecoder().decode(bytes)).t);
+    return true;
+  },e=>notices.push(e),saved,{},b.me,(id,pk)=>id===b.m.owner &&
+    Buffer.from(b.m.gpk,"base64").equals(pk),blob=>{
+      const key=new Uint8Array(Buffer.from(blob[0]===9?b.open:b.opened[blob[0]-1],"base64"));
+      keys.push(key);
+      return key;
+    },{pk:new Uint8Array(32)});
+  let chat=open({accepted:true});
+  const view=()=>JSON.parse(notices.findLast(e=>e.startsWith("chat:spaces:")).slice(12))[0];
+  const send=async bundle=>{
+    for(const f of groupFrames({m:b.m,g:[],...bundle},b.me,false,true))
+      await chat.receive(Buffer.from(JSON.stringify(f)));
+    return view();
+  };
+  async function reopen(){
+    const saved=chat.snapshot();
+    assert.doesNotMatch(saved,/sealed text|members only/);
+    for(const key of b.opened) assert.ok(!saved.includes(key));
+    chat=open(JSON.parse(saved));
+    notices.length=0;
+    await chat.present();
+    return view();
+  }
+  const initial={c:b.c.slice(0,4),g:[...b.g,b.hidden[0]],ke:[b.ke],cke:[b.ownerGrants[0],b.cke[0]]};
+  await send(initial);
+  assert.equal(receipts.length,1,globalThis.xveilReadRefusal());
+  for(const entry of [view(),await reopen()]){
+    assert.deepEqual(entry.channels.map(c=>c.name),["general","members only 1"]);
+    assert.equal(entry.channels[1].protected,true);
+    assert.deepEqual(entry.rights.write,[entry.channels[0].id]);
+    assert.equal(entry.messages[2].body,"sealed text 1");
+  }
+  await send({c:[b.c[4]]});
+  const count=receipts.length;
+  assert.equal(count,2);
+  for(const entry of [view(),await reopen(),await send(initial)]){
+    assert.deepEqual(entry.channels.map(c=>c.name),["general"]);
+    assert.equal(entry.messages.length,2);
+  }
+  const next={c:b.c,cke:[b.cke[1],b.ownerGrants[1]],g:[...initial.g,b.hidden[1]]};
+  for(const wrong of [{recipient:b.m.owner},{proof:[]},{sealed:b.cke[0].sealed}]){
+    const before=receipts.length;
+    await send({...next,cke:[{...b.cke[1],...wrong}]});
+    assert.equal(receipts.length,before);
+    assert.equal(view().channels.length,1);
+  }
+  const before=receipts.length;
+  await send(next);
+  assert.equal(receipts.length,before+1,globalThis.xveilReadRefusal());
+  assert.ok(Buffer.byteLength(chat.snapshot())>96000);
+  assert.equal((await reopen()).channels[1].name,"members only 2");
+  assert.deepEqual(view().messages.slice(2).map(m=>m.body),["sealed text 1","sealed text 2"]);
+  assert.ok(keys.every(key=>key.every(byte=>byte===0)));
+  // An ordinary reaction would expose the target to everyone in the
+  // community. Bypass the UI to check the worker itself refuses to sign.
+  const {readChannel}=await import("../src/spaces.js");
+  let signed=0;
+  const root=JSON.parse(chat.snapshot()).roots[0];
+  const sign=()=>{signed++;return new Uint8Array(64);};
+  const check=draft=>readChannel({...root,ke:root.ke[0]},b.me,
+    (id,pk)=>id===b.m.owner && Buffer.from(b.m.gpk,"base64").equals(pk),
+    blob=>new Uint8Array(Buffer.from(blob[0]===9?b.open:b.opened[blob[0]-1],"base64")),
+    {pk:new Uint8Array(32),sign,signReaction:sign},draft);
+  const current=await check();
+  const last=current.messages.at(-1);
+  assert.equal(last.protected,true);
+  assert.equal(await check({reaction:true,kind:"message",target:last.id,
+    audience:current.audience,previous:null,emoji:"👍"}),undefined);
+  assert.equal(await check({body:"private",channel:last.channel,audience:current.audience}),undefined);
+  assert.equal(signed,0);
+  const data="D".repeat(480000);
+  chat=open({accepted:true,lines:[{data}]});
+  const ackCount=receipts.length;
+  await send({...next,cke:[...initial.cke,...next.cke]});
+  assert.equal(receipts.length,ackCount);
+  assert.equal(JSON.parse(chat.snapshot()).lines[0].data,data);
+});

@@ -363,10 +363,13 @@ void main() {
           if (dst == linkedDevice) {
             await messaging.sendGroupSnapshot(dst, gid.hex, json);
           }
-          if (dst == peer &&
-              (jsonDecode(json)['mid'] == gid.hex ||
-                  jsonDecode(json)['p'] != null)) {
-            deltas.add(json);
+          if (dst == peer) {
+            final frame = jsonDecode(json);
+            if (frame['mid'] == gid.hex ||
+                frame['cke'] != null ||
+                frame['p'] != null) {
+              deltas.add(json);
+            }
           }
         },
       );
@@ -1642,6 +1645,46 @@ void main() {
           expect(rows.last.channel!.name, 'Обсуждения');
           return true;
         });
+        final start = deltas.length;
+        final hidden = await groups.createChannel(
+          replyId,
+          name: 'Закрытый раздел',
+          kind: SpaceChannelKind.text,
+          access: SpaceChannelAccess.restricted,
+          members: [peer],
+        );
+        expect(hidden, isNotNull);
+        await until(
+          'protected channel invitation',
+          () async => deltas.length > start,
+        );
+        final invitation = deltas.last;
+        expect(jsonDecode(invitation)['cke'], hasLength(2));
+        await messaging.sendGroupSnapshot(peer, replyId.hex, invitation);
+        await until(
+          'protected channel key acknowledged',
+          () async => !await pendingDelta(invitation),
+        );
+        final beforePost = deltas.length;
+        expect(
+          await groups.postMessage(
+            replyId,
+            'Только участникам',
+            channelId: hidden,
+          ),
+          isTrue,
+        );
+        await until(
+          'protected message',
+          () async => deltas.length > beforePost,
+        );
+        final privateRow = deltas.last;
+        expect(jsonDecode(privateRow)['g'].single['v'], 3);
+        await messaging.sendGroupSnapshot(peer, replyId.hex, privateRow);
+        await until(
+          'protected channel message acknowledged',
+          () async => !await pendingDelta(privateRow),
+        );
       }
       await until(
         'member invitation',

@@ -156,7 +156,7 @@ export function channelAccess(m,c,authorized,viewer,signer,docs) {
 
 // Called only inside the serialized, authenticated dialog queue. Unwrap the
 // epoch in the worker, then discard it. Only ciphertext enters the journal.
-export async function readChannel({m,c,g,ke,own=[],docs={},p,received,r,pc,pr},me,authorized,open,signer,draft) {
+export async function readChannel({m,c,g,ke,cke,own=[],docs={},p,received,r,pc,pr},me,authorized,open,signer,draft) {
   if(!globalThis.xveilRead || !open || !Array.isArray(g)) return;
   try {
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>
@@ -174,7 +174,7 @@ export async function readChannel({m,c,g,ke,own=[],docs={},p,received,r,pc,pr},m
     globalThis.xveilSignPost=data=>signer.signPost(data);
     globalThis.xveilSignRow=data=>signer.sign(data);
     const pk=signer && btoa(String.fromCharCode(...signer.pk));
-    const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,me,own,pk,draft,p,received,r,pc,pr}),blob=>{
+    const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,cke,me,own,pk,draft,p,received,r,pc,pr}),blob=>{
       const raw=open(blob);
       if(!raw) throw Error("epoch");
       return raw;
@@ -222,7 +222,7 @@ export function extendChannel(entry,bundle){
   for(const row of bundle.g){
     if(row?.gid!==entry.m.gid || !hash.test(row.author) ||
        !Number.isSafeInteger(row.seq) || row.seq<0 || row.seq>g.length+(entry.own?.length??0) ||
-       row.seq>=32 || row.v!==2) return;
+       row.seq>=32 || (row.v!==2 && row.v!==3)) return;
     const author=g.filter(r=>r.author===row.author);
     const chain=author.filter(r=>r.apk===row.apk);
     const prior=chain.find(r=>r.seq===row.seq);

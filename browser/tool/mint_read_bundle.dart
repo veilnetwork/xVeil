@@ -289,12 +289,16 @@ Future<void> main(List<String> args) async {
   }
   if (!withdrawal) await push(ControlOp.rotateEpoch, ek: sealSet.descriptor);
 
+  final grants = <Map<String, dynamic>>[];
+  final ownerGrants = <Map<String, dynamic>>[];
+  final hidden = <Map<String, dynamic>>[];
+  final opened = <String>[];
   if (extraOp == 'mixed') {
     final cid = id(11);
     final secret = SpaceChannel(
       spaceId: gid, channelId: cid, kind: SpaceChannelKind.text,
       name: 'members only', description: '', position: 1, isDefault: false,
-      access: SpaceChannelAccess.secret, archived: false,
+      access: SpaceChannelAccess.restricted, archived: false,
       history: SpaceChannelHistory.fromJoin, createdBy: owner,
       createdAtMs: createdAtMs + entries.length,
     );
@@ -305,8 +309,28 @@ Future<void> main(List<String> args) async {
       final grant = buildGroupEpochSealSet(
         groupId: cid, epoch: epoch, keyCommitment: hash,
         entries: [for (final recipient in recipients)
-          (recipient: recipient, sealed: Uint8List.fromList([epoch, 5, 6]))],
+          // A complete set across two rotations crosses the old 96 kB cap.
+          (recipient: recipient, sealed: Uint8List(18000)..[0] = epoch)],
       );
+      grants.add(grant.envelopeFor(me)!.toJson());
+      ownerGrants.add(grant.envelopeFor(owner)!.toJson());
+      opened.add(base64Encode(encodeGroupEpochKeyPayload(
+        groupId: cid, epoch: epoch, key: channelKey,
+      )));
+      final ts = createdAtMs + 1100 + epoch;
+      final payload = await encryptSpaceChannelMessagePayload(
+        spaceId: gid, channelId: cid, channelEpoch: epoch, author: owner,
+        seq: epoch + 1, prevHash: '', policyVersion: 0, createdAtMs: ts,
+        clearText: GroupMessageCleartext(body: 'sealed text $epoch').encode(),
+        channelKey: channelKey,
+      );
+      GroupMessage row(Uint8List sig) => GroupMessage(
+        groupId: gid, author: owner, seq: epoch + 1, prevHash: '', body: '',
+        policyVersion: 0, createdAtMs: ts, signature: sig, version: 3,
+        channelEpoch: epoch, channelId: cid, encryptedPayload: payload,
+        authorPubKey: pub,
+      );
+      hidden.add(row(await sigOf(row(Uint8List(0)).canonicalBytes())).toJson());
       final encrypted = await encryptSpaceChannelControlPayload(
         spaceId: gid, channelId: cid, channelEpoch: epoch, keyCommitment: hash,
         author: owner, policyVersion: 0, createdAtMs: createdAtMs + entries.length,
@@ -430,6 +454,10 @@ Future<void> main(List<String> args) async {
   stdout.writeln(
     jsonEncode({
       'g': messageRows,
+      if (grants.isNotEmpty) 'cke': grants,
+      if (ownerGrants.isNotEmpty) 'ownerGrants': ownerGrants,
+      if (hidden.isNotEmpty) 'hidden': hidden,
+      if (opened.isNotEmpty) 'opened': opened,
       if (reactions.isNotEmpty) 'r': reactions,
       'm': manifest.toJson(),
       'c': [for (final e in before) e.toJson()],

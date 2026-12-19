@@ -905,7 +905,14 @@ try {
       const i=channels.findIndex(c=>c.id===folder && c.kind==="category");
       assert.ok(i>=0 && channels[i+1]?.id===channelId && channels[i+1].category===folder &&
         channels[i+1].name==="Обсуждения");
-      console.log("Browser channel administration survived reopening");
+      await page.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+        JSON.parse(e.slice(12)).some(s=>s.messages.some(m=>m.protected && m.body==="Только участникам"))),
+        null,{timeout:35000});
+      const mixed=await publicationSpace();
+      const sealed=mixed.channels.find(c=>c.name==="Закрытый раздел");
+      assert.ok(sealed?.protected && !mixed.write.includes(sealed.id));
+      assert.ok(mixed.messages.some(m=>m.channel===sealed.id && m.body==="Только участникам"));
+      console.log("Browser channel administration survived reopening and a native protected message decrypted");
     }else assert.equal((await publicationSpace()).manageChannels,undefined);
     const member=readFileSync(process.env.PAIR_ID+".member","utf8");
     const tripleStatus=()=>page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.name==="Тест №3"));

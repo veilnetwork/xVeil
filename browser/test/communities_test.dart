@@ -420,6 +420,7 @@ void main() {
         {'name': 'чат', 'id': one},
         {'name': 'Команда', 'kind': 'category', 'id': 'folder'},
         {'name': 'чат', 'id': two, 'category': 'folder'},
+        {'name': 'Секрет', 'id': 'private', 'protected': true},
       ],
       'messages': [
         {
@@ -431,6 +432,13 @@ void main() {
           ],
         },
         {'channel': two, 'body': 'второй', 'mine': true},
+        {
+          'channel': 'private',
+          'protected': true,
+          'body': 'для участников',
+          'owner': true,
+          'attachment': {'protectedReference': true},
+        },
       ],
       'write': [two],
     };
@@ -479,5 +487,12 @@ void main() {
     expect(find.text('второй'), findsOneWidget);
     await tap('Ответить в #чат · 12345678b');
     expect(selected, two);
+    await tap('#чат · 12345678b');
+    expect(find.byIcon(Icons.lock_outline), findsOneWidget);
+    await tap('#Секрет');
+    expect(find.text('для участников'), findsOneWidget);
+    expect(find.text('Откройте вложение в приложении xVeil'), findsOneWidget);
+    expect(find.byTooltip('Реакция'), findsNothing);
+    expect(find.byIcon(Icons.reply), findsNothing);
   });
 }

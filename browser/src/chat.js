@@ -39,7 +39,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   const historyBudget=576000, reserve=48000;
   const occupied=rows=>Math.max(reserve,encoder.encode(JSON.stringify(rows)).length);
   const remaining=()=>historyBudget-lines.reduce((n,line)=>n+(line.data?.length??0),0);
-  const spaceRoom=()=>Math.min(96000,remaining()-occupied(documents));
+  const spaceRoom=()=>Math.min(384000,remaining()-occupied(documents));
   const documentRoom=()=>Math.min(384000,remaining()-occupied(roots));
   const notes=sharedNotes(documents,peer,recipient,authorized,signer?.openCloud,write,notify,signer,documentRoom);
   const previews=new Map();
@@ -57,6 +57,12 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     return ["pc","pr"].every(k=>bundle[k]===undefined ||
       (Array.isArray(bundle[k]) && bundle[k].length<=(k==="pc"?32:128) &&
         bundle[k].every(row=>held[k]?.some(item=>JSON.stringify(row)===JSON.stringify(item)))));
+  }
+  function grantsMatch(bundle,held){
+    if(bundle.cke===undefined) return true;
+    if(!Array.isArray(bundle.cke) || bundle.cke.length>controlLimit) return false;
+    const saved=new Set(held?.cke?.map(row=>JSON.stringify(row)));
+    return bundle.cke.every(key=>saved.has(JSON.stringify(key)));
   }
   function reactionsMatch(bundle,held){
     if(bundle.r===undefined) return true;
@@ -76,7 +82,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   }
   function confirmSnapshot(frame,bundle,held,covered){
     if(!held?.ke || !Object.keys(bundle).every(k=>
-        ["m","c","g","p","ke","docs","r","pc","pr","ov","tx","rcpt"].includes(k)) ||
+        ["m","c","g","p","ke","cke","docs","r","pc","pr","ov","tx","rcpt"].includes(k)) ||
+        !grantsMatch(bundle,held) ||
         !projectionsMatch(bundle,held) ||
         !bundle.c.every(row=>held.c.some(e=>JSON.stringify(e)===JSON.stringify(row))) ||
         (bundle.ke!==undefined && JSON.stringify(bundle.ke)!==JSON.stringify(held.ke))) return;
@@ -145,7 +152,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         (["createChannel","updateChannel"].includes(e.op) && (e.channel || e.channelControl)) ||
         (e.op==="moderate" && ["deleteMessage","deletePost"].includes(e.moderationAction?.kind)))){
       if(ke===undefined) ke=existing.ke;
-      if(!g?.length && (candidate.c.length>existing.c.length || bundle.p?.length || bundle.r?.length || bundle.pr?.length)) g=existing.g;
+      if(!g?.length && (candidate.c.length>existing.c.length || bundle.cke?.length || bundle.p?.length || bundle.r?.length || bundle.pr?.length)) g=existing.g;
     }
     const bounded=Array.isArray(bundle.r) && bundle.r.length<=256;
     let covered=bundle.r===undefined || (bounded && !bundle.r.length);
@@ -175,6 +182,13 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(Object.keys(members).length) candidate.docs=members;
       candidate.g=g;
       candidate.ke=ke;
+      // Retain sealed channel grants only. Dart authenticates the union
+      // against the signed controls on every read, including after reload.
+      const priorKeys=existing?.cke??[];
+      const incomingKeys=Array.isArray(bundle.cke) && bundle.cke.length<=controlLimit ? bundle.cke : [];
+      const grants=new Map(priorKeys.map(k=>[JSON.stringify(k),k]));
+      for(const k of incomingKeys) grants.set(JSON.stringify(k),k);
+      if(grants.size) candidate.cke=[...grants.values()];
       const read=()=>fits() && readChannel({...candidate,ke:ke[0]},recipient,authorized,open,signer);
       const old=existing?.p??[];
       const posts=old.slice(),received=existing?.received?.slice()??[];
@@ -188,6 +202,12 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       }
       if(posts.length) Object.assign(candidate,{p:posts,received});
       messages=await read();
+      if(!messages && grants.size>priorKeys.length && !restoring){
+        // A bad grant cannot shadow a valid rotation or evict existing grants.
+        if(priorKeys.length) candidate.cke=priorKeys;
+        else delete candidate.cke;
+        messages=await read();
+      }
       if(!messages && posts.length){
         // Unsupported or corrupt publications cannot take down the chat.
         delete candidate.p;delete candidate.received;
@@ -249,7 +269,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         if(verified) messages=verified;
         else {delete candidate.r;delete candidate.pr;}
       }
-      if(!messages){delete candidate.g;delete candidate.ke;delete candidate.docs;}
+      if(!messages){delete candidate.g;delete candidate.ke;delete candidate.cke;delete candidate.docs;}
     }
     if(candidate.own.length && !messages){
       if(!existing || c.length===existing.c.length) return false;
@@ -259,7 +279,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       delete candidate.ke;
     }
     if(existing && existing.c.length===c.length &&
-       (!messages || (!deltaOnly && g.length<=(existing.g?.length??-1) && (candidate.p?.length??0)<=(existing.p?.length??0) && projectionsMatch(candidate,existing) && JSON.stringify(candidate.r)===JSON.stringify(existing.r)) ||
+       (!messages || (!deltaOnly && (candidate.cke?.length??0)<=(existing.cke?.length??0) && g.length<=(existing.g?.length??-1) && (candidate.p?.length??0)<=(existing.p?.length??0) && projectionsMatch(candidate,existing) && JSON.stringify(candidate.r)===JSON.stringify(existing.r)) ||
         existing.g?.some(row=>!g.some(r=>r.author===row.author && r.seq===row.seq && r.sig===row.sig)))){
       if(frame && messages) confirmSnapshot(frame,bundle,existing,covered && reactionsMatch(candidate,existing));
       return false;
@@ -276,7 +296,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   }
   function channelOnly(bundle){
     return bundle.c.length===1 && ["createChannel","updateChannel"].includes(bundle.c[0]?.op) &&
-      (bundle.c[0]?.channel?.v===1 || bundle.c[0]?.channelControl?.v===1) && bundle.g.length===0 && !bundle.ke && !bundle.p && !bundle.r;
+      (bundle.c[0]?.channel?.v===1 || bundle.c[0]?.channelControl?.v===1) && bundle.g.length===0 && !bundle.ke && !bundle.p &&
+      (bundle.r===undefined || (Array.isArray(bundle.r) && bundle.r.length===0));
   }
   async function applyDelta(bundle){
     const gid=bundle.mid??bundle.m.gid;
@@ -291,7 +312,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     for(const entry of bundle.c){
       if(!candidate.c.some(e=>JSON.stringify(e)===JSON.stringify(entry))) candidate.c.push(entry);
     }
-    const changed=candidate.c.length>held.c.length ||
+    if(bundle.cke!==undefined) candidate.cke=bundle.cke;
+    const changed=bundle.cke!==undefined || candidate.c.length>held.c.length ||
       candidate.g.length>held.g.length || !postsMatch(bundle,held) || !projectionsMatch(bundle,held) || !reactionsMatch(bundle,held);
     candidate.pc=bundle.pc;
     candidate.pr=bundle.pr;
@@ -320,7 +342,9 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     if(changed===undefined) return false;
     // A receipt applies to the whole transfer, including any non-message
     // records. Only acknowledge the supported, fully committed subset.
-    if(Object.keys(bundle).every(k=>["m","mid","mh","c","g","p","docs","ov","rcpt","r","pc","pr"].includes(k))){
+    const committed=roots.find(r=>r.m.gid===gid);
+    if(grantsMatch(bundle,committed) &&
+        Object.keys(bundle).every(k=>["m","mid","mh","c","g","p","docs","ov","rcpt","r","pc","pr","cke"].includes(k))){
       receipt(frame);
     }
     return local && changed;
@@ -350,7 +374,8 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       }
       return {
         gid:m.gid,name:m.name,desc:m.desc,
-        channels:signedChannels(m,c,authorized,recipient,signer,docs)??[],messages:view?.messages??[],posts:view?.posts??[],
+        channels:[...(signedChannels(m,c,authorized,recipient,signer,docs)??[]),...(view?.protectedChannels??[])],
+        messages:view?.messages??[],posts:view?.posts??[],
         audience:view?.audience,tooLarge:view?.tooLarge,
         // Missing transport sessions are temporary. Keep the editor open
         // while the verified rights and audience are unchanged.

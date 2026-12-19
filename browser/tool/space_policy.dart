@@ -54,6 +54,7 @@ part 'feed.dart';
 part 'public_comments.dart';
 part 'reactions.dart';
 part 'channel_control.dart';
+part 'protected_channels.dart';
 
 @JS('xveilFold')
 external set fold(JSFunction value);
@@ -289,12 +290,15 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       bytes.fillRange(0, bytes.length, 0);
     }
     if (key == null) return ''.toJS;
+    final grants = <(String, int), _ChannelGrant>{};
     try {
       if (key.groupId != manifest.groupId ||
           key.epoch != state.epoch ||
           key.keyCommitment != descriptor.keyCommitment) {
         return ''.toJS;
       }
+      await _openChannelGrants(bundle, entries, manifest, sealed.recipient, open, grants);
+      final restricted = _visibleProtected(state, sealed.recipient, grants);
       // These signed deletions are permanent. Clock skew must not make
       // an accepted deletion disappear on the next offline read.
       final moderationTime = entries.where(deletion).fold<int>(
@@ -338,17 +342,24 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           // what left an earlier refusal undiagnosed.
           final msg = GroupMessage.fromJson(row)!;
           final postId = msg.spacePostId;
-          final channel = postId == null ? state.channels[msg.channelId!.hex]! : null;
+          final private = msg.isChannelEncrypted;
+          final id = msg.channelId?.hex;
+          final grant = private ? grants[(id!, msg.channelEpoch!)] : null;
+          final channel = private ? restricted[id] : postId == null ? state.channels[id]! : null;
           final chain = postId == null ? msg.channelId!.hex : 'post:$postId';
           final author = msg.author.hex;
           final deviceKey = base64Encode(msg.authorPubKey);
           final writer = '$author/$deviceKey';
           final seq = sequences[writer] ?? 0;
-          final scope = '$writer/$chain';
+          final scope = private ? '$writer/$chain/${msg.channelEpoch}' : '$writer/$chain';
           final pk = msg.authorPubKey.toJS;
           final payload = msg.canonicalBytes().toJS;
           final sig = msg.signature.toJS;
-          if (msg.version != 2 ||
+          if (msg.version != (private ? 3 : 2) ||
+              (private && (grant == null || !grant.control.recipients.contains(msg.author) ||
+                  grant.control.channel.kind != SpaceChannelKind.text ||
+                  grant.control.channel.archived || msg.createdAtMs < grant.issued ||
+                  (channel != null && !channel.sameIdentity(grant.control.channel)))) ||
               msg.groupId != manifest.groupId ||
               (msg.author == sealed.recipient && deviceKey == bundle['pk']) != mine ||
               !state.isMember(msg.author) ||
@@ -358,10 +369,10 @@ Future<JSString> preview(JSString data, JSFunction open) async {
                 channelId: msg.channelId,
               ) ||
               (channel != null && (channel.kind != SpaceChannelKind.text ||
-                  channel.access != SpaceChannelAccess.space)) ||
+                  (!private && channel.access != SpaceChannelAccess.space))) ||
               msg.seq < seq || msg.seq >= 32 ||
               msg.prevHash != (previous[scope] ?? '') ||
-              msg.membershipEpoch != state.epoch ||
+              (!private && msg.membershipEpoch != state.epoch) ||
               msg.policyVersion != state.policyVersion ||
               (!mine && msg.createdAtMs < epochRow.createdAtMs) ||
               !(mine
@@ -386,7 +397,9 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           sequences[writer] = msg.seq + 1;
           (slots[author] ??= <int>{}).add(msg.seq);
           previous[scope] = groupMessageHash(msg);
-          if (mine) ownPrevious[chain] = previous[scope]!;
+          if (mine && !private) ownPrevious[chain] = previous[scope]!;
+          // A cached historical grant alone never authorizes a preview.
+          if (private && channel == null) continue;
           if (channel != null) {
             // Retain authenticated predecessors for other channels and
             // unarchiving, without opening hidden attachments or text.
@@ -414,7 +427,18 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             if (postId != null) moderatedComments.add(msg);
             continue;
           }
-          final clear = await decryptGroupPayload(
+          final clear = private ? await decryptSpaceChannelMessagePayload(
+            spaceId: msg.groupId,
+            channelId: msg.channelId!,
+            channelEpoch: msg.channelEpoch!,
+            author: msg.author,
+            seq: msg.seq,
+            prevHash: msg.prevHash,
+            policyVersion: msg.policyVersion,
+            createdAtMs: msg.createdAtMs,
+            payload: msg.encryptedPayload!,
+            channelKey: grant!.key,
+          ) : await decryptGroupPayload(
             groupId: msg.groupId,
             membershipEpoch: state.epoch,
             author: msg.author,
@@ -477,7 +501,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
                   'name': media.name ?? 'attachment.bin',
                   'mime': media.mimeType ?? 'application/octet-stream',
                   'cid': cid,
-                  'reference': true,
+                  if (!private) 'reference': true,
+                  if (private) 'protectedReference': true,
                 };
               } else {
                 if (inline.length > 4 * (128 * 1024 ~/ 3) + 4) {
@@ -510,7 +535,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               // The row's membership epoch. A scoped content request must name the
               // epoch the reference was published under, and the caller cannot guess
               // it from the channel id alone.
-              'epoch': msg.membershipEpoch,
+              if (private) 'protected': true,
+              if (!private) 'epoch': msg.membershipEpoch,
               'body': content.body,
               'mine': msg.author == sealed.recipient,
               'author': author,
@@ -545,6 +571,12 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         return ''.toJS;
       }
       final result = <String, dynamic>{'messages': texts, 'audience': audience};
+      if (restricted.isNotEmpty) {
+        result['protectedChannels'] = [
+          for (final channel in orderSpaceChannelsForDisplay(restricted.values))
+            {'id': channel.channelId.hex, 'name': channel.name, 'protected': true},
+        ];
+      }
       if (state.members.length > memberLimit) result['tooLarge'] = true;
       final projections = _publicComments(bundle, manifest, comments, moderatedComments);
       if (bundle['p'] != null) {
@@ -559,7 +591,8 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       }
       if (bundle['r'] != null || bundle['pr'] != null) {
         result['keepReactions'] = await _readReactions(bundle, manifest, state, key.key,
-            sealed.recipient, bundle['pk'], epochRow.createdAtMs, texts,
+            sealed.recipient, bundle['pk'], epochRow.createdAtMs,
+            texts.where((item) => item['protected'] != true).toList(),
             result['posts'] ?? <Map<String, dynamic>>[]);
       }
       final managing = bundle['draft']?['manageChannel'] == true;
@@ -766,6 +799,9 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       }
       return jsonEncode(result).toJS;
     } finally {
+      for (final grant in grants.values) {
+        grant.key.fillRange(0, grant.key.length, 0);
+      }
       key.key.fillRange(0, key.key.length, 0);
     }
   } catch (e, st) {

@@ -488,6 +488,9 @@ class Communities extends StatelessWidget {
     final label = channelLabel(space, channel);
     return ExpansionTile(
       key: ValueKey(id),
+      leading: channel['protected'] == true
+          ? const Icon(Icons.lock_outline)
+          : null,
       title: Text(label),
       children: [
         if (messages.isEmpty)
@@ -506,12 +509,14 @@ class Communities extends StatelessWidget {
               children: [
                 if ((msg['body'] as String).isNotEmpty)
                   SelectableText(msg['body']),
-                _reactions(space, msg, 'message'),
+                if (msg['protected'] != true) _reactions(space, msg, 'message'),
                 // An inline attachment carries its own bytes, so it can be saved
                 // without a media path. Only an allow-list of types is offered as
                 // a link: a peer must not be able to name a type the browser would
                 // execute in this origin.
-                if (msg['attachment'] != null)
+                if (msg['attachment']?['protectedReference'] == true)
+                  const Text('Откройте вложение в приложении xVeil')
+                else if (msg['attachment'] != null)
                   Builder(
                     builder: (rowContext) => _attachment(
                       msg['attachment'] as Map,

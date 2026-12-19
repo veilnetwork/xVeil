@@ -131,6 +131,7 @@ Future<Map<String, dynamic>> _react(
   final item = (result[posts ? 'posts' : 'messages'] as List).singleWhere(
     (r) => r['id'] == target,
   );
+  if (item['protected'] == true) throw const FormatException('channel reaction scope');
   final mine = (item['reactions'] as List? ?? const [])
       .where((r) => r['mine'] == true)
       .firstOrNull?['emoji'];
