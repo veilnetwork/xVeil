@@ -117,12 +117,13 @@ Future<void> main(List<String> args) async {
     NodeId? target,
     GroupRole? role,
     SpaceChannel? ch,
+    SpaceChannelControlEnvelope? opaque,
     GroupEpochDescriptor? ek,
     SpaceModerationAction? action,
   }) async {
     final prev = entries.isEmpty ? '' : controlEntryHash(entries.last);
     final unsignedRow = ControlEntry(
-      version: action == null ? 2 : 8,
+      version: opaque != null ? 5 : action == null ? 2 : 8,
       moderationAction: action,
       groupId: gid,
       author: owner,
@@ -135,6 +136,7 @@ Future<void> main(List<String> args) async {
       createdAtMs: action?.createdAtMs ?? createdAtMs + entries.length,
       signature: Uint8List(0),
       channel: ch,
+      channelControl: opaque,
       epochDescriptor: ek,
     );
     if (!unsignedRow.isStructurallyValid) {
@@ -143,7 +145,7 @@ Future<void> main(List<String> args) async {
     }
     entries.add(
       ControlEntry(
-        version: action == null ? 2 : 8,
+        version: opaque != null ? 5 : action == null ? 2 : 8,
         moderationAction: action,
         groupId: gid,
         author: owner,
@@ -157,6 +159,7 @@ Future<void> main(List<String> args) async {
         signature: await sigOf(unsignedRow.canonicalBytes()),
         authorPubKey: pub,
         channel: ch,
+        channelControl: opaque,
         epochDescriptor: ek,
       ),
     );
@@ -286,6 +289,39 @@ Future<void> main(List<String> args) async {
   }
   if (!withdrawal) await push(ControlOp.rotateEpoch, ek: sealSet.descriptor);
 
+  if (extraOp == 'mixed') {
+    final cid = id(11);
+    final secret = SpaceChannel(
+      spaceId: gid, channelId: cid, kind: SpaceChannelKind.text,
+      name: 'members only', description: '', position: 1, isDefault: false,
+      access: SpaceChannelAccess.secret, archived: false,
+      history: SpaceChannelHistory.fromJoin, createdBy: owner,
+      createdAtMs: createdAtMs + entries.length,
+    );
+    final recipients = [owner, me]..sort((a,b) => a.hex.compareTo(b.hex));
+    for (final epoch in [1, 2]) {
+      final channelKey = Uint8List(32)..fillRange(0, 32, 90 + epoch);
+      final hash = groupEpochKeyCommitment(groupId: cid, epoch: epoch, key: channelKey);
+      final grant = buildGroupEpochSealSet(
+        groupId: cid, epoch: epoch, keyCommitment: hash,
+        entries: [for (final recipient in recipients)
+          (recipient: recipient, sealed: Uint8List.fromList([epoch, 5, 6]))],
+      );
+      final encrypted = await encryptSpaceChannelControlPayload(
+        spaceId: gid, channelId: cid, channelEpoch: epoch, keyCommitment: hash,
+        author: owner, policyVersion: 0, createdAtMs: createdAtMs + entries.length,
+        channelKey: channelKey, clearText: SpaceChannelControlCleartext(
+          channel: secret.copyWith(name: 'members only $epoch'), recipients: recipients,
+        ).encode(),
+      );
+      await push(epoch == 1 ? ControlOp.createChannel : ControlOp.updateChannel,
+        opaque: SpaceChannelControlEnvelope(
+          spaceId: gid, channelId: cid, channelEpoch: epoch,
+          keyDescriptor: grant.descriptor, encryptedControl: encrypted,
+        ),
+      );
+    }
+  }
   if (extraOp == 'channels') {
     final second = SpaceChannel(
       spaceId: gid, channelId: id(11), kind: SpaceChannelKind.text,

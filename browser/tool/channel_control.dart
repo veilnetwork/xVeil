@@ -3,10 +3,11 @@ part of 'space_policy.dart';
 @JS('xveilSignChannelControl')
 external JSUint8Array _signChannelControl(JSUint8Array bytes);
 
-bool _ordinaryChannel(ControlEntry e) =>
+// The native fold validates the distinct public and sealed schemas. Both
+// advance the control log, neither rotates the space membership key.
+bool _channelChange(ControlEntry e) =>
     (e.op == ControlOp.createChannel || e.op == ControlOp.updateChannel) &&
-    e.channel?.access == SpaceChannelAccess.space &&
-    e.channelControl == null;
+    (e.channel?.access == SpaceChannelAccess.space || e.channelControl != null);
 
 Map _channelControl(
   Map draft,

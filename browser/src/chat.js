@@ -142,7 +142,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     // prefix was checked above. Role changes and message removals preserve the key and
     // membership. Reverify the envelope and rows against the new policy.
     if(existing && candidate.c.slice(existing.c.length).every(e=>e.op==="setRole" || e.op==="checkpoint" ||
-        (["createChannel","updateChannel"].includes(e.op) && e.channel) ||
+        (["createChannel","updateChannel"].includes(e.op) && (e.channel || e.channelControl)) ||
         (e.op==="moderate" && ["deleteMessage","deletePost"].includes(e.moderationAction?.kind)))){
       if(ke===undefined) ke=existing.ke;
       if(!g?.length && (candidate.c.length>existing.c.length || bundle.p?.length || bundle.r?.length || bundle.pr?.length)) g=existing.g;
@@ -160,7 +160,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const incoming=Array.isArray(bundle.p) && bundle.p.length<=32 ? bundle.p : [];
       const heldReactions=JSON.stringify(existing?.ke)===JSON.stringify(ke) ? existing?.r??[] : [];
       const incomingReactions=bounded ? bundle.r : [];
-      for(const row of [...g,...heldReactions,...incomingReactions,...c.filter(e=>e.op==="checkpoint" || e.channel),...existing?.p??[],...incoming]){
+      for(const row of [...g,...heldReactions,...incomingReactions,...c.filter(e=>e.op==="checkpoint" || e.channel || e.channelControl),...existing?.p??[],...incoming]){
         const id=row?.author;
         if(!/^[a-f0-9]{64}$/.test(id)) continue;
         if(id===peer || id===recipient) continue;
@@ -276,7 +276,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
   }
   function channelOnly(bundle){
     return bundle.c.length===1 && ["createChannel","updateChannel"].includes(bundle.c[0]?.op) &&
-      bundle.c[0]?.channel?.v===1 && bundle.g.length===0 && !bundle.ke && !bundle.p && !bundle.r;
+      (bundle.c[0]?.channel?.v===1 || bundle.c[0]?.channelControl?.v===1) && bundle.g.length===0 && !bundle.ke && !bundle.p && !bundle.r;
   }
   async function applyDelta(bundle){
     const gid=bundle.mid??bundle.m.gid;

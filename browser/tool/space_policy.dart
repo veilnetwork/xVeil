@@ -93,7 +93,7 @@ GroupState? verified(Map bundle) {
         entry.isStructurallyValid &&
         (entry.author == manifest.owner
           ? verify(entry.authorPubKey.toJS, entry.canonicalBytes().toJS, entry.signature.toJS).toDart
-          : (entry.op == ControlOp.checkpoint || _ordinaryChannel(entry)) &&
+          : (entry.op == ControlOp.checkpoint || _channelChange(entry)) &&
               verifyMember(entry.author.hex.toJS, entry.authorPubKey.toJS,
                   entry.canonicalBytes().toJS, entry.signature.toJS).toDart),
   );
@@ -257,15 +257,14 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               .contains(e.moderationAction?.reference?.kind)) ||
          (e.moderationAction?.kind == SpaceModerationKind.deletePost &&
           e.moderationAction?.reference?.kind == SpaceModerationReferenceKind.spacePost));
-    // Ordinary channel metadata uses the existing space key. Protected
-    // channels have their own key and must not enter this path.
+    // A channel rotation leaves the space epoch and its time boundary intact.
     final epochRow = entries.lastWhere(
-      (e) => e.op != ControlOp.setRole && e.op != ControlOp.checkpoint && !deletion(e) && !_ordinaryChannel(e),
+      (e) => e.op != ControlOp.setRole && e.op != ControlOp.checkpoint && !deletion(e) && !_channelChange(e),
     );
     if (sealed.recipient.hex != bundle['me'] ||
         !state.isMember(sealed.recipient) ||
         entries.any(
-          (e) => !deletion(e) && !_ordinaryChannel(e) && !{
+          (e) => !deletion(e) && !_channelChange(e) && !{
             ControlOp.checkpoint,
             ControlOp.addMember,
             ControlOp.setRole,
@@ -539,7 +538,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         descriptor.keyCommitment,
         state.policyVersion,
         state.members.keys.toList()..sort(),
-        entries.where(_ordinaryChannel).map(controlEntryHash).toList(),
+        entries.where(_channelChange).map(controlEntryHash).toList(),
       ]))).toString();
       if (bundle['draft'] != null && bundle['draft']['audience'] != audience) {
         lastReadRefusal = 'community audience changed';

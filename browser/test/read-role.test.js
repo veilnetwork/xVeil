@@ -542,3 +542,46 @@ test("signed categories preserve nesting rules, movement, archive and viewing or
   await change("edit",child,root);
   assert.equal(list().find(c=>c.id===child).category,root);
 });
+
+test("sealed channel creation and rotation preserve open channels without a private grant",async()=>{
+  const {groupFrames}=await import("../src/spaces.js");
+  const {conversation}=await import("../src/chat.js");
+  const b=mint("mixed"),notices=[],receipts=[];
+  const open=saved=>conversation(b.m.owner,(_,bytes)=>{
+    receipts.push(JSON.parse(new TextDecoder().decode(bytes)).t);
+    return true;
+  },e=>notices.push(e),saved,{},b.me,(id,pk)=>id===b.m.owner &&
+    Buffer.from(b.m.gpk,"base64").equals(pk),()=>new Uint8Array(Buffer.from(b.open,"base64")),
+    {pk:new Uint8Array(32)});
+  let chat=open({accepted:true});
+  const view=()=>JSON.parse(notices.findLast(e=>e.startsWith("chat:spaces:")).slice(12))[0];
+  const send=async bundle=>{
+    for(const f of groupFrames({m:b.m,g:[],...bundle},b.me,false,true))
+      await chat.receive(Buffer.from(JSON.stringify(f)));
+    return view();
+  };
+  const initial=await send({c:b.c.slice(0,3),g:b.g,ke:[b.ke]});
+  const created=await send({c:[b.c[3]]});
+  assert.notEqual(created.audience,initial.audience);
+  const count=receipts.length;
+  assert.equal((await send({c:[{...b.c[4],sig:b.c[0].sig}]})).audience,created.audience);
+  assert.equal(receipts.length,count);
+  const rotated=await send({c:[b.c[4]]});
+  assert.notEqual(rotated.audience,created.audience);
+  assert.equal(receipts.length,count+1);
+  chat=open(JSON.parse(chat.snapshot()));
+  notices.length=0;
+  await chat.present();
+  for(const entry of [created,rotated,view()]){
+    assert.deepEqual(entry.channels.map(c=>c.name),["general"]);
+    assert.deepEqual(entry.rights.write,entry.channels.map(c=>c.id));
+    assert.deepEqual(entry.messages.map(m=>m.body),["Простое","Со ссылкой"]);
+  }
+  assert.equal(view().audience,rotated.audience);
+  assert.equal(JSON.parse(await read(b)).audience,rotated.audience);
+  chat=open({accepted:true});
+  await send({c:b.c.slice(0,3),g:b.g,ke:[b.ke]});
+  const prefix=await send({c:b.c});
+  assert.equal(prefix.audience,rotated.audience);
+  assert.equal(prefix.messages.length,2);
+});
