@@ -157,8 +157,8 @@ async function open(url, pin, session) {
       const row=group.view.localFile(cid);
       if (!row || !probe.select_siblings(now())) return;
       const bytes=await group.history.readFile(row.slot);
-      if (closed || !bytes || manifest(row.name,bytes,row.id,row.modified)?.id!==cid) return;
-      return {bytes,name:row.name,mid:row.id,mts:row.modified,cloud:true};
+      if (closed || !bytes || manifest(row.manifestName,bytes,row.id,row.modified)?.id!==cid) return;
+      return {bytes,name:row.manifestName,mid:row.id,mts:row.modified,cloud:true};
     }
     async function writeCloud(input) {
       const fail=()=>session.notify("cloud-write:failed");
@@ -167,7 +167,10 @@ async function open(url, pin, session) {
       let request;
       try {
         const {parent,name,replace,data,folder,operation}=JSON.parse(input);
-        if (folder===true && data===undefined) request={parent,name,replace,operation};
+        if (folder===false && data===undefined && replace?.type==="file" &&
+            ["rename","move"].includes(operation)) request={parent,name,replace,operation,metadata:true};
+        else if (folder===true && data===undefined && (!replace || replace.type==="folder"))
+          request={parent,name,replace,operation};
         else if (folder || operation!==undefined) return fail();
         else {
           if (typeof data!=="string" || !data || data.length>22369624) return fail();
@@ -177,7 +180,7 @@ async function open(url, pin, session) {
         }
       } catch {return fail();}
       const copy=group.view.publish(request,probe.channel_public_key(),
-        bytes=>probe.sign_device_cloud(bytes,now()));
+        bytes=>probe.sign_device_cloud(bytes,now(),!!request.metadata));
       if (!copy) return fail();
       if (copy.cid) group.history.stageFile(group.view.localFile(copy.cid).slot,request.bytes);
       for (const packet of copy.packets)
@@ -215,8 +218,12 @@ async function open(url, pin, session) {
       for (const packet of siblingFrames.splice(0)) ws.send(packet);
       if (completedFile) {
         const {peer,cid,source}=completedFile;
-        if (group.view.messages(peer).some(r=>r.cid===cid && r.source===source))
-          session.notify({mirrorFile:completedFile.mirrorFile});
+        const current=group.view.messages(peer).find(r=>r.cid===cid && r.source===source);
+        if (current) {
+          const file=completedFile.mirrorFile;
+          session.notify({mirrorFile:peer.startsWith("cloud:") && current.type==="file" ?
+            {...file,name:current.name} : file});
+        }
         else session.notify("mirror-file:failed");
         completedFile=undefined;
       }
@@ -723,11 +730,12 @@ async function open(url, pin, session) {
                 ? sequence(()=>gate.enqueue(()=>target===owner ? writeCloud(body) : session.notify("cloud-write:failed")))
                 : action==="mirrorFile" && linked
                 ? sequence(()=>gate.enqueue(async ()=>{
-                    if (group && probe.select_siblings(now()) && target.startsWith("cloud:") &&
-                        group.view.messages(target).some(r=>r.cid===body && r.source===local)) {
+                    const row=target.startsWith("cloud:") &&
+                      group?.view.messages(target).find(r=>r.cid===body && r.source===local);
+                    if (row && probe.select_siblings(now())) {
                       const file=await readLocalCloud(body);
                       if (closed) return;
-                      return session.notify(file ? {mirrorFile:{name:file.name,bytes:file.bytes}} : "mirror-file:failed");
+                      return session.notify(file ? {mirrorFile:{name:row.name,bytes:file.bytes}} : "mirror-file:failed");
                     }
                     if (!group || !probe.select_siblings(now()) || !group.files.request(target,body))
                       return session.notify("mirror-file:failed");

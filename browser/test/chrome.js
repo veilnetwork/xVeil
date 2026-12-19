@@ -1016,18 +1016,43 @@ try {
       JSON.stringify({parent,name:"browser-cloud.bin",data})),[target,upload.toString("base64"),folder]);
     await sibling.waitForFunction(()=>globalThis.events.filter(e=>e==="cloud-write:saved").length===2);
     await sibling.waitForFunction(()=>globalThis.events.filter(e=>e.startsWith("mirror-queue:")).at(-1)==="mirror-queue:0",null,{timeout:30000});
+    for(const [prior,name,parent,operation] of [
+      ["browser-cloud.bin","renamed.bin",folder,"rename"],
+      ["personal.bin","personal.bin",null,"move"],
+      ["personal.bin","remote.bin",null,"rename"],
+    ]){
+      const count=await sibling.evaluate(([id,prior,name,parent,operation])=>{
+        const events=globalThis.events;
+        const replace=JSON.parse(events.findLast(e=>e.startsWith("cloud:")).slice(6)).find(r=>r.name===prior);
+        const count=events.filter(e=>e==="cloud-write:saved").length;
+        globalThis.sendVeil(id,"cloudWrite",JSON.stringify({folder:false,operation,replace,name,parent}));
+        return count;
+      },[target,prior,name,parent,operation]);
+      await sibling.waitForFunction(n=>globalThis.events.filter(e=>e==="cloud-write:saved").length>n &&
+        globalThis.events.findLast(e=>e.startsWith("mirror-queue:"))==="mirror-queue:0",count,{timeout:30000});
+    }
     await sibling.reload();
     await sibling.waitForSelector("flutter-view",{state:"attached"});
     await loginSibling();
     await sibling.waitForFunction(parent=>globalThis.events.some(e=>e.startsWith("cloud:") &&
-      JSON.parse(e.slice(6)).some(r=>r.name==="browser-cloud.bin" && r.parent===parent)),folder,{timeout:20000});
+      JSON.parse(e.slice(6)).some(r=>r.name==="renamed.bin" && r.parent===parent)),folder,{timeout:20000});
     const savedCloud=sibling.waitForEvent("download",{timeout:15000});
     await sibling.evaluate(()=>{
       const row=JSON.parse(globalThis.events.filter(e=>e.startsWith("cloud:")).at(-1).slice(6))
-        .find(r=>r.name==="browser-cloud.bin");
+        .find(r=>r.name==="renamed.bin");
       globalThis.sendVeil("cloud:"+row.id,"mirrorFile",row.cid);
     });
+    assert.equal((await savedCloud).suggestedFilename(),"renamed.bin");
     assert.deepEqual(readFileSync(await (await savedCloud).path()),upload);
+    const remote=sibling.waitForEvent("download",{timeout:30000});
+    await sibling.evaluate(()=>{
+      const row=JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6)).find(r=>r.id==="personal");
+      if (row.name!=="remote.bin" || row.parent!==null || row.revision!==1) throw Error("stale metadata");
+      globalThis.sendVeil("cloud:"+row.id,"mirrorFile",row.cid);
+    });
+    assert.equal((await remote).suggestedFilename(),"remote.bin");
+    assert.deepEqual(readFileSync(await (await remote).path()),Buffer.from(Array.from({length:8197},(_,i)=>i%137)));
+    console.log("PASS renamed local and remote cloud downloads across reload");
     writeFileSync(process.env.PAIR_ID+".cloudReady","ok");
     const stored=process.env.PAIR_ID+".cloudStored";
     for(let i=0;i<400 && !existsSync(stored);i++) await sibling.waitForTimeout(100);
@@ -1035,7 +1060,7 @@ try {
     console.log("PASS native fetch of encrypted browser cloud file after reload");
     await sibling.evaluate(([id,data])=>{
       const row=JSON.parse(globalThis.events.filter(e=>e.startsWith("cloud:")).at(-1).slice(6))
-        .find(r=>r.name==="browser-cloud.bin");
+        .find(r=>r.name==="renamed.bin");
       globalThis.sendVeil(id,"cloudWrite",JSON.stringify({name:row.name,parent:row.parent,replace:row,data}));
     },[target,Buffer.alloc(129,17).toString("base64")]);
     await expectEvent(sibling,"cloud-write:saved");
@@ -1054,7 +1079,7 @@ try {
     }
     const afterDelete=await sibling.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6)));
     assert.ok(!afterDelete.some(r=>r.id===folder));
-    assert.equal(afterDelete.find(r=>r.name==="browser-cloud.bin").parent,null);
+    assert.equal(afterDelete.find(r=>r.name==="renamed.bin").parent,null);
     console.log("PASS linked cloud folder rename, move and non-recursive removal");
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
     await expectEvent(sibling,"chat:ready");

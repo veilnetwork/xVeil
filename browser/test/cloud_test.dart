@@ -29,6 +29,7 @@ void main() {
         'cid': '2' * 64,
       },
     ];
+    Map<String, dynamic>? change;
     String? requested;
     String? upload;
     String? folder;
@@ -41,6 +42,7 @@ void main() {
                 PersonalCloud(
                   rows: rows,
                   downloading: null,
+                  editEntry: (data) => change = data,
                   upload: (parent, old) => upload = '$parent/${old?['id']}',
                   createFolder: (parent, name) => folder = '$parent/$name',
                   download: (id, cid) => requested = '$id/$cid',
@@ -65,7 +67,33 @@ void main() {
     );
     await tester.tap(find.text('Загрузить файл'));
     expect(upload, 'b/null');
-    await tester.tap(find.text('Заменить файл').first);
+    Future<void> fileMenu() async {
+      await tester.tap(find.byTooltip('Действия с файлом').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Удалить папку'), findsNothing);
+    }
+
+    await fileMenu();
+    await tester.tap(find.text('Переименовать'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'new.png');
+    await tester.pump();
+    await tester.tap(find.text('Сохранить'));
+    await tester.pumpAndSettle();
+    expect(change?['operation'], 'rename');
+    expect(change?['folder'], false);
+    expect(change?['name'], 'new.png');
+    expect(change?['replace']?['id'], 'item');
+    await fileMenu();
+    await tester.tap(find.text('Переместить'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(SimpleDialogOption).first);
+    await tester.pumpAndSettle();
+    expect(change?['operation'], 'move');
+    expect(change?['parent'], isNull);
+    await fileMenu();
+    await tester.tap(find.text('Заменить файл'));
+    await tester.pumpAndSettle();
     expect(upload, 'b/item');
     await tester.tap(find.text('Новая папка'));
     await tester.pumpAndSettle();
@@ -102,7 +130,7 @@ void main() {
                   rows: rows,
                   downloading: null,
                   download: (_, _) {},
-                  editFolder: calls.add,
+                  editEntry: calls.add,
                 ),
               ],
             ),

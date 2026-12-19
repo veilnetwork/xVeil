@@ -142,6 +142,7 @@ JSString _readHistory(
     final cloud = <DeviceSyncEvent>[];
     var deferredCloud = false;
     final holders = <(String, String, int), String>{};
+    final localNames = <(String, String, int), String>{};
     final chats = <String, List<DeviceSyncEvent>>{};
     final files = Map<DeviceSyncEvent, String>.identity();
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -201,7 +202,11 @@ JSString _readHistory(
               !item.deleted &&
               row.attachment?.kind == 'cloud' &&
               row.attachment?.contentId == item.contentId) {
-            holders[(item.id, item.contentId!, item.revision)] = writerId;
+            // The original manifest name is bound into the CID. A rename or
+            // another device advertising a copy must not retire local bytes.
+            final key = (item.id, item.contentId!, item.revision);
+            if (self) localNames.putIfAbsent(key, () => item.name);
+            if (self || !localNames.containsKey(key)) holders[key] = writerId;
           }
         } else {
           deferredCloud = true;
@@ -261,7 +266,7 @@ JSString _readHistory(
     }
     return jsonEncode({
       'rows': accepted.values.toList(),
-      'cloud': _cloudIndex(cloud, holders),
+      'cloud': _cloudIndex(cloud, holders, localNames),
       'deferredCloud': deferredCloud,
       'chats': display,
       'pv': status['pv'],
@@ -277,6 +282,7 @@ JSString _readHistory(
 List<Map<String, dynamic>> _cloudIndex(
   List<DeviceSyncEvent> events,
   Map<(String, String, int), String> holders,
+  Map<(String, String, int), String> localNames,
 ) {
   final folders = foldCloudFolders(events);
   final parents = cloudFolderParents(folders);
@@ -307,6 +313,9 @@ List<Map<String, dynamic>> _cloudIndex(
             'modified': item.modifiedAtMs,
             'cid': item.contentId,
             'source': holders[(item.id, item.contentId!, item.revision)],
+            'manifestName': ?localNames[(item.id, item.contentId!, item.revision)],
+            'mime': ?item.mime,
+            'thumb': ?item.thumbContentId,
             'conflict': (heads[item.id]?.length ?? 0) > 1,
           },
   ];

@@ -483,6 +483,7 @@ class _ConnectionState extends State<Connection> {
               'id': replace['id'],
               'cid': replace['cid'],
               'revision': replace['revision'],
+              'modified': replace['modified'],
             },
         });
         return;
@@ -1048,7 +1049,7 @@ class _ConnectionState extends State<Connection> {
                       key: ValueKey(myId),
                       rows: cloud,
                       upload: cloudReady && !cloudSaving ? upload : null,
-                      editFolder: cloudReady && !cloudSaving
+                      editEntry: cloudReady && !cloudSaving
                           ? publishCloud
                           : null,
                       createFolder: cloudReady && !cloudSaving

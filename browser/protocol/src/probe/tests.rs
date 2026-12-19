@@ -342,7 +342,14 @@ fn cloud_row_only_accepts_canonical_file_and_folder_updates() {
     };
     let att = format!(r#","att":{{"k":"cloud","d":"AA==","w":1,"h":1,"cid":"{cid}"}}"#);
     let p = format!(r#"{{"type":"file","name":"a.bin","cid":"{cid}","size":12,"created":123,"rev":1,"folder":"dir"}}"#);
-    let accepts = |s: String| cloud_row(s.as_bytes(), &author).is_some();
+    let accepts = |s: String| cloud_row(s.as_bytes(), &author, false).is_some();
+    let metadata = |s: String| cloud_row(s.as_bytes(), &author, true).is_some();
+    let moved = format!(r#"{{"type":"file","name":"b.bin","cid":"{cid}","size":4,"created":120,"rev":1,"mime":"image/png","folder":"dir","thumb":"{gid}"}}"#);
+    assert!(metadata(frame("cloudEntry", &moved, "")));
+    assert!(!metadata(frame("cloudEntry", &moved, &att)));
+    assert!(!metadata(frame("cloudEntry", &moved.replace(&gid,"unknown"), "")));
+    assert!(!metadata(frame("cloudEntry", &p, "")));
+    assert!(!metadata(frame("cloudFolder", r#"{"del":true,"rev":2}"#, "")));
     assert!(accepts(frame("cloudEntry", &p, &att)));
     assert!(accepts(frame("cloudFolder", r#"{"name":"dir","created":123,"rev":1}"#, "")));
     assert!(accepts(frame("cloudFolder", r#"{"name":"new","created":122,"rev":2,"parent":"dir"}"#, "")));

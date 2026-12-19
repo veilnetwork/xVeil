@@ -1626,6 +1626,8 @@ void main() {
           payload: {
             'type': 'file',
             'name': 'personal.bin',
+            'mime': 'application/octet-stream',
+            'thumb': cloudId,
             'size': 8197,
             'cid': cloudId,
             'created': created,
@@ -1769,12 +1771,41 @@ void main() {
                 e?.kind == DeviceSyncKind.cloudEntry &&
                 e?.payload['name'] == 'browser-cloud.bin',
           );
+      final metadata = groups.deviceIncoming
+          .where((row) {
+            final e = DeviceSyncEvent.fromBody(row.body);
+            return e?.kind == DeviceSyncKind.cloudEntry &&
+                (e?.key == 'personal' || e?.payload['name'] == 'renamed.bin');
+          })
+          .take(3)
+          .toList();
       await File('${target.path}.returnedFile').writeAsString('ok');
       final entry = (await uploaded.timeout(const Duration(seconds: 45)))!;
       final folder = (await newFolder.timeout(const Duration(seconds: 15)))!;
       expect(folder.payload['parent'], 'root-folder');
       expect(entry.payload['folder'], folder.key);
       expect(entry.payload['size'], 17313);
+      final updates = await metadata.timeout(const Duration(seconds: 45));
+      final names = <String>{};
+      for (final row in updates) {
+        expect(row.attachment, isNull);
+        final e = DeviceSyncEvent.fromBody(row.body)!;
+        final name = e.payload['name'] as String;
+        names.add(name);
+        expect(e.payload['rev'], 1);
+        if (e.key == 'personal') {
+          expect(e.payload['folder'], isNull);
+          expect(e.payload['mime'], 'application/octet-stream');
+          expect(e.payload['thumb'], cloudId);
+          expect(e.payload['cid'], cloudId);
+        } else {
+          expect(e.key, entry.key);
+          expect(e.payload['folder'], folder.key);
+          expect(e.payload['cid'], entry.payload['cid']);
+        }
+      }
+      expect(names, {'personal.bin', 'remote.bin', 'renamed.bin'});
+      stdout.writeln('PASS native received metadata without new file versions');
       final uploadId = entry.payload['cid'] as String;
       await until(
         'linked cloud reopened',

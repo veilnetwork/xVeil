@@ -91,7 +91,7 @@ fn invalid() -> JsError {
 }
 // A linked upload may publish a file reference or create a folder, never
 // a deletion, permission change, arbitrary group post or device command.
-fn cloud_row(data: &[u8], author: &str) -> Option<()> {
+fn cloud_row(data: &[u8], author: &str, metadata: bool) -> Option<()> {
     if data.len() > 4096 { return None; }
     let row: serde_json::Value = serde_json::from_slice(data).ok()?;
     let gid = row["gid"].as_str()?;
@@ -104,6 +104,7 @@ fn cloud_row(data: &[u8], author: &str) -> Option<()> {
         id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
     let id = event["id"].as_str()?;
     let kind = event["k"].as_str()?;
+    if metadata && kind != "cloudEntry" { return None; }
     let p = &event["p"];
     let rev = p["rev"].as_u64()?;
     if !key(id) || ts == 0 || rev == 0 || rev > 9_007_199_254_740_991 { return None; }
@@ -135,10 +136,28 @@ fn cloud_row(data: &[u8], author: &str) -> Option<()> {
         "cloudEntry" => {
             let size = p["size"].as_u64()?;
             let cid = p["cid"].as_str()?;
-            if !(1..=16_777_216).contains(&size) ||
+            if size > 9_007_199_254_740_991 ||
                 blake3::Hash::from_hex(cid).ok()?.to_hex().as_str() != cid { return None; }
-            (format!(r#"{{"type":"file","name":{name},"cid":"{cid}","size":{size},"created":{created},"rev":{rev}{parent}}}"#),
-             format!(r#","att":{{"k":"cloud","d":"AA==","w":1,"h":1,"cid":"{cid}"}}"#))
+            let mut mime = String::new();
+            let mut thumb = String::new();
+            let att = if metadata {
+                if created >= ts { return None; }
+                if let Some(value) = p.get("mime") {
+                    let text = value.as_str()?;
+                    if text.encode_utf16().count() > 255 { return None; }
+                    mime = format!(r#","mime":{}"#, serde_json::to_string(text).ok()?);
+                }
+                if let Some(value) = p.get("thumb") {
+                    let hash = value.as_str()?;
+                    if blake3::Hash::from_hex(hash).ok()?.to_hex().as_str() != hash { return None; }
+                    thumb = format!(r#","thumb":"{hash}""#);
+                }
+                String::new()
+            } else {
+                if size == 0 || size > 16_777_216 { return None; }
+                format!(r#","att":{{"k":"cloud","d":"AA==","w":1,"h":1,"cid":"{cid}"}}"#)
+            };
+            (format!(r#"{{"type":"file","name":{name},"cid":"{cid}","size":{size},"created":{created},"rev":{rev}{mime}{parent}{thumb}}}"#), att)
         }
         _ => return None,
     };
@@ -947,10 +966,10 @@ impl Probe {
         self.delivery_frames(body)
     }
 
-    pub fn sign_device_cloud(&mut self, data: &[u8], now: u64) -> Option<Vec<u8>> {
+    pub fn sign_device_cloud(&mut self, data: &[u8], now: u64, metadata: bool) -> Option<Vec<u8>> {
         if !self.select_siblings(now) { return None; }
         let author = blake3::Hash::from(self.delegation.as_ref()?.proof.node_id).to_hex();
-        cloud_row(data, author.as_str())?;
+        cloud_row(data, author.as_str(), metadata)?;
         Some(self.signer.sign(data).to_bytes().to_vec())
     }
 

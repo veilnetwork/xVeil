@@ -55,7 +55,12 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       updated.g=[...current.g,signed];
       checked=verify(updated);
       if (!checked?.cloud || checked.deferredCloud) return;
-      if (file) {
+      if (cloud.metadata) {
+        const updated=checked.cloud.find(r=>r.type==="file" && r.id===cloud.id);
+        if (!updated || updated.modified!==row.ts || updated.name!==cloud.name ||
+            updated.parent!==cloud.parent || updated.source!==cloud.source ||
+            updated.cid!==cloud.cid || updated.revision!==cloud.revision) return;
+      } else if (file) {
         if (!checked.cloud.some(r=>r.id===cloud.id && r.cid===file.id && r.source===local)) return;
       } else {
         const folder=checked.cloud.find(r=>r.id===cloud.id && r.type==="folder");
@@ -100,6 +105,19 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       const seq = current.next ?? 0;
       if (!Number.isSafeInteger(seq) || seq<0 || seq>=2147483647) return;
       const ts=Date.now();
+      if (!bytes && replace?.type==="file") {
+        const old=policy.cloud.find(r=>r.type==="file" && r.id===replace.id);
+        if (!old || old.modified>=ts || !["rename","move"].includes(operation) ||
+            ["revision","modified","created","name","cid","parent"].some(k=>old[k]!==replace[k])) return;
+        if (operation==="move" ? (name!==old.name || parent===old.parent)
+                               : (name===old.name || parent!==old.parent)) return;
+        // A metadata-only event never advertises this device as a holder.
+        const p={type:"file",name,cid:old.cid,size:old.size,created:old.created,rev:old.revision,
+          mime:old.mime,...(parent?{folder:parent}:{}),thumb:old.thumb};
+        const body=JSON.stringify({v:1,k:"cloudEntry",id:old.id,ts,p});
+        return enqueue({gid,author:identity,seq,prev:"",body,pv:policy.pv,ts},pk,sign,
+          null,{...old,name,parent,metadata:true});
+      }
       if (!bytes) {
         const folders=new Map(policy.cloud.filter(r=>r.type==="folder").map(r=>[r.id,r]));
         const previous=folders.get(replace?.id);
@@ -130,7 +148,8 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
       }
       if (operation!==undefined) return;
       const old=replace && policy.cloud.find(r=>r.type==="file" && r.id===replace.id &&
-        r.cid===replace.cid && r.parent===parent && r.revision===replace.revision);
+        r.cid===replace.cid && r.parent===parent && r.revision===replace.revision &&
+        r.modified===replace.modified && r.name===name);
       if (replace!=null && !old) return;
       const id=old?.id ?? crypto.randomUUID();
       if (old && old.modified>=ts) return;

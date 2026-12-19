@@ -8,14 +8,14 @@ class PersonalCloud extends StatefulWidget {
     required this.download,
     this.upload,
     this.createFolder,
-    this.editFolder,
+    this.editEntry,
   });
 
   final List<Map<String, dynamic>> rows;
   final String? downloading;
   final void Function(String?, Map<String, dynamic>?)? upload;
   final void Function(String?, String)? createFolder;
-  final ValueChanged<Map<String, dynamic>>? editFolder;
+  final ValueChanged<Map<String, dynamic>>? editEntry;
   final void Function(String id, String cid) download;
 
   @override
@@ -41,14 +41,20 @@ class _PersonalCloudState extends State<PersonalCloud> {
     }
   }
 
-  Future<void> addFolder([Map<String, dynamic>? row]) async {
+  Future<void> chooseName([Map<String, dynamic>? row]) async {
     final parent = folder;
     String name = row?['name'] ?? '';
     final chosen = await showDialog<String>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, redraw) => AlertDialog(
-          title: Text(row == null ? 'Новая папка' : 'Переименовать папку'),
+          title: Text(
+            row == null
+                ? 'Новая папка'
+                : row['type'] == 'file'
+                ? 'Переименовать файл'
+                : 'Переименовать папку',
+          ),
           content: TextFormField(
             initialValue: row?['name'],
             autofocus: true,
@@ -89,8 +95,8 @@ class _PersonalCloudState extends State<PersonalCloud> {
     String? parent,
     String name,
   ) {
-    widget.editFolder?.call({
-      'folder': true,
+    widget.editEntry?.call({
+      'folder': row['type'] == 'folder',
       'operation': operation,
       'replace': row,
       'parent': parent,
@@ -106,7 +112,7 @@ class _PersonalCloudState extends State<PersonalCloud> {
     final paths = <String, String>{if (folder != null) '': 'Личное облако'};
     for (final id in folders.keys) {
       if (id == folder) continue;
-      final seen = <String>{row['id']};
+      final seen = <String>{if (row['type'] == 'folder') row['id']};
       final names = <String>[];
       String? cursor = id;
       while (cursor != null &&
@@ -120,8 +126,12 @@ class _PersonalCloudState extends State<PersonalCloud> {
     return paths;
   }
 
-  Future<void> changeFolder(Map<String, dynamic> row, String action) async {
-    if (action == 'rename') return addFolder(row);
+  Future<void> changeEntry(Map<String, dynamic> row, String action) async {
+    if (action == 'replace') {
+      widget.upload?.call(folder, row);
+      return;
+    }
+    if (action == 'rename') return chooseName(row);
     final original = folder;
     final String name = row['name'];
     if (action == 'move') {
@@ -148,6 +158,7 @@ class _PersonalCloudState extends State<PersonalCloud> {
       }
       return;
     }
+    if (action != 'delete' || row['type'] != 'folder') return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -211,7 +222,7 @@ class _PersonalCloudState extends State<PersonalCloud> {
               TextButton.icon(
                 icon: const Icon(Icons.create_new_folder_outlined),
                 label: const Text('Новая папка'),
-                onPressed: addFolder,
+                onPressed: chooseName,
               ),
           ],
         ),
@@ -221,27 +232,9 @@ class _PersonalCloudState extends State<PersonalCloud> {
             ListTile(
               leading: const Icon(Icons.folder_outlined),
               title: Text(row['name']),
-              trailing: widget.editFolder == null
+              trailing: widget.editEntry == null
                   ? const Icon(Icons.chevron_right)
-                  : PopupMenuButton<String>(
-                      tooltip: 'Действия с папкой',
-                      onSelected: (action) => changeFolder(row, action),
-                      itemBuilder: (_) => [
-                        const PopupMenuItem(
-                          value: 'rename',
-                          child: Text('Переименовать'),
-                        ),
-                        if (destinations(row).isNotEmpty)
-                          const PopupMenuItem(
-                            value: 'move',
-                            child: Text('Переместить'),
-                          ),
-                        const PopupMenuItem(
-                          value: 'delete',
-                          child: Text('Удалить папку'),
-                        ),
-                      ],
-                    ),
+                  : menu(row),
               onTap: () => open(row['id']),
             )
           else
@@ -251,6 +244,23 @@ class _PersonalCloudState extends State<PersonalCloud> {
             onPressed: () => setState(() => limit += 30),
             child: const Text('Показать ещё'),
           ),
+      ],
+    );
+  }
+
+  Widget menu(Map<String, dynamic> row) {
+    final directory = row['type'] == 'folder';
+    return PopupMenuButton<String>(
+      tooltip: directory ? 'Действия с папкой' : 'Действия с файлом',
+      onSelected: (action) => changeEntry(row, action),
+      itemBuilder: (_) => [
+        const PopupMenuItem(value: 'rename', child: Text('Переименовать')),
+        if (destinations(row).isNotEmpty)
+          const PopupMenuItem(value: 'move', child: Text('Переместить')),
+        if (!directory && widget.upload != null)
+          const PopupMenuItem(value: 'replace', child: Text('Заменить файл')),
+        if (directory)
+          const PopupMenuItem(value: 'delete', child: Text('Удалить папку')),
       ],
     );
   }
@@ -285,7 +295,9 @@ class _PersonalCloudState extends State<PersonalCloud> {
               ?reason,
             ].join(' · '),
           ),
-          if (widget.upload != null && row['type'] == 'file')
+          if (widget.editEntry == null &&
+              widget.upload != null &&
+              row['type'] == 'file')
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton(
@@ -295,22 +307,27 @@ class _PersonalCloudState extends State<PersonalCloud> {
             ),
         ],
       ),
-      trailing: reason != null
-          ? null
-          : widget.downloading == cid
-          ? const SizedBox.square(
-              dimension: 24,
-              child: CircularProgressIndicator(
-                semanticsLabel: 'Скачивание файла',
-              ),
-            )
-          : IconButton(
-              tooltip: 'Скачать файл',
-              icon: const Icon(Icons.download),
-              onPressed: widget.downloading == null
-                  ? () => widget.download(row['id'], cid)
-                  : null,
-            ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (reason == null)
+            widget.downloading == cid
+                ? const SizedBox.square(
+                    dimension: 24,
+                    child: CircularProgressIndicator(
+                      semanticsLabel: 'Скачивание файла',
+                    ),
+                  )
+                : IconButton(
+                    tooltip: 'Скачать файл',
+                    icon: const Icon(Icons.download),
+                    onPressed: widget.downloading == null
+                        ? () => widget.download(row['id'], cid)
+                        : null,
+                  ),
+          if (widget.editEntry != null && row['type'] == 'file') menu(row),
+        ],
+      ),
     );
   }
 }
