@@ -102,7 +102,7 @@ async function accrue(db, key, state, clock, credential) {
   if (saved.refused) return saved;
   if (epoch > state.epoch) {
     if (!credential.rotate_mailbox(epoch, BigInt(EPOCH_OVERLAP))) return { refused: true };
-    globalThis.publishVeil?.();
+    globalThis.refreshVeilPublication?.();
   }
   // Restart the observation window so the same seconds are not counted twice.
   return { sealed, epoch, refused: false, clock: new MonotonicClock() };

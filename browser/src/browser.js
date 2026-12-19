@@ -1,3 +1,4 @@
+import { publicationSession } from "./publication.js";
 import { manifest } from "./content.js";
 import { deviceFiles } from "./device-files.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -640,7 +641,7 @@ async function open(url, pin, session) {
         publicationTimer = setTimeout(() => {
           publicationTimer = undefined;
           probe.cancel_publication();
-          session.notify("unconfirmed");
+          session.publication.finish(session, false);
         }, 8000);
       } catch {
         stop();
@@ -859,8 +860,7 @@ async function open(url, pin, session) {
           if (readback !== undefined && publicationTimer) {
             clearTimeout(publicationTimer);
             publicationTimer = undefined;
-            session.notify(readback ? "published" : "unconfirmed");
-            if(readback) lookupGroup();
+            if (session.publication.finish(session, readback)) lookupGroup();
           }
           if (probe.confirmed()) {
             if (!session) return finish(true);
@@ -1066,6 +1066,7 @@ globalThis.sendVeil = (target, action, body) => current?.send?.(target, action, 
 globalThis.clearVeilSelection = ticket => current?.clearSelection?.(ticket);
 globalThis.findVeil = (id,ticket) => current?.find?.(id,ticket);
 globalThis.publishVeil = () => current?.publish?.();
+globalThis.refreshVeilPublication = () => current?.refreshPublication?.();
 // Ask for a reference attachment's bytes. Resolves to whether the ask was SENT; nothing
 // here claims the bytes arrived. The answer travels as the ordinary string notification
 // "reference:sent:<request>" / "reference:refused:<request>", which the session already forwards;
@@ -1107,6 +1108,11 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
   controller.onHide = () => notify("closed");
   const { signal } = controller;
   let delay = 1000;
+  const publication = publicationSession();
+  if (credential) {
+    controller.publish = publication.request;
+    controller.refreshPublication = publication.rotate;
+  }
   let reconnecting = false;
   let timer;
   signal.addEventListener("abort", () => clearTimeout(timer), {once:true});
@@ -1117,7 +1123,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       if (signal.aborted || retrying) return;
       retrying = true;
       reconnecting = true;
-      controller.publish = undefined;
+      publication.disconnect(session);
       controller.find = undefined;
       controller.send = undefined;
       timer = setTimeout(attempt, delay);
@@ -1125,7 +1131,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       delay = Math.min(delay * 2, 60000);
     };
     const session = {
-      db, credential, groupPin, signal, disconnected, reconnecting, pending: new Set(), active: false,
+      db, credential, groupPin, signal, disconnected, reconnecting, publication, pending: new Set(), active: false,
       notify: state => notify(state, session.selection),
     };
     let result;
@@ -1141,7 +1147,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
     } else if (result === "verified") {
       delay = 1000;
       if (credential) {
-        controller.publish = session.publish;
+        publication.connect(session);
         controller.find = session.find;
         controller.clearSelection = session.clearSelection;
         controller.send = session.send;

@@ -1674,6 +1674,11 @@ try {
       }
       if (resume && process.env.VEIL_CLI_TEST) {
         if (process.env.VEIL_ROTATION) assert.deepEqual(seedAttempts,["old"]);
+        for (const client of [page,other]) {
+          assert.equal(await client.evaluate(()=>globalThis.dialog.includes("published")),false);
+        }
+        await page.evaluate(()=>globalThis.publishVeil());
+        await waitFor(page,"published");
         for (let round=0; round<(process.env.VEIL_ROTATION ? 2 : 1); round++) {
           for (const client of [page,other]) await client.evaluate(()=>{globalThis.dialog=[];});
           for (const socket of wss.clients) socket.terminate();
@@ -1682,6 +1687,8 @@ try {
             await waitFor(client,"chat:ready");
             await history(client,...texts);
           }
+          await waitFor(page,"published");
+          assert.equal(await other.evaluate(()=>globalThis.dialog.includes("published")),false);
         }
         if (process.env.VEIL_ROTATION) {
           assert.deepEqual(seedAttempts,["old","new","new"]);
