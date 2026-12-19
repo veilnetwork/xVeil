@@ -1,4 +1,5 @@
 import { testMedia } from "./media.js";
+import { nativeMedia } from "./native-rtc.js";
 import { testCalls } from "./rtc.js";
 import { signedEndpoint } from "./rotation.js";
 import { existsSync } from "node:fs";
@@ -489,6 +490,7 @@ try {
         await callDialog.getByText("Входящий видеозвонок",{exact:true}).waitFor({timeout:12000});
         await callDialog.getByRole("button",{name:"Отклонить",exact:true}).click();
         console.log("WebRTC challenge and decline in both directions");
+        if(process.env.PAIR_RTC) await nativeMedia(browser,page,id,process.env.PAIR_RTC);
       }
       await page.waitForFunction(([id,own,peer])=>{
         const lines=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:lines:")).slice(11));

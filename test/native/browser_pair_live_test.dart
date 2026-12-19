@@ -1,3 +1,4 @@
+import 'package:xveil/features/chat/browser_call_page.dart';
 import 'package:uuid/uuid.dart';
 import 'package:xveil/domain/browser_call_signal.dart';
 import 'package:xveil/domain/cloud_document.dart';
@@ -119,11 +120,19 @@ void main() {
         'native connected',
         () async => (await transport.peers()).any((p) => p.isActive),
       );
+      final rtc = File('${root.path}/rtc.html');
+      await rtc.writeAsString(
+        browserCallPage(
+          await File('browser/src/rtc-wire.js').readAsString(),
+          await File('browser/src/web-calls.js').readAsString(),
+        ),
+      );
       final process = await Process.start(
         'node',
         ['test/chrome.js'],
         workingDirectory: 'browser',
         environment: {
+          'PAIR_RTC': rtc.path,
           'PAIR_TARGET': id.hex,
           'PAIR_INVITE': stack.myInvite.toUri(),
           'PAIR_ID': '${root.path}/browser-id',
@@ -165,9 +174,9 @@ void main() {
         ),
       );
       final signals = <BrowserCallSignal>[];
-      messaging.onBrowserCallSignal = (from, signal) {
-        if (from == peer) signals.add(signal);
-      };
+      final callEvents = messaging.browserCalls.listen((event) {
+        if (event.peer == peer) signals.add(event.signal);
+      });
       Future<void> signal(String id, String kind, {String? token}) async {
         final frame = BrowserCallSignal.tryParse(
           jsonEncode({
@@ -237,11 +246,47 @@ void main() {
           (s) => s.kind == 'end' && s.id == outgoing && s.token == challenge,
         ),
       );
-      messaging.onBrowserCallSignal = null;
+      // Bridge the bundled WebView document through the native transport.
+      // No test packet is forwarded directly to the other browser context.
+      signals.clear();
+      var incoming = 0, outgoingFrame = 0;
+      String? mediaId;
+      await until('native WebRTC media', () async {
+        final next = File('${rtc.path}.from$outgoingFrame');
+        if (await next.exists()) {
+          final frame = BrowserCallSignal.tryParse(await next.readAsString())!;
+          mediaId ??= frame.id;
+          expect(frame.id, mediaId);
+          expect(
+            await messaging.sendBrowserCallSignal(
+              peer,
+              frame,
+              allows: () async => true,
+              isCurrent: () => true,
+            ),
+            isTrue,
+          );
+          outgoingFrame++;
+        }
+        while (signals.isNotEmpty) {
+          final frame = signals.removeAt(0);
+          if (frame.id != mediaId) continue;
+          final temp = await File(
+            '${rtc.path}.writing',
+          ).writeAsString(frame.body);
+          await temp.rename('${rtc.path}.to${incoming++}');
+        }
+        return File('${rtc.path}.done').exists();
+      });
+      expect(mediaId, isNotNull);
+      await callEvents.cancel();
       expect(
-        (await storage.loadMessages(
-          peer.hex,
-        )).any((m) => m.body.contains(ring.id) || m.body.contains(outgoing)),
+        (await storage.loadMessages(peer.hex)).any(
+          (m) =>
+              m.body.contains(ring.id) ||
+              m.body.contains(outgoing) ||
+              m.body.contains(mediaId!),
+        ),
         isFalse,
       );
       await messaging.sendReaction(peer, messageId, '👍');

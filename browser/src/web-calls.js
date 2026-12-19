@@ -1,6 +1,6 @@
 import { assemble, splitSdp } from "./rtc-wire.js";
 
-const notice="Только между браузерами с открытым чатом. Прямое соединение может раскрыть ваш IP устройствам собеседника. Без реле доступно не во всех сетях.";
+const notice="Для звонка откройте чат на обоих устройствах. Прямое соединение может раскрыть ваш IP устройствам собеседника. Без реле доступно не во всех сетях.";
 const stopTracks = stream => stream?.getTracks().forEach(track=>track.stop());
 
 function panel(call,end) {
@@ -23,7 +23,12 @@ function panel(call,end) {
   status.setAttribute("aria-live","polite");
   add(box,"code",call.peer);
   const info=add(box,"p",notice);
+  // An audio call still negotiates a video transceiver for screen sharing.
+  // Its empty track can hold a combined video element at currentTime=0.
+  const audio=add(box,"audio");
+  audio.autoplay=true;
   const remote=add(box,"video");
+  remote.muted=true;
   const local=add(box,"video");
   local.muted=true;
   for(const video of [remote,local]){
@@ -42,8 +47,8 @@ function panel(call,end) {
     for(const [label,fn] of choices) button(label,fn);
     button(exit,end).className="exit";
   }
-  return {remote,local,info,show,button,close(){
-    for(const el of [remote,local]) el.srcObject=null;
+  return {audio,remote,local,info,show,button,close(){
+    for(const el of [audio,remote,local]) el.srcObject=null;
     box.close();
     box.remove();
   }};
@@ -162,10 +167,10 @@ export function webCalls(send) {
   function connected(c) {
     phase(c,"connected");
     c.ui.show("В звонке · напрямую",[]);
-    c.ui.remote.play().catch(()=>{
+    c.ui.audio.play().catch(()=>{
       if(active!==c) return;
       const resume=c.ui.button("Включить звук",()=>{
-        c.ui.remote.play().then(()=>resume.remove()).catch(()=>{});
+        c.ui.audio.play().then(()=>resume.remove()).catch(()=>{});
       });
     });
     const toggle=(track,on,off)=>{
@@ -186,12 +191,12 @@ export function webCalls(send) {
     phase(c,"connecting",30000);
     c.ui.show("Соединяемся…",[]);
     const pc=c.pc=new RTCPeerConnection({iceServers:[],bundlePolicy:"max-bundle"});
-    const remote=new MediaStream();
-    c.ui.remote.srcObject=remote;
     pc.ontrack=({track})=>{
       if(active!==c) return;
-      remote.addTrack(track);
-      if(track.kind==="video"){
+      if(track.kind==="audio"){
+        c.ui.audio.srcObject=new MediaStream([track]);
+      } else if(track.kind==="video"){
+        c.ui.remote.srcObject=new MediaStream([track]);
         track.onunmute=()=>c.ui.remote.hidden=false;
         track.onmute=()=>c.ui.remote.hidden=true;
       }
@@ -278,7 +283,15 @@ export function webCalls(send) {
   function leave() {
     if(active) finish(active);
   }
-  return {reset,leave,receive,dial(peer,video){
+  // Native hosts check freshness before constructing a WebView. This entry
+  // is local-only and cannot be selected by a wire command.
+  function resumeIncoming(peer,id,video,token) {
+    if(active) return;
+    const c=active={peer,id,video,token,assemble:assemble()};
+    phase(c,"ringing",45000);
+    prompt(c);
+  }
+  return {reset,leave,receive,resumeIncoming,dial(peer,video){
     if(active) return;
     const c=active={peer,id:crypto.randomUUID(),video,out:true,tokens:new Set(),assemble:assemble()};
     phase(c,"prompt",60000);

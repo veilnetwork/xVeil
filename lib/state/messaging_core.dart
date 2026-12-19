@@ -470,7 +470,10 @@ class MessagingService {
     await _persistRatchet('pairing');
   }
 
-  void Function(NodeId peer, BrowserCallSignal signal)? onBrowserCallSignal;
+  final _browserCalls =
+      StreamController<({NodeId peer, BrowserCallSignal signal})>.broadcast();
+  Stream<({NodeId peer, BrowserCallSignal signal})> get browserCalls =>
+      _browserCalls.stream;
 
   /// Ephemeral signaling. No mailbox, persisted retry or direct route warming.
   Future<bool> sendBrowserCallSignal(
@@ -5807,6 +5810,7 @@ class MessagingService {
     // UI consumers may pause their subscriptions during identity teardown.
     // Stop producing events without waiting for those consumers to resume.
     unawaited(_contactStatusChanges.close());
+    unawaited(_browserCalls.close());
     unawaited(_changes.close());
     unawaited(_incoming.close());
     await _attestation.dispose();

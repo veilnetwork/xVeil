@@ -18,6 +18,8 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/p2p_policy.dart';
+import 'package:xveil/features/chat/browser_call_host.dart';
 import 'package:xveil/domain/inline_custom_emoji.dart';
 import 'package:xveil/domain/message_deletion.dart';
 import 'package:xveil/domain/content_manifest.dart';
@@ -537,6 +539,40 @@ void main() {
       },
     );
   }
+
+  testWidgets('browser calls respect chat P2P denial before opening media', (
+    tester,
+  ) async {
+    if (!BrowserCallHost.supported) return;
+    final peer = Contact(
+      nodeId: NodeId.fromHex(_hex),
+      status: ContactStatus.accepted,
+      p2pOverride: ContactP2POverride.deny,
+    );
+    final storage = _ComposerStorage();
+    final transport = LoopbackTransport();
+    final messaging = MessagingService(transport, storage);
+    final slot = CallSlot();
+    await storage.open(password: 'test', createIfMissing: true);
+    await storage.upsertContact(peer);
+    try {
+      await tester.pumpWidget(_host(
+        peer, storage: storage, messaging: messaging, callSlot: slot,
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Call'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Audio call · Browser'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Allow P2P'), findsOneWidget);
+      expect(slot.owner, isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await messaging.dispose();
+      await transport.dispose();
+      await storage.close();
+    }
+  });
 
   // The build the desktop plugin CMake now allows on purpose: assembled with
   // no libveil_media. Recording and dialling are not offered, rather than

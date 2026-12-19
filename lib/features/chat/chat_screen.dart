@@ -37,6 +37,7 @@ import 'model_bundle_card.dart';
 import 'shared_theme_card.dart';
 import 'mention_composer.dart';
 import '../../domain/call_signal.dart';
+import 'browser_call_host.dart';
 import '../../domain/chat.dart';
 import '../../domain/chat_timeline.dart';
 import '../../state/call_log.dart';
@@ -165,6 +166,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   /// store, where they belong — and `build` takes the screen off B.
   late final Storage _storage;
   late final MessagingService _messaging;
+  final _browserCall = GlobalKey<BrowserCallHostState>();
   final _fileExports = <ChatFileExportCancellation, bool Function()>{};
   final _plainDownloadNotices =
       <String, ({String path, String name, Object token})>{};
@@ -2673,7 +2675,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           )
         : null;
 
-    return Scaffold(
+    final webCalls = !_saved &&
+        status == ContactStatus.accepted &&
+        !_messaging.isAnonymousIdentity &&
+        BrowserCallHost.supported;
+    final page = Scaffold(
       appBar:
           selectionBar ??
           (_chatSearching ? _chatSearchBar(l) : null) ??
@@ -2760,42 +2766,60 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               // negotiates the path.
               if (!_saved &&
                   status == ContactStatus.accepted &&
-                  _mediaAvailable)
+                  (_mediaAvailable || webCalls))
                 PopupMenuButton<CallMedia>(
-                  icon: const Icon(Icons.call),
+                  icon: Icon(_mediaAvailable ? Icons.call : Icons.language),
                   tooltip: l.callStartTooltip,
                   onSelected: _placeCall,
                   itemBuilder: (_) => [
-                    PopupMenuItem(
-                      value: const CallMedia(audio: true),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.call, size: 18),
-                          const SizedBox(width: 12),
-                          Text(l.callAudio),
-                        ],
+                    if (_mediaAvailable) ...[
+                      PopupMenuItem(
+                        value: const CallMedia(audio: true),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.call, size: 18),
+                            const SizedBox(width: 12),
+                            Text(l.callAudio),
+                          ],
+                        ),
                       ),
-                    ),
-                    PopupMenuItem(
-                      value: const CallMedia(audio: true, video: true),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.videocam, size: 18),
-                          const SizedBox(width: 12),
-                          Text(l.callVideo),
-                        ],
+                      PopupMenuItem(
+                        value: const CallMedia(audio: true, video: true),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.videocam, size: 18),
+                            const SizedBox(width: 12),
+                            Text(l.callVideo),
+                          ],
+                        ),
                       ),
-                    ),
-                    PopupMenuItem(
-                      value: const CallMedia(audio: true, screen: true),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.screen_share, size: 18),
-                          const SizedBox(width: 12),
-                          Text(l.callScreen),
-                        ],
+                      PopupMenuItem(
+                        value: const CallMedia(audio: true, screen: true),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.screen_share, size: 18),
+                            const SizedBox(width: 12),
+                            Text(l.callScreen),
+                          ],
+                        ),
                       ),
-                    ),
+                    ],
+                    if (webCalls)
+                      for (final video in [false, true])
+                        PopupMenuItem<CallMedia>(
+                          onTap: () => WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) _browserCall.currentState?.dial(video);
+                          }),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.language, size: 18),
+                              const SizedBox(width: 12),
+                              Flexible(child: Text(
+                                '${video ? l.callVideo : l.callAudio} · ${l.localeName.startsWith('ru') ? 'Браузер' : 'Browser'}',
+                              )),
+                            ],
+                          ),
+                        ),
                   ],
                 ),
               // No rename/block/mute/delete-conversation on Saved Messages —
@@ -3037,6 +3061,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           _bottom(status, l),
         ],
       ),
+    );
+    if (!webCalls) return page;
+    return BrowserCallHost(
+      key: _browserCall,
+      peer: _peer,
+      messaging: _messaging,
+      child: page,
     );
   }
 

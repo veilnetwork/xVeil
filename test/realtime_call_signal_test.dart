@@ -281,10 +281,11 @@ void main() {
       final service = MessagingService(transport, storage, anonymous: false);
       final events = <String>[];
       final received = Completer<void>();
-      service.onBrowserCallSignal = (from, m) {
+      service.browserCalls.listen((event) {
+        final m = event.signal;
         events.add(m.kind);
         if (m.kind == 'end') received.complete();
-      };
+      });
       service.start();
       addTearDown(service.dispose);
       BrowserCallSignal frame(String kind) => BrowserCallSignal.tryParse(

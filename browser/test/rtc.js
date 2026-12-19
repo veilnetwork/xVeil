@@ -1,5 +1,22 @@
 import assert from "node:assert/strict";
 
+// A Promise itself is truthy in waitForFunction, including one resolving
+// to false. Poll the resolved RTP counters from the test process instead.
+async function waitForMedia(page,check,timeout) {
+  const deadline=Date.now()+timeout;
+  do {
+    if(await page.evaluate(check)) return;
+    await page.waitForTimeout(100);
+  } while(Date.now()<deadline);
+  console.error(await page.evaluate(async()=>{
+    const media=document.querySelector("dialog audio");
+    const stats=window.pc?[...(await pc.getStats()).values()].filter(s=>s.type==="inbound-rtp")
+      .map(s=>[s.kind,s.totalSamplesReceived,s.totalAudioEnergy,s.framesDecoded]):[];
+    return {paused:media?.paused,muted:media?.muted,time:media?.currentTime,stats};
+  }));
+  throw Error("No decoded inbound media within the call deadline");
+}
+
 export async function testCalls(a,b,target) {
   const clients=[a,b];
   for(const client of clients) await client.evaluate(()=>{
@@ -43,13 +60,13 @@ export async function testCalls(a,b,target) {
     await click(a,"Позвонить");
     await click(b,"Принять");
     for(const client of clients) {
-      await client.waitForFunction(async()=>{
-        const video=document.querySelector("dialog video");
+      await waitForMedia(client,async()=>{
+        const audio=document.querySelector("dialog audio");
         return window.pc && pc.connectionState==="connected" &&
-          !video.paused && !video.muted && video.currentTime>0 &&
+          !audio.paused && !audio.muted && audio.currentTime>0 &&
           [...(await pc.getStats()).values()].some(e=>e.type==="inbound-rtp" &&
             e.kind==="audio" && e.totalSamplesReceived>0 && e.totalAudioEnergy>0);
-      },null,{timeout:15000});
+      },15000);
       assert.equal(await client.evaluate(()=>tracks.some(t=>t.kind==="video")),false);
     }
     await click(a,"Завершить");
@@ -58,12 +75,15 @@ export async function testCalls(a,b,target) {
     await click(a,"Позвонить");
     await click(b,"Принять");
     for(const client of clients){
-      await client.waitForFunction(async()=>{
+      await waitForMedia(client,async()=>{
         if(!window.pc || pc.connectionState!=="connected") return false;
         const stats=[...(await pc.getStats()).values()].filter(e=>e.type==="inbound-rtp");
-        return stats.some(e=>e.kind==="audio" && e.packetsReceived>10 && e.totalSamplesReceived>0)
+        const audio=document.querySelector("dialog audio");
+        const video=document.querySelector("dialog video");
+        return audio.currentTime>0 && !audio.paused && !audio.muted &&
+          video.currentTime>0 && !video.hidden && stats.some(e=>e.kind==="audio" && e.packetsReceived>10 && e.totalSamplesReceived>0)
           && stats.some(e=>e.kind==="video" && e.framesDecoded>5);
-      },null,{timeout:18000});
+      },18000);
     }
     await click(a,"Выключить микрофон");
     assert.equal(await a.evaluate(()=>pc.getSenders().find(s=>s.track?.kind==="audio").track.enabled),false);

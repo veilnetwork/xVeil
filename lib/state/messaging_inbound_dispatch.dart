@@ -372,15 +372,14 @@ extension _MessagingInboundDispatch on MessagingService {
     }
 
     if (env.kind == WireKind.unknown) {
-      final receive = onBrowserCallSignal;
-      if (receive != null &&
+      if (_browserCalls.hasListener &&
           live &&
           !_anonymous &&
           m.provenance.isAuthenticated &&
           existing?.status == ContactStatus.accepted &&
           _realtimeControl._consentCurrent(m.src, consent.epoch)) {
         final signal = BrowserCallSignal.tryDecode(m.payload);
-        if (signal != null) receive(m.src, signal);
+        if (signal != null) _browserCalls.add((peer: m.src, signal: signal));
       }
       return;
     }

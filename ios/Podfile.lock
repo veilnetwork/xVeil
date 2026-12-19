@@ -70,6 +70,9 @@ PODS:
   - video_player_avfoundation (0.0.1):
     - Flutter
     - FlutterMacOS
+  - webview_flutter_wkwebview (0.0.1):
+    - Flutter
+    - FlutterMacOS
 
 DEPENDENCIES:
   - camera_avfoundation (from `.symlinks/plugins/camera_avfoundation/ios`)
@@ -87,6 +90,7 @@ DEPENDENCIES:
   - veil_flutter (from `.symlinks/plugins/veil_flutter/ios`)
   - veil_media (from `.symlinks/plugins/veil_media/ios`)
   - video_player_avfoundation (from `.symlinks/plugins/video_player_avfoundation/darwin`)
+  - webview_flutter_wkwebview (from `.symlinks/plugins/webview_flutter_wkwebview/darwin`)
 
 SPEC REPOS:
   trunk:
@@ -126,6 +130,8 @@ EXTERNAL SOURCES:
     :path: ".symlinks/plugins/veil_media/ios"
   video_player_avfoundation:
     :path: ".symlinks/plugins/video_player_avfoundation/darwin"
+  webview_flutter_wkwebview:
+    :path: ".symlinks/plugins/webview_flutter_wkwebview/darwin"
 
 SPEC CHECKSUMS:
   camera_avfoundation: 968a9a5323c79a99c166ad9d7866bfd2047b5a9b
@@ -147,6 +153,7 @@ SPEC CHECKSUMS:
   veil_flutter: 12a3f9d940daa6930e0e91d4a1ecbc0f3ff991f6
   veil_media: 5e42f1d8c003667e47de1a855af10c38402ad5cf
   video_player_avfoundation: 3453f792138786248960ca029747fcd9f318ef52
+  webview_flutter_wkwebview: 8ebf4fded22593026f7dbff1fbff31ea98573c8d
 
 PODFILE CHECKSUM: 10e8f2c5b7fd9f75df965e89553ae538062967d7
 
