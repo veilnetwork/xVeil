@@ -1,3 +1,4 @@
+import 'editor_dialogs.dart';
 import 'dart:convert';
 import 'profile.dart';
 import 'communities.dart';
@@ -115,7 +116,8 @@ class _ConnectionState extends State<Connection> {
   final archived = <Map<String, dynamic>>[];
   bool importing = false;
   int conversationGeneration = 0;
-  final documentDialogs = DocumentDialogs();
+  final documentDialogs = EditorDialogs();
+  final communityDialogs = EditorDialogs();
   final documents = <Map<String, dynamic>>[];
   final spaces = <Map<String, dynamic>>[];
   final lines = <Map<String, dynamic>>[];
@@ -127,6 +129,7 @@ class _ConnectionState extends State<Connection> {
     documents.clear();
     documentDialogs.reconcile(documents);
     spaces.clear();
+    communityDialogs.reconcile(spaces);
     lines.clear();
     failed = false;
     unconfirmed = false;
@@ -143,7 +146,15 @@ class _ConnectionState extends State<Connection> {
   }) async {
     final peer = selected;
     if (peer == null || chat != 'ready') return;
-    final confirmed = await showDialog<bool>(
+    final binding = CommunityDraft(
+      space,
+      discussion: discussion,
+      original: original,
+      deleting: true,
+    );
+    if (!spaces.any(binding.matches)) return;
+    final confirmed = await communityDialogs.show<bool>(
+      matches: binding.matches,
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
@@ -166,13 +177,18 @@ class _ConnectionState extends State<Connection> {
         ],
       ),
     );
-    if (!mounted || selected != peer || chat != 'ready' || confirmed != true) {
+    if (!mounted ||
+        selected != peer ||
+        chat != 'ready' ||
+        confirmed != true ||
+        !spaces.any(binding.ready)) {
       return;
     }
     sendVeil(
       peer.toJS,
       (discussion == null ? 'post' : 'channel').toJS,
       jsonEncode({
+        'audience': space['audience'],
         if (discussion != null) 'comment': discussion['id'],
         'gid': space['gid'],
         'operation': 'delete',
@@ -200,7 +216,16 @@ class _ConnectionState extends State<Connection> {
     Map<String, dynamic>? image;
     var picking = false;
     String? error;
-    final answer = await documentDialogs.show<String>(
+    final binding = CommunityDraft(
+      space,
+      channel: channel,
+      discussion: discussion,
+      original: original,
+      replyingTo: replyingTo,
+    );
+    if (!note && !spaces.any(binding.matches)) return;
+    final answer = await (note ? documentDialogs : communityDialogs).show<String>(
+      matches: note ? null : binding.matches,
       document: note ? space : null,
       context: context,
       builder: (context) => StatefulBuilder(
@@ -331,6 +356,13 @@ class _ConnectionState extends State<Connection> {
                         );
                         return;
                       }
+                      if (!note && !spaces.any(binding.ready)) {
+                        redraw(
+                          () => error =
+                              'Не все участники доступны. Скопируйте черновик и проверьте подключение.',
+                        );
+                        return;
+                      }
                       Navigator.pop(context, text.trim());
                     },
               child: Text(
@@ -349,7 +381,7 @@ class _ConnectionState extends State<Connection> {
         selected != peer ||
         chat != 'ready' ||
         answer == null ||
-        (note && !_collectionCurrent(space))) {
+        (note ? !_collectionCurrent(space) : !spaces.any(binding.ready))) {
       return;
     }
     sendVeil(
@@ -361,6 +393,7 @@ class _ConnectionState extends State<Connection> {
               : 'channel')
           .toJS,
       jsonEncode({
+        if (!note) 'audience': space['audience'],
         if (post) ...{
           'gid': space['gid'],
           'title': title,
@@ -604,6 +637,7 @@ class _ConnectionState extends State<Connection> {
       documents.clear();
       documentDialogs.reconcile(documents);
       spaces.clear();
+      communityDialogs.reconcile(spaces);
       lines.clear();
       searching = true;
       contactResult = null;
@@ -776,6 +810,15 @@ class _ConnectionState extends State<Connection> {
                 (jsonDecode(event.substring(7)) as List)
                     .cast<Map<String, dynamic>>(),
               );
+            if (communityDialogs.reconcile(spaces)) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Состав сообщества, права или запись изменились. Действие отменено.',
+                  ),
+                ),
+              );
+            }
           } else if (event.startsWith('lines:')) {
             if (chat != 'ready') return;
             final items = jsonDecode(event.substring(6)) as List;
@@ -812,6 +855,7 @@ class _ConnectionState extends State<Connection> {
             documents.clear();
             documentDialogs.reconcile(documents);
             spaces.clear();
+            communityDialogs.reconcile(spaces);
             lines.clear();
           }
           searching = false;
@@ -843,6 +887,7 @@ class _ConnectionState extends State<Connection> {
           documents.clear();
           documentDialogs.reconcile(documents);
           spaces.clear();
+          communityDialogs.reconcile(spaces);
           lines.clear();
           pending.clear();
           mirrors.clear();

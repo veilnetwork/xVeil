@@ -147,7 +147,19 @@ test("linked channel writers keep independent chains across concurrent rows, rep
   const view=(source,device=a,draft)=>readChannel(source,b.me,authorize,open,device,draft);
   const initial=await view(b);
   assert.ok(initial,globalThis.xveilReadRefusal());
-  const draft=body=>({body,channel:initial.write[0]});
+  assert.match(initial.audience,/^[0-9a-f]{64}$/);
+  const draft=body=>({body,channel:initial.write[0],audience:initial.audience});
+  let signatures=0;
+  const tracked={...a,sign:bytes=>{signatures++;return a.sign(bytes);},
+    signPost:bytes=>{signatures++;return a.sign(bytes);}};
+  for (const audience of [undefined,"0".repeat(64)]) {
+    for(const action of [draft("channel"),{post:true,operation:"publish",title:"",body:"post"},
+                        {comment:"target",body:"reply"}]){
+      assert.equal(await view(b,tracked,{...action,audience}),undefined);
+      assert.equal(globalThis.xveilReadRefusal(),"community audience changed");
+    }
+  }
+  assert.equal(signatures,0);
   const local=(await view(b,a,draft("browser"))).row;
   const sibling=(await view(b,other,draft("phone"))).row;
   assert.equal(local.seq,0);

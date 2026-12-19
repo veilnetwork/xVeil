@@ -165,3 +165,31 @@ test("closing the viewer cancels only its own active pull and frees the next req
   assert.deepEqual(result.mirrorFile.bytes,Uint8Array.of(7,8,9));
   assert.equal(files.active(),false);
 });
+
+test("linked pull retries a lost manifest within the original deadline and stops on withdrawal",async t=>{
+  let elapsed=0;
+  t.mock.method(performance,"now",()=>elapsed);
+  const source="bb".repeat(32), cid="aa".repeat(32);
+  const rows=[{source,cid}], sent=[], events=[];
+  const files=deviceFiles({messages:()=>rows},"dd".repeat(32),"cc".repeat(32),
+    new Uint8Array(32),()=>new Uint8Array(64),
+    (dst,frame)=>{
+      assert.equal(Buffer.from(dst).toString("hex"),source);
+      sent.push(JSON.parse(frame.b).n);
+      return true;
+    },event=>events.push(event));
+  assert.ok(files.request("cloud:file",cid));
+  for (const ms of [3999,4000,4001,10000,15000,20001]) {
+    elapsed=ms;
+    await files.pump();
+  }
+  assert.equal(sent.length,3);
+  assert.equal(new Set(sent).size,3);
+  assert.deepEqual(events,["chat:failed"]);
+  assert.ok(files.request("cloud:file",cid));
+  rows.length=0;
+  elapsed+=5000;
+  await files.pump();
+  assert.equal(sent.length,4);
+  assert.deepEqual(events,["chat:failed","chat:failed"]);
+});

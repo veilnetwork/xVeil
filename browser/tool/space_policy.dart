@@ -491,7 +491,23 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         if (seen.reduce(max) + 1 != seen.length) return ''.toJS;
       }
       texts.sort((a, b) => (a['ts'] as int).compareTo(b['ts'] as int));
-      final result = <String, dynamic>{'messages': texts};
+      // Bind drafts to the verified readership. A different epoch can
+      // retain the same members after a removal and re-grant. Check before
+      // either signing path, including submissions queued during a refresh.
+      final audience = digest.sha256.convert(utf8.encode(jsonEncode([
+        manifest.groupId.hex,
+        manifest.visibility?.name,
+        sealed.recipient.hex,
+        state.epoch,
+        descriptor.keyCommitment,
+        state.policyVersion,
+        state.members.keys.toList()..sort(),
+      ]))).toString();
+      if (bundle['draft'] != null && bundle['draft']['audience'] != audience) {
+        lastReadRefusal = 'community audience changed';
+        return ''.toJS;
+      }
+      final result = <String, dynamic>{'messages': texts, 'audience': audience};
       if (bundle['p'] != null) {
         final posts = await _feed(bundle, manifest, entries, state,
             sealed.recipient, key.key, moderationTime);

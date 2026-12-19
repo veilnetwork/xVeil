@@ -56,6 +56,16 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
     expiry=setTimeout(()=>{offer=undefined;},600000);
     expiry.unref?.();
   }
+  function pull(source,cid) {
+    const nonce=bytesToHex(crypto.getRandomValues(new Uint8Array(12)));
+    const tsMs=BigInt(Date.now());
+    return requestGroupContent({
+      gid,cid,requester:local,nonce,tsMs,pubKey:pk,
+      canonical:()=>sign(gid,cid,nonce,tsMs),sign:sig=>sig,
+      holder:source,scope,write:frame=>write(hexToBytes(source),frame),
+      now:performance.now(),
+    });
+  }
   function allowed(cid) {
     return pending && pending.cid === cid &&
       scope.allowed(pending.source,cid,performance.now()) &&
@@ -95,16 +105,10 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
       if (closed || pending || transfer.active() || typeof cid!=="string") return false;
       const source=view.messages(peer).find(m=>m.cid===cid)?.source;
       if (!source) return false;
-      const nonce=bytesToHex(crypto.getRandomValues(new Uint8Array(12)));
-      const tsMs=BigInt(Date.now());
-      const sent=requestGroupContent({
-        gid,cid,requester:local,nonce,tsMs,pubKey:pk,
-        canonical:()=>sign(gid,cid,nonce,tsMs),sign:sig=>sig,
-        holder:source,scope,write:frame=>write(hexToBytes(source),frame),
-        now:performance.now(),
-      });
-      if (sent) pending={peer,cid,source,done,preview,until:performance.now()+20000};
-      return sent;
+      if (!pull(source,cid)) return false;
+      const start=performance.now();
+      pending={peer,cid,source,done,preview,until:start+20000,retries:[start+4000,start+10000]};
+      return true;
     },
     receive(packet) {
       if (closed) return;
@@ -123,6 +127,12 @@ export function deviceFiles(view, gid, local, pk, sign, write, notify, holder) {
       if (closed) return;
       if (pending && (!allowed(pending.cid) ||
           (!transfer.active() && performance.now()>pending.until))) finish("chat:failed");
+      // Until the manifest arrives the piece transport has nothing to retry.
+      // Keep the original deadline and holder, but sign a fresh nonce each time.
+      if (pending && !transfer.active() && performance.now()>=pending.retries[0]) {
+        pending.retries.shift();
+        if (!pull(pending.source,pending.cid)) finish("chat:failed");
+      }
       if (ask) {
         const request=ask;
         ask=undefined;

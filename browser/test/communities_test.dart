@@ -1,8 +1,120 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil_browser/communities.dart';
+import 'package:xveil_browser/editor_dialogs.dart';
 
 void main() {
+  const comment = {'id': 'reply', 'revision': 1};
+  const post = {
+    'id': 'post',
+    'revision': 2,
+    'comments': [comment],
+  };
+  const space = <String, dynamic>{
+    'gid': 'group',
+    'audience': 'original',
+    'posts': [post],
+    'rights': {
+      'write': ['channel'],
+      'comment': true,
+      'publish': true,
+      'removePost': true,
+    },
+  };
+  test(
+    'each community operation is scoped to its exact authority and target',
+    () {
+      const drafts = [
+        CommunityDraft(space, channel: {'id': 'channel'}),
+        CommunityDraft(space),
+        CommunityDraft(space, original: post),
+        CommunityDraft(space, original: post, deleting: true),
+        CommunityDraft(space, discussion: post),
+        CommunityDraft(space, discussion: post, original: comment),
+        CommunityDraft(space, discussion: post, replyingTo: comment),
+      ];
+      for (final d in drafts) {
+        expect(d.ready(space), isFalse);
+        expect(d.ready({...space, ...space['rights'] as Map}), isTrue);
+        expect(d.matches(space), isTrue);
+        expect(d.matches({...space, 'gid': 'unrelated'}), isFalse);
+        expect(d.matches({...space, 'audience': 'changed'}), isFalse);
+        expect(d.matches({...space, 'rights': {}}), isFalse);
+      }
+      expect(
+        drafts[0].matches({
+          ...space,
+          'rights': {
+            'write': ['other'],
+          },
+        }),
+        isFalse,
+      );
+      expect(
+        drafts[2].matches({
+          ...space,
+          'posts': [
+            {...post, 'revision': 3},
+          ],
+        }),
+        isFalse,
+      );
+      expect(
+        drafts[3].matches({
+          ...space,
+          'rights': {'removePost': true},
+        }),
+        isTrue,
+      );
+      expect(drafts[4].matches({...space, 'posts': []}), isFalse);
+      final removed = {
+        ...space,
+        'posts': [
+          {...post, 'comments': []},
+        ],
+      };
+      expect(drafts[5].matches(removed), isFalse);
+      expect(drafts[6].matches(removed), isFalse);
+    },
+  );
+  testWidgets(
+    'a pending edit survives missing sessions but closes on membership change',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: Text('Сообщество'))),
+      );
+      final dialogs = EditorDialogs();
+      const draft = CommunityDraft(space, discussion: post, original: comment);
+      final answer = dialogs.show<String>(
+        context: tester.element(find.byType(Scaffold)),
+        matches: draft.matches,
+        builder: (_) => const AlertDialog(content: Text('Черновик')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        dialogs.reconcile([
+          {
+            ...space,
+            'missing': ['peer'],
+            'comment': false,
+          },
+        ]),
+        isFalse,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Черновик'), findsOneWidget);
+      expect(
+        dialogs.reconcile([
+          {...space, 'audience': 'replacement'},
+        ]),
+        isTrue,
+      );
+      await tester.pumpAndSettle();
+      expect(await answer, isNull);
+      expect(find.text('Черновик'), findsNothing);
+    },
+  );
+
   test('authors sharing a prefix have distinct labels in the same view', () {
     final ids = {'123456789012a000', '123456789012b000'};
     expect(authorLabel(ids, ids.first), '123456789012a');

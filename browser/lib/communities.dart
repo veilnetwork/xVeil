@@ -13,6 +13,65 @@ external void _saveVeilFile(JSString name, JSString data);
 @JS('fetchVeilReference')
 external JSPromise<JSBoolean> _fetchVeilReference(JSString cid, JSString gid);
 
+/// Keep the editor tied to the verified audience, channel and original
+/// revision. A temporarily missing transport session does not revoke rights.
+class CommunityDraft {
+  const CommunityDraft(
+    this.space, {
+    this.channel,
+    this.discussion,
+    this.original,
+    this.replyingTo,
+    this.deleting = false,
+  });
+  final Map space;
+  final Map? channel, discussion, original, replyingTo;
+  final bool deleting;
+
+  bool ready(Map current) {
+    if (!matches(current)) return false;
+    if (channel != null) {
+      return (current['write'] as List?)?.contains(channel!['id']) == true;
+    }
+    if (discussion != null) return current['comment'] == true;
+    return current[deleting ? 'removePost' : 'publish'] == true;
+  }
+
+  bool matches(Map current) {
+    if (space['audience'] is! String ||
+        current['gid'] != space['gid'] ||
+        current['audience'] != space['audience']) {
+      return false;
+    }
+    final rights = current['rights'] as Map?;
+    if (rights == null) return false;
+    if (channel != null) {
+      return (rights['write'] as List?)?.contains(channel!['id']) == true;
+    }
+    final posts = (current['posts'] as List?) ?? const [];
+    if (discussion != null) {
+      if (rights['comment'] != true) return false;
+      final post = posts.where((p) => p['id'] == discussion!['id']).firstOrNull;
+      if (post == null) return false;
+      final target = original ?? replyingTo;
+      if (target == null) return true;
+      return (post['comments'] as List?)?.any(
+            (c) =>
+                c['id'] == target['id'] &&
+                (original == null || c['revision'] == original!['revision']),
+          ) ==
+          true;
+    }
+    if (rights[deleting ? 'removePost' : 'publish'] != true) return false;
+    return original == null ||
+        posts.any(
+          (p) =>
+              p['id'] == original!['id'] &&
+              p['revision'] == original!['revision'],
+        );
+  }
+}
+
 class Communities extends StatelessWidget {
   const Communities({
     super.key,

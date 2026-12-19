@@ -1,3 +1,4 @@
+import 'package:xveil_browser/editor_dialogs.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,7 +7,7 @@ import 'package:xveil_browser/collections.dart';
 void main() {
   final sent = <CollectionRowData>[];
   bool active = true;
-  final dialogs = DocumentDialogs();
+  final dialogs = EditorDialogs();
   Future<void> open(
     WidgetTester tester, {
     bool edit = true,

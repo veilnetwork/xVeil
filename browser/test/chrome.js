@@ -681,8 +681,8 @@ try {
     assert.ok(!await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:lines:") && e.includes("space-reference.bin"))));
     console.log("PASS native group download without direct chat entry");
     for(const body of ["Ответ из Chrome","Ещё один"]){
-      const {gid,write:[channel]}=await page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.write));
-      await send("channel",JSON.stringify({gid,channel,body}));
+      const {gid,audience,write:[channel]}=await page.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).find(s=>s.write));
+      await send("channel",JSON.stringify({gid,audience,channel,body}));
       await page.waitForFunction(body=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12)).some(s=>s.messages.some(m=>m.mine && m.body===body)),body,{timeout:8000});
       await page.evaluate(id=>{globalThis.events=[];globalThis.clearVeilSelection();globalThis.findVeil(id);},target);
       await page.waitForFunction(body=>globalThis.events.some(e=>e.startsWith("chat:spaces:") && JSON.parse(e.slice(12)).some(s=>s.messages.some(m=>m.mine && m.body===body))),body,{timeout:8000});
@@ -726,7 +726,7 @@ try {
       const space=await publicationSpace();
       assert.equal(space.publish,true);
       assert.equal(space.public,process.env.XVEIL_TEST_PUBLIC_POSTS==="1");
-      await send("post",JSON.stringify({gid:space.gid,title:"Из браузера",body:"Публикация "+i}));
+      await send("post",JSON.stringify({gid:space.gid,audience:space.audience,title:"Из браузера",body:"Публикация "+i}));
       const posted=()=>page.waitForFunction(count=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
         JSON.parse(e.slice(12)).some(s=>s.name==="Тест №2" && s.posts?.length===count &&
           s.posts.some(p=>p.body==="Публикация "+(count-1)))),i+1,{timeout:16000});
@@ -737,8 +737,8 @@ try {
     }
     console.log("Verified browser publication chain across reopen");
     const originals=await publicationSpace();
-    const edit={gid:originals.gid,operation:"edit",target:id+":0",revision:0,title:"Новый заголовок",body:"Новый текст"};
-    const remove={gid:originals.gid,operation:"delete",target:id+":1",revision:1,title:"",body:""};
+    const edit={gid:originals.gid,audience:originals.audience,operation:"edit",target:id+":0",revision:0,title:"Новый заголовок",body:"Новый текст"};
+    const remove={gid:originals.gid,audience:originals.audience,operation:"delete",target:id+":1",revision:1,title:"",body:""};
     const revised=count=>page.waitForFunction(count=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
       JSON.parse(e.slice(12)).some(s=>s.name==="Тест №2" && s.posts?.length===count &&
         s.posts.some(p=>p.revision===2 && p.edited && p.body==="Новый текст"))),count,{timeout:16000});
@@ -747,6 +747,7 @@ try {
       await send("post",JSON.stringify(draft));
       await wait("chat:failed");
     };
+    await refused({...edit,audience:"0".repeat(64)});
     await refused({...edit,target:target+":0"});
     await send("post",JSON.stringify(edit));
     await revised(2);
@@ -759,7 +760,7 @@ try {
     await refused({...edit,target:remove.target,revision:1});
     await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
     console.log("Verified edit, tombstone, stale and foreign draft rejection after reopen");
-    const discuss=(comment,body)=>send("channel",JSON.stringify({gid:originals.gid,comment,body}));
+    const discuss=(comment,body)=>send("channel",JSON.stringify({gid:originals.gid,audience:originals.audience,comment,body}));
     assert.equal((await publicationSpace()).comment,true);
     await discuss(remove.target,"К удалённому");
     await wait("chat:failed");
@@ -787,7 +788,7 @@ try {
     const firstComment=(await discussionRows()).find(c=>c.body==="Первый отзыв");
     const secondComment=(await discussionRows()).find(c=>c.body==="Второй отзыв");
     const respond=(operation,c,body)=>send("channel",JSON.stringify({
-      gid:originals.gid,comment:edit.target,target:c.id,revision:c.revision,operation,body
+      gid:originals.gid,audience:originals.audience,comment:edit.target,target:c.id,revision:c.revision,operation,body
     }));
     await respond("reply",firstComment,"Ответ из браузера");
     await waitDiscussion("Ответ из браузера");
@@ -814,11 +815,11 @@ try {
     const locked=await tripleStatus();
     assert.deepEqual(locked.missing,[member]);
     assert.equal(locked.publish,false);
-    await send("post",JSON.stringify({gid:locked.gid,title:"",body:"Нет согласия"}));
+    await send("post",JSON.stringify({gid:locked.gid,audience:locked.audience,title:"",body:"Нет согласия"}));
     await wait("chat:failed");
     assert.equal((await tripleStatus()).posts.length,0);
     await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
-    await send("channel",JSON.stringify({gid:locked.gid,channel:locked.channels[0].id,body:"Нет согласия"}));
+    await send("channel",JSON.stringify({gid:locked.gid,audience:locked.audience,channel:locked.channels[0].id,body:"Нет согласия"}));
     await wait("chat:failed");
     assert.equal((await tripleStatus()).messages.length,5);
     await page.evaluate(id=>{globalThis.events=[];globalThis.findVeil(id);},member);
@@ -838,7 +839,7 @@ try {
     assert.deepEqual(triple.write,[main,design]);
     assert.notEqual(main,design);
     await page.evaluate(()=>{globalThis.events=[];});
-    await send("channel",JSON.stringify({gid:triple.gid,channel:"a".repeat(64),body:"Неверный канал"}));
+    await send("channel",JSON.stringify({gid:triple.gid,audience:triple.audience,channel:"a".repeat(64),body:"Неверный канал"}));
     await wait("chat:failed");
     const image = await page.evaluate(() => {
       const canvas = document.createElement("canvas");
@@ -851,7 +852,7 @@ try {
       return {width:96,height:96,data:canvas.toDataURL("image/jpeg",0.8).split(",")[1]};
     });
     for(const [channel,body] of [[design,"Эскиз"],[main,"Ответ всей группе"],[design,"Макет"]]){
-      await send("channel",JSON.stringify({gid:triple.gid,channel,body,image:body==="Эскиз"?image:undefined}));
+      await send("channel",JSON.stringify({gid:triple.gid,audience:triple.audience,channel,body,image:body==="Эскиз"?image:undefined}));
       await page.waitForFunction(([channel,body])=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
         JSON.parse(e.slice(12)).some(s=>s.name==="Тест №3" && s.messages.some(m=>m.mine && m.body===body && m.channel===channel))),[channel,body],{timeout:8000});
     }
@@ -1223,8 +1224,14 @@ try {
         return count;
       },[target,operation,name]);
       if(operation==="purge") return expectEvent(sibling,"cloud-write:purged");
-      await sibling.waitForFunction(n=>globalThis.events.filter(e=>e==="cloud-write:saved").length>n &&
-        globalThis.events.findLast(e=>e.startsWith("mirror-queue:"))==="mirror-queue:0",count,{timeout:30000});
+      try {
+        await sibling.waitForFunction(n=>globalThis.events.filter(e=>e==="cloud-write:saved").length>n &&
+          globalThis.events.findLast(e=>e.startsWith("mirror-queue:"))==="mirror-queue:0",count,{timeout:30000});
+      } catch (error) {
+        const status=await sibling.evaluate(()=>globalThis.events.filter(e=>
+          /^(cloud-write:(saved|failed|locked)|mirror-queue:[0-9]+|retrying|online)$/.test(e)).slice(-10));
+        throw Error(operation+" "+name+" "+status,{cause:error});
+      }
     };
     if (process.env.XVEIL_TEST_FILE_LOSS) {
       const worker=sibling.workers().find(w=>w.url().endsWith("/profile-worker.js"));
@@ -1246,7 +1253,14 @@ try {
       console.log("PASS interrupted remote trash request leaves original intact after reload");
     }
     await recycle("trash","renamed.gif");
+    const lostManifest=process.env.XVEIL_TEST_FILE_LOSS &&
+      sibling.workers().find(w=>w.url().endsWith("/profile-worker.js"));
+    if (lostManifest) await lostManifest.evaluate(()=>{globalThis.dropPull=true;});
     await recycle("trash","remote.gif");
+    if (lostManifest) {
+      assert.equal(await lostManifest.evaluate(()=>globalThis.dropPull),false);
+      console.log("PASS remote undo copy recovered after lost initial request");
+    }
     await sibling.reload();
     await sibling.waitForSelector("flutter-view",{state:"attached"});
     await loginSibling();

@@ -270,6 +270,10 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       return {
         gid:m.gid,name:m.name,desc:m.desc,
         channels:signedChannels(m,c,authorized,recipient,signer,docs)??[],messages:view?.messages??[],posts:view?.posts??[],
+        audience:view?.audience,
+        // Missing transport sessions are temporary. Keep the editor open
+        // while the verified rights and audience are unchanged.
+        rights:{write:view?.write,comment:view?.comment,publish:view?.publish,removePost:view?.removePost},
         comment:!!(view?.comment && canReach(view)),
         removePost:!!(signer?.canWrite && view?.removePost && canReach(view)),
         publish:!!(signer?.canWrite && view?.publish && canReach(view)),public:view?.public,
@@ -431,7 +435,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
           !current.posts?.some(p=>p.id===request.target && p.author===recipient && p.revision===request.revision))) return false;
       if(!entry?.ke || typeof request.title!=="string" || typeof request.body!=="string") return false;
       const read=(root,draft)=>readChannel({...root,ke:root.ke[0]},recipient,authorized,open,signer,draft);
-      const signed=await read(entry,{post:true,operation,target:request.target,revision:request.revision,title:request.title,body:request.body});
+      const signed=await read(entry,{post:true,audience:request.audience,operation,target:request.target,revision:request.revision,title:request.title,body:request.body});
       if(!signed?.postRow || !signed.postControl || !canReach(signed)) return false;
       const candidate={...entry,c:[...entry.c,signed.postControl],p:[...(entry.p??[]),signed.postRow],
         received:[...(entry.received??[]),Date.now()]};
@@ -461,10 +465,10 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(request.comment!==undefined){
         if(request.channel!==undefined || request.image!==undefined || !preview?.comment ||
             !preview.posts?.some(p=>p.id===request.comment) || !canReach(preview)) return false;
-      } else if(!preview?.write?.includes(request.channel)) return false;
+      } else if(!preview?.write?.includes(request.channel) || !canReach(preview)) return false;
       const read=(own,draft)=>readChannel({...entry,ke:entry.ke[0],own},recipient,authorized,open,signer,draft);
       const {channel,comment,operation,target,revision,body,image}=request;
-      const signed=await read(entry.own,{channel,comment,operation,target,revision,body,image});
+      const signed=await read(entry.own,{audience:request.audience,channel,comment,operation,target,revision,body,image});
       if(!signed?.row || !canReach(signed)) return false;
       const own=[...entry.own,signed.row];
       if(encoder.encode(JSON.stringify(roots.map(r=>r===entry?{...r,own}:r))).length>spaceRoom()) return false;
