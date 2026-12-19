@@ -332,7 +332,7 @@ fn fresh_certificate_requires_a_new_check_at_actual_activation() {
 }
 
 #[test]
-fn cloud_row_only_accepts_canonical_file_and_folder_updates() {
+fn cloud_row_only_accepts_canonical_file_note_and_folder_updates() {
     let author = "1".repeat(64);
     let gid = "2".repeat(64);
     let cid = "3".repeat(64);
@@ -344,6 +344,15 @@ fn cloud_row_only_accepts_canonical_file_and_folder_updates() {
     let p = format!(r#"{{"type":"file","name":"a.bin","cid":"{cid}","size":12,"created":123,"rev":1,"folder":"dir"}}"#);
     let accepts = |s: String| cloud_row(s.as_bytes(), &author, false).is_some();
     let metadata = |s: String| cloud_row(s.as_bytes(), &author, true).is_some();
+    let note = format!(r#"{{"type":"note","name":"text","cid":"{cid}","size":12,"created":123,"rev":1,"mime":"text/plain; charset=utf-8"}}"#);
+    let edit = format!(r#"{{"type":"note","name":"text","cid":"{cid}","size":12,"created":122,"rev":2,"mime":"text/plain; charset=utf-8","parents":["{author}","{gid}"]}}"#);
+    assert!(accepts(frame("cloudEntry", &note, &att)));
+    assert!(accepts(frame("cloudEntry", &edit, &att)));
+    assert!(!metadata(frame("cloudEntry", &note, "")));
+    assert!(!accepts(frame("cloudEntry", &edit.replace(&author, &gid), &att)));
+    assert!(!accepts(frame("cloudEntry", &edit.replace(&gid, &cid), &att)));
+    assert!(!accepts(frame("cloudEntry", &note.replace("text/plain", "text/html"), &att)));
+    assert!(!accepts(frame("cloudEntry", &note.replace("size\":12", "size\":1048577"), &att)));
     let moved = format!(r#"{{"type":"file","name":"b.bin","cid":"{cid}","size":4,"created":120,"rev":1,"mime":"image/png","folder":"dir","thumb":"{gid}"}}"#);
     assert!(metadata(frame("cloudEntry", &moved, "")));
     assert!(metadata(frame("cloudEntry", r#"{"del":true,"rev":2}"#, "")));

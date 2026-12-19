@@ -3,6 +3,103 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil_browser/cloud.dart';
 
 void main() {
+  testWidgets('a cloud note opens by id and new notes use the current folder', (
+    tester,
+  ) async {
+    String? opened, createdIn;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [
+              PersonalCloud(
+                rows: [
+                  {'id': 'root', 'name': 'Проект', 'type': 'folder'},
+                  {
+                    'id': 'note',
+                    'name': 'Запись',
+                    'type': 'note',
+                    'size': 20,
+                    'cid': 'a' * 64,
+                    'parent': 'root',
+                    'source': 'device',
+                  },
+                  {
+                    'id': 'offline',
+                    'name': 'Недоступная запись',
+                    'type': 'note',
+                    'size': 20,
+                    'cid': 'b' * 64,
+                    'parent': 'root',
+                  },
+                ],
+                downloading: null,
+                download: (_, _) => fail('unexpected download'),
+                createNote: (parent) => createdIn = parent,
+                readNote: (id) => opened = id,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Личное облако'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Проект'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Новая заметка'));
+    expect(createdIn, 'root');
+    await tester.tap(find.text('Недоступная запись'));
+    expect(opened, isNull);
+    await tester.tap(find.text('Запись'));
+    expect(opened, 'note');
+  });
+
+  testWidgets('merging a note requires review and keeps the loaded version', (
+    tester,
+  ) async {
+    Map<String, dynamic>? saved;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: [
+              CloudNoteEditor(
+                draft: {
+                  'id': 'note',
+                  'name': 'Задачи',
+                  'version': 'v2',
+                  'parent': 'work',
+                  'texts': ['Один', 'Два'],
+                },
+                saving: false,
+                publish: (request) => saved = request,
+                close: () => fail('unexpected close'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Версия 1'), findsOneWidget);
+    expect(find.text('Версия 2'), findsOneWidget);
+    expect(find.text('Один\n\nДва'), findsOneWidget);
+    final input = find.byType(TextField).last;
+    await tester.enterText(input, '');
+    await tester.tap(find.text('Объединить и сохранить'));
+    await tester.pumpAndSettle();
+    expect(saved, isNull);
+    await tester.enterText(input, 'Готово');
+    await tester.tap(find.text('Объединить и сохранить'));
+    expect(saved, {
+      'operation': 'note',
+      'name': 'Задачи',
+      'text': 'Готово',
+      'parent': 'work',
+      'replace': {'id': 'note'},
+      'version': 'v2',
+    });
+  });
   testWidgets('cloud navigates by ID and resets when a folder disappears', (
     tester,
   ) async {

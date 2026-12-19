@@ -203,10 +203,27 @@ test("linked cloud writes survive lost receipts, reject stale replacements and r
   const pk=ed25519.getPublicKey(seed);
   const local=Buffer.from(blake3(pk)).toString("hex");
   const sign=body=>ed25519.sign(body,seed);
-  const {m,c}=JSON.parse(execFileSync("dart",["tool/mint_read_bundle.dart","devices",local]));
+  const {m,c,cloud}=JSON.parse(execFileSync("dart",["tool/mint_read_bundle.dart","devices",local]));
   const pin=Buffer.concat([Buffer.from(m.gid,"hex"),
     createHash("sha256").update(JSON.stringify(m)).digest(),Buffer.alloc(32,8)]);
   const open=saved=>deviceHistory(Uint8Array.from(pin),local,"04".repeat(32),()=>false,saved);
+  const concurrent=deviceHistory(Uint8Array.from(pin),local,"04".repeat(32),()=>true,
+    {m,c:c.slice(0,2),g:cloud.slice(0,3)});
+  const merge=concurrent.note("note");
+  assert.equal(merge.heads.length,2);
+  const edit={operation:"note",name:"Merged",bytes:new TextEncoder().encode("one + two"),
+    replace:{id:"note"},version:merge.version};
+  const prior=concurrent.snapshot();
+  assert.equal(concurrent.publish({...edit,version:"stale"},pk,sign),undefined);
+  assert.equal(concurrent.publish({...edit,bytes:new Uint8Array(1048577)},pk,sign),undefined);
+  assert.equal(concurrent.snapshot(),prior);
+  const merged=concurrent.publish(edit,pk,sign);
+  assert.ok(merged);
+  assert.equal(concurrent.note("note").heads.length,1);
+  assert.equal(concurrent.localFile(merged.cid).revision,3);
+  assert.deepEqual(JSON.parse(JSON.parse(concurrent.snapshot()).g.at(-1).body).p.parents,
+    ["b".repeat(64),"c".repeat(64)]);
+  assert.equal(concurrent.publish(edit,pk,sign),undefined);
   const desk=open({m,c:c.slice(0,2),g:[]});
   assert.ok(desk.publish({name:"Documents"},pk,sign));
   const parent=desk.cloud()[0].id;

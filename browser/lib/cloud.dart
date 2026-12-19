@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 class PersonalCloud extends StatefulWidget {
@@ -11,11 +13,15 @@ class PersonalCloud extends StatefulWidget {
     this.editEntry,
     this.saveTrash,
     this.openMedia,
+    this.createNote,
+    this.readNote,
     this.saving = false,
   });
 
   final List<Map<String, dynamic>> rows;
   final VoidCallback? openMedia;
+  final ValueChanged<String?>? createNote;
+  final ValueChanged<String>? readNote;
   final String? downloading;
   final bool saving;
   final void Function(String?, Map<String, dynamic>?)? upload;
@@ -244,6 +250,12 @@ class _PersonalCloudState extends State<PersonalCloud> {
           ),
         Wrap(
           children: [
+            if (widget.createNote != null)
+              TextButton.icon(
+                icon: const Icon(Icons.note_add_outlined),
+                label: const Text('Новая заметка'),
+                onPressed: () => widget.createNote!(folder),
+              ),
             if (widget.openMedia != null)
               TextButton.icon(
                 icon: const Icon(Icons.perm_media_outlined),
@@ -367,6 +379,9 @@ class _PersonalCloudState extends State<PersonalCloud> {
         ? 'Нет подтверждённого источника'
         : null;
     return ListTile(
+      onTap: row['type'] == 'note' && reason == null && widget.readNote != null
+          ? () => widget.readNote!(row['id'])
+          : null,
       leading: Icon(switch (row['type']) {
         'note' => Icons.note_outlined,
         'task' => Icons.task_alt,
@@ -379,6 +394,10 @@ class _PersonalCloudState extends State<PersonalCloud> {
         children: [
           Text(
             [
+              if (row['type'] == 'note' &&
+                  reason == null &&
+                  widget.readNote != null)
+                'Открыть заметку',
               if (row['conflict'] == true)
                 'Параллельная версия №${row['revision']} · ${cid.substring(0, 8)}',
               if (size > 0)
@@ -421,4 +440,135 @@ class _PersonalCloudState extends State<PersonalCloud> {
       ),
     );
   }
+}
+
+class CloudNoteEditor extends StatefulWidget {
+  const CloudNoteEditor({
+    super.key,
+    required this.draft,
+    required this.saving,
+    required this.publish,
+    required this.close,
+  });
+
+  final Map<String, dynamic> draft;
+  final bool saving;
+  final ValueChanged<Map<String, dynamic>> publish;
+  final VoidCallback close;
+
+  @override
+  State<CloudNoteEditor> createState() => _CloudNoteEditorState();
+}
+
+class _CloudNoteEditorState extends State<CloudNoteEditor> {
+  late final texts = (widget.draft['texts'] as List).cast<String>();
+  late final title = TextEditingController(text: widget.draft['name']);
+  late final body = TextEditingController(text: texts.join('\n\n'));
+  String? error;
+
+  @override
+  void dispose() {
+    title.dispose();
+    body.dispose();
+    super.dispose();
+  }
+
+  void save() {
+    final name = title.text.trim();
+    if (name.isEmpty ||
+        name.length > 180 ||
+        RegExp(
+          r'[\x00-\x1f\x7f/\\:\u202a-\u202e\u2066-\u2069]|^\.+$',
+        ).hasMatch(name)) {
+      setState(
+        () => error =
+            'Введите название до 180 символов без двоеточия и косых черт.',
+      );
+      return;
+    }
+    if (body.text.isEmpty || utf8.encode(body.text).length > 1024 * 1024) {
+      setState(() => error = 'Введите текст объёмом до 1 МиБ.');
+      return;
+    }
+    setState(() => error = null);
+    widget.publish({
+      'operation': 'note',
+      'name': name,
+      'text': body.text,
+      'parent': widget.draft['parent'],
+      if (widget.draft['id'] != null) ...{
+        'replace': {'id': widget.draft['id']},
+        'version': widget.draft['version'],
+      },
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.all(16),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          texts.length > 1
+              ? 'Объединить версии заметки'
+              : texts.isEmpty
+              ? 'Новая заметка'
+              : 'Заметка',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        if (texts.length > 1) ...[
+          const Text(
+            'В редакторе собраны все версии. Проверьте текст перед объединением.',
+          ),
+          for (final (index, text) in texts.indexed)
+            ExpansionTile(
+              title: Text('Версия ${index + 1}'),
+              children: [SelectableText(text)],
+            ),
+        ],
+        TextField(
+          onChanged: (_) => setState(() {}),
+          controller: title,
+          enabled: !widget.saving,
+          decoration: const InputDecoration(labelText: 'Название заметки'),
+        ),
+        TextField(
+          onChanged: (_) => setState(() {}),
+          controller: body,
+          enabled: !widget.saving,
+          minLines: 4,
+          maxLines: 12,
+          decoration: const InputDecoration(labelText: 'Текст заметки'),
+        ),
+        if (error != null)
+          Text(
+            error!,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        if (widget.saving) const LinearProgressIndicator(),
+        Wrap(
+          spacing: 8,
+          children: [
+            TextButton(
+              onPressed: widget.saving ? null : widget.close,
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed:
+                  widget.saving ||
+                      (texts.length == 1 &&
+                          title.text.trim() == widget.draft['name'] &&
+                          body.text == texts.first)
+                  ? null
+                  : save,
+              child: Text(
+                texts.length > 1 ? 'Объединить и сохранить' : 'Сохранить',
+              ),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
 }

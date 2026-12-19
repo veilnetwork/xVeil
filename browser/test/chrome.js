@@ -999,7 +999,7 @@ try {
     await sibling.evaluate(()=>{
       const index=JSON.parse(globalThis.events.filter(e=>e.startsWith("cloud:")).at(-1).slice(6));
       const file=index.find(r=>r.id==="personal");
-      if(index.length!==2 || !file?.source || file.name!=="personal.bin" ||
+      if(index.length!==3 || !file?.source || file.name!=="personal.bin" ||
         !index.some(r=>r.type==="folder" && r.name==="Документы" && r.id===file.parent))
         throw Error("missing personal cloud entry or stale deletion");
       globalThis.sendVeil("cloud:"+file.id,"mirrorFile",file.cid);
@@ -1170,6 +1170,46 @@ try {
     assert.equal((await undo).suggestedFilename(),"remote.gif");
     assert.deepEqual(readFileSync(await (await undo).path()),picture(8197,137));
     console.log("PASS local purge and remote file restore after browser reload");
+    async function writeNote(text,previous) {
+      await sibling.evaluate(([id,text,previous])=>{
+        globalThis.events=globalThis.events.filter(e=>!e.startsWith("cloud-write:"));
+        globalThis.sendVeil(id,"cloudWrite",JSON.stringify({
+          name:"Запись",text,operation:"note",
+          ...(previous?{replace:{id:previous.id},version:previous.version}:{})
+        }));
+      },[target,text,previous]);
+    }
+    const noteSaved=()=>sibling.waitForFunction(()=>globalThis.events.includes("cloud-write:saved") &&
+      globalThis.events.findLast(e=>e.startsWith("mirror-queue:"))==="mirror-queue:0",null,{timeout:25000});
+    async function readNote(name="Запись"){
+      await sibling.evaluate(([id,name])=>{
+        const row=JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud:")).slice(6))
+          .find(r=>r.type==="note" && r.name===name);
+        globalThis.events=globalThis.events.filter(e=>!e.startsWith("cloud-note:"));
+        globalThis.sendVeil(id,"readNote",row.id);
+      },[target,name]);
+      await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("cloud-note:")));
+      return sibling.evaluate(()=>JSON.parse(globalThis.events.findLast(e=>e.startsWith("cloud-note:")).slice(11)));
+    }
+    assert.deepEqual((await readNote("Текст")).texts,["Заметка с устройства"]);
+    await writeNote("Первая строка");
+    await noteSaved();
+    const draft=await readNote();
+    assert.deepEqual(draft.texts,["Первая строка"]);
+    await writeNote("Новая строка 🌍",draft);
+    await noteSaved();
+    await writeNote("Старая версия",draft);
+    await expectEvent(sibling,"cloud-write:failed");
+    const noteStored=process.env.PAIR_ID+".noteStored";
+    for(let i=0;i<400 && !existsSync(noteStored);i++) await sibling.waitForTimeout(100);
+    assert.ok(existsSync(noteStored),"missing native note");
+    await sibling.reload();
+    await sibling.waitForSelector("flutter-view",{state:"attached"});
+    await loginSibling();
+    await sibling.waitForFunction(()=>globalThis.events.some(e=>e.startsWith("cloud:") &&
+      JSON.parse(e.slice(6)).some(row=>row.type==="note")));
+    assert.deepEqual((await readNote()).texts,["Новая строка 🌍"]);
+    console.log("PASS signed personal note creation, edit, stale write refusal and reopen");
     await sibling.evaluate(t=>globalThis.findVeil(t),visitorId);
     await expectEvent(sibling,"chat:ready");
     const archive=Buffer.from(execFileSync("dart",["tool/history_fixture.dart",target,visitorId],

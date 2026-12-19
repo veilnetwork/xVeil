@@ -28,7 +28,7 @@ from pathlib import Path
 
 
 def branch_lists(text: str):
-    """Every `branches:` / `branches-ignore:` list, as (line, names, ignore).
+    r"""Every `branches:` / `branches-ignore:` list, as (line, names, ignore).
 
     Parsed line by line rather than with one regex. The first version used
     `^\s*branches:\s*(.+)$` with re.MULTILINE, and `\s` matches a newline — so

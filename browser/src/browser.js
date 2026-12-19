@@ -184,14 +184,49 @@ async function open(url, pin, session) {
       if(!sent) return present(null);
       await flushSiblings();
     }
+    async function readCloudNote(id) {
+      const fail=()=>session.notify("cloud-note:failed");
+      if(!group || !probe.select_siblings(now())) return fail();
+      const original=group;
+      const note=group.view.note(id);
+      if(!note) return fail();
+      const texts=[];
+      async function next() {
+        if(closed) return;
+        if(group!==original || !probe.select_siblings(now()) ||
+            group.view.note(id)?.version!==note.version) return fail();
+        const row=note.heads[texts.length];
+        if(!row) {
+          const {name,parent}=note.heads[0];
+          return session.notify("cloud-note:"+JSON.stringify({id,name,parent,texts,version:note.version}));
+        }
+        async function append(file) {
+          if(closed) return;
+          if(!file || file.bytes.length!==row.size) return fail();
+          try { texts.push(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(file.bytes)); }
+          catch { return fail(); }
+          return next();
+        }
+        if(row.source===local) return append(await readLocalCloud(row.cid));
+        const sent=group.files.request("cloud:"+id,row.cid,result=>{
+          if(!result?.mirrorFile || result.source!==row.source) return fail();
+          sequence(()=>gate.enqueue(()=>append(result.mirrorFile)));
+        });
+        if(!sent) return fail();
+        await flushSiblings();
+      }
+      await next();
+    }
     async function writeCloud(input,download) {
       const fail=()=>session.notify("cloud-write:failed");
       if (!group || !probe.select_siblings(now()) ||
           !probe.sibling_available(session.groupPin.subarray(64),now())) return fail();
       let request;
       try {
-        const {parent,name,replace,data,folder,operation}=JSON.parse(input);
-        if (folder===false && data===undefined && ["trash","restore","purge"].includes(operation))
+        const {parent,name,replace,data,folder,operation,text,version}=JSON.parse(input);
+        if (operation==="note" && typeof text==="string" && !folder && data===undefined)
+          request={parent,name,replace,operation,version,bytes:new TextEncoder().encode(text)};
+        else if (folder===false && data===undefined && ["trash","restore","purge"].includes(operation))
           request={operation,replace};
         else if (folder===false && data===undefined && replace?.type==="file" &&
             ["rename","move"].includes(operation)) request={parent,name,replace,operation,metadata:true};
@@ -804,6 +839,8 @@ async function open(url, pin, session) {
               });
               session.send = (target, action, body) => action==="cloudWrite" && linked
                 ? sequence(()=>gate.enqueue(()=>target===owner ? writeCloud(body) : session.notify("cloud-write:failed")))
+                : action==="readNote" && linked
+                ? sequence(()=>gate.enqueue(()=>target===owner ? readCloudNote(body) : session.notify("cloud-note:failed")))
                 : target==="cloud" && linked && ["catalog","preview","cancelPreview"].includes(action)
                 ? sequence(()=>gate.enqueue(()=>cloudMedia(action,body)))
                 : action==="trashDownload" && linked
@@ -1233,7 +1270,7 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       online = true;
       if (selected) worker.postMessage({find:selected,selection:++selection});
     }
-    if (data.startsWith("cloud-write:") || data.startsWith("cloud:") || data.startsWith("mirror-queue:") || data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
+    if (data.startsWith("cloud-note:") || data.startsWith("cloud-write:") || data.startsWith("cloud:") || data.startsWith("mirror-queue:") || data.startsWith("mirror-file:") || data.startsWith("mirrors:") || data.startsWith("unread:") || data.startsWith("pending:") || data.startsWith("peers:") || data.startsWith("chat:") || data.startsWith("lookup:") || data.startsWith("reference:") || ["online","retrying","published","unconfirmed"].includes(data)) {
       // The reference answer is consumed by the ask helper, not shown as a state.
       if(data.startsWith("reference:")) {
         const [,status,request] = data.split(":");

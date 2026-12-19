@@ -140,9 +140,29 @@ fn cloud_row(data: &[u8], author: &str, metadata: bool) -> Option<()> {
             let cid = p["cid"].as_str()?;
             if size > 9_007_199_254_740_991 ||
                 blake3::Hash::from_hex(cid).ok()?.to_hex().as_str() != cid { return None; }
+            let note = p["type"] == "note";
+            let mut parents = String::new();
             let mut mime = String::new();
             let mut thumb = String::new();
-            if metadata || (rev >= 3 && created < ts) {
+            if note {
+                if metadata || size > 1_048_576 { return None; }
+                mime.push_str(r#","mime":"text/plain; charset=utf-8""#);
+                if rev == 1 {
+                    if created != ts { return None; }
+                } else {
+                    if created >= ts { return None; }
+                    let list = p["parents"].as_array()?;
+                    if list.is_empty() || list.len() > 32 { return None; }
+                    let mut previous = "";
+                    for value in list {
+                        let hash = value.as_str()?;
+                        if hash <= previous || hash == cid ||
+                            blake3::Hash::from_hex(hash).ok()?.to_hex().as_str() != hash { return None; }
+                        previous = hash;
+                    }
+                    parents = format!(r#","parents":{}"#, serde_json::to_string(list).ok()?);
+                }
+            } else if metadata || (rev >= 3 && created < ts) {
                 if created >= ts { return None; }
                 if let Some(value) = p.get("mime") {
                     let text = value.as_str()?;
@@ -161,7 +181,8 @@ fn cloud_row(data: &[u8], author: &str, metadata: bool) -> Option<()> {
                 if size == 0 || size > 16_777_216 { return None; }
                 format!(r#","att":{{"k":"cloud","d":"AA==","w":1,"h":1,"cid":"{cid}"}}"#)
             };
-            (format!(r#"{{"type":"file","name":{name},"cid":"{cid}","size":{size},"created":{created},"rev":{rev}{mime}{parent}{thumb}}}"#), att)
+            let item_type = if note { "note" } else { "file" };
+            (format!(r#"{{"type":"{item_type}","name":{name},"cid":"{cid}","size":{size},"created":{created},"rev":{rev}{mime}{parent}{thumb}{parents}}}"#), att)
         }
         _ => return None,
     };

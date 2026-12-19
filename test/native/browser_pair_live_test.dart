@@ -830,8 +830,9 @@ void main() {
           ),
           epochService: GroupEpochService(transport.mailboxCrypto()),
           send: (dst, _, wire) async {
-            if (dst == peer && jsonDecode(wire)['p'] != null)
+            if (dst == peer && jsonDecode(wire)['p'] != null) {
               participantPosts.add(wire);
+            }
           },
         );
         addTearDown(memberGroups.dispose);
@@ -1618,8 +1619,27 @@ void main() {
         picture(8197, 137),
         name: 'personal.bin',
       );
+      final nativeText = utf8.encode('Заметка с устройства');
+      final nativeNoteId = await messaging.registerGroupContent(
+        Uint8List.fromList(nativeText),
+        name: 'Текст',
+      );
       final created = DateTime.now().millisecondsSinceEpoch;
       for (final event in [
+        DeviceSyncEvent(
+          kind: DeviceSyncKind.cloudEntry,
+          key: 'native-note',
+          tsMs: created,
+          payload: {
+            'type': 'note',
+            'name': 'Текст',
+            'mime': 'text/plain; charset=utf-8',
+            'cid': nativeNoteId,
+            'size': nativeText.length,
+            'created': created,
+            'rev': 1,
+          },
+        ),
         DeviceSyncEvent(
           kind: DeviceSyncKind.cloudFolder,
           key: 'root-folder',
@@ -1672,7 +1692,7 @@ void main() {
                     dataB64: 'AA==',
                     w: 1,
                     h: 1,
-                    cid: cloudId,
+                    cid: event.payload['cid'] as String,
                   ),
           ),
           isTrue,
@@ -1845,6 +1865,15 @@ void main() {
           )
           .take(3)
           .toList();
+      final browserNotes = groups.deviceIncoming
+          .map((row) => DeviceSyncEvent.fromBody(row.body))
+          .where(
+            (e) =>
+                e?.kind == DeviceSyncKind.cloudEntry &&
+                e?.payload['type'] == 'note',
+          )
+          .take(2)
+          .toList();
       final recycleEvents = groups.deviceIncoming
           .map((row) => DeviceSyncEvent.fromBody(row.body))
           .where(
@@ -1888,6 +1917,26 @@ void main() {
       expect(undo.payload['mime'], 'application/octet-stream');
       expect(undo.payload['thumb'], cloudId);
       stdout.writeln('PASS signed cloud deletions and higher revision restore');
+      final notes = await browserNotes.timeout(const Duration(seconds: 60));
+      final initialNote = notes.first!;
+      final latest = notes.last!;
+      expect(latest.key, initialNote.key);
+      expect(initialNote.payload['rev'], 1);
+      expect(latest.payload['rev'], 2);
+      expect(latest.payload['parents'], [initialNote.payload['cid']]);
+      expect(latest.payload['mime'], 'text/plain; charset=utf-8');
+      final noteCid = latest.payload['cid'] as String;
+      expect(
+        await groups.fetchGroupContent(deviceGid, noteCid, device.nodeId),
+        isTrue,
+      );
+      await until('cloud note fetched', () => storage.hasFile(noteCid));
+      expect(
+        await storage.loadFile(noteCid),
+        orderedEquals(utf8.encode('Новая строка 🌍')),
+      );
+      await File('${target.path}.noteStored').writeAsString('ok');
+      stdout.writeln('PASS native fetched signed browser note revision');
 
       await until(
         'browser certificate published',

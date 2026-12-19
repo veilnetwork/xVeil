@@ -160,7 +160,8 @@ jobs:
   browser:
     name: Browser protocol and packaged WebAssembly
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Manual runs also build fresh native libraries and execute both live stands.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 100 || 45 }}
     defaults:
       run:
         working-directory: browser
@@ -199,6 +200,25 @@ jobs:
       - run: node test/pages.js
         if: github.event_name == 'workflow_dispatch'
       - run: python3 src/package.py
+      - name: Prepare native peers for the browser interoperability tests
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: .
+        run: |
+          flutter pub get
+          bash scripts/prepare_native_tests.sh
+      - name: Exercise browser calls, media and reconnect on a private loopback node
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          ulimit -n 4096
+          sh test/cli.sh "$XVEIL_E2E_VEIL_CLI"
+      - name: Verify native delivery, linked devices, cloud edits and revocation
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          XVEIL_WEB_PAIR: '1'
+          XVEIL_TEST_FILE_LOSS: '1'
+        run: |
+          ulimit -n 4096
+          sh test/cli.sh "$XVEIL_E2E_VEIL_CLI"
 
   build-support:
     name: build support

@@ -72,6 +72,10 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
         if (!updated || updated.modified!==row.ts || updated.name!==cloud.name ||
             updated.parent!==cloud.parent || updated.source!==cloud.source ||
             updated.cid!==cloud.cid || updated.revision!==cloud.revision) return;
+      } else if (cloud.note) {
+        const heads=checked.cloud.filter(r=>r.id===cloud.id && r.type==="note");
+        if (heads.length!==1 || heads[0].cid!==file.id || heads[0].revision!==cloud.rev ||
+            heads[0].source!==local) return;
       } else if (file) {
         if (!checked.cloud.some(r=>r.id===cloud.id && r.cid===file.id && r.source===local)) return;
       } else {
@@ -98,6 +102,13 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
     for (const r of current.trash??[]) sizes.set(r.cid,r.size);
     sizes.set(item.cid,item.size);
     return [...sizes.values()].reduce((a,b)=>a+b,0)<=64*1024*1024;
+  }
+  function noteHeads(id) {
+    if (!authorized() || policy.deferredCloud) return [];
+    return policy.cloud.filter(r=>r.type==="note" && r.id===id);
+  }
+  function noteVersions(heads) {
+    return JSON.stringify(heads.map(r=>[r.cid,r.revision,r.modified,r.name,r.parent,r.source]));
   }
   function trashed(replace) {
     if (!authorized()) return;
@@ -130,6 +141,12 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
     cloud: () => policy?.cloud ?? [],
     localFile,
     trashFile,
+    note(id) {
+      const heads=noteHeads(id);
+      if (!heads.length || heads.length>32 || heads.some(r=>!r.source || r.size<1 || r.size>1048576) ||
+          heads.reduce((sum,r)=>sum+r.size,0)>2097152) return;
+      return {heads,version:noteVersions(heads)};
+    },
     trash:()=>authorized() ? (current.trash??[]).map(r=>({...r,type:"trash",restorable:canRestore(r),deferred:policy.deferredCloud})) : [],
     purge(replace) {
       const item=trashed(replace);
@@ -177,13 +194,33 @@ export function deviceHistory(pin, local, identity, active, saved = {}) {
         delete current.slots[cid];
       }
     },
-    publish({parent=null,name,bytes,replace,operation},pk,sign) {
+    publish({parent=null,name,bytes,replace,operation,version},pk,sign) {
       if (!authorized() || Object.keys(current.outbox ?? {}).length>=64 ||
           typeof name!=="string" || !name.trim() || name.length>180 ||
           (parent!=null && !policy.cloud.some(r=>r.type==="folder" && r.id===parent))) return;
       const seq = current.next ?? 0;
       if (!Number.isSafeInteger(seq) || seq<0 || seq>=2147483647) return;
       const ts=Date.now();
+      if (operation==="note") {
+        if (!bytes?.length || bytes.length>1048576 || policy.deferredCloud) return;
+        const heads=replace ? noteHeads(replace.id) : [];
+        const old=heads[0];
+        if (replace!=null && (!old || noteVersions(heads)!==version || heads.length>32 ||
+            heads.some(r=>r.modified>=ts) || old.parent!==parent)) return;
+        const id=old?.id ?? crypto.randomUUID();
+        const file=manifest(name,bytes,id,ts);
+        if (!validate(file) || !fits({cid:file.id,size:bytes.length}) ||
+            (heads.length===1 && file.id===old.cid)) return;
+        const rev=(old?.revision??0)+1;
+        const parents=heads.map(r=>r.cid).filter(cid=>cid!==file.id).sort();
+        const p={type:"note",name,cid:file.id,size:file.size,created:old?.created??ts,
+          rev,mime:"text/plain; charset=utf-8",...(parent?{folder:parent}:{}),
+          ...(parents.length?{parents}:{})};
+        const body=JSON.stringify({v:1,k:"cloudEntry",id,ts,p});
+        const row={gid,author:identity,seq,prev:"",body,pv:policy.pv,ts,
+          att:{k:"cloud",d:"AA==",w:1,h:1,cid:file.id}};
+        return enqueue(row,pk,sign,file,{id,note:true,rev});
+      }
       if (!bytes && replace?.type==="file") {
         const old=policy.cloud.find(r=>r.type==="file" && r.id===replace.id);
         if (!old || old.modified>=ts || !["rename","move"].includes(operation) ||

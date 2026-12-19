@@ -107,6 +107,8 @@ class _ConnectionState extends State<Connection> {
   int queuedMirrors = 0;
   String? mirrorDownload;
   bool cloudReady = false, cloudSaving = false;
+  Map<String, dynamic>? cloudDraft;
+  bool loadingNote = false;
   final cloud = <Map<String, dynamic>>[];
   final mirrors = <String, List<dynamic>>{};
   final archived = <Map<String, dynamic>>[];
@@ -544,6 +546,8 @@ class _ConnectionState extends State<Connection> {
     mirrors.clear();
     cloud.clear();
     cloudReady = cloudSaving = false;
+    cloudDraft = null;
+    loadingNote = false;
     queuedMirrors = 0;
     mirrorDownload = null;
     unread.clear();
@@ -630,12 +634,34 @@ class _ConnectionState extends State<Connection> {
           }
           return;
         }
+        if (state.startsWith('cloud-note:')) {
+          if (!signedIn || !linked || !cloudReady || !loadingNote) return;
+          loadingNote = false;
+          if (state == 'cloud-note:failed') {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Не удалось открыть заметку. Проверьте подключение обоих устройств.',
+                ),
+              ),
+            );
+          } else {
+            cloudDraft =
+                jsonDecode(state.substring(11)) as Map<String, dynamic>;
+          }
+          return;
+        }
         if (state.startsWith('cloud-write:')) {
           if (!signedIn || !linked) return;
           if (state == 'cloud-write:ready' || state == 'cloud-write:locked') {
             cloudReady = state == 'cloud-write:ready';
-            if (!cloudReady) cloudSaving = false;
+            if (!cloudReady) {
+              cloudSaving = false;
+              loadingNote = false;
+              cloudDraft = null;
+            }
           } else {
+            if (cloudSaving && state == 'cloud-write:saved') cloudDraft = null;
             cloudSaving = false;
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
@@ -644,6 +670,8 @@ class _ConnectionState extends State<Connection> {
                       ? 'Копия удалена из корзины.'
                       : state == 'cloud-write:saved'
                       ? 'Сохранено в браузере. Оставьте вкладку открытой для синхронизации.'
+                      : cloudDraft != null
+                      ? 'Заметка не сохранена. Скопируйте свой текст и проверьте, нет ли более новой версии.'
                       : 'Не удалось сохранить. Проверьте подключение и актуальность файла или папки.',
                 ),
               ),
@@ -790,6 +818,8 @@ class _ConnectionState extends State<Connection> {
           mirrors.clear();
           cloud.clear();
           cloudReady = cloudSaving = false;
+          cloudDraft = null;
+          loadingNote = false;
           queuedMirrors = 0;
           mirrorDownload = null;
         } else if (state != 'published' && state != 'unconfirmed') {
@@ -1047,11 +1077,35 @@ class _ConnectionState extends State<Connection> {
                         'Браузер повторит отправку автоматически.',
                       ),
                     ),
-                  if (linked && (cloudReady || cloud.isNotEmpty))
+                  if (linked && loadingNote)
+                    const LinearProgressIndicator(
+                      semanticsLabel: 'Открываем заметку',
+                    )
+                  else if (linked && cloudDraft != null)
+                    CloudNoteEditor(
+                      key: ObjectKey(cloudDraft),
+                      draft: cloudDraft!,
+                      saving: cloudSaving,
+                      publish: publishCloud,
+                      close: () => setState(() => cloudDraft = null),
+                    )
+                  else if (linked && (cloudReady || cloud.isNotEmpty))
                     PersonalCloud(
                       key: ValueKey(myId),
                       rows: cloud,
                       saving: cloudSaving,
+                      createNote: cloudReady && !cloudSaving
+                          ? (parent) => setState(
+                              () =>
+                                  cloudDraft = {'parent': parent, 'texts': []},
+                            )
+                          : null,
+                      readNote: cloudReady && !cloudSaving
+                          ? (id) {
+                              setState(() => loadingNote = true);
+                              sendVeil(myId!.toJS, 'readNote'.toJS, id.toJS);
+                            }
+                          : null,
                       upload: cloudReady && !cloudSaving ? upload : null,
                       editEntry: cloudReady && !cloudSaving
                           ? publishCloud
