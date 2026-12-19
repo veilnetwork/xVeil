@@ -5,6 +5,7 @@ import 'dart:js_interop';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:cryptography/dart.dart';
+import 'device_roster.dart';
 
 // ignore: avoid_relative_lib_imports
 import '../../lib/domain/group_message.dart';
@@ -535,6 +536,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
 }
 
 void main() {
+  registerDeviceRoster();
   // A dedicated worker has no window. The package's default browser
   // backend probes window.isSecureContext, even for ChaCha20-Poly1305.
   Cryptography.instance = DartCryptography.defaultInstance;

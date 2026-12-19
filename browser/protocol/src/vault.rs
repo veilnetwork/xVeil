@@ -897,3 +897,42 @@ fn device_group_pin_survives_login_and_old_grants_stay_unpinned() {
     assert_eq!(before.id(), opened.id());
     assert!(before.device_group_pin().is_none());
 }
+
+// Device-group ownership is a separate authority from the contact ID.
+// Match the native sovereign verifier, including full public key binding.
+#[wasm_bindgen]
+pub fn verify_device_authority(
+    algorithm: &str,
+    owner: &[u8],
+    public: &[u8],
+    data: &[u8],
+    signature: &[u8],
+) -> bool {
+    use veil_proto::identity_document::{
+        ALGO_ED25519_FALCON512_HYBRID, ALGO_ED25519_FALCON1024_HYBRID,
+    };
+    let algo = match algorithm {
+        "ed25519" => ALGO_ED25519,
+        "ed25519+falcon512" => ALGO_ED25519_FALCON512_HYBRID,
+        "ed25519+falcon1024" => ALGO_ED25519_FALCON1024_HYBRID,
+        _ => return false,
+    };
+    public.len() <= 1825 && signature.len() <= 16384 && data.len() <= 65536
+        && compute_node_id(public).as_slice() == owner
+        && veil_identity::verify::verify_sig_raw(algo, public, data, signature).is_ok()
+}
+
+#[test]
+fn roster_signature_requires_the_complete_sovereign_key() {
+    use crate::hybrid::{FalconLevel, HybridIdentity};
+    let authority = HybridIdentity::generate_level(&[19; 48], FalconLevel::Five12).unwrap();
+    let public = authority.public_key();
+    let owner = compute_node_id(&public);
+    let bytes = b"signed member entry";
+    let signature = authority.sign(bytes, &[7; 48]).unwrap();
+    let algorithm = "ed25519+falcon512";
+    assert!(verify_device_authority(algorithm, &owner, &public, bytes, &signature));
+    assert!(!verify_device_authority(algorithm, &owner, &public, b"changed", &signature));
+    assert!(!verify_device_authority(algorithm, &[1; 32], &public, bytes, &signature));
+    assert!(!verify_device_authority("ed25519", &owner, &public[..32], bytes, &signature[..64]));
+}

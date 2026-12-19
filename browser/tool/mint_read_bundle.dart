@@ -16,6 +16,7 @@ import 'dart:typed_data';
 import 'package:cryptography/dart.dart';
 
 import '../../lib/core/ids.dart';
+import '../../lib/crypto/blake3.dart';
 import '../../lib/domain/group.dart';
 import '../../lib/domain/group_epoch.dart';
 import '../../lib/domain/group_message.dart';
@@ -35,7 +36,8 @@ Future<void> main(List<String> args) async {
   Future<Uint8List> sigOf(List<int> b) async =>
       Uint8List.fromList((await algo.sign(b, keyPair: pair)).bytes);
 
-  final owner = id(1);
+  final devices = extraOp == 'devices';
+  final owner = devices ? NodeId(blake3Hash(pub)) : id(1);
   final gid = id(2);
   // args: [extraOp, readerHex, referenceCid]. The reader defaults to a synthetic id
   // for the older cases; a scoped content request needs the real BLAKE3(pub) identity.
@@ -46,7 +48,16 @@ Future<void> main(List<String> args) async {
   const createdAtMs = 1700000000000;
   final key = Uint8List.fromList(List.generate(32, (i) => i));
 
-  final unsigned = SpaceManifest.space(
+  final unsigned = devices ? SpaceManifest(
+    version: SpaceManifest.sovereignDeviceVersion,
+    kind: SpaceManifest.sovereignDeviceKind,
+    signatureAlgorithm: 'ed25519',
+    name: ' xveil.devices',
+    groupId: gid,
+    owner: owner,
+    genesisPubKey: pub,
+    createdAtMs: createdAtMs,
+  ) : SpaceManifest.space(
     spaceId: gid,
     owner: owner,
     genesisPubKey: pub,
@@ -55,7 +66,7 @@ Future<void> main(List<String> args) async {
     visibility: SpaceVisibility.private,
   );
   final manifest = unsigned.withSignature(await sigOf(unsigned.canonicalBytes()));
-  if (!manifest.isSpace) {
+  if (!devices && !manifest.isSpace) {
     stderr.writeln('manifest not a valid space');
     exit(2);
   }
@@ -135,6 +146,14 @@ Future<void> main(List<String> args) async {
     );
   }
 
+  if (devices) {
+    await push(ControlOp.addMember, target: me, role: GroupRole.member);
+    await push(ControlOp.addMember, target: id(4), role: GroupRole.member);
+    await push(ControlOp.removeMember, target: me);
+    stdout.writeln(jsonEncode({'m': manifest.toJson(),
+      'c': [for (final entry in entries) entry.toJson()]}));
+    return;
+  }
   await push(ControlOp.createChannel, ch: channel);
   await push(ControlOp.addMember, target: me, role: GroupRole.admin);
   final withdrawal = ['removeOther', 'banOther', 'removedViewer'].contains(extraOp);

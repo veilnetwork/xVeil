@@ -1,4 +1,4 @@
-import init, { Pairing, Miner, MonotonicClock, advance_checkpoint, checkpoint_epoch, create_hybrid_profile_for_seed, create_profile_for_seed, pow_target, seal_checkpoint, unlock_profile } from "./protocol/veil.js";
+import init, { verify_device_authority, Pairing, Miner, MonotonicClock, advance_checkpoint, checkpoint_epoch, create_hybrid_profile_for_seed, create_profile_for_seed, pow_target, seal_checkpoint, unlock_profile } from "./protocol/veil.js";
 
 // Creating an identity mines proof-of-work over its master key first, in ONE
 // thread and in bounded chunks: the shipped miner is compiled out for wasm and
@@ -166,6 +166,7 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
         epochState.sealed,
       );
     } catch { return postMessage("delegation"); }
+    const groupPin = profile.device_group_pin();
     profile.free();
     profile = null;
     let epochClock = new MonotonicClock();
@@ -196,6 +197,7 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
     // Keep native group policy independent of Flutter rendering and FFI.
     // On browsers without WasmGC, ordinary encrypted chats still work.
     try {
+      if (groupPin) globalThis.xveilVerifyDeviceAuthority = verify_device_authority;
       const policy = await import("./protocol/space.mjs");
       const app = await policy.compileStreaming(fetch("./protocol/space.wasm"));
       (await app.instantiate({})).invokeMain();
