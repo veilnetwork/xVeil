@@ -349,9 +349,13 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     }
     return local && changed;
   }
-  function canReach(view){
-    return canWriteChannel && view?.targets?.includes(peer) &&
-      view.targets.every(id=>id===peer || signer.available(id));
+  function audienceFor(view,channel){
+    return view?.restrictedTargets?.[channel] ?? view?.targets;
+  }
+  function canReach(view,channel){
+    const targets=audienceFor(view,channel);
+    return canWriteChannel && Array.isArray(targets) && targets.includes(peer) &&
+      targets.every(id=>id===peer || signer.available(id));
   }
   // The UI can select a verified grant, never supply a new one.
   function referenceScope(gid,channelId,channelEpoch) {
@@ -380,6 +384,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
           refWhere.get(a.cid).add(scope);
         }
       }
+      const writable=view?.write?.filter(id=>canReach(view,id));
       return {
         gid:m.gid,name:m.name,desc:m.desc,
         channels:[...(signedChannels(m,c,authorized,recipient,signer,docs)??[]),...(view?.protectedChannels??[])],
@@ -393,7 +398,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
         comment:!!(view?.comment && canReach(view)),
         removePost:!!(signer?.canWrite && view?.removePost && canReach(view)),
         publish:!!(signer?.canWrite && view?.publish && canReach(view)),public:view?.public,
-        write:canReach(view) ? view.write : undefined,
+        write:writable?.length ? writable : undefined,
         missing:canWriteChannel ? view?.targets?.filter(id=>id!==peer && !signer.available(id)) : undefined,
       };
     });
@@ -541,12 +546,13 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     },
     get accepted(){return accepted;},
     appendNote(input){return accepted && notes.append(input);},
-    communityRecipients(input){
+    communityRecipients(input,action){
       let request;
       try {request=JSON.parse(input);} catch {return;}
       const view=previews.get(request?.gid);
-      if (view?.audience && request?.audience===view.audience && canReach(view))
-        return view.targets;
+      const channel=action==="channel" ? request?.channel : undefined;
+      if (view?.audience && request?.audience===view.audience && canReach(view,channel))
+        return audienceFor(view,channel);
     },
     async react(input){
       if(!accepted || !canWriteChannel) return false;
@@ -651,7 +657,7 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       if(request.comment!==undefined){
         if(request.channel!==undefined || request.image!==undefined || !preview?.comment ||
             !preview.posts?.some(p=>p.id===request.comment) || !canReach(preview)) return false;
-      } else if(!preview?.write?.includes(request.channel) || !canReach(preview)) return false;
+      } else if(!preview?.write?.includes(request.channel) || !canReach(preview,request.channel)) return false;
       const read=(own,draft,pc=entry.pc)=>readChannel({...entry,ke:entry.ke[0],own,pc},recipient,authorized,open,signer,draft);
       const {channel,comment,operation,target,revision,body,image,publicComment}=request;
       const signed=await read(entry.own,{audience:request.audience,channel,comment,operation,target,revision,body,image,publicComment});
@@ -673,9 +679,18 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
       const docs={[recipient]:btoa(String.fromCharCode(...doc))};
       // Only the owner distributes policy. Member replies are deltas against
       // the recipient's verified controls, including when both use browsers.
-      const bundle={m:entry.m,c:[],g:own,docs};
+      // Never include restricted history in ordinary deliveries, or
+      // replay an earlier grant to the recipients of a later epoch.
+      const restricted=signed.row.v===3;
+      const expected=preview.restrictedTargets?.[channel];
+      if(restricted!==!!expected || (restricted &&
+          (signed.row.channel!==channel || JSON.stringify(signed.targets)!==JSON.stringify(expected)))) return false;
+      const rows=own.filter(row=>restricted
+        ? row.v===3 && row.channel===channel && row.cepoch===signed.row.cepoch
+        : row.v===2);
+      const bundle={m:entry.m,c:[],g:rows,docs};
       const copies=pc?.filter(row=>row.author===recipient && row.authorPublicKey===localKey);
-      if(copies?.length) bundle.pc=copies;
+      if(!restricted && copies?.length) bundle.pc=copies;
       // Request one native receipt for the verified transfer. Per-slice
       // receipts would compete with messages on the same relay queue.
       const deliveries=signed.targets.map(id=>({id,packets:groupFrames(bundle,id,false,true)

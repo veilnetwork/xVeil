@@ -446,7 +446,7 @@ void main() {
           },
         },
       ],
-      'write': [two],
+      'write': [two, 'private'],
     };
     String? selected;
     String? reaction;
@@ -499,6 +499,7 @@ void main() {
     expect(find.text('для участников'), findsOneWidget);
     expect(find.text('Запросить private.bin'), findsOneWidget);
     expect(find.byTooltip('Реакция'), findsNothing);
-    expect(find.byIcon(Icons.reply), findsNothing);
+    await tap('Ответить в #Секрет');
+    expect(selected, 'private');
   });
 }

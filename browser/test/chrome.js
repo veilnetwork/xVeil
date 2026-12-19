@@ -910,7 +910,7 @@ try {
         null,{timeout:35000});
       const mixed=await publicationSpace();
       const sealed=mixed.channels.find(c=>c.name==="Закрытый раздел");
-      assert.ok(sealed?.protected && !mixed.write.includes(sealed.id));
+      assert.ok(sealed?.protected && mixed.write.includes(sealed.id));
       const attachment=mixed.messages.find(m=>m.channel===sealed.id && m.body==="Только участникам").attachment;
       assert.equal(attachment.channelId,sealed.id);
       assert.ok(attachment.reference && attachment.channelEpoch>0);
@@ -924,6 +924,12 @@ try {
       assert.equal(file.suggestedFilename(),"restricted.bin");
       assert.deepEqual(readFileSync(await file.path()),Buffer.from(Array.from({length:5119},(_,i)=>i%233)));
       console.log("PASS protected attachment with native scoped grant");
+      for(const body of ["Закрытый ответ","Ещё один ответ"]){
+        await send("channel",JSON.stringify({gid:mixed.gid,audience:mixed.audience,channel:sealed.id,body}));
+        await page.waitForFunction(([channel,body])=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+          JSON.parse(e.slice(12)).some(s=>s.messages.some(m=>m.mine && m.protected &&
+            m.channel===channel && m.body===body))),[sealed.id,body],{timeout:16000});
+      }
       console.log("Browser channel administration survived reopening and a native protected message decrypted");
     }else assert.equal((await publicationSpace()).manageChannels,undefined);
     const member=readFileSync(process.env.PAIR_ID+".member","utf8");

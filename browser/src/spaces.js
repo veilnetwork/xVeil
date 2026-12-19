@@ -219,9 +219,12 @@ export function extendChannel(entry,bundle){
   } else if(entry.m.gid!==bundle.mid ||
       bundle.mh!==bytesToHex(sha256(utf8ToBytes(JSON.stringify(entry.m)))).slice(0,32)) return;
   const g=entry.g.slice();
+  // Sequence numbers span private and ordinary channels. The verified
+  // Dart fold checks the signed predecessor separately for each chain.
+  const scoped=entry.c.some(e=>e.channelControl);
   for(const row of bundle.g){
     if(row?.gid!==entry.m.gid || !hash.test(row.author) ||
-       !Number.isSafeInteger(row.seq) || row.seq<0 || row.seq>g.length+(entry.own?.length??0) ||
+       !Number.isSafeInteger(row.seq) || row.seq<0 || (!scoped && row.seq>g.length+(entry.own?.length??0)) ||
        row.seq>=32 || (row.v!==2 && row.v!==3)) return;
     const author=g.filter(r=>r.author===row.author);
     const chain=author.filter(r=>r.apk===row.apk);
@@ -231,8 +234,10 @@ export function extendChannel(entry,bundle){
     } else {
       const highest=Math.max(-1,...author.map(r=>r.seq),
         ...(entry.own??[]).filter(r=>r.author===row.author).map(r=>r.seq));
-      if(row.seq>highest+1 || row.seq<=(chain.at(-1)?.seq??-1)) return;
-      g.push(row);
+      if(!scoped && (row.seq>highest+1 || row.seq<=(chain.at(-1)?.seq??-1))) return;
+      const next=scoped ? chain.find(r=>r.seq>row.seq) : undefined;
+      if(next) g.splice(g.indexOf(next),0,row);
+      else g.push(row);
     }
   }
   return {...entry,g,docs:bundle.docs??entry.docs};

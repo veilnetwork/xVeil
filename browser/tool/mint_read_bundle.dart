@@ -90,6 +90,7 @@ Future<void> main(List<String> args) async {
 
   final commitment = groupEpochKeyCommitment(groupId: gid, epoch: 1, key: key);
   final size = switch (extraOp) {
+    'restrictedSubset' => 3,
     'legacyFullGroup' => 32,
     'expandedGroup' => 33,
     'fullGroup' => 64,
@@ -293,7 +294,7 @@ Future<void> main(List<String> args) async {
   final ownerGrants = <Map<String, dynamic>>[];
   final hidden = <Map<String, dynamic>>[];
   final opened = <String>[];
-  if (extraOp == 'mixed') {
+  if (extraOp == 'mixed' || extraOp == 'restrictedSubset') {
     final cid = id(11);
     final secret = SpaceChannel(
       spaceId: gid, channelId: cid, kind: SpaceChannelKind.text,

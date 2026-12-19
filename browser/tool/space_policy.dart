@@ -312,7 +312,24 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       // Probe.dialog_capacity() live recipient sessions plus this author.
       const memberLimit = 64;
       final fitsAudience = state.members.length >= 2 && state.members.length <= memberLimit;
+      final restrictedTargets = <String,List<String>>{};
+      for (final entry in restricted.entries) {
+        final id = entry.key;
+        final epoch = state.protectedChannels[id]!.channelEpoch;
+        final grant = grants[(id, epoch)]!;
+        final recipients = grant.control.recipients;
+        if (fitsAudience && recipients.length > 1 &&
+            state.lifecycleTransitionHash == null &&
+            acl.allows(sealed.recipient, SpacePermission.publishMessages,
+              channelId: entry.value.channelId, atMs: DateTime.now().millisecondsSinceEpoch)) {
+          restrictedTargets[id] = [
+            for (final target in recipients)
+              if (target != sealed.recipient) target.hex,
+          ];
+        }
+      }
       final writable = {
+        for (final id in restrictedTargets.keys) id: restricted[id]!,
         if (fitsAudience)
           for (final channel in state.channels.values)
             if (channel.kind == SpaceChannelKind.text &&
@@ -397,7 +414,9 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           sequences[writer] = msg.seq + 1;
           (slots[author] ??= <int>{}).add(msg.seq);
           previous[scope] = groupMessageHash(msg);
-          if (mine && !private) ownPrevious[chain] = previous[scope]!;
+          if (mine) {
+            ownPrevious[private ? '$chain/${msg.channelEpoch}' : chain] = previous[scope]!;
+          }
           // A cached historical grant alone never authorizes a preview.
           if (private && channel == null) continue;
           if (channel != null) {
@@ -536,9 +555,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             texts.add({
               'id': msg.ref,
               'channel': channel!.channelId.hex,
-              // The row's membership epoch. A scoped content request must name the
-              // epoch the reference was published under, and the caller cannot guess
-              // it from the channel id alone.
+              // Protected attachments carry the current grant separately.
               if (private) 'protected': true,
               if (!private) 'epoch': msg.membershipEpoch,
               'body': content.body,
@@ -554,7 +571,12 @@ Future<JSString> preview(JSString data, JSFunction open) async {
         }
       }
       for (final seen in slots.values) {
-        if (seen.reduce(max) + 1 != seen.length) return ''.toJS;
+        // A signed restricted channel can consume author slots hidden
+        // from this reader. The per-channel predecessor is still mandatory.
+        if (state.protectedChannels.isEmpty &&
+            seen.reduce(max) + 1 != seen.length) {
+          return ''.toJS;
+        }
       }
       texts.sort((a, b) => (a['ts'] as int).compareTo(b['ts'] as int));
       // Bind drafts to the verified readership. A different epoch can
@@ -679,6 +701,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       if ((writable.isNotEmpty || canComment) && rows.length + own.length < 32) {
         result['comment'] = canComment;
         result['write'] = writable.keys.toList();
+        if (restrictedTargets.isNotEmpty) result['restrictedTargets'] = restrictedTargets;
         result['targets'] = state.members.keys
             .where((id) => id != sealed.recipient.hex)
             .toList();
@@ -742,11 +765,19 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               utf8.encode(text).length > 1024) {
             return ''.toJS;
           }
-          final seq = slots[sealed.recipient.hex]?.length ?? 0;
+          final used = slots[sealed.recipient.hex];
+          final seq = used == null ? 0 : used.reduce(max) + 1;
+          if (seq >= 32) return ''.toJS;
           // The author sequence spans all channels, the hash chain does not.
           final chain = postId == null ? channel!.channelId.hex : 'post:$postId';
-          final prev = ownPrevious[chain] ?? '';
+          final epoch = restrictedTargets.containsKey(chain)
+              ? state.protectedChannels[chain]!.channelEpoch : null;
+          final prev = ownPrevious[epoch == null ? chain : '$chain/$epoch'] ?? '';
           final now = DateTime.now().millisecondsSinceEpoch;
+          if (epoch != null) {
+            if (now < grants[(chain, epoch)]!.issued) return ''.toJS;
+            result['targets'] = restrictedTargets[chain]!;
+          }
           final clear = GroupMessageCleartext(
             body: text, attachment: attachment,
             replyTo: action=='reply'?target:null,
@@ -754,7 +785,18 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             deleteOf: action=='delete'?target:null,
           ).encode();
           try {
-            final encrypted = await encryptGroupPayload(
+            final encrypted = epoch != null ? await encryptSpaceChannelMessagePayload(
+              spaceId: manifest.groupId,
+              channelId: channel!.channelId,
+              channelEpoch: epoch,
+              author: sealed.recipient,
+              seq: seq,
+              prevHash: prev,
+              policyVersion: state.policyVersion,
+              createdAtMs: now,
+              clearText: clear,
+              channelKey: grants[(chain, epoch)]!.key,
+            ) : await encryptGroupPayload(
               groupId: manifest.groupId,
               membershipEpoch: state.epoch,
               author: sealed.recipient,
@@ -773,8 +815,9 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               seq: seq,
               prevHash: prev,
               body: '',
-              version: 2,
-              membershipEpoch: state.epoch,
+              version: epoch == null ? 2 : 3,
+              channelEpoch: epoch,
+              membershipEpoch: epoch == null ? state.epoch : null,
               encryptedPayload: encrypted,
               policyVersion: state.policyVersion,
               createdAtMs: now,

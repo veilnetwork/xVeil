@@ -621,7 +621,7 @@ test("protected channel messages need the current signed grant even across cold 
   for(const entry of [view(),await reopen()]){
     assert.deepEqual(entry.channels.map(c=>c.name),["general","members only 1"]);
     assert.equal(entry.channels[1].protected,true);
-    assert.deepEqual(entry.rights.write,[entry.channels[0].id]);
+    assert.deepEqual(new Set(entry.rights.write),new Set(entry.channels.map(c=>c.id)));
     assert.equal(entry.messages[2].body,"sealed text 1");
   }
   await send({c:[b.c[4]]});
@@ -660,7 +660,7 @@ test("protected channel messages need the current signed grant even across cold 
   assert.equal(last.protected,true);
   assert.equal(await check({reaction:true,kind:"message",target:last.id,
     audience:current.audience,previous:null,emoji:"👍"}),undefined);
-  assert.equal(await check({body:"private",channel:last.channel,audience:current.audience}),undefined);
+  assert.equal(await check({body:"private",channel:last.channel,audience:"stale"}),undefined);
   assert.equal(signed,0);
   const data="D".repeat(480000);
   chat=open({accepted:true,lines:[{data}]});
@@ -668,4 +668,64 @@ test("protected channel messages need the current signed grant even across cold 
   await send({...next,cke:[...initial.cke,...next.cke]});
   assert.equal(receipts.length,ackCount);
   assert.equal(JSON.parse(chat.snapshot()).lines[0].data,data);
+});
+
+test("restricted replies use only granted recipients and never leak into a later ordinary delta",async()=>{
+  const {conversation}=await import("../src/chat.js");
+  const {snapshots}=await import("../src/spaces.js");
+  const b=mint("restrictedSubset"), other="04".repeat(32), events=[];
+  const authorize=(id,k)=>id===b.m.owner && Buffer.from(b.m.gpk,"base64").equals(k);
+  const open=blob=>new Uint8Array(Buffer.from(blob[0]===9?b.open:b.opened[blob[0]-1],"base64"));
+  const key=new Uint8Array(32).fill(44),pk=ed25519.getPublicKey(key);
+  let online=false;
+  const start=(saved)=>conversation(b.m.owner,()=>true,e=>events.push(e),saved,{},b.me,authorize,open,{
+    pk,canWriteChannel:true,document:()=>new Uint8Array([9]),available:()=>online,
+    sign:bytes=>ed25519.sign(bytes,key),
+  });
+  const held={m:b.m,c:b.c.slice(0,-1),g:b.g,ke:[b.ke],own:[],cke:[b.cke[0]]};
+  let chat=start({accepted:true,roots:[held]});
+  await chat.present();
+  const view=()=>JSON.parse(events.findLast(e=>e.startsWith("chat:spaces:")).slice(12))[0];
+  const [ordinary,hidden]=view().channels;
+  assert.deepEqual(view().write,[hidden.id]);
+  const draft=(channel,body)=>JSON.stringify({gid:b.m.gid,audience:view().audience,channel:channel.id,body});
+  const unpack=({id,packets})=>packets.map(bytes=>JSON.parse(new TextDecoder().decode(bytes))).map(snapshots(id)).at(-1);
+  const stale=draft(hidden,"before rotation");
+  assert.equal(unpack((await chat.reply(stale))[0]).g[0].cepoch,1);
+  assert.ok(await chat.applyDelta({m:b.m,c:[b.c.at(-1)],g:[]}));
+  assert.equal(await chat.reply(stale),false);
+  assert.equal(view().messages.some(m=>m.protected),false);
+  const {groupFrames}=await import("../src/spaces.js");
+  for(const packet of groupFrames({m:b.m,c:b.c,g:b.g,ke:[b.ke],cke:[b.cke[1]]},b.me,false,true))
+    await chat.receive(Buffer.from(JSON.stringify(packet)));
+  assert.equal(await chat.reply(stale),false);
+  for(const [index,text] of ["first private","second private"].entries()){
+    const request=draft(hidden,text);
+    assert.deepEqual(chat.communityRecipients(request,"channel"),[b.m.owner]);
+    const delivered=await chat.reply(request);
+    assert.deepEqual(delivered.map(d=>d.id),[b.m.owner]);
+    const delta=unpack(delivered[0]);
+    assert.equal(delta.g.length,index+1);
+    assert.ok(delta.g.every(m=>m.v===3 && m.cepoch===2 && m.channel===hidden.id));
+    assert.equal(delta.g.at(-1).prev.length,index*64);
+    assert.ok(!chat.snapshot().includes(text));
+    chat=start(JSON.parse(chat.snapshot()));
+    await chat.present();
+    assert.equal(view().messages.at(-1).body,text);
+  }
+  online=true;
+  const replies=await chat.reply(draft(ordinary,"for everyone"));
+  assert.equal(replies.length,2);
+  for(const delivery of replies){
+    const delta=unpack(delivery);
+    assert.deepEqual(delta.g.map(m=>[m.v,m.seq]),[[2,3]]);
+    assert.ok(!JSON.stringify(delta).includes(hidden.id));
+  }
+  const receiver=conversation(b.m.owner,()=>true,e=>events.push(e),
+    {accepted:true,roots:[{m:b.m,c:b.c,g:b.g,ke:[b.otherKe],own:[]}]},{},other,authorize,()=>new Uint8Array(Buffer.from(b.open,"base64")),
+    {pk:new Uint8Array(32),member:(id,k,doc)=>id===b.me && Buffer.from(pk).equals(k) && doc[0]===9});
+  await receiver.present();
+  assert.ok(await receiver.applyDelta(unpack(replies.find(d=>d.id===other))));
+  assert.equal(view().messages.at(-1).body,"for everyone");
+  assert.ok(!view().messages.some(m=>m.protected));
 });

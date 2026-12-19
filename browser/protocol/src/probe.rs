@@ -310,6 +310,35 @@ pub(crate) fn content_request_shape_ok(text: &str, identity: &[u8;32]) -> bool {
 
 }
 
+// Rebuild the native v3 envelope to reject mixed scopes and extra fields.
+fn restricted_message(text: &str, value: &serde_json::Value, author: &str) -> Option<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let gid = value["gid"].as_str()?;
+    let channel = value["channel"].as_str()?;
+    let seq = value["seq"].as_u64()?;
+    let prev = value["prev"].as_str()?;
+    let epoch = value["cepoch"].as_u64()?;
+    let enc = &value["enc"];
+    let nonce = enc["nonce"].as_str()?;
+    let ct = enc["ct"].as_str()?;
+    let mac = enc["mac"].as_str()?;
+    let pv = value["pv"].as_u64()?;
+    let ts = value["ts"].as_u64()?;
+    let hash = |s: &str| blake3::Hash::from_hex(s).is_ok_and(|h| h.to_hex().as_str() == s);
+    if epoch == 0 || seq >= 32 || ts == 0 || !hash(gid) || !hash(channel)
+        || (!prev.is_empty() && !hash(prev))
+        || STANDARD.decode(nonce).ok()?.len() != 12
+        || STANDARD.decode(mac).ok()?.len() != 16
+        || STANDARD.decode(ct).ok()?.is_empty()
+    {
+        return None;
+    }
+    let canonical = format!(
+        r#"{{"v":3,"gid":"{gid}","channel":"{channel}","author":"{author}","seq":{seq},"prev":"{prev}","cepoch":{epoch},"enc":{{"v":1,"nonce":"{nonce}","ct":"{ct}","mac":"{mac}"}},"pv":{pv},"ts":{ts}}}"#
+    );
+    (canonical == text).then_some(())
+}
+
 #[wasm_bindgen]
 impl Probe {
     #[wasm_bindgen(constructor)]
@@ -659,7 +688,7 @@ impl Probe {
         Some(self.signer.sign(data).to_bytes().to_vec())
     }
 
-    // Only canonical encrypted GroupMessage v2 data from the worker.
+    // Encrypted GroupMessage v2 or restricted-channel v3 from the worker.
     // The device signer is also used for identity proofs and DHT records.
     pub fn sign_channel_message(&self, data: &[u8], now: u64) -> Option<Vec<u8>> {
         // A 12 KiB inline image is base64 encoded in both the cleartext
@@ -673,6 +702,13 @@ impl Probe {
         let value: serde_json::Value = serde_json::from_str(text).ok()?;
         let gid = value["gid"].as_str()?;
         blake3::Hash::from_hex(gid).ok()?;
+        if value["v"].as_u64()? == 3 {
+            restricted_message(text, &value, author.as_str())?;
+            return Some(self.signer.sign(data).to_bytes().to_vec());
+        }
+        if value["v"].as_u64()? != 2 || value.get("cepoch").is_some() {
+            return None;
+        }
         let (scope, target) = match (value.get("channel"), value.get("post")) {
             (Some(channel), None) => {
                 let id = channel.as_str()?;

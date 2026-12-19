@@ -1695,6 +1695,15 @@ void main() {
           'protected channel message acknowledged',
           () async => !await pendingDelta(privateRow),
         );
+        await until(
+          'native decrypted protected browser replies',
+          () async =>
+              (await groups.messagesOf(replyId, channelId: hidden))
+                  .where((m) => m.author == peer && m.isChannelEncrypted)
+                  .map((m) => m.body)
+                  .join(',') ==
+              'Закрытый ответ,Ещё один ответ',
+        );
       }
       await until(
         'member invitation',

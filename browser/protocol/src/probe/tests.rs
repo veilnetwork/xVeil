@@ -540,3 +540,27 @@ fn cloud_key_sealing_is_bound_to_the_dialog_and_all_verified_devices() {
     assert!(probe.sign_cloud_owner(grant.as_bytes(), NOW).is_none());
     assert!(probe.seal_cloud_key(&address, &data, NOW).is_none());
 }
+
+#[test]
+fn restricted_messages_require_exact_channel_scope() {
+    let author = "ab".repeat(32);
+    let text = format!(
+        r#"{{"v":3,"gid":"{author}","channel":"{author}","author":"{author}","seq":0,"prev":"","cepoch":1,"enc":{{"v":1,"nonce":"AAAAAAAAAAAAAAAA","ct":"AQ==","mac":"AAAAAAAAAAAAAAAAAAAAAA=="}},"pv":0,"ts":1}}"#
+    );
+    let valid = |s: &str| {
+        super::restricted_message(s, &serde_json::from_str(s).unwrap(), &author).is_some()
+    };
+    assert!(valid(&text));
+    for malformed in [
+        text.replace("cepoch", "epoch"),
+        text.replace("\"cepoch\":1", "\"cepoch\":0"),
+        text.replace("\"cepoch\":1", "\"cepoch\":1,\"epoch\":1"),
+        text.replace("\"cepoch\":1", "\"cepoch\":1,\"cepoch\":1"),
+        text.replace("channel", "post"),
+        text.replace("AQ==", ""),
+        text.replace("AAAAAAAAAAAAAAAAAAAAAA==", "AA=="),
+        text.replace("\"ts\":1", "\"ts\":1,\"body\":\"plain\""),
+    ] {
+        assert!(!valid(&malformed));
+    }
+}

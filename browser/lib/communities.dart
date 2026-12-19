@@ -301,7 +301,7 @@ class Communities extends StatelessWidget {
                     'Нужно проверить чаты · ${space['missing'].length}',
                   ),
                   subtitle: const Text(
-                    'Для ответа откройте чаты участников и вернитесь к владельцу.',
+                    'Для отправки всей группе откройте чаты участников и вернитесь к владельцу.',
                   ),
                   children: [
                     const ListTile(

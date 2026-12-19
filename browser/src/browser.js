@@ -430,7 +430,7 @@ async function open(url, pin, session) {
           if (!closed && session.selection===selection) session.notify("chat:failed");
         };
         const community=action==="manageChannel" || action==="groupReaction" || action==="channel" || action==="post";
-        const targets=community ? original?.chat.communityRecipients(body) : [target];
+        const targets=community ? original?.chat.communityRecipients(body,action) : [target];
         if (!targets?.includes(target)) return fail();
         const recipients=targets.map(id=>[id,dialogs.get(id)]);
         if (recipients.some(([id,d])=>!d || !usable(id,d))) return fail();
