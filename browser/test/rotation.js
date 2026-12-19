@@ -8,7 +8,7 @@ import fixture from "./fixture.json" with { type: "json" };
 export function signedEndpoint(host, epoch, created_at = 1700000000 + epoch,
     d = fixture.tags[0][1], nodeSeed = 17) {
   const content = "wss://" + host + ".trycloudflare.com/ws";
-  const seed = new Uint8Array(32).fill(nodeSeed);
+  const seed = nodeSeed instanceof Uint8Array ? nodeSeed : new Uint8Array(32).fill(nodeSeed);
   const author = new Uint8Array(32).fill(epoch);
   const pubkey = bytesToHex(schnorr.getPublicKey(author));
   const signature = ed25519.sign(

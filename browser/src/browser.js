@@ -1024,8 +1024,11 @@ async function connect(name, key, manual, pin = "", session) {
     const stored = required ? workerCache.get(cacheKey) : JSON.parse(sessionStorage.getItem(cacheKey));
     if (Array.isArray(stored)) cache = newest(stored.slice(0, 16), d, required, pin);
   } catch {}
-  if (cache.length && (await open(cache[0].content, pin, session)))
-    return pin ? "verified" : new URL(cache[0].content).host;
+  // After a disconnect, resolve the newest signed address before dialing.
+  // An old tunnel can still accept sockets after its replacement was announced.
+  const tried = session?.reconnecting ? undefined : cache[0]?.content;
+  if (tried && await open(tried, pin, session))
+    return pin ? "verified" : new URL(tried).host;
   if (session?.signal.aborted) return "offline";
   const replies = await Promise.allSettled(relays.map((r) => query(r, d, 4500, session?.signal)));
   const records = newest(
@@ -1039,7 +1042,7 @@ async function connect(name, key, manual, pin = "", session) {
   // The cached endpoint already failed during this attempt. Do not retry
   // the same dead tunnel twice or let it occupy a fallback slot.
   const urls = [...new Set(records.map((e) => e.content))]
-    .filter(url => url !== cache[0]?.content).slice(0, 4);
+    .filter(url => url !== tried).slice(0, 4);
   if (!urls.length) return cache.length ? (pin ? "unverified" : "offline") : "empty";
   try {
     return await Promise.any(
@@ -1104,6 +1107,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
   controller.onHide = () => notify("closed");
   const { signal } = controller;
   let delay = 1000;
+  let reconnecting = false;
   let timer;
   signal.addEventListener("abort", () => clearTimeout(timer), {once:true});
   async function attempt() {
@@ -1112,6 +1116,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
     const disconnected = () => {
       if (signal.aborted || retrying) return;
       retrying = true;
+      reconnecting = true;
       controller.publish = undefined;
       controller.find = undefined;
       controller.send = undefined;
@@ -1120,7 +1125,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       delay = Math.min(delay * 2, 60000);
     };
     const session = {
-      db, credential, groupPin, signal, disconnected, pending: new Set(), active: false,
+      db, credential, groupPin, signal, disconnected, reconnecting, pending: new Set(), active: false,
       notify: state => notify(state, session.selection),
     };
     let result;

@@ -105,23 +105,29 @@ try {
           };
         `;
       }
-      if (path === "/profile-worker.js" && process.env.VEIL_ADVERT) {
-        const advert = JSON.parse(process.env.VEIL_ADVERT);
-        // Only substitute network endpoints. The worker verifies real
-        // Nostr and transport signatures before connecting to the stand.
+      if (path === "/profile-worker.js" && (process.env.VEIL_ROTATION || process.env.VEIL_ADVERT)) {
+        const records = process.env.VEIL_ROTATION ? JSON.parse(process.env.VEIL_ROTATION)
+          : [JSON.parse(process.env.VEIL_ADVERT)];
+        // Only intercept discovery in the login worker. Both addresses
+        // reach the same live peer, so a stale cache would appear to work.
         file = `
           const realSocket = self.WebSocket;
-          const advert = ${JSON.stringify(advert)};
+          const [oldSeed,newSeed] = ${JSON.stringify(records)};
+          let queries = 0;
           self.WebSocket = class extends realSocket {
             constructor(url) {
-              if (url === advert.content) return new realSocket("wss://${host}/ws");
+              if (!newSeed && url === oldSeed.content) return new realSocket("wss://${host}/ws");
+              if (url === oldSeed.content || url === newSeed?.content)
+                return new realSocket("wss://${host}/ws", url===oldSeed.content ? "old" : "new");
               if (url === "wss://${host}/ws") return new realSocket(url);
               if (!url.includes("nos.lol")) throw Error("offline");
               return new class {
                 constructor(){ setTimeout(()=>this.onopen?.(),0); }
                 send(data){
                   const [,id]=JSON.parse(data);
-                  this.onmessage({data:JSON.stringify(["EVENT",id,advert])});
+                  // First return the old record, then both, then only the stale one.
+                  const entries = newSeed && ++queries===2 ? [newSeed,oldSeed] : [oldSeed];
+                  for (const e of entries) this.onmessage({data:JSON.stringify(["EVENT",id,e])});
                   this.onmessage({data:JSON.stringify(["EOSE",id])});
                 }
                 close(){}
@@ -148,10 +154,12 @@ try {
   const identities=[];
   const negative = process.env.VEIL_NEGATIVE_TEST;
   const corrupted = [];
+  const seedAttempts=[];
   let tunnelFault;
   let droppedFrames = 0;
   if (process.env.VEIL_NATIVE_TEST) {
     wss.on("connection", (ws) => {
+      if (ws.protocol) seedAttempts.push(ws.protocol);
       if (tunnelFault) {
         const mode = tunnelFault;
         ws.on("message", data => {
@@ -1573,13 +1581,14 @@ try {
           await client.reload();
           await client.waitForSelector("flutter-view",{state:"attached"});
         }
-        await client.evaluate(([host,pin,password,resume])=>{
+        const discover = resume && client===page && !!process.env.VEIL_ROTATION;
+        await client.evaluate(([host,pin,password,resume,discover])=>{
           globalThis.dialog=[];
-          globalThis.loginVeil("wss://"+host+"/ws",pin,password,s=>{
+          globalThis.loginVeil(discover ? "" : "wss://"+host+"/ws",pin,password,s=>{
             globalThis.dialog.push(s);
             if(!resume && s==="online") globalThis.publishVeil();
           },"testnet","",id=>globalThis.ownIdentity=id);
-        },[host,pin,password,resume]);
+        },[host,pin,password,resume,discover]);
         await waitFor(client,resume?"online":"published");
         assert.equal(await client.evaluate(()=>globalThis.ownIdentity),client===page?id:otherId);
       }
@@ -1664,12 +1673,19 @@ try {
         console.log("Verified browser-owned shared note and viewer collections",resume?"after login":"on creation");
       }
       if (resume && process.env.VEIL_CLI_TEST) {
-        for (const client of [page,other]) await client.evaluate(()=>{globalThis.dialog=[];});
-        for (const socket of wss.clients) socket.terminate();
-        for (const client of [page,other]) {
-          await waitFor(client,"retrying");
-          await waitFor(client,"chat:ready");
-          await history(client,...texts);
+        if (process.env.VEIL_ROTATION) assert.deepEqual(seedAttempts,["old"]);
+        for (let round=0; round<(process.env.VEIL_ROTATION ? 2 : 1); round++) {
+          for (const client of [page,other]) await client.evaluate(()=>{globalThis.dialog=[];});
+          for (const socket of wss.clients) socket.terminate();
+          for (const client of [page,other]) {
+            await waitFor(client,"retrying");
+            await waitFor(client,"chat:ready");
+            await history(client,...texts);
+          }
+        }
+        if (process.env.VEIL_ROTATION) {
+          assert.deepEqual(seedAttempts,["old","new","new"]);
+          console.log("Authenticated worker switched to the newer signed tunnel and rejected stale replay");
         }
       }
       for(const [client,target,text] of [[page,otherId,"Первое"],[other,id,"Второе"]]){
