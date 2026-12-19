@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { valid, label, query } from "../src/discovery.js";
-import { endpoint } from "../src/tunnel.js";
+import { endpoint, nodeVerifier, probe } from "../src/tunnel.js";
 import fixture from "./fixture.json" with { type: "json" };
 import { WebSocketServer } from "ws";
 import { once } from "node:events";
@@ -20,6 +20,17 @@ test("native Veil event, key separation, tamper, expiration", () => {
     ),
   );
   assert.throws(() => label("invalid-"));
+});
+test("a successful WebSocket upgrade cannot pass the pinned seed check", async t => {
+  const server = new WebSocketServer({host:"127.0.0.1", port:0});
+  t.after(() => server.close());
+  await once(server, "listening");
+  server.on("connection", ws => ws.once("message", data => ws.send(data)));
+  const url = "ws://127.0.0.1:" + server.address().port + "/ws";
+  await assert.rejects(nodeVerifier(""), /VEIL_WSS_NODE_ID/);
+  assert.equal(await probe(url), true);
+  const verify = await nodeVerifier("1".repeat(64));
+  assert.equal(await verify(url), false);
 });
 test("extract only Quick Tunnel host", () => {
   assert.equal(

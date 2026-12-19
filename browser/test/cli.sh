@@ -46,7 +46,19 @@ for i in 1 2 3 4 5; do
   grep -q admin.bind "$dir/node.log" && break
 done
 export VEIL_TEST_PIN="$pin"
-if [ "${XVEIL_WEB_PAIR:-0}" = 1 ]; then
+node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { nodeVerifier } from "./src/tunnel.js";
+const local = "ws://127.0.0.1:18088/ws";
+const pin = process.env.VEIL_TEST_PIN;
+const wrong = (pin[0] === "0" ? "1" : "0") + pin.slice(1);
+assert.equal(await (await nodeVerifier(wrong))(local), false);
+assert.equal(await (await nodeVerifier(pin))(local), true);
+console.log("Tunnel verifier rejected the wrong ID and confirmed the local Veil node");
+JS
+if [ "${XVEIL_TEST_TUNNEL:-0}" = 1 ]; then
+  node test/tunnel-live.js --native
+elif [ "${XVEIL_WEB_PAIR:-0}" = 1 ]; then
   export PAIR_PK=$(awk '/^public_key /{gsub(/"/,"",$3);print $3}' "$dir/test.toml")
   export PAIR_NONCE=$(awk '/^nonce /{gsub(/"/,"",$3);print $3}' "$dir/test.toml")
   (cd ..; flutter test --no-pub -r expanded test/native/browser_pair_live_test.dart)

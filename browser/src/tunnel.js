@@ -1,6 +1,6 @@
 // Run under the same service manager as Veil, with Restart=always.
 import { spawn } from "node:child_process";
-import { writeFileSync, renameSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import WebSocket from "ws";
@@ -13,22 +13,53 @@ export function endpoint(line) {
   return match && "wss://" + match[1] + "/ws";
 }
 
-export function probe(url) {
+export async function nodeVerifier(pin) {
+  if (!/^[0-9a-f]{64}$/.test(pin)) throw Error("Invalid VEIL_WSS_NODE_ID");
+  const { initSync, Probe } = await import("../web/protocol/veil.js");
+  initSync({module: readFileSync(new URL("../web/protocol/veil_bg.wasm", import.meta.url))});
+  return url => probe(url, () => new Probe(pin));
+}
+
+export function probe(url, session) {
   return new Promise((resolve) => {
     const ws = new WebSocket(url, {
       handshakeTimeout: 8000,
       maxPayload: 65536,
     });
+    let peer, deadline;
+    function finish(ok) {
+      clearTimeout(deadline);
+      peer?.free();
+      peer = undefined;
+      resolve(ok);
+      if (ws.readyState === WebSocket.OPEN) ws.terminate();
+    }
     ws.on("error", (err) => {
       const status = /^Unexpected server response: (\d{3})$/.exec(err.message);
       console.warn("Tunnel probe failed", err.code || status?.[1] || "upgrade");
-      resolve(false);
+      finish(false);
     });
     ws.once("open", () => {
-      ws.terminate();
-      resolve(true);
+      if (!session) return finish(true);
+      try {
+        peer = session();
+        deadline = setTimeout(() => finish(false), 8000);
+        ws.send(peer.start());
+      } catch {
+        finish(false);
+      }
     });
-    ws.once("close", () => resolve(false));
+    ws.on("message", (chunk, binary) => {
+      if (!binary || !peer) return finish(false);
+      try {
+        const reply = peer.receive(chunk, BigInt(Math.floor(Date.now()/1000)));
+        if (reply.length) ws.send(reply);
+        if (peer.confirmed()) finish(true);
+      } catch {
+        finish(false);
+      }
+    });
+    ws.once("close", () => finish(false));
   });
 }
 
@@ -127,5 +158,9 @@ export function supervise(
   process.once("SIGTERM", stop);
   return stop;
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  supervise(process.env.VEIL_WSS_ENDPOINT_FILE);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const file = process.env.VEIL_WSS_ENDPOINT_FILE;
+  const pin = process.env.VEIL_WSS_NODE_ID;
+  if (file && isAbsolute(file)) rmSync(file, {force:true});
+  supervise(file, {verify: pin === undefined ? probe : await nodeVerifier(pin)});
+}
