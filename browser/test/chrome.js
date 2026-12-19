@@ -2093,6 +2093,19 @@ try {
         await select(page,thirdId);
         await history(page,"Активное","Ещё одно");
         console.log("Lost text delivered once after reconnect with another chat open");
+        // A quiet background chat has no outgoing retries to reopen it.
+        await page.evaluate(()=>{globalThis.dialog=[];});
+        const routeA=[...wss.clients].find(ws=>ws.protocol==="manual-a");
+        assert.ok(routeA);
+        routeA.terminate();
+        await waitFor(page,"route:manual-b.example");
+        await waitFor(page,"chat:ready");
+        await send(other,id,"message","Пока открыт другой чат");
+        await waitFor(page,"unread:"+otherId);
+        await history(other,...texts,"Фоновое","Ответ","После обрыва","Ручной повтор","Пока открыт другой чат");
+        await history(page,"Активное","Ещё одно");
+        assert.ok(!await page.evaluate(()=>globalThis.dialog.some(s=>s.includes("Пока открыт другой чат"))));
+        console.log("Quiet background chat resumed delivery without manual selection after WSS failover");
         await testMedia(page,third,id,thirdId,send,reopen,select);
         await third.evaluate(()=>globalThis.stopVeil());
         await third.close();

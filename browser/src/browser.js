@@ -1,4 +1,5 @@
 import { publicationSession } from "./publication.js";
+import { resumeChats } from "./resume-chats.js";
 import { directRetries } from "./direct-retry.js";
 import { manifest } from "./content.js";
 import { deviceFiles } from "./device-files.js";
@@ -469,7 +470,7 @@ async function open(url, pin, session, progress) {
       });
     }
     function scheduleDirectRetries() {
-      if (closed || retryTimer || !session.retries.size) return;
+      if (closed || retryTimer || (!session.retries.size && !session.resume.size)) return;
       retryTimer=setTimeout(()=>sequence(()=>{
         retryTimer=undefined;
         let refresh;
@@ -498,6 +499,12 @@ async function open(url, pin, session, progress) {
               if (d.chat.retryDelivery(id)) await flush(peer,d);
             },true);
           }
+        }
+        // The probe has one lookup slot. Explicit selection, device sync
+        // and committed outgoing retries take priority over quiet chats.
+        if (!closed && session.resume.size && !lookupTimer && !probe.link_pending()) {
+          const peer=session.resume.next(dialogs.size < probe.dialog_capacity(),targetId,lookupCooldown,pending);
+          if (peer) startLookup(peer,true);
         }
         scheduleDirectRetries();
       }),500);
@@ -661,7 +668,8 @@ async function open(url, pin, session, progress) {
           lookupTimer = undefined;
           backgroundLookup = undefined;
           probe.cancel_lookup();
-          if (!background) session.notify("lookup:timeout");
+          if (background) session.resume.failed(peer);
+          else session.notify("lookup:timeout");
         }), 8000);
       } catch {
         stop();
@@ -697,6 +705,7 @@ async function open(url, pin, session, progress) {
         else progress.unverified = true;
       }
       closed = true;
+      if (active && !session.signal.aborted) session.resume.disconnected(dialogs,probe.dialog_capacity());
       group?.files.close();
       gate.close();
       clearTimeout(linkTimer);
@@ -893,7 +902,11 @@ async function open(url, pin, session, progress) {
                 } catch { return storageFailure(); }
               }
               const chat = dialogs.get(peer)?.chat;
-              if (!chat) probe.forget_contact(peer);
+              if (chat) session.resume.verified(peer);
+              else {
+                probe.forget_contact(peer);
+                if (background) session.resume.failed(peer);
+              }
               if (!background) session.notify("lookup:" + found);
               if (chat) {
                 // Restore signed community and document state before any
@@ -1217,6 +1230,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
   let delay = 1000;
   const publication = publicationSession();
   const retries = directRetries();
+  const resume = resumeChats();
   if (credential) {
     controller.publish = publication.request;
     controller.refreshPublication = publication.rotate;
@@ -1243,7 +1257,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       delay = Math.min(delay * 2, 60000);
     };
     const session = {
-      db, credential, groupPin, signal, disconnected, reconnecting, previousRoute, publication, retries, pending: new Set(), active: false,
+      db, credential, groupPin, signal, disconnected, reconnecting, previousRoute, publication, retries, resume, pending: new Set(), active: false,
       notify: state => notify(state, session.selection),
     };
     let result;
