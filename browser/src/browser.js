@@ -51,7 +51,11 @@ async function open(url, pin, session, progress) {
     let closed = false, active = false;
     const stop = () => finish(false);
     session?.signal.addEventListener("abort", stop, {once: true});
-    let timer = setTimeout(stop, 8000);
+    // A socket may deliver the first packets, then silently stall. Only
+    // attribute that timeout to this route, never to a parallel dial.
+    let received = false;
+    const timeout = () => finish(false, received ? "interrupted" : undefined);
+    let timer = setTimeout(timeout, 8000);
     let publicationTimer, lookupTimer, linkTimer, activationRetry;
     let retriedLookup;
     const linked = session?.credential?.linked();
@@ -63,7 +67,7 @@ async function open(url, pin, session, progress) {
       clearTimeout(linkTimer);
       checkingAgain = true;
       try { ws.send(probe.check_link()); } catch { return stop(); }
-      linkTimer = setTimeout(stop, 8000);
+      linkTimer = setTimeout(timeout, 8000);
     }
     const local = linked && session.groupPin && globalThis.xveilDeviceHistory
       ? probe.enable_device_sync() : undefined;
@@ -681,13 +685,17 @@ async function open(url, pin, session, progress) {
       if (probe.awaiting_ack() || ws.readyState !== WebSocket.OPEN) return stop();
       try {
         ws.send(probe.ping());
-        timer = setTimeout(stop, 12000);
+        timer = setTimeout(timeout, 12000);
       } catch {
         stop();
       }
     }
-    function finish(ok) {
+    function finish(ok, reason) {
       if (closed) return;
+      if (!active && !ok && received) {
+        if (reason==="interrupted") progress.interrupted = true;
+        else progress.unverified = true;
+      }
       closed = true;
       group?.files.close();
       gate.close();
@@ -709,7 +717,7 @@ async function open(url, pin, session, progress) {
       ws.onmessage = ws.onopen = ws.onerror = ws.onclose = null;
       ws.close();
       resolve(ok);
-      if (active && !session.signal.aborted) session.disconnected();
+      if (active && !session.signal.aborted) session.disconnected(reason);
     }
     if (session) {
       if (session.active) return stop();
@@ -723,7 +731,7 @@ async function open(url, pin, session, progress) {
     const buffer = new Uint8Array(65560);
     let used = 0;
     ws.onmessage = ({ data }) => sequence(async () => {
-      progress.received = true;
+      received = true;
       if (
         !(data instanceof ArrayBuffer) ||
         !data.byteLength ||
@@ -1053,9 +1061,10 @@ async function connect(name, key, manual, pin = "", session) {
   pin = pins[0] ?? "";
   // Report the furthest stage reached by any candidate. An upgraded tunnel
   // with no incoming frames says nothing about the identity of the node.
-  const progress = {opened:false, received:false};
+  const progress = {opened:false, interrupted:false, unverified:false};
   const dial = url => open(url, pin, session, progress);
-  const failure = () => progress.received ? "unverified" : progress.opened ? "silent" : "offline";
+  const failure = () => progress.unverified ? "unverified" :
+    progress.interrupted ? "interrupted" : progress.opened ? "silent" : "offline";
   if (manual) {
     let url;
     try {
@@ -1143,7 +1152,7 @@ async function connect(name, key, manual, pin = "", session) {
       // Its first connection may still be propagating. Do not attribute
       // a previous endpoint's invalid response to this socket.
       session.rejected = false;
-      progress.opened = progress.received = false;
+      progress.opened = progress.interrupted = progress.unverified = false;
     }
     try {
       return await Promise.any(urls.map(async url => {
@@ -1234,7 +1243,7 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
       controller.find = undefined;
       controller.send = undefined;
       timer = setTimeout(attempt, delay);
-      const detail = ["empty","relays","offline","silent"].includes(reason) ||
+      const detail = ["empty","relays","offline","silent","interrupted"].includes(reason) ||
         (reason === "unverified" && session.rejected);
       notify(detail ? "retrying:"+reason : "retrying");
       delay = Math.min(delay * 2, 60000);

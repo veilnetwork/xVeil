@@ -276,6 +276,7 @@ try {
   let echoManualReconnect = false;
   let tunnelFault;
   let droppedFrames = 0;
+  let mutedSocket, suppressed=0;
   if (process.env.VEIL_NATIVE_TEST) {
     wss.on("connection", (ws) => {
       if (ws.protocol && ws.protocol !== "recipient") seedAttempts.push(ws.protocol);
@@ -293,7 +294,8 @@ try {
         else if (seedAttempts.length>1) ws.close();
         return;
       }
-      if (tunnelFault) {
+      const partial=tunnelFault==="partial";
+      if (tunnelFault && !partial) {
         const mode = tunnelFault;
         ws.on("message", data => {
           droppedFrames++;
@@ -328,6 +330,7 @@ try {
       let frame = 0;
       let pending = Buffer.alloc(0);
       upstream.on("message", (data) => {
+        if(ws===mutedSocket) { suppressed++; return; }
         pending = Buffer.concat([pending, data]);
         while (pending.length >= 24) {
           const end = 24 + pending.readUInt32BE(12);
@@ -350,6 +353,7 @@ try {
           }
           if (persistent && frame === 8) replies++;
           frame++;
+          if (partial && frame>1) { suppressed++; continue; }
           ws.send(packet.subarray(0, 11));
           ws.send(packet.subarray(11));
         }
@@ -472,8 +476,11 @@ try {
     tunnelFault = "silent";
     assert.equal(await probe(pin), "silent");
     assert.equal(droppedFrames, 2);
+    tunnelFault = "partial";
+    assert.equal(await probe(pin), "interrupted");
+    assert.ok(suppressed>0);
     tunnelFault = undefined;
-    console.log("Distinguished HTTP 530, echo and stalled WSS before retrying the native node");
+    console.log("Distinguished HTTP 530, echo, silent and interrupted WSS before retrying the native node");
   }
   if (negative) {
     assert.equal(await probe("0".repeat(64)), "unverified");
@@ -1922,8 +1929,18 @@ try {
               await page.evaluate(()=>{globalThis.dialog=[];});
               const socket = [...wss.clients].find(ws=>ws.protocol===from);
               assert.ok(socket);
-              socket.terminate();
-              await waitFor(page,"retrying");
+              if(to==="backup"){
+                // Only suppress inbound data after publication. The socket
+                // remains open and the active node still answers keepalives.
+                mutedSocket=socket;
+                suppressed=0;
+                await page.waitForFunction(()=>globalThis.dialog.includes("retrying:interrupted"),null,{timeout:38000});
+                assert.ok(suppressed>0);
+                mutedSocket=undefined;
+              } else {
+                socket.terminate();
+                await waitFor(page,"retrying");
+              }
               await waitFor(page,"published");
               await waitFor(page,"seed:"+(to==="backup" ? backupPin : pin));
               assert.equal(seedAttempts.at(-1),to);
