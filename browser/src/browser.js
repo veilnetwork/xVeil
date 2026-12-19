@@ -10,7 +10,7 @@ import { checkRecipients, linkGate } from "./link-gate.js";
 import { cloudCatalog, library } from "./media.js";
 import { webCalls } from "./web-calls.js";
 import { contactId } from "./invite.js";
-import { commitAll, journal, recentPeers } from "./journal.js";
+import { checkRecipientsAgainstVault, commitAll, journal, recentPeers } from "./journal.js";
 import { conversation } from "./chat.js";
 import { label, newest, query, seedPins, manualRoutes, trustedSeeds } from "./discovery.js";
 
@@ -793,6 +793,14 @@ async function open(url, pin, session, progress) {
           // Transport receipts have no chat ID. Only a peer's t:5 can
           // confirm an individual message or stop its scheduled retries.
           probe.take_delivered();
+          const refreshChecks = probe.take_recipient_checks();
+          if (refreshChecks) {
+            let blocked;
+            try { blocked = await checkRecipientsAgainstVault(session.db,session.credential,refreshChecks); }
+            catch { return storageFailure(); }
+            if (closed) return;
+            for (const peer of blocked) if (dialogs.has(peer)) stale(peer);
+          }
           // Consume invalidations on this frame, before releasing queued
           // operations. A later file transfer must never reopen that chat
           // or remove a replacement verified after the original failure.
@@ -848,6 +856,18 @@ async function open(url, pin, session, progress) {
           }
           if (lookupTimer) {
             let found = probe.take_contact(now());
+            const checks = probe.take_recipient_checks();
+            if (checks) {
+              let blocked;
+              try { blocked = await checkRecipientsAgainstVault(session.db,session.credential,checks); }
+              catch { return storageFailure(); }
+              if (closed) return;
+              if (blocked.size) {
+                probe.cancel_lookup();
+                for (const peer of blocked) session.retries.cancelPeer(peer);
+                found = "changed";
+              }
+            }
             if (found==="activating") {
               // No key was accepted. Repeat the entire lookup once inside
               // its original deadline, without changing any clock.

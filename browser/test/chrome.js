@@ -401,6 +401,47 @@ try {
     state: "attached",
     timeout: 15000,
   });
+  if (!process.env.VEIL_NATIVE_TEST) {
+    await page.evaluate(async () => {
+      const {checkRecipientsAgainstVault} = await import("/journal-test.js");
+      const proto = await import("./protocol/veil.js");
+      await proto.default();
+      const open = () => new Promise((resolve,reject)=>{
+        const req = indexedDB.open("withdrawal-test");
+        req.onupgradeneeded = ()=>req.result.createObjectStore("vault");
+        req.onsuccess = ()=>resolve(req.result);
+        req.onerror = reject;
+      });
+      const pass = "recipient-test";
+      const record = proto.create_profile(pass);
+      const delegate = (bytes,epoch)=>{
+        const profile = proto.unlock_profile(pass, bytes);
+        try { return profile.delegate_at_epoch(1800000000n,epoch); }
+        finally { profile.free(); }
+      };
+      const peer = "aa".repeat(32), other = "bb".repeat(32);
+      const active = "12".repeat(32), withdrawn = "34".repeat(32);
+      const old = peer+":"+active+","+withdrawn+":";
+      const current = peer+":"+active+":"+withdrawn;
+      const first = delegate(record,0n);
+      const db = await open(), tab = await open();
+      const check = checkRecipientsAgainstVault;
+      const [saved, blocked] = await Promise.all([
+        check(db,first,current), check(tab,first,old)
+      ]);
+      if (saved.size || !blocked.has(peer)) throw Error("concurrent withdrawal");
+      db.close(); tab.close(); first.free();
+      const reopened = await open();
+      const rotated = delegate(record,1n), separate = delegate(proto.create_profile(pass),0n);
+      if (!(await check(reopened,rotated,old)).has(peer) ||
+          (await check(reopened,rotated,current)).size ||
+          (await check(reopened,rotated,other+":"+withdrawn+":")).size ||
+          (await check(reopened,separate,old)).size)
+        throw Error("withdrawal scope");
+      reopened.close(); rotated.free(); separate.free();
+    });
+    console.log("Recipient withdrawal survived concurrent tabs, vault reopen and rotation, scoped to one profile and peer");
+  }
   // Two independent connections reading the same checkpoint can only
   // advance the chain once, even if both submit before the first commit.
   const writers = await page.evaluate(async () => {
@@ -1782,6 +1823,16 @@ try {
       const {Probe}=await import("./protocol/veil.js");
       const schedule=globalThis.setTimeout;
       const send=Probe.prototype.send_direct, lookup=Probe.prototype.find_contact;
+      const checks = Probe.prototype.take_recipient_checks;
+      Probe.prototype.take_recipient_checks=function(){
+        const row = checks.call(this);
+        if (row && !globalThis.firstRoster) globalThis.firstRoster = row;
+        if (row && globalThis.replayRoster) {
+          globalThis.replayRoster = false;
+          return globalThis.firstRoster;
+        }
+        return row;
+      };
       globalThis.lookups=0;
       Probe.prototype.find_contact=function(peer){
         globalThis.lookups++;
@@ -1826,6 +1877,17 @@ try {
       return globalThis.lookups;
     });
     assert.equal(lookups,1,"a queued retry reopened the changed contact");
+    // Replay the old verified roster at the WASM / vault boundary. A manual
+    // lookup must stop before requesting the registry for the withdrawn key.
+    assert.equal(await visitorWorker.evaluate(()=>{
+      globalThis.replayRoster = true;
+      return globalThis.firstRoster.split(":")[0];
+    }),target);
+    await visitor.evaluate(t=>{ globalThis.events=[]; globalThis.findVeil(t); },target);
+    await expectEvent(visitor,"lookup:changed");
+    assert.equal(await visitorWorker.evaluate(()=>globalThis.replayRoster),false);
+    assert.ok(!await visitor.evaluate(()=>globalThis.events.includes("chat:ready")));
+    console.log("Sender rejected a replayed pre-revocation roster during manual lookup");
     await visitor.evaluate(()=>globalThis.stopVeil());
     console.log("Browser observed signed native revocation and sender stopped using old recipient list");
     // A cold login must reject a known revoked key locally, even when

@@ -675,9 +675,17 @@ fn only_a_signed_tombstone_for_this_profile_ends_future_logins() {
     });
     resign(&mut doc);
     assert!(!signed_link_revocation(&doc, &node, &revoked, NOW));
+    let response = |d: &IdentityDocument| FindValueResponse::Value(d.encode()).encode();
+    assert!(amended_recipient(&response(&doc), &node, NOW).is_none());
     doc.revoked_devices[0].master_sig = master.sign(&message).to_bytes().to_vec();
     resign(&mut doc);
     assert!(signed_link_revocation(&doc, &node, &revoked, NOW));
+    assert!(amended_recipient(&response(&doc), &[9; 32], NOW).is_none());
+    let check = amended_recipient(&response(&doc), &node, NOW).unwrap();
+    let hex = |id| blake3::Hash::from_bytes(id).to_hex().to_string();
+    assert_eq!(check, format!("{}:{}:{}", hex(node), hex(doc.identity_keys[0].device_id), hex(revoked)));
+    let (_, _, old) = signed_family(1, &[2, 3]);
+    assert!(recipient_check(&old).contains(&format!(",{}:", hex(revoked))));
     assert!(!signed_link_revocation(&doc, &[9; 32], &revoked, NOW));
     assert!(!signed_link_revocation(&doc, &node, &doc.identity_keys[0].device_id, NOW));
     doc.document_sig[0] ^= 1;

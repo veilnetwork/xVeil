@@ -460,6 +460,15 @@ impl Credential {
 
 #[wasm_bindgen]
 impl Credential {
+    /// Opaque per-profile index. No public peer or device IDs in IndexedDB.
+    pub fn retired_slot(&self, peer: &str, device: &str) -> Option<String> {
+        let mut hash = blake3::Hasher::new_keyed(self.device.as_bytes());
+        hash.update(b"xveil/browser/retired-recipient/v1");
+        hash.update(blake3::Hash::from_hex(peer).ok()?.as_bytes());
+        hash.update(blake3::Hash::from_hex(device).ok()?.as_bytes());
+        Some(hash.finalize().to_hex().to_string())
+    }
+
     pub fn seal_peer(&self, id: &str, slot: &str) -> Option<Vec<u8>> {
         let peer = blake3::Hash::from_hex(id).ok()?;
         let mut bytes = vec![0; 24];

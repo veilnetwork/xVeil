@@ -206,3 +206,32 @@ export function recentPeers(db, credential) {
     tx.onabort = () => reject(Error("read"));
   });
 }
+
+// Checks come exclusively from authenticated documents in Probe. Use one
+// transaction so a second tab cannot interleave a stale read with the writes.
+// Presence alone blocks a device. No plain peer IDs or key IDs are stored.
+export function checkRecipientsAgainstVault(db, credential, checks) {
+  const retired = new Set(), active = new Map();
+  for (const row of checks.split(";")) {
+    const [peer, current, withdrawn] = row.split(":");
+    const slot = device => {
+      const key = credential.retired_slot(peer,device);
+      if (!key) throw Error("recipient index");
+      return "withdrawn."+key;
+    };
+    for (const device of withdrawn.split(",").filter(Boolean)) retired.add(slot(device));
+    for (const device of current.split(",").filter(Boolean)) active.set(slot(device),peer);
+  }
+  return new Promise((resolve,reject)=>{
+    const blocked = new Set();
+    const tx = db.transaction("vault",retired.size ? "readwrite" : "readonly");
+    const store = tx.objectStore("vault");
+    tx.onabort = () => reject(Error("recipient index"));
+    tx.oncomplete = () => resolve(blocked);
+    for (const key of retired) store.put(1,key);
+    for (const [key,peer] of active) {
+      const read = store.getKey(key);
+      read.onsuccess = () => { if (read.result !== undefined) blocked.add(peer); };
+    }
+  });
+}

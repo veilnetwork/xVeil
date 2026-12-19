@@ -40,6 +40,30 @@ fn signed_link_revocation(
         && doc.revoked_devices.iter().any(|r| r.device_id == *device)
         && veil_identity::verify::verify_identity_document(doc, now).is_ok()
 }
+// Only called on authenticated identity documents. A document can retain
+// withdrawn keys for history. Those keys must never count as active.
+fn recipient_check(doc: &IdentityDocument) -> String {
+    let hex = |id| blake3::Hash::from_bytes(id).to_hex().to_string();
+    let revoked: Vec<_> = doc.revoked_devices.iter().map(|r| r.device_id).collect();
+    let active = doc.identity_keys.iter()
+        .filter(|k| !revoked.contains(&k.device_id))
+        .map(|k| hex(k.device_id)).collect::<Vec<_>>().join(",");
+    let retired = revoked.into_iter().map(hex).collect::<Vec<_>>().join(",");
+    format!("{}:{active}:{retired}", hex(doc.node_id))
+}
+
+fn amended_recipient(body: &[u8], node: &[u8; 32], now: u64) -> Option<String> {
+    let FindValueResponse::Value(bytes) = FindValueResponse::decode(body).ok()? else {
+        return None;
+    };
+    let doc = IdentityDocument::decode(&bytes).ok()?;
+    if doc.node_id != *node || doc.revoked_devices.is_empty() {
+        return None;
+    }
+    veil_identity::verify::verify_identity_document(&doc, now).ok()?;
+    Some(recipient_check(&doc))
+}
+
 const PROOF: u16 = SessionMsg::IdentityProof as u16;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -276,6 +300,7 @@ pub struct Probe {
     /// and the id is reported so the page can look the contact up again without
     /// asking the person to retype an address.
     amended: Vec<[u8; 32]>,
+    recipient_checks: Vec<String>,
     /// Private-network admission, configured by the person: (network id, owner
     /// algorithm discriminant, owner public key). None means this browser is not
     /// configured for a private network, and a HELLO carrying a certificate is
@@ -394,6 +419,7 @@ impl Probe {
             inbox: Default::default(),
             confirmed_delivery: Vec::new(),
             amended: Vec::new(),
+            recipient_checks: Vec::new(),
             admission: None,
             candidate: Default::default(),
             refresh: Default::default(),
@@ -523,11 +549,19 @@ impl Probe {
         self.candidate = Default::default();
         self.next_query = None;
     }
+    pub fn take_recipient_checks(&mut self) -> String {
+        std::mem::take(&mut self.recipient_checks).join(";")
+    }
+
     pub fn take_contact(&mut self, now: u64) -> Option<String> {
         use crate::contacts::Progress;
         let (node, body) = self.answer.take()?;
+        let first = self.candidate.document.is_none();
         match self.candidate.accept(node, &body, now) {
             Ok(Progress::Query(key)) => {
+                if first && let Some(doc) = &self.candidate.document {
+                    self.recipient_checks.push(recipient_check(doc));
+                }
                 self.next_query = Some((node, key));
                 None
             }
@@ -1268,15 +1302,19 @@ impl Probe {
                 if h.family == FrameFamily::Discovery as u8
                     && h.msg_type == DiscoveryMsg::FindValueResponse as u16
                     && let Some(node) = self.refresh.remove(&h.request_id)
-                    && !self
-                        .verified
-                        .get(&node)
-                        .is_some_and(|c| c.matches_document(&plain, now))
                 {
-                    // Drop it now: an amended document may revoke a device, and
-                    // continuing to use the old keys would keep a withdrawn device
-                    // usable. Then say so, so the page can re-look it up itself.
-                    if self.verified.remove(&node).is_some() {
+                    if let Some(contact) = self.verified.get(&node)
+                        && contact.matches_document(&plain, now)
+                    {
+                        if let Some(doc) = &contact.document {
+                            self.recipient_checks.push(recipient_check(doc));
+                        }
+                    } else if self.verified.remove(&node).is_some() {
+                        // Drop the contact even on malformed updates. Only signed
+                        // withdrawals may affect a future lookup.
+                        if let Some(check) = amended_recipient(&plain, &node, now) {
+                            self.recipient_checks.push(check);
+                        }
                         if self.selected.as_ref() == Some(&node) {
                             self.selected = None;
                         }
