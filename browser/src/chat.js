@@ -478,7 +478,17 @@ export function conversation(peer, send, notify, saved = {}, history, recipient,
     ownsSpace:gid=>accepted && previews.has(gid),
     lastTextId:()=>lines.at(-1)?.i,
     lastRequestId:()=>"request:"+pending,
-    pendingDelivery:id=>pendingRequest(id) || pendingText(id),
+    pendingDelivery:id=>pendingRequest(id) || pendingText(id) ||
+      (accepted && documents.some(d=>d.out===id && !d.pending && !d.revoked && !d.conflict)),
+    async retryDocument(receipt) {
+      const held=accepted && documents.find(d=>d.out===receipt);
+      if (!held) return false;
+      // Use the manual retry path: recheck rights and reconstruct the exact
+      // stored ciphertext, including the delegation used on the first send.
+      const deliveries=await notes.append(JSON.stringify({id:held.id,retry:true}));
+      if (!deliveries || deliveries[0].receipt!==receipt) return false;
+      return deliveries[0].packets;
+    },
     retryDelivery(id) {
       if (!pendingRequest(id)) return this.retryText(id);
       const {i,s}=requestFrame;

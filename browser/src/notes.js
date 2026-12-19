@@ -244,7 +244,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
       documents.push(entry);
       notes.set(view.id,view);
       show();
-      return [{id:peer,packets:wires.map(w=>encoder.encode(JSON.stringify(w)))}];
+      return [{id:peer,receipt:out,packets:wires.map(w=>encoder.encode(JSON.stringify(w)))}];
     }
     const held=documents.find(d=>d.id===request?.id);
     const old=notes.get(request?.id);
@@ -295,7 +295,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     Object.assign(held,patch);
     notes.set(held.id,updated);
     show();
-    return [{id:peer,packets:wires.map(w=>encoder.encode(JSON.stringify(w)))}];
+    return [{id:peer,receipt:out,packets:wires.map(w=>encoder.encode(JSON.stringify(w)))}];
   }
   return {present, receive, append, confirm};
 }

@@ -29,6 +29,26 @@ const fallbackRelays = [
 // Dedicated login workers have no sessionStorage. Revalidate cached events
 // (including the pinned node signature) before every reconnect.
 const workerCache = new Map();
+// This vault holds one profile. Bind the marker to its device key and to a
+// separate AAD domain. Corruption is a storage error, never a fresh grant.
+async function linkRevocation(db, credential, record = false) {
+  const slot = "link-revoked.v1";
+  const id = credential.identity_hex();
+  const marker = record ? credential.seal_peer(id,slot) : undefined;
+  if (record && !marker) throw Error("revocation");
+  const saved = await new Promise((resolve,reject)=>{
+    const tx = db.transaction("vault",record ? "readwrite" : "readonly");
+    const store = tx.objectStore("vault");
+    const req = record ? store.put(marker,slot) : store.get(slot);
+    tx.oncomplete = () => resolve(req.result);
+    tx.onabort = () => reject(Error("revocation"));
+  });
+  if (record) return true;
+  if (saved === undefined) return false;
+  if (!(saved instanceof Uint8Array) || credential.open_peer(saved,slot)!==id)
+    throw Error("revocation");
+  return true;
+}
 let protocol;
 async function open(url, pin, session, progress) {
   protocol ??= import("./protocol/veil.js").then(async (module) => {
@@ -412,9 +432,12 @@ async function open(url, pin, session, progress) {
       dialogs.delete(id);
       probe.forget_contact(id);
     }
-    function stale(id) {
+    function stale(id, reason = "changed") {
+      // A retry must not silently reacquire a recipient the UI has asked
+      // the person to verify again. The committed text stays in history.
+      session.retries.cancelPeer(id);
       removeDialog(id);
-      if (targetId === id) session.notify("lookup:changed");
+      if (targetId === id) session.notify("lookup:"+reason);
     }
     function watch(id,dialog) {
       clearTimeout(dialog.refreshTimer);
@@ -475,7 +498,7 @@ async function open(url, pin, session, progress) {
         retryTimer=undefined;
         let refresh;
         const entry=session.retries.next(({peer,id})=>{
-          if (!id.startsWith("request:") && peer===targetId) refresh=dialogs.get(peer);
+          if (peer===targetId && dialogs.get(peer)?.chat.pendingText(id)) refresh=dialogs.get(peer);
         });
         if (refresh) {
           const start=events.length;
@@ -496,7 +519,12 @@ async function open(url, pin, session, progress) {
           } else if (session.retries.claim(entry)) {
             dispatch(peer,"message",null,async()=>{
               if (!session.retries.current(entry) || dialogs.get(peer)!==d || !probe.select_contact(peer,now())) return;
-              if (d.chat.retryDelivery(id)) await flush(peer,d);
+              if (id.startsWith("doc:") || id.startsWith("doca:")) {
+                const packets=await d.chat.retryDocument(id);
+                if (!packets || closed) return;
+                for (const packet of packets) if (!send(peer,packet)) return stop();
+                await flush(peer,d);
+              } else if (d.chat.retryDelivery(id)) await flush(peer,d);
             },true);
           }
         }
@@ -527,25 +555,10 @@ async function open(url, pin, session, progress) {
           if(closed) return;
           if (!d.chat.active() || !usable(id,d)) continue;
           if (!probe.select_contact(id,now())) {
-            removeDialog(id);
-            if (id === targetId) session.notify("lookup:expired");
+            stale(id,"expired");
             continue;
           }
           if(await d.chat.pump()) await flush(id,d);
-        }
-        // A contact whose published document changed was dropped immediately: an
-        // amendment may revoke a device, and keeping the old keys would leave a
-        // withdrawn device usable. Look it up again here so the person does not
-        // have to retype an address to recover the conversation.
-        let amended = "";
-        try {
-          amended = probe.take_amended();
-        } catch {}
-        for (const id of amended.split(",")) {
-          if (!id || closed) continue;
-          if (id===targetId) {
-            if (!lookupTimer || siblingLookup) find(id);
-          } else removeDialog(id);
         }
         schedulePump();
       }),40);
@@ -758,6 +771,14 @@ async function open(url, pin, session, progress) {
             // Only a failed response to our authenticated lookup rejects a link.
             // A broken stream during a check must reconnect and check again.
             if (linked && probe.link_rejected()) {
+              if (probe.link_revoked()) {
+                // Invalidate every pending operation before yielding to IDB.
+                // Report the permanent denial only after the commit finishes.
+                globalThis.stopVeil();
+                try { await linkRevocation(session.db,session.credential,true); }
+                catch { return session.notify("storage"); }
+                return session.notify("revoked");
+              }
               session.linkRejected = session.rejected = true;
               if (active) {
                 globalThis.stopVeil();
@@ -772,6 +793,15 @@ async function open(url, pin, session, progress) {
           // Transport receipts have no chat ID. Only a peer's t:5 can
           // confirm an individual message or stop its scheduled retries.
           probe.take_delivered();
+          // Consume invalidations on this frame, before releasing queued
+          // operations. A later file transfer must never reopen that chat
+          // or remove a replacement verified after the original failure.
+          if (active) {
+            const amended = probe.take_amended();
+            if (amended) for (const id of amended.split(",")) {
+              if (dialogs.has(id)) stale(id);
+            }
+          }
           if (probe.wants_reconnect()) return finish(false);
           if (output.length) ws.send(output);
           if (linked && probe.confirmed()) {
@@ -780,6 +810,15 @@ async function open(url, pin, session, progress) {
               return;
             }
             if (!probe.link_pending() && (!checked || checkingAgain)) {
+              // A different tab may already have observed a revocation.
+              let revoked;
+              try { revoked = await linkRevocation(session.db,session.credential); }
+              catch { return storageFailure(); }
+              if (closed) return;
+              if (revoked) {
+                globalThis.stopVeil();
+                return session.notify("revoked");
+              }
               checked = true;
               linkUntil = performance.now() + 18000;
               checkingAgain = false;
@@ -1028,6 +1067,10 @@ async function open(url, pin, session, progress) {
                     changes.push(d.history.prepare(d.chat.snapshot()));
                   }
                   await commitAll(session.db,changes);
+                  if (action==="note" && !closed) {
+                    for (const {id,receipt} of deliveries) session.retries.track(id,receipt);
+                    scheduleDirectRetries();
+                  }
                   return releaseFrames(target,false);
                 }
                 if (action==="resendText") {
@@ -1241,6 +1284,16 @@ globalThis.startVeil = (name, key, manual, pin, notify, credential, db, groupPin
   signal.addEventListener("abort", () => clearTimeout(timer), {once:true});
   async function attempt() {
     if (signal.aborted) return;
+    if (credential?.linked()) {
+      let revoked;
+      try { revoked = await linkRevocation(db,credential); }
+      catch {
+        if (!signal.aborted) { globalThis.stopVeil(); notify("storage"); }
+        return;
+      }
+      if (signal.aborted) return;
+      if (revoked) { globalThis.stopVeil(); return notify("revoked"); }
+    }
     let retrying = false;
     const disconnected = reason => {
       if (signal.aborted || retrying) return;

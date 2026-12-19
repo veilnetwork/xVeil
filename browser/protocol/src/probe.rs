@@ -26,6 +26,20 @@ struct Delegation {
 // frame can request a new connection or fail the linked-device check.
 const RECONNECT: u16 = u16::MAX - 1;
 const LINK_REJECTED: u16 = u16::MAX - 2;
+const LINK_REVOKED: u16 = u16::MAX - 3;
+
+// Only a verified master tombstone for this exact linked key survives
+// logout. Missing keys, stale documents and lookup failures are transient.
+fn signed_link_revocation(
+    doc: &IdentityDocument,
+    node: &[u8; 32],
+    device: &[u8; 32],
+    now: u64,
+) -> bool {
+    doc.node_id == *node
+        && doc.revoked_devices.iter().any(|r| r.device_id == *device)
+        && veil_identity::verify::verify_identity_document(doc, now).is_ok()
+}
 const PROOF: u16 = SessionMsg::IdentityProof as u16;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -405,7 +419,10 @@ impl Probe {
         self.step == RECONNECT
     }
     pub fn link_rejected(&self) -> bool {
-        self.step == LINK_REJECTED
+        matches!(self.step, LINK_REJECTED | LINK_REVOKED)
+    }
+    pub fn link_revoked(&self) -> bool {
+        self.step == LINK_REVOKED
     }
     pub fn awaiting_ack(&self) -> bool {
         self.awaiting
@@ -1279,6 +1296,10 @@ impl Probe {
                         return Err(invalid());
                     };
                     let doc = IdentityDocument::decode(&bytes).map_err(|_| invalid())?;
+                    if signed_link_revocation(&doc, &auth.proof.node_id, &auth.proof.device_id, now) {
+                        self.step = LINK_REVOKED;
+                        return Err(invalid());
+                    }
                     if doc.node_id != auth.proof.node_id
                         || doc.issued_at_unix < auth.linked_since.ok_or_else(invalid)?
                     {

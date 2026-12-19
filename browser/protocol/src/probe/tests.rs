@@ -652,3 +652,34 @@ fn admin_channel_key_checks_issuer_and_prefers_live_device_records() {
     );
     assert_eq!(probe.selected, Some(selected));
 }
+
+#[test]
+fn only_a_signed_tombstone_for_this_profile_ends_future_logins() {
+    use veil_proto::identity_document::RevokedDevice;
+    let (_, _, mut doc) = signed_family(1, &[2]);
+    let node = doc.node_id;
+    let revoked = compute_node_id(&SigningKey::from_bytes(&[3; 32]).verifying_key().to_bytes());
+    assert!(!signed_link_revocation(&doc, &node, &revoked, NOW));
+
+    let master = SigningKey::from_bytes(&[1; 32]);
+    let signer = SigningKey::from_bytes(&[2; 32]);
+    let message = RevokedDevice::signing_message(&node, &revoked);
+    let resign = |doc: &mut IdentityDocument| {
+        let mut bytes = DOC_SIG_CONTEXT.to_vec();
+        bytes.extend(doc.canonical_signing_bytes());
+        doc.document_sig = signer.sign(&bytes).to_bytes().to_vec();
+    };
+    doc.revoked_devices.push(RevokedDevice {
+        device_id: revoked,
+        master_sig: signer.sign(&message).to_bytes().to_vec(),
+    });
+    resign(&mut doc);
+    assert!(!signed_link_revocation(&doc, &node, &revoked, NOW));
+    doc.revoked_devices[0].master_sig = master.sign(&message).to_bytes().to_vec();
+    resign(&mut doc);
+    assert!(signed_link_revocation(&doc, &node, &revoked, NOW));
+    assert!(!signed_link_revocation(&doc, &[9; 32], &revoked, NOW));
+    assert!(!signed_link_revocation(&doc, &node, &doc.identity_keys[0].device_id, NOW));
+    doc.document_sig[0] ^= 1;
+    assert!(!signed_link_revocation(&doc, &node, &revoked, NOW));
+}

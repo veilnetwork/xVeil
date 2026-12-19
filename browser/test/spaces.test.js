@@ -196,10 +196,17 @@ test("only an editor can append and retry reuses the saved encrypted delta",asyn
   await restored.present();
   assert.match(events.at(-1),/waiting/);
   assert.equal(await restored.appendNote(draft),false);
+  const receipt="doca:"+JSON.parse(JSON.parse(new TextDecoder().decode(sent[0].packets[0])).b).tid;
+  assert.equal(sent[0].receipt,receipt);
+  assert.ok(restored.pendingDelivery(receipt));
+  assert.equal(await restored.retryDocument(receipt+"x"),false);
+  assert.deepEqual(await restored.retryDocument(receipt),sent[0].packets);
   assert.deepEqual(await restored.appendNote(JSON.stringify({id:gid,retry:true})),sent);
   assert.equal(signatures,1);
   await restored.receive(wire(grant(false,true)));
   assert.equal(events.at(-1),"chat:documents:[]");
+  assert.ok(!restored.pendingDelivery(receipt));
+  assert.equal(await restored.retryDocument(receipt),false);
   assert.equal(await restored.appendNote(JSON.stringify({id:gid,retry:true})),false);
 });
 
@@ -369,6 +376,8 @@ test("owner access change is bound to the local journal and retries use the same
   const invitation=await chat.append(create);
   assert.ok(invitation);
   const packet=JSON.parse(new TextDecoder().decode(invitation[0].packets[0]));
+  assert.ok(packet.fid.startsWith("doc:"));
+  assert.equal(invitation[0].receipt,packet.fid);
   assert.equal(JSON.parse(packet.b).ownerDocument,"CQ==");
   assert.doesNotMatch(packet.b,/local-key|editorDocument/);
   const restored=dialog(structuredClone(docs));

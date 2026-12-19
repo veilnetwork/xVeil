@@ -1407,9 +1407,40 @@ try {
       await edit(calendar,{fields:{...event,end:1}});
       await expectEvent(sibling,"chat:failed");
       await sibling.evaluate(()=>globalThis.events=[]);
+      const calendarWorker=sibling.workers().find(w=>w.url().endsWith("/profile-worker.js"));
+      if (process.env.XVEIL_TEST_FILE_LOSS) await calendarWorker.evaluate(async()=>{
+        const {Probe}=await import("./protocol/veil.js");
+        const send=Probe.prototype.send_direct, read=Probe.prototype.take_direct;
+        const decode=data=>JSON.parse(new TextDecoder().decode(data));
+        let receipt;
+        globalThis.calendarAttempts=0;
+        Probe.prototype.send_direct=function(peer,bytes,now) {
+          const frame=decode(bytes);
+          if(frame.t===28 || frame.t===29 && JSON.parse(frame.b).i===0) {
+            const id=frame.t===28 ? frame.fid : "doca:"+JSON.parse(frame.b).tid;
+            receipt??=id;
+            if(id===receipt) globalThis.calendarAttempts++;
+          }
+          return send.call(this,peer,bytes,now);
+        };
+        Probe.prototype.take_direct=function(now){
+          let data=read.call(this,now);
+          while(data && receipt && globalThis.calendarAttempts===1) {
+            const frame=decode(data);
+            if(frame.t!==5 || frame.i!==receipt) break;
+            globalThis.lostCalendarReceipt=true;
+            data=read.call(this,now);
+          }
+          return data;
+        };
+      });
       await edit(calendar,{fields:event});
       const saved=await collection("calendar",1);
       assert.equal(saved.rows[0].title,event.title);
+      if (process.env.XVEIL_TEST_FILE_LOSS) {
+        assert.ok(await calendarWorker.evaluate(()=>globalThis.lostCalendarReceipt && globalThis.calendarAttempts>=2));
+        console.log("Calendar edit retried with the same transfer ID and confirmed once");
+      }
       await sibling.evaluate(()=>globalThis.events=[]);
       await edit(saved,{id:saved.rows[0].id,delete:true});
       await expectEvent(sibling,"chat:documents:[]");
@@ -1747,15 +1778,40 @@ try {
     // the recipient document before encrypting to a now-revoked device.
     const visitorWorker=visitor.workers().find(w=>w.url().endsWith("/profile-worker.js"));
     assert.ok(visitorWorker);
-    await visitorWorker.evaluate(()=>{
+    await visitorWorker.evaluate(async()=>{
+      const {Probe}=await import("./protocol/veil.js");
       const schedule=globalThis.setTimeout;
-      globalThis.setTimeout=(fn,ms,...args)=>schedule(fn,ms===10000 ? 120000 : ms,...args);
+      const send=Probe.prototype.send_direct, lookup=Probe.prototype.find_contact;
+      globalThis.lookups=0;
+      Probe.prototype.find_contact=function(peer){
+        globalThis.lookups++;
+        return lookup.call(this,peer);
+      };
+      // Queue one committed text with no receipt. Release its pending retry
+      // only after the sender has observed the new recipient document.
+      Probe.prototype.send_direct=function(peer,bytes,now){
+        if (JSON.parse(new TextDecoder().decode(bytes)).b==="Awaiting receipt") {
+          globalThis.droppedAt=performance.now();
+          return [];
+        }
+        return send.call(this,peer,bytes,now);
+      };
+      globalThis.setTimeout=(fn,ms,...args)=>{
+        if (ms===500 && globalThis.droppedAt && !globalThis.heldRetry) {
+          globalThis.heldRetry=()=>fn(...args);
+          return -1;
+        }
+        return schedule(fn,ms===10000 ? 120000 : ms,...args);
+      };
     });
     await visitor.evaluate(t=>{ globalThis.events=[]; globalThis.findVeil(t); },target);
     await expectEvent(visitor,"chat:ready");
+    await visitor.evaluate(t=>globalThis.sendVeil(t,"message","Awaiting receipt"),target);
+    await expectEvent(visitor,"chat:sent:Awaiting receipt");
+    await visitor.evaluate(()=>{globalThis.events=[];});
     writeFileSync(process.env.PAIR_ID+".revoke","ok");
     try {
-      await sibling.waitForFunction(()=>globalThis.events.includes("delegation"),null,{timeout:78000});
+      await sibling.waitForFunction(()=>globalThis.events.includes("revoked"),null,{timeout:78000});
     } catch {throw Error("Revocation: "+await sibling.evaluate(()=>globalThis.events.map(e=>e.split(":")[0])));}
     assert.ok(!await visitor.evaluate(()=>globalThis.events.includes("lookup:changed")));
     await visitor.evaluate(t=>globalThis.sendVeil(t,"message","Blocked before encryption"),target);
@@ -1763,8 +1819,49 @@ try {
     assert.ok(!await visitor.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:sent:"))));
     await visitor.evaluate(t=>globalThis.sendVeil(t,"message","Must not send"),target);
     await expectEvent(visitor,"chat:failed");
+    const lookups=await visitorWorker.evaluate(async()=>{
+      await new Promise(resolve=>setTimeout(resolve,Math.max(0,5500-(performance.now()-globalThis.droppedAt))));
+      globalThis.heldRetry();
+      await new Promise(resolve=>setTimeout(resolve,750));
+      return globalThis.lookups;
+    });
+    assert.equal(lookups,1,"a queued retry reopened the changed contact");
     await visitor.evaluate(()=>globalThis.stopVeil());
     console.log("Browser observed signed native revocation and sender stopped using old recipient list");
+    // A cold login must reject a known revoked key locally, even when
+    // the next chosen route cannot report the revocation.
+    await sibling.reload();
+    await sibling.waitForSelector("flutter-view",{state:"attached"});
+    async function offlineLogin(expected) {
+      await sibling.evaluate(pin=>{
+        globalThis.events=[];
+        globalThis.loginVeil("wss://127.0.0.1:1/ws",pin,"linked-test-password",
+          s=>globalThis.events.push(s),"","");
+      },pin);
+      await sibling.waitForFunction(()=>globalThis.events.length>0,null,{timeout:16000});
+      assert.deepEqual(await sibling.evaluate(()=>globalThis.events),[expected]);
+    }
+    await offlineLogin("revoked");
+    await sibling.evaluate(()=>new Promise((resolve,reject)=>{
+      const req=indexedDB.open("xveil-browser-test-v1",1);
+      req.onerror=()=>reject(req.error);
+      req.onsuccess=()=>{
+        const db=req.result;
+        const tx=db.transaction("vault","readwrite");
+        const store=tx.objectStore("vault");
+        const marker=store.get("link-revoked.v1");
+        marker.onsuccess=()=>{
+          const bytes=marker.result;
+          if (!(bytes instanceof Uint8Array) || bytes.length!==72) return tx.abort();
+          bytes[0]^=1;
+          store.put(bytes,"link-revoked.v1");
+        };
+        tx.oncomplete=()=>{ db.close(); resolve(); };
+        tx.onabort=()=>{ db.close(); reject(Error("revocation marker")); };
+      };
+    }));
+    await offlineLogin("storage");
+    console.log("Cold login rejected the master-revoked browser key before contacting another node");
     await sibling.evaluate(()=>globalThis.stopVeil());
     await page.evaluate(()=>globalThis.stopVeil());
   }

@@ -12,6 +12,10 @@ export function directRetries(clock = () => performance.now()) {
       const now = clock();
       entries.set(id, {peer, id, due:now+(id.startsWith("request:") ? 3000 : delays[0]), expires:now+120000, attempts:0});
     },
+    cancelPeer(peer) {
+      for (const [id, entry] of entries)
+        if (entry.peer === peer) entries.delete(id);
+    },
     reconcile(peer, chat) {
       for (const [id, entry] of entries)
         if (entry.peer === peer && !chat.pendingDelivery(id)) entries.delete(id);

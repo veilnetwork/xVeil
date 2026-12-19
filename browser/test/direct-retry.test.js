@@ -120,3 +120,21 @@ test("lost acceptance is recovered without a second consent prompt", () => {
   assert.equal(restored.retryDelivery(id),false);
   assert.equal(JSON.parse(restored.snapshot()).requestFrame,undefined);
 });
+
+test("a changed device list cancels queued and claimed sends only for that contact", () => {
+  let now = 0;
+  const queue = directRetries(()=>now);
+  queue.track("changed","text");
+  queue.track("changed","request:invite");
+  queue.track("other","still-pending");
+  now = 5000;
+  const claimed = queue.next();
+  assert.equal(claimed.peer,"changed");
+  assert.ok(queue.claim(claimed));
+  queue.cancelPeer("changed");
+  assert.equal(queue.current(claimed),false);
+  assert.equal(queue.has("text"),false);
+  assert.equal(queue.has("request:invite"),false);
+  assert.equal(queue.next().peer,"other");
+  assert.equal(queue.size,1);
+});
