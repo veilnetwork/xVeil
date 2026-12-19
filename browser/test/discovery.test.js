@@ -119,6 +119,41 @@ test("rotated tunnel replaces a verified endpoint, exit clears the lease", async
   assert.ok(!existsSync(file));
 });
 
+test("a late second confirmation cannot publish a reassigned hostname", async t => {
+  const dir = mkdtempSync(tmpdir() + "/veil-raced-lease-");
+  const file = dir + "/wss";
+  const child = Object.assign(new EventEmitter(), {
+    stderr: new PassThrough(),
+    stdout: new PassThrough(),
+    kill() { this.emit("exit"); },
+  });
+  let checks = 0;
+  const pending = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const stop = supervise(file, {
+    start: () => child,
+    initialDelay: 0,
+    verify: async () => {
+      if (++checks === 1) return true;
+      started.resolve();
+      return pending.promise;
+    },
+  });
+  t.after(() => {
+    stop();
+    rmSync(dir, { recursive: true });
+  });
+  const original = "https://sample-host.trycloudflare.com\n";
+  child.stderr.write(original);
+  await started.promise;
+  child.stderr.write("https://new.trycloudflare.com\n" + original);
+  pending.resolve(true);
+  // Drain the pending check before the next timer can start.
+  await new Promise(resolve => process.nextTick(resolve));
+  assert.equal(checks, 2);
+  assert.ok(!existsSync(file));
+});
+
 test("login discovery requires a node signature bound to this network, time and URL",async()=>{
   const {ed25519}=await import("@noble/curves/ed25519.js");
   const {schnorr}=await import("@noble/curves/secp256k1.js");
@@ -157,8 +192,8 @@ test("a fresh tunnel can outlast ten DNS failures, then loses its lease on a thr
     start: () => child,
     verify: async () => {
       observed.push(existsSync(file));
-      if (observed.length === 12) throw new Error("resolver");
-      return observed.length === 11;
+      if (observed.length === 13) throw new Error("resolver");
+      return observed.length === 11 || observed.length === 12;
     },
     interval: 5,
     initialDelay: 0,
@@ -169,11 +204,11 @@ test("a fresh tunnel can outlast ten DNS failures, then loses its lease on a thr
   });
   child.stderr.write("https://sample-host.trycloudflare.com\n");
   assert.equal(await exited, "SIGTERM");
-  assert.deepEqual(observed, [...Array(11).fill(false), true, ...Array(9).fill(false)]);
+  assert.deepEqual(observed, [...Array(12).fill(false), true, ...Array(9).fill(false)]);
   assert.ok(!existsSync(file));
 });
 
-test("failed DNS checks withdraw a previously reachable tunnel and stop its child", async (t) => {
+test("isolated successes never publish a new or withdrawn tunnel", async (t) => {
   const dir = mkdtempSync(tmpdir() + "/veil-failed-lease-");
   const file = dir + "/wss";
   const child = Object.assign(new EventEmitter(), {
@@ -184,15 +219,14 @@ test("failed DNS checks withdraw a previously reachable tunnel and stop its chil
     },
   });
   let attempts = 0;
-  let withdrawal;
+  const leases = [];
   const exited = new Promise((resolve) => child.once("exit",resolve));
   const stop = supervise(file, {
     start: () => child,
     verify: async () => {
       attempts++;
-      if (attempts === 2) withdrawal = existsSync(file);
-      if (attempts === 3) withdrawal &&= !existsSync(file);
-      return attempts === 1;
+      leases.push(existsSync(file));
+      return [1, 3, 4, 6].includes(attempts);
     },
     interval: 8,
     initialDelay: 0,
@@ -203,8 +237,7 @@ test("failed DNS checks withdraw a previously reachable tunnel and stop its chil
   });
   child.stderr.write("https://sample-host.trycloudflare.com\n");
   assert.equal(await exited,"SIGTERM");
-  assert.equal(attempts,11);
-  assert.ok(withdrawal);
+  assert.deepEqual(leases, [...Array(4).fill(false), true, ...Array(10).fill(false)]);
   assert.ok(!existsSync(file));
 });
 

@@ -117,6 +117,8 @@ export function supervise(
   );
   let firstCheck,
     url,
+    generation = 0,
+    published = false,
     stopped = false,
     probing = false,
     reached = false,
@@ -133,16 +135,22 @@ export function supervise(
     if (probing || stopped || firstCheck) return;
     probing = true;
     const target = url;
+    const attempt = generation;
     let ok = false;
     try {
       ok = target && (await verify(target));
+      // One connection can succeed while the next stalls at the edge.
+      // Confirm a new lease on a fresh socket, including after withdrawal.
+      if (ok && !published && !stopped && attempt === generation)
+        ok = await verify(target);
     } catch {
       console.warn("Tunnel verification failed");
     } finally {
       probing = false;
     }
-    if (stopped || target !== url) return;
+    if (stopped || attempt !== generation) return;
     if (!ok) {
+      published = false;
       clear();
       // Initial DNS propagation plus a cached negative answer can consume
       // the entire ordinary retry budget. Never advertise while waiting.
@@ -154,6 +162,7 @@ export function supervise(
     const tmp = file + "." + process.pid;
     writeFileSync(tmp, target, { mode: 0o600, flag: "wx" });
     renameSync(tmp, file);
+    published = true;
   }
   const timer = setInterval(check, interval);
   for (const stream of [child.stderr, child.stdout]) {
@@ -169,6 +178,8 @@ export function supervise(
           console.info("Quick Tunnel assigned, waiting for DNS");
           clear();
           url = next;
+          generation++;
+          published = false;
           reached = false;
           failures = 0;
           clearTimeout(firstCheck);

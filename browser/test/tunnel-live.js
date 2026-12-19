@@ -22,7 +22,7 @@ const wss = new WebSocketServer({
   maxPayload: native ? 65536 : 4096,
 });
 await once(wss, "listening");
-wss.on("connection", (ws) => {
+wss.on("connection", (ws, req) => {
   ws.on("error", () => ws.terminate());
   if (native) {
     // Each attempt admits one test connection with a fresh subprotocol
@@ -32,6 +32,9 @@ wss.on("connection", (ws) => {
       return ws.close();
     }
     ticket = undefined;
+    const origin = req.headers.origin;
+    console.log("Origin received", origin === "http://127.0.0.1:" + site.address().port
+      ? "page origin" : origin === "*" ? "wildcard" : origin ? "other" : "missing");
     const start = Date.now();
     let sent = 0, received = 0;
     const node = new WebSocket("ws://127.0.0.1:18088/ws", {
@@ -174,6 +177,10 @@ try {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Network.enable");
   cdp.on("Network.webSocketHandshakeResponseReceived", ({response}) => {
+    const allow = Object.entries(response.headers).find(([key]) =>
+      key.toLowerCase() === "access-control-allow-origin")?.[1];
+    console.log("Access-Control-Allow-Origin", allow === "*" ? "wildcard" :
+      allow === undefined ? "absent" : "specific");
     const ray = Object.entries(response.headers).find(([key]) => key.toLowerCase() === "cf-ray")?.[1];
     const colo = /-([A-Z]{3})$/.exec(ray)?.[1];
     console.log("WebSocket upgrade", response.status, colo ?? "unknown edge");
