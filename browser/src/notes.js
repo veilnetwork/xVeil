@@ -1,4 +1,4 @@
-import {groupFrames, readNote, snapshots} from "./spaces.js";
+import {groupFrames, readNote, snapshots, withdrawalProof} from "./spaces.js";
 import {sha256} from "@noble/hashes/sha2.js";
 import {bytesToHex} from "@noble/hashes/utils.js";
 
@@ -47,7 +47,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
       const note = notes.get(entry.id);
       if (!entry.pending && note && !note.revoked) visible.push({
         id:entry.id, ...(note.kind ? {kind:note.kind,rows:note.rows} : {text:note.text}),
-        version:version(note),
+        version:version(note), grant:note.grant, editor:note.editor,
         ...(entry.conflict ? {conflict:true} : {
           ...(canWrite && note.editable ? {editable:true} : {}),
           ...(entry.out ? {waiting:true} : {})
@@ -71,6 +71,18 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     let frame = assemble(wire);
     if (!frame || !["invite","snapshot","delta"].includes(frame.kind)) return false;
     let note = await read(frame);
+    if (!note) {
+      // A stale device signature or unreadable ciphertext must not
+      // suppress an independently verifiable withdrawal.
+      const proof = withdrawalProof(frame,recipient);
+      if (proof) {
+        const denied = await read(proof);
+        if (denied?.revoked) {
+          note = denied;
+          frame = proof;
+        }
+      }
+    }
     const cached = documents.find(d=>d.id===frame.root?.did);
     const current = notes.get(cached?.id);
     // Native notes have one sequence per identity. Two devices signing the
@@ -86,7 +98,7 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
       return true;
     }
     let joined = false;
-    if (current && cached.frame && (!note || (!covers(note,current) && !covers(current,note)))) {
+    if (current && cached.frame && !note?.revoked && (!note || (!covers(note,current) && !covers(current,note)))) {
       const union = joinDelta(cached.frame,frame);
       if (union) {
         frame = union;
@@ -105,6 +117,14 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
       // Only a signed extension of the withdrawn grant may replace it.
       if (note.root !== previous.root || note.log.length <= previous.count ||
           note.log[previous.count - 1] !== previous.last) return false;
+    } else if (!old && note.revoked) {
+      // The cached content may no longer open (e.g. an old device is
+      // unavailable). The verified withdrawal must still extend its exact
+      // owner chain. Never erase a later grant or a different root.
+      const prior=previous.frame;
+      if (!prior || JSON.stringify(frame.root)!==JSON.stringify(prior.root) ||
+          frame.controls.length<=prior.controls.length ||
+          !prior.controls.every((c,i)=>JSON.stringify(c)===JSON.stringify(frame.controls[i]))) return false;
     } else {
       if (!old || old.root !== note.root) return false;
       if (covers(old,note)) {
@@ -145,6 +165,9 @@ export function sharedNotes(documents, peer, recipient, authorized, open, write,
     else notes.set(note.id,note);
     show();
     if (!note.revoked) receipt(wire);
+    // A withdrawal of a previously visible document is a change. Do not
+    // mark an unknown, pending or already hidden document as unread.
+    if (note.revoked) return !!previous && !previous.revoked && !previous.pending;
     return !pending || !!old && !previous.pending;
   }
 

@@ -3,6 +3,45 @@ import 'package:flutter/material.dart';
 
 typedef CollectionRowData = Map<String, dynamic>;
 
+// Keep a handle to the exact editor and any nested picker. An access
+// change must never dismiss an unrelated route above the document.
+class DocumentDialogs {
+  final _open = <Route<dynamic>, CollectionRowData>{};
+
+  Future<T?> show<T>({
+    required BuildContext context,
+    required WidgetBuilder builder,
+    CollectionRowData? document,
+  }) async {
+    if (document == null) {
+      return showDialog<T>(context: context, builder: builder);
+    }
+    final route = DialogRoute<T>(context: context, builder: builder);
+    _open[route] = document;
+    try {
+      return await Navigator.of(context, rootNavigator: true).push(route);
+    } finally {
+      _open.remove(route);
+    }
+  }
+
+  void reconcile(Iterable<CollectionRowData> documents) {
+    for (final route in _open.keys.toList().reversed) {
+      final original = _open[route]!;
+      if (documents.any(
+        (d) =>
+            d['id'] == original['id'] &&
+            d['grant'] == original['grant'] &&
+            d['editor'] == true,
+      )) {
+        continue;
+      }
+      _open.remove(route);
+      if (route.isActive) route.navigator!.removeRoute(route);
+    }
+  }
+}
+
 String _date(int ms, bool allDay) {
   final time = DateTime.fromMillisecondsSinceEpoch(ms).toString();
   return time.substring(0, allDay ? 10 : 16);
@@ -12,9 +51,11 @@ class SharedCollection extends StatelessWidget {
   const SharedCollection({
     super.key,
     required this.document,
+    required this.dialogs,
     required this.current,
     required this.send,
   });
+  final DocumentDialogs dialogs;
   final CollectionRowData document;
   final bool Function() current;
   final ValueChanged<CollectionRowData> send;
@@ -30,9 +71,12 @@ class SharedCollection extends StatelessWidget {
         document['conflict'] != true;
     final add = tasks ? 'Добавить задачу' : 'Добавить событие';
     Future<void> open([CollectionRowData? row]) async {
-      final result = await showDialog<CollectionRowData>(
+      final result = await dialogs.show<CollectionRowData>(
+        document: document,
         context: context,
         builder: (_) => _Editor(
+          dialogs: dialogs,
+          document: document,
           task: tasks,
           row: row,
           current: current,
@@ -118,7 +162,11 @@ class SharedCollection extends StatelessWidget {
 }
 
 class _Editor extends StatefulWidget {
+  final DocumentDialogs dialogs;
+  final CollectionRowData document;
   const _Editor({
+    required this.dialogs,
+    required this.document,
     required this.task,
     required this.row,
     required this.current,
@@ -151,20 +199,25 @@ class _EditorState extends State<_Editor> {
     final initial = previous == null
         ? DateTime.now()
         : DateTime.fromMillisecondsSinceEpoch(previous);
-    final day = await showDatePicker(
+    final day = await widget.dialogs.show<DateTime>(
       context: context,
-      initialDate: initial.year < 1970 || initial.year > 9999
-          ? DateTime.now()
-          : initial,
-      firstDate: DateTime(1970),
-      lastDate: DateTime(9999, 12, 31),
+      document: widget.document,
+      builder: (_) => DatePickerDialog(
+        initialDate: initial.year < 1970 || initial.year > 9999
+            ? DateTime.now()
+            : initial,
+        firstDate: DateTime(1970),
+        lastDate: DateTime(9999, 12, 31),
+      ),
     );
     if (day == null || !mounted) return;
     final time = allDay
         ? const TimeOfDay(hour: 0, minute: 0)
-        : await showTimePicker(
+        : await widget.dialogs.show<TimeOfDay>(
             context: context,
-            initialTime: TimeOfDay.fromDateTime(initial),
+            document: widget.document,
+            builder: (_) =>
+                TimePickerDialog(initialTime: TimeOfDay.fromDateTime(initial)),
           );
     if (time == null || !mounted) return;
     final ms = DateTime(

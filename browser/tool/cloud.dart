@@ -17,6 +17,12 @@ Future<JSString> note(JSString input, JSFunction open) async {
     // Do not receipt extensions this client does not understand.
     if (frame.encode() != jsonEncode(data['frame'])) return empty;
     final root = frame.root;
+    final controlsOnly =
+        frame.kind == CloudDocumentFrameKind.snapshot &&
+        frame.operations.isEmpty &&
+        frame.payloads.isEmpty &&
+        frame.envelopes.isEmpty &&
+        frame.controls.isNotEmpty;
     final rich = root.kind == CloudDocumentKind.note;
     final type = rich
         ? cloudRichTextOperationType
@@ -27,7 +33,7 @@ Future<JSString> note(JSString input, JSFunction open) async {
         type == null ||
         root.codec !=
             (rich ? cloudRichTextCodecV1 : cloudCollectionCodec(root.kind)) ||
-        frame.controls.length > 32 ||
+        frame.controls.length > (controlsOnly ? 128 : 32) ||
         frame.operations.length > 32) {
       return empty;
     }
@@ -54,7 +60,7 @@ Future<JSString> note(JSString input, JSFunction open) async {
         result.rejectedControls.isNotEmpty ||
         result.rejectedOperations.isNotEmpty ||
         result.withheldOperations.isNotEmpty ||
-        result.incompleteEpochs.isNotEmpty) {
+        (!controlsOnly && result.incompleteEpochs.isNotEmpty)) {
       return empty;
     }
     final state =
@@ -71,6 +77,19 @@ Future<JSString> note(JSString input, JSFunction open) async {
       'log': [for (final c in result.acceptedControls) c.recordHash],
       'ops': [for (final o in result.acceptedOperations) o.recordHash],
     };
+    if (controlsOnly) {
+      // Closed frontiers cannot be reconstructed without content. The
+      // signed control chain alone may REMOVE access, never grant it,
+      // confirm a delivery or make any operation visible.
+      final last = result.acceptedControls.last;
+      if (state.roleOf(me) != null ||
+          last.op != CloudDocumentControlOp.revoke ||
+          last.target != me ||
+          result.acceptedControls.length != frame.controls.length) {
+        return empty;
+      }
+      return jsonEncode({...info, 'revoked': true}).toJS;
+    }
     final ops = result.acceptedOperations;
     if (ops.length != frame.payloads.length ||
         ops.length != frame.operations.length ||
@@ -150,7 +169,11 @@ Future<JSString> note(JSString input, JSFunction open) async {
       32,
       (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0'),
     ).join();
-    final display = {...info, 'editable': editable};
+    final display = {
+      ...info,
+      'editable': editable,
+      'editor': state.roleOf(me) == CloudDocumentRole.editor,
+    };
     final Uint8List change;
     if (rich) {
       final view = materializeCloudRichText(

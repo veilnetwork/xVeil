@@ -6,6 +6,7 @@ import 'package:xveil_browser/collections.dart';
 void main() {
   final sent = <CollectionRowData>[];
   bool active = true;
+  final dialogs = DocumentDialogs();
   Future<void> open(
     WidgetTester tester, {
     bool edit = true,
@@ -19,7 +20,11 @@ void main() {
           body: ListView(
             children: [
               SharedCollection(
+                dialogs: dialogs,
                 document: {
+                  'id': 'document',
+                  'editor': edit,
+                  'grant': 1,
                   'kind': calendar ? 'calendar' : 'taskList',
                   'editable': edit,
                   'rows': <CollectionRowData>[
@@ -91,4 +96,66 @@ void main() {
     expect(find.textContaining('доступ закрыт'), findsOneWidget);
     expect(sent, isEmpty);
   });
+  testWidgets('withdrawal removes only the editor and its open date picker', (
+    tester,
+  ) async {
+    await open(tester);
+    await tester.tap(find.byTooltip('Изменить'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Добавить срок'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+    dialogs.reconcile([
+      {'id': 'document', 'editor': true, 'grant': 1, 'version': 'next'},
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+    dialogs.reconcile([]);
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsNothing);
+    expect(find.byType(TextFormField), findsNothing);
+    expect(find.text('Задачи'), findsOneWidget);
+    expect(sent, isEmpty);
+  });
+  testWidgets('a replacement grant cannot reuse an open editor', (
+    tester,
+  ) async {
+    await open(tester, calendar: true);
+    await tester.tap(find.text('Добавить событие'));
+    await tester.pumpAndSettle();
+    dialogs.reconcile([
+      {'id': 'document', 'editor': true, 'grant': 3},
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.byType(TextFormField), findsNothing);
+    expect(sent, isEmpty);
+  });
+  testWidgets(
+    'losing editor rights closes the note but keeps an unrelated route',
+    (tester) async {
+      await open(tester);
+      final context = tester.element(find.byType(SharedCollection));
+      final note = dialogs.show<String>(
+        context: context,
+        document: {'id': 'note', 'grant': 1},
+        builder: (_) => const AlertDialog(content: Text('Черновик заметки')),
+      );
+      await tester.pumpAndSettle();
+      final other = showDialog<void>(
+        context: tester.element(find.byType(SharedCollection)),
+        builder: (_) => const AlertDialog(content: Text('Справка')),
+      );
+      await tester.pumpAndSettle();
+      dialogs.reconcile([
+        {'id': 'note', 'grant': 1, 'editor': false},
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.text('Справка'), findsOneWidget);
+      expect(find.text('Черновик заметки', skipOffstage: false), findsNothing);
+      expect(await note, isNull);
+      Navigator.of(tester.element(find.text('Справка'))).pop();
+      await tester.pumpAndSettle();
+      await other;
+    },
+  );
 }

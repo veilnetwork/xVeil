@@ -115,6 +115,7 @@ class _ConnectionState extends State<Connection> {
   final archived = <Map<String, dynamic>>[];
   bool importing = false;
   int conversationGeneration = 0;
+  final documentDialogs = DocumentDialogs();
   final documents = <Map<String, dynamic>>[];
   final spaces = <Map<String, dynamic>>[];
   final lines = <Map<String, dynamic>>[];
@@ -124,6 +125,7 @@ class _ConnectionState extends State<Connection> {
     archived.clear();
     chat = null;
     documents.clear();
+    documentDialogs.reconcile(documents);
     spaces.clear();
     lines.clear();
     failed = false;
@@ -198,7 +200,8 @@ class _ConnectionState extends State<Connection> {
     Map<String, dynamic>? image;
     var picking = false;
     String? error;
-    final answer = await showDialog<String>(
+    final answer = await documentDialogs.show<String>(
+      document: note ? space : null,
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, redraw) => AlertDialog(
@@ -342,7 +345,11 @@ class _ConnectionState extends State<Connection> {
         ),
       ),
     );
-    if (!mounted || selected != peer || chat != 'ready' || answer == null) {
+    if (!mounted ||
+        selected != peer ||
+        chat != 'ready' ||
+        answer == null ||
+        (note && !_collectionCurrent(space))) {
       return;
     }
     sendVeil(
@@ -595,6 +602,7 @@ class _ConnectionState extends State<Connection> {
       selected = RegExp(r'^[a-f0-9]{64}$').hasMatch(next) ? next : null;
       chat = null;
       documents.clear();
+      documentDialogs.reconcile(documents);
       spaces.clear();
       lines.clear();
       searching = true;
@@ -759,6 +767,7 @@ class _ConnectionState extends State<Connection> {
                 (jsonDecode(event.substring(10)) as List)
                     .cast<Map<String, dynamic>>(),
               );
+            documentDialogs.reconcile(documents);
           } else if (event.startsWith('spaces:')) {
             if (chat != 'ready') return;
             spaces
@@ -801,6 +810,7 @@ class _ConnectionState extends State<Connection> {
           if (stale) {
             chat = null;
             documents.clear();
+            documentDialogs.reconcile(documents);
             spaces.clear();
             lines.clear();
           }
@@ -831,6 +841,7 @@ class _ConnectionState extends State<Connection> {
           signedIn = searching = false;
           chat = contactResult = null;
           documents.clear();
+          documentDialogs.reconcile(documents);
           spaces.clear();
           lines.clear();
           pending.clear();
@@ -1351,6 +1362,7 @@ class _ConnectionState extends State<Connection> {
                                 SharedCollection(
                                   key: ValueKey(doc['id']),
                                   document: doc,
+                                  dialogs: documentDialogs,
                                   current: () => _collectionCurrent(doc),
                                   send: (action) {
                                     final peer = selected;

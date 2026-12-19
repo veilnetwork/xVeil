@@ -748,9 +748,11 @@ void main() {
         kind: CloudDocumentFrameKind.snapshot,
         root: noteRoot,
         controls: [noteGrant, revokeNote],
+        // An unavailable payload must not preserve a withdrawn grant.
+        // The linked editor and collections below also test full snapshots.
         operations: [...received.operations, signedExtra],
         envelopes: [initial, shared, closed],
-        payloads: [...received.payloads, extra],
+        payloads: received.payloads,
       );
       await messaging.sendCloudDocumentFrame(
         peer,

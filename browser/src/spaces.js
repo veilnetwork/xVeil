@@ -55,13 +55,30 @@ export function snapshots(recipient,{cloud=false}={}) {
       const sum=sha256.create().update(utf8ToBytes(domain+"\0"+id+"\0")).update(payload).digest();
       if(bytesToHex(sum)!==digest) return;
       const bundle=JSON.parse(decoder.decode(payload));
-      if(cloud) return payload.length<=96000 && bundle?.v===2 && bundle.root?.did===id ? bundle : undefined;
+      if(cloud) {
+        if(bundle?.v!==2 || bundle.root?.did!==id) return;
+        if(payload.length<=96000) return bundle;
+        // Only the owner-signed access chain can be processed above the
+        // content limit. Never display or acknowledge a truncated document.
+        return withdrawalProof(bundle,recipient);
+      }
       if(!Array.isArray(bundle?.c) || !Array.isArray(bundle.g)) return;
       if(bundle.m?.gid===id && !("mid" in bundle) && !("mh" in bundle)) return bundle;
       if(!("m" in bundle) && bundle.mid===id && /^[0-9a-f]{32}$/.test(bundle.mh) &&
           !bundle.c.length && (bundle.g.length || bundle.p?.length)) return bundle;
     } catch { return; }
   };
+}
+
+// A later re-grant cannot rehabilitate an earlier invitation. Keep the
+// prefix ending at the last withdrawal, subject to full signature, chain
+// and held-prefix verification by the worker and document store.
+export function withdrawalProof(frame,recipient){
+  if(frame?.v!==2 || !Array.isArray(frame.controls)) return;
+  const end=frame.controls.findLastIndex(c=>c?.op==="revoke" && c.target===recipient);
+  if(end<0 || end>=128) return;
+  return {v:2,kind:"snapshot",root:frame.root,controls:frame.controls.slice(0,end+1),
+    operations:[],envelopes:[],payloads:[]};
 }
 
 // Only the immutable public profile signed by the direct contact is exposed.
