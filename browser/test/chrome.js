@@ -795,7 +795,8 @@ try {
     await refused({...edit,target:remove.target,revision:1});
     await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
     console.log("Verified edit, tombstone, stale and foreign draft rejection after reopen");
-    const discuss=(comment,body)=>send("channel",JSON.stringify({gid:originals.gid,audience:originals.audience,comment,body}));
+    const publicThread=process.env.XVEIL_TEST_PUBLIC_POSTS==="1";
+    const discuss=(comment,body,publicComment=false)=>send("channel",JSON.stringify({gid:originals.gid,audience:originals.audience,comment,body,publicComment}));
     assert.equal((await publicationSpace()).comment,true);
     await discuss(remove.target,"К удалённому");
     await wait("chat:failed");
@@ -804,10 +805,12 @@ try {
       JSON.parse(e.slice(12)).some(s=>s.name==="Тест №2" && s.posts?.some(p=>p.comments?.some(c=>c.body===body)) &&
         !s.messages.some(m=>m.body===body))),body,{timeout:24000});
     for(const body of ["Первый отзыв","Второй отзыв"]){
-      await discuss(edit.target,body);
+      await discuss(edit.target,body,publicThread);
       await waitDiscussion(body);
     }
     await waitDiscussion("Ответ владельца");
+    assert.equal(await page.evaluate(()=>globalThis.events.some(e=>e.startsWith("chat:spaces:") &&
+      JSON.parse(e.slice(12)).some(s=>s.posts?.some(p=>p.comments?.some(c=>c.body==="Ответ владельца" && c.public))))),publicThread);
     await waitDiscussion("Исправленный ответ");
     await page.waitForFunction(()=>{
       const latest=JSON.parse(globalThis.events.findLast(e=>e.startsWith("chat:spaces:")).slice(12));
@@ -822,11 +825,22 @@ try {
     const discussionRows=async()=> (await publicationSpace()).posts[0].comments;
     const firstComment=(await discussionRows()).find(c=>c.body==="Первый отзыв");
     const secondComment=(await discussionRows()).find(c=>c.body==="Второй отзыв");
+    assert.equal(!!firstComment.public,publicThread);
+    assert.equal(!!secondComment.public,publicThread);
     const respond=(operation,c,body)=>send("channel",JSON.stringify({
-      gid:originals.gid,audience:originals.audience,comment:edit.target,target:c.id,revision:c.revision,operation,body
+      gid:originals.gid,audience:originals.audience,comment:edit.target,target:c.id,revision:c.revision,operation,body,publicComment:operation!=="reply" && publicThread
     }));
     await respond("reply",firstComment,"Ответ из браузера");
     await waitDiscussion("Ответ из браузера");
+    const privateReply=(await discussionRows()).find(c=>c.body==="Ответ из браузера");
+    for(const [operation,c,publish] of [["reply",privateReply,true],["edit",firstComment,!publicThread]]){
+      await send("channel",JSON.stringify({
+        gid:originals.gid,audience:originals.audience,comment:edit.target,target:c.id,revision:c.revision,
+        operation,body:"Недопустимое изменение видимости",publicComment:publish
+      }));
+      await wait("chat:failed");
+      await page.evaluate(()=>{globalThis.events=globalThis.events.filter(e=>e!=="chat:failed");});
+    }
     await respond("edit",firstComment,"Исправленный отзыв");
     await waitDiscussion("Исправленный отзыв");
     await respond("edit",firstComment,"Устаревший отзыв");
@@ -843,6 +857,8 @@ try {
     await memberUpdate();
     const surviving=await discussionRows();
     assert.equal(surviving.length,2);
+    assert.equal(surviving.filter(c=>c.public).length,publicThread?1:0);
+    assert.ok(!surviving.find(c=>c.replyTo)?.public);
     assert.ok(surviving.some(c=>c.replyTo===firstComment.id && c.body==="Ответ из браузера"));
     console.log("Browser comment reply, revision and deletion survived reopening");
     const member=readFileSync(process.env.PAIR_ID+".member","utf8");

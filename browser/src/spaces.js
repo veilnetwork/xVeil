@@ -155,7 +155,7 @@ export function channelAccess(m,c,authorized,viewer,signer,docs) {
 
 // Called only inside the serialized, authenticated dialog queue. Unwrap the
 // epoch in the worker, then discard it. Only ciphertext enters the journal.
-export async function readChannel({m,c,g,ke,own=[],docs={},p,received,r},me,authorized,open,signer,draft) {
+export async function readChannel({m,c,g,ke,own=[],docs={},p,received,r,pc},me,authorized,open,signer,draft) {
   if(!globalThis.xveilRead || !open || !Array.isArray(g)) return;
   try {
     globalThis.xveilVerifyEntry=(pk,msg,sig)=>
@@ -165,10 +165,13 @@ export async function readChannel({m,c,g,ke,own=[],docs={},p,received,r},me,auth
       pk.every((b,i)=>signer.pk[i]===b) && ed25519.verify(sig,msg,pk,{zip215:false});
     globalThis.xveilVerifyMember=memberVerifier(signer,docs,me);
     globalThis.xveilSignReaction=data=>signer.signReaction(data);
+    globalThis.xveilVerifyProjection=(pk,msg,sig)=>pk.length===32 && sig.length===64 &&
+      ed25519.verify(sig,msg,pk,{zip215:false});
+    globalThis.xveilSignPublicComment=data=>signer.signPublicComment(data);
     globalThis.xveilSignPost=data=>signer.signPost(data);
     globalThis.xveilSignRow=data=>signer.sign(data);
     const pk=signer && btoa(String.fromCharCode(...signer.pk));
-    const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,me,own,pk,draft,p,received,r}),blob=>{
+    const result=await globalThis.xveilRead(JSON.stringify({m,c,g,ke,me,own,pk,draft,p,received,r,pc}),blob=>{
       const raw=open(blob);
       if(!raw) throw Error("epoch");
       return raw;
@@ -181,6 +184,8 @@ export async function readChannel({m,c,g,ke,own=[],docs={},p,received,r},me,auth
     delete globalThis.xveilVerifyOwn;
     delete globalThis.xveilSignReaction;
     delete globalThis.xveilSignPost;
+    delete globalThis.xveilVerifyProjection;
+    delete globalThis.xveilSignPublicComment;
     delete globalThis.xveilSignRow;
   }
 }

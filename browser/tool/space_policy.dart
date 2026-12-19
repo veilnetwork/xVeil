@@ -30,6 +30,8 @@ import '../../lib/domain/space_channel.dart';
 import '../../lib/domain/space_moderation.dart';
 // ignore: avoid_relative_lib_imports
 import '../../lib/domain/space_post.dart';
+// ignore: avoid_relative_lib_imports
+import '../../lib/domain/space_public_discussion.dart';
 
 // ignore: avoid_relative_lib_imports
 import '../../lib/core/ids.dart';
@@ -49,6 +51,7 @@ import '../../lib/domain/cloud_collection_crdt.dart';
 part 'cloud.dart';
 part 'cloud_create.dart';
 part 'feed.dart';
+part 'public_comments.dart';
 part 'reactions.dart';
 
 @JS('xveilFold')
@@ -311,6 +314,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               channel.channelId.hex: channel,
       };
       final comments = <String,List<GroupMessage>>{};
+      final moderatedComments = <GroupMessage>[];
       final ownPrevious = <String, String>{};
 
       // Each device owns its hash chains. Native writers allocate the next
@@ -385,6 +389,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
             channelId: msg.channelId,
             atMs: moderationTime,
           )) {
+            if (postId != null) moderatedComments.add(msg);
             continue;
           }
           final clear = await decryptGroupPayload(
@@ -518,11 +523,14 @@ Future<JSString> preview(JSString data, JSFunction open) async {
       }
       final result = <String, dynamic>{'messages': texts, 'audience': audience};
       if (state.members.length > memberLimit) result['tooLarge'] = true;
+      final projections = _publicComments(bundle, manifest, comments, moderatedComments);
       if (bundle['p'] != null) {
         final posts = await _feed(bundle, manifest, entries, state,
             sealed.recipient, key.key, moderationTime);
         for (final post in posts) {
-          post['comments'] = _discussion(comments[post['id']] ?? [],sealed.recipient,bundle['pk']);
+          post['comments'] = _discussion(
+            comments[post['id']] ?? [], sealed.recipient, bundle['pk'], projections,
+          );
         }
         result['posts'] = posts;
       }
@@ -597,12 +605,26 @@ Future<JSString> preview(JSString data, JSFunction open) async {
           final text = (draft['body'] as String).trim();
           final action = draft['operation'] as String?;
           final target = draft['target'] as String?;
+          final publish = draft['publicComment'] == true;
+          if (publish &&
+              (postId == null ||
+                  manifest.visibility != SpaceVisibility.public ||
+                  state.lifecycleTransitionHash != null ||
+                  !(result['posts'] as List).any(
+                    (p) => p['id'] == postId && p['public'] == true,
+                  ))) {
+            return ''.toJS;
+          }
           if (action != null) {
             if (postId == null || target == null || !{'reply','edit','delete'}.contains(action)) {
               return ''.toJS;
             }
             final post = (result['posts'] as List).singleWhere((p)=>p['id']==postId);
             final root = (post['comments'] as List).singleWhere((c)=>c['id']==target);
+            final wasPublic = root['public'] == true;
+            if (action == 'reply' ? publish && !wasPublic : publish != wasPublic) {
+              return ''.toJS;
+            }
             if (action != 'reply' && (root['mine'] != true ||
                 root['revision'] is! int || root['revision'] != draft['revision'])) {
               return ''.toJS;
@@ -682,6 +704,9 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               return ''.toJS;
             }
             result['row'] = signed.toJson();
+            if (publish) {
+              result['projection'] = _signProjection(signed, text, action, target, projections);
+            }
           } finally {
             clear.fillRange(0, clear.length, 0);
           }

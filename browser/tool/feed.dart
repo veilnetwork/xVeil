@@ -190,6 +190,9 @@ Future<List<Map<String, dynamic>>> _feed(
               base64Encode(item.value.authorPubKey) == bundle['pk'])
             'revision': item.value.seq,
           'owner': item.value.author == manifest.owner,
+          if (item.value.visibility == SpacePostVisibility.public &&
+              manifest.visibility == SpaceVisibility.public)
+            'public': true,
           'title': item.value.title,
           'body': item.value.body,
           'edited': item.value.isMutation,
@@ -376,6 +379,7 @@ List<Map<String, dynamic>> _discussion(
   List<GroupMessage> rows,
   NodeId viewer,
   String? pk,
+  List<SpacePublicComment> projections,
 ) {
   rows.sort((a, b) {
     final t = a.createdAtMs.compareTo(b.createdAtMs);
@@ -385,6 +389,15 @@ List<Map<String, dynamic>> _discussion(
     for (final item in projectSpacePostComments(rows))
       {
         'id': item.ref,
+        if (projections.any(
+          (pc) =>
+              pc.postId == item.root.spacePostId &&
+              pc.ref == item.ref &&
+              pc.seq == (item.revision ?? item.root).seq &&
+              base64Encode(pc.authorPubKey) ==
+                  base64Encode((item.revision ?? item.root).authorPubKey),
+        ))
+          'public': true,
         'author': item.author.hex,
         'mine': item.author == viewer,
         if (item.author == viewer &&

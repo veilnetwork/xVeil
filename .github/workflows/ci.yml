@@ -219,6 +219,7 @@ jobs:
         run: |
           ulimit -n 4096
           sh test/cli.sh "$XVEIL_E2E_VEIL_CLI"
+          XVEIL_TEST_PUBLIC_POSTS=1 sh test/cli.sh "$XVEIL_E2E_VEIL_CLI"
 
   build-support:
     name: build support

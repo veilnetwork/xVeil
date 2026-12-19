@@ -794,8 +794,9 @@ void main() {
           final forged = jsonDecode(wire);
           forged['ownerDocument'] = base64Encode(ownerDoc!);
           if (await replication.ingest(from, jsonEncode(forged)) ||
-              firstDocument != null)
+              firstDocument != null) {
             return false;
+          }
         }
         if (!await replication.ingest(from, wire)) return false;
         if (browserOwned == null) {
@@ -1477,7 +1478,7 @@ void main() {
               'Второй отзыв',
             });
       });
-      Future<void> deliverComment() async {
+      Future<void> deliverComment({bool checkTampering = false}) async {
         final b = (await groups.load(replyId))!;
         final row = b.messages
             .where((m) => m.author == id && m.spacePostId == discussionId)
@@ -1486,12 +1487,25 @@ void main() {
           'm': b.manifest.toJson(),
           'c': [],
           'g': [row.toJson()],
+          if (publicPosts)
+            'pc': b.publicComments
+                .where((c) => c.author == id && c.seq == row.seq)
+                .map((c) => c.toJson())
+                .toList(),
         });
+        String? forged;
+        if (publicPosts && checkTampering) {
+          final invalid = jsonDecode(wire);
+          invalid['pc'].single['signature'] = base64Encode(Uint8List(64));
+          forged = jsonEncode(invalid);
+          await messaging.sendGroupSnapshot(peer, replyId.hex, forged);
+        }
         await messaging.sendGroupSnapshot(peer, replyId.hex, wire);
         await until(
           'native comment ${row.seq} acknowledged',
           () async => !await pendingDelta(wire),
         );
+        if (forged != null) expect(await pendingDelta(forged), isTrue);
       }
 
       expect(
@@ -1499,11 +1513,12 @@ void main() {
           replyId,
           discussionId,
           'Ответ владельца',
+          publiclyVisible: publicPosts,
           broadcast: false,
         ),
         isTrue,
       );
-      await deliverComment();
+      await deliverComment(checkTampering: true);
       final ref = (await groups.spacePostCommentsOf(
         replyId,
         discussionId,
@@ -1540,6 +1555,20 @@ void main() {
               (c) => c.body == 'Ответ из браузера' && c.replyTo == root.ref,
             );
       });
+      final copies = (await groups.load(replyId))!.publicComments
+          .where((c) => c.author == peer && c.postId == discussionId)
+          .toList();
+      expect(copies.length, publicPosts ? 4 : 0);
+      if (publicPosts) {
+        expect(
+          copies.map((c) => c.operation.name),
+          orderedEquals(['create', 'create', 'edit', 'delete']),
+        );
+        expect(copies.any((c) => c.body == 'Ответ из браузера'), isFalse);
+        stdout.writeln(
+          'PASS public comment edits and removal, private reply stayed private',
+        );
+      }
       await until(
         'member invitation',
         () async =>

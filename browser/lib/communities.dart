@@ -59,6 +59,7 @@ class CommunityDraft {
       return (post['comments'] as List?)?.any(
             (c) =>
                 c['id'] == target['id'] &&
+                c['public'] == target['public'] &&
                 (original == null || c['revision'] == original!['revision']),
           ) ==
           true;
@@ -215,6 +216,7 @@ class Communities extends StatelessWidget {
                                     item['mine'] == true
                                         ? 'Вы'
                                         : authorLabel(authors, item['author']),
+                                    if (item['public'] == true) 'публично',
                                     if (item['edited'] == true) 'изменено',
                                   ].join(' · '),
                                 ),

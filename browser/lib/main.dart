@@ -311,6 +311,8 @@ class _ConnectionState extends State<Connection> {
       jsonEncode({
         'audience': space['audience'],
         if (discussion != null) 'comment': discussion['id'],
+        if (discussion != null && original['public'] == true)
+          'publicComment': true,
         'gid': space['gid'],
         'operation': 'delete',
         'target': original['id'],
@@ -329,6 +331,7 @@ class _ConnectionState extends State<Connection> {
     Map? discussion,
     Map? replyingTo,
   }) async {
+    bool publicComment = original?['public'] == true;
     String title = original?['title'] ?? '';
     final peer = selected;
     if (peer == null || chat != 'ready') return;
@@ -379,7 +382,26 @@ class _ConnectionState extends State<Connection> {
                     maxLines: 3,
                     overflow: TextOverflow.ellipsis,
                   ),
-                const Text('Комментарий увидят только участники сообщества.'),
+                if (original == null &&
+                    discussion['public'] == true &&
+                    (replyingTo == null || replyingTo['public'] == true))
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Публичный комментарий'),
+                    subtitle: Text(
+                      publicComment
+                          ? 'Текст и ваш ID смогут прочитать даже те, кто не состоит в сообществе.'
+                          : 'Сейчас комментарий увидят только участники.',
+                    ),
+                    value: publicComment,
+                    onChanged: (v) => redraw(() => publicComment = v),
+                  )
+                else
+                  Text(
+                    publicComment
+                        ? 'Комментарий останется публичным.'
+                        : 'Комментарий увидят только участники сообщества.',
+                  ),
                 const SizedBox(height: 12),
               ],
               if (post) ...[
@@ -526,6 +548,7 @@ class _ConnectionState extends State<Connection> {
         } else if (discussion != null) ...{
           'gid': space['gid'],
           'comment': discussion['id'],
+          if (publicComment) 'publicComment': true,
           if (original != null) ...{
             'operation': 'edit',
             'target': original['id'],

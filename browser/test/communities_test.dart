@@ -84,6 +84,19 @@ void main() {
       };
       expect(drafts[5].matches(removed), isFalse);
       expect(drafts[6].matches(removed), isFalse);
+      final changedVisibility = {
+        ...space,
+        'posts': [
+          {
+            ...post,
+            'comments': [
+              {...comment, 'public': true},
+            ],
+          },
+        ],
+      };
+      expect(drafts[5].matches(changedVisibility), isFalse);
+      expect(drafts[6].matches(changedVisibility), isFalse);
     },
   );
   testWidgets(
@@ -163,6 +176,7 @@ void main() {
                             {
                               'author': '0123456789abfedc',
                               'body': 'Комментарий',
+                              'public': true,
                               'id': 'other',
                             },
                             {
@@ -208,7 +222,7 @@ void main() {
     await tester.tap(find.text('Комментарии · 2'));
     await tester.pumpAndSettle();
     expect(find.text('Комментарий'), findsOneWidget);
-    expect(find.text('0123456789abf'), findsOneWidget);
+    expect(find.text('0123456789abf · публично'), findsOneWidget);
     expect(find.text('↪ Комментарий'), findsOneWidget);
     final actions = find.byTooltip('Действия с комментарием');
     await tester.ensureVisible(actions.first);
