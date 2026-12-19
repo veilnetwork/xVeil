@@ -71,10 +71,17 @@ const run = `
   const second = await ask({ password: PASSWORD, login });
   const afterSecond = await readSlot("epoch");
   second.close();
+  const damaged = Uint8Array.from(afterSecond);
+  damaged[30] ^= 1;
+  await write("epoch", damaged);
+  const refused = await ask({ password: PASSWORD, login });
+  const unchanged = await readSlot("epoch");
+  refused.close();
   arguments_db.close();
   return {
     firstAnswer: typeof first.data === "string" ? first.data.slice(0, 24) : (first.error || "object"),
     secondAnswer: typeof second.data === "string" ? second.data.slice(0, 24) : (second.error || "object"),
+    refused: refused.data, unchanged, damaged: Array.from(damaged),
     afterFirst,
     afterSecond,
   };
@@ -91,8 +98,10 @@ try {
   // The second login re-read it rather than starting over. Elapsed may accrue, so the
   // epoch field (first 8 bytes, little endian) must not go backwards.
   assert.ok(Array.isArray(out.afterSecond), "the checkpoint survived the second login");
-  const epochOf = (b) => b.slice(0, 8).reduce((a, v, i) => a + BigInt(v) << BigInt(8 * i), 0n);
+  const epochOf = (b) => b.slice(0, 8).reduce((a, v, i) => a + (BigInt(v) << BigInt(8 * i)), 0n);
   assert.ok(epochOf(out.afterSecond) >= epochOf(out.afterFirst), "the epoch never goes backwards");
+  assert.equal(out.refused, "epoch:refused");
+  assert.deepEqual(out.unchanged, out.damaged);
   console.log("epoch persistence: written on login, re-read on the next one, epoch monotonic");
 } finally {
   await browser.close();

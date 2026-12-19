@@ -11,15 +11,15 @@
 //
 // ignore_for_file: avoid_relative_lib_imports
 import 'dart:convert';
+import 'dart:io';
 
 import '../../lib/domain/group_message.dart';
-import '../../lib/domain/media_object.dart';
 
 void show(String label, MediaObject att) {
   final clear = GroupMessageCleartext(body: 'Второе', attachment: att).encode();
   final back = GroupMessageCleartext.decode(clear);
-  print('$label -> ${utf8.decode(clear)}');
-  print(
+  stdout.writeln('$label -> ${utf8.decode(clear)}');
+  stdout.writeln(
     '  decoded=${back != null}'
     '${back == null ? '' : ' name=${back.attachment?.name} inline=${back.attachment?.inlinePreviewB64}'}',
   );

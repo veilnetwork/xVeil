@@ -355,15 +355,22 @@ try {
   // it stalled this stand past the Dart side's 35 s stage budget and the page was
   // torn down mid-create. The subject here is the wire, not PoW, and
   // unlock_profile accepts an unmined record. Every assertion below is unchanged.
-  const id = await page.evaluate(async (password) => {
+  // An isolated stand may supply an ephemeral mined fixture to exercise a
+  // hybrid master after a real vault reopen at a nonzero mailbox epoch.
+  const hybrid = process.env.XVEIL_TEST_HYBRID
+    ? JSON.parse(readFileSync(process.env.XVEIL_TEST_HYBRID, "utf8")) : null;
+  const id = await page.evaluate(async ([password, hybrid]) => {
     const proto = await import("./protocol/veil.js");
     await proto.default();
-    const record = proto.create_profile(password);
+    const record = hybrid
+      ? proto.create_hybrid_profile_for_seed(password, Uint8Array.from(hybrid.seed), Uint8Array.from(hybrid.nonce))
+      : proto.create_profile(password);
     const opened = proto.unlock_profile(password, record);
     // Profile exposes the id as bytes; identity_hex belongs to Credential.
     const hex = Array.from(opened.id())
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
+    const epoch = hybrid && proto.seal_checkpoint(1n, 0n, 691200n, opened.checkpoint_key());
     opened.free();
     await new Promise((resolve, reject) => {
       const req = indexedDB.open("xveil-browser-test-v1", 1);
@@ -372,13 +379,14 @@ try {
         const db = req.result;
         const tx = db.transaction("vault", "readwrite");
         tx.objectStore("vault").put(record, "identity");
+        if (epoch) tx.objectStore("vault").put(epoch, "epoch");
         tx.oncomplete = () => { db.close(); resolve(); };
         tx.onabort = () => reject(Error("seed"));
       };
       req.onerror = () => reject(Error("seed"));
     });
     return hex;
-  }, "sample-test-pass");
+  }, ["sample-test-pass", hybrid]);
   assert.match(id, /^[a-f0-9]{64}$/);
   assert.equal(await profile(true), "exists");
   assert.equal(await profile(false, "wrong-password"), "invalid");

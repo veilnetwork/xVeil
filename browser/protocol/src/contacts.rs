@@ -140,10 +140,11 @@ impl Contact {
 }
 
 /// Only for the standalone single-device profile created by this browser.
-/// Re-derive the same device material after a restart (native epoch zero).
+/// Publish the exact key pair used by the receiving mailbox.
 pub fn records(
     doc: &IdentityDocument,
     signer: &ed25519_dalek::SigningKey,
+    direct: &crate::delivery::Direct,
 ) -> Option<Vec<([u8; 32], Vec<u8>)>> {
     use ed25519_dalek::Signer;
     use veil_proto::instance_registry::InstanceEntry;
@@ -167,7 +168,7 @@ pub fn records(
     Some(vec![
         (IdentityDocument::dht_key(&node_id), doc.encode()),
         (InstanceRegistry::dht_key(&node_id), registry.encode()),
-        certificate(doc, signer, 0)?,
+        certificate(doc, signer, direct, 0)?,
     ])
 }
 
@@ -234,34 +235,27 @@ fn supported(algo: u8) -> bool {
 pub fn certificate(
     doc: &IdentityDocument,
     signer: &ed25519_dalek::SigningKey,
+    direct: &crate::delivery::Direct,
     idx: usize,
 ) -> Option<([u8; 32], Vec<u8>)> {
     use ed25519_dalek::Signer;
-    use veil_crypto::{
-        identity::{derive_mlkem_dk_seed_epoch, derive_ratchet_x25519_sk},
-        x3dh::PreparedDecapsulator,
-    };
     use veil_proto::prekey_bundle::ALGO_ML_KEM_768;
-    use x25519_dalek::{PublicKey, StaticSecret};
     let key = doc.identity_keys.get(idx)?;
     if signer.verifying_key().as_bytes().as_slice() != key.pubkey {
         return None;
     }
     let node_id = doc.node_id;
     let instance_id = key.device_id[..16].try_into().ok()?;
-    let seed = derive_mlkem_dk_seed_epoch(signer.as_bytes(), 0);
-    let secret = StaticSecret::from(*derive_ratchet_x25519_sk(&seed));
+    let (ek, ratchet) = direct.ring().publishable_public_keys()?;
     let mut cert = MlKemKeyCert {
         node_id,
         instance_id,
         mlkem_algo: ALGO_ML_KEM_768,
-        mlkem_pubkey: PreparedDecapsulator::from_seed(&seed)
-            .ok()?
-            .encapsulation_key_bytes(),
-        ratchet_x25519_pubkey: PublicKey::from(&secret).to_bytes(),
+        mlkem_pubkey: ek.to_vec(),
+        ratchet_x25519_pubkey: ratchet,
         valid_from_unix: doc.issued_at_unix.max(key.valid_from_unix),
         valid_until_unix: doc.valid_until_unix.min(key.valid_until_unix),
-        cert_version: 1,
+        cert_version: direct.mailbox_epoch().checked_add(1)?,
         signing_identity_key_idx: idx.try_into().ok()?,
         sig: vec![],
     };

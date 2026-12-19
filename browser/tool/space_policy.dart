@@ -423,7 +423,7 @@ Future<JSString> preview(JSString data, JSFunction open) async {
               'author': author,
               'owner': msg.author == manifest.owner,
               'ts': msg.createdAtMs,
-              if (attachment != null) 'attachment': attachment,
+              'attachment': ?attachment,
             });
             previous[scope] = groupMessageHash(msg);
             if (mine) ownPrevious[channel.channelId.hex] = previous[scope]!;

@@ -18,6 +18,8 @@ const MAGIC: &[u8; 4] = b"XVW1";
 // decode an identity document from the nonce and refused a profile whose work
 // was genuine. Measured: decrypt ok, seed ok, score 28 >= 24, and still refused.
 const MINED: &[u8; 4] = b"XVW3";
+// Master choice is authenticated in the profile header and immutable after creation.
+const MINED_HYBRID: &[u8; 4] = b"XVW4";
 const HEADER: usize = 4 + 16 + 24;
 const LEN: usize = HEADER + 32 + 16;
 const MINED_LEN: usize = LEN + 4;
@@ -55,13 +57,26 @@ pub fn create_profile_for_seed(
     seed: &[u8],
     nonce: &[u8],
 ) -> Option<Vec<u8>> {
+    seal_mined(password, seed, nonce, MINED)
+}
+
+#[wasm_bindgen]
+pub fn create_hybrid_profile_for_seed(
+    password: String,
+    seed: &[u8],
+    nonce: &[u8],
+) -> Option<Vec<u8>> {
+    seal_mined(password, seed, nonce, MINED_HYBRID)
+}
+
+fn seal_mined(password: String, seed: &[u8], nonce: &[u8], kind: &[u8; 4]) -> Option<Vec<u8>> {
     let password = Zeroizing::new(password);
     if password.chars().count() < 12 || seed.len() != 32 || nonce.len() != 4 {
         return None;
     }
     let seed = Zeroizing::new(seed.to_vec());
     let mut record = vec![0; HEADER];
-    record[..4].copy_from_slice(MINED);
+    record[..4].copy_from_slice(kind);
     getrandom::getrandom(&mut record[4..]).ok()?;
     let mut aad = record.clone();
     aad.extend_from_slice(nonce);
@@ -97,6 +112,7 @@ fn seal_profile(password: &str, kind: &[u8; 4], bytes: &[u8]) -> Option<Vec<u8>>
 
 #[wasm_bindgen]
 pub struct Profile {
+    hybrid: bool,
     linked: Option<IdentityDocument>,
     seed: Zeroizing<[u8; 32]>,
 }
@@ -105,6 +121,12 @@ impl Profile {
     pub fn id(&self) -> Vec<u8> {
         if let Some(doc) = &self.linked {
             return doc.node_id.to_vec();
+        }
+        if self.hybrid {
+            let Ok(key) = crate::hybrid::HybridIdentity::from_master_seed(
+                self.seed.as_slice(), crate::hybrid::FalconLevel::Five12,
+            ) else { return Vec::new() };
+            return compute_node_id(&key.public_key()).to_vec();
         }
         let sk = SigningKey::from_bytes(&derive_master_sk_ed25519(&self.seed));
         compute_node_id(sk.verifying_key().as_bytes()).to_vec()
@@ -115,7 +137,8 @@ impl Profile {
 pub fn unlock_profile(password: String, record: &[u8]) -> Option<Profile> {
     let password = Zeroizing::new(password);
     let linked = record.starts_with(LINKED);
-    let mined = record.starts_with(MINED) && record.len() == MINED_LEN;
+    let hybrid = record.starts_with(MINED_HYBRID);
+    let mined = (hybrid || record.starts_with(MINED)) && record.len() == MINED_LEN;
     if !(linked && (LEN + 1..=LEN + 16384).contains(&record.len())
         || record.starts_with(MAGIC) && record.len() == LEN
         || mined)
@@ -177,7 +200,7 @@ pub fn unlock_profile(password: String, record: &[u8]) -> Option<Profile> {
     } else {
         None
     };
-    Some(Profile { seed, linked })
+    Some(Profile { seed, linked, hybrid })
 }
 
 use ed25519_dalek::Signer;
@@ -208,13 +231,28 @@ impl Profile {
         blake3::derive_key("xveil/browser/epoch-checkpoint/v1", self.seed.as_slice()).to_vec()
     }
 
+    pub fn delegate_from_checkpoint(&self, now: u64, sealed: &[u8]) -> Result<Credential, JsError> {
+        let key = zeroize::Zeroizing::new(blake3::derive_key(
+            "xveil/browser/epoch-checkpoint/v1", self.seed.as_slice(),
+        ));
+        let saved = crate::epoch_clock::Checkpoint::open(sealed, &key)
+            .filter(|c| c.period_secs == crate::epoch_clock::PERIOD_SECS)
+            .ok_or_else(|| JsError::new("checkpoint refused"))?;
+        let credential = self.delegate_at_epoch(now, saved.epoch)?;
+        credential.direct.borrow().restore_overlap(&credential.device, saved.elapsed_secs);
+        Ok(credential)
+    }
+
     /// Delegate with the mailbox key of [epoch], the epoch a stored checkpoint
     /// selects. Passing 0 is exactly `delegate`, so a profile with no checkpoint
     /// behaves as it always did.
     pub fn delegate_at_epoch(&self, now: u64, epoch: u64) -> Result<Credential, JsError> {
+        if self.hybrid {
+            return self.hybrid_at_epoch(now, crate::hybrid::FalconLevel::Five12, epoch);
+        }
         if let Some(doc) = &self.linked {
             return self
-                .linked_credential(doc, now)
+                .linked_credential(doc, now, epoch)
                 .ok_or_else(|| JsError::new("delegation"));
         }
         let master = SigningKey::from_bytes(&derive_master_sk_ed25519(&self.seed));
@@ -268,6 +306,15 @@ impl Profile {
         now: u64,
         level: crate::hybrid::FalconLevel,
     ) -> Result<Credential, JsError> {
+        self.hybrid_at_epoch(now, level, 0)
+    }
+
+    fn hybrid_at_epoch(
+        &self,
+        now: u64,
+        level: crate::hybrid::FalconLevel,
+        epoch: u64,
+    ) -> Result<Credential, JsError> {
         if self.linked.is_some() {
             // A linked profile's master belongs to the native identity; this
             // browser must not invent a different one for it.
@@ -282,18 +329,8 @@ impl Profile {
         let device_id = compute_node_id(&device_pk);
         let until = now.checked_add(3600).ok_or_else(|| JsError::new("clock"))?;
         let msg = certify_message(&node_id, ALGO_ED25519, &device_pk, &device_id, now, until);
-        // The Falcon half needs its own signing nonce; derive it from the seed so
-        // the same profile signs reproducibly without exposing the seed.
-        // The Falcon half needs its own signing nonce of at least 48 bytes;
-        // blake3::derive_key yields 32, so stretch it with the XOF rather than
-        // passing a short one (which `sign` refuses).
-        let nonce = Zeroizing::new({
-            let mut out = [0u8; 48];
-            let mut hasher = blake3::Hasher::new_derive_key("xveil/browser/hybrid-sign-nonce/v1");
-            hasher.update(self.seed.as_slice());
-            hasher.finalize_xof().fill(&mut out);
-            out
-        });
+        let mut nonce = Zeroizing::new([0u8; 48]);
+        getrandom::getrandom(nonce.as_mut_slice()).map_err(|_| JsError::new("random"))?;
         let master_sig = hybrid
             .sign(&msg, nonce.as_slice())
             .map_err(|_| JsError::new("hybrid sign"))?;
@@ -321,7 +358,7 @@ impl Profile {
             ephemeral_sig: vec![],
         };
         let direct = std::rc::Rc::new(std::cell::RefCell::new(
-            crate::delivery::Direct::new(&proof, &device).ok_or_else(|| JsError::new("key"))?,
+            crate::delivery::Direct::new_at_epoch(&proof, &device, epoch).ok_or_else(|| JsError::new("key"))?,
         ));
         Ok(Credential {
             issued: None,
@@ -530,7 +567,7 @@ pub(crate) fn authorized_public_key(
 }
 
 impl Profile {
-    fn linked_credential(&self, doc: &IdentityDocument, now: u64) -> Option<Credential> {
+    fn linked_credential(&self, doc: &IdentityDocument, now: u64, epoch: u64) -> Option<Credential> {
         let device = SigningKey::from_bytes(&self.seed);
         let k = &doc.identity_keys[authorized(doc, &device, now)?];
         let proof = IdentityProof {
@@ -548,7 +585,7 @@ impl Profile {
             ephemeral_x25519_pk: [0; 32],
             ephemeral_sig: vec![],
         };
-        let direct = std::rc::Rc::new(std::cell::RefCell::new(crate::delivery::Direct::new(&proof, &device)?));
+        let direct = std::rc::Rc::new(std::cell::RefCell::new(crate::delivery::Direct::new_at_epoch(&proof, &device, epoch)?));
         Some(Credential {
             device,
             proof,
@@ -642,6 +679,16 @@ mod mined_roundtrip_tests {
         assert!(unlock_profile("correct horse battery".into(), &record).is_some());
         // The two magics must stay distinct, or this regresses silently.
         assert_ne!(MINED, LINKED);
+        let mut hybrid = create_hybrid_profile_for_seed(
+            "correct horse battery".into(), &seed, &miner.nonce(),
+        ).unwrap();
+        let profile = unlock_profile("correct horse battery".into(), &hybrid).unwrap();
+        let cred = profile.delegate_at_epoch(1_800_000_000, 2).unwrap();
+        assert_eq!(cred.mailbox_epoch(), 2);
+        assert_eq!(cred.node_id(), profile.id());
+        assert_eq!(cred.contact_public_key().len(), 929);
+        hybrid[..4].copy_from_slice(MINED);
+        assert!(unlock_profile("correct horse battery".into(), &hybrid).is_none());
     }
 }
 

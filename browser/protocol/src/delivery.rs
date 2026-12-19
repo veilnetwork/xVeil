@@ -182,6 +182,20 @@ impl Direct {
             .is_ok()
     }
 
+    pub(crate) fn ring(&self) -> &veil_e2e::MlKemSeedRing {
+        &self.me.seed_ring
+    }
+
+    pub(crate) fn restore_overlap(&self, signer: &ed25519_dalek::SigningKey, elapsed: u64) {
+        let epoch = self.mailbox_epoch();
+        let Some(previous) = epoch.checked_sub(1) else { return };
+        let remaining = crate::epoch_clock::MIN_PERIOD_SECS.saturating_sub(elapsed);
+        if remaining > 0 {
+            let seed = veil_crypto::identity::derive_mlkem_dk_seed_epoch(signer.as_bytes(), previous);
+            self.ring().restore_predecessor(epoch, &seed, std::time::Duration::from_secs(remaining));
+        }
+    }
+
     /// The epoch the mailbox key currently belongs to.
     pub fn mailbox_epoch(&self) -> u64 {
         self.me.seed_ring.epoch()

@@ -15,6 +15,10 @@ fn family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>) {
 }
 
 fn signed_family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>, IdentityDocument) {
+    family_at_epoch(root, ids, 0)
+}
+
+fn family_at_epoch(root: u8, ids: &[u8], epoch: u64) -> (Contact, Vec<Direct>, IdentityDocument) {
     let master = SigningKey::from_bytes(&[root; 32]);
     let pk = master.verifying_key().to_bytes();
     let node = compute_node_id(&pk);
@@ -61,7 +65,7 @@ fn signed_family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>, IdentityDocumen
             ephemeral_x25519_pk: [0; 32],
             ephemeral_sig: vec![],
         };
-        members.push(Direct::new(&proof, &sk).unwrap());
+        members.push(Direct::new_at_epoch(&proof, &sk, epoch).unwrap());
         doc.identity_keys.push(IdentityKey {
             algo: ALGO_ED25519,
             pubkey: public.to_vec(),
@@ -72,7 +76,7 @@ fn signed_family(root: u8, ids: &[u8]) -> (Contact, Vec<Direct>, IdentityDocumen
         });
         let mut one = doc.clone();
         one.identity_keys = vec![doc.identity_keys[i].clone()];
-        let values = records(&one, &sk).unwrap();
+        let values = records(&one, &sk, &members[i]).unwrap();
         let mut entry = InstanceRegistry::decode(&values[1].1).unwrap();
         let mut cert = MlKemKeyCert::decode(&values[2].1).unwrap();
         if let Some(reg) = reg.as_mut() {
@@ -275,4 +279,28 @@ fn the_content_request_shape_admits_only_our_own_well_formed_ask() {
     assert!(!ok("not json", &pk));
     // A wrong-length key cannot name a requester at all.
     assert!(!ok(&ask(&me, ""), &[0u8; 31]));
+}
+
+#[test]
+fn first_message_after_reopening_rotated_mailbox() {
+    let (alice, mut a) = family(1, &[2]);
+    let (bob, _, _) = family_at_epoch(3, &[4], 1);
+    let node = bob.devices(NOW).unwrap().0;
+    let frames = a[0].send(&bob, node, b"after rotation", NOW, [9; 32]).unwrap();
+    let (_, reopened, _) = family_at_epoch(3, &[4], 1);
+    assert_eq!(decrypt(&reopened[0], &alice, &frames[0]).unwrap(), b"after rotation");
+}
+
+#[test]
+fn reopening_only_restores_unexpired_mail_in_flight() {
+    let (alice, mut a) = family(1, &[2]);
+    let (bob, _) = family(3, &[4]);
+    let node = bob.devices(NOW).unwrap().0;
+    let frames = a[0].send(&bob, node, b"in flight", NOW, [9; 32]).unwrap();
+    let key = SigningKey::from_bytes(&[4; 32]);
+    for (elapsed, expected) in [(0, true), (crate::epoch_clock::MIN_PERIOD_SECS, false)] {
+        let (_, reopened, _) = family_at_epoch(3, &[4], 1);
+        reopened[0].restore_overlap(&key, elapsed);
+        assert_eq!(decrypt(&reopened[0], &alice, &frames[0]).is_some(), expected);
+    }
 }

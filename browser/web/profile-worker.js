@@ -1,4 +1,4 @@
-import init, { Pairing, Miner, MonotonicClock, advance_checkpoint, checkpoint_epoch, create_profile, create_profile_for_seed, pow_target, seal_checkpoint, unlock_profile } from "./protocol/veil.js";
+import init, { Pairing, Miner, MonotonicClock, advance_checkpoint, checkpoint_epoch, create_hybrid_profile_for_seed, create_profile_for_seed, pow_target, seal_checkpoint, unlock_profile } from "./protocol/veil.js";
 
 // Creating an identity mines proof-of-work over its master key first, in ONE
 // thread and in bounded chunks: the shipped miner is compiled out for wasm and
@@ -6,7 +6,7 @@ import init, { Pairing, Miner, MonotonicClock, advance_checkpoint, checkpoint_ep
 // production target of 24 bits averages ~259 s. The person is warned before this
 // starts (powEstimate) and sees progress while it runs; the seed is generated
 // here and only the sealed record leaves this function.
-async function createMined(password) {
+async function createMined(password, hybrid) {
   const seed = crypto.getRandomValues(new Uint8Array(32));
   const miner = Miner.for_seed(seed, pow_target());
   const started = performance.now();
@@ -24,7 +24,7 @@ async function createMined(password) {
       await new Promise((r) => setTimeout(r, 0));
     }
     const nonce = miner.nonce();
-    const record = create_profile_for_seed(password, seed, nonce);
+    const record = (hybrid ? create_hybrid_profile_for_seed : create_profile_for_seed)(password, seed, nonce);
     if (!(record instanceof Uint8Array)) throw Error("seal");
     return record;
   } finally {
@@ -52,39 +52,35 @@ function access(db, record) {
   });
 }
 
-// A separate key in the same store, overwritten in place. The epoch checkpoint is
-// rewritten as elapsed time accrues; `add` would refuse the second write.
-function slot(db, key, value) {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction("vault", value ? "readwrite" : "readonly");
-    const store = tx.objectStore("vault");
-    const req = value ? store.put(value, key) : store.get(key);
-    tx.oncomplete = () => resolve(req.result);
-    tx.onabort = () => reject(Error("storage"));
-  });
-}
-
 const EPOCH_PERIOD = 8 * 24 * 3600;
 const EPOCH_OVERLAP = 7 * 24 * 3600 + 7 * 3600;
 
-// Load this profile's checkpoint, or create the first one at epoch 0.
-//
-// A stored record that will not open is LEFT UNTOUCHED and not advanced: the
-// native rule is to refuse rather than replace a bad MAC from a calendar. The
-// session then runs at epoch 0, which is what every session did before this
-// existed, and the refusal is reported instead of being hidden.
-async function epochFor(db, key) {
-  const stored = await slot(db, "epoch");
-  if (stored instanceof Uint8Array) {
-    try {
-      return { sealed: stored, epoch: checkpoint_epoch(stored, key), refused: false };
-    } catch {
-      return { sealed: stored, epoch: 0n, refused: true };
-    }
-  }
-  const sealed = seal_checkpoint(0n, 0n, BigInt(EPOCH_PERIOD), key);
-  await slot(db, "epoch", sealed);
-  return { sealed, epoch: 0n, refused: false };
+// Serialize read and update across tabs. A stale worker must never roll back
+// another worker's rotation or overwrite an unreadable checkpoint.
+function checkpoint(db, key, previous, next) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("vault", "readwrite");
+    const store = tx.objectStore("vault");
+    const req = store.get("epoch");
+    let result;
+    req.onsuccess = () => {
+      try {
+        const stored = req.result;
+        if (previous && (!(stored instanceof Uint8Array) ||
+            stored.length !== previous.length || !previous.every((v,i) => stored[i] === v))) {
+          throw Error("stale");
+        }
+        const sealed = next ?? stored ?? seal_checkpoint(0n, 0n, BigInt(EPOCH_PERIOD), key);
+        if (!(sealed instanceof Uint8Array) || stored === null) throw Error("checkpoint");
+        result = { sealed, epoch: checkpoint_epoch(sealed, key) };
+        if (next || stored === undefined) store.put(sealed, "epoch");
+      } catch {
+        result = { refused: true };
+      }
+    };
+    tx.oncomplete = () => resolve(result);
+    tx.onabort = () => reject(Error("storage"));
+  });
 }
 
 // Accrue observed monotonic time into the checkpoint and rotate when the epoch
@@ -102,14 +98,18 @@ async function accrue(db, key, state, clock, credential) {
     return { ...state, refused: true };
   }
   const epoch = checkpoint_epoch(sealed, key);
-  await slot(db, "epoch", sealed);
-  if (epoch > state.epoch) credential.rotate_mailbox(epoch, BigInt(EPOCH_OVERLAP));
+  const saved = await checkpoint(db, key, state.sealed, sealed);
+  if (saved.refused) return saved;
+  if (epoch > state.epoch) {
+    if (!credential.rotate_mailbox(epoch, BigInt(EPOCH_OVERLAP))) return { refused: true };
+    globalThis.publishVeil?.();
+  }
   // Restart the observation window so the same seconds are not counted twice.
   return { sealed, epoch, refused: false, clock: new MonotonicClock() };
 }
 
 let pairing;
-self.onmessage = async ({ data: { create, password, login, prepare, pair } }) => {
+self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid } }) => {
   let db, profile;
   try {
     await init();
@@ -131,7 +131,7 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair } }) =>
     }
     if (create && old !== undefined) return postMessage("exists");
     if (!create && old === undefined) return postMessage("missing");
-    const record = create ? await createMined(password) : old;
+    const record = create ? await createMined(password, hybrid) : old;
     // The answer stays "invalid": callers and tests branch on it. The reason goes
     // to the console instead of into the answer - an earlier change put it in the
     // answer and broke an existing assertion that expected "invalid".
@@ -147,19 +147,20 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair } }) =>
     const id = Array.from(profile.id(), (b) =>
       b.toString(16).padStart(2, "0"),
     ).join("");
+    if (id.length !== 64) return postMessage("invalid");
     if (create) await access(db, record);
     if (!login) return postMessage(id);
     // The epoch checkpoint belongs to this profile: its key is derived from the
     // profile seed, so another profile cannot open the record. Load it before
     // delegating so the mailbox key is the one the checkpoint selects.
     const checkpointKey = profile.checkpoint_key();
-    let epochState = await epochFor(db, checkpointKey);
-    if (epochState.refused) postMessage("epoch:refused");
+    let epochState = await checkpoint(db, checkpointKey);
+    if (epochState.refused) return postMessage("epoch:refused");
     let credential;
     try {
-      credential = profile.delegate_at_epoch(
+      credential = profile.delegate_from_checkpoint(
         BigInt(Math.floor(Date.now() / 1000)),
-        epochState.epoch,
+        epochState.sealed,
       );
     } catch { return postMessage("delegation"); }
     profile.free();
@@ -167,16 +168,27 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair } }) =>
     let epochClock = new MonotonicClock();
     // Accrue observed time once a minute. Rotation happens only when the epoch
     // actually moves, and a refused record is left untouched rather than repaired.
+    const vaultDb = db;
+    let saving = false;
     const epochTimer = setInterval(async () => {
+      if (saving) return;
+      saving = true;
       try {
-        const next = await accrue(db, checkpointKey, epochState, epochClock, credential);
+        const next = await accrue(vaultDb, checkpointKey, epochState, epochClock, credential);
+        if (next.refused) {
+          clearInterval(epochTimer);
+          return postMessage("epoch:refused");
+        }
         if (next.clock) {
           epochClock.free();
           epochClock = next.clock;
           delete next.clock;
         }
         epochState = next;
-      } catch { /* Storage unavailable: keep the epoch we have. */ }
+      } catch {
+        clearInterval(epochTimer);
+        postMessage("storage");
+      } finally { saving = false; }
     }, 60000);
     // Keep native group policy independent of Flutter rendering and FFI.
     // On browsers without WasmGC, ordinary encrypted chats still work.

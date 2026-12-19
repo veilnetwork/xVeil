@@ -20,8 +20,6 @@ import '../../lib/domain/group.dart';
 import '../../lib/domain/group_epoch.dart';
 import '../../lib/domain/group_message.dart';
 import '../../lib/domain/group_payload.dart';
-import '../../lib/domain/media_object.dart';
-import '../../lib/domain/space_access.dart';
 import '../../lib/domain/space_channel.dart';
 
 NodeId id(int byte) => NodeId.fromHex(

@@ -7,6 +7,7 @@ external JSPromise<JSString> _check(
   JSBoolean create,
   JSString password,
   JSFunction onProgress,
+  JSBoolean hybrid,
 );
 
 @JS('powEstimate')
@@ -25,6 +26,7 @@ class _LocalProfileState extends State<LocalProfile> {
   int mode = 0;
   bool get create => mode == 1;
   bool busy = false;
+  bool hybrid = false;
   String? status;
 
   /// What creating a key costs here, read from the module rather than copied.
@@ -100,6 +102,7 @@ class _LocalProfileState extends State<LocalProfile> {
             elapsed = (p['seconds'] as num).toInt();
           });
         }).toJS,
+        hybrid.toJS,
       ).toDart).toDart;
       if (!mounted) return;
       status = switch (result) {
@@ -161,6 +164,17 @@ class _LocalProfileState extends State<LocalProfile> {
             obscureText: true,
             enabled: !busy,
             decoration: const InputDecoration(labelText: 'Повторите пароль'),
+          ),
+        if (create)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Гибридная подпись'),
+            subtitle: const Text(
+              'Добавляет Falcon-512 к Ed25519. Приглашения станут длиннее. '
+              'После создания личности сменить тип ключа нельзя.',
+            ),
+            value: hybrid,
+            onChanged: busy ? null : (value) => setState(() => hybrid = value),
           ),
         // Said before the person commits, not after a frozen page. The search is
         // single threaded because the shipped miner is compiled out for wasm and

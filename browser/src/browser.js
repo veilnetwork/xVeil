@@ -681,7 +681,7 @@ globalThis.powEstimate = () => {
   });
 };
 
-globalThis.profileCheck = (create, password, onProgress) =>
+globalThis.profileCheck = (create, password, onProgress, hybrid = false) =>
   new Promise((resolve) => {
     const worker = new Worker("./profile-worker.js", { type: "module" });
     // Mining is bounded by the person, not by a wall clock: a short timeout
@@ -700,7 +700,7 @@ globalThis.profileCheck = (create, password, onProgress) =>
       }
       finish(data);
     };
-    worker.postMessage({ create, password });
+    worker.postMessage({ create, password, hybrid });
   });
 
 // Authenticated sessions are owned by one dedicated worker. Stop it on
@@ -762,9 +762,6 @@ globalThis.loginVeil = (address, pin, password, notify, name, key, onIdentity) =
       if (online && data.peer === selected) calls.receive(data.peer,data.rtc);
       return;
     }
-    // A refused checkpoint must not end the session: the record is left untouched
-    // and the page is told, rather than the login being torn down by finish().
-    if (data === "epoch:refused") { notify(data); return; }
     if (["retrying","lookup:expired","lookup:changed","chat:failed"].includes(data)) resetPresentation();
     if (data?.file) {
       if (data.target===selected && online) globalThis.saveVeilFile(data.file.name,data.file.bytes);

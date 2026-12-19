@@ -203,10 +203,10 @@ impl Probe {
                 return Err(invalid());
             }
             // A linked browser cannot replace the family document or registry.
-            vec![crate::contacts::certificate(doc, &self.signer, *idx).ok_or_else(invalid)?]
+            vec![crate::contacts::certificate(doc, &self.signer, &auth.direct.borrow(), *idx).ok_or_else(invalid)?]
         } else {
             let doc = self.group_document_inner(now).ok_or_else(invalid)?;
-            crate::contacts::records(&doc, &self.signer).ok_or_else(invalid)?
+            crate::contacts::records(&doc, &self.signer, &auth.direct.borrow()).ok_or_else(invalid)?
         };
         let mut nonce = [0; 4];
         getrandom::getrandom(&mut nonce).map_err(|_| invalid())?;
@@ -507,19 +507,14 @@ impl Probe {
         }
         let contact = self.current_contact()?;
         let doc = contact.document.as_ref()?;
-        let seed = veil_crypto::identity::derive_mlkem_dk_seed_epoch(self.signer.as_bytes(), 0);
-        let mut auth = veil_identity::mailbox_seal::open_mailbox_blob(
-            blob,
-            p.device_id[..16].try_into().ok()?,
-            &p.node_id,
-            &doc.node_id,
-            &seed,
-            1,
-            doc,
-            now,
-            7 * 86400,
-        )
-        .ok()?;
+        let direct = self.delegation.as_ref()?.direct.borrow();
+        let instance = p.device_id[..16].try_into().ok()?;
+        let mut auth = direct.ring().decrypt_seeds().iter().find_map(|seed| {
+            veil_identity::mailbox_seal::open_mailbox_blob(
+                blob, instance, &p.node_id, &doc.node_id, seed,
+                direct.mailbox_epoch().checked_add(1)?, doc, now, 7 * 86400,
+            ).ok()
+        })?;
         let data = Zeroizing::new(std::mem::take(&mut auth.data));
         let key = doc.identity_keys.get(auth.sig_key_idx as usize)?;
         let app: [u8; 32] = Sha256::digest(domain).into();
