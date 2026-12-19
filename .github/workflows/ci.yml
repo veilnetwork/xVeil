@@ -202,6 +202,7 @@ jobs:
           python3 src/package.py
           unzip -q build/xveil-web-preview.zip -d "$RUNNER_TEMP/web-preview"
           XVEIL_WEB_ROOT="$RUNNER_TEMP/web-preview" node test/pages.js --smoke
+          XVEIL_WEB_ROOT="$RUNNER_TEMP/web-preview" node test/update.js
           (cd build && sha256sum xveil-web-preview.zip > xveil-web-preview.zip.sha256)
       - name: Prepare native peers for the browser interoperability tests
         if: github.event_name == 'workflow_dispatch'

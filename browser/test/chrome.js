@@ -3,6 +3,7 @@ import { nativeMedia } from "./native-rtc.js";
 import { testCalls } from "./rtc.js";
 import { signedEndpoint } from "./rotation.js";
 import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { chromium } from "playwright-core";
 import { createServer } from "node:https";
 import { createServer as local } from "node:http";
@@ -50,7 +51,7 @@ try {
       html: "text/html",
       css: "text/css",
     }[path.split(".").pop()];
-    try {
+    function asset(path) {
       let file = readFileSync(path === "/journal-test.js" ? "src/journal.js" : "build/web" + path);
       if (path === "/protocol/veil.js" && process.env.PAIR_TARGET && process.env.XVEIL_TEST_FILE_LOSS) {
         // Discard one part before encryption and one receipt after decryption.
@@ -136,6 +137,21 @@ try {
           };
         `+file;
       }
+      return file;
+    }
+    try {
+      let file = asset(path);
+      if (path === "/sw.js") {
+        // Only this loopback origin injects signed seed fixtures and loss
+        // simulation. Pin those exact test bytes in its worker as well.
+        file = file.toString().replace(/^const integrity = (.+);$/m, (_, json) => {
+          const hashes = JSON.parse(json);
+          for (const name of ["profile-worker.js","protocol/veil.js"]) {
+            hashes[name] = "sha256-" + createHash("sha256").update(asset("/"+name)).digest("base64");
+          }
+          return "const integrity = " + JSON.stringify(hashes) + ";";
+        });
+      }
       res
         .writeHead(200, { "Content-Type": type || "application/octet-stream" })
         .end(file);
@@ -143,7 +159,10 @@ try {
       res.writeHead(404).end();
     }
   });
-  const wss = new WebSocketServer({ server, path: "/ws" });
+  const wss = new WebSocketServer({
+    server, path: "/ws",
+    verifyClient: (_, done) => tunnelFault === "upgrade" ? done(false, 530, "Tunnel unavailable") : done(true),
+  });
   let received = false;
   let attempt = 0;
   let replies = 0;
@@ -314,13 +333,15 @@ try {
   );
   if (process.env.VEIL_CLI_TEST && !negative && pin) {
     // A real tunnel may upgrade successfully and still drop all frames.
+    tunnelFault = "upgrade";
+    assert.equal(await probe(pin), "offline");
     tunnelFault = "echo";
-    assert.equal(await probe(""), "offline");
+    assert.equal(await probe(""), "unverified");
     tunnelFault = "silent";
-    assert.equal(await probe(pin), "unverified");
+    assert.equal(await probe(pin), "silent");
     assert.equal(droppedFrames, 2);
     tunnelFault = undefined;
-    console.log("Rejected echo and stalled WSS before retrying the native node");
+    console.log("Distinguished HTTP 530, echo and stalled WSS before retrying the native node");
   }
   if (negative) {
     assert.equal(await probe("0".repeat(64)), "unverified");

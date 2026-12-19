@@ -21,7 +21,7 @@ const relays = [
 // (including the pinned node signature) before every reconnect.
 const workerCache = new Map();
 let protocol;
-async function open(url, pin, session) {
+async function open(url, pin, session, progress) {
   protocol ??= import("./protocol/veil.js").then(async (module) => {
     await module.default();
     return module;
@@ -686,10 +686,14 @@ async function open(url, pin, session) {
       session.pending.add(stop);
     }
     ws.binaryType = "arraybuffer";
-    ws.onopen = () => { try { ws.send(request); } catch { stop(); } };
+    ws.onopen = () => {
+      progress.opened = true;
+      try { ws.send(request); } catch { stop(); }
+    };
     const buffer = new Uint8Array(65560);
     let used = 0;
     ws.onmessage = ({ data }) => sequence(async () => {
+      progress.received = true;
       if (
         !(data instanceof ArrayBuffer) ||
         !data.byteLength ||
@@ -991,6 +995,11 @@ async function open(url, pin, session) {
 
 async function connect(name, key, manual, pin = "", session) {
   if (pin && !/^[0-9a-f]{64}$/i.test(pin)) return "badpin";
+  // Report the furthest stage reached by any candidate. An upgraded tunnel
+  // with no incoming frames says nothing about the identity of the node.
+  const progress = {opened:false, received:false};
+  const dial = url => open(url, pin, session, progress);
+  const failure = () => progress.received ? "unverified" : progress.opened ? "silent" : "offline";
   if (manual) {
     let url;
     try {
@@ -1007,8 +1016,7 @@ async function connect(name, key, manual, pin = "", session) {
       url.pathname !== "/ws"
     )
       return "invalid";
-    if (pin) return (await open(url.href, pin, session)) ? "verified" : "unverified";
-    return (await open(url.href)) ? url.host : "offline";
+    return (await dial(url.href)) ? (pin ? "verified" : url.host) : failure();
   }
   let d;
   try {
@@ -1027,7 +1035,7 @@ async function connect(name, key, manual, pin = "", session) {
   // After a disconnect, resolve the newest signed address before dialing.
   // An old tunnel can still accept sockets after its replacement was announced.
   const tried = session?.reconnecting ? undefined : cache[0]?.content;
-  if (tried && await open(tried, pin, session))
+  if (tried && await dial(tried))
     return pin ? "verified" : new URL(tried).host;
   if (session?.signal.aborted) return "offline";
   const replies = await Promise.allSettled(relays.map((r) => query(r, d, 4500, session?.signal)));
@@ -1043,16 +1051,16 @@ async function connect(name, key, manual, pin = "", session) {
   // the same dead tunnel twice or let it occupy a fallback slot.
   const urls = [...new Set(records.map((e) => e.content))]
     .filter(url => url !== tried).slice(0, 4);
-  if (!urls.length) return cache.length ? (pin ? "unverified" : "offline") : "empty";
+  if (!urls.length) return tried ? failure() : "empty";
   try {
     return await Promise.any(
       urls.map(async (url) => {
-        if (!(await open(url, pin, session))) throw Error();
+        if (!(await dial(url))) throw Error();
         return pin ? "verified" : new URL(url).host;
       }),
     );
   } catch {
-    return pin ? "unverified" : "offline";
+    return failure();
   }
 }
 

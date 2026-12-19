@@ -1180,21 +1180,27 @@ class _ConnectionState extends State<Connection> {
     });
     String result;
     try {
+      final expectedId = pin.text.trim();
       final host = (await checkVeil(
         network.text.toJS,
         secret.text.toJS,
         endpoint.text.trim().toJS,
-        pin.text.trim().toJS,
+        expectedId.toJS,
       ).toDart).toDart;
       result = switch (host) {
         'badpin' => 'Укажите полный ID узла из 64 шестнадцатеричных символов.',
-        'verified' =>
+        'verified' when expectedId.isNotEmpty =>
           'Узел подтвердил свой ID и ответил по зашифрованному каналу. Проверка завершена.',
+        'silent' =>
+          'Соединение WSS открыто, но ответ от узла не пришёл. Проверьте туннель или попробуйте другой адрес.',
         'unverified' =>
-          'Проверка не прошла. Проверьте адрес и ID узла. Поддерживаются только узлы с прямой привязкой Ed25519.',
+          expectedId.isEmpty
+              ? 'Ответ по WSS не прошёл проверку протокола Veil.'
+              : 'Не удалось подтвердить ответ узла. Проверьте его ID и адрес WSS.',
         'empty' =>
           'Нет свежих объявлений WSS. Проверьте сеть и ключ или укажите адрес вручную.',
-        'offline' => 'Узел не ответил по WSS.',
+        'offline' =>
+          'Не удалось открыть соединение WSS. Проверьте адрес и доступ к сети.',
         'invalid' => 'Проверьте имя сети или адрес вида wss://example.org/ws.',
         _ =>
           'Получен ответ Veil по WSS · $host\nПодлинность узла Veil ещё не проверена.',

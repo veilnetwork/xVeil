@@ -164,8 +164,20 @@ const stop = supervise(file, {
   },
 });
 try {
-  browser = await chromium.launch({ channel: "chrome", headless: true });
+  const server = process.env.XVEIL_TEST_CHROME_PROXY;
+  browser = await chromium.launch({
+    channel: "chrome",
+    headless: true,
+    proxy: server ? {server, bypass: "127.0.0.1,localhost"} : undefined,
+  });
   page = await browser.newPage();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Network.enable");
+  cdp.on("Network.webSocketHandshakeResponseReceived", ({response}) => {
+    const ray = Object.entries(response.headers).find(([key]) => key.toLowerCase() === "cf-ray")?.[1];
+    const colo = /-([A-Z]{3})$/.exec(ray)?.[1];
+    console.log("WebSocket upgrade", response.status, colo ?? "unknown edge");
+  });
   await page.goto("http://127.0.0.1:" + site.address().port);
   if (native) {
     page.on("console", msg => {

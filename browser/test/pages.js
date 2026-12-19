@@ -59,9 +59,10 @@ try {
     state: "attached",
     timeout: 15000,
   });
-  await page.waitForFunction(
-    async () => !!(await navigator.serviceWorker.getRegistration())?.active,
-  );
+  assert.ok(await page.evaluate(() => Promise.race([
+    navigator.serviceWorker.ready.then(reg => !!reg.active),
+    new Promise(resolve => setTimeout(() => resolve(false), 15000)),
+  ])), "offline package did not activate");
   // The app module must have been fetched as wasm, and the dart2js bundle must NOT
   // have been. Asserting only that flutter-view appeared would pass on the fallback.
   assert.ok(

@@ -51,14 +51,25 @@ const files = readdirSync(".", { recursive: true, withFileTypes: true })
   )
   .sort();
 const hash = createHash("sha256");
-for (const file of files) hash.update(file).update(readFileSync(file));
+const integrity = {};
+for (const file of files) {
+  const bytes = readFileSync(file);
+  hash.update(file).update(bytes);
+  integrity[file] = "sha256-" + createHash("sha256").update(bytes).digest("base64");
+}
 writeFileSync(
   "sw.js",
   `
 const prefix = 'xveil:' + self.registration.scope + ':';
 const version = prefix + '${hash.digest("hex")}';
 const files = ${JSON.stringify(files)};
-self.oninstall = event => event.waitUntil(caches.open(version).then(cache => cache.addAll(files)));
+const integrity = ${JSON.stringify(integrity)};
+const asset = path => new Request(new URL(path, self.registration.scope), {
+  integrity: integrity[path], cache: 'reload', mode: 'same-origin', redirect: 'error'
+});
+// A rolling deployment may serve a new worker alongside stale assets.
+// Cache.addAll commits only after every response passed its integrity check.
+self.oninstall = event => event.waitUntil(caches.open(version).then(cache => cache.addAll(files.map(asset))));
 self.onactivate = event => event.waitUntil(caches.keys().then(keys =>
   Promise.all(keys.filter(k=>k.startsWith(prefix) && k!==version).map(k=>caches.delete(k)))));
 self.onfetch = event => {
@@ -66,7 +77,16 @@ self.onfetch = event => {
   if (request.method !== 'GET' || !request.url.startsWith(self.registration.scope)) return;
   const path = new URL(request.url).pathname.slice(new URL(self.registration.scope).pathname.length) || 'index.html';
   if (!files.includes(path)) return;
-  event.respondWith(caches.open(version).then(cache=>cache.match(path)).then(hit=>hit || fetch(request)));
+  event.respondWith(caches.open(version).then(async cache => {
+    const hit = await cache.match(path);
+    if (hit) return hit;
+    const response = await fetch(asset(path));
+    if (response.ok) {
+      // Quota exhaustion must not prevent use of the verified online copy.
+      await cache.put(path, response.clone()).catch(() => {});
+    }
+    return response;
+  }));
 };
 `,
 );
