@@ -304,7 +304,11 @@ class NostrChats {
       if (utf8.encode(raw).length > 2048) return false;
       await _store.putSetting(_key, raw);
       if (_closed) return false;
-      _routes.remove(peer.hex)?.close();
+      final previous = _routes.remove(peer.hex);
+      if (previous != null) {
+        previous.close();
+        route?.retainConsumedFrom(previous);
+      }
       if (route != null) _routes[peer.hex] = route;
       _settings
         ..clear()

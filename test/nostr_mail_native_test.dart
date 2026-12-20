@@ -3,6 +3,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/volunteer_offer.dart';
@@ -45,6 +46,12 @@ class _StandTrust extends HttpOverrides {
 void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
+  final minutes = int.parse(
+    Platform.environment['XV_NOSTR_LOAD_MINUTES'] ?? '0',
+  );
+  if (minutes != 0 && (minutes < 3 || minutes > 60)) {
+    throw ArgumentError('XV_NOSTR_LOAD_MINUTES must be 0 or 3..60');
+  }
   final relayPort = Platform.environment['XVEIL_NOSTR_STAND_PORT'];
   test(
     'only Nostr transports sealed offline chat and its receipt after isolation',
@@ -147,11 +154,18 @@ void main() {
       var rejectBuckets = false;
       var rejectSecondary = false;
       var cap = 0;
+      var outage = false;
+      var refusedReads = 0;
       String? withheldLabel;
       server.listen((request) async {
         final ws = await WebSocketTransformer.upgrade(request);
         await for (final frame in ws) {
           final msg = jsonDecode(frame as String) as List;
+          if (outage && msg.first == 'REQ') {
+            refusedReads++;
+            ws.add(jsonEncode(['CLOSED', msg[1], 'error: offline']));
+            continue;
+          }
           if (msg.first == 'REQ' && msg[2]['#d'][0] == withheldLabel) {
             ws.add(jsonEncode(['EOSE', msg[1]]));
             continue;
@@ -356,6 +370,7 @@ void main() {
           'deposit failed for $id',
           () async => await writer.deposit(wire) == 1,
         );
+        expect(await writer.deposit(wire), 0);
       }
       // Seal first, then sign each burst in one actual second.
       // No synthetic timestamps or disabled signature checks.
@@ -411,6 +426,20 @@ void main() {
       expect(bucketRequests, greaterThan(0));
       expect(received, unorderedEquals(ids));
       await readBacklog();
+      // A replacement for the same mailbox must skip already consumed
+      // events. A genuinely fresh reader below still gets the full history.
+      final replacement = batchRoute(
+        right.service.nostrRouteFor!(alice)!,
+        false,
+      );
+      addTearDown(replacement.close);
+      replacement.retainConsumedFrom(reader);
+      var duplicates = 0;
+      await replacement.drain((_) async {
+        duplicates++;
+      });
+      expect(replacement.recentlyResponded, isTrue);
+      expect(duplicates, 0);
       // Replay the same signed history on a fresh reader. Reject every
       // primary tag query and leave secondary matching to the relay.
       rejectBuckets = true;
@@ -566,6 +595,22 @@ void main() {
       expect(received, unorderedEquals(ids));
       expect(await direct(), isFalse);
 
+      // A rejected publication must not start a cooldown. A successful
+      // message and its receipt have independent retry budgets.
+      const id = 'retry-after-rejection';
+      final retryWire = WireEnvelope(
+        WireKind.message,
+        'retry',
+        id: id,
+      ).encode();
+      reject = true;
+      final beforeReject = rejected;
+      expect(await writer.deposit(retryWire), 0);
+      expect(rejected, greaterThan(beforeReject));
+      reject = false;
+      expect(await writer.deposit(retryWire), 1);
+      expect(await writer.deposit(WireEnvelope.ack(id).encode()), 1);
+      expect(await writer.deposit(WireEnvelope.ack(id).encode()), 0);
       stored.clear();
       accepted = 0;
       reject = true;
@@ -720,6 +765,80 @@ void main() {
             MessageStatus.delivered;
       });
       expect(await direct(), isFalse);
+
+      final fromAlice = <String, String>{};
+      final fromBob = <String, String>{};
+      if (minutes > 0) {
+        // Only production timers drain either mailbox during the load phase.
+        final arrivals = <String?>[];
+        final listener = left.service.incoming.listen(
+          (event) => arrivals.add(event.messageId),
+        );
+        addTearDown(listener.cancel);
+        final before = rejected;
+        final watch = Stopwatch()..start();
+        final downAt = minutes ~/ 2 * 3;
+        for (var i = 0; i < minutes * 3; i++) {
+          outage = reject = i >= downAt && i < downAt + 3;
+          for (final node in [a, b]) {
+            expect(
+              (await node.client.peers()).where((p) => p.isActive),
+              isEmpty,
+            );
+          }
+          final one = 'Alice load $i';
+          final two = 'Bob load $i';
+          await Future.wait([
+            left.service.sendText(bob, one),
+            right.service.sendText(alice, two),
+          ]);
+          for (final (store, peer, body, sentIds) in [
+            (left.store, bob, one, fromAlice),
+            (right.store, alice, two, fromBob),
+          ]) {
+            final row = (await store.loadMessages(
+              peer.hex,
+            )).singleWhere((m) => m.body == body);
+            expect(sentIds.containsKey(row.id), isFalse);
+            sentIds[row.id] = body;
+            if (outage) expect(row.status, isNot(MessageStatus.delivered));
+          }
+          if (i % 3 == 0) {
+            debugPrint(
+              'Nostr load round ${i + 1}, outage=$outage, accepted=$accepted, rejected=${rejected - before}',
+            );
+          }
+          final wait = Duration(seconds: 20 * (i + 1)) - watch.elapsed;
+          if (!wait.isNegative) await Future<void>.delayed(wait);
+        }
+        expect(rejected, greaterThan(before));
+        expect(refusedReads, greaterThan(0));
+        await until('unsettled Nostr load messages', () async {
+          for (final (store, peer, outgoing) in [
+            (left.store, bob, fromAlice),
+            (right.store, alice, fromBob),
+          ]) {
+            final rows = await store.loadMessages(peer.hex);
+            if (rows
+                    .where(
+                      (m) =>
+                          outgoing.containsKey(m.id) &&
+                          m.status == MessageStatus.delivered,
+                    )
+                    .length !=
+                outgoing.length) {
+              await Future<void>.delayed(const Duration(seconds: 1));
+              return false;
+            }
+          }
+          return true;
+        }, timeout: const Duration(minutes: 3));
+        await listener.cancel();
+        expect(arrivals.whereType<String>(), unorderedEquals(fromBob.keys));
+        debugPrint(
+          'Nostr load settled ${fromAlice.length + fromBob.length} messages in ${watch.elapsed.inSeconds}s, refused reads=$refusedReads',
+        );
+      }
 
       // Bob can see a relay, but Alice is in a separate partition.
       // Keep the original offline-only policy until Bob opts in.
@@ -977,25 +1096,47 @@ void main() {
       await subscription.cancel();
       expect(
         notifications.whereType<String>(),
-        unorderedEquals([sent.id, splitMessage.id, pending.id, waiting.id]),
+        unorderedEquals([
+          sent.id,
+          splitMessage.id,
+          pending.id,
+          waiting.id,
+          ...fromAlice.keys,
+        ]),
       );
       receiver.close();
       await right.close();
       right = await stand.chat(b.client, paths.$2, a.invite, reopen: true);
       for (final (store, peer) in [(left.store, bob), (right.store, alice)]) {
+        final history = await store.loadMessages(peer.hex);
+        for (final row in history) {
+          final body = fromAlice[row.id] ?? fromBob[row.id];
+          if (body == null) continue;
+          expect(row.body, body);
+          final outgoing = (peer == bob ? fromAlice : fromBob).containsKey(
+            row.id,
+          );
+          expect(
+            row.direction,
+            outgoing ? MessageDirection.outgoing : MessageDirection.incoming,
+          );
+          if (outgoing) expect(row.status, MessageStatus.delivered);
+        }
         expect(
-          (await store.loadMessages(peer.hex)).map((m) => m.id),
+          history.map((m) => m.id),
           unorderedEquals([
             sent.id,
             response.id,
             splitMessage.id,
             pending.id,
             waiting.id,
+            ...fromAlice.keys,
+            ...fromBob.keys,
           ]),
         );
       }
     },
     skip: dylib == null || hv == null,
-    timeout: const Timeout(Duration(minutes: 6)),
+    timeout: Timeout(Duration(minutes: minutes == 0 ? 6 : minutes + 10)),
   );
 }

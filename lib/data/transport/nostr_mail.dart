@@ -470,7 +470,19 @@ class NostrChatRoute {
     return kind == WireKind.message || kind == WireKind.ack;
   }
 
+  // A policy change recreates the route, but the same mailbox still has
+  // the same history. Replaying a full page can crowd out fresh receipts.
+  void retainConsumedFrom(NostrChatRoute previous) {
+    if (me == previous.me &&
+        peer == previous.peer &&
+        _sameBytes(_incoming, previous._incoming)) {
+      _consumed.addAll(previous._consumed);
+    }
+  }
+
   final _writing = <String>{};
+  final _elapsed = Stopwatch()..start();
+  final _published = <String, Duration>{};
 
   Future<int> deposit(Uint8List wire) async {
     if (_closed || _writing.length >= 4 || wire.length > 16384) return 0;
@@ -478,9 +490,28 @@ class NostrChatRoute {
     final id = envelope.id;
     if (id == null || id.isEmpty) return 0;
     final key = '${envelope.kind.name}:$id';
+    // Keep the first retry in a fresh second for relays with capped history.
+    // After that, at most one successful deposit per normal mailbox poll.
+    // Failed writes and other transports retain their own retry schedules.
+    final next = _published[key];
+    if (next != null && _elapsed.elapsed < next) {
+      return 0;
+    }
     if (!_writing.add(key)) return 0;
     try {
-      return await _publish(wire);
+      final accepted = await _publish(wire);
+      if (accepted > 0 && id.length <= 128) {
+        _published.remove(key);
+        _published[key] =
+            _elapsed.elapsed +
+            Duration(
+              seconds: next == null && envelope.kind == WireKind.message
+                  ? 1
+                  : 30,
+            );
+        if (_published.length > 256) _published.remove(_published.keys.first);
+      }
+      return accepted;
     } finally {
       _writing.remove(key);
     }
