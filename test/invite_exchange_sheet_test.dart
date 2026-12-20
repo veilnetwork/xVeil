@@ -21,7 +21,73 @@ Widget _host(Widget child) => MaterialApp(
 );
 
 void main() {
-  testWidgets('invite copy reports OS refusal and permits another attempt', (tester) async {
+  testWidgets('Yggdrasil address needs opt-in for QR, link and clipboard', (
+    tester,
+  ) async {
+    final direct = _inviteA.replaceFirst('127.0.0.1', '[201::1]');
+    String? copied;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = call.arguments['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    await tester.pumpWidget(
+      _host(
+        InviteExchangeSheet(
+          myInvite: _inviteA,
+          yggInvite: direct,
+          onAddContact: (_) {},
+        ),
+      ),
+    );
+    Future<void> checkQr(String text) async {
+      final view = find.byType(QrImageView);
+      final paint = tester.widget<CustomPaint>(
+        find.descendant(of: view, matching: find.byType(CustomPaint)),
+      );
+      final actual = paint.painter! as QrPainter;
+      final expected = QrPainter(
+        data: text,
+        version: QrVersions.auto,
+        gapless: true,
+      );
+      await tester.runAsync(() async {
+        final image = await actual.toImageData(240);
+        final reference = await expected.toImageData(240);
+        expect(image!.buffer.asUint8List(), reference!.buffer.asUint8List());
+      });
+    }
+
+    await checkQr(_inviteA);
+    await tester.tap(find.byType(SwitchListTile));
+    await tester.pumpAndSettle();
+    await checkQr(direct);
+    await tester.ensureVisible(find.text('Show contact link'));
+    await tester.tap(find.text('Show contact link'));
+    await tester.pumpAndSettle();
+    expect(find.text(direct), findsOneWidget);
+    final copy = find.text('Copy my invite');
+    await tester.ensureVisible(copy);
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect(copied, direct);
+    await tester.ensureVisible(find.text('Add'));
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Share'));
+    await tester.pumpAndSettle();
+    await checkQr(_inviteA);
+    expect(find.text(direct), findsNothing);
+  });
+
+  testWidgets('invite copy reports OS refusal and permits another attempt', (
+    tester,
+  ) async {
     var refuse = true;
     String? copied;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -34,11 +100,15 @@ void main() {
         return null;
       },
     );
-    addTearDown(() => tester.binding.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, null));
-    await tester.pumpWidget(_host(
-      InviteExchangeSheet(myInvite: _inviteA, onAddContact: (_) {}),
-    ));
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await tester.pumpWidget(
+      _host(InviteExchangeSheet(myInvite: _inviteA, onAddContact: (_) {})),
+    );
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(InviteExchangeSheet)));
     await tester.tap(find.text(l.inviteCopyMine));

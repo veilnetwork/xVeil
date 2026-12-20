@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import '../transport/bootstrap_invite.dart';
+
 const yggdrasilSetting = 'p2p.yggdrasil.v1';
 
 /// System Yggdrasil node addresses only. The adjacent 0300::/8 is routed
@@ -18,9 +20,33 @@ bool isYggdrasilTransport(String transport) {
   return uri != null && uri.hasAuthority && yggdrasilHost(uri.host) != null;
 }
 
+bool isCanonicalYggdrasilEndpoint(String transport) {
+  final uri = Uri.tryParse(transport);
+  if (uri == null || !uri.hasPort || uri.port < 1 || uri.port > 65535) {
+    return false;
+  }
+  final host = yggdrasilHost(uri.host);
+  return host != null && transport == 'tcp://[$host]:${uri.port}';
+}
+
 class YggdrasilListener {
   const YggdrasilListener._(this.transport);
   final String transport;
+
+  /// The proof belongs to the live node key. A distinct device key
+  /// cannot stand in for the contact's public identity.
+  BootstrapInvite? invitationFor(
+    BootstrapInvite identity,
+    BootstrapInvite node,
+  ) {
+    if (node.nonce.isEmpty || node.nodeId != identity.nodeId) return null;
+    return BootstrapInvite(
+      publicKey: node.publicKey,
+      nonce: node.nonce,
+      algo: node.algo,
+      transport: transport,
+    );
+  }
 
   String get config =>
       '\n[[listen]]\nid = "0x00000002"\n'

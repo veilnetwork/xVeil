@@ -16,6 +16,9 @@ import '../common/async_error_view.dart';
 import '../../core/ids.dart';
 import '../../data/transport/wire_envelope.dart'
     show disappearingMarkerSeconds, isChatDeletedMarker;
+import '../../data/node/yggdrasil.dart';
+import '../../domain/p2p_policy.dart';
+import '../../state/p2p_policy_controller.dart';
 import '../../domain/chat.dart';
 import '../../domain/chat_folder.dart';
 import '../../domain/space_recommendation.dart';
@@ -416,6 +419,26 @@ Future<void> showAddContactSheet(BuildContext context, WidgetRef ref) async {
   final stack = ref.read(realStackProvider);
   final storage = ref.read(storageProvider);
   final messaging = ref.read(messagingServiceProvider);
+  final listener = stack?.yggdrasilListener;
+  final offer = stack?.yggdrasilContactInvite;
+  Future<bool> yggEnabled() async {
+    if (listener == null) return false;
+    try {
+      return await storage.getSetting(yggdrasilSetting) == '1' &&
+          context.mounted &&
+          app.holdsIdentity(lease) &&
+          identical(stack, ref.read(realStackProvider)) &&
+          !ref.read(p2pPolicyProvider.notifier).localAnonymous;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  final share =
+      offer != null &&
+      await yggEnabled() &&
+      ref.read(p2pPolicyProvider) == P2PGlobalPolicy.allowAll;
+  if (!context.mounted || !app.holdsIdentity(lease)) return;
 
   await showAppModalBottomSheet<void>(
     context: context,
@@ -432,6 +455,7 @@ Future<void> showAddContactSheet(BuildContext context, WidgetRef ref) async {
 
       return InviteExchangeSheet(
         myInvite: ref.read(myInviteProvider),
+        yggInvite: share ? offer.toUri() : null,
         onAddContact: (invite) async {
           if (abandonedIfSwitched()) return;
           // Guard: redeeming your OWN invite would silently open a nonsensical
@@ -446,8 +470,49 @@ Future<void> showAddContactSheet(BuildContext context, WidgetRef ref) async {
             }
             return;
           }
-          // In real mode, redeem the invite so our node can dial the peer
-          // (a redeem failure, e.g. already known, must not block the flow).
+          final endpoint = invite.transport;
+          final ygg = endpoint != null && isYggdrasilTransport(endpoint);
+          if (ygg) {
+            final l = AppL10n.of(sheetCtx);
+            final consent = await showDialog<bool>(
+              context: sheetCtx,
+              builder: (dialog) => AlertDialog(
+                title: Text(l.inviteYggConnect),
+                content: Text(l.inviteYggConnectHint),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialog, false),
+                    child: Text(l.actionCancel),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dialog, true),
+                    child: Text(l.actionContinue),
+                  ),
+                ],
+              ),
+            );
+            if (!sheetCtx.mounted || abandonedIfSwitched() || consent != true) {
+              return;
+            }
+            final allowed =
+                isCanonicalYggdrasilEndpoint(endpoint) &&
+                invite.nonce.isNotEmpty &&
+                await yggEnabled() &&
+                await ref
+                    .read(p2pPolicyProvider.notifier)
+                    .allowsPeer(invite.nodeId);
+            if (!sheetCtx.mounted || abandonedIfSwitched()) return;
+            if (!allowed || !await yggEnabled()) {
+              if (sheetCtx.mounted) {
+                ScaffoldMessenger.of(
+                  sheetCtx,
+                ).showSnackBar(SnackBar(content: Text(l.inviteYggUnavailable)));
+              }
+              return;
+            }
+          }
+          if (!sheetCtx.mounted || abandonedIfSwitched()) return;
+          // A failed dial must still allow queuing the greeting.
           try {
             await stack?.addContact(invite);
           } catch (_) {}

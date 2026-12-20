@@ -17,12 +17,8 @@ class YggdrasilContacts {
     try {
       final invite = BootstrapInvite.parse(raw);
       final t = invite.transport;
-      if (t == null || !isYggdrasilTransport(t)) return null;
-      final uri = Uri.parse(t);
-      if (!uri.hasPort ||
-          uri.port < 1 ||
-          uri.port > 65535 ||
-          t != 'tcp://[${yggdrasilHost(uri.host)}]:${uri.port}' ||
+      if (t == null ||
+          !isCanonicalYggdrasilEndpoint(t) ||
           raw != invite.toUri()) {
         return null;
       }

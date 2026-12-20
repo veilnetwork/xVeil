@@ -1840,6 +1840,7 @@ class RealVeilStack {
     this.listenPort = 0,
     this.lanListen = false,
     this.yggdrasilListener,
+    this.yggdrasilContactInvite,
     this.listenScheme = 'tcp',
     this.allowsDirectPublicationTime = false,
     this.publicationRoutes = '',
@@ -2012,6 +2013,7 @@ class RealVeilStack {
   final int listenPort;
   final bool lanListen;
   final YggdrasilListener? yggdrasilListener;
+  final BootstrapInvite? yggdrasilContactInvite;
 
   /// Scheme of the actual peer listener. P2P endpoint exchange must preserve
   /// it: advertising `tcp://` for a QUIC socket silently falls back to the
@@ -4478,6 +4480,7 @@ class RealVeilStack {
       listenPort: listenPort,
       lanListen: lanListen,
       yggdrasilListener: yggdrasilListener,
+      yggdrasilContactInvite: yggdrasilListener?.invitationFor(invite, veilInvite),
       listenScheme: listenScheme,
       allowsDirectPublicationTime: !anonymous && publicationRoutes.isNotEmpty,
       publicationRoutes: publicationRoutes,

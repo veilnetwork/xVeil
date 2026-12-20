@@ -543,6 +543,31 @@ void main() {
     expect(find.text('Paste their invite'), findsOneWidget);
   });
 
+  testWidgets('Yggdrasil import needs consent and a live listener', (tester) async {
+    await tester.pumpWidget(_host(const []));
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.person_add_alt_1));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextField),
+      'veil:bootstrap?pk=UmYafaeNyllMnwNeeDbSwuqzZAXlj0YGFwCTiQkCdxo='
+      '&t=tcp://[201::1]:9101&a=ed25519&nc=AJPSqQ==',
+    );
+    final l = AppL10n.of(tester.element(find.byType(ChatsScreen)));
+    for (final choice in [l.actionCancel, l.actionContinue]) {
+      await tester.tap(find.text(l.inviteAddButton));
+      await tester.pumpAndSettle();
+      expect(find.text(l.inviteYggConnect), findsOneWidget);
+      await tester.tap(find.text(choice));
+      await tester.pumpAndSettle();
+      expect(find.text(l.invitePasteTheirs), findsOneWidget);
+      expect(find.text(l.inviteYggUnavailable),
+          choice == l.actionCancel ? findsNothing : findsOneWidget);
+    }
+  });
+
   testWidgets('security shield replaces the debug demo-chat action', (
     tester,
   ) async {

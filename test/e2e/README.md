@@ -250,7 +250,25 @@ connect the macOS runners to the container sockets. The runner checks traffic
 in both directions on both ygg0 interfaces after the initial ping and removes
 the containers and network on exit.
 
-The test preloads a contact route in a temporary encrypted profile, stops
+The first case starts two empty profiles with no relay or preaccepted
+contact. One peer imports a single Yggdrasil invitation from the other.
+Check the pending request, explicit acceptance, greeting, reply and both
+receipts. Both histories must contain the same two IDs exactly once.
+To isolate this case, append `--plain-name 'first contact'` to the Python
+command. The adapters substitute only the TCP destination. The stand uses
+the invitation builder and native join, without a camera or clipboard.
+
+For a manual check use two trusted test profiles with system Yggdrasil
+enabled, restart xVeil and check that P2P allows the other peer. For
+strangers this requires the global **Allow everyone** setting, which also
+permits direct connections with other peers. Only use this in a controlled
+test. In **Add a contact → Share**, enable **Include my Yggdrasil address**
+and share privately. The switch is off by default and requires the live
+node ID to match the contact identity. On the other device scan or paste,
+confirm the direct connection and send a greeting. Accept and reply.
+Anyone holding the link can see the address. Verify the source separately.
+
+The second case preloads a contact route in a temporary encrypted profile, stops
 the recipient, queues a text and restarts both embedded nodes without seeds
 or meeting points. The sender must redial the stored route automatically.
 Both directions require a delivery receipt and a single notification per
@@ -262,7 +280,7 @@ checks the relay is their only active peer, the queued ID is delivered
 once, and both reopened histories retain all three IDs and outgoing
 receipts. Redials to the old listener can be refused during this transition.
 This covers isolated Yggdrasil traffic and a controlled relay return. Host interface detection, real VPN
-coexistence and the initial exchange of contact addresses need separate checks.
+coexistence and scanning across physical devices need separate checks.
 
 Run `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
 for interface selection, consent, endpoint exchange and restart with a simulated
@@ -284,7 +302,26 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 начального ping стенд проверяет встречный трафик на обоих интерфейсах ygg0.
 При выходе он удаляет контейнеры и сеть.
 
-Тест заранее записывает адрес контакта во временный зашифрованный профиль,
+В первом сценарии два пустых профиля, без реле и принятых контактов.
+Один участник получает приглашение Yggdrasil от другого. Проверяются
+входящий запрос, явное принятие, приветствие, ответ и оба подтверждения.
+В обеих историях должны быть ровно два одинаковых ID без повторов.
+Для отдельного запуска добавьте к команде Python `--plain-name 'first contact'`.
+Переходники заменяют только адрес TCP. Стенд формирует приглашение и
+подключает узел через нативный API без камеры и буфера обмена.
+
+Для ручной проверки включите системный Yggdrasil и поддержку Yggdrasil
+в двух тестовых профилях, перезапустите xVeil и проверьте разрешения P2P.
+Для незнакомых участников нужно разрешить P2P со всеми. Это разрешает
+прямые подключения и другим участникам, поэтому проверяйте в изолированной
+сети. При добавлении контакта на вкладке отправки включите **Добавить мой
+адрес Yggdrasil**. По умолчанию передача адреса выключена. Требуется
+совпадение ID узла и личности. Передайте приглашение приватно, адрес увидит
+каждый обладатель ссылки. На другом устройстве проверьте источник,
+отсканируйте код или вставьте ссылку, подтвердите подключение и отправьте
+приветствие. Примите запрос и ответьте.
+
+Второй сценарий заранее записывает адрес контакта во временный зашифрованный профиль,
 останавливает получателя, ставит текст в очередь и перезапускает оба узла
 без начальных серверов и точек встречи. Отправитель должен автоматически
 подключиться по сохранённому адресу. Для сообщения и ответа проверяются
@@ -296,8 +333,8 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 нет, сообщение доставлено один раз, а после повторного открытия обе истории
 содержат три одинаковых ID и подтверждения исходящих. При переходе возможны
 отказы подключения к старому порту. Отдельной проверки
-требуют обнаружение интерфейса на устройстве, работа с VPN и первый обмен
-адресами контактов.
+требуют обнаружение интерфейса на устройстве, работа с VPN и сканирование
+QR-кода между физическими устройствами.
 
 Команда `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
 проверяет выбор интерфейса, разрешения, обмен адресами и перезапуск с имитацией

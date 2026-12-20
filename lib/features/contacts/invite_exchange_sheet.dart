@@ -21,6 +21,7 @@ class InviteExchangeSheet extends StatefulWidget {
   const InviteExchangeSheet({
     super.key,
     required this.myInvite,
+    this.yggInvite,
     required this.onAddContact,
     this.onImportPeers,
     this.onAddNickname,
@@ -28,6 +29,7 @@ class InviteExchangeSheet extends StatefulWidget {
 
   /// This device's `veil:bootstrap?…` URI, or null while the node is starting.
   final String? myInvite;
+  final String? yggInvite;
 
   final void Function(BootstrapInvite invite) onAddContact;
 
@@ -49,6 +51,9 @@ class _InviteExchangeSheetState extends State<InviteExchangeSheet> {
   final _paste = TextEditingController();
   String? _error;
   bool _sharing = true;
+  bool _includeAddress = false;
+  String? get _shared =>
+      _includeAddress ? widget.yggInvite ?? widget.myInvite : widget.myInvite;
 
   @override
   void dispose() {
@@ -119,7 +124,10 @@ class _InviteExchangeSheetState extends State<InviteExchangeSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               TabBar(
-                onTap: (index) => setState(() => _sharing = index == 0),
+                onTap: (index) => setState(() {
+                  _sharing = index == 0;
+                  if (!_sharing) _includeAddress = false;
+                }),
                 tabs: [
                   Tab(text: l.inviteShareTab),
                   Tab(text: l.inviteAddTab),
@@ -134,6 +142,15 @@ class _InviteExchangeSheetState extends State<InviteExchangeSheet> {
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 12),
+                if (widget.yggInvite != null)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(l.inviteYggShare),
+                    subtitle: Text(l.inviteYggShareHint),
+                    value: _includeAddress,
+                    onChanged: (value) =>
+                        setState(() => _includeAddress = value),
+                  ),
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final qrSize = (constraints.maxWidth - 24).clamp(
@@ -148,7 +165,7 @@ class _InviteExchangeSheetState extends State<InviteExchangeSheet> {
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: QrImageView(
-                          data: widget.myInvite!,
+                          data: _shared!,
                           size: qrSize,
                           // Errors (e.g. data too long) render inline, never throw.
                           errorStateBuilder: (_, _) => SizedBox(
@@ -171,7 +188,7 @@ class _InviteExchangeSheetState extends State<InviteExchangeSheet> {
                   childrenPadding: const EdgeInsets.all(10),
                   children: [
                     SelectableText(
-                      widget.myInvite!,
+                      _shared!,
                       style: const TextStyle(
                         fontFamily: 'monospace',
                         fontSize: 11,
@@ -183,13 +200,13 @@ class _InviteExchangeSheetState extends State<InviteExchangeSheet> {
                 Center(
                   child: TextButton.icon(
                     onPressed: () async {
-                      final invite = widget.myInvite;
+                      final invite = _shared;
                       if (invite == null) return;
                       await copyTextWithFeedback(
                         context,
                         invite,
                         successMessage: l.inviteCopied,
-                        stillCurrent: () => mounted && widget.myInvite == invite,
+                        stillCurrent: () => mounted && _shared == invite,
                       );
                     },
                     icon: const Icon(Icons.copy, size: 18),

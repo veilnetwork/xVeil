@@ -7136,6 +7136,36 @@ abstract class AppL10n {
   /// **'P2P policy'**
   String get settingsP2PPolicy;
 
+  /// No description provided for @inviteYggShare.
+  ///
+  /// In en, this message translates to:
+  /// **'Include my Yggdrasil address'**
+  String get inviteYggShare;
+
+  /// No description provided for @inviteYggShareHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Anyone with this QR code or link can see your address and try to connect directly.'**
+  String get inviteYggShareHint;
+
+  /// No description provided for @inviteYggConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect via Yggdrasil?'**
+  String get inviteYggConnect;
+
+  /// No description provided for @inviteYggConnectHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The recipient will see your Yggdrasil address. Only continue with an invitation you trust.'**
+  String get inviteYggConnectHint;
+
+  /// No description provided for @inviteYggUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the invitation, system Yggdrasil and P2P permissions for this contact.'**
+  String get inviteYggUnavailable;
+
   /// No description provided for @yggdrasilHint.
   ///
   /// In en, this message translates to:

@@ -17,6 +17,93 @@ void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
   test(
+    'first contact via a single Yggdrasil invitation without Veil relays',
+    () async {
+      final env = Platform.environment;
+      final bridge = int.tryParse(env['XV_YGG_BRIDGE'] ?? '');
+      final port = int.tryParse(env['XV_YGG_PORT'] ?? '') ?? 0;
+      final stand = IsolatedChatStand(
+        verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
+        [env['XV_YGG_A'] ?? '201::1', env['XV_YGG_B'] ?? '201::2'],
+      );
+      final a = await stand.start(0);
+      final b = await stand.start(1, listenPort: port);
+      final alice = a.invite.nodeId, bob = b.invite.nodeId;
+      final left = await stand.chatWithId(a.client, a.path, null);
+      final right = await stand.chatWithId(b.client, b.path, null);
+      expect(await left.store.getContact(bob), isNull);
+      expect(await right.store.getContact(alice), isNull);
+      expect(await a.client.peers(), isEmpty);
+      expect(await b.client.peers(), isEmpty);
+      final offer = b.listener.invitationFor(b.invite, b.invite)!;
+      final parsed = BootstrapInvite.parse(offer.toUri());
+      expect(parsed.nodeId, bob);
+      // Replace only the endpoint at the Docker boundary.
+      await a.client.joinInvite(
+        BootstrapInvite(
+          publicKey: parsed.publicKey,
+          nonce: parsed.nonce,
+          algo: parsed.algo,
+          transport:
+              'tcp://[::1]:${bridge ?? Uri.parse(parsed.transport!).port}',
+        ).toUri(),
+      );
+      Future<void> waitFor(String stage, Future<bool> Function() done) async {
+        for (var i = 0; i < 150; i++) {
+          if (await done()) return;
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+        fail(stage);
+      }
+
+      await waitFor(
+        'direct session',
+        () async =>
+            (await a.client.peerPnetStatus(bob.bytes)).admitted &&
+            (await b.client.peerPnetStatus(alice.bytes)).admitted,
+      );
+      await left.service.submitContactRequest(bob, 'hello via Yggdrasil');
+      final sent = (await left.store.loadMessages(bob.hex)).single;
+      await waitFor(
+        'incoming request',
+        () async =>
+            (await right.store.getContact(alice))?.status ==
+            ContactStatus.pendingIncoming,
+      );
+      await right.service.acceptContact(alice);
+      await waitFor(
+        'acceptance and greeting receipt',
+        () async =>
+            (await left.store.getContact(bob))?.status ==
+                ContactStatus.accepted &&
+            (await left.store.loadMessageById(bob.hex, sent.id))?.status ==
+                MessageStatus.delivered,
+      );
+      await right.service.sendText(alice, 'reply via Yggdrasil');
+      final reply = (await right.store.loadMessages(
+        alice.hex,
+      )).singleWhere((m) => m.body == 'reply via Yggdrasil');
+      await waitFor(
+        'reply receipt',
+        () async =>
+            (await right.store.loadMessageById(alice.hex, reply.id))?.status ==
+            MessageStatus.delivered,
+      );
+      for (final history in [
+        await left.store.loadMessages(bob.hex),
+        await right.store.loadMessages(alice.hex),
+      ]) {
+        expect(history.map((m) => m.id), unorderedEquals([sent.id, reply.id]));
+        expect(
+          history.map((m) => m.body),
+          unorderedEquals(['hello via Yggdrasil', 'reply via Yggdrasil']),
+        );
+      }
+    },
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+  test(
     'offline chat survives profile reopen, direct IPv6 and return to a Veil relay',
     () async {
       final env = Platform.environment;

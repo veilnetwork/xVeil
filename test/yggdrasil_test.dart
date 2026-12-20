@@ -1,8 +1,29 @@
+import 'dart:typed_data';
+
+import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/remembered_peers.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
 
 void main() {
+  test('contact invitations accept only canonical TCP node addresses', () {
+    expect(isCanonicalYggdrasilEndpoint('tcp://[201::1]:9000'), isTrue);
+    for (final endpoint in [
+      'tcp://[201::1]:0',
+      'tcp://[201::1]:65536',
+      'tcp://[201::1]',
+      'tcp://[201::1]:9000/path',
+      'tcp://name@[201::1]:9000',
+      'tcp://[300::1]:9000',
+      'tcp://[::1]:9000',
+      'tcp://[0201::1]:9000',
+      'quic://[201::1]:9000',
+      'tcp://[201::1]:9000?x=1',
+    ]) {
+      expect(isCanonicalYggdrasilEndpoint(endpoint), isFalse, reason: endpoint);
+    }
+  });
+
   test(
     'only an opted-in non-anonymous P2P profile probes interfaces',
     () async {
@@ -61,6 +82,24 @@ void main() {
       expect(attempts, ['200::1', '2ff::2']);
       expect(result!.transport, 'tcp://[2ff::2]:9000');
       expect(result.config, contains('visibility = "trusted"'));
+      final master = BootstrapInvite(
+        publicKey: Uint8List(32),
+        nonce: Uint8List(0),
+        algo: 'ed25519',
+      );
+      expect(result.invitationFor(master, master), isNull);
+      final node = BootstrapInvite(
+        publicKey: Uint8List(32),
+        nonce: Uint8List.fromList([1]),
+        algo: 'ed25519',
+      );
+      expect(result.invitationFor(master, node)?.transport, result.transport);
+      final device = BootstrapInvite(
+        publicKey: Uint8List(32)..first = 1,
+        nonce: node.nonce,
+        algo: node.algo,
+      );
+      expect(result.invitationFor(master, device), isNull);
     },
   );
 

@@ -4134,6 +4134,24 @@ class AppL10nEs extends AppL10n {
   String get settingsP2PPolicy => 'Política P2P';
 
   @override
+  String get inviteYggShare => 'Incluir mi dirección de Yggdrasil';
+
+  @override
+  String get inviteYggShareHint =>
+      'Quien tenga el código QR o el enlace verá tu dirección y podrá intentar conectarse directamente.';
+
+  @override
+  String get inviteYggConnect => '¿Conectar por Yggdrasil?';
+
+  @override
+  String get inviteYggConnectHint =>
+      'El contacto verá tu dirección de Yggdrasil. Continúa solo si confías en el origen de la invitación.';
+
+  @override
+  String get inviteYggUnavailable =>
+      'Comprueba la invitación, Yggdrasil en el sistema y los permisos P2P para este contacto.';
+
+  @override
   String get yggdrasilHint =>
       'Requiere Yggdrasil en el sistema y permiso P2P. Los contactos con permiso P2P verán tu dirección de Yggdrasil. Reinicia xVeil tras cambiar esta opción.';
 
