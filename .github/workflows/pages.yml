@@ -26,7 +26,7 @@ jobs:
       - name: Verify the exact preview before adding it to the site
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE: v0.14.12
+          RELEASE: web-v0.14.12
           SHA256: 137dd39139866369a04f51a80d6b606f3bc51acd1f11a616cd7cd2f2a74df17e
         run: |
           set -euo pipefail
