@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/domain/sovereign_recovery.dart';
@@ -57,16 +58,26 @@ void main() {
       expect(find.text(l.onboardRecoveryCertificateDetails), findsNothing);
       await tester.enterText(fields.last, code);
       await tester.pump();
-      await tap(l.devicesSaveCertificate);
+      final folder = defaultTargetPlatform == TargetPlatform.macOS;
+      final save = folder
+          ? l.devicesSaveCertificateInFolder
+          : l.devicesSaveCertificate;
+      await tap(save);
       expect(exports, hasLength(1));
       expect(kept, isNull);
-      await tap(l.onboardCodeRandom);
-      expect(find.text(active!.code), findsOneWidget);
-      await tap(l.onboardCodeCustom);
-      await tester.enterText(fields.first, code);
-      await tester.enterText(fields.last, code);
-      await tester.pump();
-      await tap(l.devicesSaveCertificate);
+      if (folder) {
+        expect(tester.widget<TextField>(fields.first).controller!.text, code);
+        expect(tester.widget<TextField>(fields.last).controller!.text, code);
+      } else {
+        await tap(l.onboardCodeRandom);
+        expect(find.text(active!.code), findsOneWidget);
+        await tap(l.onboardCodeCustom);
+        await tester.enterText(fields.first, code);
+        await tester.enterText(fields.last, code);
+        await tester.pump();
+      }
+      await tap(save);
+      if (folder) expect(exports.last, exports.first);
       await tap(l.onboardCertContinue);
       expect(exports, hasLength(2));
       final certificate = SovereignRecoveryCertificate.parse(exports.last);
@@ -83,6 +94,10 @@ void main() {
         isTrue,
       );
     },
+    variant: TargetPlatformVariant({
+      TargetPlatform.macOS,
+      TargetPlatform.android,
+    }),
     skip: Platform.environment['VEIL_FFI_DYLIB']?.isNotEmpty != true,
   );
 }

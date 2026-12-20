@@ -3037,6 +3037,7 @@
   "devicesCertificateReady": "Recovery certificate created",
   "devicesCertificateWarning": "Anyone with both values controls your sovereign device identity. Store the certificate and code separately. The code is shown only now.",
   "devicesCopyCertificate": "Copy certificate",
+  "devicesSaveCertificateInFolder": "Choose a folder and save .xvrc",
   "devicesSaveCertificate": "Save to file",
   "devicesNoBackupTitle": "Check your certificate backup",
   "devicesRosterUnavailable": "The device list could not be loaded.",

@@ -7365,6 +7365,10 @@ class AppL10nRu extends AppL10n {
   String get devicesCopyCertificate => 'Копировать сертификат';
 
   @override
+  String get devicesSaveCertificateInFolder =>
+      'Выбрать папку и сохранить .xvrc';
+
+  @override
   String get devicesSaveCertificate => 'Сохранить в файл';
 
   @override

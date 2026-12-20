@@ -2874,6 +2874,7 @@
   "devicesCertificateReady": "Сертификат восстановления создан",
   "devicesCertificateWarning": "Тот, у кого есть оба значения, управляет вашей суверенной идентичностью устройств. Храните сертификат и код раздельно. Код показан только сейчас.",
   "devicesCopyCertificate": "Копировать сертификат",
+  "devicesSaveCertificateInFolder": "Выбрать папку и сохранить .xvrc",
   "devicesSaveCertificate": "Сохранить в файл",
   "devicesNoBackupTitle": "Проверьте копию сертификата",
   "devicesRosterUnavailable": "Не удалось загрузить список устройств.",

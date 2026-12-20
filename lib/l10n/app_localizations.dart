@@ -12800,6 +12800,12 @@ abstract class AppL10n {
   /// **'Copy certificate'**
   String get devicesCopyCertificate;
 
+  /// No description provided for @devicesSaveCertificateInFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a folder and save .xvrc'**
+  String get devicesSaveCertificateInFolder;
+
   /// No description provided for @devicesSaveCertificate.
   ///
   /// In en, this message translates to:

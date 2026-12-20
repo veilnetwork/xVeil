@@ -32,6 +32,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 
@@ -648,7 +649,11 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
                   icon: Icon(
                     _saved ? Icons.check_circle_outline : Icons.save_alt,
                   ),
-                  label: Text(l.devicesSaveCertificate),
+                  label: Text(
+                    defaultTargetPlatform == TargetPlatform.macOS
+                        ? l.devicesSaveCertificateInFolder
+                        : l.devicesSaveCertificate,
+                  ),
                 ),
                 if (_kept || _valid) _details(l, minted),
                 if (_nagged && !_kept)
@@ -710,7 +715,11 @@ class _RecoveryCertificateStepState extends State<RecoveryCertificateStep> {
                   FilledButton.icon(
                     onPressed: _busy ? null : _save,
                     icon: const Icon(Icons.save_alt),
-                    label: Text(l.devicesSaveCertificate),
+                    label: Text(
+                      defaultTargetPlatform == TargetPlatform.macOS
+                          ? l.devicesSaveCertificateInFolder
+                          : l.devicesSaveCertificate,
+                    ),
                   ),
                   const SizedBox(height: 12),
                   if (minted.protection == RecoveryProtection.code) ...[

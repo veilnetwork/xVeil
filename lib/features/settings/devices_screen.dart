@@ -3,6 +3,7 @@ import 'dart:convert' show jsonDecode, jsonEncode;
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1366,7 +1367,11 @@ class _RecoveryExportSheetState extends State<_RecoveryExportSheet> {
               OutlinedButton.icon(
                 onPressed: _busy ? null : _saveCertificateToFile,
                 icon: const Icon(Icons.save_alt),
-                label: Text(l.devicesSaveCertificate),
+                label: Text(
+                  defaultTargetPlatform == TargetPlatform.macOS
+                      ? l.devicesSaveCertificateInFolder
+                      : l.devicesSaveCertificate,
+                ),
               ),
               const SizedBox(height: 8),
               if (_protection == RecoveryProtection.code) ...[

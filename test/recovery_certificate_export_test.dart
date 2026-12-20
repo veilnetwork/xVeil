@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
+import 'package:file_picker/src/platform/file_picker_platform_interface.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -95,8 +97,47 @@ void main() {
     }
   }
 
+  test(
+    'macOS exports a private verified copy without replacing an earlier one',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      final original = FilePickerPlatform.instance;
+      addTearDown(() => FilePickerPlatform.instance = original);
+      FilePickerMacOS.registerWith();
+      final dir = await Directory.systemTemp.createTemp('xveil-folder-export-');
+      addTearDown(() => dir.delete(recursive: true));
+      var cancelled = true;
+      messenger.setMockMethodCallHandler(picker, (call) async {
+        expect(call.method, 'getDirectoryPath');
+        expect((call.arguments as Map).keys, ['initialDirectory']);
+        return cancelled ? null : dir.path;
+      });
+      final first = File('${dir.path}/backup.xvrc');
+      await first.writeAsString('earlier certificate');
+      expect(
+        await saveRecoveryCertificateToFile(certificate, 'backup.xvrc'),
+        isFalse,
+      );
+      expect(dir.listSync(), hasLength(1));
+      cancelled = false;
+      await expectLater(
+        saveRecoveryCertificateToFile(certificate, '../backup.xvrc'),
+        throwsArgumentError,
+      );
+      expect(
+        await saveRecoveryCertificateToFile(certificate, 'backup.xvrc'),
+        isTrue,
+      );
+      expect(await first.readAsString(), 'earlier certificate');
+      final second = File('${dir.path}/backup (1).xvrc');
+      expect(await second.readAsString(), certificate);
+      if (!Platform.isWindows) expect(second.statSync().mode & 63, 0);
+      expect(dir.listSync(), hasLength(2));
+    },
+  );
+
   test('desktop reads back the actual bytes before reporting saved', () async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     final dir = await Directory.systemTemp.createTemp('xveil-cert-export-');
     addTearDown(() => dir.delete(recursive: true));
     final file = File('${dir.path}/certificate.xvrc');
