@@ -403,6 +403,27 @@ restart, then past identity document expiry. This requires Veil bd13c21a
 or a compatible build. With older libraries lacking the lifetime query
 the UI cannot confirm validity. Sealing always runs its own checks.
 
+To exercise a live rotation, run
+`flutter test --no-pub test/nostr_rotation_native_test.dart` with the
+same libraries. The test selects a rotation period between eight and nine
+days with the next epoch boundary 25–120 seconds away. It leaves the host
+clock and runtime timers untouched. Check the recipient log for
+`node.mlkem_dk.rotated` during the original connection.
+
+The sender seals a payload before rotation and requests fresh seals every
+five seconds after the boundary until the verified public key changes.
+The recipient opens the new payload and then the pending old one. The
+normal poller must save the new key. The sender then restarts with no
+peers, restores the exact key from its profile and seals a third payload.
+The harness passes these blobs directly to the recipient. This checks
+key rollover during active use. It does not measure idle refresh latency
+or delivery over WSS.
+
+On 2026-12-20 the macOS run took 2 min 33 s with Veil 8ab94038 and
+hidden-volume 580232b. With a period of 701717 seconds, the recipient
+advanced from epoch 2561 to 2562. All three payloads opened with the
+expected sender ID, including the one sealed after the offline restart.
+
 The relay implements EVENT, OK, REQ and EOSE
 with a test-only pinned certificate. The partition exchange uses the
 normal startup and 30-second periodic polls. Other stages poll explicitly
@@ -417,6 +438,49 @@ receipt subscription and simulates rejection of one or both tag filters.
 The independent relay handles successful deposits and the remaining
 subscriptions. Only the built-in test relay injects corrupt frames and
 duplicates.
+
+After at least one relay accepts a message, the next publication of
+that ID can occur after one second. This gives another chance to a
+message hidden by a crowded timestamp. Further successful publications
+of the same message are spaced by at least 30 seconds. Receipts have
+a separate 30-second interval from the first success. A rejected write
+does not start a timer. The current route tracks at most 256 recent
+entries with IDs up to 128 characters. Switching delivery policy keeps
+the consumed event IDs for the same contact and incoming label. Neither
+mechanism marks the chat message delivered.
+
+For a sustained chat run on either relay, use the same libraries and run
+
+```sh
+XV_NOSTR_LOAD_MINUTES=10 flutter test --no-pub test/nostr_mail_native_test.dart
+XV_NOSTR_LOAD_MINUTES=10 bash tool/nostr_stand.sh
+```
+
+The optional load phase runs after the offline reply and before Veil
+returns. Set 3–60 whole minutes, or omit the variable for the normal test.
+Every 20 seconds each client queues a distinct text. Each round checks
+that neither node has active peers. Only the normal 30-second mailbox
+polls run during this phase. For three rounds starting at the midpoint
+rounded down to a whole minute, the local TLS endpoint refuses writes
+and closes subscriptions. The test requires evidence of both refusals.
+The clients have three minutes after the load phase to settle all receipts.
+The log counts relay events, including retries and receipts. One event
+accepted by the relay does not prove a chat message was delivered.
+
+A ten-minute run adds 30 messages per sender to the five baseline messages.
+Check incoming notifications for duplicate IDs and both reopened histories
+for the exact 65 IDs. For the added messages the test also checks the
+original text, direction and persisted outgoing delivery status.
+
+On macOS on 2026-12-20 both initial runs missed the 65-second receipt
+deadline after the receiver joined an isolated Veil relay. With xVeil
+2375b783f, Veil 8ab94038 and hidden-volume 580232b both runs confirmed
+all 60 load messages in 621 s from the start of the load phase. The
+subsequent partition receipt and return to direct delivery passed.
+Each reopened history contained 65 distinct IDs. The built-in relay run
+took 13 min 11 s and the Docker run took 13 min 13 s. The TLS endpoint
+refused 37 and 36 writes respectively, and six reads in each run. These
+are local runs with two clients and one relay per run.
 
 Both modes also exercise 345 encrypted transport frames on a separate
 label. The test queues 44 older frames, then signs two bursts of 150
@@ -545,6 +609,27 @@ ID сообщений. Стенд устанавливает оба прямых
 срока интерфейс не может подтвердить актуальность сертификата. При
 шифровании клиент всегда выполняет отдельную проверку.
 
+Для проверки смены ключа без разрыва сессии выполните
+`flutter test --no-pub test/nostr_rotation_native_test.dart` с теми же
+библиотеками. Стенд подбирает период от восьми до девяти дней так, чтобы
+граница эпохи наступила через 25–120 секунд. Часы устройства и таймеры
+узла работают в обычном режиме. Проверьте в журнале получателя событие
+`node.mlkem_dk.rotated` при исходном соединении.
+
+Отправитель шифрует данные до смены ключа, а после границы эпохи повторяет
+шифрование каждые пять секунд до смены проверенного открытого ключа.
+Получатель сначала открывает новые данные, затем отложенные старые.
+Штатный таймер должен сохранить новый ключ. После перезапуска без активных
+узлов отправитель восстанавливает этот же ключ из профиля и шифрует третью
+порцию данных. Стенд передаёт шифротексты получателю напрямую. Здесь
+проверяется смена ключа при активном использовании. Задержка обновления
+в простое и доставка по WSS требуют отдельных проверок.
+
+20.12.2026 прогон на macOS с Veil 8ab94038 и hidden-volume 580232b
+занял 2 мин 33 с. При периоде 701717 секунд получатель перешёл от эпохи
+2561 к 2562. Все три порции данных открылись с ожидаемым ID отправителя,
+включая данные, зашифрованные после перезапуска без связи.
+
 Реле обрабатывает
 EVENT, OK, REQ и EOSE. Временный сертификат закреплён только в тесте.
 При разделении сети работают штатный опрос при запуске и таймер на 30 секунд.
@@ -558,6 +643,50 @@ EVENT, OK, REQ и EOSE. Временный сертификат закреплё
 обоих фильтров по меткам, задерживает подписку на четвёртое подтверждение.
 Успешные публикации и остальные подписки обрабатывает независимое реле.
 Повторы и повреждённые события добавляет только встроенное тестовое реле.
+
+После приёма сообщения хотя бы одним реле повторная публикация того же
+ID возможна через секунду. Это помогает, когда реле показывает лишь часть
+событий с одной временной меткой. Между последующими успешными публикациями
+проходит не менее 30 секунд. Для подтверждений действует отдельный интервал
+30 секунд с первой успешной записи. Отказ записи таймер не запускает.
+Маршрут хранит в памяти до 256 последних записей с ID длиной до 128 символов.
+При смене режима доставки сохраняются ID обработанных событий того же
+контакта с той же входящей меткой. Статус доставки по-прежнему меняется
+только после подтверждения собеседника.
+
+Для длительной проверки чата на каждом реле с теми же библиотеками выполните
+
+```sh
+XV_NOSTR_LOAD_MINUTES=10 flutter test --no-pub test/nostr_mail_native_test.dart
+XV_NOSTR_LOAD_MINUTES=10 bash tool/nostr_stand.sh
+```
+
+Этап нагрузки проходит после ответа в изоляции и до возврата Veil.
+Допустимы целые значения от 3 до 60 минут. Без переменной этот этап
+пропускается. Каждые 20 секунд оба клиента ставят в очередь по одному
+уникальному сообщению. В каждом раунде проверяется отсутствие активных
+узлов. Почту забирает только штатный таймер с интервалом 30 секунд.
+В середине прогона с округлением вниз до целой минуты локальный сервер
+TLS на три раунда отклоняет запись и закрывает подписки. Стенд требует
+зафиксировать оба вида отказа. После нагрузки на получение оставшихся
+подтверждений отводится три минуты. Счётчик принятых реле событий включает
+повторы и подтверждения. Сам факт приёма события не доказывает доставку.
+
+За десять минут к пяти исходным сообщениям добавляется по 30 от каждого
+клиента. Проверяются отсутствие повторных уведомлений и точное совпадение
+65 ID после повторного открытия обеих историй. Для дополнительных сообщений
+проверяются также тексты, направления и сохранённые статусы доставки
+исходящих.
+
+20.12.2026 на macOS в обоих исходных прогонах после подключения
+получателя к изолированному реле Veil подтверждение не пришло за 65 секунд.
+С xVeil 2375b783f, Veil 8ab94038 и hidden-volume 580232b оба стенда
+подтвердили все 60 сообщений за 621 секунду от начала нагрузки. Затем
+прошли подтверждение при разделении сети и возврат прямой доставки.
+В каждой заново открытой истории осталось 65 уникальных ID. Весь прогон
+со встроенным реле занял 13 мин 11 с, с Docker — 13 мин 13 с. Сервер TLS
+отклонил соответственно 37 и 36 попыток записи и по шесть запросов чтения.
+В каждом прогоне работали два клиента и одно локальное реле Nostr.
 
 На обоих стендах отдельно проверяются 345 зашифрованных кадров транспорта.
 После 44 старых кадров стенд подписывает две серии по 150 событий, каждую
@@ -928,8 +1057,10 @@ On 2026-12-20 the BV6600Pro and Mac passed over Wi-Fi in 2 min 3 s
 with xVeil 9d9079bb7, Veil 8ab94038 and hidden-volume 580232b. Android
 kept the same process and contact code across epochs 2311 and 2600.
 Both messages and receipts arrived through Nostr after restart. Each
-reopened history held just the two original message IDs. This tests a
-new connection, leaving rotation within a single session untested.
+reopened history held just the two original message IDs. With the retry
+changes in 2375b783f the same test passed in 2 min 4 s. This exercises
+a new connection. The separate macOS test in
+`nostr_rotation_native_test.dart` covers rotation on one connection.
 
 #### Manual volunteer setup
 
@@ -1275,7 +1406,10 @@ Nostr. На исходной сборке вторая прямая сессия
 эпохи с 2311 на 2600 сохранились процесс Android и код контакта.
 После перезапуска оба сообщения и подтверждения дошли через Nostr.
 В каждой заново открытой истории осталось ровно два исходных ID.
-Смена ключа внутри одной непрерывной сессии требует отдельной проверки.
+После изменения повторных отправок в 2375b783f тот же тест прошёл
+за 2 мин 4 с. Смена ключа внутри одной непрерывной сессии проверена
+отдельно на macOS в `nostr_rotation_native_test.dart` с выбранным
+для теста периодом ротации.
 
 #### Ручная настройка временного реле
 
