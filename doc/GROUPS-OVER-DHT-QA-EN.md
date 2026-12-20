@@ -118,6 +118,7 @@ An illustrative record follows.
 
 The receiving node asks seven questions.
 
+```text
 1. Is the author's signature valid?
 2. Is the author a member in epoch 42?
 3. Can the author post?
@@ -125,6 +126,7 @@ The receiving node asks seven questions.
 5. Does the message match policy_version?
 6. Does it comply with locally verifiable rate limits?
 7. Can the current group key decrypt the payload?
+```
 
 A failed check prevents forwarding and display.
 
@@ -194,6 +196,7 @@ Even when the sender reaches only 6–12 neighbors in a gossip mesh, the whole n
 
 Scaling relies on architectural choices.
 
+```text
 * Many more passive readers than active writers
 * Topic sharding
 * Gossip or tree fanout
@@ -201,17 +204,20 @@ Scaling relies on architectural choices.
 * Local or regional relays
 * Limits on active writers
 * A separate policy plane
+```
 
 ## Candidate architecture
 
 For decentralized group chats over Kademlia, consider six layers.
 
+```text
 1. DHT for peer lookup, provider records and group metadata pointers.
 2. Pub/sub or gossip for live message delivery.
 3. Append-only event log for history, policy events and causal links or previous hashes.
 4. MLS or another group-key layer for E2EE and epoch changes on joins, departures and bans.
 5. ACL or capabilities for roles, read-only status and write permissions.
 6. Quorum write tokens, a small consensus group or a ledger for strict rate limits.
+```
 
 ```text
 DHT only:
