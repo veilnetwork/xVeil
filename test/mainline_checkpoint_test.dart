@@ -140,6 +140,49 @@ void main() {
   final dylib = Platform.environment['XVEIL_MAINLINE_TEST_LIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
   test(
+    'encrypted profile preserves reordering without newer timestamps on close',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('xv-dht-order-');
+      addTearDown(() => dir.delete(recursive: true));
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final rows = [
+        for (var n = 1; n <= 7; n++) ['11.1.$n.1:6881', now - n],
+      ];
+      final initial = jsonEncode(rows);
+      final rotated = jsonEncode([rows.last, ...rows.take(6)]);
+      for (var pass = 0; pass < 2; pass++) {
+        final store = HiddenVolumeStorage.async(
+          workerSpaceOpener('${dir.path}/test.hv'),
+        );
+        try {
+          expect(
+            await store.open(
+              password: 'mainline-order-test',
+              createIfMissing: pass == 0,
+            ),
+            isTrue,
+          );
+          final checkpoint = (await MainlineCheckpoint.open(store, scope))!;
+          if (pass == 0) {
+            var snapshot = initial;
+            checkpoint.start(() => snapshot);
+            await checkpoint.flush();
+            expect(checkpoint.initial, initial);
+            // Model a silent pass during the write coalescing interval.
+            snapshot = rotated;
+          } else {
+            expect(checkpoint.initial, rotated);
+          }
+          await checkpoint.close();
+        } finally {
+          await store.close();
+        }
+      }
+    },
+    skip: hv == null,
+  );
+
+  test(
     'deferred node round trips contacts through profile across two handles',
     () async {
       final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!));

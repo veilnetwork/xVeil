@@ -123,6 +123,15 @@ receives no UDP replies for one round. After connectivity returns, a fresh
 client restores the snapshot, finds the peer and announces with a fresh
 token. DNS lookups fail the test during the warm and restarted lookups.
 
+Veil `e77bf63a` also tests an expired row followed by six silent contacts
+and one reachable contact. When DNS returns nothing, the runtime saves
+the changed order without refreshing timestamps. A new UDP client reaches
+the seventh contact and announces without DNS. Separate cases use a numeric
+hint with an empty or malformed snapshot. The xVeil encrypted profile test
+supplies a reordered snapshot during the write delay and checks its order
+after closing and reopening the volume. These are separate loopback and
+storage tests. They do not measure public DHT availability.
+
 ### Перезапуск Mainline без публичных серверов
 
 В открытом неанонимном профиле нативного приложения включите в разделе
@@ -161,6 +170,15 @@ IPv4 и IPv6 вместе с отдельным контактом из кеша
 клиент загружает сохранённые контакты, находит пир и объявляет порт со
 свежим токеном. При повторном поиске и после перезапуска обращение к DNS
 прерывает тест.
+
+В Veil `e77bf63a` проверен кеш с одной просроченной записью, шестью
+молчащими узлами и седьмым доступным. Когда DNS не возвращает адресов,
+клиент сохраняет новый порядок без изменения времени последнего ответа.
+После перезапуска он находит седьмой узел и объявляет порт без DNS.
+С пустым и повреждённым кешем помогает вручную указанный адрес. Тест
+xVeil передаёт изменённый порядок во время задержки записи и проверяет его
+после закрытия и повторного открытия зашифрованного тома. Сеть и хранилище
+проверены отдельно. Доступность публичной DHT на этом стенде не измеряется.
 
 ### Direct IPv6 transport for Yggdrasil
 
