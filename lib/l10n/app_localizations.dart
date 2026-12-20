@@ -7472,6 +7472,36 @@ abstract class AppL10n {
   /// **'Use an invitation or help others during an outage.'**
   String get volIdle;
 
+  /// No description provided for @volPrepare.
+  ///
+  /// In en, this message translates to:
+  /// **'Prepare in advance'**
+  String get volPrepare;
+
+  /// No description provided for @volPrepareHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing a new identity can take over 15 minutes. Plug in to prepare while Veil is online. This opens no port. The identity stays in memory for up to one hour or until you close this profile.'**
+  String get volPrepareHelp;
+
+  /// No description provided for @volReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Identity ready for one start. The relay is off.'**
+  String get volReady;
+
+  /// No description provided for @volDiscard.
+  ///
+  /// In en, this message translates to:
+  /// **'Discard identity'**
+  String get volDiscard;
+
+  /// No description provided for @volStarting.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting the relay…'**
+  String get volStarting;
+
   /// No description provided for @volPreparing.
   ///
   /// In en, this message translates to:
@@ -7553,7 +7583,7 @@ abstract class AppL10n {
   /// No description provided for @volHost.
   ///
   /// In en, this message translates to:
-  /// **'Setup can take more than 15 minutes. The 15-minute limit applies only to relay operation. Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions. Average limit of 1024 kbit/s each way, excluding overhead. Short bursts may exceed it. Serves Veil DHT without mail storage or internet exit.'**
+  /// **'Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions. Average limit of 1024 kbit/s each way, excluding overhead. Short bursts may exceed it. Serves Veil DHT without mail storage or internet exit.'**
   String get volHost;
 
   /// No description provided for @volNoAddress.

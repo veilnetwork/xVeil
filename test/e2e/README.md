@@ -776,6 +776,18 @@ Set `XVEIL_VOLUNTEER_FRESH=1` to provision a new identity for the chat
 case. Canonical proof of work runs on at most two workers and can take
 minutes in a debug build. The lease starts at native node boot.
 
+To time preparation separately from boot on macOS, run
+
+```sh
+TMPDIR=/private/tmp/ XVEIL_VOLUNTEER_PREPARE=1 flutter test --no-pub \
+  test/volunteer_relay_native_test.dart --plain-name 'single volunteer carries pending chat'
+```
+
+One Mac loopback run took 34,781 ms to prepare and 353 ms to start the
+native relay. The second number excludes UI jitter and peer connection.
+Check queued delivery, reply, both receipts and rejection of identity reuse.
+These timings do not predict Android performance.
+
 The first-contact case starts with empty encrypted stores. The sender
 knows only the recipient ID. Check that the request stays queued while
 only the sender has a relay. Stop that relay early, restart both clients
@@ -1132,6 +1144,14 @@ a new connection. The separate macOS test in
 
 #### Manual volunteer setup
 
+With external power connected, try **Prepare in advance** in **Temporary
+relay** while a regular relay is available. Verify that no listener,
+invitation or relay directory appears. Starting still requires a separate
+action. A regular relay blocks startup and preserves the preparation.
+The first permitted launch consumes it. Discard, profile closure or one
+hour releases the in-memory reference. Dart strings cannot be reliably
+wiped. Cancellation drops late results but native computation can finish.
+
 In native builds with both volunteer symbols, open the peer details in
 privacy settings under a non-anonymous profile. Expand **Temporary relay**,
 choose an address both peers can reach and start on external power.
@@ -1173,6 +1193,18 @@ and regular peers. Device power behavior still requires physical tests.
 `XVEIL_VOLUNTEER_FRESH=1` для чата создаётся новая личность. Подбор
 nonce при штатной сложности использует до двух потоков и в отладочной
 сборке может занять несколько минут. Отсчёт срока начинается с запуска узла.
+
+Для раздельного замера подготовки и запуска на macOS выполните
+
+```sh
+TMPDIR=/private/tmp/ XVEIL_VOLUNTEER_PREPARE=1 flutter test --no-pub \
+  test/volunteer_relay_native_test.dart --plain-name 'single volunteer carries pending chat'
+```
+
+В одном локальном прогоне на Mac подготовка заняла 34 781 мс, запуск
+нативного реле — 353 мс без задержки интерфейса и подключения клиентов.
+Проверьте доставку из очереди, ответ, оба подтверждения и отказ при
+повторном использовании личности. На Android время может отличаться.
 
 В сценарии первого контакта оба зашифрованных хранилища пусты.
 Отправитель знает только ID получателя. Пока реле есть лишь у отправителя,
@@ -1552,6 +1584,15 @@ Nostr. На исходной сборке вторая прямая сессия
 для теста периодом ротации.
 
 #### Ручная настройка временного реле
+
+Подключите питание и нажмите **Подготовить заранее** в разделе
+**Временное реле**, пока штатное реле доступно. Проверьте, что порт
+закрыт, приглашения и рабочей папки реле нет. Запуск требует отдельного
+действия. Доступное штатное реле блокирует запуск, сохраняя подготовку.
+Первая разрешённая попытка запуска расходует её. При сбросе, закрытии
+профиля или через час приложение освобождает ссылку на личность в памяти.
+Гарантированно стереть строки Dart нельзя. При отмене приложение отбросит
+результат, но нативное вычисление может продолжаться до завершения.
 
 В нативной сборке с обеими функциями добровольного реле откройте
 сведения об узлах в настройках приватности обычного профиля. Разверните

@@ -4322,6 +4322,23 @@ class AppL10nEs extends AppL10n {
   String get volIdle => 'Usa una invitación o ayuda durante una interrupción.';
 
   @override
+  String get volPrepare => 'Preparar con antelación';
+
+  @override
+  String get volPrepareHelp =>
+      'Crear una identidad puede tardar más de 15 minutos. Conecta el dispositivo a la corriente para prepararla mientras Veil está disponible. El puerto permanece cerrado. La identidad se conserva en memoria hasta una hora o hasta que cierres el perfil.';
+
+  @override
+  String get volReady =>
+      'Identidad lista para un solo uso. El relé está apagado.';
+
+  @override
+  String get volDiscard => 'Descartar identidad';
+
+  @override
+  String get volStarting => 'Iniciando el relé…';
+
+  @override
   String get volPreparing =>
       'Creando una identidad temporal para el relé. Si cancelas, el cálculo puede continuar hasta que termine la preparación.';
 
@@ -4368,7 +4385,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get volHost =>
-      'La preparación puede tardar más de 15 minutos. El tiempo de funcionamiento se cuenta desde que arranca el relé. Elige una IP accesible. Los participantes la verán. Requiere alimentación externa. Hasta 8 sesiones. Límite medio de 1024 kbit/s por sentido, sin contar el tráfico de control. Puede haber picos breves. Ofrece DHT de Veil sin almacenar correo ni dar salida a internet.';
+      'Elige una IP accesible. Los participantes la verán. Requiere alimentación externa. Hasta 8 sesiones. Límite medio de 1024 kbit/s por sentido, sin contar el tráfico de control. Puede haber picos breves. Ofrece DHT de Veil sin almacenar correo ni dar salida a internet.';
 
   @override
   String get volNoAddress =>

@@ -19,6 +19,23 @@ String _freshIdentity() => EmbeddedNode.mineVolunteerConfig(
   lib: verifiedVeilLibrary(lib: openEnvLib('VEIL_FFI_DYLIB')),
 );
 
+/// One unpublished identity. Only the relay can read it, once, at boot.
+final class PreparedVolunteer {
+  PreparedVolunteer._(this._identity);
+  String? _identity;
+  final _age = Stopwatch()..start();
+  static const lifetime = Duration(hours: 1);
+
+  String _take() {
+    final identity = _identity;
+    _identity = null;
+    if (identity == null || _age.elapsed >= lifetime) {
+      throw StateError('Volunteer preparation expired or consumed');
+    }
+    return identity;
+  }
+}
+
 abstract interface class RelayLease {
   BootstrapInvite get invite;
   bool get stopping;
@@ -72,6 +89,10 @@ final class VolunteerRelay implements RelayLease {
   Timer? _timer;
   Timer? _guard;
 
+  /// No listener, relay workspace or invitation exists during preparation.
+  static Future<PreparedVolunteer> prepare() async =>
+      PreparedVolunteer._(await _provision());
+
   /// Re-evaluate the owner's consent and power policy after provisioning
   /// and throughout the lease. A disposed profile must return false.
   static Future<VolunteerRelay> start({
@@ -81,9 +102,11 @@ final class VolunteerRelay implements RelayLease {
     required int seconds,
     required bool Function() permitted,
     DynamicLibrary? lib,
+    PreparedVolunteer? prepared,
   }) => _start(
     parent: parent,
     address: address,
+    prepared: prepared,
     port: port,
     seconds: seconds,
     permitted: permitted,
@@ -128,6 +151,7 @@ final class VolunteerRelay implements RelayLease {
     required int seconds,
     required bool Function() permitted,
     String? fixture,
+    PreparedVolunteer? prepared,
     DynamicLibrary? lib,
   }) async {
     bool allowed() {
@@ -150,7 +174,7 @@ final class VolunteerRelay implements RelayLease {
     if (!dl.providesSymbol('veil_node_start_volunteer')) {
       throw UnsupportedError('This Veil build lacks volunteer support');
     }
-    final identity = fixture ?? await _provision();
+    final identity = fixture ?? prepared?._take() ?? await _provision();
     if (!allowed()) throw StateError('Volunteer permission withdrawn');
     final dir = await parent.createTemp('xv-relay-');
     final plan = localEndpointPlanFor(

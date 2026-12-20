@@ -358,6 +358,12 @@ void main() {
     'single volunteer carries pending chat and receipt after isolation',
     () async {
       final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(path!));
+      final prepare = env['XVEIL_VOLUNTEER_PREPARE'] == '1';
+      final elapsed = Stopwatch()..start();
+      final prepared = prepare ? await VolunteerRelay.prepare() : null;
+      if (prepare) {
+        stdout.writeln('Preparation took ${elapsed.elapsedMilliseconds} ms');
+      }
       final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
       final a = await stand.start(0);
       final b = await stand.start(1);
@@ -384,8 +390,11 @@ void main() {
       final workspace = await Directory.systemTemp.createTemp('xv-v-');
       addTearDown(() => workspace.delete(recursive: true));
       var permitted = true;
-      final relay = lan != null || env['XVEIL_VOLUNTEER_FRESH'] == '1'
+      elapsed.reset();
+      final relay =
+          prepared != null || lan != null || env['XVEIL_VOLUNTEER_FRESH'] == '1'
           ? await VolunteerRelay.start(
+              prepared: prepared,
               parent: workspace,
               address: address,
               port: port,
@@ -404,6 +413,29 @@ void main() {
               ).readAsString(),
             );
       addTearDown(relay.stop);
+      if (prepared != null) {
+        stdout.writeln(
+          'Prepared relay ready in ${elapsed.elapsedMilliseconds} ms',
+        );
+        await expectLater(
+          VolunteerRelay.start(
+            prepared: prepared,
+            parent: workspace,
+            address: address,
+            port: port,
+            seconds: 90,
+            permitted: () => true,
+            lib: lib,
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('consumed'),
+            ),
+          ),
+        );
+      }
       // The NAT stand assigns a separate outbound link to each client.
       // Yggdrasil mode bridges A only. Neither client gets a direct invite.
       final invite = relay.invite;
@@ -423,7 +455,7 @@ void main() {
         );
       }
       expect((await relay.reachableOffer(owner: alice))?.uri, invite.toUri());
-      await left.service.reconcileOnConnect();
+
       await until(
         'message not delivered',
         () async =>
@@ -477,7 +509,7 @@ void main() {
       }
     },
     skip: path == null || hv == null,
-    timeout: const Timeout(Duration(minutes: 12)),
+    timeout: const Timeout(Duration(minutes: 30)),
   );
   test(
     'live pinned relay returns and replaces a volunteer without duplicate chat',

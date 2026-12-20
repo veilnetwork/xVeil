@@ -4284,6 +4284,22 @@ class AppL10nEn extends AppL10n {
   String get volIdle => 'Use an invitation or help others during an outage.';
 
   @override
+  String get volPrepare => 'Prepare in advance';
+
+  @override
+  String get volPrepareHelp =>
+      'Preparing a new identity can take over 15 minutes. Plug in to prepare while Veil is online. This opens no port. The identity stays in memory for up to one hour or until you close this profile.';
+
+  @override
+  String get volReady => 'Identity ready for one start. The relay is off.';
+
+  @override
+  String get volDiscard => 'Discard identity';
+
+  @override
+  String get volStarting => 'Starting the relay…';
+
+  @override
   String get volPreparing =>
       'Creating a temporary relay identity. If you cancel, computation may continue until setup finishes.';
 
@@ -4330,7 +4346,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get volHost =>
-      'Setup can take more than 15 minutes. The 15-minute limit applies only to relay operation. Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions. Average limit of 1024 kbit/s each way, excluding overhead. Short bursts may exceed it. Serves Veil DHT without mail storage or internet exit.';
+      'Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions. Average limit of 1024 kbit/s each way, excluding overhead. Short bursts may exceed it. Serves Veil DHT without mail storage or internet exit.';
 
   @override
   String get volNoAddress => 'No suitable address. Reopen to retry.';

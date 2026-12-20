@@ -87,8 +87,9 @@ class _ControlsState extends State<_Controls> {
       listenable: session,
       builder: (context, _) {
         final status = switch (session.phase) {
-          VolunteerPhase.idle => l.volIdle,
-          VolunteerPhase.preparing => l.volPreparing,
+          VolunteerPhase.idle => session.prepared ? l.volReady : l.volIdle,
+          VolunteerPhase.staging || VolunteerPhase.preparing => l.volPreparing,
+          VolunteerPhase.starting => l.volStarting,
           VolunteerPhase.running => l.volRunning,
           VolunteerPhase.returning => l.volReturning,
           VolunteerPhase.stopping => l.volStopping,
@@ -120,7 +121,11 @@ class _ControlsState extends State<_Controls> {
             if (session.active)
               OutlinedButton(
                 onPressed: () => session.stop(),
-                child: Text(l.volStop),
+                child: Text(
+                  session.phase == VolunteerPhase.staging
+                      ? l.actionCancel
+                      : l.volStop,
+                ),
               ),
             if (session.invite case final invite?) ...[
               SelectableText(invite.transport!),
@@ -151,6 +156,20 @@ class _ControlsState extends State<_Controls> {
               ),
             ],
             if (session.canStart) ...[
+              if (session.canPrepare) ...[
+                Text(l.volPrepareHelp),
+                OutlinedButton(
+                  onPressed: session.prepare,
+                  child: Text(l.volPrepare),
+                ),
+              ],
+              if (session.prepared) ...[
+                if (session.phase != VolunteerPhase.idle) Text(l.volReady),
+                TextButton(
+                  onPressed: session.discardPreparation,
+                  child: Text(l.volDiscard),
+                ),
+              ],
               Text(l.volHost),
               if (addresses?.isEmpty == true) Text(l.volNoAddress),
               if (selected != null)

@@ -60,7 +60,7 @@ void main() {
   late bool plugged, online;
   late _Lease lease;
   late VolunteerSession session;
-  late int joins, boots;
+  late int joins, boots, preparations, warmBoots;
   late Future<bool> Function(BootstrapInvite) check;
   Completer<void>? gate;
   late bool Function() permitted;
@@ -68,13 +68,22 @@ void main() {
   setUp(() {
     lease = _Lease();
     gate = null;
-    joins = boots = 0;
+    joins = boots = preparations = warmBoots = 0;
     check = (_) async => true;
     plugged = true;
     online = false;
     elapsed = Duration.zero;
     session = VolunteerSession(
       power: () async => plugged,
+      prepareBoot: () async {
+        preparations++;
+        await gate?.future;
+        return (address, check) async {
+          warmBoots++;
+          permitted = check;
+          return lease;
+        };
+      },
       regular: () async => online ? pin : null,
       boot: (address, check) async {
         boots++;
@@ -147,6 +156,127 @@ void main() {
       expect(await stack.onlineRegularRelay(), same(first));
     },
   );
+
+  testWidgets(
+    'prepare online, start once only after outage and recheck power',
+    (tester) async {
+      online = true;
+      await session.prepare();
+      expect(session.prepared, isTrue);
+      expect(session.invite, isNull);
+      expect(session.active, isFalse);
+      await session.prepare();
+      expect(preparations, 1);
+      await start(tester);
+      expect(session.phase, VolunteerPhase.restored);
+      online = plugged = false;
+      await start(tester);
+      expect(session.phase, VolunteerPhase.power);
+      expect(session.prepared, isTrue);
+      expect(warmBoots, 0);
+      plugged = true;
+      await start(tester);
+      expect(warmBoots, 1);
+      expect(boots, 0);
+      expect(session.invite, lease.invite);
+      expect(session.prepared, isFalse);
+      await session.stop();
+      lease = _Lease();
+      await start(tester);
+      expect(boots, 1);
+      expect(warmBoots, 1);
+      await session.stop();
+    },
+  );
+
+  testWidgets('discard during startup never triggers cold provisioning', (
+    tester,
+  ) async {
+    await session.prepare();
+    final pending = session.start(ip);
+    session.discardPreparation();
+    await tester.pump();
+    await tick(tester, 0);
+    await pending;
+    expect(session.phase, VolunteerPhase.failed);
+    expect(boots, 0);
+    expect(warmBoots, 0);
+    expect(session.invite, isNull);
+    session.dispose();
+  });
+
+  testWidgets('expiry, discard and profile disposal release the preparation', (
+    tester,
+  ) async {
+    await session.prepare();
+    await tick(tester, PreparedVolunteer.lifetime.inSeconds - 1);
+    expect(session.prepared, isTrue);
+    await tick(tester, 1);
+    expect(session.prepared, isFalse);
+    await session.prepare();
+    session.discardPreparation();
+    expect(session.prepared, isFalse);
+    await session.prepare();
+    session.dispose();
+    expect(session.prepared, isFalse);
+    expect(session.canPrepare, isFalse);
+    expect(boots + warmBoots, 0);
+  });
+
+  testWidgets('lost power or cancellation drops a late preparation', (
+    tester,
+  ) async {
+    plugged = false;
+    await session.prepare();
+    expect(preparations, 0);
+    for (final cancel in [true, false]) {
+      plugged = true;
+      gate = Completer<void>();
+      final preparing = session.prepare();
+      await tester.pump();
+      expect(session.phase, VolunteerPhase.staging);
+      await start(tester);
+      if (cancel) {
+        await session.stop();
+      } else {
+        plugged = false;
+        await tick(tester);
+        expect(session.phase, VolunteerPhase.power);
+      }
+      gate!.complete();
+      await preparing;
+      expect(session.prepared, isFalse);
+      expect(boots + warmBoots, 0);
+    }
+  });
+
+  testWidgets('preparing in the settings tile opens no listener', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [volunteerSessionProvider.overrideWithValue(session)],
+        child: const MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: Scaffold(
+            body: SingleChildScrollView(child: VolunteerRelayTile()),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Temporary relay'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Prepare in advance'));
+    await tester.pumpAndSettle();
+    expect(session.prepared, isTrue);
+    expect(session.invite, isNull);
+    expect(find.text('Run for up to 15 minutes'), findsOneWidget);
+    await tester.tap(find.text('Discard identity'));
+    await tester.pumpAndSettle();
+    expect(session.prepared, isFalse);
+    expect(boots + warmBoots, 0);
+  });
 
   testWidgets('requires power and absence of pinned relay', (tester) async {
     plugged = false;

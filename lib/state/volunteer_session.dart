@@ -20,6 +20,8 @@ import 'providers.dart';
 
 enum VolunteerPhase {
   idle,
+  staging,
+  starting,
   preparing,
   running,
   returning,
@@ -43,6 +45,7 @@ class VolunteerSession extends ChangeNotifier {
     required this.power,
     required this.regular,
     required this.boot,
+    this.prepareBoot,
     required this._join,
     this.confirmed,
     required this.delay,
@@ -157,6 +160,57 @@ class VolunteerSession extends ChangeNotifier {
   }
 
   final RelayBoot boot;
+  final Future<RelayBoot> Function()? prepareBoot;
+  RelayBoot? _preparedBoot;
+  Timer? _expires;
+  bool get prepared => _preparedBoot != null;
+  bool get canPrepare => canStart && !prepared && prepareBoot != null;
+
+  void discardPreparation() {
+    _expires?.cancel();
+    _expires = null;
+    if (!prepared) return;
+    _preparedBoot = null;
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Preparation has its own consent and never binds a socket. It can run
+  /// while the normal network is healthy. Start checks the network again.
+  Future<void> prepare() async {
+    if (!canPrepare) return;
+    final epoch = ++_epoch;
+    _poweredAt = null;
+    _update(VolunteerPhase.staging);
+    await _check(epoch);
+    if (!_permitted(epoch)) {
+      if (_current(epoch)) await stop(VolunteerPhase.power);
+      return;
+    }
+    _monitor(epoch);
+    try {
+      final ready = await prepareBoot!();
+      if (!_permitted(epoch)) {
+        if (_current(epoch)) await stop(VolunteerPhase.power);
+        return;
+      }
+      ++_epoch;
+      _timer?.cancel();
+      _checking = false;
+      _preparedBoot = ready;
+      _expires = Timer(PreparedVolunteer.lifetime, discardPreparation);
+      _update(VolunteerPhase.idle);
+    } catch (_) {
+      if (_current(epoch)) await stop(VolunteerPhase.failed);
+    }
+  }
+
+  void _monitor(int epoch) {
+    _timer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => unawaited(_check(epoch)),
+    );
+  }
+
   final Duration delay;
   VolunteerPhase _phase = VolunteerPhase.idle;
   VolunteerPhase get phase => _phase;
@@ -168,6 +222,8 @@ class VolunteerSession extends ChangeNotifier {
   Duration? _poweredAt;
   Duration? _returnedAt;
   bool get active => switch (_phase) {
+    VolunteerPhase.staging ||
+    VolunteerPhase.starting ||
     VolunteerPhase.preparing ||
     VolunteerPhase.running ||
     VolunteerPhase.returning => true,
@@ -197,20 +253,18 @@ class VolunteerSession extends ChangeNotifier {
   Future<void> start(InternetAddress address, {bool handover = false}) async {
     if (!canStart) return;
     final epoch = ++_epoch;
+    final usePrepared = prepared;
     _handover = handover;
     _bridgeReserved = false;
     _poweredAt = null;
     _returnedAt = null;
-    _update(VolunteerPhase.preparing);
+    _update(usePrepared ? VolunteerPhase.starting : VolunteerPhase.preparing);
     await _check(epoch);
     if (!_permitted(epoch)) {
       if (_current(epoch)) await stop(VolunteerPhase.power);
       return;
     }
-    _timer = Timer.periodic(
-      const Duration(seconds: 5),
-      (_) => unawaited(_check(epoch)),
-    );
+    _monitor(epoch);
     try {
       // Spread starts when several devices notice the same outage.
       await Future<void>.delayed(delay);
@@ -218,7 +272,14 @@ class VolunteerSession extends ChangeNotifier {
         if (_current(epoch)) await stop(VolunteerPhase.power);
         return;
       }
-      final lease = await boot(address, () => _permitted(epoch));
+      final launch = usePrepared ? _preparedBoot : boot;
+      if (launch == null) throw StateError('Preparation expired');
+      if (usePrepared) discardPreparation();
+      if (!_permitted(epoch)) {
+        if (_current(epoch)) await stop(VolunteerPhase.power);
+        return;
+      }
+      final lease = await launch(address, () => _permitted(epoch));
       if (!_permitted(epoch)) {
         if (_current(epoch)) await stop(VolunteerPhase.power);
         await lease.stop();
@@ -256,6 +317,7 @@ class VolunteerSession extends ChangeNotifier {
         return;
       }
       _poweredAt = _now();
+      if (_phase == VolunteerPhase.staging) return;
       BootstrapPeerCfg? online;
       try {
         online = await regular().timeout(const Duration(seconds: 2));
@@ -310,6 +372,7 @@ class VolunteerSession extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    discardPreparation();
     unawaited(stop());
     super.dispose();
   }
@@ -337,6 +400,21 @@ VolunteerSession? _session(Ref ref, RealVeilStack stack) {
       !lib.providesSymbol('veil_config_init_volunteer')) {
     return null;
   }
+  RelayBoot bootWith(PreparedVolunteer? prepared) =>
+      (address, permitted) async {
+        final reservation = await ServerSocket.bind(address, 0);
+        final port = reservation.port;
+        await reservation.close();
+        return VolunteerRelay.start(
+          parent: Directory.systemTemp,
+          address: address,
+          port: port,
+          seconds: 900,
+          prepared: prepared,
+          permitted: permitted,
+          lib: lib,
+        );
+      };
   final session = VolunteerSession(
     power: hasVolunteerPower,
     regular: stack.onlineRegularRelay,
@@ -348,19 +426,8 @@ VolunteerSession? _session(Ref ref, RealVeilStack stack) {
           peer.nodeId == target.nodeId,
     ),
     delay: Duration(seconds: 1 + Random.secure().nextInt(5)),
-    boot: (address, permitted) async {
-      final reservation = await ServerSocket.bind(address, 0);
-      final port = reservation.port;
-      await reservation.close();
-      return VolunteerRelay.start(
-        parent: Directory.systemTemp,
-        address: address,
-        port: port,
-        seconds: 900,
-        permitted: permitted,
-        lib: lib,
-      );
-    },
+    boot: bootWith(null),
+    prepareBoot: () async => bootWith(await VolunteerRelay.prepare()),
   );
   ref.onDispose(session.dispose);
   return session;
