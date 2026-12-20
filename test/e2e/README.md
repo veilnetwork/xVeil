@@ -902,6 +902,25 @@ After the interrupted send and another restart, both messages and
 receipts arrived through Nostr. Each reopened history contained exactly
 the original two IDs. The phone did not need a new invitation for Nostr.
 
+To keep Android running during the Mac key change, run
+
+```sh
+XV_ANDROID_RENEW=live XV_ANDROID_NOSTR=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+The stand checks the Android process ID before and after the reconnect.
+It passes only a new direct invitation. Android must replace the stored
+certificate with the contact code unchanged. The interrupted send and
+Nostr-only restart follow this check. On the original build the second
+direct session opened, but the certificate stayed unchanged for 120 s.
+
+On 2026-12-20 the BV6600Pro and Mac passed over Wi-Fi in 2 min 3 s
+with xVeil 9d9079bb7, Veil 8ab94038 and hidden-volume 580232b. Android
+kept the same process and contact code across epochs 2311 and 2600.
+Both messages and receipts arrived through Nostr after restart. Each
+reopened history held just the two original message IDs. This tests a
+new connection, leaving rotation within a single session untested.
+
 #### Manual volunteer setup
 
 In native builds with both volunteer symbols, open the peer details in
@@ -1226,6 +1245,26 @@ Android сохранил прежний код контакта и замени�
 отправки и нового перезапуска сообщение, ответ и оба подтверждения прошли
 через Nostr. В обеих историях после повторного открытия осталось ровно
 два исходных ID. Заново передавать код контакта Nostr не потребовалось.
+
+Чтобы оставить Android запущенным при смене ключа Mac, выполните
+
+```sh
+XV_ANDROID_RENEW=live XV_ANDROID_NOSTR=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+Стенд сверяет ID процесса Android до и после переподключения. На телефон
+передаётся только новое приглашение для прямой связи. Android должен
+заменить сохранённый сертификат и оставить прежний код контакта. Затем
+стенд прерывает отправку и перезапускает клиентов с доступом только к
+Nostr. На исходной сборке вторая прямая сессия открылась, но за 120 с
+сертификат так и не обновился.
+
+20.12.2026 проверка на BV6600Pro и Mac по Wi-Fi заняла 2 мин 3 с
+с xVeil 9d9079bb7, Veil 8ab94038 и hidden-volume 580232b. При смене
+эпохи с 2311 на 2600 сохранились процесс Android и код контакта.
+После перезапуска оба сообщения и подтверждения дошли через Nostr.
+В каждой заново открытой истории осталось ровно два исходных ID.
+Смена ключа внутри одной непрерывной сессии требует отдельной проверки.
 
 #### Ручная настройка временного реле
 
