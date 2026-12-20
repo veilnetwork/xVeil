@@ -1,5 +1,78 @@
 # Calls media handoff
 
+[Русский](CALLS-MEDIA-HANDOFF-RU.md)
+
+**Implementation check · 2026-12-20**
+
+The October and July entries in the [archive](https://github.com/veilnetwork/xVeil/blob/main/doc/CALLS-MEDIA-HANDOFF.md#historical-verification-log)
+describe specific engines, stands and measurements. The section called
+“Current state” there describes the historical handoff. Its fixture settings
+are unsuitable for production devices.
+
+## Signalling and route ownership
+
+[CallService](../lib/state/call_service.dart) handles offer freshness,
+device selection and live media transitions. A time disagreement can trigger
+live confirmation. It does not authorize an old offer by itself. Cancellation
+and completed-call replay checks still apply. Route repair retains the selected
+privacy policy. A reachable relay candidate alone cannot authorize a switch.
+
+[Handover qualification](../lib/state/call_media_route_qualification.dart)
+requires fresh authenticated echoes and continued ownership. A P2P-to-relay
+transition allows two fresh 900 ms observations. Other transitions use a
+600 ms probe. A delayed response from an earlier challenge cannot qualify a
+new candidate. These budgets describe probing, not user-perceived call delay.
+
+## Audio, video and group pressure
+
+[RTCP loss](../lib/state/call_rtcp_loss.dart) distinguishes a fresh loss
+witness from a later healthy receiver report. The RTCP fraction uses units of
+1/256. [Transient audio loss](../lib/state/call_audio_transient_loss.dart)
+holds growth for three seconds and evaluates repetition within six seconds.
+Polling does not create new loss events.
+
+The [bitrate adapter](../lib/state/call_bitrate_adapter.dart) uses
+`video_persistent_loss_report_us` when present and falls back to the raw
+loss field for older native engines. The October shim required three
+seconds of unrecovered loss and a new sequence-progress report. The hint is
+local to the endpoint. It grants no priority on relays.
+[Group source priority](../lib/state/group_call_source_priority.dart)
+can reduce a video source to one frame per second and then pause it before
+spending audio quality on longer packets. Group pressure and recovery must be
+checked per peer.
+
+## Device history and Web
+
+[Call log synchronization](../lib/state/call_log_sync.dart) hands committed
+results to the device journal. The durable obligation survives a lost callback
+or restart. Browser calls use a distinct WebRTC flow. Check the
+[Web guide](../browser/README-EN.md) for direct connectivity, permissions
+and tab lifecycle. Passing a signalling test cannot demonstrate capture,
+playback or remote rendering.
+
+## Evidence and limits
+
+The recorded 360 s pair run at 1024 kbit/s matched all 704 PCM markers,
+verified two 512 KiB files and ended at 320×240 on both receivers.
+Last-minute decoded rates were 3.80 and 14.95 fps. These counters measure
+decoder callbacks, not displayed frames. A single pair run cannot settle
+group quality, sustained device load or a universal 200 ms delay bound.
+The earlier strict group and pair failures remain in the archive.
+
+On 2026-12-20 the following Bash selection passed 914 tests and skipped 7.
+
+```sh
+TMPDIR=/private/tmp/ flutter test --no-pub --reporter expanded test/{call_service,group_call,call_rtcp_loss,call_bitrate_adapter,call_media_route_qualification,call_audio_transient_loss,call_log_sync,browser_call_signal}_test.dart
+```
+
+For a fresh quality claim, record the exact SDK and media engine, transport,
+peer count and traffic load. Compare decoded frame cadence, presented frames,
+audio markers, drop counts and completed file checksums. Recheck permissions
+on physical devices. Keep a memory guard for leak reproductions, use isolated
+test profiles and shut down each started stand after testing.
+
+## Historical verification log
+
 ## 2026-10-19: persistent video-loss admission; decoded FPS/resolution recover
 
 SDK **8011cfb6** adds a separate application hint for persistent video loss.

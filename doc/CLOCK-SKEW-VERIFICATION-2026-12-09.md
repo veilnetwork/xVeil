@@ -1,5 +1,75 @@
 # Clock dependency baseline — 2026-12-09
 
+[Русский](CLOCK-SKEW-VERIFICATION-2026-12-09-RU.md)
+
+**Implementation check · 2026-12-20**
+
+Read the [archive](https://github.com/veilnetwork/xVeil/blob/main/doc/CLOCK-SKEW-VERIFICATION-2026-12-09.md#historical-verification-log) as dated experiments.
+The first baseline predates the call freshness change. For deployment use
+[certificate validity and replica leases](PUBLICATION-TIME-OPERATIONS.md).
+The older witness experiments also cover standalone configurations.
+
+## Local intervals, suspend and restart
+
+[Elapsed time](../lib/core/elapsed_clock.dart) measures local intervals.
+[Continuous uptime](../lib/core/continuous_elapsed_clock.dart) includes
+suspend where supported. Its origin is opaque and must never be serialized
+as UTC. Failure to read it does not license a silent fallback to wall time.
+[Boot-relative deadlines](../lib/core/boot_session_clock.dart) bind the
+persisted upper bound to the same boot and grant, including calendar expiry.
+On Android a platform fallback pairs a boot counter with an installation nonce
+when the boot UUID is inaccessible.
+
+[Local presentation](../lib/core/local_showing_clock.dart) projects persisted
+display dates into elapsed starts once per process. A future date proves
+no elapsed time. The [calendar guard](../lib/core/delegation_calendar_guard.dart)
+records profile-local observations across identity changes. A local
+observation supplies neither a signing credential nor trusted UTC.
+
+## Calls, chats and file transfers
+
+The original stand used offsets in both directions from two minutes to
+3,650 days. It recorded 28 skewed offers that failed to ring. The current
+[call suite](../test/call_service_test.dart) expects live confirmation to
+allow a genuine offer despite skew. It also checks cancellation during the
+challenge, replay after completion, active media and silence after a clock
+correction. See the [media handoff](CALLS-MEDIA-HANDOFF.md) for the tested set.
+
+The historical text, avatar and 400,000-byte file cases used injected
+application clocks. Their results concern one-time delivery, revision order,
+byte equality and interrupted transfer recovery. Network availability,
+filesystem dates and relay lifetime checks must be verified separately.
+For cross-device changes check the target conversation and revision,
+the signed journal and the result after restart. A corrected calendar alone
+cannot resolve concurrent edits.
+
+## Publication, discovery and credentials
+
+Ordinary publication checks holder-specific challenges, grants and
+acknowledgements. The earlier applicable expiry limits the operation.
+Evidence from one replica cannot renew a device delegation or establish
+another replica's time. A standalone verifier follows its own witness policy.
+Discovery yielding no routes is no evidence of clock accuracy. The December
+experiments observed both successful and empty discovery attempts.
+Simulated signed dates cannot establish TLS or UDP reachability on a real link.
+
+## Reproduction and limits
+
+The following Bash selection passed 55 tests and skipped 2 on 2026-12-20.
+It exercises local and boot-relative time, notification and history limits,
+presentation, publication verification and persistence of calendar observations.
+
+```sh
+TMPDIR=/private/tmp/ flutter test --no-pub --reporter expanded test/{boot_session_clock,continuous_elapsed_clock,elapsed_clock,local_history_retention_clock,local_notification_clock,local_showing_clock,publication_verification_clock,delegation_calendar_persistence}_test.dart
+```
+
+The tests did not alter a system clock or re-run the archived physical
+Android, Windows, Linux or macOS network experiments. For a live comparison,
+record both the initial skew and the correction, distinguish process restart
+from a new boot and verify each delivery, expiry and recovery independently.
+
+## Historical verification log
+
 Scope: xVeil 61c0be2f8, Veil 117554bc. No production behavior changes,
 no system clock or network configuration changes. All new tests use ordinary
 calls, messages and local profile operations with controlled or previously
