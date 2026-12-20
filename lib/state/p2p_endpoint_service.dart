@@ -10,6 +10,8 @@ import 'package:veil_flutter/veil_ffi.dart' show VeilHolePunchStatus;
 import '../core/elapsed_clock.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
+import '../data/node/yggdrasil.dart';
+import '../data/node/yggdrasil_contacts.dart';
 import '../data/transport/bootstrap_invite.dart';
 import '../data/transport/veil_flutter_transport.dart';
 import 'group_service_providers.dart';
@@ -85,6 +87,8 @@ class P2PEndpointService {
     required this._pnetStatus,
     required this._myIdentity,
     Future<BootstrapInvite> Function()? myTransportIdentity,
+    this.yggdrasilListener,
+    this.yggdrasilContacts,
     required this._listenPort,
     required this._listenScheme,
     required this._lanListenEnabled,
@@ -155,6 +159,8 @@ class P2PEndpointService {
   /// The actual network key and PoW nonce. The shareable contact invite may
   /// instead name a sovereign authority with no transport key or nonce.
   final Future<BootstrapInvite> Function()? _myTransportIdentity;
+  final YggdrasilListener? yggdrasilListener;
+  final YggdrasilContacts? yggdrasilContacts;
   final int Function() _listenPort;
   final String Function() _listenScheme;
   final bool Function() _lanListenEnabled;
@@ -813,6 +819,44 @@ class P2PEndpointService {
     // Rung 2 — host/LAN dial: redeem the peer's shared endpoints (also
     // REGISTERS the peer with the daemon, a precondition for the punch) and
     // give the cheap same-network route a short window to admit.
+    if (yggdrasilListener != null &&
+        yggdrasilContacts != null &&
+        _lanListenEnabled() &&
+        !_peerEndpoints.containsKey(peer.hex)) {
+      final saved = await yggdrasilContacts!
+          .lookup(peer, _now())
+          .timeout(_endpointReadDeadline, onTimeout: () => null);
+      if (_disposed) return false;
+      if (saved != null) {
+        if (!await _localAllowsP2P(
+              peer,
+            ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
+            _disposed) {
+          return false;
+        }
+        if (automatic &&
+            (!await _messagingAllowsP2P(
+                  peer,
+                ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
+                _disposed)) {
+          return false;
+        }
+        final owner = saved.nodeId;
+        // A live offer wins over an in-flight read. Device ownership must
+        // still be verifiable after restart, even for an encrypted record.
+        if (!_peerEndpoints.containsKey(peer.hex) &&
+            (owner == peer ||
+                (_messaging.identityOfDevice(owner) == peer &&
+                    !_peerEndpoints.containsKey(owner.hex)))) {
+          _rememberPeerEndpoints(peer.hex, [saved.toUri()]);
+          if (owner != peer) {
+            _contactEndpointOwner[peer.hex] = owner;
+            (_contactDevices[peer.hex] ??= {})[owner.hex] = owner;
+            _rememberPeerEndpoints(owner.hex, [saved.toUri()]);
+          }
+        }
+      }
+    }
     final endpointOwner = _contactEndpointOwner[peer.hex];
     unawaited(
       _dialPeer(
@@ -1141,6 +1185,18 @@ class P2PEndpointService {
               _contactEndpointOwner.remove(peer.hex);
             }
             _rememberPeerEndpoints(peer.hex, uris);
+            if (yggdrasilListener != null &&
+                yggdrasilContacts != null &&
+                _lanListenEnabled()) {
+              unawaited(
+                yggdrasilContacts!.remember(
+                  peer,
+                  _contactEndpointOwner[peer.hex] ?? peer,
+                  uris,
+                  _now(),
+                ),
+              );
+            }
           }
           if (updatedDevice != null) {
             _peerEndpointTs[updatedDevice.hex] = ts;
@@ -1429,12 +1485,20 @@ class P2PEndpointService {
       if (!current()) break;
       NodeId target = peer;
       try {
-        final presented = BootstrapInvite.parse(uri).nodeId;
+        final invite = BootstrapInvite.parse(uri);
+        final transport = invite.transport ?? '';
+        if (isYggdrasilTransport(transport) &&
+            (yggdrasilListener == null ||
+                !_lanListenEnabled() ||
+                !transport.startsWith('tcp://'))) {
+          continue;
+        }
+        final presented = invite.nodeId;
         if (_messaging.identityOfDevice(presented) == peer) {
           target = presented;
         }
       } catch (_) {
-        // The invite pin below reports malformed candidates.
+        continue;
       }
       if (!_invitePresents(uri, target, alsoAccepts: alsoAccepts)) continue;
       if (target != peer && await admitted(target)) return;
@@ -1532,11 +1596,12 @@ class P2PEndpointService {
     final srflx = sources[1].where((ip) => !addrs.contains(ip)).toList();
 
     // Reserve a place for the externally reachable candidate when one exists.
-    final localBudget = srflx.isEmpty
-        ? _maxEndpointsPerFrame
-        : _maxEndpointsPerFrame - 1;
+    final ygg = yggdrasilListener?.transport;
+    final localBudget =
+        _maxEndpointsPerFrame - (srflx.isEmpty ? 0 : 1) - (ygg == null ? 0 : 1);
     final transports = [
       for (final ip in addrs.take(localBudget)) '$scheme://$ip:$port',
+      ?ygg,
       for (final ip in srflx) '$scheme://$ip:$port',
     ];
     return [
@@ -1654,6 +1719,10 @@ final p2pEndpointServiceProvider = Provider<P2PEndpointService?>((ref) {
     myIdentity: () => stack.myInvite,
     myTransportIdentity: () async =>
         BootstrapInvite.parse(await transport.createInvite()),
+    yggdrasilListener: stack.yggdrasilListener,
+    yggdrasilContacts: stack.yggdrasilListener == null
+        ? null
+        : YggdrasilContacts(ref.watch(storageProvider)),
     listenPort: () => stack.listenPort,
     listenScheme: () => stack.listenScheme,
     lanListenEnabled: () => stack.lanListen,

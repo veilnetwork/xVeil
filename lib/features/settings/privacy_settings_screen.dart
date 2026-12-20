@@ -11,12 +11,14 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/backup_exclusion.dart';
 import '../../domain/chat.dart' show SignaturePolicy;
+import '../../data/node/yggdrasil.dart';
 import '../../domain/p2p_policy.dart';
 import '../../domain/screen_lock.dart';
 import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/identity_guard.dart';
-import '../../state/providers.dart' show activeIdentityProvider;
+import '../../state/providers.dart'
+    show activeIdentityProvider, storageProvider;
 import '../../state/incoming_call_policy.dart';
 import '../../state/api_server.dart';
 import '../../state/p2p_policy_controller.dart';
@@ -221,6 +223,9 @@ class PrivacySettingsScreen extends ConsumerWidget {
                   );
                 },
               ),
+              if (!kIsWeb &&
+                  !ref.read(p2pPolicyProvider.notifier).localAnonymous)
+                const _YggdrasilSwitch(),
               // Manage the "Only selected" contact set. Shown only under that
               // policy — for the others the per-contact override in each chat is
               // the finer control (this screen just batches it).
@@ -870,6 +875,52 @@ class _IncomingCallsTile extends ConsumerWidget {
           children: [controls(policy, personal: true)],
         ),
       ],
+    );
+  }
+}
+
+final _yggdrasilEnabled = FutureProvider.autoDispose<bool>((ref) async {
+  final storage = ref.watch(storageProvider);
+  return await storage.getSetting(yggdrasilSetting) == '1';
+});
+
+class _YggdrasilSwitch extends ConsumerStatefulWidget {
+  const _YggdrasilSwitch();
+
+  @override
+  ConsumerState<_YggdrasilSwitch> createState() => _YggdrasilSwitchState();
+}
+
+class _YggdrasilSwitchState extends ConsumerState<_YggdrasilSwitch> {
+  bool saving = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    final enabled = ref.watch(_yggdrasilEnabled);
+    return SwitchListTile(
+      title: const Text('Yggdrasil'),
+      subtitle: Text(enabled.hasError ? l.yggdrasilError : l.yggdrasilHint),
+      value: enabled.asData?.value ?? false,
+      onChanged: saving || enabled.asData == null
+          ? null
+          : (value) async {
+              final storage = ref.read(storageProvider);
+              setState(() => saving = true);
+              try {
+                await storage.putSetting(yggdrasilSetting, value ? '1' : '0');
+                if (mounted) ref.invalidate(_yggdrasilEnabled);
+              } catch (_) {
+                if (context.mounted &&
+                    identical(storage, ref.read(storageProvider))) {
+                  ScaffoldMessenger.of(
+                    context,
+                  ).showSnackBar(SnackBar(content: Text(l.yggdrasilError)));
+                }
+              } finally {
+                if (mounted) setState(() => saving = false);
+              }
+            },
     );
   }
 }

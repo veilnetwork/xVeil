@@ -7130,6 +7130,18 @@ abstract class AppL10n {
   /// **'P2P policy'**
   String get settingsP2PPolicy;
 
+  /// No description provided for @yggdrasilHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Requires system Yggdrasil and P2P permission. Peers allowed to use P2P will see your Yggdrasil address. Restart xVeil after changing this setting.'**
+  String get yggdrasilHint;
+
+  /// No description provided for @yggdrasilError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read or save the Yggdrasil setting.'**
+  String get yggdrasilError;
+
   /// No description provided for @settingsP2PPolicyNotSaved.
   ///
   /// In en, this message translates to:

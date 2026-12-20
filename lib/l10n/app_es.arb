@@ -1635,6 +1635,8 @@
   "settingsApiCopyToken": "Copiar el token",
   "settingsCommunication": "Comunicación",
   "settingsP2PPolicy": "Política P2P",
+  "yggdrasilHint": "Requiere Yggdrasil en el sistema y permiso P2P. Los contactos con permiso P2P verán tu dirección de Yggdrasil. Reinicia xVeil tras cambiar esta opción.",
+  "yggdrasilError": "No se pudo leer o guardar la configuración de Yggdrasil.",
   "settingsP2PPolicyNotSaved": "Aplicado por ahora, pero no se pudo guardar: volverá al reiniciar",
   "settingsP2PPolicyHint": "Permite el transporte directo para llamadas, contenido pesado, archivos e intercambio entre dispositivos cuando ambas partes lo consienten.",
   "settingsP2PPolicyAnonymousHint": "El P2P está desactivado mientras esta identidad usa enrutado anónimo.",

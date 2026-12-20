@@ -123,6 +123,40 @@ token. DNS lookups fail the test during the warm and restarted lookups.
 свежим токеном. При повторном поиске и после перезапуска обращение к DNS
 прерывает тест.
 
+### Direct IPv6 transport for Yggdrasil
+
+Set `VEIL_FFI_DYLIB` to an embedded Veil library matching the Dart bindings.
+Run `flutter test --no-pub test/yggdrasil_listener_native_test.dart`. The test
+starts two nodes without seeds or meeting points, binds the extra trusted TCP
+listeners to IPv6 loopback in place of system Yggdrasil addresses and checks
+bidirectional datagrams and sender IDs. Both nodes also have QUIC listeners.
+The test skips without the library. It does not exercise a live Yggdrasil
+interface, chat delivery receipts or outbox retries.
+
+Run `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
+for interface selection, consent, endpoint exchange and restart with a simulated
+profile. The optional profile switch takes effect after restarting xVeil.
+It requires a non-anonymous profile with P2P listening allowed. A verified
+contact address is eligible for restore for seven days after local recording.
+
+### Прямой транспорт IPv6 для Yggdrasil
+
+Укажите в `VEIL_FFI_DYLIB` библиотеку встроенного узла Veil, соответствующую
+Dart-привязкам. Запустите `flutter test --no-pub test/yggdrasil_listener_native_test.dart`.
+Два узла стартуют без начальных серверов и точек встречи. Вместо адресов
+Yggdrasil используются локальные адреса IPv6. Помимо QUIC каждый узел
+открывает TCP-порт в режиме trusted. Тест проверяет обмен датаграммами
+в обе стороны и идентификаторы отправителей. Без библиотеки тест пропускается.
+Для проверки реальной сети Yggdrasil, подтверждений в чате и повторной
+отправки из очереди нужен отдельный стенд.
+
+Команда `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
+проверяет выбор интерфейса, разрешения, обмен адресами и перезапуск с имитацией
+хранилища профиля. Переключатель действует после перезапуска xVeil.
+Нужен неанонимный профиль с разрешёнными входящими соединениями P2P.
+Проверенный адрес контакта можно восстановить в течение семи дней с момента
+локальной записи.
+
 ### Environment gates
 
 | Variable | What it must be |

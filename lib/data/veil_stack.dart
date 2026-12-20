@@ -33,6 +33,7 @@ import 'node/dht_participation.dart';
 import 'node/device_delegation_health.dart';
 import 'node/mainline_checkpoint.dart';
 import 'node/remembered_peers.dart';
+import 'node/yggdrasil.dart';
 import 'node/embedded_node.dart';
 import 'node/identity_config_fields.dart';
 import 'node/mlkem_epoch_checkpoint.dart';
@@ -1837,6 +1838,7 @@ class RealVeilStack {
     this._runtimeLease,
     this.listenPort = 0,
     this.lanListen = false,
+    this.yggdrasilListener,
     this.listenScheme = 'tcp',
     this.allowsDirectPublicationTime = false,
     this.publicationRoutes = '',
@@ -1957,6 +1959,7 @@ class RealVeilStack {
   /// [lanListen] is false it shares nothing (nobody could dial us anyway).
   final int listenPort;
   final bool lanListen;
+  final YggdrasilListener? yggdrasilListener;
 
   /// Scheme of the actual peer listener. P2P endpoint exchange must preserve
   /// it: advertising `tcp://` for a QUIC socket silently falls back to the
@@ -3874,6 +3877,13 @@ class RealVeilStack {
     if (!anonymous) {
       fullConfig = withPublicationTime(fullConfig, publicationRoutes);
     }
+    final yggdrasilListener = await YggdrasilListener.discover(
+      anonymous: anonymous,
+      lanListen: lanListen,
+      port: listenPort,
+      setting: () => storage.getSetting(yggdrasilSetting),
+    );
+    if (yggdrasilListener != null) fullConfig += yggdrasilListener.config;
     // THE ADDRESSES THIS DEVICE REACHED BEFORE.
     //
     // Read from the container, which is the only place that survives a
@@ -4216,6 +4226,7 @@ class RealVeilStack {
         runtimeLease: lease,
         listenPort: listenPort,
         lanListen: lanListen,
+        yggdrasilListener: yggdrasilListener,
         listenScheme: listenScheme,
         anonymous: anonymous,
         ratchetState: ratchetState,
@@ -4264,6 +4275,7 @@ class RealVeilStack {
     required RuntimeDirLease runtimeLease,
     required int listenPort,
     required bool lanListen,
+    required YggdrasilListener? yggdrasilListener,
     required String listenScheme,
     required bool anonymous,
     required RatchetStateHandle? ratchetState,
@@ -4406,6 +4418,7 @@ class RealVeilStack {
       runtimeLease: runtimeLease,
       listenPort: listenPort,
       lanListen: lanListen,
+      yggdrasilListener: yggdrasilListener,
       listenScheme: listenScheme,
       allowsDirectPublicationTime: !anonymous && publicationRoutes.isNotEmpty,
       publicationRoutes: publicationRoutes,

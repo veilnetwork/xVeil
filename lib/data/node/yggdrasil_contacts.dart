@@ -1,0 +1,94 @@
+import 'dart:convert';
+
+import '../../core/ids.dart';
+import '../storage/storage.dart';
+import '../transport/bootstrap_invite.dart';
+import 'yggdrasil.dart';
+
+/// One authenticated offer per contact, inside the active encrypted profile.
+/// Never use the remote clock to extend a route's lifetime.
+class YggdrasilContacts {
+  YggdrasilContacts(this._store);
+  final Storage _store;
+  static const lifetime = Duration(days: 7);
+  String _key(NodeId contact) => 'ygg.1.${contact.hex}';
+
+  BootstrapInvite? _parse(String raw) {
+    try {
+      final invite = BootstrapInvite.parse(raw);
+      final t = invite.transport;
+      if (t == null || !isYggdrasilTransport(t)) return null;
+      final uri = Uri.parse(t);
+      if (!uri.hasPort ||
+          uri.port < 1 ||
+          uri.port > 65535 ||
+          t != 'tcp://[${yggdrasilHost(uri.host)}]:${uri.port}' ||
+          raw != invite.toUri()) {
+        return null;
+      }
+      return invite;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> remember(
+    NodeId contact,
+    NodeId owner,
+    List<String> offers,
+    DateTime now,
+  ) async {
+    try {
+      String? route;
+      for (final raw in offers) {
+        if (_parse(raw)?.nodeId == owner) {
+          route = raw;
+          break;
+        }
+      }
+      final key = _key(contact);
+      final old = await _store.getSetting(key);
+      if (route == null) {
+        if (old != null && old.isNotEmpty) await _store.putSetting(key, '');
+        return;
+      }
+      // Avoid a padded volume commit on each repeated announcement.
+      final previous = _decode(old, now);
+      if (previous != null &&
+          previous.uri == route &&
+          previous.age < const Duration(days: 1)) {
+        return;
+      }
+      final value = jsonEncode([now.millisecondsSinceEpoch, route]);
+      if (utf8.encode(value).length <= 2048) {
+        await _store.putSetting(key, value);
+      }
+    } catch (_) {
+      // Best effort only. Never log the endpoint or stop a live dial.
+    }
+  }
+
+  ({String uri, Duration age})? _decode(String? raw, DateTime now) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final row = jsonDecode(raw);
+      if (row is! List || row.length != 2) return null;
+      final age = Duration(
+        milliseconds: now.millisecondsSinceEpoch - (row[0] as int),
+      );
+      if (age.isNegative || age >= lifetime) return null;
+      return (uri: row[1] as String, age: age);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<BootstrapInvite?> lookup(NodeId contact, DateTime now) async {
+    try {
+      final row = _decode(await _store.getSetting(_key(contact)), now);
+      return row == null ? null : _parse(row.uri);
+    } catch (_) {
+      return null;
+    }
+  }
+}

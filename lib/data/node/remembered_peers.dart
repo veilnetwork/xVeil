@@ -28,6 +28,7 @@ import 'package:crypto/crypto.dart';
 import '../storage/storage.dart';
 import 'network_flavor.dart';
 import 'rendezvous_settings.dart';
+import 'yggdrasil.dart';
 
 /// The old unscoped list cannot prove which meeting point produced it.
 /// Keep it untouched, but do not use it for a new scoped boot.
@@ -100,14 +101,17 @@ List<RememberedPeer> mergeRemembered(
   final byTransport = <String, RememberedPeer>{};
   for (final transport in seenNow) {
     final clean = transport.trim();
-    if (clean.isEmpty) continue;
+    // Contact addresses must never become unpinned discovery seeds.
+    if (clean.isEmpty || isYggdrasilTransport(clean)) continue;
     byTransport.putIfAbsent(
       clean,
       () => RememberedPeer(transport: clean, lastSeenMs: nowMs),
     );
   }
   for (final peer in held) {
-    if (peer.transport.isEmpty) continue;
+    if (peer.transport.isEmpty || isYggdrasilTransport(peer.transport)) {
+      continue;
+    }
     byTransport.putIfAbsent(peer.transport, () => peer);
   }
   return byTransport.values.take(max).toList();

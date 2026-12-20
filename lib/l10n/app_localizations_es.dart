@@ -4130,6 +4130,14 @@ class AppL10nEs extends AppL10n {
   String get settingsP2PPolicy => 'Política P2P';
 
   @override
+  String get yggdrasilHint =>
+      'Requiere Yggdrasil en el sistema y permiso P2P. Los contactos con permiso P2P verán tu dirección de Yggdrasil. Reinicia xVeil tras cambiar esta opción.';
+
+  @override
+  String get yggdrasilError =>
+      'No se pudo leer o guardar la configuración de Yggdrasil.';
+
+  @override
   String get settingsP2PPolicyNotSaved =>
       'Aplicado por ahora, pero no se pudo guardar: volverá al reiniciar';
 

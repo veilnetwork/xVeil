@@ -6,9 +6,13 @@ import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/crypto/blake3.dart';
+import 'package:xveil/data/node/yggdrasil.dart';
+import 'package:xveil/data/node/yggdrasil_contacts.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/state/messaging_core.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
+
+import 'support/fake_setting_storage.dart';
 
 Uint8List _pk(int fill) => Uint8List.fromList(List.filled(32, fill));
 
@@ -57,6 +61,8 @@ class _Harness {
   _Harness({
     this.allows = true,
     this.lanListen = true,
+    this.ygg,
+    this.cache,
     List<String>? addresses,
     this.listenTransports,
     this.listenScheme = 'tcp',
@@ -78,6 +84,8 @@ class _Harness {
   /// The per-contact messaging opt-in. Defaults to FALSE, matching the product
   /// default — a conversation gets no direct route unless someone asked for it.
   bool messagingAllows = false;
+  final YggdrasilListener? ygg;
+  final YggdrasilContacts? cache;
   bool lanListen;
   List<String> addresses;
   List<String>? listenTransports;
@@ -165,6 +173,8 @@ class _Harness {
     myTransportIdentity: transportIdentity == null
         ? null
         : () async => transportIdentity!,
+    yggdrasilListener: ygg,
+    yggdrasilContacts: cache,
     listenPort: () => 9000,
     listenScheme: () => listenScheme,
     lanListenEnabled: () => lanListen,
@@ -200,6 +210,121 @@ class _Harness {
 }
 
 void main() {
+  Future<YggdrasilListener?> listener() => YggdrasilListener.discover(
+    anonymous: false,
+    lanListen: true,
+    setting: () async => '1',
+    port: 9000,
+    addresses: () async => ['0201::1'],
+    available: (_, _) async => true,
+  );
+
+  test(
+    'messaging redials only a verified Yggdrasil contact after restart',
+    () async {
+      final store = FakeSettingStorage();
+      final ygg = await listener();
+      final peer = _peer(1);
+      final invite = _inviteUri(1, host: '[201::2]');
+      final h = _Harness(
+        ygg: ygg,
+        cache: YggdrasilContacts(store),
+        admitOnJoin: true,
+      );
+      h.messaging.onP2PEndpoints!(
+        peer,
+        jsonEncode({
+          'v': 1,
+          'ts': h.now.millisecondsSinceEpoch,
+          'e': [invite, _inviteUri(1)],
+        }),
+      );
+      await Future<void>.delayed(Duration.zero);
+      h.svc.dispose();
+      expect(store.settings.values.single, isNot(contains('192.168.')));
+      final cache = YggdrasilContacts(store);
+      expect(
+        await cache.lookup(peer, h.now.add(const Duration(days: 8))),
+        isNull,
+      );
+      final restarted = _Harness(ygg: ygg, cache: cache, admitOnJoin: true);
+      await restarted.svc.warmForMessaging(peer);
+      expect(restarted.joined, isEmpty);
+      restarted.messagingAllows = true;
+      restarted.now = restarted.now.add(const Duration(minutes: 5));
+      await restarted.svc.warmForMessaging(peer);
+      expect(restarted.joined, [invite]);
+      restarted.svc.dispose();
+    },
+  );
+
+  test('cached device requires a current identity binding', () async {
+    final cache = YggdrasilContacts(FakeSettingStorage());
+    final h = _Harness(ygg: await listener(), cache: cache, admitOnJoin: true);
+    final peer = _peer(1);
+    final device = _peer(2);
+    final invite = _inviteUri(2, host: '[201::3]');
+    await cache.remember(peer, device, [invite], h.now);
+    await h.svc.ensureReady(peer, budget: Duration.zero);
+    expect(h.joined, isEmpty);
+    h.messaging.verifiedDevices[device.hex] = peer;
+    await h.svc.ensureReady(peer, budget: Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    expect(h.joined, [invite]);
+    h.svc.dispose();
+  });
+
+  test('Yggdrasil reserves a slot alongside QUIC LAN and srflx', () async {
+    final h = _Harness(
+      ygg: await listener(),
+      addresses: ['10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4'],
+      listenScheme: 'quic',
+      listenTransports: ['srflx://203.0.113.42:9001'],
+    );
+    await h.svc.maybeShare(_peer(1));
+    final body = jsonDecode(h.messaging.sentEndpoints.single.$2) as Map;
+    expect(
+      (body['e'] as List).map(
+        (u) => BootstrapInvite.parse(u as String).transport,
+      ),
+      [
+        'quic://10.0.0.1:9000',
+        'quic://10.0.0.2:9000',
+        'tcp://[201::1]:9000',
+        'quic://203.0.113.42:9000',
+      ],
+    );
+    h.svc.dispose();
+  });
+
+  test(
+    'Yggdrasil dial requires opt-in, permission and the contact key',
+    () async {
+      final ygg = await listener();
+      final invite = _inviteUri(1, host: '[201::2]');
+      for (final on in [false, true]) {
+        for (final allows in [false, true]) {
+          final h = _Harness(
+            ygg: on ? ygg : null,
+            allows: allows,
+            admitOnJoin: true,
+          );
+          h.messaging.onP2PEndpoints!(
+            _peer(1),
+            jsonEncode({
+              'v': 1,
+              'ts': h.now.millisecondsSinceEpoch,
+              'e': [_inviteUri(2, host: '[201::3]'), invite],
+            }),
+          );
+          await Future<void>.delayed(Duration.zero);
+          expect(h.joined, on && allows ? [invite] : isEmpty);
+          h.svc.dispose();
+        }
+      }
+    },
+  );
+
   test('a parked first punch does not delay a reachable second device', () {
     fakeAsync((time) {
       final h = _Harness(injectPunch: true);

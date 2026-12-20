@@ -4131,6 +4131,14 @@ class AppL10nRu extends AppL10n {
   String get settingsP2PPolicy => 'Политика P2P';
 
   @override
+  String get yggdrasilHint =>
+      'Нужны системный Yggdrasil и разрешение P2P. Собеседники с разрешением P2P увидят ваш адрес Yggdrasil. После изменения перезапустите xVeil.';
+
+  @override
+  String get yggdrasilError =>
+      'Не удалось прочитать или сохранить настройку Yggdrasil.';
+
+  @override
   String get settingsP2PPolicyNotSaved =>
       'Сейчас применено, но сохранить не удалось — после перезапуска вернётся прежнее';
 
