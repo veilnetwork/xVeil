@@ -26,6 +26,7 @@ You can chat without running a server. These guides are for node operators.
 - [Build the browser preview](../browser/BUILDING-EN.md) — check the WebAssembly package and cache updates in Chrome.
 - [Test a conversation on macOS](REAL-MODE.md) — run two separate profiles on one Mac.
 - [Architecture](ARCHITECTURE.md) — find the implementation of each component.
+- [Architecture decisions and protocols](DESIGN.md) — synchronization, delivery, media, communities and verification records.
 - [Headless daemon](HEADLESS-DAEMON.md) — run xVeil without a graphical interface.
 - [Update the documentation](WEBSITE-EN.md) — edit both languages and preview the site locally.
 

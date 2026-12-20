@@ -1,6 +1,7 @@
 main { display: grid; grid-template-columns: minmax(200px, 24%) minmax(0, 1fr); align-items: start; gap: 6%; min-height: auto }
 aside { position: sticky; top: 24px; max-height: calc(100svh - 48px); overflow: auto; font-size: 15px; color: #b6ccc6 }
-aside a, summary { display: block; padding: 6px 0; text-decoration: none }
+.mobile-contents { display: none }
+aside a, .mobile-contents a, summary { display: block; padding: 6px 0; text-decoration: none }
 details { border-block: 1px solid #344843; margin: 14px 0; padding-block: 10px }
 summary { display: list-item; cursor: pointer; color: #effbf7 }
 .h3 { padding-left: 14px; font-size: 14px }
@@ -22,6 +23,9 @@ th, td { padding: .75em; border-bottom: 1px solid #344843; text-align: left; ver
 th { background: #102421; color: #effbf7 }
 @media (max-width: 800px) {
   main { display: flex; padding: 24px 0; gap: 22px }
+  .mobile-contents { display: block }
+  .mobile-contents a { font-size: 15px }
+  main:has(.mobile-contents) aside details { display: none }
   aside { order: 2; position: static; width: 100%; max-height: none }
 
   article { font-size: 16px; width: 100% }

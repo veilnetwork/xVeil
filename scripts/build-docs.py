@@ -12,26 +12,68 @@ from markdown_it import MarkdownIt
 
 REPO = "https://github.com/veilnetwork/xVeil"
 LANGS = ("ru", "en")
+
+
+def english_source(name):
+    return f"doc/{name}-RU.md", f"doc/{name}.md"
+
+
+def russian_source(name):
+    return f"doc/{name}.md", f"doc/{name}-EN.md"
+
+
 # Each route has a Russian and an English source. The two large bilingual
 # files share a source so existing GitHub links continue to work.
 PAGES = {
-    "docs": ("doc/README.md", "doc/README-EN.md"),
+    "docs": russian_source("README"),
     "install": ("INSTALL.md", "INSTALL.md"),
     "building": ("BUILDING.md", "BUILDING.md"),
     "web": ("browser/README.md", "browser/README-EN.md"),
     "web-build": ("browser/BUILDING.md", "browser/BUILDING-EN.md"),
-    "website": ("doc/WEBSITE.md", "doc/WEBSITE-EN.md"),
+    "website": russian_source("WEBSITE"),
+    "server": english_source("NODE-CONNECT-QR"),
+    "node": english_source("NODE-SETUP"),
+    "nginx": english_source("NODE-DEBIAN-NGINX"),
+    "security": english_source("SECURITY-NOTES"),
+    "storage": english_source("STORAGE-MODES"),
+    "architecture": english_source("ARCHITECTURE"),
+    "profiles": english_source("REAL-MODE"),
+    "time": english_source("PUBLICATION-TIME-OPERATIONS"),
+    "daemon": english_source("HEADLESS-DAEMON"),
+    "design": english_source("DESIGN"),
 }
-for route, name in {
-    "server": "NODE-CONNECT-QR", "node": "NODE-SETUP", "nginx": "NODE-DEBIAN-NGINX",
-    "security": "SECURITY-NOTES", "storage": "STORAGE-MODES", "architecture": "ARCHITECTURE",
-    "profiles": "REAL-MODE", "time": "PUBLICATION-TIME-OPERATIONS", "daemon": "HEADLESS-DAEMON",
-}.items():
-    PAGES[route] = (f"doc/{name}-RU.md", f"doc/{name}.md")
+DESIGNS = {
+    "identity": english_source("MULTI-IDENTITY-DESIGN"),
+    "devices": english_source("MULTIDEVICE-DESIGN"),
+    "preferences": english_source("DEVICE-PREFERENCE-LOGICAL-VERSIONS"),
+    "nicknames": english_source("NICKNAMES-DESIGN"),
+    "clock": english_source("CLOCK-SKEW-VERIFICATION-2026-12-09"),
+    "mailbox": english_source("OFFLINE-DELIVERY-DESIGN"),
+    "events": english_source("EVENT-LOG-SYNC-DESIGN"),
+    "event-plan": english_source("EVENT-LOG-IMPL-PLAN"),
+    "edits": english_source("MESSAGE-EDIT-DELETE-DESIGN"),
+    "device-tests": russian_source("MULTIDEVICE-VERIFICATION-2026-09-30"),
+    "spaces": russian_source("SPACES-OVER-VEIL-DESIGN"),
+    "channels": english_source("SECRET-CHANNEL-DESIGN"),
+    "group-sync": english_source("GROUP-XOR-SYNC"),
+    "compaction": english_source("GROUP-LOG-COMPACTION-DESIGN"),
+    "group-research": russian_source("GROUPS-DECENTRAL-RESEARCH"),
+    "dht": russian_source("GROUPS-OVER-DHT-QA"),
+    "content": english_source("CONTENT-LAYER-DESIGN"),
+    "transfers": english_source("ANYSIZE-FILE-TRANSFER-PLAN"),
+    "group-media": english_source("GROUPS-CONTENT-PATH"),
+    "cloud-access": english_source("CLOUD-CAPABILITY-DESIGN"),
+    "shared-docs": english_source("CLOUD-DOCUMENT-DESIGN"),
+    "calls": english_source("CALLS-MEDIA-HANDOFF"),
+    "audio-tests": english_source("GROUP-PROCESS-PREFLIGHT"),
+}
+PAGES.update(DESIGNS)
 ROUTES = {source: route for route, pair in PAGES.items() for source in pair}
 # Keep the original README anchors for the full technical reference.
 PAGES["web-reference"] = PAGES["web"]
 CUTOFF = {
+    "doc/CALLS-MEDIA-HANDOFF.md": "Historical verification log",
+    "doc/CLOCK-SKEW-VERIFICATION-2026-12-09.md": "Historical verification log",
     "browser/README.md": "Настройки сети",
     "browser/README-EN.md": "Network settings",
     "doc/STORAGE-MODES.md": "Validation history",
@@ -56,6 +98,10 @@ def parse(source, lang, route):
             text = f"# {title}\n{marker}{details}"
         else:
             text = intro
+    # The repository offers a language link directly below the title.
+    # HTML has its own persistent switch with section-aware navigation.
+    if route in DESIGNS:
+        text = re.sub(r"(?m)^\[(?:Русский|English)\][(][^\n)]+[)]$", "", text, count=1)
     tokens = MD.parse(text)
     headings = {}
     for i, token in enumerate(tokens):
@@ -97,7 +143,7 @@ def link(source, href, lang, ids):
         kind = "tree" if path.endswith("/") else "blob"
         return url._replace(path=f"{REPO}/{kind}/main/{target}").geturl()
     route = ROUTES[target]
-    if route == "docs" and ROUTES[source] == "website":
+    if route in ("docs", "design") and ROUTES[source] == "website":
         lang = LANGS[PAGES[route].index(target)]
     anchor = unquote(url.fragment)
     if route == "web" and anchor in ids["web-reference", lang]:
@@ -132,11 +178,18 @@ def render(route, lang, tokens, ids):
     contents = f'<details open><summary>{summary}</summary>{"".join(toc)}</details>' if toc else ""
     docs = filename("docs", lang)
     guide = "Документация" if ru else "Documentation"
+    if len(toc) >= 4 and route not in ("docs", "design"):
+        mobile = contents.replace("<details open>", '<details class="mobile-contents">')
+        body = body.replace("</h1>", "</h1>" + mobile, 1)
     switch = "".join(
         f'<a lang="{code}" hreflang="{code}" href="{filename(route, code)}"'
         + (' aria-current="true"' if code == lang else '') + f'>{code.upper()}</a>'
         for code in LANGS
     )
+    parent = filename("design", lang) if route in DESIGNS else docs
+    parent_label = "Все инструкции" if ru else "All guides"
+    if route in DESIGNS:
+        parent_label = "Решения и протоколы" if ru else "Decisions and protocols"
     return f"""<!doctype html>
 <html lang="{lang}">
 <meta charset="utf-8">
@@ -153,7 +206,7 @@ def render(route, lang, tokens, ids):
   <nav class="languages" aria-label="{"Язык" if ru else "Language"}">{switch}</nav>
 </header>
 <main>
-  <aside><a href="{docs}">{"Все инструкции" if ru else "All guides"}</a>{contents}
+  <aside><a href="{parent}">{parent_label}</a>{contents}
     <a href="{REPO}/blob/main/{source}">{"Оригинал на GitHub" if ru else "Source on GitHub"} ↗</a>
   </aside>
   <article class="{route}">{body}</article>
@@ -176,13 +229,16 @@ def build(output):
             ids[route, lang] = [t.attrGet("id") for t in tokens if t.type == "heading_open"]
         if structure(pages[route, "ru"]) != structure(pages[route, "en"]):
             raise ValueError(f"{route}: section structure differs between languages")
-    for lang in LANGS:
-        index = pages["docs", lang]
-        targets = {link(PAGES["docs"][LANGS.index(lang)], c.attrGet("href"), lang, ids).split("#")[0]
-                   for t in index for c in t.children or [] if c.type == "link_open"}
-        missing = {filename(r, lang) for r in PAGES if r != "docs"} - targets
-        if missing:
-            raise ValueError(f"{lang}: missing guides in index: {sorted(missing)}")
+    for name, routes in (("docs", set(PAGES) - set(DESIGNS) - {"docs"}), ("design", set(DESIGNS))):
+        for i, lang in enumerate(LANGS):
+            targets = {
+                link(PAGES[name][i], child.attrGet("href"), lang, ids).split("#")[0]
+                for token in pages[name, lang] for child in token.children or []
+                if child.type == "link_open"
+            }
+            missing = {filename(r, lang) for r in routes} - targets
+            if missing:
+                raise ValueError(f"{lang}: missing guides in {name}: {sorted(missing)}")
     output.mkdir(parents=True, exist_ok=True)
     for (route, lang), tokens in pages.items():
         html = render(route, lang, tokens, ids)

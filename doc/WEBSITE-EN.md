@@ -32,6 +32,10 @@ The local documentation preview omits the app bundle under `app/`.
    indexes and add its route and both source paths (RU, EN) to `PAGES` in
    the [generator](../scripts/build-docs.py). To keep a section and everything
    after it in the repository only, set its first heading in `CUTOFF`.
+   For architecture decisions use `DESIGNS` and the [RU](DESIGN-RU.md) and
+   [EN](DESIGN.md) indexes. Keep the original in its existing file and append
+   `-RU` or `-EN` to the translated file name. Distinguish current behavior
+   from proposals.
 2. Keep the same heading order and levels in both translations. The RU / EN
    switch finds the matching section by position. Existing `*.html` URLs
    open in Russian and `*.en.html` URLs open in English.

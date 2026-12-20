@@ -4,7 +4,7 @@
 
 **Implementation check · 2026-12-20**
 
-The v1 proposal below is historical. [Veil](../third_party/veil/crates/veil-crypto/src/nickname.rs)
+The v1 proposal below is historical. [Veil](https://github.com/veilnetwork/veil/blob/v0.12.13/crates/veil-crypto/src/nickname.rs)
 accepts v2 records signed by the identity master, including hybrid keys.
 The value starts with `NK`. The DHT key is
 `blake3("veil.nickname_dht.v1:NM" || blake3(normalize(name)))`.

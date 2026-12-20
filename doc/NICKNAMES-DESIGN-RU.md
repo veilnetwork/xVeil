@@ -4,7 +4,7 @@
 
 **Сверка с реализацией · 20 декабря 2026**
 
-Ниже приведено исходное предложение v1. [Veil](../third_party/veil/crates/veil-crypto/src/nickname.rs)
+Ниже приведено исходное предложение v1. [Veil](https://github.com/veilnetwork/veil/blob/v0.12.13/crates/veil-crypto/src/nickname.rs)
 принимает записи v2 с подписью главного ключа личности, включая гибридные ключи.
 Значение начинается с `NK`. Ключ DHT вычисляется по формуле
 `blake3("veil.nickname_dht.v1:NM" || blake3(normalize(name)))`.
