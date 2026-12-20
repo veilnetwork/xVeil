@@ -27,7 +27,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE: v0.14.12
-          SHA256: 98a001177dd01a5361aaca5d1a1bfbf93df1b55bf1990d58c0c1e2f9645bb961
+          SHA256: 137dd39139866369a04f51a80d6b606f3bc51acd1f11a616cd7cd2f2a74df17e
         run: |
           set -euo pipefail
           archive=xveil-web-preview.zip
