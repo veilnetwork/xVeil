@@ -637,8 +637,25 @@ checks delivery, a receipt and a single copy after a second reconciliation.
 Only the volunteer should appear as an active peer of the participants.
 The handshake caps sessions at eight. The congestion monitor uses a scale
 of 16 so seven or eight idle sessions no longer suppress forwarding. A full
-transmit queue can still trigger overload. This test does not measure
-sustained bandwidth, battery use or reachability through CGNAT.
+transmit queue can still trigger overload. The session then receives a
+simulated loss of external power. The test waits for shutdown, checks
+directory removal and binds the same port again.
+
+On systems with a Unix admin socket, set `XV_VOLUNTEER_LOAD_SECONDS=60`
+before the command to add continuous two-way chat at full occupancy
+(30–480 seconds, disabled by default). Both stores must contain each
+message exactly once and every outgoing message must have a receipt.
+The test reads live dispatcher counters. Each direction allows 128,000
+bytes/s plus a 256,000-byte burst reserve. The legacy `*_kbps` fields
+use KiB/s, so 125 corresponds to 1024 kbit/s. These counters exclude
+some protocol overhead. This checks sustained delivery under moderate
+load. Channel saturation, physical battery drain and CGNAT reachability
+require separate tests.
+
+On macOS loopback with Veil `8ab94038`, the 60.155 s sample delivered
+222 messages with receipts and no duplicates. The dispatcher counted
+2,227,207 inbound and 2,285,054 outbound bytes with zero drops in both
+directions. The simulated power loss released the port and working directory.
 
 With the Yggdrasil image above, run
 `python3 tool/yggdrasil_stand.py --volunteer` to carry the sender's link
@@ -850,8 +867,26 @@ nonce при штатной сложности использует до дву�
 При установке соединения действует лимит в восемь сессий. Для оценки
 нагрузки используется шкала до 16, чтобы семь или восемь открытых сессий
 сами по себе не блокировали пересылку. При заполненной очереди отправки
-защита от перегрузки сохраняется. Тест не измеряет длительную нагрузку
-на канал, расход батареи и доступность за CGNAT.
+защита от перегрузки сохраняется. Затем тест имитирует отключение
+внешнего питания, ждёт остановки реле, проверяет удаление рабочего
+каталога и повторно занимает тот же порт.
+
+На системах с управляющим Unix-сокетом задайте перед командой
+`XV_VOLUNTEER_LOAD_SECONDS=60` для непрерывного обмена в обе стороны
+при восьми занятых местах (30–480 секунд, по умолчанию выключено).
+Тест проверяет, что в обоих хранилищах каждое сообщение есть ровно
+один раз и все исходящие получили подтверждения. Счётчики диспетчера
+должны укладываться в 128 000 байт/с с запасом 256 000 байт на всплески
+в каждом направлении. Старые поля `*_kbps` принимают КиБ/с, поэтому
+125 соответствует 1024 кбит/с. Часть служебного трафика в счётчики
+не входит. Это проверка доставки при умеренной постоянной нагрузке.
+Насыщение канала, расход батареи и доступность за CGNAT требуют
+отдельных проверок.
+
+На локальном интерфейсе macOS с Veil `8ab94038` за 60,155 с доставлены
+222 сообщения с подтверждениями без дублей. Диспетчер пропустил
+2 227 207 байт на вход и 2 285 054 на выход без отбрасывания. После
+имитации потери питания реле освободило порт и удалило рабочий каталог.
 
 Для проверки с образом Yggdrasil из раздела выше выполните
 `python3 tool/yggdrasil_stand.py --volunteer`. Соединение отправителя

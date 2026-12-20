@@ -4368,7 +4368,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get volHost =>
-      'Elige una IP accesible. Los participantes la verán. Requiere alimentación externa. Hasta 8 sesiones y 1024 kbit/s por sentido. Ofrece DHT de Veil sin almacenar correo ni dar salida a internet.';
+      'Elige una IP accesible. Los participantes la verán. Requiere alimentación externa. Hasta 8 sesiones. Límite medio de 1024 kbit/s por sentido, sin contar el tráfico de control. Puede haber picos breves. Ofrece DHT de Veil sin almacenar correo ni dar salida a internet.';
 
   @override
   String get volNoAddress =>

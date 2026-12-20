@@ -183,12 +183,14 @@ final class VolunteerRelay implements RelayLease {
       }
       // Match the native volunteer startup configuration. The handshake
       // caps admissions. Full occupancy alone must allow forwarding.
+      // Veil's legacy *_kbps limits use KiB/s. 125 KiB/s = 1024 kbit/s.
+      const kibPerSecond = 125;
       const sessions = 8;
       const congestionScale = 2 * sessions;
       final forwarding = config
           .replaceFirst('[anonymity]', '''[anonymity]
 relay_capable = true
-advertised_bps = 128000''')
+advertised_bps = ${kibPerSecond * 1024}''')
           .replaceFirst('[session]', '''[session]
 max_concurrent = $sessions
 referral_headroom = 0''');
@@ -197,8 +199,8 @@ referral_headroom = 0''');
 [capacity]
 max_total_sessions = $congestionScale
 max_relay_sessions = $congestionScale
-max_inbound_bandwidth_kbps = 1024
-max_outbound_bandwidth_kbps = 1024
+max_inbound_bandwidth_kbps = $kibPerSecond
+max_outbound_bandwidth_kbps = $kibPerSecond
 ''';
       if (!allowed()) throw StateError('Volunteer permission withdrawn');
       node = EmbeddedNode.startVolunteer(admin, seconds: seconds, lib: dl);

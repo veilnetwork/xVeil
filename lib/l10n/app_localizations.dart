@@ -7553,7 +7553,7 @@ abstract class AppL10n {
   /// No description provided for @volHost.
   ///
   /// In en, this message translates to:
-  /// **'Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions and 1024 kbit/s each way. Serves Veil DHT without mail storage or internet exit.'**
+  /// **'Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions. Average limit of 1024 kbit/s each way, excluding overhead. Short bursts may exceed it. Serves Veil DHT without mail storage or internet exit.'**
   String get volHost;
 
   /// No description provided for @volNoAddress.

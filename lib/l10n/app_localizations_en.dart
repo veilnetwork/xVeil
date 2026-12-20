@@ -4330,7 +4330,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get volHost =>
-      'Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions and 1024 kbit/s each way. Serves Veil DHT without mail storage or internet exit.';
+      'Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions. Average limit of 1024 kbit/s each way, excluding overhead. Short bursts may exceed it. Serves Veil DHT without mail storage or internet exit.';
 
   @override
   String get volNoAddress => 'No suitable address. Reopen to retry.';
