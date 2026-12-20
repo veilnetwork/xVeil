@@ -1,5 +1,18 @@
 # Causal versions for synchronized presentation preferences
 
+[Русский](DEVICE-PREFERENCE-LOGICAL-VERSIONS-RU.md)
+
+## Activation in the current client
+
+The [group provider](../lib/state/group_service_providers.dart) requires both
+`kDebugMode` and `causalDeviceGroupsStandProvider`. Only this opt-in activates
+the [bridge](../lib/state/device_sync_bridge.dart) for causal presentation.
+The [codec and fold](../lib/domain/device_preference_causality.dart) allow
+up to 32 parents per change and 4,096 records per setting. See the
+[unit tests](../test/device_preference_causality_test.dart) and
+[Veil handoff test](../test/e2e/causal_device_preference_clock_e2e_test.dart).
+The milestones below describe the development of the opt-in path.
+
 ## Motivation and boundary
 
 The current `DeviceSyncEvent` v1 fold uses a calendar timestamp chosen by the
