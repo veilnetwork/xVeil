@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
-import 'package:xveil/data/transport/veil_addressing.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/state/nostr_chat.dart';
 
@@ -48,12 +47,11 @@ void main() {
         return;
       }
       final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
-      final a = await stand.start(0);
-      final b = await stand.start(1);
+      var a = await stand.start(0);
+      var b = await stand.start(1);
       final alice = a.invite.nodeId;
       final bob = b.invite.nodeId;
-      // Learn certificates while a route is available. Cut it before either
-      // messaging service exists. The nodes cannot redial a stopped proxy.
+      // Configure fallback on a live route. No external seed or relay.
       final proxy = await ServerSocket.bind(InternetAddress.loopbackIPv6, 0);
       final sockets = <Socket>[];
       Future<void> cut() async {
@@ -92,20 +90,6 @@ void main() {
           (await a.client.peerPnetStatus(bob.bytes)).admitted ||
           (await b.client.peerPnetStatus(alice.bytes)).admitted;
       await until('no initial session', direct);
-      for (final (client, other) in [(a.client, bob), (b.client, alice)]) {
-        await client.mailboxCrypto().seal(
-          recipient: other,
-          appId: chatAppIdFor(other),
-          endpointId: veilChatEndpointId,
-          data: Uint8List.fromList([1]),
-        );
-      }
-      await cut();
-      await until(
-        'direct session survived isolation',
-        () async => !await direct(),
-      );
-
       final temp = await Directory.systemTemp.createTemp('xv-nostr-');
       addTearDown(() => temp.delete(recursive: true));
       final cert = '${temp.path}/stand.pem';
@@ -145,12 +129,19 @@ void main() {
       addTearDown(() => HttpOverrides.global = previous);
       final stored = <Map<String, dynamic>>[];
       var accepted = 0;
+      var reject = true;
+      var rejected = 0;
       server.listen((request) async {
         final ws = await WebSocketTransformer.upgrade(request);
         await for (final frame in ws) {
           final msg = jsonDecode(frame as String) as List;
           if (msg.first == 'EVENT') {
             final event = msg[1] as Map<String, dynamic>;
+            if (reject) {
+              rejected++;
+              ws.add(jsonEncode(['OK', event['id'], false, 'error: offline']));
+              continue;
+            }
             stored.add(event);
             ws.add('invalid');
             ws.add(jsonEncode(['OK', 'unrelated', false, '']));
@@ -183,8 +174,8 @@ void main() {
         () => NostrMailRelay(Uri.parse('wss://user@example.org'), events),
         throwsFormatException,
       );
-      final left = await stand.chat(a.client, a.path, b.invite);
-      final right = await stand.chat(b.client, b.path, a.invite);
+      var left = await stand.chat(a.client, a.path, b.invite);
+      var right = await stand.chat(b.client, b.path, a.invite);
       final code = NostrChatCode.create(alice, bob);
       final labels = NostrChatCode.parse(code, alice, bob);
       final ab = labels.outgoing;
@@ -196,42 +187,88 @@ void main() {
         a.client,
         left.service,
         events,
+        a.handle,
       );
       addTearDown(first.close);
       expect(await first.save(bob, settings), isTrue);
+      final other = NostrChats(
+        bob,
+        right.store,
+        b.client,
+        right.service,
+        events,
+        b.handle,
+      );
+      addTearDown(other.close);
+      expect(await other.save(alice, settings), isTrue);
+      final checkpoint = a.handle!.nostrCheckpoint(bob.bytes);
+      expect(checkpoint, isNotNull);
+      expect(
+        a.handle!.nostrCheckpoint(alice.bytes, restore: checkpoint),
+        isNull,
+      );
+      expect(
+        a.handle!.nostrCheckpoint(bob.bytes, restore: Uint8List(3)),
+        isNull,
+      );
+      final records = jsonDecode(utf8.decode(checkpoint!)) as List;
+      final registry = base64.decode(records[1] as String);
+      registry.last ^= 1;
+      records[1] = base64.encode(registry);
+      expect(
+        a.handle!.nostrCheckpoint(
+          bob.bytes,
+          restore: Uint8List.fromList(utf8.encode(jsonEncode(records))),
+        ),
+        isNull,
+      );
+      expect(first.hasCheckpoint(bob), isTrue);
+      expect(other.hasCheckpoint(alice), isTrue);
+      await cut();
+      await until(
+        'direct session survived isolation',
+        () async => !await direct(),
+      );
+
+      const body = 'Private text across the isolated relay';
+      await left.service.sendText(bob, body);
+      await until(
+        'relay did not reject initial deposit',
+        () async => rejected > 0,
+      );
       first.close();
+      other.close();
+      final queued = (await left.store.loadMessages(bob.hex)).single;
+      expect(queued.status, isNot(MessageStatus.delivered));
+      expect(stored, isEmpty);
+      final paths = (a.path, b.path);
+      await left.close();
+      await right.close();
+      await a.stop();
+      await b.stop();
+      reject = false;
+      a = await stand.start(0);
+      expect(a.invite.nodeId, alice);
+      left = await stand.chat(a.client, paths.$1, b.invite, reopen: true);
       final sender = NostrChats(
         alice,
         left.store,
         a.client,
         left.service,
         events,
-      );
-      final receiver = NostrChats(
-        bob,
-        right.store,
-        b.client,
-        right.service,
-        events,
+        a.handle,
       );
       addTearDown(sender.close);
-      addTearDown(receiver.close);
       expect(await sender.ready, isTrue);
       expect(sender.settings(bob), settings);
-      expect(await receiver.save(alice, settings), isTrue);
+      expect(sender.hasCheckpoint(bob), isTrue);
       final outbound = left.service.nostrRouteFor!(bob)!;
-      final inbound = right.service.nostrRouteFor!(alice)!;
-      expect(
-        await NostrMailRelay(Uri.parse(settings.urls), events).fetch(ab),
-        isEmpty,
-      );
       expect(
         await outbound.allowed(),
         isTrue,
         reason: 'Veil should be offline',
       );
-      const body = 'Private text across the isolated relay';
-      await left.service.sendText(bob, body);
+      expect((await left.store.loadMessages(bob.hex)).single.id, queued.id);
       await until(
         'relay did not get a sealed event',
         () async => stored.isNotEmpty,
@@ -239,12 +276,29 @@ void main() {
       expect(accepted, greaterThan(0));
       final sent = (await left.store.loadMessages(bob.hex)).single;
       expect(sent.status, isNot(MessageStatus.delivered));
-      expect(await right.store.loadMessages(alice.hex), isEmpty);
       expect(jsonEncode(stored), isNot(contains(body)));
       expect(jsonEncode(stored), isNot(contains(alice.hex)));
       expect(jsonEncode(stored), isNot(contains(bob.hex)));
       expect(events.verify(ba, stored.first), isNull);
       expect(events.verify(ab, stored.first), isNotNull);
+      // The recipient is still stopped when the relay accepts the retry.
+      b = await stand.start(1);
+      expect(b.invite.nodeId, bob);
+      expect(await direct(), isFalse);
+      right = await stand.chat(b.client, paths.$2, a.invite, reopen: true);
+      expect(await right.store.loadMessages(alice.hex), isEmpty);
+      final receiver = NostrChats(
+        bob,
+        right.store,
+        b.client,
+        right.service,
+        events,
+        b.handle,
+      );
+      addTearDown(receiver.close);
+      expect(await receiver.ready, isTrue);
+      expect(receiver.settings(alice), settings);
+      final inbound = right.service.nostrRouteFor!(alice)!;
       await until('receiver did not open the Nostr message', () async {
         await inbound.drain(right.service.deliverInbound);
         return (await right.store.loadMessages(alice.hex)).isNotEmpty;
@@ -269,16 +323,37 @@ void main() {
       expect((await right.store.loadMessages(alice.hex)).single.id, sent.id);
       expect(await direct(), isFalse);
 
-      // The second Nostr message reaches the recipient. Withhold the
+      const reply = 'Reply while Veil is still offline';
+      await right.service.sendText(alice, reply);
+      final response = (await right.store.loadMessages(
+        alice.hex,
+      )).singleWhere((m) => m.body == reply);
+      await until('reply missing', () async {
+        await outbound.drain(left.service.deliverInbound);
+        return (await left.store.loadMessageById(bob.hex, response.id))?.body ==
+            reply;
+      });
+      await until('reply receipt missing', () async {
+        await inbound.drain(right.service.deliverInbound);
+        return (await right.store.loadMessageById(
+              alice.hex,
+              response.id,
+            ))?.status ==
+            MessageStatus.delivered;
+      });
+      expect(await direct(), isFalse);
+
+      // The last Nostr message reaches the recipient. Withhold the
       // receipt subscription while Veil reconnects and settles the retry.
       const second = 'Pending during recovery';
-      final before = stored.where((e) => events.verify(ab, e) != null).length;
+
       await left.service.sendText(bob, second);
-      await until(
-        'second message not deposited',
-        () async =>
-            stored.where((e) => events.verify(ab, e) != null).length > before,
-      );
+      await until('last message not delivered', () async {
+        await inbound.drain(right.service.deliverInbound);
+        return (await right.store.loadMessages(
+          alice.hex,
+        )).any((m) => m.body == second);
+      });
       await inbound.drain(right.service.deliverInbound);
       final pending = (await left.store.loadMessages(
         bob.hex,
@@ -309,10 +384,11 @@ void main() {
       await right.service.reconcileOnConnect();
       expect(await sender.save(bob, null), isTrue);
       expect(left.service.nostrRouteFor, isNull);
+      expect(await left.store.hasFile('nostr:peer.v1.${bob.hex}'), isFalse);
       for (final (store, peer) in [(left.store, bob), (right.store, alice)]) {
         expect(
           (await store.loadMessages(peer.hex)).map((m) => m.id),
-          unorderedEquals([sent.id, pending.id]),
+          unorderedEquals([sent.id, response.id, pending.id]),
         );
       }
     },

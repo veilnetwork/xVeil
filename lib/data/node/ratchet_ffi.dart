@@ -559,6 +559,40 @@ class FfiRatchetStateHandle
   FfiRatchetStateHandle(this._handle, this._dl);
   int? _ownedPublicationEpoch;
 
+  /// Public records for a previously resolved Nostr contact. An empty
+  /// restore clears the extra candidates, leaving revocation floors intact.
+  Uint8List? nostrCheckpoint(Uint8List peer, {Uint8List? restore}) {
+    const symbol = 'veil_nostr_mail_checkpoint';
+    const limit = 131072;
+    if (_closed ||
+        peer.length != 32 ||
+        (restore?.length ?? 0) > limit ||
+        !_dl.providesSymbol(symbol)) {
+      return null;
+    }
+    final transfer = _dl
+        .lookupFunction<
+          Size Function(
+            Pointer<Void>,
+            Pointer<Uint8>,
+            Pointer<Uint8>,
+            Size,
+            Uint8,
+          ),
+          int Function(Pointer<Void>, Pointer<Uint8>, Pointer<Uint8>, int, int)
+        >(symbol);
+    return using((arena) {
+      final id = arena<Uint8>(32);
+      id.asTypedList(32).setAll(0, peer);
+      final capacity = restore?.length ?? limit;
+      final data = arena<Uint8>(max(1, capacity));
+      if (restore != null) data.asTypedList(capacity).setAll(0, restore);
+      final n = transfer(_handle, id, data, capacity, restore == null ? 0 : 1);
+      if (n == 0 || n > limit) return null;
+      return restore ?? Uint8List.fromList(data.asTypedList(n));
+    });
+  }
+
   @override
   int beginHostPublication() {
     if (_closed) throw StateError('ratchet handle closed');

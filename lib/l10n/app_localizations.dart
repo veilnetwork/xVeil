@@ -7316,6 +7316,12 @@ abstract class AppL10n {
   /// **'Nostr fallback'**
   String get nostrChatTitle;
 
+  /// No description provided for @nostrChatNoCache.
+  ///
+  /// In en, this message translates to:
+  /// **'Settings saved. Contact certificates are still missing. To send after a restart, connect directly to your contact in Veil and save again.'**
+  String get nostrChatNoCache;
+
   /// No description provided for @nostrChatHelp.
   ///
   /// In en, this message translates to:

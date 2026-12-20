@@ -64,6 +64,14 @@ class _DialogState extends State<_Dialog> {
     );
     if (!mounted) return;
     if (result || !widget.current()) {
+      if (result &&
+          !remove &&
+          widget.current() &&
+          !widget.chats.hasCheckpoint(widget.peer)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(AppL10n.of(context).nostrChatNoCache)),
+        );
+      }
       Navigator.pop(context);
     } else {
       setState(() {
@@ -86,6 +94,8 @@ class _DialogState extends State<_Dialog> {
           Text(l.nostrChatHelp),
           const SizedBox(height: 12),
           Text(l.nostrChatPrivacy),
+          if (existing != null && !widget.chats.hasCheckpoint(widget.peer))
+            Text(l.nostrChatNoCache),
           TextField(
             controller: code,
             autocorrect: false,

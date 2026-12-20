@@ -4231,6 +4231,10 @@ class AppL10nEs extends AppL10n {
   String get nostrChatTitle => 'Conexión alternativa por Nostr';
 
   @override
+  String get nostrChatNoCache =>
+      'Ajustes guardados. Aún faltan los certificados del contacto. Para enviar mensajes tras reiniciar, conéctate directamente con tu contacto en Veil y vuelve a guardar.';
+
+  @override
   String get nostrChatHelp =>
       'Mientras Veil esté disponible, crea un código y compártelo con tu contacto en un chat seguro. Guarda el mismo código y al menos un relé común en ambos dispositivos. Se necesitan certificados de contacto vigentes.';
 

@@ -1666,6 +1666,7 @@
   "muteHoursSuffix": "horas",
   "chatMenuCommunicationSettings": "Ajustes de comunicación",
   "nostrChatTitle": "Conexión alternativa por Nostr",
+  "nostrChatNoCache": "Ajustes guardados. Aún faltan los certificados del contacto. Para enviar mensajes tras reiniciar, conéctate directamente con tu contacto en Veil y vuelve a guardar.",
   "nostrChatHelp": "Mientras Veil esté disponible, crea un código y compártelo con tu contacto en un chat seguro. Guarda el mismo código y al menos un relé común en ambos dispositivos. Se necesitan certificados de contacto vigentes.",
   "nostrChatPrivacy": "Cuando Veil no esté disponible, los relés elegidos verán tu IP, el horario, el tamaño y la etiqueta del chat. Pueden conservar datos cifrados. El código incluye los ID de ambos participantes.",
   "nostrChatCode": "Código del chat",

@@ -4194,6 +4194,10 @@ class AppL10nEn extends AppL10n {
   String get nostrChatTitle => 'Nostr fallback';
 
   @override
+  String get nostrChatNoCache =>
+      'Settings saved. Contact certificates are still missing. To send after a restart, connect directly to your contact in Veil and save again.';
+
+  @override
   String get nostrChatHelp =>
       'While Veil is available, create a code and share it with your contact in a secure chat. Save the same code and at least one common relay on both devices. Valid contact certificates are required.';
 

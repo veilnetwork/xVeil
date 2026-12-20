@@ -197,14 +197,20 @@ mail API and OpenSSL on PATH, run
 `flutter test --no-pub test/nostr_mail_native_test.dart`. Check that the
 test actually ran. A skipped case provides no evidence of delivery.
 
-Two fixture nodes first learn each other's certificates over a temporary
-TCP link. The test removes the link before starting either chat. A local
-WSS relay implements EVENT, OK, REQ and EOSE. Its ephemeral certificate is
-pinned only in the test. The sender reloads its route from encrypted storage.
-The test checks that an accepted event leaves the message pending, only an
-authenticated receipt settles it, and duplicate or altered events do not
-create extra messages. A second receipt is withheld while a direct Veil
-session returns. Both histories must retain exactly two messages.
+Save the fallback settings on a live direct connection. Each node stores
+the contact's public identity document, instance registry and certificates
+in its encrypted profile. Veil revalidates the records on use. A different
+peer, a corrupted registry signature and malformed snapshots are rejected.
+
+The test cuts the TCP link and the local WSS relay rejects the first
+deposit. Both embedded nodes stop and both profiles close. Only the sender
+restarts. The relay accepts a retry from the existing queue while the
+recipient is still offline. The recipient then starts, receives the text
+and sends a reply. Only authenticated receipts settle messages. The test
+withholds the final receipt until direct Veil service returns. Both
+histories must contain exactly three distinct messages despite replayed
+and altered events. The relay implements EVENT, OK, REQ and EOSE with a
+test-only pinned certificate. The test explicitly polls to shorten waits.
 
 For a manual check, open **Nostr fallback** in each accepted contact's chat
 menu. Share one code via a trusted channel and save at least one common WSS
@@ -212,8 +218,9 @@ relay on both sides. Use a non-anonymous profile. The relay sees the IP,
 a directional label, timing and size. Events expire locally after 24 hours.
 A relay can keep copies. The current limits are four relays, 16 KiB per
 chat frame and 32 KiB per sealed blob. The route list shares one 2048-byte
-profile setting. Cold startup without cached certificates, public relay
-interoperability and larger backlogs require separate checks.
+profile setting. Removing a route deletes its stored certificate snapshot.
+A first contact without valid records, expired certificates, public relay
+interoperability and larger backlogs are outside this test.
 
 ### Запасная связь через Nostr
 
@@ -222,14 +229,20 @@ interoperability and larger backlogs require separate checks.
 `flutter test --no-pub test/nostr_mail_native_test.dart`. Убедитесь, что тест
 выполнился. Пропущенный тест не подтверждает доставку.
 
-Два узла заранее получают сертификаты друг друга через временное соединение
-TCP. До запуска чатов стенд разрывает соединение. Локальное WSS-реле
-обрабатывает EVENT, OK, REQ и EOSE. Временный сертификат закреплён только
-в тесте. Отправитель заново читает маршрут из зашифрованного хранилища.
-Приём события реле оставляет сообщение в очереди до подтверждения получателя.
-Стенд подставляет изменённые и повторные события, затем задерживает второе
-подтверждение до возврата прямой связи Veil. В обеих историях должно остаться
-ровно два сообщения.
+Стенд сохраняет настройки при прямой связи. Каждый узел записывает
+публичный документ контакта, реестр устройств и сертификаты в зашифрованный
+профиль. Veil заново проверяет записи при использовании. Стенд проверяет
+отказ при несовпадении контакта, повреждении подписи реестра и ошибке формата.
+
+После разрыва TCP локальное WSS-реле отклоняет первую отправку. Стенд
+останавливает оба узла и закрывает оба профиля. Сначала запускается только
+отправитель. Реле принимает повторную отправку из очереди, пока получатель
+выключен. Затем получатель запускается, читает текст и отвечает. Доставку
+подтверждает только собеседник. Последнее подтверждение стенд задерживает
+до возврата прямой связи Veil. Несмотря на повторы и подмену событий, в обеих
+историях должно остаться ровно три разных сообщения. Реле обрабатывает
+EVENT, OK, REQ и EOSE. Временный сертификат закреплён только в тесте.
+Для сокращения ожидания стенд вызывает опрос реле вручную.
 
 Для ручной проверки откройте **Запасная связь через Nostr** в меню чата
 с принятым контактом. Передайте общий код по доверенному каналу и сохраните
@@ -237,9 +250,10 @@ TCP. До запуска чатов стенд разрывает соедине
 Реле видит IP, метку направления, время и размер. Через 24 часа клиент
 перестаёт принимать событие, но реле может хранить копии. Ограничения
 составляют четыре реле, 16 КиБ на кадр чата и 32 КиБ на зашифрованный
-конверт. На список маршрутов выделено 2048 байт в профиле. Отдельно нужно
-проверить холодный запуск без кеша сертификатов, публичные реле и большие
-очереди.
+конверт. На список маршрутов выделено 2048 байт в профиле. Удаление
+маршрута удаляет сохранённые для него сертификаты. Стенд не проверяет
+первый контакт без данных, истечение срока сертификатов, совместимость
+с публичными реле и большие очереди.
 
 ### Environment gates
 

@@ -3,13 +3,15 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/ids.dart';
+import '../data/node/ratchet_ffi.dart';
 import '../data/storage/storage.dart';
 import '../data/transport/nostr_mail.dart';
 import '../data/transport/veil_flutter_transport.dart';
+import '../data/transport/veil_addressing.dart';
 import '../data/transport/veil_transport.dart';
 import 'messaging.dart';
 import 'providers.dart';
@@ -58,7 +60,11 @@ class NostrChats {
     this._transport,
     this._service,
     this._events,
+    this._handle,
   );
+  final FfiRatchetStateHandle? _handle;
+  final _refreshAfter = <String, DateTime>{};
+  final _saved = <String, Uint8List>{};
   final NodeId me;
   final Storage _store;
   final VeilFlutterTransport _transport;
@@ -71,6 +77,7 @@ class NostrChats {
   bool _saving = false;
   Timer? _timer;
   late final ready = _restore();
+  bool hasCheckpoint(NodeId peer) => !_closed && _saved.containsKey(peer.hex);
   NostrChatSettings? settings(NodeId peer) => _settings[peer.hex];
 
   NostrChatRoute _route(NodeId peer, NostrChatSettings config) {
@@ -107,6 +114,57 @@ class NostrChats {
     );
   }
 
+  String _file(NodeId peer) => 'nostr:peer.v1.${peer.hex}';
+
+  Future<void> _checkpoint(NodeId peer, {bool restore = false}) async {
+    final handle = _handle;
+    if (handle == null || _service.isAnonymousIdentity) return;
+    final route = _routes[peer.hex];
+    bool active() => !_closed && _routes[peer.hex] == route;
+    if (route == null ||
+        (await _store.getContact(peer))?.canMessage != true ||
+        !active()) {
+      return;
+    }
+    if (restore) {
+      final bytes = await _store.loadFile(_file(peer), maxBytes: 131072);
+      if (bytes != null &&
+          bytes.isNotEmpty &&
+          !_closed &&
+          handle.nostrCheckpoint(peer.bytes, restore: bytes) != null) {
+        _saved[peer.hex] = bytes;
+      }
+      return;
+    }
+    // Resolve through an existing direct session while it is available.
+    // Seal locally only. No probe frame goes to the contact or a relay.
+    final now = DateTime.now();
+    if (_refreshAfter[peer.hex]?.isAfter(now) != true) {
+      final status = await _transport.peerPnetStatus(peer.bytes);
+      if (!active()) return;
+      if (status.admitted) {
+        _refreshAfter[peer.hex] = now.add(const Duration(minutes: 2));
+        try {
+          await route.crypto.seal(
+            recipient: peer,
+            appId: chatAppIdFor(peer),
+            endpointId: veilChatEndpointId,
+            data: Uint8List(1),
+          );
+          if (!active()) return;
+          _refreshAfter[peer.hex] = now.add(const Duration(hours: 1));
+        } catch (_) {
+          // A previous resolution may still be usable.
+        }
+      }
+    }
+    if (!active()) return;
+    final bytes = handle.nostrCheckpoint(peer.bytes);
+    if (bytes == null || listEquals(bytes, _saved[peer.hex])) return;
+    await _store.storeFile(_file(peer), bytes);
+    if (active()) _saved[peer.hex] = bytes;
+  }
+
   Future<bool> _restore() async {
     try {
       final raw = await _store.getSetting(_key);
@@ -121,6 +179,12 @@ class NostrChats {
           );
           _routes[peer.hex] = _route(peer, record);
           _settings[peer.hex] = record;
+          try {
+            await _checkpoint(peer, restore: true);
+          } catch (_) {
+            // Missing optional candidates must not disable live delivery.
+          }
+          if (_closed) return false;
         }
       }
       _schedule();
@@ -152,6 +216,18 @@ class NostrChats {
       _settings
         ..clear()
         ..addAll(next);
+      _refreshAfter.remove(peer.hex);
+      if (route == null) {
+        _saved.remove(peer.hex);
+        _handle?.nostrCheckpoint(peer.bytes, restore: Uint8List(0));
+        await _store.deleteStoredFile(_file(peer));
+      } else {
+        try {
+          await _checkpoint(peer);
+        } catch (_) {
+          // Live routing still works. Retry the optional cache on the next poll.
+        }
+      }
       _schedule();
       return true;
     } catch (_) {
@@ -178,6 +254,9 @@ class NostrChats {
   Future<void> _poll() async {
     for (final route in _routes.values.toList()) {
       if (_closed) return;
+      try {
+        await _checkpoint(route.peer);
+      } catch (_) {}
       try {
         await route.drain(
           (msg) => _service.deliverInbound(msg, waitForReceipts: false),
@@ -207,12 +286,14 @@ final nostrChatsProvider = Provider<NostrChats?>((ref) {
   if (service.isAnonymousIdentity) return null;
   final events = NostrMailEvents.load();
   if (events == null) return null;
+  final handle = stack.ratchetState;
   final chats = NostrChats(
     stack.myInvite.nodeId,
     ref.watch(storageProvider),
     transport,
     service,
     events,
+    handle is FfiRatchetStateHandle ? handle : null,
   );
   ref.onDispose(chats.close);
   unawaited(chats.ready);

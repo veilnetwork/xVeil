@@ -1770,6 +1770,7 @@
   "muteHoursSuffix": "hours",
   "chatMenuCommunicationSettings": "Communication settings",
   "nostrChatTitle": "Nostr fallback",
+  "nostrChatNoCache": "Settings saved. Contact certificates are still missing. To send after a restart, connect directly to your contact in Veil and save again.",
   "nostrChatHelp": "While Veil is available, create a code and share it with your contact in a secure chat. Save the same code and at least one common relay on both devices. Valid contact certificates are required.",
   "nostrChatPrivacy": "When Veil is unavailable, the selected relays see your IP address, timing, size and chat label. They may retain encrypted data. The code includes both participants’ IDs.",
   "nostrChatCode": "Chat code",

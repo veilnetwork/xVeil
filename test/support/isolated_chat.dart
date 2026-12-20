@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/embedded_node.dart';
+import 'package:xveil/data/node/ratchet_ffi.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -18,6 +19,7 @@ class IsolatedChatStand {
   Future<
     ({
       VeilFlutterTransport client,
+      FfiRatchetStateHandle? handle,
       int port,
       BootstrapInvite invite,
       String path,
@@ -58,11 +60,13 @@ class IsolatedChatStand {
         listener!.config.replaceFirst('[${hosts[index]}]', '[::1]');
     final node = EmbeddedNode.startDeferred('${dir.path}/admin.sock', lib: lib);
     VeilFlutterTransport? transport;
+    FfiRatchetStateHandle? handle;
     var stopped = false;
     Future<void> stop() async {
       if (stopped) return;
       stopped = true;
       try {
+        handle?.close();
         await transport?.dispose();
       } finally {
         expect(
@@ -80,9 +84,14 @@ class IsolatedChatStand {
           '${dir.path}/app.sock',
         );
         transport = client;
+        handle = FfiRatchetStateHandle.connect(
+          '${dir.path}/app.sock',
+          lib: lib,
+        );
         final invite = BootstrapInvite.parse(await client.createInvite());
         return (
           client: client,
+          handle: handle,
           port: port,
           invite: invite,
           path: '${dir.path}/chat.hv',
