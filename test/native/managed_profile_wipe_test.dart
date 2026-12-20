@@ -535,6 +535,49 @@ void main() {
     },
   );
 
+  test('Windows missing plans exclude access denial and sharing violations', () {
+    const path = r'Z:\fixture\storage-lifetime\erasure-pending';
+    for (final code in [2, 3, 5, 32, 1314]) {
+      final missing = missingErasurePlan(ManagedFsFailure(
+        ManagedFsFailureKind.unsafe,
+        unsafeReason: ManagedFsUnsafeReason.windowsPathOpenFailed,
+        path: path,
+        osError: OSError('fixture', code),
+      ));
+      expect(missing, code == 2 || code == 3);
+    }
+    expect(missingErasurePlan(const ManagedFsFailure(
+      ManagedFsFailureKind.unsafe,
+      unsafeReason: ManagedFsUnsafeReason.windowsPathOpenFailed,
+      path: r'Z:\fixture\storage-lifetime\profile.meta',
+      osError: OSError('fixture', 2),
+    )), isFalse);
+  });
+
+  for (final filename in ['.DS_Store', 'desktop.ini']) {
+    test('controller resumes only after confirmation of $filename', () async {
+      final extra = File('$profile/identities/$filename')
+        ..writeAsStringSync('synthetic file');
+      final before = Map.of(vault.values);
+      final report = app.read(wipeReportProvider.notifier);
+      await report.runWipe();
+      final failure = app.read(wipeReportProvider)!.storageAccessFailure!;
+      final review = failure.erasureReview!;
+      expect(review.paths, ['identities/$filename']);
+      await report.runWipe();
+      expect(app.read(wipeReportProvider)!.storageAccessFailure!.erasureReview!.fingerprint,review.fingerprint);
+      expect(extra.existsSync(), isTrue);
+      expect(vault.values, before);
+      expect(StorageProfileCoordinator.hasErasureIntent(profile), isFalse);
+      approveStorageAcl(review.fingerprint);
+      await report.runWipe();
+      expect(app.read(wipeReportProvider), isNull);
+      expect(app.read(appControllerProvider).phase, AppPhase.onboarding);
+      expect(extra.existsSync(), isFalse);
+      expect(vault.values, isEmpty);
+    });
+  }
+
   test('missing recovery plan never hides the original preparation failure', () async {
     final job = makeJob((request, retry) async {
       if (retry) {
@@ -564,7 +607,7 @@ void main() {
     }
     expect(vault.values, before);
     expect(StorageProfileCoordinator.hasErasureIntent(profile), isFalse);
-  }, skip: Platform.isWindows);
+  });
 
   for (final change in ['none', 'removed', 'new data']) {
     test('extra file review retries only the confirmed inventory ($change)', () async {

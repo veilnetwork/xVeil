@@ -22,6 +22,23 @@ import 'profile_storage_router_owner.dart';
 import 'storage.dart';
 import 'storage_acl_approval.dart';
 
+/// A missing marker changes only the diagnostic. It must never permit a
+/// fresh wipe. In particular, access denied and sharing violations are
+/// not evidence of absence.
+bool missingErasurePlan(ManagedFsFailure? failure) {
+  if (failure == null) return false;
+  final windows =
+      failure.unsafeReason == ManagedFsUnsafeReason.windowsPathOpenFailed;
+  final missing = windows
+      ? const {2, 3}.contains(failure.osError?.errorCode)
+      : failure.posixError == 2;
+  final path = failure.path;
+  if (!missing || path == null) return false;
+  return (windows ? path.replaceAll('\\', '/') : path).endsWith(
+    '/${StorageProfileCoordinator.directoryName}/${ManagedRootErasure.pendingName}',
+  );
+}
+
 /// Safe for UI/error reports: backend messages, names and paths stay private.
 final class ManagedProfileWipeFailure implements Exception {
   const ManagedProfileWipeFailure([
@@ -295,12 +312,7 @@ final class ManagedProfileWipe {
                       )));
       } on ManagedWorkerFailure catch (failure) {
         _preparationFailure = retry ? previous : failure.filesystemFailure;
-        if (retry &&
-            failure.filesystemFailure?.posixError == 2 &&
-            failure.filesystemFailure?.path?.endsWith(
-                  '/${StorageProfileCoordinator.directoryName}/${ManagedRootErasure.pendingName}',
-                ) ==
-                true) {
+        if (retry && missingErasurePlan(failure.filesystemFailure)) {
           throw ManagedProfileWipeFailure(previous, true);
         }
         rethrow;

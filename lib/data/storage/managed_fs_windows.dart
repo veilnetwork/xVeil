@@ -72,6 +72,7 @@ ManagedFsFailure _windowsPathFailure(String path, int error) =>
     ManagedFsFailure(
       ManagedFsFailureKind.unsafe,
       path: path,
+      osError: OSError('Windows path operation failed', error),
       unsafeReason:
           error == win.ERROR_ACCESS_DENIED ||
               error == win.ERROR_PRIVILEGE_NOT_HELD
