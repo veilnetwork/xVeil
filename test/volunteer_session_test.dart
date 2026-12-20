@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/volunteer_relay.dart';
+import 'package:xveil/data/storage/fake_kv_log_store.dart';
+import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
@@ -524,6 +526,171 @@ void main() {
     result.complete(true);
     await tester.pump();
     expect(await pending, isFalse);
+  });
+
+  group('reusable volunteer identity', () {
+    late HiddenVolumeStorage storage;
+    late VolunteerIdentities identities;
+    final device = link().nodeId;
+    var savedStarts = 0;
+    var builds = 0;
+    VolunteerSession controller() => VolunteerSession(
+      power: () async => plugged,
+      regular: () async => null,
+      join: (_) async {},
+      delay: Duration.zero,
+      elapsed: () => elapsed,
+      identities: identities,
+      boot: (address, current) async {
+        boots++;
+        return lease;
+      },
+      savedBoot: (address, current) async {
+        await identities.forStart();
+        savedStarts++;
+        return lease;
+      },
+    );
+
+    setUp(() async {
+      builds = savedStarts = 0;
+      storage = HiddenVolumeStorage(
+        ({required password, required create}) => FakeKvLogStore(),
+      );
+      await storage.open(password: 'test', createIfMissing: true);
+      await storage.saveNodeConfig('chat config');
+      identities = VolunteerIdentities.testing(storage, device, () async {
+        builds++;
+        await gate?.future;
+        return 'test relay $builds';
+      });
+    });
+    tearDown(() async {
+      session.dispose();
+      await storage.close();
+    });
+
+    testWidgets('opt-in survives restart and can switch back without mining', (
+      tester,
+    ) async {
+      session = controller();
+      await tester.pump();
+      expect(session.hasSaved, isFalse);
+      expect(session.reusable, isFalse);
+      await session.createReusable();
+      expect(session.reusable, isTrue);
+      expect(boots + savedStarts, 0);
+      session.dispose();
+      session = controller();
+      await tester.pump();
+      expect(session.reusable, isTrue);
+      await start(tester);
+      expect(savedStarts, 1);
+      await session.createReusable();
+      await session.selectReusable(false);
+      expect(session.reusable, isTrue);
+      await session.stop();
+      lease = _Lease();
+      await session.selectReusable(false);
+      expect(await identities.mode(), isFalse);
+      await start(tester);
+      expect(boots, 1);
+      await session.stop();
+      await session.selectReusable(true);
+      expect(builds, 1);
+      expect(await storage.loadVolunteerConfig(device), 'test relay 1');
+      expect(await storage.loadNodeConfig(), 'chat config');
+    });
+
+    testWidgets('cancel, failure and power loss keep the previous key', (
+      tester,
+    ) async {
+      session = controller();
+      await tester.pump();
+      await session.createReusable();
+      for (final reason in ['cancel', 'failure', 'power', 'dispose']) {
+        gate = Completer<void>();
+        final replacement = session.createReusable();
+        await tester.pump();
+        expect(session.phase, VolunteerPhase.staging);
+        if (reason == 'cancel') await session.stop();
+        if (reason == 'power') {
+          plugged = false;
+          await tick(tester);
+          plugged = true;
+        }
+        if (reason == 'dispose') session.dispose();
+        if (reason == 'failure') {
+          gate!.completeError(StateError('provision failed'));
+        } else {
+          gate!.complete();
+        }
+        await replacement;
+        expect(await storage.loadVolunteerConfig(device), 'test relay 1');
+      }
+      session = controller();
+      await tester.pump();
+    });
+
+    testWidgets('a refused storage commit preserves the saved ID and mode', (
+      tester,
+    ) async {
+      await identities.replace(() => true);
+      identities = VolunteerIdentities.testing(
+        storage,
+        device,
+        () async => 'x' * (kFakeMaxValueBytes + 1),
+      );
+      session = controller();
+      await tester.pump();
+      await session.createReusable();
+      expect(session.phase, VolunteerPhase.failed);
+      expect(session.canStart, isTrue);
+      expect(session.reusable, isTrue);
+      expect(await identities.mode(), isTrue);
+      expect(await storage.loadVolunteerConfig(device), 'test relay 1');
+      expect(await storage.loadNodeConfig(), 'chat config');
+      expect(boots + savedStarts, 0);
+    });
+
+    testWidgets('create and replace require separate confirmations', (
+      tester,
+    ) async {
+      session = controller();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [volunteerSessionProvider.overrideWithValue(session)],
+          child: const MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(child: VolunteerRelayTile()),
+            ),
+          ),
+        ),
+      );
+      Future<void> tap(Finder finder) async {
+        await tester.ensureVisible(finder);
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text('Temporary relay'));
+      await tap(find.byType(SwitchListTile));
+      expect(builds, 0);
+      await tap(find.text('Create and use'));
+      expect(builds, 1);
+      final rotate = find.text('Replace relay identity');
+      await tap(rotate);
+      await tap(find.text('Cancel'));
+      expect(builds, 1);
+      await tap(rotate);
+      await tap(
+        find.descendant(of: find.byType(FilledButton), matching: rotate),
+      );
+      expect(await storage.loadVolunteerConfig(device), 'test relay 2');
+      expect(boots + savedStarts, 0);
+    });
   });
 
   testWidgets('preview requires explicit confirmation', (tester) async {

@@ -13,6 +13,7 @@ import '../data/node/embedded_node.dart' show BootstrapPeerCfg;
 import '../data/node/veil_library.dart';
 import '../data/node/volunteer_relay.dart';
 import '../data/node/volunteer_offer.dart';
+import '../data/storage/hidden_volume_storage.dart';
 import '../data/transport/bootstrap_invite.dart';
 import '../data/transport/veil_flutter_transport.dart';
 import 'battery_power.dart';
@@ -40,18 +41,22 @@ typedef RelayBoot =
       bool Function() permitted,
     );
 
-/// No persistent opt-in. Each run belongs to one open profile and one address.
+/// Remembering a key never grants consent to run or publish a relay.
 class VolunteerSession extends ChangeNotifier {
   VolunteerSession({
     required this.power,
     required this.regular,
     required this.boot,
     this.prepareBoot,
+    this.identities,
+    this.savedBoot,
     required this._join,
     this.confirmed,
     required this.delay,
     Duration Function()? elapsed,
-  }) : _now = elapsed ?? startContinuousElapsedClock();
+  }) : _now = elapsed ?? startContinuousElapsedClock() {
+    if (identities != null) unawaited(loadMode());
+  }
 
   final Duration Function() _now;
   final Future<bool> Function() power;
@@ -155,6 +160,48 @@ class VolunteerSession extends ChangeNotifier {
     }
   }
 
+  final VolunteerIdentities? identities;
+  final RelayBoot? savedBoot;
+  bool _saving = false;
+  bool get committing => _saving && _phase == VolunteerPhase.staging;
+  bool _modeFailed = false;
+  bool get modeFailed => _modeFailed;
+  bool? _mode;
+  bool get reusable => _mode == true;
+  bool get hasSaved => _mode != null;
+
+  Future<void> loadMode() async {
+    if (_disposed || _saving || active || identities == null) return;
+    _saving = true;
+    try {
+      _mode = await identities!.mode();
+      _modeFailed = false;
+    } catch (_) {
+      _modeFailed = true;
+    } finally {
+      _saving = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  Future<void> selectReusable(bool enabled) async {
+    if (!canStart || !hasSaved || enabled == reusable) return;
+    _saving = true;
+    notifyListeners();
+    try {
+      await identities!.select(enabled, () => !_disposed);
+      if (_disposed) return;
+      _mode = enabled;
+      discardPreparation();
+      _update(VolunteerPhase.idle);
+    } catch (_) {
+      _update(VolunteerPhase.failed);
+    } finally {
+      _saving = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
   final RelayBoot boot;
   final Future<RelayBoot> Function()? prepareBoot;
   RelayBoot? _preparedBoot;
@@ -163,7 +210,8 @@ class VolunteerSession extends ChangeNotifier {
   bool get prepared =>
       _preparedBoot != null &&
       _now() - _preparedAt! < PreparedVolunteer.lifetime;
-  bool get canPrepare => canStart && !prepared && prepareBoot != null;
+  bool get canPrepare =>
+      canStart && !reusable && !prepared && prepareBoot != null;
 
   void discardPreparation() {
     _expires?.cancel();
@@ -176,8 +224,16 @@ class VolunteerSession extends ChangeNotifier {
 
   /// Preparation has its own consent and never binds a socket. It can run
   /// while the normal network is healthy. Start checks the network again.
-  Future<void> prepare() async {
-    if (!canPrepare) return;
+  Future<void> prepare() => _prepare(save: false);
+
+  Future<void> createReusable() => _prepare(save: true);
+
+  Future<void> _prepare({required bool save}) async {
+    if (save
+        ? !canStart || identities == null || savedBoot == null
+        : !canPrepare) {
+      return;
+    }
     final epoch = ++_epoch;
     _poweredAt = null;
     _update(VolunteerPhase.staging);
@@ -188,6 +244,30 @@ class VolunteerSession extends ChangeNotifier {
     }
     _monitor(epoch);
     try {
+      if (save) {
+        // Once the key has been generated, do not offer cancellation of
+        // an atomic storage commit that may already have reached the vault.
+        try {
+          await identities!.replace(
+            () => _permitted(epoch),
+            onCommit: () {
+              _saving = true;
+              _timer?.cancel();
+              notifyListeners();
+            },
+          );
+        } finally {
+          if (_current(epoch)) _saving = false;
+        }
+        if (!_current(epoch)) return;
+        ++_epoch;
+        _timer?.cancel();
+        _checking = false;
+        _mode = true;
+        discardPreparation();
+        _update(VolunteerPhase.idle);
+        return;
+      }
       final ready = await prepareBoot!();
       if (!_permitted(epoch)) {
         if (_current(epoch)) await stop(VolunteerPhase.power);
@@ -232,6 +312,8 @@ class VolunteerSession extends ChangeNotifier {
   };
   bool get canStart =>
       !_disposed &&
+      !_saving &&
+      !_modeFailed &&
       !active &&
       _phase != VolunteerPhase.stopping &&
       _phase != VolunteerPhase.stopFailed;
@@ -256,12 +338,16 @@ class VolunteerSession extends ChangeNotifier {
   Future<void> start(InternetAddress address, {bool handover = false}) async {
     if (!canStart) return;
     final epoch = ++_epoch;
-    final usePrepared = prepared;
+    final usePrepared = !reusable && prepared;
     _handover = handover;
     _bridgeReserved = false;
     _poweredAt = null;
     _returnedAt = null;
-    _update(usePrepared ? VolunteerPhase.starting : VolunteerPhase.preparing);
+    _update(
+      usePrepared || reusable
+          ? VolunteerPhase.starting
+          : VolunteerPhase.preparing,
+    );
     await _check(epoch);
     if (!_permitted(epoch)) {
       if (_current(epoch)) await stop(VolunteerPhase.power);
@@ -279,7 +365,11 @@ class VolunteerSession extends ChangeNotifier {
         discardPreparation();
         throw StateError('Preparation expired');
       }
-      final launch = usePrepared ? _preparedBoot : boot;
+      final launch = reusable
+          ? savedBoot
+          : usePrepared
+          ? _preparedBoot
+          : boot;
       if (launch == null) throw StateError('Preparation expired');
       if (usePrepared) discardPreparation();
       if (!_permitted(epoch)) {
@@ -372,7 +462,7 @@ class VolunteerSession extends ChangeNotifier {
   }
 
   Future<void> stop([VolunteerPhase reason = VolunteerPhase.idle]) async {
-    if (!active) return;
+    if (!active || committing) return;
     ++_epoch;
     _timer?.cancel();
     _checking = false;
@@ -433,7 +523,22 @@ VolunteerSession? _session(Ref ref, RealVeilStack stack) {
           lib: lib,
         );
       };
+  final storage = ref.watch(storageProvider);
+  final identities = storage is HiddenVolumeStorage
+      ? VolunteerIdentities(
+          storage,
+          (stack.transport as VeilFlutterTransport).deviceNodeId,
+        )
+      : null;
   final session = VolunteerSession(
+    identities: identities,
+    savedBoot: identities == null
+        ? null
+        : (address, permitted) async {
+            final ready = await identities.forStart();
+            if (!permitted()) throw StateError('Relay permission withdrawn');
+            return bootWith(ready)(address, permitted);
+          },
     power: hasVolunteerPower,
     regular: stack.onlineRegularRelay,
     join: stack.joinVolunteer,

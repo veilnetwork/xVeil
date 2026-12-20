@@ -10,6 +10,7 @@ import '../../core/continuous_elapsed_clock.dart';
 import '../../core/ids.dart' show NodeId;
 import '../veil_stack.dart'
     show localEndpointPlanFor, registerRuntimeBootstrapPeers;
+import '../storage/hidden_volume_storage.dart';
 import '../native_libs.dart' show openEnvLib;
 import '../transport/bootstrap_invite.dart';
 import 'embedded_node.dart';
@@ -35,6 +36,42 @@ final class PreparedVolunteer {
     }
     return identity;
   }
+}
+
+/// The UI sees only the mode and a one-use launch handle, never key text.
+final class VolunteerIdentities {
+  VolunteerIdentities(this._storage, this._device)
+    : _generate = VolunteerRelay._provision;
+
+  @visibleForTesting
+  VolunteerIdentities.testing(this._storage, this._device, this._generate);
+
+  final HiddenVolumeStorage _storage;
+  final NodeId _device;
+  final Future<String> Function() _generate;
+
+  Future<bool?> mode() => _storage.volunteerIdentityMode(_device);
+
+  Future<void> select(bool enabled, bool Function() current) => _storage
+      .saveVolunteerIdentity(_device, enabled: enabled, current: current);
+
+  Future<void> replace(
+    bool Function() current, {
+    void Function()? onCommit,
+  }) async {
+    final config = await _generate();
+    if (!current()) throw StateError('Relay preparation cancelled');
+    onCommit?.call();
+    await _storage.saveVolunteerIdentity(
+      _device,
+      enabled: true,
+      replacement: config,
+      current: current,
+    );
+  }
+
+  Future<PreparedVolunteer> forStart() async =>
+      PreparedVolunteer._(await _storage.loadVolunteerConfig(_device));
 }
 
 abstract interface class RelayLease {

@@ -4337,6 +4337,36 @@ class AppL10nEs extends AppL10n {
   String get volTitle => 'Relé temporal';
 
   @override
+  String get volReusable => 'Identidad reutilizable del relé';
+
+  @override
+  String get volSingle => 'Identidad de un solo uso · nuevo ID en cada inicio';
+
+  @override
+  String get volReuseHelp =>
+      'La clave se guarda en el perfil cifrado de este dispositivo. Los próximos inicios serán más rápidos. Otros nodos podrán vincular tus sesiones y direcciones IP por el ID. Al desactivar esta opción se conserva la clave.';
+
+  @override
+  String get volCreate => 'Crear y usar';
+
+  @override
+  String get volRotate => 'Cambiar identidad del relé';
+
+  @override
+  String get volRotateHelp =>
+      'El ID del relé cambiará. Envía una invitación nueva a quienes usaban la anterior. Si cancelas la preparación se conservará la clave anterior.';
+
+  @override
+  String get volSaveHelp =>
+      'Conecta el dispositivo a la corriente. Crear la clave puede tardar más de 15 minutos. El relé seguirá apagado.';
+
+  @override
+  String get volSaved => 'ID guardado seleccionado. El relé está apagado.';
+
+  @override
+  String get volModeFailed => 'No se pudo leer el modo de identidad del relé.';
+
+  @override
   String get volIdle => 'Usa una invitación o ayuda durante una interrupción.';
 
   @override
@@ -4358,7 +4388,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get volPreparing =>
-      'Creando una identidad temporal para el relé. Si cancelas, el cálculo puede continuar hasta que termine la preparación.';
+      'Creando una identidad para el relé. Si cancelas, el cálculo puede continuar hasta que termine la preparación.';
 
   @override
   String get volRunning =>
@@ -4399,7 +4429,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get volHandoverHelp =>
-      'Solo para esta sesión. El relé temporal se conectará a un relé habitual que vuelva a estar disponible para reenviar mensajes. Ese relé verá tu IP y el ID del nodo temporal.';
+      'Solo para esta sesión. El relé temporal se conectará a un relé habitual que vuelva a estar disponible para reenviar mensajes. Ese relé verá tu IP y el ID del relé.';
 
   @override
   String get volHost =>
@@ -4427,7 +4457,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get volBridgeHelp =>
-      'Si cada grupo tiene su propio relé, enlázalos desde un solo lado. El otro relé verá tu IP y el ID del nodo temporal. Tu relé podrá reintentar la conexión con este único destino hasta que se detenga.';
+      'Si cada grupo tiene su propio relé, enlázalos desde un solo lado. El otro relé verá tu IP y el ID del relé. Tu relé podrá reintentar la conexión con este único destino hasta que se detenga.';
 
   @override
   String get volBridgeRegistered =>
@@ -4444,7 +4474,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get volDisclosure =>
-      'El contacto verá tu IP y el ID del nodo temporal. La invitación caduca al final de la sesión, en 15 minutos como máximo. Los relés Nostr pueden conservar la copia cifrada más tiempo.';
+      'El contacto verá tu IP y el ID del relé. La invitación caduca al final de la sesión, en 15 minutos como máximo. Los relés Nostr pueden conservar la copia cifrada más tiempo.';
 
   @override
   String get volSent =>

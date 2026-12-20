@@ -4299,6 +4299,36 @@ class AppL10nEn extends AppL10n {
   String get volTitle => 'Temporary relay';
 
   @override
+  String get volReusable => 'Reusable relay identity';
+
+  @override
+  String get volSingle => 'One-time identity · new ID on every start';
+
+  @override
+  String get volReuseHelp =>
+      'The key stays in the encrypted profile on this device. Later starts are faster. Peers can link your sessions and IP addresses by ID. Switching this off keeps the saved key.';
+
+  @override
+  String get volCreate => 'Create and use';
+
+  @override
+  String get volRotate => 'Replace relay identity';
+
+  @override
+  String get volRotateHelp =>
+      'The relay ID will change. Send a new invitation to anyone using the old one. Cancelling preparation keeps the previous key.';
+
+  @override
+  String get volSaveHelp =>
+      'Connect external power. Creating the key can take over 15 minutes. The relay will stay off.';
+
+  @override
+  String get volSaved => 'Saved relay ID selected. The relay is off.';
+
+  @override
+  String get volModeFailed => 'Could not read the relay identity setting.';
+
+  @override
   String get volIdle => 'Use an invitation or help others during an outage.';
 
   @override
@@ -4319,7 +4349,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get volPreparing =>
-      'Creating a temporary relay identity. If you cancel, computation may continue until setup finishes.';
+      'Creating a relay identity. If you cancel, computation may continue until setup finishes.';
 
   @override
   String get volRunning =>
@@ -4360,7 +4390,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get volHandoverHelp =>
-      'For this session only. The temporary relay will connect to one returning regular relay to forward messages. That relay will see your IP and temporary node ID.';
+      'For this session only. The temporary relay will connect to one returning regular relay to forward messages. That relay will see your IP and relay ID.';
 
   @override
   String get volHost =>
@@ -4387,7 +4417,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get volBridgeHelp =>
-      'If each group has its own relay, link them from one side. The other relay sees your IP and temporary node ID. Your relay can retry this one destination until it stops.';
+      'If each group has its own relay, link them from one side. The other relay sees your IP and relay ID. Your relay can retry this one destination until it stops.';
 
   @override
   String get volBridgeRegistered =>
@@ -4404,7 +4434,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get volDisclosure =>
-      'This contact will see your IP and temporary node ID. The invitation expires when the lease ends (up to 15 minutes). Nostr relays may retain the encrypted copy longer.';
+      'This contact will see your IP and relay ID. The invitation expires when the lease ends (up to 15 minutes). Nostr relays may retain the encrypted copy longer.';
 
   @override
   String get volSent =>

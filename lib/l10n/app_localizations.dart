@@ -7496,6 +7496,60 @@ abstract class AppL10n {
   /// **'Temporary relay'**
   String get volTitle;
 
+  /// No description provided for @volReusable.
+  ///
+  /// In en, this message translates to:
+  /// **'Reusable relay identity'**
+  String get volReusable;
+
+  /// No description provided for @volSingle.
+  ///
+  /// In en, this message translates to:
+  /// **'One-time identity · new ID on every start'**
+  String get volSingle;
+
+  /// No description provided for @volReuseHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'The key stays in the encrypted profile on this device. Later starts are faster. Peers can link your sessions and IP addresses by ID. Switching this off keeps the saved key.'**
+  String get volReuseHelp;
+
+  /// No description provided for @volCreate.
+  ///
+  /// In en, this message translates to:
+  /// **'Create and use'**
+  String get volCreate;
+
+  /// No description provided for @volRotate.
+  ///
+  /// In en, this message translates to:
+  /// **'Replace relay identity'**
+  String get volRotate;
+
+  /// No description provided for @volRotateHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'The relay ID will change. Send a new invitation to anyone using the old one. Cancelling preparation keeps the previous key.'**
+  String get volRotateHelp;
+
+  /// No description provided for @volSaveHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect external power. Creating the key can take over 15 minutes. The relay will stay off.'**
+  String get volSaveHelp;
+
+  /// No description provided for @volSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved relay ID selected. The relay is off.'**
+  String get volSaved;
+
+  /// No description provided for @volModeFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not read the relay identity setting.'**
+  String get volModeFailed;
+
   /// No description provided for @volIdle.
   ///
   /// In en, this message translates to:
@@ -7535,7 +7589,7 @@ abstract class AppL10n {
   /// No description provided for @volPreparing.
   ///
   /// In en, this message translates to:
-  /// **'Creating a temporary relay identity. If you cancel, computation may continue until setup finishes.'**
+  /// **'Creating a relay identity. If you cancel, computation may continue until setup finishes.'**
   String get volPreparing;
 
   /// No description provided for @volRunning.
@@ -7607,7 +7661,7 @@ abstract class AppL10n {
   /// No description provided for @volHandoverHelp.
   ///
   /// In en, this message translates to:
-  /// **'For this session only. The temporary relay will connect to one returning regular relay to forward messages. That relay will see your IP and temporary node ID.'**
+  /// **'For this session only. The temporary relay will connect to one returning regular relay to forward messages. That relay will see your IP and relay ID.'**
   String get volHandoverHelp;
 
   /// No description provided for @volHost.
@@ -7655,7 +7709,7 @@ abstract class AppL10n {
   /// No description provided for @volBridgeHelp.
   ///
   /// In en, this message translates to:
-  /// **'If each group has its own relay, link them from one side. The other relay sees your IP and temporary node ID. Your relay can retry this one destination until it stops.'**
+  /// **'If each group has its own relay, link them from one side. The other relay sees your IP and relay ID. Your relay can retry this one destination until it stops.'**
   String get volBridgeHelp;
 
   /// No description provided for @volBridgeRegistered.
@@ -7685,7 +7739,7 @@ abstract class AppL10n {
   /// No description provided for @volDisclosure.
   ///
   /// In en, this message translates to:
-  /// **'This contact will see your IP and temporary node ID. The invitation expires when the lease ends (up to 15 minutes). Nostr relays may retain the encrypted copy longer.'**
+  /// **'This contact will see your IP and relay ID. The invitation expires when the lease ends (up to 15 minutes). Nostr relays may retain the encrypted copy longer.'**
   String get volDisclosure;
 
   /// No description provided for @volSent.

@@ -512,6 +512,124 @@ void main() {
     timeout: const Timeout(Duration(minutes: 30)),
   );
   test(
+    'separate relay identity survives a new lease on another port',
+    () async {
+      final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(path!));
+      final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
+      final a = await stand.start(0);
+      final b = await stand.start(1);
+      final alice = a.invite.nodeId, bob = b.invite.nodeId;
+      var left = await stand.chat(a.client, a.path, b.invite);
+      final right = await stand.chat(b.client, b.path, a.invite);
+      final parent = await Directory.systemTemp.createTemp('xv-renew-');
+      addTearDown(() => parent.delete(recursive: true));
+      final fresh = env['XVEIL_VOLUNTEER_FRESH'] == '1';
+      var key = 0;
+      VolunteerIdentities keys() => fresh
+          ? VolunteerIdentities(left.store, alice)
+          : VolunteerIdentities.testing(
+              left.store,
+              alice,
+              () => File(
+                'test/native/fixtures/public_discovery_identity_${key++}.toml',
+              ).readAsString(),
+            );
+      expect(await keys().mode(), isNull);
+      final ports = <ServerSocket>[];
+      for (var i = 0; i < 3; i++) {
+        final socket = await ServerSocket.bind(InternetAddress.loopbackIPv6, 0);
+        addTearDown(socket.close);
+        ports.add(socket);
+      }
+      final expected = <String, String>{};
+      BootstrapInvite? previous;
+      for (final socket in ports) {
+        final rotate = expected.length == 2;
+        if (previous == null || rotate) await keys().replace(() => true);
+        await left.close();
+        left = await stand.chat(a.client, a.path, b.invite, reopen: true);
+        expect(await keys().mode(), isTrue);
+        expect(await VolunteerIdentities(left.store, bob).mode(), isNull);
+        expect(await VolunteerIdentities(right.store, alice).mode(), isNull);
+        await keys().select(false, () => true);
+        await expectLater(keys().forStart(), throwsStateError);
+        await keys().select(true, () => true);
+        final text = 'Queued before lease ${expected.length + 1}';
+        await left.service.sendText(bob, text);
+        final queued = (await left.store.loadMessages(
+          bob.hex,
+        )).singleWhere((m) => m.body == text);
+        expect(queued.status, isNot(MessageStatus.delivered));
+        expect(await right.store.loadMessageById(alice.hex, queued.id), isNull);
+        expected[queued.id] = text;
+        final port = socket.port;
+        await socket.close();
+        final clock = Stopwatch()..start();
+        final relay = await VolunteerRelay.start(
+          address: InternetAddress.loopbackIPv6,
+          parent: parent,
+          port: port,
+          seconds: 90,
+          lib: lib,
+          permitted: () => true,
+          prepared: await keys().forStart(),
+        );
+        addTearDown(relay.stop);
+        stdout.writeln(
+          'Lease ${expected.length} ready in ${clock.elapsedMilliseconds} ms',
+        );
+        final invite = relay.invite;
+        expect(invite.nodeId, isNot(anyOf(alice, bob)));
+        if (previous != null) {
+          expect(
+            invite.nodeId,
+            rotate ? isNot(previous.nodeId) : previous.nodeId,
+          );
+          expect(invite.transport, isNot(previous.transport));
+        }
+        previous = invite;
+        for (final client in [b.client, a.client]) {
+          await client.joinInvite(invite.toUri());
+        }
+        await until('relay did not resume on port $port', () async {
+          for (final client in [a.client, b.client]) {
+            final live = (await client.peers()).where((p) => p.isActive);
+            if (live.length != 1 ||
+                live.single.nodeId != invite.nodeId ||
+                live.single.relayCapable != true) {
+              return false;
+            }
+          }
+          return true;
+        });
+        await until(
+          'missing receipt on port $port',
+          () async =>
+              (await left.store.loadMessageById(bob.hex, queued.id))?.status ==
+              MessageStatus.delivered,
+        );
+        await relay.stop();
+        expect(await parent.list().isEmpty, isTrue);
+        await until(
+          'old relay still active',
+          () async =>
+              !(await a.client.peers()).any((p) => p.isActive) &&
+              !(await b.client.peers()).any((p) => p.isActive),
+        );
+      }
+      for (final (store, peer) in [(left.store, bob), (right.store, alice)]) {
+        final messages = await store.loadMessages(peer.hex);
+        expect(messages, hasLength(3));
+        expect({for (final m in messages) m.id: m.body}, expected);
+      }
+    },
+    skip: path == null || hv == null || bridge != null || lan != null,
+    timeout: Timeout(
+      Duration(minutes: env['XVEIL_VOLUNTEER_FRESH'] == '1' ? 45 : 3),
+    ),
+  );
+
+  test(
     'live pinned relay returns and replaces a volunteer without duplicate chat',
     () async {
       final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(path!));

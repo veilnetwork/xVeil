@@ -79,6 +79,39 @@ class _ControlsState extends State<_Controls> {
     }
   }
 
+  Future<void> createIdentity() async {
+    final session = widget.session;
+    final l = AppL10n.of(context);
+    final replacing = session.hasSaved;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(replacing ? l.volRotate : l.volReusable),
+        content: SingleChildScrollView(
+          child: Text(
+            '${replacing ? l.volRotateHelp : l.volReuseHelp}\n\n${l.volSaveHelp}',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(l.actionCancel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(replacing ? l.volRotate : l.volCreate),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true &&
+        mounted &&
+        session == widget.session &&
+        session.hasSaved == replacing) {
+      await session.createReusable();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
@@ -87,7 +120,12 @@ class _ControlsState extends State<_Controls> {
       listenable: session,
       builder: (context, _) {
         final status = switch (session.phase) {
-          VolunteerPhase.idle => session.prepared ? l.volReady : l.volIdle,
+          VolunteerPhase.idle =>
+            session.reusable
+                ? l.volSaved
+                : session.prepared
+                ? l.volReady
+                : l.volIdle,
           VolunteerPhase.staging || VolunteerPhase.preparing => l.volPreparing,
           VolunteerPhase.starting => l.volStarting,
           VolunteerPhase.running => l.volRunning,
@@ -118,7 +156,9 @@ class _ControlsState extends State<_Controls> {
           },
           childrenPadding: const EdgeInsets.all(16),
           children: [
-            if (session.active)
+            if (session.committing)
+              const LinearProgressIndicator()
+            else if (session.active)
               OutlinedButton(
                 onPressed: () => session.stop(),
                 child: Text(
@@ -129,6 +169,7 @@ class _ControlsState extends State<_Controls> {
               ),
             if (session.invite case final invite?) ...[
               SelectableText(invite.transport!),
+              if (session.reusable) SelectableText(invite.nodeId.hex),
               Text(l.volShare),
               FilledButton(
                 onPressed: () async {
@@ -155,7 +196,37 @@ class _ControlsState extends State<_Controls> {
                 child: Text(l.actionCopy),
               ),
             ],
+            if (session.modeFailed) ...[
+              Text(l.volModeFailed),
+              TextButton(
+                onPressed: session.loadMode,
+                child: Text(l.startupRetry),
+              ),
+            ],
             if (session.canStart) ...[
+              if (session.identities != null) ...[
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l.volReusable),
+                  subtitle: Text(
+                    session.reusable ? l.volReuseHelp : l.volSingle,
+                  ),
+                  value: session.reusable,
+                  onChanged: (enabled) {
+                    if (enabled && !session.hasSaved) {
+                      unawaited(createIdentity());
+                    } else {
+                      unawaited(session.selectReusable(enabled));
+                    }
+                  },
+                ),
+                if (session.reusable)
+                  TextButton(
+                    onPressed: createIdentity,
+                    child: Text(l.volRotate),
+                  ),
+                if (session.hasSaved && !session.reusable) Text(l.volReuseHelp),
+              ],
               if (session.canPrepare) ...[
                 Text(l.volPrepareHelp),
                 OutlinedButton(

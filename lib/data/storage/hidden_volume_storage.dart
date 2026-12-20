@@ -937,6 +937,60 @@ class HiddenVolumeStorage
     return raw == null ? null : utf8.decode(raw);
   }
 
+  // Private to this profile and transport device. Like node:config this
+  // never enters the ordinary preference or transferable file namespaces.
+  String _relayKey(NodeId device) => 'relay:v1:${device.hex}';
+
+  /// Null until the first reusable identity has been committed.
+  Future<bool?> volunteerIdentityMode(NodeId device) {
+    final key = _relayKey(device);
+    return _metadataSerialized(key, (store) async {
+      final raw = await store.get(Ns.settings, _sk('$key:use'));
+      if (raw == null) return null;
+      return switch (utf8.decode(raw)) {
+        '1' => true,
+        '0' => false,
+        _ => throw StateError('Invalid relay mode'),
+      };
+    });
+  }
+
+  Future<String> loadVolunteerConfig(NodeId device) {
+    final key = _relayKey(device);
+    return _metadataSerialized(key, (store) async {
+      final mode = await store.get(Ns.settings, _sk('$key:use'));
+      if (mode == null || utf8.decode(mode) != '1') {
+        throw StateError('Reusable relay disabled');
+      }
+      final config = await store.get(Ns.settings, _sk(key));
+      if (config == null || config.isEmpty) {
+        throw StateError('Missing relay identity');
+      }
+      return utf8.decode(config);
+    });
+  }
+
+  Future<void> saveVolunteerIdentity(
+    NodeId device, {
+    required bool enabled,
+    required bool Function() current,
+    String? replacement,
+  }) {
+    final key = _relayKey(device);
+    return _metadataSerialized(key, (store) async {
+      if (replacement == null &&
+          await store.get(Ns.settings, _sk(key)) == null) {
+        throw StateError('Missing relay identity');
+      }
+      if (!current()) throw StateError('Relay identity change cancelled');
+      // Keep the previous key usable until the complete replacement commits.
+      await store.commit([
+        if (replacement != null) PutOp(Ns.settings, _sk(key), _sk(replacement)),
+        PutOp(Ns.settings, _sk('$key:use'), _sk(enabled ? '1' : '0')),
+      ]);
+    });
+  }
+
   // File writers already serialize publication and close/erase. Readers
   // recheck this revision instead of holding writers or another session's
   // readers behind a suspended storage reply.
