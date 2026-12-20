@@ -77,8 +77,16 @@ and the test nodes in `bootstrap_peers`.
 
 ### Joining an existing identity
 
-A phrase alone can create a **different address** even if reused. To add
-a device to a certificate-based identity, supply the exported recovery
+A phrase alone can create a **different address** even if reused.
+In a test with two daemons using the same phrase without a certificate,
+the addresses differed even though the device identifier `instance_id` matched.
+
+| Daemon | Address (`node_id`) | `instance_id` |
+|---|---|---|
+| A | `97acf899…` | `36244f90…` |
+| B | `236e2085…` | `36244f90…` |
+
+To add a device to a certificate-based identity, supply the exported recovery
 certificate to `--identity-credential-file` when creating a separate store.
 For a protected certificate, `--identity-phrase-file` contains its recovery
 code or password, including any significant spaces in a password.
@@ -103,7 +111,8 @@ The startup line reports the local API and identifiers.
 {"ready":true,"api":"http://127.0.0.1:8787/v1","node":"7950d395…","identity":"2d3d8572…"}
 ```
 
-Share `identity` with contacts. `node` identifies this device for transport
+The `identity` address starts with `2d3d8572…` in this example.
+This is the one to hand out to contacts. `node` identifies this device for transport
 diagnostics. These values can coincide for a classic identity and differ
 for a hybrid one. When there is no separate identity, only `node` appears.
 
