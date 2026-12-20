@@ -180,6 +180,55 @@ xVeil передаёт изменённый порядок во время за�
 после закрытия и повторного открытия зашифрованного тома. Сеть и хранилище
 проверены отдельно. Доступность публичной DHT на этом стенде не измеряется.
 
+### Mainline UDP and chat across three processes
+
+On the macOS stand, set both storage variables as above and run
+`python3 tool/mainline_udp_stand.py ../veil-p0-mainline` from the xVeil
+checkout after Flutter dependency resolution. Use a committed Veil tree
+(tested with `e77bf63a`). The script archives HEAD, builds a disposable
+embedded library on the separate /Volumes/cfb drive, and selects its Dart
+bindings. Never ship this fixture. It substitutes local router resolution
+and maps UDP and the single advertised peer to loopback in the temporary
+source copy. The Dart test requires the fixture marker.
+
+1. Four KRPC routers return one contact. Two embedded peers using a test
+   obfs4 key exchange a text and receipt. The first client saves the contact
+   and its own identity in an encrypted test volume.
+2. The routers close. A new process reopens the volume, gets no UDP replies
+   or DNS results, and queues another message. The recipient has no copy.
+3. Only the contact resumes. A third process must use it without DNS,
+   obtain fresh tokens, publish the test port and connect to the expected
+   peer. It delivers the queued ID and receives a reply. All three messages
+   require receipts and both histories must have the same three unique IDs.
+
+Publication is explicitly enabled on the fixture. The harness verifies
+the advertised port in KRPC, not inbound Internet reachability. No public
+DHT, CGNAT traversal or unplanned process kill is exercised.
+
+### Mainline и чат после двух перезапусков
+
+На Mac укажите обе переменные хранилища, как описано выше. После подготовки
+зависимостей Flutter выполните из корня xVeil
+`python3 tool/mainline_udp_stand.py ../veil-p0-mainline`. Скрипт берёт HEAD
+Veil (проверен `e77bf63a`), собирает тестовую библиотеку на внешнем диске
+/Volumes/cfb и подключает соответствующие привязки Dart. Временная копия
+исходников направляет запросы к стартовым серверам, UDP и подключение
+к найденному узлу на локальный стенд. Эту библиотеку нельзя выпускать.
+
+1. Четыре стартовых сервера возвращают один контакт. Два встроенных узла
+   с тестовым ключом obfs4 обмениваются сообщением и подтверждением. Первый
+   клиент сохраняет контакт и свою личность в зашифрованном томе.
+2. После остановки серверов новый процесс открывает том, не получает ответов
+   UDP и адресов от DNS. Второе сообщение остаётся в очереди отправителя.
+3. Снова доступен только сохранённый контакт. Третий процесс без DNS получает
+   новые токены, объявляет порт, подключается к ожидаемому узлу и доставляет
+   сообщение с прежним ID. Собеседник отвечает. Проверяются подтверждения
+   и совпадение трёх уникальных ID в обеих историях.
+
+Публикация включена явно. Стенд проверяет номер порта в KRPC. Доступность
+из интернета, публичная DHT, CGNAT и аварийное завершение процесса требуют
+отдельных проверок.
+
 ### Direct IPv6 transport for Yggdrasil
 
 Set `VEIL_FFI_DYLIB` to an embedded Veil library matching the Dart bindings.
@@ -205,9 +254,13 @@ The test preloads a contact route in a temporary encrypted profile, stops
 the recipient, queues a text and restarts both embedded nodes without seeds
 or meeting points. The sender must redial the stored route automatically.
 Both directions require a delivery receipt and a single notification per
-message. After reconciliation and another storage reopen, both histories must
-contain exactly the same two IDs and retain outgoing delivery status.
-This covers isolated Yggdrasil traffic. Host interface detection, real VPN
+message. The recipient then stops. The live sender queues a third text.
+The recipient reopens its history with a new listener, and the harness
+connects both clients to one regular Veil relay over loopback. The test
+checks the relay is their only active peer, the queued ID is delivered
+once, and both reopened histories retain all three IDs and outgoing
+receipts. Redials to the old listener can be refused during this transition.
+This covers isolated Yggdrasil traffic and a controlled relay return. Host interface detection, real VPN
 coexistence and the initial exchange of contact addresses need separate checks.
 
 Run `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
@@ -234,9 +287,13 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 останавливает получателя, ставит текст в очередь и перезапускает оба узла
 без начальных серверов и точек встречи. Отправитель должен автоматически
 подключиться по сохранённому адресу. Для сообщения и ответа проверяются
-подтверждение доставки и однократное уведомление. После синхронизации и
-повторного открытия хранилищ обе истории должны содержать ровно два тех же
-идентификатора и сохранить статус доставки исходящих. Отдельной проверки
+подтверждение доставки и однократное уведомление. Получатель отключается,
+отправитель без перезапуска ставит третий текст в очередь. Получатель
+открывает историю с новым портом. Стенд подключает обоих клиентов к одному
+штатному реле Veil через loopback. Проверяется, что других активных пиров
+нет, сообщение доставлено один раз, а после повторного открытия обе истории
+содержат три одинаковых ID и подтверждения исходящих. При переходе возможны
+отказы подключения к старому порту. Отдельной проверки
 требуют обнаружение интерфейса на устройстве, работа с VPN и первый обмен
 адресами контактов.
 

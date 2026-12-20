@@ -112,7 +112,16 @@ def run():
 
         class Bridge(socketserver.BaseRequestHandler):
             def handle(self):
-                with socket.create_connection(("::1", port), timeout=5) as target:
+                try:
+                    target = socket.create_connection(("::1", port), timeout=5)
+                except ConnectionRefusedError:
+                    # After the direct exchange the recipient stops listening
+                    # on its old port. Forward the failure to the redialler.
+                    if volunteer or not connected.is_set():
+                        raise
+                    print("Yggdrasil redial refused by stopped listener", flush=True)
+                    return
+                with target:
                     target.settimeout(None)
 
                     def link(container, sock, *args):

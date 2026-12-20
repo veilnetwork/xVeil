@@ -17,14 +17,14 @@ void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
   test(
-    'offline chat survives profile reopen and gets receipts over direct IPv6 TCP',
+    'offline chat survives profile reopen, direct IPv6 and return to a Veil relay',
     () async {
       final env = Platform.environment;
       final bridge = int.tryParse(env['XV_YGG_BRIDGE'] ?? '');
       final recipientPort = int.tryParse(env['XV_YGG_PORT'] ?? '') ?? 0;
       final hosts = [env['XV_YGG_A'] ?? '201::1', env['XV_YGG_B'] ?? '201::2'];
       final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!));
-      final stand = IsolatedChatStand(lib, hosts);
+      final stand = IsolatedChatStand(lib, [...hosts, '201::3']);
       final start = stand.start;
       final chat = stand.chat;
       final original = await start(0);
@@ -180,12 +180,91 @@ void main() {
       await bobEvents.cancel();
       expect(receivedAtAlice.where((id) => id == answer.id), hasLength(1));
       expect(receivedAtBob.where((id) => id == queued.id), hasLength(1));
+      // Keep Alice's process, endpoint state and outbox live. Bob goes
+      // offline and comes back on a new port without a direct dial.
+      await right.close();
+      await b.stop();
+      for (var n = 0; ; n++) {
+        if (!(await a.client.peerPnetStatus(bob.bytes)).admitted) break;
+        if (n >= 100) {
+          fail('Direct session did not retire');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      const duringSwitch = 'queued while Yggdrasil is down';
+      await left.service.sendText(bob, duringSwitch);
+      final pending = (await left.store.loadMessages(
+        bob.hex,
+      )).singleWhere((m) => m.body == duringSwitch);
+      expect(pending.status, isNot(MessageStatus.delivered));
+      final resumed = await start(1);
+      expect(resumed.invite.nodeId, bob);
+      final reopened = await chat(
+        resumed.client,
+        b.path,
+        a.invite,
+        reopen: true,
+      );
+      expect(
+        await reopened.store.loadMessageById(alice.hex, pending.id),
+        isNull,
+      );
+      final events = <String?>[];
+      final subscription = reopened.service.incoming.listen(
+        (n) => events.add(n.messageId),
+      );
+      addTearDown(subscription.cancel);
+      final relay = await start(2, regularRelay: true);
+      final pin = BootstrapInvite(
+        publicKey: relay.invite.publicKey,
+        nonce: relay.invite.nonce,
+        algo: relay.invite.algo,
+        transport: 'tcp://[::1]:${relay.port}',
+      );
+      Future<void> onlyRelay() async {
+        for (final node in [a, resumed]) {
+          for (var n = 0; ; n++) {
+            final live = (await node.client.peers()).where((p) => p.isActive);
+            if (live.length == 1 &&
+                live.single.nodeId == pin.nodeId &&
+                live.single.relayCapable == true) {
+              break;
+            }
+            if (n >= 150) {
+              fail('Expected only the restored Veil relay');
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+        }
+      }
+
+      for (final node in [resumed, a]) {
+        await node.client.joinInvite(pin.toUri());
+      }
+      await onlyRelay();
+      await left.service.reconcileOnConnect();
+      await receipt(
+        left.store,
+        reopened.store,
+        alice.hex,
+        bob.hex,
+        pending.id,
+        duringSwitch,
+      );
+      await left.service.reconcileOnConnect();
+      await reopened.service.reconcileOnConnect();
+      await Future<void>.delayed(const Duration(seconds: 1));
+      await onlyRelay();
+      expect((await a.client.peerPnetStatus(bob.bytes)).admitted, isFalse);
+      expect(events.where((id) => id == pending.id), hasLength(1));
+      await subscription.cancel();
       left.service.prepareDirectRoute = null;
       endpoints.dispose();
       await left.close();
-      await right.close();
+      await reopened.close();
       await a.stop();
-      await b.stop();
+      await resumed.stop();
+      await relay.stop();
       for (final (path, peer, outgoing) in [
         (original.path, bob, queued.id),
         (b.path, alice, answer.id),
@@ -199,8 +278,14 @@ void main() {
           final messages = await store.loadMessages(peer.hex);
           expect(
             messages.map((m) => m.id),
-            unorderedEquals([queued.id, answer.id]),
+            unorderedEquals([queued.id, answer.id, pending.id]),
           );
+          if (peer == bob) {
+            expect(
+              messages.singleWhere((m) => m.id == pending.id).status,
+              MessageStatus.delivered,
+            );
+          }
           expect(
             messages.singleWhere((m) => m.id == outgoing).status,
             MessageStatus.delivered,
