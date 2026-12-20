@@ -255,6 +255,10 @@ def run():
     if (os.environ.get("XV_ANDROID_RELAY_FREEZE") == "1"
             and os.environ.get("XV_ANDROID_RELAY_BACKGROUND") != "1"):
         raise SystemExit("Set XV_ANDROID_RELAY_BACKGROUND=1 for the freeze test")
+    if os.environ.get("XV_ANDROID_RELAY_REUSE") == "1" and (
+        not duration or os.environ.get("XV_ANDROID_RELAY_BACKGROUND") == "1"
+    ):
+        raise SystemExit("Set XV_ANDROID_RELAY_SECONDS without background for reuse")
     if duration and (nostr or not 30 <= int(duration) <= 480):
         raise SystemExit("Use 30..480 relay seconds without Nostr")
     if nostr or duration:

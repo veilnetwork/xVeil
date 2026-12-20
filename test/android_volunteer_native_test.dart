@@ -103,8 +103,10 @@ void main() {
         final phone = env['XV_ANDROID_IP']!;
         final background = env['XV_ANDROID_RELAY_BACKGROUND'] == '1';
         final freeze = env['XV_ANDROID_RELAY_FREEZE'] == '1';
+        final reuse = env['XV_ANDROID_RELAY_REUSE'] == '1';
         await start({
           if (freeze) 'freeze': '1',
+          if (reuse) 'reuse': 'create',
           'host': phone,
           'seconds': '$seconds',
           if (background) 'background': '1',
@@ -159,6 +161,18 @@ void main() {
           },
           background ? pause : null,
           freeze,
+          reuse
+              ? (port) async {
+                  await stop();
+                  await shell('run-as $package rm files/finish files/result');
+                  await start({
+                    'host': phone,
+                    'seconds': '$seconds',
+                    'reuse': 'reopen',
+                    'oldPort': '$port',
+                  });
+                }
+              : null,
         );
         return;
       }
@@ -458,6 +472,7 @@ Future<void> exercisePhoneRelay(
   Future<void> Function() finish,
   Future<void> Function()? pause,
   bool freeze,
+  Future<void> Function(int)? restart,
 ) async {
   final watch = Stopwatch()..start();
   final a = await stand.start(0);
@@ -509,6 +524,49 @@ Future<void> exercisePhoneRelay(
   );
   await pause?.call();
   final sent = <String>{offline};
+  if (restart != null) {
+    expect(ready['reopened'], isFalse);
+    await finish();
+    expect((await status('passed'))['stop'], 'idle');
+    await until(
+      'first Android relay still connected',
+      () async =>
+          !(await a.client.peers()).any((p) => p.isActive) &&
+          !(await b.client.peers()).any((p) => p.isActive),
+    );
+    const text = 'B queued during Android relay restart';
+    sent.add(text);
+    await right.service.sendText(alice, text);
+    final queued = (await right.store.loadMessages(
+      alice.hex,
+    )).singleWhere((m) => m.body == text);
+    expect(queued.status, isNot(MessageStatus.delivered));
+    expect(await left.store.loadMessageById(bob.hex, queued.id), isNull);
+    final elapsed = Stopwatch()..start();
+    await restart(endpoint.port);
+    final next = await status('serving').timeout(const Duration(seconds: 90));
+    expect(next['reopened'], isTrue);
+    final current = BootstrapInvite.parse(next['invite'] as String);
+    expect(current.nodeId, invite.nodeId);
+    final renewed = Uri.parse(current.transport!);
+    expect(renewed.host, phone);
+    expect(renewed.scheme, 'tcp');
+    expect(renewed.port, isNot(endpoint.port));
+    debugPrint(
+      'Android saved ID matched. Starts ${ready['launchMs']}ms and ${next['launchMs']}ms, restart ${elapsed.elapsedMilliseconds}ms',
+    );
+    for (final node in [a, b]) {
+      await node.client.joinInvite(current.toUri());
+    }
+    await until('reopened relay not admitted', connected);
+    await until(
+      'missing receipt after relay restart',
+      () async =>
+          (await right.store.loadMessageById(alice.hex, queued.id))?.status ==
+          MessageStatus.delivered,
+    );
+    expect((await left.store.loadMessageById(bob.hex, queued.id))?.body, text);
+  }
   final load = Stopwatch()..start();
   var nextReport = 0;
   while (load.elapsed.inSeconds < seconds) {

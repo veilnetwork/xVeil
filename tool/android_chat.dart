@@ -68,6 +68,8 @@ Future<void> main() async {
         int.parse(input['seconds'] as String),
         input['background'] == '1',
         input['freeze'] == '1',
+        input['reuse'] as String?,
+        input['oldPort'] as String?,
         report,
       );
       return;
@@ -367,13 +369,15 @@ Future<void> main() async {
   }
 }
 
-// The phone runs only the volunteer. No chat profile or fixture identity.
+// The phone runs only the volunteer. A reusable relay has its own QA volume.
 Future<void> hostRelay(
   String dir,
   InternetAddress address,
   int seconds,
   bool background,
   bool freeze,
+  String? reuse,
+  String? oldPort,
   Future<void> Function(Map<String, Object>) report,
 ) async {
   RangeError.checkValueInInterval(seconds, 30, 480);
@@ -398,6 +402,43 @@ Future<void> hostRelay(
       }
     },
   );
+  final reopening = reuse == 'reopen';
+  final storage = reuse == null
+      ? null
+      : HiddenVolumeStorage.async(workerSpaceOpener('$dir/phone.hv'));
+  if (storage != null) {
+    require(
+      await storage.open(
+        password: 'android-stand-only',
+        createIfMissing: !reopening,
+      ),
+      'relay profile',
+    );
+  }
+  // The host-only QA app has no messaging transport. Use a fixed local
+  // namespace for both processes, never as the relay key or address.
+  final keys = storage == null
+      ? null
+      : VolunteerIdentities(storage, NodeId(Uint8List(32)..[0] = 17));
+  var savedStarts = 0;
+  Future<RelayLease> launch(InternetAddress ip, bool Function() allowed) async {
+    final prepared = await keys?.forStart();
+    if (prepared != null) savedStarts++;
+    final socket = await ServerSocket.bind(ip, 0);
+    final port = socket.port;
+    await socket.close();
+    require('$port' != oldPort, 'same relay port');
+    return VolunteerRelay.start(
+      parent: parent,
+      address: ip,
+      port: port,
+      seconds: seconds + 210,
+      permitted: allowed,
+      prepared: prepared,
+      lib: verifiedVeilLibrary(),
+    );
+  }
+
   final session = VolunteerSession(
     power: () async {
       final external = await hasVolunteerPower();
@@ -416,29 +457,40 @@ Future<void> hostRelay(
     regular: () async => null,
     join: (_) async => throw UnsupportedError('Relay only'),
     delay: Duration.zero,
-    boot: (ip, allowed) async {
-      final socket = await ServerSocket.bind(ip, 0);
-      final port = socket.port;
-      await socket.close();
-      return VolunteerRelay.start(
-        parent: parent,
-        address: ip,
-        port: port,
-        seconds: seconds + 210,
-        permitted: allowed,
-        lib: verifiedVeilLibrary(),
-      );
-    },
+    identities: keys,
+    savedBoot: keys == null ? null : launch,
+    boot: keys == null
+        ? launch
+        : (_, _) => throw StateError('unexpected cold boot'),
   );
   try {
     await report({'phase': 'preparing'});
+    if (keys != null) {
+      while (!session.canStart && !session.modeFailed) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      require(
+        !session.modeFailed && session.reusable == reopening,
+        'unexpected relay mode',
+      );
+      if (!reopening) await session.createReusable();
+      require(session.reusable && session.invite == null, 'relay preparation');
+    }
+    final launchTime = Stopwatch()..start();
     await session.start(address);
+    launchTime.stop();
     final invite = session.invite;
     if (invite == null) {
       await report({'phase': 'failed', 'reason': session.phase.name});
       return;
     }
-    await report({'phase': 'serving', 'invite': invite.toUri()});
+    require(savedStarts == (keys == null ? 0 : 1), 'unexpected key source');
+    await report({
+      'phase': 'serving',
+      'invite': invite.toUri(),
+      'launchMs': launchTime.elapsedMilliseconds,
+      'reopened': reopening,
+    });
     final finish = File('$dir/finish');
     final requested = File('$dir/background');
     while (session.active && !await finish.exists()) {
@@ -485,6 +537,7 @@ Future<void> hostRelay(
       Uri.parse(invite.transport!).port,
     );
     await released.close();
+    await storage?.close();
     await report({
       'phase': 'passed',
       'checks': checks,
@@ -496,6 +549,7 @@ Future<void> hostRelay(
     lifecycle.dispose();
     await session.stop();
     session.dispose();
+    if (storage?.isOpen == true) await storage!.close();
     if (await parent.list().isEmpty) await parent.delete();
   }
 }

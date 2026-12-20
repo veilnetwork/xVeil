@@ -132,6 +132,12 @@ supplies a reordered snapshot during the write delay and checks its order
 after closing and reopening the volume. These are separate loopback and
 storage tests. They do not measure public DHT availability.
 
+Veil `d4d8893d` covers four cached contacts that accept announcements.
+Only the fourth returns a peer. With three queries per pass, the first
+pass announces to three nodes and saves the changed contact order. A new
+client finds the peer and announces to three nodes with fresh tokens.
+Any router DNS lookup fails the test.
+
 ### Перезапуск Mainline без публичных серверов
 
 В открытом неанонимном профиле нативного приложения включите в разделе
@@ -180,12 +186,18 @@ xVeil передаёт изменённый порядок во время за�
 после закрытия и повторного открытия зашифрованного тома. Сеть и хранилище
 проверены отдельно. Доступность публичной DHT на этом стенде не измеряется.
 
+В Veil `d4d8893d` все четыре контакта из кеша принимают объявления.
+Только четвёртый возвращает адрес пира. При лимите в три запроса клиент
+сначала объявляет порт на трёх узлах и сохраняет новый порядок контактов.
+После перезапуска он находит пир и публикует порт на трёх узлах со свежими
+токенами. Обращение к DNS прерывает тест.
+
 ### Mainline UDP and chat across three processes
 
 On the macOS stand, set both storage variables as above and run
 `python3 tool/mainline_udp_stand.py ../veil-p0-mainline` from the xVeil
 checkout after Flutter dependency resolution. Use a committed Veil tree
-(tested with `e77bf63a`). The script archives HEAD, builds a disposable
+(tested with `d4d8893d`). The script archives HEAD, builds a disposable
 embedded library on the separate /Volumes/cfb drive, and selects its Dart
 bindings. Never ship this fixture. It substitutes local router resolution
 and maps UDP and the single advertised peer to loopback in the temporary
@@ -210,7 +222,7 @@ DHT, CGNAT traversal or unplanned process kill is exercised.
 На Mac укажите обе переменные хранилища, как описано выше. После подготовки
 зависимостей Flutter выполните из корня xVeil
 `python3 tool/mainline_udp_stand.py ../veil-p0-mainline`. Скрипт берёт HEAD
-Veil (проверен `e77bf63a`), собирает тестовую библиотеку на внешнем диске
+Veil (проверен `d4d8893d`), собирает тестовую библиотеку на внешнем диске
 /Volumes/cfb и подключает соответствующие привязки Dart. Временная копия
 исходников направляет запросы к стартовым серверам, UDP и подключение
 к найденному узлу на локальный стенд. Эту библиотеку нельзя выпускать.
@@ -1234,6 +1246,34 @@ released the listener. The single relay could forward ordinary chat but
 could not provide a multi-hop anonymity circuit. Relay startup time is
 a single observation and can vary with identity generation.
 
+##### Reuse the Android relay identity after a process restart
+
+```sh
+XV_ANDROID_RELAY_REUSE=1 XV_ANDROID_RELAY_SECONDS=30 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+Run in the foreground with the phone powered. The QA app generates a
+relay identity once and stores it in its own encrypted volume. A fixed
+test ID selects the storage namespace because this app has no messaging
+profile. The relay uses a newly generated key. Saving it and starting
+the relay are separate actions.
+
+After the first receipt, the relay stops and a client queues another
+message offline. The harness stops the Android process, checks it exited
+and starts it again with the same volume. The relay must use the saved
+ID on a different port. ADB passes the updated invitation to both clients.
+The harness checks delivery and the receipt for the original queued ID,
+then runs the two-way load and history checks. Start timings exclude key
+generation. The restart interval includes process control and polling.
+
+On 2026-12-21 the BV6600Pro debug run with Veil `8ab94038` and
+hidden-volume `580232b` produced its first invitation after 2,267 s.
+The same ID returned on another port after 19.336 s including process
+restart and polling. Starting the relay itself took 999 ms and 1,010 ms
+respectively. Both reopened histories matched all 60 unique messages
+with receipts, including the text queued during downtime. Both ports
+were released. This is one Wi-Fi run with two Mac clients.
+
 ##### Background relay and simulated power loss
 
 With the same setup, leave the QA activity open until the harness
@@ -1718,6 +1758,34 @@ TCP с одним портом телефона. Android выполнил 161 у
 и освободил порт. Одного реле хватило для личного чата. Для анонимного
 маршрута через несколько узлов нужны дополнительные реле. Время подготовки
 измерено один раз и зависит от генерации личности.
+
+##### Повторный запуск реле Android с сохранённой личностью
+
+```sh
+XV_ANDROID_RELAY_REUSE=1 XV_ANDROID_RELAY_SECONDS=30 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+Оставьте телефон на питании, а приложение на переднем плане. Тестовое
+приложение один раз создаёт личность реле и сохраняет её в отдельном
+зашифрованном томе. У него нет профиля переписки, поэтому для выбора
+раздела хранилища задан тестовый ID. Реле получает новый ключ при первой
+генерации. Сохранение и запуск реле выполняются отдельно.
+
+После первого подтверждения реле останавливается, клиент ставит следующее
+сообщение в очередь без связи. Стенд завершает процесс Android, проверяет
+его остановку и запускает приложение с тем же томом. Реле должно сохранить
+ID и сменить порт. Оба клиента получают новое приглашение через ADB.
+Стенд проверяет доставку и подтверждение исходного ID сообщения из очереди,
+затем обмен в обе стороны и истории. Время запуска реле исключает генерацию
+ключа. Время перезапуска включает управление процессом и опрос состояния.
+
+21.12.2026 на BV6600Pro в отладочной сборке с Veil `8ab94038` и
+hidden-volume `580232b` первое приглашение появилось через 2 267 с.
+Тот же ID на другом порту появился через 19,336 с с учётом перезапуска
+процесса и опроса. Запуск самого реле занял 999 и 1 010 мс соответственно.
+После открытия обеих историй совпали все 60 уникальных сообщений
+с подтверждениями, включая сообщение из очереди за время отключения.
+Оба порта освобождены. Это один прогон по Wi-Fi с двумя клиентами на Mac.
 
 ##### Фоновая работа реле и имитация отключения питания
 
