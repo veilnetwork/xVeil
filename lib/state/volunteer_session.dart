@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/veil_stack.dart';
+import '../data/node/embedded_node.dart' show BootstrapPeerCfg;
 import '../data/node/veil_library.dart';
 import '../data/node/volunteer_relay.dart';
 import '../data/transport/bootstrap_invite.dart';
@@ -51,7 +52,8 @@ class VolunteerSession extends ChangeNotifier {
 
   final Duration Function() _now;
   final Future<bool> Function() power;
-  final Future<bool> Function() regular;
+  final Future<BootstrapPeerCfg?> Function() regular;
+  bool _handover = false;
   final Future<void> Function(BootstrapInvite) _join;
   Future<void> join(BootstrapInvite peer) async {
     if (_disposed || parseVolunteer(peer.toUri()) == null) {
@@ -98,9 +100,10 @@ class VolunteerSession extends ChangeNotifier {
       _poweredAt != null &&
       _now() - _poweredAt! < const Duration(seconds: 15);
 
-  Future<void> start(InternetAddress address) async {
+  Future<void> start(InternetAddress address, {bool handover = false}) async {
     if (!canStart) return;
     final epoch = ++_epoch;
+    _handover = handover;
     _poweredAt = null;
     _returnedAt = null;
     _update(VolunteerPhase.preparing);
@@ -158,7 +161,7 @@ class VolunteerSession extends ChangeNotifier {
         return;
       }
       _poweredAt = _now();
-      bool online;
+      BootstrapPeerCfg? online;
       try {
         online = await regular().timeout(const Duration(seconds: 2));
       } catch (_) {
@@ -167,10 +170,10 @@ class VolunteerSession extends ChangeNotifier {
           await stop(VolunteerPhase.failed);
           return;
         }
-        online = false;
+        online = null;
       }
       if (!_current(epoch)) return;
-      if (!online) {
+      if (online == null) {
         _returnedAt = null;
         if (_lease != null) _update(VolunteerPhase.running);
         return;
@@ -180,6 +183,12 @@ class VolunteerSession extends ChangeNotifier {
           _now() - _returnedAt! >= const Duration(seconds: 30)) {
         await stop(VolunteerPhase.restored);
       } else {
+        if (_handover) {
+          // One pinned destination per lease. A failed bridge must never
+          // postpone shutdown, block power checks or trigger more dials.
+          _handover = false;
+          _lease!.handover(online).ignore();
+        }
         _update(VolunteerPhase.returning);
       }
     } finally {
@@ -235,7 +244,7 @@ VolunteerSession? _session(Ref ref, RealVeilStack stack) {
   }
   final session = VolunteerSession(
     power: hasVolunteerPower,
-    regular: stack.regularRelayOnline,
+    regular: stack.onlineRegularRelay,
     join: stack.joinVolunteer,
     delay: Duration(seconds: 1 + Random.secure().nextInt(5)),
     boot: (address, permitted) async {

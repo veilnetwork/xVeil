@@ -33,6 +33,7 @@ class _ControlsState extends State<_Controls> {
   InternetAddress? selected;
   BootstrapInvite? peer;
   bool busy = false;
+  bool handover = false;
   String? feedback;
 
   Future<void> refresh() async {
@@ -93,6 +94,7 @@ class _ControlsState extends State<_Controls> {
               unawaited(refresh());
             } else {
               setState(() {
+                handover = false;
                 peer = null;
                 feedback = null;
                 addresses = null;
@@ -148,10 +150,21 @@ class _ControlsState extends State<_Controls> {
                   ],
                   onChanged: (ip) => setState(() => selected = ip),
                 ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: handover,
+                onChanged: (value) => setState(() => handover = value == true),
+                title: Text(l.volHandover),
+                subtitle: Text(l.volHandoverHelp),
+              ),
               FilledButton(
                 onPressed: selected == null
                     ? null
-                    : () => session.start(selected!),
+                    : () {
+                        final allow = handover;
+                        setState(() => handover = false);
+                        unawaited(session.start(selected!, handover: allow));
+                      },
                 child: Text(l.volStart),
               ),
             ],

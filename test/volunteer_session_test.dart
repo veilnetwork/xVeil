@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -6,6 +7,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/volunteer_relay.dart';
+import 'package:xveil/data/node/embedded_node.dart';
+import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/data/transport/veil_transport.dart';
+import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/features/settings/volunteer_relay_tile.dart';
 import 'package:xveil/l10n/app_localizations.dart';
@@ -18,11 +23,25 @@ BootstrapInvite link([String address = 'tcp://192.168.3.8:1234']) =>
       transport: address,
     );
 
+class _Transport implements VeilTransport {
+  List<PeerInfo> current = [];
+  @override
+  Future<List<PeerInfo>> peers() async => current;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class _Lease implements RelayLease {
   @override
   final invite = link();
   @override
   bool stopping = false;
+  final links = <BootstrapPeerCfg>[];
+  @override
+  Future<void> handover(BootstrapPeerCfg pin) async {
+    links.add(pin);
+  }
+
   @override
   Future<void> stop() async {
     stopping = true;
@@ -31,6 +50,11 @@ class _Lease implements RelayLease {
 
 void main() {
   final ip = InternetAddress('192.168.3.8');
+  const pin = BootstrapPeerCfg(
+    transport: 'tcp://10.0.0.1:42',
+    publicKey: 'test',
+    nonce: 'test',
+  );
   late bool plugged, online;
   late _Lease lease;
   late VolunteerSession session;
@@ -47,7 +71,7 @@ void main() {
     elapsed = Duration.zero;
     session = VolunteerSession(
       power: () async => plugged,
-      regular: () async => online,
+      regular: () async => online ? pin : null,
       boot: (address, check) async {
         boots++;
         permitted = check;
@@ -72,6 +96,52 @@ void main() {
     await tester.pump();
     await tick(tester, 0);
   }
+
+  test(
+    'handover uses only a configured active relay and prefers its live address',
+    () async {
+      final transport = _Transport();
+      final known = link();
+      BootstrapPeerCfg seed(String address) => BootstrapPeerCfg(
+        transport: address,
+        publicKey: base64.encode(known.publicKey),
+        nonce: base64.encode(known.nonce),
+      );
+      final first = seed('tcp://10.1.1.1:42'),
+          second = seed('tcp://10.1.1.2:42');
+      final stack = RealVeilStack.overParts(
+        controller: StaticNodeController(NodeStatus.stopped),
+        myInvite: BootstrapInvite(
+          publicKey: Uint8List(32)..first = 1,
+          nonce: Uint8List(4),
+        ),
+        transport: transport,
+        registeredSeeds: [first, second],
+      );
+      PeerInfo peer(
+        String uri, {
+        bool relay = true,
+        PeerState state = PeerState.active,
+        BootstrapInvite? other,
+      }) => PeerInfo(
+        nodeId: (other ?? known).nodeId,
+        state: state,
+        direction: PeerDirection.outbound,
+        transport: uri,
+        relayCapable: relay,
+      );
+      transport.current = [
+        peer(first.transport, other: stack.myInvite),
+        peer(first.transport, relay: false),
+        peer(second.transport, state: PeerState.closed),
+      ];
+      expect(await stack.onlineRegularRelay(), isNull);
+      transport.current = [peer(second.transport)];
+      expect(await stack.onlineRegularRelay(), same(second));
+      transport.current = [peer('tcp://10.0.0.99:4567')];
+      expect(await stack.onlineRegularRelay(), same(first));
+    },
+  );
 
   testWidgets('requires power and absence of pinned relay', (tester) async {
     plugged = false;
@@ -112,11 +182,23 @@ void main() {
     expect(boots, 1);
     expect(joins, 0);
   });
+  testWidgets('separate permission links only once per lease', (tester) async {
+    unawaited(session.start(ip, handover: true));
+    await tester.pump();
+    await tick(tester, 0);
+    expect(lease.links, isEmpty);
+    online = true;
+    await tick(tester);
+    await tick(tester);
+    expect(lease.links, [pin]);
+    await session.stop();
+  });
   testWidgets('waits for continuous recovery', (tester) async {
     await start(tester);
     online = true;
     await tick(tester);
     expect(session.phase, VolunteerPhase.returning);
+    expect(lease.links, isEmpty);
     expect(session.invite, isNull);
     online = false;
     await tick(tester);
@@ -177,6 +259,10 @@ void main() {
     );
     await tester.tap(find.text('Temporary relay'));
     await tester.pumpAndSettle();
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isFalse,
+    );
     await tester.enterText(find.byType(TextField), link().toUri());
     await tester.pumpAndSettle();
     expect(joins, 0);

@@ -7400,6 +7400,18 @@ abstract class AppL10n {
   /// **'Recipients need access to this address. Copying clears the entire clipboard after 45 seconds.'**
   String get volShare;
 
+  /// No description provided for @volHandover.
+  ///
+  /// In en, this message translates to:
+  /// **'Link relays when service returns'**
+  String get volHandover;
+
+  /// No description provided for @volHandoverHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'For this session only. The temporary relay will connect to one returning regular relay to forward messages. That relay will see your IP and temporary node ID.'**
+  String get volHandoverHelp;
+
   /// No description provided for @volHost.
   ///
   /// In en, this message translates to:

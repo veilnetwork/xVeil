@@ -4242,6 +4242,13 @@ class AppL10nEn extends AppL10n {
       'Recipients need access to this address. Copying clears the entire clipboard after 45 seconds.';
 
   @override
+  String get volHandover => 'Link relays when service returns';
+
+  @override
+  String get volHandoverHelp =>
+      'For this session only. The temporary relay will connect to one returning regular relay to forward messages. That relay will see your IP and temporary node ID.';
+
+  @override
   String get volHost =>
       'Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions and 1024 kbit/s each way. Serves Veil DHT without mail storage or internet exit.';
 

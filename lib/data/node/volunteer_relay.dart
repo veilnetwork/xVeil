@@ -6,7 +6,8 @@ import 'dart:isolate';
 import 'package:meta/meta.dart';
 import 'package:veil_flutter/veil_ffi.dart';
 
-import '../veil_stack.dart' show localEndpointPlanFor;
+import '../veil_stack.dart'
+    show localEndpointPlanFor, registerRuntimeBootstrapPeers;
 import '../native_libs.dart' show openEnvLib;
 import '../transport/bootstrap_invite.dart';
 import 'embedded_node.dart';
@@ -19,13 +20,22 @@ String _freshIdentity() => EmbeddedNode.mineVolunteerConfig(
 abstract interface class RelayLease {
   BootstrapInvite get invite;
   bool get stopping;
+  Future<void> handover(BootstrapPeerCfg pin);
   Future<void> stop();
 }
 
 /// Dedicated, opt-in volunteer. No profile identity, discovery seeds, exit,
 /// or mailbox store. Connected peers learn its address and relay role.
 final class VolunteerRelay implements RelayLease {
-  VolunteerRelay._(this._node, this._dir, this.invite);
+  VolunteerRelay._(
+    this._node,
+    this._dir,
+    this._ipc,
+    this._allowed,
+    this.invite,
+  );
+  final String _ipc;
+  final bool Function() _allowed;
   final EmbeddedNode _node;
   final Directory _dir;
   @override
@@ -182,6 +192,8 @@ max_outbound_bandwidth_kbps = 1024
       final relay = VolunteerRelay._(
         node,
         dir,
+        plan.ipcSocket(dir.path),
+        allowed,
         BootstrapInvite(
           publicKey: identityInvite.publicKey,
           algo: identityInvite.algo,
@@ -201,6 +213,26 @@ max_outbound_bandwidth_kbps = 1024
         await dir.delete(recursive: true);
       }
       rethrow;
+    }
+  }
+
+  /// Only called with separate permission. The native node owns retries
+  /// until shutdown. Use its ephemeral IPC client, never the profile client.
+  @override
+  Future<void> handover(BootstrapPeerCfg pin) async {
+    if (stopping || !_allowed()) return;
+    final client = await VeilClient.connect(_ipc);
+    try {
+      if (stopping || !_allowed()) return;
+      await registerRuntimeBootstrapPeers([pin], (uri) async {
+        final reply = await client.joinBootstrapUri(uri: uri);
+        if (reply.status != JoinBootstrapStatus.ok &&
+            reply.status != JoinBootstrapStatus.alreadyRegistered) {
+          throw StateError('Relay registration failed');
+        }
+      });
+    } finally {
+      await client.close();
     }
   }
 

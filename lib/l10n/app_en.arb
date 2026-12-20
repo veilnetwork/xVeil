@@ -1784,6 +1784,8 @@
   "volStopFailed": "Shutdown unconfirmed. Quit xVeil.",
   "volStop": "Stop relay",
   "volShare": "Recipients need access to this address. Copying clears the entire clipboard after 45 seconds.",
+  "volHandover": "Link relays when service returns",
+  "volHandoverHelp": "For this session only. The temporary relay will connect to one returning regular relay to forward messages. That relay will see your IP and temporary node ID.",
   "volHost": "Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions and 1024 kbit/s each way. Serves Veil DHT without mail storage or internet exit.",
   "volNoAddress": "No suitable address. Reopen to retry.",
   "volStart": "Run for up to 15 minutes",

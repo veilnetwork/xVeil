@@ -1880,8 +1880,12 @@ class RealVeilStack {
     required BootstrapInvite myInvite,
     RuntimeDirLease? runtimeLease,
     EmbeddedNode? embeddedNode,
+    List<BootstrapPeerCfg> registeredSeeds = const [],
+    Future<void> Function(String uri)? joinEndpoint,
     Duration identityRefreshTimeout = _defaultIdentityRefreshTimeout,
   }) => RealVeilStack._(
+    registeredSeeds: registeredSeeds,
+    joinEndpoint: joinEndpoint,
     controller: controller,
     transport: transport,
     myInvite: myInvite,
@@ -1901,10 +1905,10 @@ class RealVeilStack {
   final List<BootstrapPeerCfg> _registeredSeeds;
 
   /// Only a pinned boot peer can establish the return of regular service.
-  late final Set<String> _regularIds = {
+  late final List<(String, BootstrapPeerCfg)> _regularRelays = [
     for (final seed in _registeredSeeds)
-      ?_seedId(seed),
-  };
+      if (_seedId(seed) case final id?) (id, seed),
+  ];
 
   static String? _seedId(BootstrapPeerCfg seed) {
     try {
@@ -1918,10 +1922,22 @@ class RealVeilStack {
 
   final _temporaryIds = <String>{};
 
-  Future<bool> regularRelayOnline() async => (await transport.peers()).any(
-    (p) =>
-        p.isActive && p.relayCapable == true && _regularIds.contains(p.nodeId.hex),
-  );
+  Future<BootstrapPeerCfg?> onlineRegularRelay() async {
+    for (final peer in await transport.peers()) {
+      if (!peer.isActive || peer.relayCapable != true) continue;
+      // Prefer the working address among this identity's configured
+      // endpoints. Never import an address from the live peer table.
+      final id = peer.nodeId.hex;
+      BootstrapPeerCfg? fallback;
+      for (final (key, pin) in _regularRelays) {
+        if (key != id) continue;
+        if (pin.transport == peer.transport) return pin;
+        fallback ??= pin;
+      }
+      if (fallback != null) return fallback;
+    }
+    return null;
+  }
 
   Future<void> joinVolunteer(BootstrapInvite peer) async {
     final live = transport;

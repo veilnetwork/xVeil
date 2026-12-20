@@ -4279,6 +4279,13 @@ class AppL10nEs extends AppL10n {
       'Los destinatarios necesitan acceso a esta dirección. El portapapeles se vaciará por completo 45 segundos después de copiar.';
 
   @override
+  String get volHandover => 'Enlazar los relés cuando vuelva el servicio';
+
+  @override
+  String get volHandoverHelp =>
+      'Solo para esta sesión. El relé temporal se conectará a un relé habitual que vuelva a estar disponible para reenviar mensajes. Ese relé verá tu IP y el ID del nodo temporal.';
+
+  @override
   String get volHost =>
       'Elige una IP accesible. Los participantes la verán. Requiere alimentación externa. Hasta 8 sesiones y 1024 kbit/s por sentido. Ofrece DHT de Veil sin almacenar correo ni dar salida a internet.';
 

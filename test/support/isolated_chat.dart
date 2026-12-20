@@ -27,7 +27,7 @@ class IsolatedChatStand {
       Future<void> Function() stop,
     })
   >
-  start(int index, {int listenPort = 0}) async {
+  start(int index, {int listenPort = 0, bool regularRelay = false}) async {
     final dir = await Directory.systemTemp.createTemp('xv-ygg-');
     addTearDown(() => dir.delete(recursive: true));
     final reservation = await ServerSocket.bind(
@@ -45,7 +45,7 @@ class IsolatedChatStand {
       available: (_, _) async => true,
     );
     // Exercise the real config and sockets without requiring a system VPN.
-    final config =
+    var config =
         EmbeddedNode.composeConfig(
           identityToml: await File(
             'test/native/fixtures/ratchet_state_identity_$index.toml',
@@ -54,11 +54,24 @@ class IsolatedChatStand {
           ipcSocket: '${dir.path}/app.sock',
           adminSocket: '${dir.path}/admin.sock',
           useBundledSeeds: false,
+          serveDht: regularRelay ? true : null,
           meetingPoints: const [],
           lib: lib,
         ) +
         listener!.config.replaceFirst('[${hosts[index]}]', '[::1]');
-    final node = EmbeddedNode.startDeferred('${dir.path}/admin.sock', lib: lib);
+    final EmbeddedNode node;
+    if (regularRelay) {
+      // The relay role is a boot-time setting. Only the public test
+      // fixture goes into this short-lived config file.
+      config = config.replaceFirst(
+        '[anonymity]',
+        '[anonymity]\nrelay_capable = true\nadvertised_bps = 128000',
+      );
+      final file = await File('${dir.path}/node.toml').writeAsString(config);
+      node = EmbeddedNode.start(file.path, lib: lib);
+    } else {
+      node = EmbeddedNode.startDeferred('${dir.path}/admin.sock', lib: lib);
+    }
     VeilFlutterTransport? transport;
     FfiRatchetStateHandle? handle;
     var stopped = false;
@@ -77,7 +90,7 @@ class IsolatedChatStand {
     }
 
     addTearDown(stop);
-    await node.applyConfigAsync(config);
+    if (!regularRelay) await node.applyConfigAsync(config);
     for (var i = 0; ; i++) {
       try {
         final client = await VeilFlutterTransport.connect(

@@ -293,7 +293,7 @@ EVENT, OK, REQ и EOSE. Временный сертификат закреплё
 Use matching embedded Veil bindings with `veil_node_start_volunteer`, the
 native libraries above and `TMPDIR=/private/tmp/` on macOS. Run
 `flutter test --no-pub test/volunteer_relay_native_test.dart`. Check that
-all three tests ran. The default uses a public test identity on loopback.
+all four tests ran. The default uses public test identities on loopback.
 Set `XVEIL_VOLUNTEER_FRESH=1` to provision a new identity for the chat
 case. Canonical proof of work runs on at most two workers and can take
 minutes in a debug build. The lease starts at native node boot.
@@ -312,12 +312,27 @@ With the Yggdrasil image above, run
 to the relay across two isolated ygg0 interfaces. The recipient connects
 locally to the same relay. This is a single-host lab. The invite is passed
 by the harness. Public reachability, CGNAT, discovery, mobile power policy,
-load shedding and handover to regular relays still need separate tests.
+load shedding and multi-host recovery still need separate tests.
+
+The fourth test starts two clients and a pinned relay, stops the relay,
+and queues a reply with no active peers. The temporary node takes over.
+A fresh process-local relay instance boots with the original identity
+and port. With explicit permission, the temporary node connects to this
+pinned relay. Check that the overlap message and its receipt arrive before
+the temporary node stops, and that only the regular relay remains active.
+Both reopened chat stores must contain the same five IDs exactly once.
+The test uses the real 30-second recovery interval and simulated power.
+In Yggdrasil mode only the first client's connection to the volunteer
+crosses ygg0. The links to the regular relay use loopback.
 
 In native builds with both volunteer symbols, open the peer details in
 privacy settings under a non-anonymous profile. Expand **Temporary relay**,
-choose an address both peers can reach and start on external power. Copy
-the invitation and send it privately to both peers. Each recipient must
+choose an address both peers can reach and start on external power.
+Optionally enable **Link relays when service returns** before starting.
+This is off by default and applies to one run. One returning pinned relay
+can learn the volunteer's IP and temporary ID. Without that link, messages
+may wait until the volunteer stops if the relays cannot reach each other.
+Copy the invitation and send it privately to both peers. Each recipient must
 check the address and node ID before connecting. Registration can retry
 until node restart. Confirm delivery and receipts in chat. No public
 announcement or automatic start occurs. The installed stable build lacks
@@ -328,16 +343,15 @@ controller and invitation UI. Simulated power loss, profile retirement,
 manual cancellation and expiry revoke the lease. A pinned relay must stay
 connected for 30 seconds before automatic shutdown. A new lease lasts at
 most 15 minutes. Cancelling during preparation prevents activation but
-computation already in progress may finish. The tests use simulated power
-and regular peers. They do not establish device power behavior or live
-handover.
+computation already in progress may finish. These unit tests simulate power
+and regular peers. Device power behavior still requires physical tests.
 
 ### Временное добровольное реле
 
 Нужны совместимые привязки Veil с функцией `veil_node_start_volunteer`,
 указанные выше нативные библиотеки и `TMPDIR=/private/tmp/` на macOS.
 Запустите `flutter test --no-pub test/volunteer_relay_native_test.dart`.
-Убедитесь, что выполнились все три теста. По умолчанию стенд использует
+Убедитесь, что выполнились все четыре теста. По умолчанию стенд использует
 публичную тестовую личность на локальном интерфейсе. При
 `XVEIL_VOLUNTEER_FRESH=1` для чата создаётся новая личность. Подбор
 nonce при штатной сложности использует до двух потоков и в отладочной
@@ -357,13 +371,28 @@ nonce при штатной сложности использует до дву�
 с реле проходит через два изолированных интерфейса ygg0. Получатель
 подключён к тому же реле локально. Стенд работает на одном компьютере
 и сам передаёт приглашение. Отдельно нужно проверить внешнюю доступность,
-CGNAT, поиск, расход батареи, ограничения под нагрузкой и возврат штатных
-реле.
+CGNAT, поиск, расход батареи, ограничения под нагрузкой и восстановление
+связи на разных устройствах.
+
+Четвёртый тест запускает два клиента и штатное реле, отключает реле
+и ставит ответ в очередь при отсутствии активных узлов. После доставки
+через добровольца штатное реле запускается заново с прежней личностью
+и портом. С отдельного разрешения доброволец подключается к этому реле.
+Сообщение и подтверждение должны пройти до остановки добровольца.
+Затем у клиентов должно остаться только штатное реле. В обеих заново
+открытых историях проверяются пять одинаковых ID без дублей. Питание
+имитируется, отсчёт 30 секунд идёт в реальном времени. В режиме Yggdrasil
+через ygg0 проходит связь первого клиента с добровольцем. Соединения
+со штатным реле идут через локальный интерфейс.
 
 В нативной сборке с обеими функциями добровольного реле откройте
 сведения об узлах в настройках приватности обычного профиля. Разверните
 **Временное реле**, выберите доступный обоим собеседникам адрес и
-запустите реле при внешнем питании. Скопируйте приглашение и передайте
+подключите внешнее питание. Перед запуском можно включить **Связать реле
+при восстановлении сети**. По умолчанию опция выключена и действует только
+на один запуск. Одно вернувшееся штатное реле увидит IP и временный ID
+добровольца. Если у реле нет связи друг с другом, сообщения могут ждать
+остановки добровольца. Запустите реле, скопируйте приглашение и передайте
 обоим по доверенному каналу. Каждый получатель сверяет адрес и ID узла,
 подтверждает подключение и проверяет доставку и подтверждения в чате.
 Узел может повторять попытки до перезапуска. Автозапуска и публичного
