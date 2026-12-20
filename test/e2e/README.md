@@ -86,6 +86,38 @@ XVEIL_E2E_SYNTHETIC_MEDIA=1 VEIL_MEDIA_TEST_VIDEO=1 \
   flutter test --no-pub test/e2e/call_route_return_process_e2e_test.dart
 ```
 
+### Mainline restart without public bootstrap
+
+Run `flutter test --no-pub test/mainline_checkpoint_test.dart` with
+`XVEIL_MAINLINE_TEST_LIB` pointing to the embedded Veil library and
+`HIDDEN_VOLUME_FFI_DYLIB` and `XVEIL_HV_DYLIB` pointing to the same storage
+library. Use the Dart bindings generated with that Veil library. The native
+case opens a temporary encrypted profile, closes it and restores contacts into
+a fresh node. It starts the discovery worker with a zero peer target to avoid
+sending packets to fixture addresses. A skipped native case proves no restart.
+
+In the Veil checkout run
+`cargo test --locked -p veil-node-runtime --lib runtime::mainline_cache::`.
+The UDP test uses loopback sockets for the router and responding DHT node.
+A second client must locate a peer and announce with a fresh token after the
+router stops. Any DNS lookup on that pass fails the test.
+
+### Перезапуск Mainline без публичных серверов
+
+Запустите `flutter test --no-pub test/mainline_checkpoint_test.dart`.
+В `XVEIL_MAINLINE_TEST_LIB` укажите библиотеку встроенного узла. Переменные
+`HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` должны указывать на одну библиотеку
+хранилища. Привязки Dart и библиотека Veil должны быть одной ревизии.
+Нативный тест закрывает временный зашифрованный профиль и восстанавливает
+контакты в новом узле. Для запуска службы поиска без обращений к тестовым
+адресам достаточно нуля пиров. При пропуске этого теста перезапуск не проверен.
+
+В репозитории Veil выполните
+`cargo test --locked -p veil-node-runtime --lib runtime::mainline_cache::`.
+В UDP-тесте маршрутизатор и узел DHT используют локальные сокеты. После
+остановки маршрутизатора второй клиент должен найти пир и объявить порт
+со свежим токеном. Обращение к DNS при повторном поиске прерывает тест.
+
 ### Environment gates
 
 | Variable | What it must be |

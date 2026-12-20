@@ -31,6 +31,7 @@ import 'node/bundled_seeds.dart'
         meetingPolicyInSpace;
 import 'node/dht_participation.dart';
 import 'node/device_delegation_health.dart';
+import 'node/mainline_checkpoint.dart';
 import 'node/remembered_peers.dart';
 import 'node/embedded_node.dart';
 import 'node/identity_config_fields.dart';
@@ -3885,6 +3886,10 @@ class RealVeilStack {
     // Places to look, not vouched-for peers: they carry no key and the node
     // dials them exactly as it dials a rendezvous find.
     final rememberedScope = rememberedPeerScope(rendezvous);
+    final mainline =
+        meetingPoints == null || meetingPoints.contains('dht_bit_torrent')
+        ? await MainlineCheckpoint.open(storage, rememberedScope)
+        : null;
     try {
       final remembered = rememberedScope == null
           ? const <RememberedPeer>[]
@@ -4005,6 +4010,8 @@ class RealVeilStack {
         // The controller already owns the handle. Native may wait for the
         // admin socket, so keep that wait off the app isolate.
         final timer = Stopwatch()..start();
+        final contacts = mainline?.initial;
+        if (contacts != null) node.restoreMainlineContacts(contacts);
         await node.applyConfigAsync(fullConfig);
         devLog(
           () => 'xVeil[deniable]: applyConfig +${timer.elapsedMilliseconds}ms',
@@ -4201,6 +4208,7 @@ class RealVeilStack {
       return await _finishDeniableBoot(
         storage: storage,
         rememberedScope: rememberedScope,
+        mainline: mainline,
         controller: controller,
         transport: transport,
         runtimeBootstrapPeers: runtimeBootstrapPeers,
@@ -4248,6 +4256,7 @@ class RealVeilStack {
     // with: the container is the one place that survives a restart.
     required Storage storage,
     required String? rememberedScope,
+    required MainlineCheckpoint? mainline,
     required NodeController controller,
     required VeilFlutterTransport transport,
     required List<BootstrapPeerCfg>? runtimeBootstrapPeers,
@@ -4411,6 +4420,12 @@ class RealVeilStack {
       joinEndpoint: transport.joinP2PEndpoint,
     );
     await publicationTimeCheckpoint?.start();
+    if (mainline != null &&
+        embeddedNode != null &&
+        embeddedNode.supportsMainlineContacts) {
+      built._mainline = mainline;
+      mainline.start(embeddedNode.mainlineContacts);
+    }
     // FROM HERE the node has a session table worth writing down. Started on
     // the deniable path only: it is the one with a container to write into.
     if (rememberedScope != null) {
@@ -4545,6 +4560,7 @@ class RealVeilStack {
   /// FFI call returning at most 256 entries, and a settings write only when
   /// something changed.
   Timer? _rememberPeers;
+  MainlineCheckpoint? _mainline;
   String _lastRemembered = '';
   int _rememberGeneration = 0;
   Future<void>? _rememberRead;
@@ -4632,6 +4648,7 @@ class RealVeilStack {
     _rememberPeers?.cancel();
     _rememberPeers = null;
     final failure = await runCleanupLegs('veil-stack', [
+      ('Mainline checkpoint', () async => await _mainline?.close()),
       ('remembered peer write', () async => await _rememberWrite),
       ('transport', transport.dispose),
       ('peer authorization checkpoint', () async => peerAuthorization?.close()),

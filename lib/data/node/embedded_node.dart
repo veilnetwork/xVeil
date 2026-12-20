@@ -3598,6 +3598,47 @@ class EmbeddedNode {
     });
   }
 
+  // These two calls only access bounded per-handle memory. No admin IPC,
+  // filesystem access or network operations on the Flutter isolate.
+  bool get supportsMainlineContacts =>
+      !_stopped &&
+      _dl.providesSymbol('veil_node_restore_mainline_contacts') &&
+      _dl.providesSymbol('veil_node_mainline_contacts');
+
+  bool restoreMainlineContacts(String snapshot) {
+    if (!supportsMainlineContacts || snapshot.length > 8192) return false;
+    final bytes = utf8.encode(snapshot);
+    if (bytes.isEmpty || bytes.length > 8192) return false;
+    final data = calloc<Uint8>(bytes.length);
+    try {
+      data.asTypedList(bytes.length).setAll(0, bytes);
+      return _dl.lookupFunction<
+        Bool Function(Pointer<Void>, Pointer<Uint8>, Size),
+        bool Function(Pointer<Void>, Pointer<Uint8>, int)
+      >('veil_node_restore_mainline_contacts')(_handle, data, bytes.length);
+    } finally {
+      calloc.free(data);
+    }
+  }
+
+  String? mainlineContacts() {
+    if (!supportsMainlineContacts) return null;
+    final free = _dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
+      'veil_free_string',
+    );
+    final rows = _dl
+        .lookupFunction<
+          Pointer<Utf8> Function(Pointer<Void>),
+          Pointer<Utf8> Function(Pointer<Void>)
+        >('veil_node_mainline_contacts')(_handle);
+    if (rows == nullptr) return null;
+    try {
+      return rows.toDartString();
+    } finally {
+      free(rows);
+    }
+  }
+
   bool get supportsMobileDiscoveryEconomy =>
       !_stopped && _dl.providesSymbol('veil_node_set_mobile_discovery_economy');
 
