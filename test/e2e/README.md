@@ -288,6 +288,61 @@ EVENT, OK, REQ и EOSE. Временный сертификат закреплё
 первый контакт без данных, истечение срока сертификатов, совместимость
 с публичными реле и длительную работу под нагрузкой.
 
+### Temporary volunteer relay
+
+Use matching embedded Veil bindings with `veil_node_start_volunteer`, the
+native libraries above and `TMPDIR=/private/tmp/` on macOS. Run
+`flutter test --no-pub test/volunteer_relay_native_test.dart`. Check that
+all three tests ran. The default uses a public test identity on loopback.
+Set `XVEIL_VOLUNTEER_FRESH=1` to provision a new identity for the chat
+case. Canonical proof of work runs on at most two workers and can take
+minutes in a debug build. The lease starts at native node boot.
+
+The sender queues a text before the volunteer exists. Each client receives
+only the volunteer's bootstrap invite. No seed, public discovery service or
+Nostr route is configured. A separate embedded node forwards traffic and
+serves Veil DHT records in memory. The isolated chat needed DHT service to
+resolve recipients. Exit proxy and mailbox storage remain off. The test
+checks both messages, both receipts, the only active peer, unique IDs and
+shutdown when permission is withdrawn. Another case checks expiry, release
+of the listener and removal of the temporary directory.
+
+With the Yggdrasil image above, run
+`python3 tool/yggdrasil_stand.py --volunteer` to carry the sender's link
+to the relay across two isolated ygg0 interfaces. The recipient connects
+locally to the same relay. This is a single-host lab. The invite is passed
+by the harness. Public reachability, CGNAT, discovery, mobile power policy,
+load shedding and handover to regular relays still need separate tests.
+The native component has no automatic activation or user-facing switch yet.
+
+### Временное добровольное реле
+
+Нужны совместимые привязки Veil с функцией `veil_node_start_volunteer`,
+указанные выше нативные библиотеки и `TMPDIR=/private/tmp/` на macOS.
+Запустите `flutter test --no-pub test/volunteer_relay_native_test.dart`.
+Убедитесь, что выполнились все три теста. По умолчанию стенд использует
+публичную тестовую личность на локальном интерфейсе. При
+`XVEIL_VOLUNTEER_FRESH=1` для чата создаётся новая личность. Подбор
+nonce при штатной сложности использует до двух потоков и в отладочной
+сборке может занять несколько минут. Отсчёт срока начинается с запуска узла.
+
+Отправитель ставит сообщение в очередь до появления добровольца. Оба
+клиента получают только приглашение добровольца. Штатные точки входа,
+публичный поиск и Nostr отключены. Отдельный узел пересылает трафик
+и обслуживает DHT Veil в памяти. На стенде эта служба понадобилась для
+получения данных адресата. Интернет-выход и хранение почты выключены.
+Проверяются сообщение, ответ, оба подтверждения, единственный активный
+сосед, отсутствие дублей и остановка при отзыве согласия. Отдельный тест
+проверяет истечение срока, освобождение порта и удаление временной папки.
+
+Для проверки с образом Yggdrasil из раздела выше выполните
+`python3 tool/yggdrasil_stand.py --volunteer`. Соединение отправителя
+с реле проходит через два изолированных интерфейса ygg0. Получатель
+подключён к тому же реле локально. Стенд работает на одном компьютере
+и сам передаёт приглашение. Отдельно нужно проверить внешнюю доступность,
+CGNAT, поиск, расход батареи, ограничения под нагрузкой и возврат штатных
+реле. Автовключения и пользовательского переключателя пока нет.
+
 ### Environment gates
 
 | Variable | What it must be |

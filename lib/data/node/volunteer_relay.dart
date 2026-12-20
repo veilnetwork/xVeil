@@ -1,0 +1,191 @@
+import 'dart:async';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:meta/meta.dart';
+import 'package:veil_flutter/veil_ffi.dart';
+
+import '../native_libs.dart' show openEnvLib;
+import '../transport/bootstrap_invite.dart';
+import 'embedded_node.dart';
+import 'veil_library.dart';
+
+String _freshIdentity() => EmbeddedNode.mineVolunteerConfig(
+  lib: verifiedVeilLibrary(lib: openEnvLib('VEIL_FFI_DYLIB')),
+);
+
+/// Dedicated, opt-in volunteer. No profile identity, discovery seeds, exit,
+/// or mailbox store. Connected peers learn its address and relay role.
+final class VolunteerRelay {
+  VolunteerRelay._(this._node, this._dir, this.invite);
+  final EmbeddedNode _node;
+  final Directory _dir;
+  final BootstrapInvite invite;
+  Future<void>? _closing;
+  Timer? _timer;
+  Timer? _guard;
+
+  /// Re-evaluate the owner's consent and power policy after provisioning
+  /// and throughout the lease. A disposed profile must return false.
+  static Future<VolunteerRelay> start({
+    required Directory parent,
+    required InternetAddress address,
+    required int port,
+    required int seconds,
+    required bool Function() permitted,
+    DynamicLibrary? lib,
+  }) => _start(
+    parent: parent,
+    address: address,
+    port: port,
+    seconds: seconds,
+    permitted: permitted,
+    lib: lib,
+  );
+
+  /// Run the same boot with a public test identity on loopback only.
+  @visibleForTesting
+  static Future<VolunteerRelay> startFixture({
+    required Directory parent,
+    required int port,
+    required int seconds,
+    required String identity,
+    required bool Function() permitted,
+    required DynamicLibrary lib,
+  }) => _start(
+    parent: parent,
+    address: InternetAddress.loopbackIPv6,
+    port: port,
+    seconds: seconds,
+    permitted: permitted,
+    lib: lib,
+    fixture: identity,
+  );
+
+  static Future<VolunteerRelay> _start({
+    required Directory parent,
+    required InternetAddress address,
+    required int port,
+    required int seconds,
+    required bool Function() permitted,
+    String? fixture,
+    DynamicLibrary? lib,
+  }) async {
+    bool allowed() {
+      try {
+        return permitted();
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (!allowed()) throw StateError('Volunteer consent required');
+    RangeError.checkValueInInterval(seconds, 1, 900, 'seconds');
+    RangeError.checkValueInInterval(port, 1, 65535, 'port');
+    if (address.isMulticast ||
+        address.rawAddress.every((b) => b == 0) ||
+        address.address.contains('%')) {
+      throw ArgumentError('Choose a specific interface');
+    }
+    final dl = verifiedVeilLibrary(lib: lib);
+    if (!dl.providesSymbol('veil_node_start_volunteer')) {
+      throw UnsupportedError('This Veil build lacks volunteer support');
+    }
+    final identity = fixture ?? await Isolate.run<String>(_freshIdentity);
+    if (!allowed()) throw StateError('Volunteer permission withdrawn');
+    final dir = await parent.createTemp('xv-relay-');
+    final admin = '${dir.path}/admin.sock';
+    final ipc = '${dir.path}/app.sock';
+    final transport = Uri(
+      scheme: 'tcp',
+      host: address.address,
+      port: port,
+    ).toString();
+    EmbeddedNode? node;
+    try {
+      final config = EmbeddedNode.composeConfig(
+        identityToml: identity,
+        listenTransport: transport,
+        ipcSocket: ipc,
+        adminSocket: admin,
+        lib: dl,
+        useBundledSeeds: false,
+        meetingPoints: const [],
+        serveDht: true,
+      );
+      if (!config.contains('[anonymity]') ||
+          !config.contains('[session]') ||
+          config.contains('[capacity]')) {
+        throw StateError('Unexpected volunteer configuration');
+      }
+      final forwarding = config
+          .replaceFirst('[anonymity]', '''[anonymity]
+relay_capable = true
+advertised_bps = 128000''')
+          .replaceFirst('[session]', '''[session]
+max_concurrent = 8
+referral_headroom = 0''');
+      final settings = '''$forwarding
+[capacity]
+max_total_sessions = 8
+max_relay_sessions = 8
+max_inbound_bandwidth_kbps = 1024
+max_outbound_bandwidth_kbps = 1024
+''';
+      if (!allowed()) throw StateError('Volunteer permission withdrawn');
+      node = EmbeddedNode.startVolunteer(admin, seconds: seconds, lib: dl);
+      final elapsed = Stopwatch()..start();
+      await node.applyConfigAsync(settings);
+      final client = await VeilClient.connect(ipc);
+      final BootstrapInvite identityInvite;
+      try {
+        final reply = await client.createBootstrapInvite();
+        if (reply.status != CreateBootstrapInviteStatus.ok) {
+          throw StateError('No relay invite');
+        }
+        identityInvite = BootstrapInvite.parse(reply.uri);
+      } finally {
+        await client.close();
+      }
+      final remaining = Duration(seconds: seconds) - elapsed.elapsed;
+      if (remaining <= Duration.zero) {
+        throw TimeoutException('Volunteer lease expired during startup');
+      }
+      if (!allowed()) throw StateError('Volunteer permission withdrawn');
+      final relay = VolunteerRelay._(
+        node,
+        dir,
+        BootstrapInvite(
+          publicKey: identityInvite.publicKey,
+          algo: identityInvite.algo,
+          nonce: identityInvite.nonce,
+          transport: transport,
+        ),
+      );
+      // Keep errors on the memoized stop future for the owner's teardown.
+      relay._timer = Timer(remaining, () => relay.stop().ignore());
+      relay._guard = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!allowed()) relay.stop().ignore();
+      });
+      return relay;
+    } catch (_) {
+      if (node == null ||
+          await node.stopAsync(budget: const Duration(seconds: 15))) {
+        await dir.delete(recursive: true);
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> stop() => _closing ??= _stop();
+
+  Future<void> _stop() async {
+    _timer?.cancel();
+    _guard?.cancel();
+    if (!await _node.stopAsync(budget: const Duration(seconds: 15))) {
+      throw StateError('Volunteer shutdown did not finish');
+    }
+    await _dir.delete(recursive: true);
+  }
+}

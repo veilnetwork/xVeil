@@ -42,6 +42,15 @@ def counters(container):
 
 
 def run():
+    args = sys.argv[1:]
+    volunteer = "--volunteer" in args
+    if volunteer:
+        args.remove("--volunteer")
+    test = (
+        "test/volunteer_relay_native_test.dart"
+        if volunteer
+        else "test/yggdrasil_listener_native_test.dart"
+    )
     for key in ("VEIL_FFI_DYLIB", "HIDDEN_VOLUME_FFI_DYLIB"):
         if not os.environ.get(key):
             raise SystemExit(f"Set {key} before starting the stand")
@@ -164,8 +173,8 @@ def run():
                 "flutter",
                 "test",
                 "--no-pub",
-                *sys.argv[1:],
-                "test/yggdrasil_listener_native_test.dart",
+                *args,
+                test,
             ],
             env=env,
             check=True,

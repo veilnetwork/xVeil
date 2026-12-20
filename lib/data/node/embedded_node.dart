@@ -653,17 +653,24 @@ class EmbeddedNode {
   /// teaching every caller to release them. Not done: the same key is in the
   /// space on disk and in the node's own memory for the life of the process, so
   /// the string is not the exposure that decides anything.
-  static String mineConfig(int difficulty, {DynamicLibrary? lib}) {
+  static String mineConfig(int difficulty, {DynamicLibrary? lib}) =>
+      _provision('veil_config_init', difficulty, lib);
+
+  /// Same network difficulty, bounded to two workers on volunteer devices.
+  static String mineVolunteerConfig({DynamicLibrary? lib}) =>
+      _provision('veil_config_init_volunteer', 2, lib);
+
+  static String _provision(String symbol, int parameter, DynamicLibrary? lib) {
     final dl = lib ?? _veilLib();
     final initFn = dl.lookupFunction<_ConfigInitNative, _ConfigInitDart>(
-      'veil_config_init',
+      symbol,
     );
     final freeStr = dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
       'veil_free_string',
     );
     final errOut = calloc<Pointer<Utf8>>();
     try {
-      final out = initFn(difficulty, errOut);
+      final out = initFn(parameter, errOut);
       if (out == nullptr) {
         final err = errOut.value;
         final msg = err == nullptr ? 'unknown error' : err.toDartString();
@@ -3306,6 +3313,31 @@ class EmbeddedNode {
     String? logFile,
     DynamicLibrary? lib,
   }) {
+    return _bootDeferred(
+      adminEndpoint,
+      anonymous: anonymous,
+      logFile: logFile,
+      lib: lib,
+    );
+  }
+
+  /// A separate short-lived relay, never a change to the profile's role.
+  static EmbeddedNode startVolunteer(
+    String adminEndpoint, {
+    required int seconds,
+    DynamicLibrary? lib,
+  }) {
+    RangeError.checkValueInInterval(seconds, 1, 900, 'seconds');
+    return _bootDeferred(adminEndpoint, volunteerSeconds: seconds, lib: lib);
+  }
+
+  static EmbeddedNode _bootDeferred(
+    String adminEndpoint, {
+    bool anonymous = false,
+    String? logFile,
+    int? volunteerSeconds,
+    DynamicLibrary? lib,
+  }) {
     final dl = lib ?? _veilLib();
     final freeStr = dl.lookupFunction<_FreeStrNative, _FreeStrDart>(
       'veil_free_string',
@@ -3321,7 +3353,24 @@ class EmbeddedNode {
     try {
       sockPtr.asTypedList(bytes.length).setAll(0, bytes);
       final Pointer<Void> handle;
-      if (logBytes == null) {
+      if (volunteerSeconds != null) {
+        final start = dl
+            .lookupFunction<
+              Pointer<Void> Function(
+                Pointer<Uint8>,
+                Size,
+                Uint32,
+                Pointer<Pointer<Utf8>>,
+              ),
+              Pointer<Void> Function(
+                Pointer<Uint8>,
+                int,
+                int,
+                Pointer<Pointer<Utf8>>,
+              )
+            >('veil_node_start_volunteer');
+        handle = start(sockPtr, bytes.length, volunteerSeconds, errOut);
+      } else if (logBytes == null) {
         final startFn = dl
             .lookupFunction<_StartDeferredNative, _StartDeferredDart>(
               'veil_node_start_deferred',
