@@ -1,86 +1,64 @@
-# Groups: media over the content path (design)
+# Group media on the content path
 
-Status: IMPLEMENTED v1 — authorization, wire, store/stream path, UI and global
-physical reachability GC are integrated.
+[Русский](GROUPS-CONTENT-PATH-RU.md)
 
-## Problem
+Version 1 integrates membership authorization, wire frames, storage, streaming,
+the UI and garbage collection across all domains of one identity.
 
-Group media today is INLINE: the whole payload (base64) rides inside the
-signed message and fans out over the durable snapshot-chunking path
-(`WireKind.groupEntryChunk`, 1800 B raw per chunk because the durable outbox
-re-base64s the frame into ~4 KB containers). Consequences:
+## Original problem
 
-* a 192 px photo (~52 chunks) takes ~22–34 s to first render on the peer;
-* voice notes are capped at 96 000 raw bytes (~45 s of Opus speech);
-* video notes (VNOTE1, hundreds of KB for a few seconds) are infeasible —
-  ~170+ chunks would take minutes;
-* every re-broadcast of the log used to re-ship the media (fixed by deltas,
-  but joins still ship everything inline).
+The inline design put the entire base64 payload in the signed message.
+The durable outbox encoded each frame again in a container of about 4 KB,
+leaving 1,800 raw bytes per `WireKind.groupEntryChunk`. Original measurements
+and limits included the following.
 
-The 1:1 chat solved this long ago with the CONTENT PATH: the message carries
-a small reference (contentId + micro-thumb), and the receiver pulls the bytes
-over a fast stream (RACK, range-swarm; 64 MB ≈ 6–8 s). Groups cannot reuse it
-as-is because of the AUTHORIZATION GAP below.
+* A 192 px photo took about 52 chunks and 22–34 seconds to appear.
+* Voice notes allowed 96,000 raw bytes, about 45 seconds of Opus speech.
+* A few seconds of VNOTE1 video could take over 170 chunks and several minutes.
+* A full log broadcast repeated the media. Deltas reduced repetition, but
+  legacy inline payloads still travel in full join snapshots.
 
-## The gap: every serve is gated on ContactStatus.accepted
+Direct chats already carried a reference with a small preview and fetched
+the bytes by stream (RACK and range swarm, historically 6–8 seconds for 64 MB).
+These figures describe the original comparison, not release benchmarks.
 
-The entire inbound dispatch in `messaging.dart` — including the content
-offer/pull handlers — drops any frame whose sender is not an ACCEPTED 1:1
-contact. Group members are NOT necessarily pairwise contacts (scale-free
-groups must not require N² contact handshakes), so a member cannot pull the
-author's photo unless they happen to also be 1:1 contacts.
+## Why a separate authorization path is necessary
 
-(Today's group fan-out sneaks past this only because the existing group wire
-frames carry their own authenticated-sender gate; two-device tests used
-already-accepted contacts.)
+Ordinary content offers and pulls required an accepted direct contact.
+Authenticated group frames already had their own admission path, but that
+did not authorize streams between group members. Tests with two accepted
+contacts masked the issue. Requiring all pairs to become contacts would
+require a quadratic number of handshakes.
 
 ## Design
 
-### 1. Content reference instead of inline payload
+### 1. Signed references
 
-The current domain object is `MediaObject`; `GroupAttachment` remains a
-source-compatible name for this historical wire section. Its explicit legacy
-codec grows a reference form (wire brick): kind stays
-'image' / 'voice' / 'vnote', but instead of `dataB64` with the full payload it
-carries a `GroupContentRef`:
+[MediaObject](../lib/domain/media_object.dart) implements two explicit codecs.
+`GroupAttachment` is a compatibility alias. Its historical signed shape uses
+`k`, `d`, `w`, `h`, optional `cid` and `n`. The data field can contain a
+legacy inline payload or a bounded preview. The strict reference used in Space
+posts carries `cid`, `kind` and optional `name`, `mime`, `size`, `width`,
+`height` and `duration`. Both use the same domain object and blob store.
 
-```
-{ cid,          // contentId hex (BLAKE3/manifest id, as in 1:1)
-  size,         // total bytes
-  sha256,       // whole-content hash, verified after fetch
-  thumbB64?,    // micro-thumb (~2.5 KB) for instant render (images/vnotes)
-  w, h,         // layout dims / durationMs for voice (same field reuse)
-}
-```
+The early `GroupContentRef` sketch proposed a separate `sha256` and
+`thumbB64` (about 2.5 KB for images or video notes) with overloaded width
+and height for voice duration. For current transfers the signed reference
+binds the CID. The receiver checks the [manifest](../lib/domain/content_manifest.dart)
+against the CID and the pieces against the manifest before using the file.
 
-The ref is INSIDE the signed message (tamper-evident); the fetched bytes are
-verified against `sha256` before rendering, so a malicious holder cannot
-substitute content.
+### 2. Membership-authorized fetch
 
-Space publications use the same `MediaObject` and content path through a
-separate strict reference codec. Keeping the codecs explicit preserves old
-message signatures without creating a second blob store or domain entity.
+The requester signs [GroupContentRequest](../lib/domain/group_content.dart)
+with Ed25519. The canonical UTF-8 JSON has a fixed order: `gid`, `cid`,
+`req`, `n`, `ts`, then optionally both `chid` and `cep`. The public key and
+signature are outside these bytes. [Verification](../lib/state/group_crypto.dart)
+checks the requester's binding, including live-device verification where needed.
 
-### 2. Membership-authorized fetch (the core, brick 1 — DONE)
-
-A member proves the right to fetch by SIGNING the request with the same
-ed25519 identity that signs their group messages (node-id-bound,
-`node_id == BLAKE3(pk)` — the exact binding control/message/reaction
-signatures already use):
-
-```
-GroupContentRequest {
-  groupId, contentId,
-  channelId?, channelEpoch?, // both present only for protected Space media
-  requester (NodeId), nonce (random hex), tsMs,
-  authorPubKey, signature   // over canonicalBytes (all fields above)
-}
-```
-
-The HOLDER authorizes locally and deterministically
+The holder checks these conditions locally
 (`authorizeGroupContentRequest`):
 
-1. signature verifies (native ed25519, node-id binding);
+1. the signature verifies and the access decision permits this scope;
 2. `requester` is a CURRENT member of `groupId` per the holder's own folded
    control-log (leave/remove/ban ⇒ requests stop authorizing at this holder
    as soon as the control delta folds);
@@ -100,27 +78,30 @@ a CID, remaining a Space member outside the channel, or replaying the request
 after an ACL rotation never unlocks the blob and never reveals the channel to
 unrelated fanout peers.
 
-Canon (no oracle): an unauthorized request is DROPPED SILENTLY — never a
-"not a member" reply. A non-member learns nothing, a removed member just
-sees the fetch never complete (same as an offline holder).
+Unauthorized requests are silently dropped. The protocol gives the
+requester no explicit signal distinguishing refusal from an offline holder.
+A new decision uses current membership. Existing in-memory grants have
+their own lifetime.
 
 ### 3. Who serves
 
-v1: the AUTHOR serves (they hold the bytes by definition). Any member that
-completed the fetch MAY serve later (member-swarm), since authorization is
-holder-local — that is a latency/availability optimization, not a
-correctness change.
+[GroupService.fetchGroupContent](../lib/state/group_service.dart) prefers the
+specified holder when eligible. Other members with verified copies can serve.
+The service starts fallback requests before the preferred one to avoid
+blocking on a dead route. Each holder independently checks authorization.
 
 ### 4. Wire
 
-* `WireKind.groupContentRequest` (v:2, RULE WC — old builds drop it) carries
-  the signed request; the ACCEPT gate for this kind checks group membership
-  (via the authorize core) INSTEAD of ContactStatus.accepted.
-* The serve side reuses the existing stream-pull machinery (RACK stream,
-  resume offsets) — only the session admission differs.
-* Fetch UX mirrors 1:1: micro-thumb renders instantly, tap / auto-download
-  under the cap pulls the bytes, progress ring, sha256 verify, then the
-  attachment renders from the local file-store.
+* `WireKind.groupContentRequest` carries a signed request. The scope is
+  independent of direct contact acceptance. Older builds can drop unknown frames.
+* [Messaging](../lib/state/messaging_group_content.dart) includes the destination
+  in each durable request ID. It admits replies from requested sources for this
+  CID. The holder keeps a short-lived peer/CID grant in memory and can advertise
+  the manifest. After restart the request must be authorized again.
+* Streaming reuses RACK and resume offsets. A preview appears first. Manual
+  or policy-driven download shows progress before verified local rendering.
+* A completion receipt travels over live authenticated transport only. It
+  does not enter the outbox or mailbox and is not a read receipt.
 
 ### 5. Physical lifetime of a shared CID
 
@@ -152,8 +133,8 @@ rotated on every hourly pass.
 
 * Persistent/offline encrypted blob relay. Live protected-channel content is
   already scoped by the signed channel epoch grant, encrypted in transit by
-  Veil and encrypted at rest; the store does not publish a clear network
+  Veil and protected by the selected local storage mode; the store does not publish a clear network
   object for later relay.
-* Relay/mailbox delivery of content to OFFLINE members (they fetch when the
-  author is reachable; durable log still syncs the ref immediately).
-* DHT provider records for group content (Ф4 scale work).
+* Relay/mailbox delivery of content to OFFLINE members (they fetch when
+  a holder is reachable; durable log still syncs the ref immediately).
+* DHT provider records for group content (phase 4 scaling work).
