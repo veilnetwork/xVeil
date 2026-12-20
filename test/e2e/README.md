@@ -213,10 +213,25 @@ original settings, the recipient stops polling Nostr even though the
 sender cannot reach that relay. After the recipient opts in to parallel
 delivery, verify the queued text and its receipt while the partition
 persists. The sender's opt-in survives the earlier restart. The test
-withholds the final Nostr receipt until direct Veil service returns.
-Both routes must then suspend Nostr, and the final text must be confirmed
-through Veil. Both histories must contain four distinct messages despite
-replayed and altered events. The relay implements EVENT, OK, REQ and EOSE
+withholds the fourth Nostr receipt until direct Veil service returns.
+Both routes must then suspend Nostr, and the fourth text must be confirmed
+through Veil.
+
+The stand then corrupts the saved contact certificates in the sender's
+test profile and restarts the sender. Sealing must fail and the fifth
+message must stay queued. When direct Veil service returns, the message
+gets acknowledged and the 30-second timer refreshes the snapshot without
+a settings change. After another restart the sender can seal with no
+active peers. Both histories must contain exactly the same five IDs.
+
+Run `cargo test --locked -p veil-node-runtime --lib nostr_snapshot` in
+Veil with the configured external target to test actual expiry separately.
+An isolated clock advances past certificate expiry, renewal and a cold
+restart, then past identity document expiry. This requires Veil bd13c21a
+or a compatible build. With older libraries lacking the lifetime query
+the UI cannot confirm validity. Sealing always runs its own checks.
+
+The relay implements EVENT, OK, REQ and EOSE
 with a test-only pinned certificate. The partition exchange uses the
 normal startup and 30-second periodic polls. Other stages poll explicitly
 to shorten waits.
@@ -261,7 +276,7 @@ a directional label, timing and size. Events expire locally after 24 hours.
 A relay can keep copies. The current limits are four relays, 16 KiB per
 chat frame and 32 KiB per sealed blob. The route list shares one 2048-byte
 profile setting. Removing a route deletes its stored certificate snapshot.
-A first contact without valid records, expired certificates, public relay
+A first contact or renewal without a source of valid records, public relay
 policies and sustained high-volume delivery are outside this test.
 
 ### Запасная связь через Nostr
@@ -286,11 +301,29 @@ policies and sustained high-volume delivery are outside this test.
 При исходных настройках получатель прекращает опрос Nostr, хотя отправитель
 не видит это реле. После включения параллельной доставки у получателя
 проверяются сообщение и подтверждение при сохранении разрыва. Настройка
-отправителя переживает перезапуск. Стенд задерживает последнее подтверждение
+отправителя переживает перезапуск. Стенд задерживает четвёртое подтверждение
 через Nostr до восстановления прямой связи Veil. После этого оба клиента
-приостанавливают использование Nostr для чата. Последнее сообщение получает
-подтверждение через Veil. Несмотря на повторы и подмену событий, в обеих
-историях должно остаться ровно четыре разных сообщения. Реле обрабатывает
+приостанавливают использование Nostr для чата. Четвёртое сообщение получает
+подтверждение через Veil.
+
+Затем стенд повреждает сохранённые сертификаты контакта в тестовом профиле
+отправителя и перезапускает клиент. Шифрование должно завершиться ошибкой,
+а пятое сообщение остаться в очереди. После восстановления прямой связи
+через Veil приходит подтверждение. Таймер с интервалом 30 секунд обновляет
+сертификаты без повторного сохранения настроек. После ещё одного запуска
+отправитель может зашифровать сообщение без активных соединений. В обеих
+историях должны остаться ровно пять одинаковых ID сообщений.
+
+Для отдельной проверки срока действия запустите в Veil с настроенным
+внешним каталогом сборки команду
+`cargo test --locked -p veil-node-runtime --lib nostr_snapshot`.
+На изолированных часах проверяются истечение срока сертификата, обновление,
+повторный запуск и истечение срока документа личности. Для проверки нужна
+сборка Veil bd13c21a или совместимая. Со старой библиотекой без запроса
+срока интерфейс не может подтвердить актуальность сертификата. При
+шифровании клиент всегда выполняет отдельную проверку.
+
+Реле обрабатывает
 EVENT, OK, REQ и EOSE. Временный сертификат закреплён только в тесте.
 При разделении сети работают штатный опрос при запуске и таймер на 30 секунд.
 На других этапах стенд вызывает опрос вручную для сокращения ожидания.
@@ -338,7 +371,7 @@ Veil может доставить сообщение. При прямой св�
 составляют четыре реле, 16 КиБ на кадр чата и 32 КиБ на зашифрованный
 конверт. На список маршрутов выделено 2048 байт в профиле. Удаление
 маршрута удаляет сохранённые для него сертификаты. Стенд не проверяет
-первый контакт без данных, истечение срока сертификатов, совместимость
+первый контакт и обновление без источника действующих сертификатов, совместимость
 с публичными реле и длительную работу под нагрузкой.
 
 ### Temporary volunteer relay

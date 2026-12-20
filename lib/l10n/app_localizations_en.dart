@@ -4195,7 +4195,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get nostrChatNoCache =>
-      'Settings saved. Contact certificates are still missing. To send after a restart, connect directly to your contact in Veil and save again.';
+      'Contact certificates have expired or could not be confirmed. Connect directly to your contact in Veil. xVeil will try to refresh the certificates automatically.';
 
   @override
   String get volTitle => 'Temporary relay';

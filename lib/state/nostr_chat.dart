@@ -65,6 +65,20 @@ bool nostrChatPermitted(
       (p.nodeId == peer || (!alongsideRelays && p.relayCapable != false)),
 );
 
+/// Relative to a process-local elapsed clock. A refresh attempt cannot
+/// extend this window. Only a new snapshot can replace its deadline.
+class NostrCertificateWindow {
+  NostrCertificateWindow(Duration now, Duration lifetime)
+    : expires = now + lifetime;
+  final Duration expires;
+  bool current(Duration now) => now < expires;
+
+  Duration nextProbe(Duration now) {
+    final lead = expires - now - const Duration(minutes: 5);
+    return now + Duration(seconds: lead.inSeconds.clamp(30, 3600));
+  }
+}
+
 class NostrChats {
   NostrChats(
     this.me,
@@ -75,8 +89,9 @@ class NostrChats {
     this._handle,
   );
   final FfiRatchetStateHandle? _handle;
-  final _refreshAfter = <String, DateTime>{};
-  final _saved = <String, Uint8List>{};
+  final _clock = Stopwatch()..start();
+  final _refreshAfter = <String, Duration>{};
+  final _saved = <String, ({Uint8List bytes, NostrCertificateWindow window})>{};
   final NodeId me;
   final Storage _store;
   final VeilFlutterTransport _transport;
@@ -89,7 +104,8 @@ class NostrChats {
   bool _saving = false;
   Timer? _timer;
   late final ready = _restore();
-  bool hasCheckpoint(NodeId peer) => !_closed && _saved.containsKey(peer.hex);
+  bool hasCheckpoint(NodeId peer) =>
+      !_closed && (_saved[peer.hex]?.window.current(_clock.elapsed) ?? false);
   NostrChatSettings? settings(NodeId peer) => _settings[peer.hex];
 
   NostrChatRoute _route(NodeId peer, NostrChatSettings config) {
@@ -146,26 +162,31 @@ class NostrChats {
         !active()) {
       return;
     }
+    NostrCertificateWindow validity(Uint8List bytes) => NostrCertificateWindow(
+      _clock.elapsed,
+      handle.nostrCheckpointLifetime(peer.bytes, bytes) ?? Duration.zero,
+    );
     if (restore) {
       final bytes = await _store.loadFile(_file(peer), maxBytes: 131072);
       if (bytes != null &&
           bytes.isNotEmpty &&
-          !_closed &&
+          active() &&
           handle.nostrCheckpoint(peer.bytes, restore: bytes) != null) {
-        _saved[peer.hex] = bytes;
+        _saved[peer.hex] = (bytes: bytes, window: validity(bytes));
       }
       return;
     }
     // Resolve through an existing direct session while it is available.
     // Seal locally only. No probe frame goes to the contact or a relay.
-    final now = DateTime.now();
-    if (_refreshAfter[peer.hex]?.isAfter(now) != true) {
+    final now = _clock.elapsed;
+    var resolved = false;
+    if ((_refreshAfter[peer.hex] ?? Duration.zero) <= now) {
       final admitted = await _transport
           .mailboxPeerAdmitted(peer)
           .timeout(const Duration(seconds: 2));
       if (!active()) return;
       if (admitted) {
-        _refreshAfter[peer.hex] = now.add(const Duration(minutes: 2));
+        _refreshAfter[peer.hex] = now + const Duration(seconds: 30);
         try {
           await route.crypto.seal(
             recipient: peer,
@@ -174,7 +195,7 @@ class NostrChats {
             data: Uint8List(1),
           );
           if (!active()) return;
-          _refreshAfter[peer.hex] = now.add(const Duration(hours: 1));
+          resolved = true;
         } catch (_) {
           // A previous resolution may still be usable.
         }
@@ -182,9 +203,19 @@ class NostrChats {
     }
     if (!active()) return;
     final bytes = handle.nostrCheckpoint(peer.bytes);
-    if (bytes == null || listEquals(bytes, _saved[peer.hex])) return;
-    await _store.storeFile(_file(peer), bytes);
-    if (active()) _saved[peer.hex] = bytes;
+    if (bytes == null) return;
+    final previous = _saved[peer.hex];
+    if (!listEquals(bytes, previous?.bytes)) {
+      final window = validity(bytes);
+      if (!window.current(_clock.elapsed) && hasCheckpoint(peer)) return;
+      await _store.storeFile(_file(peer), bytes);
+      if (!active()) return;
+      _saved[peer.hex] = (bytes: bytes, window: window);
+    }
+    final saved = _saved[peer.hex];
+    if (resolved && saved != null) {
+      _refreshAfter[peer.hex] = saved.window.nextProbe(_clock.elapsed);
+    }
   }
 
   Future<bool> _restore() async {

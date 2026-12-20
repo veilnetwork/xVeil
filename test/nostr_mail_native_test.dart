@@ -265,6 +265,14 @@ void main() {
       final checkpoint = a.handle!.nostrCheckpoint(bob.bytes);
       expect(checkpoint, isNotNull);
       expect(
+        a.handle!.nostrCheckpointLifetime(bob.bytes, checkpoint!),
+        greaterThan(Duration.zero),
+      );
+      expect(
+        a.handle!.nostrCheckpointLifetime(alice.bytes, checkpoint),
+        Duration.zero,
+      );
+      expect(
         a.handle!.nostrCheckpoint(alice.bytes, restore: checkpoint),
         isNull,
       );
@@ -272,10 +280,17 @@ void main() {
         a.handle!.nostrCheckpoint(bob.bytes, restore: Uint8List(3)),
         isNull,
       );
-      final records = jsonDecode(utf8.decode(checkpoint!)) as List;
+      final records = jsonDecode(utf8.decode(checkpoint)) as List;
       final registry = base64.decode(records[1] as String);
       registry.last ^= 1;
       records[1] = base64.encode(registry);
+      expect(
+        a.handle!.nostrCheckpointLifetime(
+          bob.bytes,
+          utf8.encode(jsonEncode(records)),
+        ),
+        Duration.zero,
+      );
       expect(
         a.handle!.nostrCheckpoint(
           bob.bytes,
@@ -606,13 +621,103 @@ void main() {
             MessageStatus.delivered,
       );
       await right.service.reconcileOnConnect();
-      expect(await sender.save(bob, null), isTrue);
+      // A structurally readable checkpoint can still lack a usable
+      // certificate. Damage only the test profile's saved certificate.
+      sender.close();
+      final file = 'nostr:peer.v1.${bob.hex}';
+      final broken = jsonDecode(utf8.decode(checkpoint)) as List;
+      for (var i = 2; i < broken.length; i++) {
+        final bytes = base64.decode(broken[i] as String);
+        bytes.last ^= 1;
+        broken[i] = base64.encode(bytes);
+      }
+      final damaged = utf8.encode(jsonEncode(broken));
+      expect(
+        a.handle!.nostrCheckpointLifetime(bob.bytes, damaged),
+        Duration.zero,
+      );
+      await left.store.storeFile(file, damaged);
+      await left.close();
+      await a.stop();
+      Future<NostrChats> reopenSender() async {
+        a = await stand.start(0);
+        left = await stand.chat(a.client, paths.$1, b.invite, reopen: true);
+        final chats = NostrChats(
+          alice,
+          left.store,
+          a.client,
+          left.service,
+          events,
+          a.handle,
+        );
+        addTearDown(chats.close);
+        expect(await chats.ready, isTrue);
+        expect(chats.settings(bob), parallel);
+        return chats;
+      }
+
+      final recovering = await reopenSender();
+      expect(recovering.hasCheckpoint(bob), isFalse);
+      final blocked = left.service.nostrRouteFor!(bob)!;
+      expect(await blocked.allowed(), isTrue);
+      Future<Uint8List> seal(NostrChatRoute route) => route.crypto.seal(
+        recipient: bob,
+        appId: chatAppIdFor(bob),
+        endpointId: veilChatEndpointId,
+        data: Uint8List(1),
+      );
+      await expectLater(seal(blocked), throwsA(isA<Exception>()));
+      const afterLoss = 'Waiting for a usable contact certificate';
+      await left.service.sendText(bob, afterLoss);
+      final waiting = (await left.store.loadMessages(
+        bob.hex,
+      )).singleWhere((m) => m.body == afterLoss);
+      expect(waiting.status, isNot(MessageStatus.delivered));
+      expect(await right.store.loadMessageById(alice.hex, waiting.id), isNull);
+      await a.client.joinP2PEndpoint(
+        BootstrapInvite(
+          publicKey: b.invite.publicKey,
+          nonce: b.invite.nonce,
+          algo: b.invite.algo,
+          transport: 'tcp://[::1]:${b.port}',
+        ).toUri(),
+      );
+      await until(
+        'direct session did not return after certificate loss',
+        direct,
+      );
+      await left.service.reconcileOnConnect();
+      await until(
+        'message did not survive certificate loss',
+        () async =>
+            (await left.store.loadMessageById(bob.hex, waiting.id))?.status ==
+            MessageStatus.delivered,
+      );
+      await until(
+        'automatic certificate refresh did not run',
+        () async => recovering.hasCheckpoint(bob),
+        timeout: const Duration(seconds: 75),
+      );
+      recovering.close();
+      await left.close();
+      await a.stop();
+      final recovered = await reopenSender();
+      expect(recovered.hasCheckpoint(bob), isTrue);
+      expect((await a.client.mailboxPeers()).any((p) => p.isActive), isFalse);
+      expect(await seal(left.service.nostrRouteFor!(bob)!), isNotEmpty);
+      expect(await recovered.save(bob, null), isTrue);
       expect(left.service.nostrRouteFor, isNull);
-      expect(await left.store.hasFile('nostr:peer.v1.${bob.hex}'), isFalse);
+      expect(await left.store.hasFile(file), isFalse);
       for (final (store, peer) in [(left.store, bob), (right.store, alice)]) {
         expect(
           (await store.loadMessages(peer.hex)).map((m) => m.id),
-          unorderedEquals([sent.id, response.id, splitMessage.id, pending.id]),
+          unorderedEquals([
+            sent.id,
+            response.id,
+            splitMessage.id,
+            pending.id,
+            waiting.id,
+          ]),
         );
       }
     },

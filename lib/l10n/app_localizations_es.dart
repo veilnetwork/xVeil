@@ -4232,7 +4232,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get nostrChatNoCache =>
-      'Ajustes guardados. Aún faltan los certificados del contacto. Para enviar mensajes tras reiniciar, conéctate directamente con tu contacto en Veil y vuelve a guardar.';
+      'Los certificados del contacto han caducado o no se han podido confirmar. Conéctate directamente con tu contacto en Veil. xVeil intentará renovar los certificados automáticamente.';
 
   @override
   String get volTitle => 'Relé temporal';

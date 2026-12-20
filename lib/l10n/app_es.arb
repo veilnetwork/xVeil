@@ -1666,7 +1666,7 @@
   "muteHoursSuffix": "horas",
   "chatMenuCommunicationSettings": "Ajustes de comunicación",
   "nostrChatTitle": "Conexión alternativa por Nostr",
-  "nostrChatNoCache": "Ajustes guardados. Aún faltan los certificados del contacto. Para enviar mensajes tras reiniciar, conéctate directamente con tu contacto en Veil y vuelve a guardar.",
+  "nostrChatNoCache": "Los certificados del contacto han caducado o no se han podido confirmar. Conéctate directamente con tu contacto en Veil. xVeil intentará renovar los certificados automáticamente.",
   "volTitle": "Relé temporal",
   "volIdle": "Usa una invitación o ayuda durante una interrupción.",
   "volPreparing": "Preparando el relé. El cálculo puede continuar unos minutos tras cancelar.",

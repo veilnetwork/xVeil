@@ -7319,7 +7319,7 @@ abstract class AppL10n {
   /// No description provided for @nostrChatNoCache.
   ///
   /// In en, this message translates to:
-  /// **'Settings saved. Contact certificates are still missing. To send after a restart, connect directly to your contact in Veil and save again.'**
+  /// **'Contact certificates have expired or could not be confirmed. Connect directly to your contact in Veil. xVeil will try to refresh the certificates automatically.'**
   String get nostrChatNoCache;
 
   /// No description provided for @volTitle.

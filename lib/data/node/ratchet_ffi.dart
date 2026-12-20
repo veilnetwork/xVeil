@@ -559,6 +559,27 @@ class FfiRatchetStateHandle
   FfiRatchetStateHandle(this._handle, this._dl);
   int? _ownedPublicationEpoch;
 
+  /// Advisory lifetime only. Every send still requires a successful seal.
+  /// A missing optional symbol means the library cannot report a deadline.
+  Duration? nostrCheckpointLifetime(Uint8List peer, Uint8List snapshot) {
+    const symbol = 'veil_nostr_mail_checkpoint_lifetime';
+    if (_closed || !_dl.providesSymbol(symbol)) return null;
+    if (peer.length != 32 || snapshot.isEmpty || snapshot.length > 131072) {
+      return Duration.zero;
+    }
+    final lifetime = _dl
+        .lookupFunction<
+          Uint64 Function(Pointer<Uint8>, Pointer<Uint8>, Size),
+          int Function(Pointer<Uint8>, Pointer<Uint8>, int)
+        >(symbol);
+    return using((arena) {
+      final id = arena<Uint8>(32)..asTypedList(32).setAll(0, peer);
+      final data = arena<Uint8>(snapshot.length)
+        ..asTypedList(snapshot.length).setAll(0, snapshot);
+      return Duration(seconds: lifetime(id, data, snapshot.length));
+    });
+  }
+
   /// Public records for a previously resolved Nostr contact. An empty
   /// restore clears the extra candidates, leaving revocation floors intact.
   Uint8List? nostrCheckpoint(Uint8List peer, {Uint8List? restore}) {

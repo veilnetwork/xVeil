@@ -10,6 +10,26 @@ void main() {
   final b = NodeId(Uint8List(32)..first = 2);
   final c = NodeId(Uint8List(32)..first = 3);
 
+  test('a successful probe cannot extend a saved certificate deadline', () {
+    const start = Duration(minutes: 3);
+    final window = NostrCertificateWindow(start, const Duration(hours: 2));
+    expect(window.nextProbe(start), start + const Duration(hours: 1));
+    expect(
+      window.nextProbe(window.expires - const Duration(minutes: 9)),
+      window.expires - const Duration(minutes: 5),
+    );
+    expect(window.current(window.expires - const Duration(seconds: 1)), isTrue);
+    expect(window.current(window.expires), isFalse);
+    expect(
+      window.nextProbe(window.expires),
+      window.expires + const Duration(seconds: 30),
+    );
+    expect(
+      NostrCertificateWindow(start, Duration.zero).current(start),
+      isFalse,
+    );
+  });
+
   test('only opt-in bypasses a relay, never a direct contact', () {
     PeerInfo peer(
       NodeId id,

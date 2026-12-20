@@ -1770,7 +1770,7 @@
   "muteHoursSuffix": "hours",
   "chatMenuCommunicationSettings": "Communication settings",
   "nostrChatTitle": "Nostr fallback",
-  "nostrChatNoCache": "Settings saved. Contact certificates are still missing. To send after a restart, connect directly to your contact in Veil and save again.",
+  "nostrChatNoCache": "Contact certificates have expired or could not be confirmed. Connect directly to your contact in Veil. xVeil will try to refresh the certificates automatically.",
   "volTitle": "Temporary relay",
   "volIdle": "Use an invitation or help others during an outage.",
   "volPreparing": "Preparing the relay. Computation can continue for several minutes after cancellation.",
