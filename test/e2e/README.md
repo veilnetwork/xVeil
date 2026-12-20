@@ -212,6 +212,22 @@ histories must contain exactly three distinct messages despite replayed
 and altered events. The relay implements EVENT, OK, REQ and EOSE with a
 test-only pinned certificate. The test explicitly polls to shorten waits.
 
+For an independent implementation run `tool/nostr_stand.sh` with the same
+libraries, Docker (linux/amd64), curl and OpenSSL. The script starts a pinned
+nostr-rs-relay container with a temporary in-memory database on a random
+loopback port, then removes it on exit. The test handles TLS and injects the
+initial rejection locally. The independent relay handles all successful
+deposits and subscriptions. Only the built-in test relay injects corrupt
+frames and duplicates.
+
+Both modes also send 44 distinct encrypted chat frames on separate labels.
+The test requires a history query and exactly one delivery per ID across
+repeated polls. These frames exercise the transport independently of the
+three-message chat history. Each poll requests the newest 32 events and
+at most one older page, including the boundary second. A relay that silently
+caps results, or a single second exceeding the frame, byte or 128-event
+limit, can leave events unread. The sender retains unacknowledged messages.
+
 For a manual check, open **Nostr fallback** in each accepted contact's chat
 menu. Share one code via a trusted channel and save at least one common WSS
 relay on both sides. Use a non-anonymous profile. The relay sees the IP,
@@ -220,7 +236,7 @@ A relay can keep copies. The current limits are four relays, 16 KiB per
 chat frame and 32 KiB per sealed blob. The route list shares one 2048-byte
 profile setting. Removing a route deletes its stored certificate snapshot.
 A first contact without valid records, expired certificates, public relay
-interoperability and larger backlogs are outside this test.
+policies and sustained high-volume delivery are outside this test.
 
 ### Запасная связь через Nostr
 
@@ -244,6 +260,23 @@ interoperability and larger backlogs are outside this test.
 EVENT, OK, REQ и EOSE. Временный сертификат закреплён только в тесте.
 Для сокращения ожидания стенд вызывает опрос реле вручную.
 
+Для проверки независимой реализации запустите `tool/nostr_stand.sh`
+с теми же библиотеками, Docker (linux/amd64), curl и OpenSSL. Скрипт
+запускает закреплённый по хешу образ nostr-rs-relay с временной базой
+в памяти на случайном локальном порту и удаляет контейнер при выходе.
+Стенд обслуживает TLS и имитирует первый отказ. Успешные публикации
+и подписки обрабатывает независимое реле. Повторы и повреждённые события
+добавляет только встроенное тестовое реле.
+
+Оба варианта дополнительно передают 44 разных зашифрованных сообщения
+с отдельными метками. Стенд проверяет запрос истории и однократную
+доставку каждого ID при повторных опросах. Эта часть проверяет транспорт
+отдельно от истории чата из трёх сообщений. За один опрос клиент запрашивает
+32 свежих события и до одной страницы истории с включением граничной секунды.
+Если реле молча сокращает выборку или за одну секунду превышен лимит кадров,
+объёма данных или 128 событий, часть событий может остаться непрочитанной.
+Неподтверждённые сообщения остаются у отправителя в очереди.
+
 Для ручной проверки откройте **Запасная связь через Nostr** в меню чата
 с принятым контактом. Передайте общий код по доверенному каналу и сохраните
 хотя бы одно общее WSS-реле с обеих сторон. Нужен неанонимный профиль.
@@ -253,7 +286,7 @@ EVENT, OK, REQ и EOSE. Временный сертификат закреплё
 конверт. На список маршрутов выделено 2048 байт в профиле. Удаление
 маршрута удаляет сохранённые для него сертификаты. Стенд не проверяет
 первый контакт без данных, истечение срока сертификатов, совместимость
-с публичными реле и большие очереди.
+с публичными реле и длительную работу под нагрузкой.
 
 ### Environment gates
 

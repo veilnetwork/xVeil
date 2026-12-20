@@ -8,6 +8,7 @@ import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/state/nostr_chat.dart';
 
 import 'support/isolated_chat.dart';
@@ -37,12 +38,14 @@ class _StandTrust extends HttpOverrides {
 void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
+  final relayPort = Platform.environment['XVEIL_NOSTR_STAND_PORT'];
   test(
     'only Nostr transports sealed offline chat and its receipt after isolation',
     () async {
       final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!));
       final events = NostrMailEvents.load(library: lib);
       if (events == null) {
+        if (relayPort != null) fail('Veil library lacks Nostr mail support');
         markTestSkipped('Veil library lacks Nostr mail support');
         return;
       }
@@ -131,10 +134,38 @@ void main() {
       var accepted = 0;
       var reject = true;
       var rejected = 0;
+      var historyRequests = 0;
       server.listen((request) async {
         final ws = await WebSocketTransformer.upgrade(request);
         await for (final frame in ws) {
           final msg = jsonDecode(frame as String) as List;
+          if (msg.first == 'REQ' && msg[2]['until'] != null) historyRequests++;
+          // Except during the simulated outage, forward frames through
+          // this test-only TLS terminator to an unmodified local relay.
+          if (relayPort != null && !reject) {
+            final relay = await WebSocket.connect(
+              'ws://127.0.0.1:${int.parse(relayPort)}/',
+            );
+            try {
+              relay.add(frame);
+              await for (final reply in relay.timeout(
+                const Duration(seconds: 6),
+              )) {
+                final packet = jsonDecode(reply as String) as List;
+                ws.add(reply);
+                if (packet.first == 'OK') {
+                  expect(packet[2], isTrue, reason: packet.last.toString());
+                  stored.add(msg[1] as Map<String, dynamic>);
+                  accepted++;
+                  break;
+                }
+                if (packet.first == 'EOSE' || packet.first == 'CLOSED') break;
+              }
+            } finally {
+              await relay.close();
+            }
+            break;
+          }
           if (msg.first == 'EVENT') {
             final event = msg[1] as Map<String, dynamic>;
             if (reject) {
@@ -149,8 +180,14 @@ void main() {
             accepted++;
           } else if (msg.first == 'REQ') {
             final label = msg[2]['#d'][0];
-            for (final row
-                in stored.where((e) => e['tags'][0][1] == label).toList()) {
+            final limit = msg[2]['limit'] as int;
+            final until = msg[2]['until'] as int?;
+            final matching = stored.reversed.where(
+              (e) =>
+                  e['tags'][0][1] == label &&
+                  (until == null || (e['created_at'] as int) <= until),
+            );
+            for (final row in matching.take(limit).toList()) {
               ws.add(
                 jsonEncode([
                   'EVENT',
@@ -230,6 +267,52 @@ void main() {
         () async => !await direct(),
       );
 
+      reject = false;
+      // Isolate a backlog on fresh labels. Both clients use real mailbox
+      // encryption, but the stress frames bypass the chat database.
+      final stress = NostrChatCode.parse(
+        NostrChatCode.create(alice, bob),
+        alice,
+        bob,
+      );
+      NostrChatRoute batchRoute(NostrChatRoute route, bool sending) =>
+          NostrChatRoute(
+            me: route.me,
+            peer: route.peer,
+            crypto: route.crypto,
+            allowed: route.allowed,
+            outgoing: sending ? stress.outgoing : stress.incoming,
+            incoming: sending ? stress.incoming : stress.outgoing,
+            relays: [NostrMailRelay(Uri.parse(settings.urls), events)],
+          );
+      final writer = batchRoute(left.service.nostrRouteFor!(bob)!, true);
+      final reader = batchRoute(right.service.nostrRouteFor!(alice)!, false);
+      addTearDown(writer.close);
+      addTearDown(reader.close);
+      final ids = List.generate(44, (i) => 'backlog-$i');
+      for (final id in ids) {
+        final wire = WireEnvelope(WireKind.message, 'batch', id: id).encode();
+        await until(
+          'deposit failed for $id',
+          () async => await writer.deposit(wire) == 1,
+        );
+      }
+      final received = <String>[];
+      Future<void> readBacklog() => reader.drain((msg) async {
+        received.add(WireEnvelope.decode(msg.payload).id!);
+      });
+      await until('backlog did not drain', () async {
+        await readBacklog();
+        return received.length >= ids.length;
+      });
+      await readBacklog();
+      expect(historyRequests, greaterThan(0));
+      expect(received, unorderedEquals(ids));
+      expect(await direct(), isFalse);
+
+      stored.clear();
+      accepted = 0;
+      reject = true;
       const body = 'Private text across the isolated relay';
       await left.service.sendText(bob, body);
       await until(

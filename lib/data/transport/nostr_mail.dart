@@ -152,32 +152,84 @@ class NostrMailRelay {
     return accepted;
   }
 
+  // One relay instance per route. Keep only a single in-memory history
+  // cursor. Always poll the newest events too, so catching up cannot block
+  // a new receipt. The timestamp boundary is inclusive (second precision).
+  ({String label, int until, int limit})? _history;
+
   Future<Map<String, Uint8List>> fetch(Uint8List label) async {
     if (label.length != 32) throw ArgumentError('Expected 32-byte label');
     final hex = label.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-    const sub = 'inbox';
     final rows = <String, Uint8List>{};
-    await _exchange(
-      [
-        'REQ',
-        sub,
-        {
-          'kinds': [30078],
-          '#d': [hex],
-          'limit': 32,
+    final since = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 86400;
+    Future<int?> page(int limit, {int? until}) async {
+      const sub = 'inbox';
+      final ids = <String>{};
+      int? oldest;
+      var ended = false;
+      await _exchange(
+        [
+          'REQ',
+          sub,
+          {
+            'kinds': [30078],
+            '#d': [hex],
+            'since': since,
+            'until': ?until,
+            'limit': limit,
+          },
+        ],
+        (msg) {
+          if (msg.length < 2 || msg[1] != sub) return false;
+          if (msg[0] == 'EOSE') {
+            ended = true;
+            return true;
+          }
+          if (msg[0] == 'CLOSED') return true;
+          if (msg[0] != 'EVENT' || msg.length != 3) return false;
+          final event = msg[2];
+          if (event is! Map<String, dynamic>) return false;
+          final time = event['created_at'];
+          if (time is! int || time < since || (until != null && time > until)) {
+            return false;
+          }
+          final blob = events.verify(label, event);
+          if (blob == null) return false;
+          final id = event['id'] as String;
+          ids.add(id);
+          rows[id] = blob;
+          if (oldest == null || time < oldest!) oldest = time;
+          return ids.length >= limit;
         },
-      ],
-      (msg) {
-        if (msg.length < 2 || msg[1] != sub) return false;
-        if (msg[0] == 'EOSE' || msg[0] == 'CLOSED') return true;
-        if (msg[0] != 'EVENT' || msg.length != 3) return false;
-        final event = msg[2];
-        if (event is! Map<String, dynamic>) return false;
-        final blob = events.verify(label, event);
-        if (blob != null) rows[event['id'] as String] = blob;
-        return rows.length >= 32;
-      },
-    );
+      );
+      // A frame/byte budget cutoff is not proof of an exhausted page.
+      return ended && ids.length < limit ? null : oldest;
+    }
+
+    final head = await page(32);
+    final cursor = _history;
+    if (cursor == null || cursor.label != hex || cursor.until < since) {
+      _history = head == null ? null : (label: hex, until: head, limit: 64);
+    }
+    final older = _history;
+    if (older != null) {
+      try {
+        final next = await page(older.limit, until: older.until);
+        if (next == null) {
+          _history = null;
+        } else if (next < older.until) {
+          _history = (label: hex, until: next, limit: 64);
+        } else if (older.limit < 128) {
+          _history = (label: hex, until: next, limit: 128);
+        } else {
+          // A saturated single second has no finer time cursor. Continue
+          // to older seconds rather than starving the rest of the queue.
+          _history = (label: hex, until: next - 1, limit: 64);
+        }
+      } on Exception {
+        // Preserve the history cursor and deliver the head despite a failure.
+      }
+    }
     return rows;
   }
 }

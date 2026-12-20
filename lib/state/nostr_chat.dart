@@ -101,9 +101,13 @@ class NostrChats {
             (await _store.getContact(peer))?.canMessage != true) {
           return false;
         }
-        final peers = await _transport.peers().timeout(
-          const Duration(seconds: 2),
-        );
+        final List<PeerInfo> peers;
+        try {
+          peers = await _transport.peers().timeout(const Duration(seconds: 2));
+        } on Exception {
+          // A busy node is not evidence that the fallback is allowed.
+          return false;
+        }
         return !_closed &&
             !peers.any(
               (p) =>
