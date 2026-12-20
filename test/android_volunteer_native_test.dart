@@ -85,7 +85,10 @@ void main() {
       final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
       final live = nostr && env['XV_ANDROID_RENEW'] == 'live';
       final renew = live || (nostr && env['XV_ANDROID_RENEW'] == '1');
-      var mac = await stand.start(1, earlierMailboxEpoch: renew);
+      var mac = await stand.start(
+        1,
+        mailboxPeriodSeconds: renew ? 9 * 86400 : null,
+      );
       final command = {'peer': mac.invite.nodeId.hex};
       if (nostr) {
         final relay = await AndroidNostrStand.start(address);

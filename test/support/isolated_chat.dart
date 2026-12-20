@@ -32,7 +32,7 @@ class IsolatedChatStand {
     int index, {
     int listenPort = 0,
     bool regularRelay = false,
-    bool earlierMailboxEpoch = false,
+    int? mailboxPeriodSeconds,
     String? identityFixture,
   }) async {
     final dir = await Directory.systemTemp.createTemp('xv-ygg-');
@@ -67,12 +67,14 @@ class IsolatedChatStand {
           lib: lib,
         ) +
         listener!.config.replaceFirst('[${hosts[index]}]', '[::1]');
-    if (earlierMailboxEpoch) {
-      // Only for the old, disposable peer. A nine-day interval selects
-      // an older epoch than the default eight days without clock changes.
+    if (mailboxPeriodSeconds != null) {
+      expect(mailboxPeriodSeconds, inInclusiveRange(8 * 86400, 9 * 86400));
       final period = RegExp(r'^mlkem_rotation_secs\s*=\s*\d+', multiLine: true);
       expect(period.allMatches(config), hasLength(1));
-      config = config.replaceFirst(period, 'mlkem_rotation_secs = 777600');
+      config = config.replaceFirst(
+        period,
+        'mlkem_rotation_secs = $mailboxPeriodSeconds',
+      );
     }
     final EmbeddedNode node;
     if (regularRelay) {
