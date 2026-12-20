@@ -1,5 +1,18 @@
 # Shared cloud documents
 
+[Русский](CLOUD-DOCUMENT-DESIGN-RU.md)
+
+**Implementation check · 2026-12-20**
+
+The [replication service](../lib/state/cloud_document_replication_service.dart)
+handles invitations, publication retries and acknowledgement rounds before
+compaction. The [store](../lib/state/cloud_document_store.dart) persists the
+local document state. The numbered milestones below record the order in
+which these features were introduced. The final section explains the original
+choice of a separate log.
+
+---
+
 Status: CLOUD-3B2 implements encrypted contact collaboration for rich text,
 tasks and calendars, including a versioned owner-signed root transition for
 physical history compaction. Collaboration deliberately does not use ordinary
@@ -403,8 +416,8 @@ must cover every author/control head already known locally and preserve the
 exact current epoch, key commitments and membership. Thus a device with a
 newer unsynchronized local edit retains its old generation and rejects the
 transition instead of silently losing that edit. Operationally, the owner
-should compact after replicas have converged; a future acknowledgement protocol
-can automate that quiescence decision.
+should compact after replicas have converged. The automatic acknowledgement
+round is described below.
 
 The durable transport distinguishes a terminal rejection from an owner
 snapshot/delta awaiting an earlier transition. If an otherwise complete,
@@ -432,17 +445,17 @@ one expires; this avoids repeatedly extending an editor's freeze solely
 because local maintenance failed. A failed preparation does not leave
 a phantom active round, and session retirement cancels pending timers.
 
-## Why ordinary `GroupMessage` is not sufficient yet
+## Why ordinary `GroupMessage` was insufficient
 
-The current group message signs `groupId/author/seq/body/policyVersion/time`.
-Membership changes do not advance that policy version, no membership epoch is
-bound to the message, and authorization currently uses the final folded member
-set. Reusing it directly would create one of two false guarantees:
+The original group message signed `groupId/author/seq/body/policyVersion/time`.
+Membership changes did not advance that policy version. No membership epoch
+was bound to the message, and authorization used the final folded member
+set. Direct reuse would have produced two unacceptable alternatives.
 
 1. removing an editor makes their previously accepted revisions disappear; or
 2. retaining raw messages permits a removed signer to submit a backdated edit.
 
-CLOUD-3B2 must therefore add the epoch-bound immutable-history primitive first,
-then build invite/ACL UI and document-key distribution on it. Until that wire
-exists, sharing a note as a regular file remains immutable file sharing, not
+CLOUD-3B2 therefore required epoch-bound immutable history first. The invite
+and ACL interface and document-key distribution were built on that foundation.
+Sharing a note as a regular file still transfers an immutable copy without
 collaborative editing.
