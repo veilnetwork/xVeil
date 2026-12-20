@@ -9,10 +9,27 @@ import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
+import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 
 import 'support/isolated_chat.dart';
+
+Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
+  // Model a five-hour outage with a failed probe one minute ago.
+  // A normal offline retry would wait another 29 minutes.
+  final now = DateTime.now();
+  final since = now.subtract(const Duration(hours: 5)).millisecondsSinceEpoch;
+  // A prior conversation takes precedence over the first queued frame.
+  if (await store.getSetting('peer_seen:$peer') != null) {
+    await store.putSetting('peer_seen:$peer', '$since');
+  }
+  await store.putSetting(
+    'peer_probe:$peer',
+    '$since,'
+        '${now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch}',
+  );
+}
 
 void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
@@ -72,14 +89,7 @@ void main() {
             ContactStatus.pendingOutgoing,
           );
           if (silent) {
-            // Model a five-hour outage with a failed probe one minute ago.
-            // A normal offline retry would wait another 29 minutes.
-            final now = DateTime.now();
-            await left.store.putSetting(
-              'peer_probe:${bob.hex}',
-              '${now.subtract(const Duration(hours: 5)).millisecondsSinceEpoch},'
-                  '${now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch}',
-            );
+            await _recordLongSilence(left.store, bob.hex);
           }
           await left.close();
           await a.stop();
@@ -263,16 +273,138 @@ void main() {
         algo: initialRecipient.invite.algo,
         transport: initialRecipient.listener.transport,
       );
-      await YggdrasilContacts(
+      Future<void> onlyRelay(
+        List<VeilFlutterTransport> clients,
+        BootstrapInvite pin,
+      ) async {
+        for (final client in clients) {
+          for (var n = 0; ; n++) {
+            final live = (await client.peers()).where((p) => p.isActive);
+            if (live.length == 1 &&
+                live.single.nodeId == pin.nodeId &&
+                live.single.relayCapable == true) {
+              break;
+            }
+            if (n >= 150) {
+              fail('Expected only the pinned Veil relay');
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+        }
+      }
+
+      Future<void> receipt(
+        HiddenVolumeStorage sender,
+        HiddenVolumeStorage recipient,
+        String from,
+        String to,
+        String id,
+        String text,
+      ) async {
+        for (var i = 0; i < 300; i++) {
+          final sent = await sender.loadMessageById(to, id);
+          if (sent?.status == MessageStatus.delivered) {
+            final received = await recipient.loadMessageById(from, id);
+            expect(received?.direction, MessageDirection.incoming);
+            expect(received?.author, from);
+            expect(received?.body, text);
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        fail('Missing receipt for $text');
+      }
+
+      final before = await chat(
+        initialRecipient.client,
+        initialRecipient.path,
+        original.invite,
+      );
+      final preparation = await start(2, regularRelay: true);
+      final initialPin = BootstrapInvite(
+        publicKey: preparation.invite.publicKey,
+        nonce: preparation.invite.nonce,
+        algo: preparation.invite.algo,
+        transport: 'tcp://[::1]:${preparation.port}',
+      );
+      final clients = [original.client, initialRecipient.client];
+      for (final client in clients) {
+        await client.joinInvite(initialPin.toUri());
+      }
+      await onlyRelay(clients, initialPin);
+      // Exchange real endpoint frames over Veil before removing the relay.
+      // No direct socket is available until the recovery phase.
+      final publishers = [
+        for (final (node, profile, contact) in [
+          (original, first, bob),
+          (initialRecipient, before, alice),
+        ])
+          P2PEndpointService(
+            profile.service,
+            localAllowsP2P: (peer) async => peer == contact,
+            messagingAllowsP2P: (peer) async => peer == contact,
+            acceptedPeers: () async => [contact],
+            yggdrasilListener: node.listener,
+            yggdrasilContacts: YggdrasilContacts(profile.store),
+            myIdentity: () => node.invite,
+            selfNode: node.client.nodeId,
+            listenScheme: () => 'quic',
+            listenPort: () => node.port,
+            lanListenEnabled: () => true,
+            localAddresses: () async => [],
+            pnetStatus: node.client.peerPnetStatus,
+            joinEndpoint: (_) async {},
+          )..start(),
+      ];
+      for (final publisher in publishers) {
+        addTearDown(publisher.dispose);
+      }
+      await Future.wait([
+        for (final p in publishers) p.announceLocalEndpoints(),
+      ]);
+      for (final (store, contact, listener) in [
+        (first.store, bob, initialRecipient.listener),
+        (before.store, alice, original.listener),
+      ]) {
+        final routes = YggdrasilContacts(store);
+        for (var n = 0; ; n++) {
+          final route = await routes.lookup(contact, DateTime.now());
+          if (route != null) {
+            expect(route.nodeId, contact);
+            expect(route.transport, listener.transport);
+            break;
+          }
+          if (n >= 200) fail('No authenticated route for ${contact.short}');
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+      }
+      const baseline = 'Before relay outage';
+      await first.service.sendText(bob, baseline);
+      final previous = (await first.store.loadMessages(bob.hex)).single;
+      await receipt(
         first.store,
-      ).remember(bob, bob, [direct.toUri()], DateTime.now());
+        before.store,
+        alice.hex,
+        bob.hex,
+        previous.id,
+        baseline,
+      );
+      await onlyRelay(clients, initialPin);
+      for (final publisher in publishers) {
+        publisher.dispose();
+      }
+      await preparation.stop();
+      await before.close();
       await initialRecipient.stop();
       const offline = 'Queued before IPv6';
       // Offline acceptance is proved by the persisted row, not a live send result.
       await first.service.sendText(bob, offline);
-      final queued = (await first.store.loadMessages(bob.hex)).single;
-      expect(queued.body, offline);
+      final queued = (await first.store.loadMessages(
+        bob.hex,
+      )).singleWhere((m) => m.body == offline);
+
       expect(queued.status, anyOf(MessageStatus.sending, MessageStatus.sent));
+      await _recordLongSilence(first.store, bob.hex);
       await first.close();
       await original.stop();
       final a = await start(0);
@@ -285,11 +417,22 @@ void main() {
       );
       final b = await start(1, listenPort: initialRecipient.port);
       expect(b.invite.nodeId, bob);
-      final right = await chat(b.client, b.path, a.invite);
-      final restored = (await left.store.loadMessages(bob.hex)).single;
+      final right = await chat(
+        b.client,
+        initialRecipient.path,
+        a.invite,
+        reopen: true,
+      );
+      final restored = (await left.store.loadMessages(
+        bob.hex,
+      )).singleWhere((m) => m.body == offline);
       expect(restored.id, queued.id);
       expect(restored.status, anyOf(MessageStatus.sending, MessageStatus.sent));
-      expect(await right.store.loadMessages(alice.hex), isEmpty);
+      expect(
+        (await right.store.loadMessages(alice.hex)).single.id,
+        previous.id,
+      );
+      expect((await left.service.silentFor(bob))!.inHours, 5);
       expect((await a.client.peerPnetStatus(bob.bytes)).admitted, isFalse);
       final joins = <String>[];
       final endpoints = P2PEndpointService(
@@ -349,28 +492,6 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       expect(joins, [direct.toUri()]);
-      Future<void> receipt(
-        HiddenVolumeStorage sender,
-        HiddenVolumeStorage recipient,
-        String from,
-        String to,
-        String id,
-        String text,
-      ) async {
-        for (var i = 0; i < 300; i++) {
-          final sent = await sender.loadMessageById(to, id);
-          if (sent?.status == MessageStatus.delivered) {
-            final received = await recipient.loadMessageById(from, id);
-            expect(received?.direction, MessageDirection.incoming);
-            expect(received?.author, from);
-            expect(received?.body, text);
-            return;
-          }
-          await Future<void>.delayed(const Duration(milliseconds: 100));
-        }
-        fail('Missing receipt for $text');
-      }
-
       await receipt(
         left.store,
         right.store,
@@ -397,6 +518,10 @@ void main() {
         right.service.reconcileOnConnect(),
       ]);
       await Future<void>.delayed(const Duration(seconds: 1));
+      for (final (client, other) in [(a.client, bob), (b.client, alice)]) {
+        final active = (await client.peers()).where((p) => p.isActive);
+        expect(active.map((p) => p.nodeId), [other]);
+      }
       await aliceEvents.cancel();
       await bobEvents.cancel();
       expect(receivedAtAlice.where((id) => id == answer.id), hasLength(1));
@@ -422,7 +547,7 @@ void main() {
       expect(resumed.invite.nodeId, bob);
       final reopened = await chat(
         resumed.client,
-        b.path,
+        initialRecipient.path,
         a.invite,
         reopen: true,
       );
@@ -442,27 +567,11 @@ void main() {
         algo: relay.invite.algo,
         transport: 'tcp://[::1]:${relay.port}',
       );
-      Future<void> onlyRelay() async {
-        for (final node in [a, resumed]) {
-          for (var n = 0; ; n++) {
-            final live = (await node.client.peers()).where((p) => p.isActive);
-            if (live.length == 1 &&
-                live.single.nodeId == pin.nodeId &&
-                live.single.relayCapable == true) {
-              break;
-            }
-            if (n >= 150) {
-              fail('Expected only the restored Veil relay');
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 100));
-          }
-        }
-      }
-
+      expect(pin.nodeId, initialPin.nodeId);
       for (final node in [resumed, a]) {
         await node.client.joinInvite(pin.toUri());
       }
-      await onlyRelay();
+      await onlyRelay([a.client, resumed.client], pin);
       // Let the live transport wake the queue before any explicit reconciliation.
       await receipt(
         left.store,
@@ -475,7 +584,7 @@ void main() {
       await left.service.reconcileOnConnect();
       await reopened.service.reconcileOnConnect();
       await Future<void>.delayed(const Duration(seconds: 1));
-      await onlyRelay();
+      await onlyRelay([a.client, resumed.client], pin);
       expect((await a.client.peerPnetStatus(bob.bytes)).admitted, isFalse);
       expect(events.where((id) => id == pending.id), hasLength(1));
       await subscription.cancel();
@@ -488,7 +597,7 @@ void main() {
       await relay.stop();
       for (final (path, peer, outgoing) in [
         (original.path, bob, queued.id),
-        (b.path, alice, answer.id),
+        (initialRecipient.path, alice, answer.id),
       ]) {
         final store = HiddenVolumeStorage.async(workerSpaceOpener(path));
         expect(
@@ -499,9 +608,26 @@ void main() {
           final messages = await store.loadMessages(peer.hex);
           expect(
             messages.map((m) => m.id),
-            unorderedEquals([queued.id, answer.id, pending.id]),
+            unorderedEquals([previous.id, queued.id, answer.id, pending.id]),
+          );
+          expect(
+            {for (final m in messages) m.id: m.body},
+            {
+              previous.id: baseline,
+              queued.id: offline,
+              answer.id: reply,
+              pending.id: duringSwitch,
+            },
+          );
+          expect(
+            (await store.getContact(peer))?.status,
+            ContactStatus.accepted,
           );
           if (peer == bob) {
+            expect(
+              messages.singleWhere((m) => m.id == previous.id).status,
+              MessageStatus.delivered,
+            );
             expect(
               messages.singleWhere((m) => m.id == pending.id).status,
               MessageStatus.delivered,

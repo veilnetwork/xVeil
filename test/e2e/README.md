@@ -318,19 +318,30 @@ first retry has one second of grace and runs on the normal queue cadence.
 Later reconnects retain exponential pacing. The measurement includes
 polling time and is not a delivery deadline.
 
-The fourth case preloads a contact route in a temporary encrypted profile, stops
-the recipient, queues a text and restarts both embedded nodes without seeds
-or meeting points. The sender must redial the stored route automatically.
-Both directions require a delivery receipt and a single notification per
-message. The recipient then stops. The live sender queues a third text.
-The recipient reopens its history with a new listener, and the harness
-connects both clients to one regular Veil relay over loopback. The test
-waits for the receipt before requesting any further reconciliation. It
-checks the relay is their only active peer, the queued ID is delivered
-once, and both reopened histories retain all three IDs and outgoing
-receipts. Redials to the old listener can be refused during this transition.
-This covers isolated Yggdrasil traffic and a controlled relay return. Host interface detection, real VPN
-coexistence and scanning across physical devices need separate checks.
+The fourth case starts with two accepted contacts and one regular Veil
+relay. Both clients announce their Yggdrasil listeners over Veil. Check
+that each encrypted profile learns the other peer's ID and TCP address.
+The harness supplies the contact list and P2P permissions and disables
+direct dialing during preparation. It never writes the routes itself.
+
+1. Deliver a text through the relay and wait for its receipt. Stop the
+   relay and recipient. Queue a second text. Simulate five hours without
+   contact and a failed probe one minute ago using the stored timestamps.
+2. Restart both nodes without seeds or meeting points. Reopen both original
+   profiles. Verify the sender sees five hours of silence, automatically
+   dials the learned route and delivers the queued ID. Check the reply,
+   both receipts and one notification per message over Yggdrasil.
+   Each client must see only the other client as an active peer.
+3. Stop the recipient again. The live sender queues a fourth text. Restart
+   the recipient with a new port. The harness connects each client to the
+   same regular Veil relay identity over loopback. Wait for delivery before
+   requesting reconciliation. Check that the relay is the only active peer
+   and that the recipient gets one notification. Reopen both histories
+   and verify four unique IDs with matching bodies, outgoing receipts and accepted
+   contacts. Dials to the old listener can fail during the switch.
+
+Use `--plain-name 'offline chat'` to isolate this case. Host interface
+detection, VPN coexistence and physical device scans need separate checks.
 
 Run `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
 for interface selection, consent, endpoint exchange and restart with a simulated
@@ -419,18 +430,30 @@ P2P. Общий поиск не запускается, расписание п�
 обрабатывается в обычном цикле. При частых переподключениях пауза растёт.
 Замер включает интервал опроса и не гарантирует срок доставки.
 
-Четвёртый сценарий заранее записывает адрес контакта во временный зашифрованный профиль,
-останавливает получателя, ставит текст в очередь и перезапускает оба узла
-без начальных серверов и точек встречи. Отправитель должен автоматически
-подключиться по сохранённому адресу. Для сообщения и ответа проверяются
-подтверждение доставки и однократное уведомление. Получатель отключается,
-отправитель без перезапуска ставит третий текст в очередь. Получатель
-открывает историю с новым портом. Стенд подключает обоих клиентов к одному
-штатному реле Veil через loopback. Стенд дожидается подтверждения до
-повторной синхронизации. Проверяется, что других активных пиров
-нет, сообщение доставлено один раз, а после повторного открытия обе истории
-содержат три одинаковых ID и подтверждения исходящих. При переходе возможны
-отказы подключения к старому порту. Отдельной проверки
+В четвёртом сценарии два принятых контакта подключены к одному штатному
+реле Veil. Через него клиенты обмениваются адресами Yggdrasil. В каждом
+зашифрованном профиле проверяются ID и TCP-адрес собеседника. Стенд задаёт
+список контактов и разрешения P2P, отключает прямое подключение на этапе
+подготовки. Адреса сохраняет само приложение.
+
+1. Доставить сообщение через реле и дождаться подтверждения. Остановить реле
+   и получателя. Поставить второе сообщение в очередь. По отметкам времени
+   в профиле имитировать пять часов без ответа и попытку связи минуту назад.
+2. Перезапустить оба узла без начальных серверов и точек встречи. Открыть
+   прежние профили. Проверить, что отправитель видит пять часов без ответа,
+   автоматически подключается по полученному адресу и доставляет сообщение
+   с прежним ID. Через Yggdrasil проверить ответ, оба подтверждения и по
+   одному уведомлению на сообщение. У каждого клиента единственный активный
+   пир — собеседник.
+3. Снова остановить получателя. Отправитель без перезапуска ставит четвёртое
+   сообщение в очередь. Получатель возвращается с новым портом. Стенд
+   подключает обоих клиентов к реле Veil с прежним ID через loopback.
+   Дождаться доставки до повторной синхронизации. Проверить единственное
+   активное реле и одно уведомление. В обеих заново открытых историях
+   проверить четыре ID без повторов, тексты, подтверждения исходящих и статус
+   контактов. При переходе возможны отказы подключения к старому порту.
+
+Для отдельного запуска добавьте `--plain-name 'offline chat'`. Отдельной проверки
 требуют обнаружение интерфейса на устройстве, работа с VPN и сканирование
 QR-кода между физическими устройствами.
 
