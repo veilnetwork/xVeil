@@ -513,7 +513,7 @@ Veil может доставить сообщение. При прямой св�
 Use matching embedded Veil bindings with `veil_node_start_volunteer`, the
 native libraries above and `TMPDIR=/private/tmp/` on macOS. Run
 `flutter test --no-pub test/volunteer_relay_native_test.dart`. Check that
-all four tests ran. The default uses public test identities on loopback.
+all five tests ran. The default uses public test identities on loopback.
 Set `XVEIL_VOLUNTEER_FRESH=1` to provision a new identity for the chat
 case. Canonical proof of work runs on at most two workers and can take
 minutes in a debug build. The lease starts at native node boot.
@@ -557,6 +557,17 @@ The test uses the real 30-second recovery interval and simulated power.
 In Yggdrasil mode only the first client's connection to the volunteer
 crosses ygg0. The links to the regular relay use loopback.
 
+The fifth test starts two disconnected groups, each with a client and
+a volunteer. Each client queues a message. The test reopens both encrypted
+stores, connects the volunteers and waits for delivery and receipts in
+both directions. It then cuts the TCP link for at least five seconds,
+queues another message and allows automatic redial. A fourth message
+checks the restored link. Both reopened histories must contain the same
+four IDs exactly once. Each client must see only its local volunteer at
+the checkpoints. In Yggdrasil mode the inter-relay link traverses ygg0.
+The test supplies a trusted invitation directly to the relay. The separate
+controller and UI tests cover accepting the invitation.
+
 In native builds with both volunteer symbols, open the peer details in
 privacy settings under a non-anonymous profile. Expand **Temporary relay**,
 choose an address both peers can reach and start on external power.
@@ -569,6 +580,14 @@ check the address and node ID before connecting. Registration can retry
 until node restart. Confirm delivery and receipts in chat. No public
 announcement or automatic start occurs. The installed stable build lacks
 these symbols.
+
+To connect two isolated groups, one volunteer owner privately sends
+their relay invitation to the other. While the second relay is running,
+its owner pastes the invitation, verifies the IP and ID and selects
+**Link two temporary relays**. This registers one destination for retries
+until the relay stops. The other relay sees the volunteer's IP and temporary
+ID. Check delivery across groups. Registration alone does not confirm
+connectivity. This action is independent of the regular relay handover.
 
 Run `flutter test --no-pub test/volunteer_session_test.dart` for the
 controller and invitation UI. Simulated power loss, profile retirement,
@@ -583,7 +602,7 @@ and regular peers. Device power behavior still requires physical tests.
 Нужны совместимые привязки Veil с функцией `veil_node_start_volunteer`,
 указанные выше нативные библиотеки и `TMPDIR=/private/tmp/` на macOS.
 Запустите `flutter test --no-pub test/volunteer_relay_native_test.dart`.
-Убедитесь, что выполнились все четыре теста. По умолчанию стенд использует
+Убедитесь, что выполнились все пять тестов. По умолчанию стенд использует
 публичную тестовую личность на локальном интерфейсе. При
 `XVEIL_VOLUNTEER_FRESH=1` для чата создаётся новая личность. Подбор
 nonce при штатной сложности использует до двух потоков и в отладочной
@@ -631,6 +650,18 @@ CGNAT, поиск, расход батареи, ограничения под н
 через ygg0 проходит связь первого клиента с добровольцем. Соединения
 со штатным реле идут через локальный интерфейс.
 
+Пятый тест запускает две изолированные группы. В каждой по клиенту
+и добровольцу. Каждый клиент ставит сообщение в очередь. Стенд заново
+открывает оба зашифрованных хранилища, связывает реле и ждёт доставки
+и подтверждений в обе стороны. Затем он разрывает TCP-соединение минимум
+на пять секунд, ставит ещё одно сообщение в очередь и разрешает повторное
+подключение. Четвёртое сообщение проверяет восстановленную связь.
+В обеих заново открытых историях должны быть одни и те же четыре ID
+без дублей. В контрольных точках каждый клиент видит только своё реле.
+В режиме Yggdrasil связь между реле проходит через ygg0. Стенд передаёт
+доверенное приглашение прямо реле. Принятие приглашения проверяется
+отдельно в тестах контроллера и интерфейса.
+
 В нативной сборке с обеими функциями добровольного реле откройте
 сведения об узлах в настройках приватности обычного профиля. Разверните
 **Временное реле**, выберите доступный обоим собеседникам адрес и
@@ -643,6 +674,14 @@ CGNAT, поиск, расход батареи, ограничения под н
 подтверждает подключение и проверяет доставку и подтверждения в чате.
 Узел может повторять попытки до перезапуска. Автозапуска и публичного
 объявления нет. В установленной стабильной сборке этих функций пока нет.
+
+Чтобы связать две изолированные группы, один доброволец передаёт
+приглашение своего реле второму по доверенному каналу. Второй при работающем
+реле вставляет приглашение, сверяет IP и ID и нажимает **Связать два
+временных реле**. До остановки реле может повторять попытки подключения
+к одному выбранному адресу. Соседнее реле увидит IP и временный ID узла.
+После регистрации адреса проверьте доставку между группами. Разрешение
+на подключение к вернувшемуся штатному реле задаётся отдельно.
 
 Команда `flutter test --no-pub test/volunteer_session_test.dart` проверяет
 управление реле и интерфейс приглашения. Реле отключается при потере

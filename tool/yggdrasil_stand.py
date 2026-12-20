@@ -108,6 +108,7 @@ def run():
             reservation.bind(("::1", 0))
             port = reservation.getsockname()[1]
         connected = threading.Event()
+        bridge_failed = threading.Event()
         before = [counters(node) for node in (a, b)]
 
         class Bridge(socketserver.BaseRequestHandler):
@@ -115,9 +116,9 @@ def run():
                 try:
                     target = socket.create_connection(("::1", port), timeout=5)
                 except ConnectionRefusedError:
-                    # After the direct exchange the recipient stops listening
-                    # on its old port. Forward the failure to the redialler.
-                    if volunteer or not connected.is_set():
+                    # A retired volunteer or stopped direct recipient can
+                    # still get redials. Pass the refusal back to the caller.
+                    if not connected.is_set():
                         raise
                     print("Yggdrasil redial refused by stopped listener", flush=True)
                     return
@@ -166,6 +167,10 @@ def run():
             address_family = socket.AF_INET6
             daemon_threads = True
 
+            def handle_error(self, request, client_address):
+                bridge_failed.set()
+                super().handle_error(request, client_address)
+
         server = stack.enter_context(Server(("::1", 0), Bridge))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
@@ -197,6 +202,8 @@ def run():
                 raise RuntimeError(
                     "Insufficient traffic on Yggdrasil after the reachability check"
                 )
+        if bridge_failed.is_set():
+            raise RuntimeError("Yggdrasil bridge worker failed")
         if not connected.is_set():
             raise RuntimeError("Test did not use the Yggdrasil bridge")
 

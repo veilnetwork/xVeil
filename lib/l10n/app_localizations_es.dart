@@ -4311,6 +4311,17 @@ class AppL10nEs extends AppL10n {
   String get volInvalid => 'Invitación no válida';
 
   @override
+  String get volBridge => 'Enlazar dos relés temporales';
+
+  @override
+  String get volBridgeHelp =>
+      'Si cada grupo tiene su propio relé, enlázalos desde un solo lado. El otro relé verá tu IP y el ID del nodo temporal. Tu relé podrá reintentar la conexión con este único destino hasta que se detenga.';
+
+  @override
+  String get volBridgeRegistered =>
+      'Tu relé registró la invitación. Comprueba la entrega al otro grupo.';
+
+  @override
   String get volJoin => 'Conectar a este relé';
 
   @override

@@ -37,9 +37,11 @@ class _Lease implements RelayLease {
   @override
   bool stopping = false;
   final links = <BootstrapPeerCfg>[];
+  Completer<void>? registration;
   @override
   Future<void> handover(BootstrapPeerCfg pin) async {
     links.add(pin);
+    await registration?.future;
   }
 
   @override
@@ -244,6 +246,102 @@ void main() {
     }
     expect(parseVolunteer('${link().toUri()}&a=ed25519'), isNull);
   });
+  BootstrapInvite otherRelay() => BootstrapInvite(
+    publicKey: Uint8List(32)..[0] = 3,
+    nonce: Uint8List(4)..[0] = 7,
+    transport: 'tcp://[201::1]:2345',
+  );
+
+  testWidgets('only a current lease can link a distinct trusted relay', (
+    tester,
+  ) async {
+    final other = otherRelay();
+    await expectLater(session.bridge(other), throwsStateError);
+    await start(tester);
+    await expectLater(session.bridge(link()), throwsStateError);
+    await expectLater(session.bridge(link(other.transport!)), throwsStateError);
+    await expectLater(
+      session.bridge(
+        BootstrapInvite(
+          publicKey: other.publicKey,
+          nonce: other.nonce,
+          transport: 'tcp://[::1]:88',
+        ),
+      ),
+      throwsStateError,
+    );
+    expect(lease.links, isEmpty);
+    final first = session.bridge(other);
+    await expectLater(session.bridge(other), throwsStateError);
+    await first;
+    expect(lease.links.single.transport, other.transport);
+    expect(lease.links.single.publicKey, base64.encode(other.publicKey));
+    expect(lease.links.single.nonce, base64.encode(other.nonce));
+    expect(joins, 0);
+    await session.stop();
+    lease = _Lease();
+    await start(tester);
+    expect(session.canBridge(other), isTrue);
+    elapsed += const Duration(seconds: 16);
+    await expectLater(session.bridge(other), throwsStateError);
+    expect(lease.links, isEmpty);
+    await session.stop();
+  });
+
+  testWidgets('failed registration permits retry only within the same lease', (
+    tester,
+  ) async {
+    await start(tester);
+    final other = otherRelay();
+    lease.registration = Completer<void>();
+    final failed = expectLater(session.bridge(other), throwsStateError);
+    lease.registration!.completeError(StateError('registration failed'));
+    await failed;
+    expect(session.canBridge(other), isTrue);
+    final late = Completer<void>();
+    lease.registration = late;
+    final previous = expectLater(session.bridge(other), throwsStateError);
+    await session.stop();
+    lease = _Lease();
+    await start(tester);
+    await session.bridge(other);
+    late.complete();
+    await previous;
+    expect(session.canBridge(other), isFalse);
+    expect(lease.links, hasLength(1));
+    await session.stop();
+  });
+
+  testWidgets('linking volunteers requires a separate action', (tester) async {
+    await start(tester);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [volunteerSessionProvider.overrideWithValue(session)],
+        child: const MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: Scaffold(
+            body: SingleChildScrollView(child: VolunteerRelayTile()),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Temporary relay'));
+    await tester.pumpAndSettle();
+    final button = find.text('Link two temporary relays');
+    expect(button, findsNothing);
+    await tester.enterText(find.byType(TextField), otherRelay().toUri());
+    await tester.pumpAndSettle();
+    expect(lease.links, isEmpty);
+    await tester.ensureVisible(button);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(lease.links.single.transport, otherRelay().transport);
+    expect(joins, 0);
+    expect(button, findsNothing);
+    await session.stop();
+  });
+
   testWidgets('preview requires explicit confirmation', (tester) async {
     await tester.pumpWidget(
       ProviderScope(

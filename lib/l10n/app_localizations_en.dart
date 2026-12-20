@@ -4273,6 +4273,17 @@ class AppL10nEn extends AppL10n {
   String get volInvalid => 'Invalid invitation';
 
   @override
+  String get volBridge => 'Link two temporary relays';
+
+  @override
+  String get volBridgeHelp =>
+      'If each group has its own relay, link them from one side. The other relay sees your IP and temporary node ID. Your relay can retry this one destination until it stops.';
+
+  @override
+  String get volBridgeRegistered =>
+      'Your relay registered the invitation. Check delivery to the other group.';
+
+  @override
   String get volJoin => 'Connect to this relay';
 
   @override

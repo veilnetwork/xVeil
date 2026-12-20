@@ -391,4 +391,186 @@ void main() {
     skip: path == null || hv == null,
     timeout: const Timeout(Duration(minutes: 5)),
   );
+  test(
+    'two isolated volunteers merge and drain both encrypted outboxes',
+    () async {
+      final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(path!));
+      final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
+      final a = await stand.start(0);
+      final b = await stand.start(1);
+      final alice = a.invite.nodeId, bob = b.invite.nodeId;
+      final parent = await Directory.systemTemp.createTemp('xv-split-');
+      addTearDown(() => parent.delete(recursive: true));
+      Future<VolunteerRelay> boot(int index, int port) async {
+        final socket = await ServerSocket.bind(
+          InternetAddress.loopbackIPv6,
+          port,
+        );
+        final assigned = socket.port;
+        await socket.close();
+        final relay = await VolunteerRelay.startFixture(
+          parent: parent,
+          port: assigned,
+          seconds: 240,
+          lib: lib,
+          permitted: () => true,
+          identity: await File(
+            'test/native/fixtures/public_discovery_identity_$index.toml',
+          ).readAsString(),
+        );
+        addTearDown(relay.stop);
+        return relay;
+      }
+
+      final west = await boot(0, 0);
+      final east = await boot(1, volunteerPort);
+      await a.client.joinInvite(west.invite.toUri());
+      await b.client.joinInvite(east.invite.toUri());
+      Future<bool> separated() async {
+        for (final (client, relay) in [(a.client, west), (b.client, east)]) {
+          final peers = (await client.peers()).where((p) => p.isActive);
+          if (peers.length != 1 ||
+              peers.single.nodeId != relay.invite.nodeId ||
+              peers.single.relayCapable != true) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      await until('isolated segments unavailable', separated);
+      var left = await stand.chat(a.client, a.path, b.invite);
+      var right = await stand.chat(b.client, b.path, a.invite);
+      await Future.wait([
+        left.service.sendText(bob, 'from west'),
+        right.service.sendText(alice, 'from east'),
+      ]);
+      await left.close();
+      await right.close();
+      left = await stand.chat(a.client, a.path, b.invite, reopen: true);
+      right = await stand.chat(b.client, b.path, a.invite, reopen: true);
+      final one = (await left.store.loadMessages(bob.hex)).single;
+      final two = (await right.store.loadMessages(alice.hex)).single;
+      expect(one.body, 'from west');
+      expect(two.body, 'from east');
+      expect(one.id, isNot(two.id));
+      for (final msg in [one, two]) {
+        expect(msg.status, isNot(MessageStatus.delivered));
+      }
+      expect(await separated(), isTrue);
+
+      // Only the two volunteers learn how to bridge the partition.
+      final other = viaBridge(east.invite);
+      final gateway = await ServerSocket.bind(InternetAddress.loopbackIPv6, 0);
+      var partitioned = false;
+      final links = <Socket>{};
+      void cut() {
+        partitioned = true;
+        for (final socket in links.toList()) {
+          socket.destroy();
+        }
+      }
+
+      addTearDown(() async {
+        cut();
+        await gateway.close();
+      });
+      gateway.listen((source) async {
+        if (partitioned) {
+          source.destroy();
+          return;
+        }
+        links.add(source);
+        final target = await Socket.connect(
+          InternetAddress.loopbackIPv6,
+          Uri.parse(other.transport!).port,
+        );
+        links.add(target);
+        Future<void> forward(Socket src, Socket dst) async {
+          try {
+            await dst.addStream(src);
+          } on SocketException {
+            // Expected when the link is cut.
+          } finally {
+            src.destroy();
+            dst.destroy();
+            links.remove(src);
+            links.remove(dst);
+          }
+        }
+
+        await Future.wait([forward(source, target), forward(target, source)]);
+      });
+      await west.handover(
+        BootstrapPeerCfg(
+          transport: 'tcp://[::1]:${gateway.port}',
+          publicKey: base64.encode(other.publicKey),
+          nonce: base64.encode(other.nonce),
+        ),
+      );
+      Future<void> check(String id, String body, bool eastbound) async {
+        final sender = eastbound ? left : right;
+        final receiver = eastbound ? right : left;
+        final to = eastbound ? bob : alice, from = eastbound ? alice : bob;
+        await until(
+          'missing $body',
+          () async =>
+              (await receiver.store.loadMessageById(from.hex, id))?.body ==
+              body,
+        );
+        await until(
+          'no receipt for $body',
+          () async =>
+              (await sender.store.loadMessageById(to.hex, id))?.status ==
+              MessageStatus.delivered,
+        );
+      }
+
+      await check(one.id, one.body, true);
+      await check(two.id, two.body, false);
+      expect(await separated(), isTrue);
+      await left.service.reconcileOnConnect();
+      await right.service.reconcileOnConnect();
+      expect(links, isNotEmpty);
+      cut();
+      await until('link did not close', () async => links.isEmpty);
+      await left.service.sendText(bob, 'during second partition');
+      final pending = (await left.store.loadMessages(
+        bob.hex,
+      )).singleWhere((m) => m.body == 'during second partition');
+      await Future<void>.delayed(const Duration(seconds: 5));
+      expect(await right.store.loadMessageById(alice.hex, pending.id), isNull);
+      expect(
+        (await left.store.loadMessageById(bob.hex, pending.id))!.status,
+        isNot(MessageStatus.delivered),
+      );
+      expect(await separated(), isTrue);
+      partitioned = false;
+      await until('no automatic relay redial', () async => links.length == 2);
+      await check(pending.id, pending.body, true);
+      await left.service.sendText(bob, 'after merge');
+      final three = (await left.store.loadMessages(
+        bob.hex,
+      )).singleWhere((m) => m.body == 'after merge');
+      await check(three.id, three.body, true);
+      expect(await separated(), isTrue);
+      await left.close();
+      await right.close();
+      for (final (node, peer) in [(a, b.invite), (b, a.invite)]) {
+        final history = await stand.chat(
+          node.client,
+          node.path,
+          peer,
+          reopen: true,
+        );
+        expect(
+          (await history.store.loadMessages(peer.nodeId.hex)).map((m) => m.id),
+          unorderedEquals([one.id, two.id, pending.id, three.id]),
+        );
+        await history.close();
+      }
+    },
+    skip: path == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
 }

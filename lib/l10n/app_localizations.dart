@@ -7454,6 +7454,24 @@ abstract class AppL10n {
   /// **'Invalid invitation'**
   String get volInvalid;
 
+  /// No description provided for @volBridge.
+  ///
+  /// In en, this message translates to:
+  /// **'Link two temporary relays'**
+  String get volBridge;
+
+  /// No description provided for @volBridgeHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'If each group has its own relay, link them from one side. The other relay sees your IP and temporary node ID. Your relay can retry this one destination until it stops.'**
+  String get volBridgeHelp;
+
+  /// No description provided for @volBridgeRegistered.
+  ///
+  /// In en, this message translates to:
+  /// **'Your relay registered the invitation. Check delivery to the other group.'**
+  String get volBridgeRegistered;
+
   /// No description provided for @volJoin.
   ///
   /// In en, this message translates to:

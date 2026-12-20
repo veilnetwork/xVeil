@@ -4312,6 +4312,17 @@ class AppL10nRu extends AppL10n {
   String get volInvalid => 'Некорректное приглашение';
 
   @override
+  String get volBridge => 'Связать два временных реле';
+
+  @override
+  String get volBridgeHelp =>
+      'Если у каждой группы своё реле, свяжите их с одной стороны. Второе реле увидит ваш IP и ID временного узла. До остановки возможны повторные подключения к одному выбранному реле.';
+
+  @override
+  String get volBridgeRegistered =>
+      'Приглашение передано вашему реле. Проверьте доставку сообщения в другую группу.';
+
+  @override
   String get volJoin => 'Подключиться к этому реле';
 
   @override

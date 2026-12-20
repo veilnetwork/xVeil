@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -62,6 +63,44 @@ class VolunteerSession extends ChangeNotifier {
     await _join(peer);
   }
 
+  // The native node retries registered routes until shutdown. Allow only
+  // one manually chosen bridge per lease, independent of regular handover.
+  bool _bridgeReserved = false;
+  bool canBridge(BootstrapInvite peer) {
+    final local = invite;
+    return local != null &&
+        !_bridgeReserved &&
+        _permitted(_epoch) &&
+        local.nodeId != peer.nodeId &&
+        local.transport != peer.transport &&
+        parseVolunteer(peer.toUri()) != null;
+  }
+
+  Future<void> bridge(BootstrapInvite peer) async {
+    if (!canBridge(peer)) throw StateError('Volunteer bridge unavailable');
+    final lease = _lease!;
+    final epoch = _epoch;
+    final pin = BootstrapPeerCfg(
+      transport: peer.transport!,
+      publicKey: base64.encode(peer.publicKey),
+      nonce: base64.encode(peer.nonce),
+    );
+    _bridgeReserved = true;
+    notifyListeners();
+    try {
+      await lease.handover(pin);
+      if (!_permitted(epoch) || lease.stopping) {
+        throw StateError('Volunteer lease ended');
+      }
+    } catch (_) {
+      if (_current(epoch)) {
+        _bridgeReserved = false;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
   final RelayBoot boot;
   final Duration delay;
   VolunteerPhase _phase = VolunteerPhase.idle;
@@ -104,6 +143,7 @@ class VolunteerSession extends ChangeNotifier {
     if (!canStart) return;
     final epoch = ++_epoch;
     _handover = handover;
+    _bridgeReserved = false;
     _poweredAt = null;
     _returnedAt = null;
     _update(VolunteerPhase.preparing);

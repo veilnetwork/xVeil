@@ -51,14 +51,19 @@ class _ControlsState extends State<_Controls> {
     }
   }
 
-  Future<void> join() async {
+  Future<void> join({bool bridge = false}) async {
     final target = peer;
     if (busy || target == null) return;
     setState(() => busy = true);
     final l = AppL10n.of(context);
     try {
-      await widget.session.join(target);
-      feedback = l.volRegistered;
+      if (bridge) {
+        await widget.session.bridge(target);
+        feedback = l.volBridgeRegistered;
+      } else {
+        await widget.session.join(target);
+        feedback = l.volRegistered;
+      }
     } catch (_) {
       feedback = l.volFailed;
     } finally {
@@ -193,6 +198,13 @@ class _ControlsState extends State<_Controls> {
                 onPressed: busy ? null : join,
                 child: Text(l.volJoin),
               ),
+              if (session.canBridge(target)) ...[
+                Text(l.volBridgeHelp),
+                OutlinedButton(
+                  onPressed: busy ? null : () => join(bridge: true),
+                  child: Text(l.volBridge),
+                ),
+              ],
             ],
             if (feedback != null) Text(feedback!),
           ],

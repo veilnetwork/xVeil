@@ -166,7 +166,8 @@ advertised_bps = 128000''')
           .replaceFirst('[session]', '''[session]
 max_concurrent = $sessions
 referral_headroom = 0''');
-      final settings = '''$forwarding
+      final settings =
+          '''$forwarding
 [capacity]
 max_total_sessions = $congestionScale
 max_relay_sessions = $congestionScale
@@ -224,17 +225,24 @@ max_outbound_bandwidth_kbps = 1024
   /// until shutdown. Use its ephemeral IPC client, never the profile client.
   @override
   Future<void> handover(BootstrapPeerCfg pin) async {
-    if (stopping || !_allowed()) return;
+    if (stopping || !_allowed()) {
+      throw StateError('Volunteer permission withdrawn');
+    }
     final client = await VeilClient.connect(_ipc);
     try {
-      if (stopping || !_allowed()) return;
-      await registerRuntimeBootstrapPeers([pin], (uri) async {
+      if (stopping || !_allowed()) {
+        throw StateError('Volunteer permission withdrawn');
+      }
+      final registered = await registerRuntimeBootstrapPeers([pin], (
+        uri,
+      ) async {
         final reply = await client.joinBootstrapUri(uri: uri);
         if (reply.status != JoinBootstrapStatus.ok &&
             reply.status != JoinBootstrapStatus.alreadyRegistered) {
           throw StateError('Relay registration failed');
         }
       });
+      if (registered != 1) throw StateError('Relay registration failed');
     } finally {
       await client.close();
     }
