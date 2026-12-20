@@ -1,5 +1,24 @@
 # Three-party group audio preflight
 
+[Русский](GROUP-PROCESS-PREFLIGHT-RU.md)
+
+## Reading these results
+
+This is an October 2026 experiment log. PASS, NEGATIVE and ACTIVE labels,
+next steps, library versions and release status refer to the individual
+experiments. They cannot qualify a current release. The [call handoff](CALLS-MEDIA-HANDOFF.md)
+records the subsequent RTCP classification fix in SDK `5c6fad2c` on October 17
+and the October 19 decision to defer the strict 200-ms synthetic marker gate
+while continuing to report it.
+
+The [current adapter](../lib/state/group_call_audio_adapter.dart) has 20/32,
+40/32, 40/24 and, with engine support, 60/24 profiles (ms and kbit/s).
+Its current payload floor is 24 kbit/s. The 16-kbit/s treatment is historical.
+The [full workload entry point](../scripts/group-codec-control.py) forwards
+`--adaptive --full-load` to the [process fixture](../scripts/group-process-preflight.py)
+and defaults to 360 seconds at 1024 kbit/s. The short example below covers
+preflight only.
+
 ## 2026-10-17: boundary capture remains NEGATIVE; RTCP perturbs frame cadence
 
 `group-work-boundary-360`: measurement-valid, FULL NEGATIVE, 2112 matches / zero
