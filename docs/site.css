@@ -53,7 +53,20 @@ footer { border-top: 1px solid #25312f; padding: 24px 0 }
   transform: scale(1.15);
 }
 
-@media (max-width: 680px) {
-  header { flex-wrap: wrap; gap: 16px }
-  nav { width: 100%; flex-wrap: wrap; gap: 10px 16px }
+.actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0 16px }
+.actions a { margin: 0; gap: 14px; justify-content: center; padding: 13px 20px; font-size: 16px }
+.secondary { background: transparent; color: var(--mint); border: 1px solid #47736a }
+.secondary:hover { background: #19332e }
+.preview { color: #c3d6d1; font-size: 15px; max-width: 470px }
+@media (max-width: 540px) {
+  .actions a { width: 100% }
+  main { padding: 28px 0 }
+}
+
+.languages { display: flex; width: auto; gap: 2px; padding: 3px; border: 1px solid #36534d; border-radius: 30px }
+.languages a { padding: 6px 12px; border-radius: 24px; font-size: 14px; font-weight: 600 }
+.languages a[aria-current] { background: var(--mint); color: #042621 }
+@media (max-width: 850px) {
+  header { flex-wrap: wrap; gap: 14px }
+  header nav:not(.languages) { order: 3; width: 100%; gap: 10px 16px; flex-wrap: wrap }
 }

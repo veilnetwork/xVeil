@@ -18,22 +18,21 @@ DNS A/AAAA на ваш сервер и доступные снаружи TCP-п�
 потеря пакета может задерживать следующие данные; один этот вход не гарантирует
 лучшего качества звонков при любом провайдере.
 
-В примере используется внешний TCP-порт **9443**. При проверке найден дефект
-парсера стандартных портов WS/WSS в прежнем CLI: даже явно указанный `:443`
-мог дать «missing port». Исправление подготовлено в коде; до его выпуска схема
-с 9443 работает без этой правки. После обновления можно согласованно заменить
-9443 на 443 в nginx, firewall и advertised URI.
+В примере используется внешний TCP-порт **9443**. Veil 0.12.13 поддерживает
+и стандартный порт WSS **443**. Для перехода на него согласованно замените
+9443 в nginx, правилах доступа, пробросе портов и адресе `--advertise`.
 
 ## 1. Установите зависимости и CLI
 
 ```sh
 sudo apt update
-sudo apt install ca-certificates curl nginx certbot less nano
+sudo apt install ca-certificates curl nginx certbot less nano openssl
+workdir=$(mktemp -d) || exit 1
 curl --proto '=https' --tlsv1.2 -fsSL \
   https://raw.githubusercontent.com/veilnetwork/veil/main/scripts/install.sh \
-  -o /tmp/veil-install.sh
-less /tmp/veil-install.sh
-sudo sh /tmp/veil-install.sh --prefix /usr/local --no-modify-path --no-quickstart --yes
+  -o "$workdir/veil-install.sh"
+less "$workdir/veil-install.sh"
+sudo sh "$workdir/veil-install.sh" --prefix /usr/local --no-modify-path --no-quickstart --yes
 /usr/local/bin/veil-cli --version
 ```
 
@@ -174,7 +173,7 @@ sudo certbot renew --dry-run
 
 ## 5. Запустите Veil как службу
 
-Создайте `sudo nano /etc/systemd/system/veil.service`:
+Откройте файл командой `sudo nano /etc/systemd/system/veil.service` и сохраните в нём настройки службы.
 
 ```ini
 [Unit]
@@ -217,7 +216,7 @@ sudo ss -lntp
 В `ss` ожидаются nginx на 80/9443 и Veil только на **127.0.0.1:9080** для этого
 входа. Все пути сохраняемого состояния узла должны быть внутри `/var/lib/veil`,
 куда службе разрешено писать. Для подписи конфига и резервных копий см.
-[Operations](../third_party/veil/docs/ru/OPERATIONS.md).
+[Operations](https://github.com/veilnetwork/veil/blob/main/docs/ru/OPERATIONS.md).
 
 ## 6. Проверьте вход и подключите приложение
 
@@ -261,6 +260,5 @@ listener, сначала исправьте их порядок/набор. Пе
 `sudo systemctl restart veil` и повторите проверки. nginx не нужно заменять
 при каждом обновлении Veil.
 
-Параметры сверены с локальным CLI и transport/config-кодом. Полный чистый Debian
-с публичным DNS и Let's Encrypt в этом раунде не разворачивался.
+Параметры сверены с CLI и кодом транспорта. Проверьте DNS и выпуск сертификата на своём сервере.
 WebSocket-проксирование: [официальная документация nginx](https://nginx.org/en/docs/http/websocket.html).

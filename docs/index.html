@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>xVeil · Децентрализованный мессенджер</title>
 <meta name="description" content="Общайтесь, звоните и делитесь файлами через сеть Veil. Скачать xVeil для Android, Windows и Linux.">
+<link rel="alternate" hreflang="en" href="index.en.html">
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="site.css">
 </head>
@@ -12,18 +13,22 @@
 <header>
   <a class="brand" href="./index.html"><img src="icon.png" alt="" width="42" height="42">xVeil</a>
   <nav aria-label="Ресурсы">
-    <a href="./app/">В браузере · превью</a>
     <a href="./install.html">Установка</a>
     <a href="./docs.html">Документация</a>
     <a href="https://github.com/veilnetwork/xVeil">GitHub ↗</a>
   </nav>
+  <nav class="languages" aria-label="Язык"><a lang="ru" hreflang="ru" href="index.html" aria-current="true">RU</a><a lang="en" hreflang="en" href="index.en.html">EN</a></nav>
 </header>
 <main>
   <section>
     <p class="label">Децентрализованный мессенджер</p>
     <h1>Связь через<br>сеть <em>Veil.</em></h1>
     <p class="lead">Обменяйтесь приглашениями, чтобы начать разговор. Пишите друзьям, звоните с видео и делитесь файлами напрямую или через реле.</p>
-    <a class="download" href="./install.html">Скачать xVeil <span aria-hidden="true">↓</span></a>
+    <div class="actions">
+      <a class="download" href="./app/">Открыть в браузере <span aria-hidden="true">→</span></a>
+      <a class="download secondary" href="./install.html">Скачать xVeil <span aria-hidden="true">↓</span></a>
+    </div>
+    <p class="preview">Веб-превью предназначено для тестовых личностей. Не используйте основной профиль или сертификат восстановления.</p>
     <p class="platforms">Android · Windows · Linux</p>
     <p class="apple">macOS и iOS · <a href="./building.html#русский">Сборка из исходников</a></p>
   </section>
@@ -36,7 +41,8 @@
     </figcaption>
   </figure>
 </main>
-<footer><span>xVeil</span><a href="./security.html" lang="en">Security notes</a></footer>
+<footer><span>xVeil</span><a href="./security.html">Безопасность</a></footer>
+<script src="./language.js"></script>
 <script>
 const controls = document.querySelector('figcaption');
 const screenImage = document.querySelector('#screen');

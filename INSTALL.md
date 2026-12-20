@@ -8,7 +8,7 @@ Choose a stable version on the [Releases page](https://github.com/veilnetwork/xV
 For everyday use, choose a file from the table. Release candidates can skip
 automated tests. Keep a backup of your identity before testing one.
 
-To try xVeil without installing, follow the [Web preview guide](browser/README.md).
+To try xVeil without installing, follow the [Web preview guide](browser/README-EN.md).
 Use a test identity. The browser discovers public nodes automatically.
 
 ### What is published
@@ -25,9 +25,13 @@ Use a test identity. The browser discovers public nodes automatically.
 | Alpine Linux x64 | [`xveil-linux-x64-musl.tar.gz`](https://github.com/veilnetwork/xVeil/releases/latest/download/xveil-linux-x64-musl.tar.gz) | Install the libraries below and run `bundle/xveil-musl` |
 
 The separate `veil-connect` script and `veil-connect.sha256` checksum are for
-[setting up a server](doc/NODE-CONNECT-QR-RU.md). You can skip them when installing the app.
+[setting up a server](doc/NODE-CONNECT-QR.md). You can skip them when installing the app.
 
 ### Android
+
+For a first installation, download the APK that matches your device,
+open it in the file manager and confirm installation. If prompted, allow
+installation from that file manager for this operation.
 
 When updating, open the matching APK over the installed version. If Android
 reports a signature mismatch, check the source of both builds before proceeding.
@@ -85,7 +89,9 @@ acceptance of the contact request separately.
 
 Choose a diagnostic build only when investigating a problem. Look for
 `-release-debug.apk` on Android, `-debug.zip` on Windows or `-debug.tar.gz`
-on glibc Linux. These builds include a bounded, in-memory event journal.
+on glibc Linux. Despite the filename, these are release builds with a
+bounded, in-memory event journal. To build one locally, set
+`XVEIL_DIAGNOSTICS=1` when running `builder.py` with `--release`.
 
 1. Reproduce the issue. Keep xVeil open.
 2. Go to **Settings → Copy diagnostic report** or use the save icon to export
@@ -125,6 +131,11 @@ paths. Closing the process clears the journal. Share reports manually.
 [настройки сервера](doc/NODE-CONNECT-QR-RU.md). При установке приложения их можно пропустить.
 
 ### Android
+
+Для первой установки скачайте APK для своего устройства, откройте его
+в файловом менеджере и подтвердите установку. Если Android запросит
+разрешение на установку из этого файлового менеджера, дайте его на время
+установки.
 
 Для обновления откройте подходящий APK поверх установленной версии.
 Если Android сообщает о несовпадении подписей, проверьте происхождение обеих
@@ -184,7 +195,9 @@ apk add gcompat gtk+3.0 mesa-gl libsecret
 
 Для разбора проблем есть сборки с ограниченным журналом событий в памяти.
 Выбирайте файл с окончанием `-release-debug.apk` для Android, `-debug.zip` для
-Windows или `-debug.tar.gz` для Linux с glibc.
+Windows или `-debug.tar.gz` для Linux с glibc. Несмотря на имя файла,
+это релизные сборки. Для локальной сборки задайте `XVEIL_DIAGNOSTICS=1`
+при запуске `builder.py` с флагом `--release`.
 
 1. Воспроизведите проблему и оставьте приложение открытым.
 2. Выберите «Настройки → Скопировать диагностический отчёт» или сохраните

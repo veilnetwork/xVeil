@@ -35,7 +35,7 @@ Use test identities and avoid personal data. For a private test, choose the
 local harness above.
 
 1. Complete onboarding in each window and check that both nodes can reach
-   the same network. A debug build may lack production network assets.
+   the same network. Debug builds use [testnet by default](../lib/data/node/network_flavor.dart).
 2. In the first window, open **Add contact** and copy your invite from the
    sharing tab.
 3. In the second window, paste the invite into the add tab and send a request.

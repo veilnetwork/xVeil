@@ -8,9 +8,10 @@ See [Security notes](SECURITY-NOTES.md) for the threat model.
 
 ## Browser preview
 
-The [Web preview](../browser/README.md) runs a separate Flutter entry point
-in the browser. It discovers public nodes via Nostr, opens a secure WebSocket
-and uses the WebAssembly protocol module. The native adapters and storage
+The [Web preview](../browser/README.md) has a separate
+[Flutter entry point](../browser/lib/main.dart). It discovers public nodes
+through signed Nostr announcements, opens a secure WebSocket and uses
+the WebAssembly protocol module. The browser stores local data in IndexedDB. The native adapters and storage
 modes below apply to the installed application.
 
 ## Ports & adapters

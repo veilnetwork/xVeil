@@ -1,18 +1,20 @@
 # xVeil
 
+**English** · [Русский](README-RU.md)
+
 xVeil is a decentralized messenger built on the [Veil overlay network](https://github.com/veilnetwork/veil).
 Exchange an invitation by QR code or link, accept the contact request, then
 start a conversation, share files or make a call.
 
 **[Download the latest release](https://github.com/veilnetwork/xVeil/releases/latest)** ·
-[Installation / Установка](INSTALL.md) · [Build from source / Сборка](BUILDING.md) ·
+[Installation](INSTALL.md#english) · [Build from source](BUILDING.md#english) ·
 [Security notes](doc/SECURITY-NOTES.md)
 
 Release packages are available for **Android, Windows and Linux**.
-For **macOS and iOS**, follow the [Apple build instructions](BUILDING.md).
+For **macOS and iOS**, follow the [macOS](BUILDING.md#macos) and [iOS](BUILDING.md#ios-device) build instructions.
 
-[Documentation / Документация](doc/README.md) · [На сайте](https://veilnetwork.github.io/xVeil/docs.html) ·
-[Web preview for test identities](browser/README.md) · [Обновление сайта](doc/WEBSITE.md)
+[Documentation](doc/README-EN.md) · [Online guides](https://veilnetwork.github.io/xVeil/docs.en.html) ·
+[Web preview for test identities](browser/README-EN.md) · [Updating the website](doc/WEBSITE-EN.md)
 
 ## Screenshots
 
@@ -32,7 +34,8 @@ These screens use sample contacts and files. Select an image to view it at full 
   personal cloud. Share files through revocable links, browse video and music
   across devices and channels, and create playlists.
 - **Use several identities.** Link devices, verify them and revoke access.
-  Choose encrypted storage or a hidden volume when creating an identity.
+  New identities use encrypted storage by default. You can also choose a
+  hidden volume or explicitly select unencrypted storage.
   Read [Storage modes](doc/STORAGE-MODES.md) before choosing how to back it up.
 
 ## Connecting and recovering
@@ -43,9 +46,9 @@ Public discovery can expose your network address to the services you query.
 A connected peer count shows that your node has sessions. Check the message
 status in the conversation to confirm delivery.
 
-Offline mail carries contact invitations and their confirmations. It does
-not store your chat messages. Keep a backup of your identity and any
-recovery credentials you need. See [Security notes](doc/SECURITY-NOTES.md)
+Offline mail carries contact requests and acceptances. It does
+not store your chat messages. Keep your recovery certificate and a
+separate backup of your messages and files. See [Security notes](doc/SECURITY-NOTES.md)
 for recovery limits and [Architecture](doc/ARCHITECTURE.md) for the network
 and storage design.
 
@@ -60,7 +63,7 @@ cd xVeil
 ```
 
 With GitHub SSH access, an existing checkout can use `git submodule update --init --recursive`.
-Follow [BUILDING.md](BUILDING.md) for platform prerequisites. For example,
+Follow [BUILDING.md](BUILDING.md#english) for platform prerequisites. For example,
 on a Mac with the toolchain installed, build a debug app with these commands.
 
 ```sh
@@ -70,14 +73,15 @@ flutter doctor -v
 python3 builder.py macos --debug
 ```
 
-For local checks, run the analyzer and Flutter tests.
+Resolve the separate browser package before running the analyzer and tests.
 
 ```sh
+(cd browser && flutter pub get)
 flutter analyze
 flutter test
 ```
 
-See [Running two clients](doc/REAL-MODE.md) for an isolated desktop setup
+See [Running two clients](doc/REAL-MODE.md) for separate desktop profiles
 and [End-to-end tests](test/e2e/README.md) for multi-device scenarios.
 
 ### Release candidates for manual testing
@@ -87,9 +91,8 @@ The GitHub **Actions → release → Run workflow** form on `main` has a
 choose `all`, `android`, `windows` or `linux`. The workflow compiles and
 verifies the selected packages without waiting for the full test suite, then
 publishes `v<version>-rc.<run-id>` as a GitHub pre-release. Its notes identify
-the exact xVeil revision and both pinned submodules; its in-app version and
-diagnostics include the RC run ID. These are manual-test artifacts, not the
-latest stable update. No seed deployment is part of this workflow.
+the exact xVeil revision and both pinned submodules. Its in-app version and
+diagnostics include the RC run ID. The stable update channel stays unchanged. No seed deployment is part of this workflow.
 
 Build provenance, native dependency checks, artifact privacy scanning and
 asset verification remain enabled. A stable version tag still requires the
@@ -115,8 +118,10 @@ lib/
   desktop/     desktop-only entry points
   theme/       colour and typography
   l10n/        app_en.arb · app_ru.arb · app_es.arb
+browser/       separate Web preview package
 third_party/   veil + hidden-volume (git submodules)
 doc/           architecture, security, operations and design notes
+docs/          website assets and screenshots
 ```
 
 ## Community

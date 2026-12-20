@@ -30,14 +30,17 @@ Two entry points cover every target from a Windows, Linux or macOS host:
 print the plan and execute nothing — which also works for a target this host
 cannot build, so a Windows plan can be reviewed from a Mac.
 
-Release builds prepare the native libraries first, then run Flutter and packaging
-in a protected neutral source copy. Locked pub setup and remapped package roots
-keep the builder's home paths out of Dart AOT. The complete artifact is checked
-before it replaces the previous output; debug builds keep the in-place workflow.
-Use `builder.py` for publication: a direct Flutter command bypasses these checks.
-Apple dSYM sidecars are retained separately under `build/private-symbols/` and
-must not be included in a public app archive. Temporary source/Cargo workspaces
-are removed after the build.
+Release builds prepare native libraries first, then run Flutter in a private
+copy of the sources. The locked packages and remapped paths keep home directory
+names out of Dart AOT. Use `builder.py` for publication. It verifies the bundle
+before export and keeps Apple dSYM files under `build/private-symbols/`.
+Exclude those files from public archives. Debug builds run in place.
+
+When adding a Flutter asset outside `assets/`, also check
+[the workspace input list](scripts/aot_workspace.py). For example,
+`browser/src/web-calls.js` and `browser/src/rtc-wire.js` are required for
+the installed app even when building without the Web preview.
+
 On macOS the native libraries are also loaded in a fresh process before export
 and after copying. A valid signature alone is insufficient. Rust linking keeps
 the Mach-O debug records intact; Apple's packaging tools remove them before
@@ -233,7 +236,9 @@ the builder to select a network explicitly.
 
 For production obfs4 seeds, place the deployment key in
 `assets/prod/obfs4_psk.b64` before building. Keep it out of Git.
-The Android builder checks for the key in every production release APK.
+The Android builder compares `seeds.json` and `obfs4_psk.b64` in each
+release APK against the selected network directory, including whether
+each file exists. A successful build alone cannot confirm connectivity.
 
 ### Native dependencies: what is not in the checkout
 
@@ -362,34 +367,19 @@ export ANDROID_NDK_HOME="$HOME/Library/Android/sdk/ndk/<installed-version>"
 Use the actual NDK path reported by Android Studio or your SDK installation.
 On Linux and Windows the path will be different.
 
-Stage the verified pinned call engine for each selected Android ABI before
-building; see [Call media engine](#call-media-engine-webrtc). Android loads
-`libveil_media.so` during activity startup, including debug builds. Both the
-builder and direct Flutter/Gradle builds refuse a missing engine before
-packaging. The presence check does not replace the engine's ABI, export or
-source-provenance checks. For a single-device debug build, select its target
-explicitly, for example `flutter build apk --debug --target-platform android-arm64`.
-
-Prepare the hidden-volume libraries, then build the application:
+Fetch the pinned [call engine](#call-media-engine-webrtc) for all three
+supported APK architectures, including for debug builds. Android loads it
+during startup. For a first local test, use a debug APK.
 
 ```sh
-scripts/build-mobile.sh android
-(cd third_party/hidden-volume && ./scripts/build-android.sh)
-flutter build apk --debug
+python3 fetch-deps.py android
+python3 builder.py android --debug
 ```
 
-Release APK or Android App Bundle:
-
-```sh
-(cd third_party/hidden-volume && ./scripts/build-android.sh)
-flutter build apk --release
-# or
-flutter build appbundle --release
-```
-
-The veil Gradle plugin builds and packages `veilclient-ffi` for all four ABIs
-automatically. The hidden-volume script stages its four `.so` files into the
-Flutter plugin before Gradle runs.
+With Bash installed, the builder runs `scripts/build-mobile.sh android`
+to prepare hidden-volume. The Veil Gradle plugin builds `veilclient-ffi`.
+The builder checks native library freshness and verifies the media engine's
+provenance for releases.
 
 Release signing is read from the gitignored `android/key.properties`:
 
@@ -400,15 +390,19 @@ keyAlias=<key alias>
 storeFile=<absolute path to the keystore>
 ```
 
-Without this file, `flutter build ... --release` deliberately falls back to the
-debug key and prints a warning. Such an artifact is suitable for local testing
-only and must not be distributed.
+Without release signing credentials, [Gradle](android/app/build.gradle.kts)
+rejects a release by default. Keep the signing key for future updates.
+After configuring signing, run the release builder.
 
-Typical outputs:
+```sh
+python3 builder.py android --release
+```
 
-- `build/app/outputs/flutter-apk/app-debug.apk`;
-- `build/app/outputs/flutter-apk/app-release.apk`;
-- `build/app/outputs/bundle/release/app-release.aab`.
+Look in `build/app/outputs/flutter-apk/` for `app-debug.apk` or the three
+release files `app-arm64-v8a-release.apk`, `app-armeabi-v7a-release.apk`
+and `app-x86_64-release.apk`. CI publishes the split APKs. A separate
+`flutter build appbundle --release` after native preparation produces
+`build/app/outputs/bundle/release/app-release.aab` outside the APK checks.
 
 ### iOS device
 
@@ -703,52 +697,19 @@ HTTPS from the person's own address — worth knowing in this app).
 
 ### On-device translation
 
-Message translation runs locally on CTranslate2 with an OPUS-MT model. Upstream
-CTranslate2 does not support Android or iOS — the request has been open since
-2024 — so the engine is built from the fork at
-`https://github.com/veilnetwork/CTranslate2`, whose `mobile/` scripts add
-nothing but the right flags. No C++ was changed to make it build; see
-`mobile/README.md` there for which defaults are wrong for a phone and why.
+Message translation uses CTranslate2 and OPUS-MT locally. The wrapper is
+optional. Run `python3 fetch-deps.py --with-translate` to clone the
+[CTranslate2 fork](https://github.com/veilnetwork/CTranslate2) and
+[SentencePiece](https://github.com/google/sentencepiece). Build them with
+the CMake flags in the [platform scripts](native/translate/). The iOS script
+can build missing prerequisites and applies the SentencePiece shim. For
+cross-compilation, set `SPM_PROTOC_EXECUTABLE` to a host copy of `protoc`.
 
-Translation is **optional** on every platform. Without the wrapper library the
-provider returns null and no translation affordance appears; nothing else in
-the app changes and no build fails.
-
-Prerequisites, both out-of-repo checkouts beside this one. `./fetch-deps.py
---with-translate` clones both to the default locations in the table below; it
-does not build them, because that is hours of compilation with per-platform
-cmake flags, and a bootstrapper that starts one because you typed a word is
-worse than one that tells you what to run.
-
-- `CTranslate2` (the fork, `https://github.com/veilnetwork/CTranslate2`) —
-  `mobile/build-android.sh`, `mobile/build-ios.sh`, and for the host a static
-  build with `BUILD_SHARED_LIBS=OFF`.
-- `sentencepiece` (upstream, `https://github.com/google/sentencepiece`) — the
-  tokeniser. Cross-compiling it needs `SPM_PROTOC_EXECUTABLE` pointing at a
-  protoc that runs on the BUILD machine; without it the build makes a protoc
-  for the target and tries to run it here, which fails as an unexplained
-  "Error 126". iOS additionally needs `native/translate/cmake/ios_shim.cmake`
-  injected with `CMAKE_PROJECT_INCLUDE_BEFORE`.
-
-Every script finds those checkouts through the same four variables, so a tree
-laid out differently needs no edits:
-
-| Variable | Default | What it points at |
-|---|---|---|
-| `CT2_SRC` | `~/Projects/veilnetwork/CTranslate2` (`~/CTranslate2` on Windows) | the fork's checkout |
-| `SPM_SRC` | `~/Projects/veilnetwork/sentencepiece` (`~/sentencepiece` on Windows) | the SentencePiece checkout |
-| `CT2_BUILD` | `$CT2_SRC/build-<platform>` | where CTranslate2 was built |
-| `SPM_BUILD` | `$SPM_SRC/build-<platform>` | where SentencePiece was built |
-
-Each script names the exact build directory and cmake flags it expects in its
-own header comment; those headers are the reference, because they are what the
-script actually checks for. `VEIL_TRANSLATE_TEST_MODEL` points at a converted
-model directory — set it and the script proves the library translates instead
-of only proving it linked.
-
-Then build the wrapper — one library holding the engine, the tokeniser and a
-small C ABI, so a translation feature arrives as one file rather than a set
-that can turn up incomplete:
+Set `CT2_SRC` and `SPM_SRC` to override the source paths. Scripts default to
+`~/Projects/veilnetwork/{CTranslate2,sentencepiece}` on Unix and directories
+under the home folder on Windows. Set `SPM_BUILD` and `CT2_BUILD` for custom
+build directories. Android uses `CT2_DIST` instead of `CT2_BUILD`.
+Run the wrapper script for your target.
 
 ```bash
 native/translate/build_veil_translate_macos.sh          # native/translate/Frameworks/libveil_translate.dylib
@@ -765,100 +726,45 @@ it drives `cl.exe`, `link.exe` and `dumpbin.exe` directly:
 native\translate\build_veil_translate_windows.ps1       # native\translate\windows\veil_translate.dll
 ```
 
-Each verifies what it produced — architecture, exported entry points, and for
-iOS the PLATFORM, because a macOS archive is arm64 too and fails only on a
-device. The Android script also runs its selftest ON a connected phone when
-one is attached and `VEIL_TRANSLATE_TEST_MODEL` names a model directory.
+The scripts check the target architecture and exported symbols. For an
+Android device test, connect a phone and point `VEIL_TRANSLATE_TEST_MODEL`
+at a converted model directory. Packaging picks up the wrapper at the path
+shown above. Keep `libomp.so` with the Android wrapper.
 
-The iOS script builds its own prerequisites when they are missing, including
-the SentencePiece cross build — that invocation lives in the script rather than
-in the SentencePiece checkout, which is pristine upstream and cannot carry a
-reference to a shim file in this repo.
-
-**The Simulator is a separate build, not a second architecture.** An arm64
-device slice and an arm64 Simulator slice are the same instruction set and
-different platforms in the Mach-O load commands (2 = iOS, 7 = iOS Simulator).
-The linker refuses to mix them and `lipo` cannot fuse them, so there are two
-archives and each is checked against the platform it claims — a check that only
-asks "is this iOS" passes on the wrong one. One consequence worth knowing: the
-arm64 Simulator did not exist before iOS 14, so the toolchain raises a 13.0
-request to 14.0 and the verifier expects that floor rather than the number it
-asked for.
-
-Each platform's wrapper lands where that platform's packaging already looks,
-and nothing has to be staged by hand: `linux/CMakeLists.txt` installs
-`native/translate/linux/libveil_translate.so` into the bundle's `lib/` when it
-exists, `builder.py`'s Windows target copies
-`native/translate/windows/veil_translate.dll` next to the runner, the Android
-script writes straight into the APK's `jniLibs`, and
-`scripts/bundle-macos-dylibs.sh` copies the dylib into `Contents/Frameworks`.
-Each of those is guarded by "if it exists", so a platform whose wrapper has not
-been built produces a working app with no translation rather than a failure.
-
-The iOS link is done through a GENERATED xcconfig, and the reason is that it
-had to TOLERATE THE ARCHIVE BEING ABSENT. The obvious move — an `-force_load`
-entry in the Runner target's OTHER_LDFLAGS, the way PacketTunnel links
-libveilclient_ffi.a — breaks the build outright for anyone who has not produced
-the prebuilt, and translation is optional where veilclient is mandatory. So the
-build script writes `ios/Flutter/TranslateLink.xcconfig` and Runner's Debug and
-Release configs pull it in with `#include?`, the optional form Xcode skips in
-silence when the file is not there. The `-force_load` itself is not optional —
-nothing in the app's own code calls these symbols, Dart resolves them out of
-the process image, and a plain link drops every one of them.
-
-The file selects the archive by SDK, and only the SDKs whose archive is
-actually on disk get any flags:
-
-```
-VEIL_TRANSLATE_LDFLAGS =                                  // base: nothing
-VEIL_TRANSLATE_ARCHIVE[sdk=iphoneos*]        = …/libveil_translate.a
-VEIL_TRANSLATE_ARCHIVE[sdk=iphonesimulator*] = …/libveil_translate-sim.a
-OTHER_LDFLAGS = $(inherited) $(VEIL_TRANSLATE_LDFLAGS)
-```
-
-Building only one of the two is therefore harmless: the other SDK falls through
-to the empty base and links a working app with no translation. Naming an
-archive that is not there would be worse than saying nothing, because
-`-force_load` on a missing path is a hard link error — the half-built tree
-would break the build it was supposed to leave alone. The file is rewritten
-from what is on disk on every run, so building one archive never un-links the
-other.
-
-Confirm the result in the PRODUCT rather than the build log, because every way
-this has gone wrong so far was invisible from the exit code:
+On iOS, build separate archives for device and Simulator, even on arm64.
+The generated `ios/Flutter/TranslateLink.xcconfig` selects the archive for
+each SDK if present. Rebuild the app and check exports for each product
+you built.
 
 ```bash
-scripts/check-ios-translate-link.sh --simulator   # build/ios/iphonesimulator/Runner.app
-scripts/check-ios-translate-link.sh --device      # build/ios/iphoneos/Runner.app
+scripts/check-ios-translate-link.sh --simulator
+scripts/check-ios-translate-link.sh --device
 ```
 
-It reads the export trie — the table `dlsym` consults, not the static symbol
-table a release build strips — and reports which platform the bundle it opened
-was built for, since a stale device app sits in its own directory after a
-Simulator build and would otherwise answer for it.
-
-Models are **not** bundled and none are published yet. Convert a pair with
-`native/translate/convert-model.sh <from> <to>` (needs a Python environment
-with `ctranslate2`, `transformers` and `torch`; ~870 MB of wheels, host-side
-only). It prints the catalogue entry — real sizes and SHA-256 read back from
-the files it just wrote. A person installs a converted pair from Settings, or
-receives one in a chat as a `.veiltranslate`.
+Models are separate from the wrapper. Run
+`native/translate/convert-model.sh <from> <to>` in a Python environment
+with `ctranslate2`, `transformers` and `torch`. The script reports sizes
+and SHA-256 digests. Install a converted language pair from Settings or
+receive a `.veiltranslate` file in chat.
 
 ### Verification
 
 Fast Flutter checks:
 
 ```sh
+(cd browser && flutter pub get --enforce-lockfile)
 flutter analyze
+# macOS: export TMPDIR=/private/tmp/
 flutter test
 ```
 
 On macOS, run the Flutter suite against the freshly built native libraries with:
 
 ```sh
+export TMPDIR=/private/tmp/
 scripts/build-native.sh
-VEIL_FFI_DYLIB="$PWD/third_party/veil/target/debug/libveilclient_ffi.dylib" \
-XVEIL_HV_DYLIB="$PWD/third_party/hidden-volume/target/debug/libhidden_volume_ffi.dylib" \
+VEIL_FFI_DYLIB="${CARGO_TARGET_DIR:-$PWD/third_party/veil/target}/debug/libveilclient_ffi.dylib" \
+XVEIL_HV_DYLIB="${CARGO_TARGET_DIR:-$PWD/third_party/hidden-volume/target}/debug/libhidden_volume_ffi.dylib" \
 flutter test
 ```
 
@@ -870,8 +776,9 @@ cargo test --manifest-path third_party/veil/Cargo.toml \
 cargo test --manifest-path third_party/hidden-volume/Cargo.toml --workspace
 ```
 
-If a Finder-launched macOS build opens a fake store, rerun
-`scripts/bundle-macos-dylibs.sh` with the matching profile. If iOS reports a
+If the macOS app cannot load its native libraries, inspect the installed
+bundle with `python3 scripts/check_macos_native_load.py /path/to/xveil.app`.
+Rebuild it with the matching profile. If iOS reports a
 wrong-architecture linker error, rebuild the correct device or simulator slice.
 If Android cannot find a linker or target, verify `ANDROID_NDK_HOME`,
 `cargo-ndk`, and all four Rust targets.
@@ -905,14 +812,18 @@ xVeil — Flutter-приложение с двумя нативными зави
 печатает план и ничего не выполняет — в том числе для цели, которую этот хост
 собрать не может, так что план для Windows можно посмотреть с мака.
 
-Release-сборка сначала готовит нативные библиотеки, затем запускает Flutter и
-упаковку в защищённой нейтральной копии исходников. Locked pub setup и перенос
-package roots убирают домашние пути сборщика из Dart AOT. Готовый артефакт
-проверяется перед заменой предыдущего результата; debug собирается как прежде.
-Для публикации используйте `builder.py`: прямой вызов Flutter обходит эти проверки.
-Apple dSYM сохраняются отдельно в `build/private-symbols/`; их нельзя включать
-в публичный архив приложения. Временные копии исходников и Cargo targets после
-сборки удаляются.
+Релизная сборка сначала готовит нативные библиотеки, затем запускает Flutter
+в отдельной защищённой копии исходников. Фиксация зависимостей и замена путей
+к пакетам исключают имена домашних каталогов из Dart AOT. Для выпуска используйте
+`builder.py`. Он проверяет результат до экспорта и сохраняет файлы Apple dSYM
+отдельно в `build/private-symbols/`. Не включайте их в публичные архивы.
+Отладочные сборки выполняются в исходном каталоге.
+
+Добавляя ресурс Flutter вне `assets/`, проверьте
+[список файлов рабочей копии](scripts/aot_workspace.py). Например,
+`browser/src/web-calls.js` и `browser/src/rtc-wire.js` нужны приложению
+даже при сборке без браузерного превью.
+
 На macOS нативные библиотеки дополнительно загружаются в отдельном процессе
 до экспорта и после копирования: одной корректной подписи недостаточно.
 Отладочные записи Mach-O удаляются средствами Apple перед подписью, а не
@@ -1106,7 +1017,9 @@ flutter pub get
 
 Для подключения к production-узлам через obfs4 до сборки поместите общий
 ключ в `assets/prod/obfs4_psk.b64`. Этот файл исключён из Git. Не добавляйте
-его в коммиты. Сборщик Android проверяет наличие ключа в каждом релизном APK.
+его в коммиты. Сборщик Android сверяет наличие и содержимое файлов
+`seeds.json` и `obfs4_psk.b64` в каждом релизном APK с каталогом выбранной
+сети. Доступность узлов нужно проверять отдельно.
 
 ### Нативные зависимости: чего нет в чекауте
 
@@ -1233,26 +1146,19 @@ export ANDROID_NDK_HOME="$HOME/Library/Android/sdk/ndk/<installed-version>"
 Используйте реальный путь к NDK из Android Studio или вашего Android SDK. В
 Linux и Windows путь будет отличаться.
 
-Подготовьте библиотеки hidden-volume и соберите приложение:
+Загрузите закреплённый [движок звонков](#движок-звонков-webrtc) для всех трёх
+архитектур APK. Android загружает его при запуске даже в отладочной сборке.
+Для первой локальной проверки соберите отладочный APK.
 
 ```sh
-scripts/build-mobile.sh android
-(cd third_party/hidden-volume && ./scripts/build-android.sh)
-flutter build apk --debug
+python3 fetch-deps.py android
+python3 builder.py android --debug
 ```
 
-Release APK или Android App Bundle:
-
-```sh
-(cd third_party/hidden-volume && ./scripts/build-android.sh)
-flutter build apk --release
-# или
-flutter build appbundle --release
-```
-
-Gradle-плагин veil автоматически собирает и упаковывает `veilclient-ffi` для
-всех четырёх ABI. Скрипт hidden-volume заранее помещает четыре `.so` в Flutter-
-плагин.
+При наличии Bash сборщик запускает `scripts/build-mobile.sh android`
+для подготовки hidden-volume. Плагин Veil для Gradle собирает `veilclient-ffi`.
+Сборщик проверяет актуальность нативных библиотек, а при выпуске ещё и
+происхождение движка звонков.
 
 Параметры release-подписи читаются из игнорируемого Git файла
 `android/key.properties`:
@@ -1264,15 +1170,20 @@ keyAlias=<алиас ключа>
 storeFile=<абсолютный путь к keystore>
 ```
 
-Без этого файла `flutter build ... --release` намеренно использует debug-ключ и
-показывает предупреждение. Такой артефакт предназначен только для локальной
-проверки и не должен распространяться.
+По умолчанию [Gradle](android/app/build.gradle.kts) отклоняет релизную
+сборку без данных для подписи. Сохраните ключ для будущих обновлений.
+Настроив подпись, запустите сборку.
 
-Основные результаты:
+```sh
+python3 builder.py android --release
+```
 
-- `build/app/outputs/flutter-apk/app-debug.apk`;
-- `build/app/outputs/flutter-apk/app-release.apk`;
-- `build/app/outputs/bundle/release/app-release.aab`.
+В каталоге `build/app/outputs/flutter-apk/` появится `app-debug.apk` либо три
+релизных файла `app-arm64-v8a-release.apk`, `app-armeabi-v7a-release.apk`
+и `app-x86_64-release.apk`. CI публикует отдельные APK для каждой архитектуры.
+Команда `flutter build appbundle --release` после подготовки нативных библиотек
+создаёт `build/app/outputs/bundle/release/app-release.aab`. Проверки APK
+к этому файлу не применяются.
 
 ### Физическое устройство iOS
 
@@ -1306,7 +1217,7 @@ flutter build ios --release
 (по умолчанию `~/Projects/veilnetwork/webrtc-checkout`) с `depot_tools` рядом и
 завершается сразу, если нет `gn`, `autoninja` или clang из самого чекаута. На
 машине, где WebRTC никогда не собирали, это часы и десятки гигабайт, и скачать
-готовый iOS-движок неоткуда — см. «Движок звонков». Пропустить шаг не выйдет:
+готовый iOS-движок неоткуда — см. [«Движок звонков»](#движок-звонков-webrtc). Пропустить шаг не выйдет:
 архивы в gitignore, а и pod `veil_media`, и цель PacketTunnel делают по ним
 `-force_load`, так что линковка падает на отсутствующем пути.
 
@@ -1370,7 +1281,7 @@ python3 builder.py linux --release
 с Ubuntu 22.04. Верхние границы составляют glibc 2.35 и GLIBCXX 3.4.30.
 
 Локальная транскрипция голосовых необязательна и собирается отдельно — см.
-«Распознавание речи на устройстве» ниже.
+[«Распознавание речи на устройстве»](#распознавание-речи-на-устройстве-whispercpp) ниже.
 
 ### Windows
 
@@ -1560,37 +1471,20 @@ Ggml-модель **не вшивается**: она весит 57 МиБ, не
 
 ### Перевод на устройстве
 
-Перевод сообщений работает локально на CTranslate2 с моделью OPUS-MT. Апстрим
-CTranslate2 не поддерживает Android и iOS — запрос висит с 2024 года, — поэтому
-движок собирается из форка `https://github.com/veilnetwork/CTranslate2`, чьи
-скрипты в `mobile/` не добавляют ничего, кроме верных флагов. Ни строки C++ ради
-сборки менять не пришлось; какие умолчания неверны для телефона и почему —
-в `mobile/README.md` там же.
+Перевод сообщений работает локально через CTranslate2 и OPUS-MT. Обёртка
+необязательна. Команда `python3 fetch-deps.py --with-translate` клонирует
+[форк CTranslate2](https://github.com/veilnetwork/CTranslate2) и
+[SentencePiece](https://github.com/google/sentencepiece). Соберите их с
+параметрами CMake из [скриптов для вашей платформы](native/translate/).
+Скрипт iOS может собрать недостающие зависимости и подключает файл совместимости
+для SentencePiece. При кросс-компиляции укажите в `SPM_PROTOC_EXECUTABLE`
+путь к `protoc`, который запускается на сборочной машине.
 
-Перевод **необязателен на всех платформах**: без библиотеки-обёртки провайдер
-возвращает null, интерфейс перевода не появляется, больше в приложении ничего
-не меняется и ни одна сборка не падает.
-
-Что нужно рядом, двумя отдельными чекаутами. `./fetch-deps.py --with-translate`
-клонирует оба в умолчания из таблицы ниже; собирать их он не будет — это часы
-компиляции с разными для каждой платформы флагами cmake, а бутстраппер, который
-запускает такое из-за одного введённого слова, хуже того, который называет
-команду.
-
-- `CTranslate2` (форк, `https://github.com/veilnetwork/CTranslate2`) —
-  `mobile/build-android.sh`, `mobile/build-ios.sh`, а для хоста статическая
-  сборка с `BUILD_SHARED_LIBS=OFF`.
-- `sentencepiece` (апстрим, `https://github.com/google/sentencepiece`) —
-  токенизатор. Кросс-сборке нужен `SPM_PROTOC_EXECUTABLE` с
-  путём к protoc, который запускается на СБОРОЧНОЙ машине; без него сборка
-  делает protoc под целевую платформу и пытается запустить его здесь, падая
-  необъяснимой «Error 126». Для iOS дополнительно нужен
-  `native/translate/cmake/ios_shim.cmake`, подставленный через
-  `CMAKE_PROJECT_INCLUDE_BEFORE`.
-
-Затем соберите обёртку — одну библиотеку с движком, токенизатором и небольшим
-C ABI, чтобы перевод приезжал одним файлом, а не набором, который может
-оказаться неполным:
+Переменные `CT2_SRC` и `SPM_SRC` задают пути к исходникам. По умолчанию
+скрипты ищут их в `~/Projects/veilnetwork/{CTranslate2,sentencepiece}`
+на Unix и в домашнем каталоге на Windows. Для изменения каталогов сборки
+задайте `SPM_BUILD` и `CT2_BUILD`. Android использует `CT2_DIST` вместо
+`CT2_BUILD`. Запустите скрипт обёртки для своей платформы.
 
 ```bash
 native/translate/build_veil_translate_macos.sh          # native/translate/Frameworks/libveil_translate.dylib
@@ -1608,44 +1502,35 @@ PowerShell, потому что он напрямую вызывает `cl.exe`,
 native\translate\build_veil_translate_windows.ps1       # native\translate\windows\veil_translate.dll
 ```
 
-Каждый проверяет то, что произвёл: архитектуру, экспортируемые точки входа, а
-для iOS ещё и ПЛАТФОРМУ — потому что macOS-архив тоже arm64 и падает только на
-устройстве. Андроидный скрипт вдобавок гоняет самопроверку НА подключённом
-телефоне, если он подключён и `VEIL_TRANSLATE_TEST_MODEL` указывает на каталог
-модели.
+Скрипты проверяют архитектуру и экспортируемые символы. Для проверки на
+Android подключите телефон и укажите в `VEIL_TRANSLATE_TEST_MODEL` каталог
+преобразованной модели. При упаковке приложение найдёт обёртку по пути
+выше. Для Android сохраните рядом с ней `libomp.so`.
 
-Все скрипты ищут чекауты через одни и те же переменные — `CT2_SRC`, `SPM_SRC`,
-`CT2_BUILD`, `SPM_BUILD`, — так что дерево с другой раскладкой правок не
-требует. Точный каталог сборки и флаги cmake каждый скрипт называет в своей
-шапке; она и есть источник правды, потому что скрипт проверяет именно их.
+Для устройства iOS и симулятора соберите отдельные архивы даже на arm64.
+Файл `ios/Flutter/TranslateLink.xcconfig` создаётся скриптом и выбирает
+архив для соответствующего SDK, если он есть. Пересоберите приложение
+и проверьте экспорт символов для каждой готовой сборки.
 
-Собранная обёртка попадает туда, куда упаковка этой платформы уже смотрит, и
-руками ничего раскладывать не нужно: `linux/CMakeLists.txt` кладёт
-`native/translate/linux/libveil_translate.so` в `lib/` бандла, Windows-цель
-`builder.py` копирует `veil_translate.dll` рядом с runner, андроидный скрипт
-пишет прямо в `jniLibs` APK, а `scripts/bundle-macos-dylibs.sh` копирует dylib
-в `Contents/Frameworks`. Каждая из этих выкладок обёрнута в проверку «если файл
-есть», поэтому платформа без собранной обёртки даёт рабочее приложение без
-перевода, а не сломанную сборку.
+```bash
+scripts/check-ios-translate-link.sh --simulator
+scripts/check-ios-translate-link.sh --device
+```
 
-Линковка под iOS сделана и работает: скрипт пишет
-`ios/Flutter/TranslateLink.xcconfig`, а конфигурации Runner подключают его
-формой `#include?`, которую Xcode молча пропускает при отсутствии файла.
-Подробности — в английском разделе выше.
-
-Модели **не** входят в сборку, и ни одна пока не опубликована. Пара
-конвертируется скриптом `native/translate/convert-model.sh <from> <to>` (нужно
-питон-окружение с `ctranslate2`, `transformers` и `torch`; около 870 МБ колёс,
-только на хосте). Он печатает запись каталога — настоящие размеры и SHA-256,
-прочитанные из только что записанных файлов. Сконвертированную пару человек
-ставит из настроек или получает в переписке файлом `.veiltranslate`.
+Модели поставляются отдельно. Запустите
+`native/translate/convert-model.sh <from> <to>` в окружении Python с
+`ctranslate2`, `transformers` и `torch`. Скрипт выводит размеры и
+контрольные суммы SHA-256. Установите преобразованную языковую пару
+через настройки или получите файл `.veiltranslate` в чате.
 
 ### Проверка
 
 Быстрые Flutter-проверки:
 
 ```sh
+(cd browser && flutter pub get --enforce-lockfile)
 flutter analyze
+# macOS: export TMPDIR=/private/tmp/
 flutter test
 ```
 
@@ -1653,9 +1538,10 @@ flutter test
 запускается так:
 
 ```sh
+export TMPDIR=/private/tmp/
 scripts/build-native.sh
-VEIL_FFI_DYLIB="$PWD/third_party/veil/target/debug/libveilclient_ffi.dylib" \
-XVEIL_HV_DYLIB="$PWD/third_party/hidden-volume/target/debug/libhidden_volume_ffi.dylib" \
+VEIL_FFI_DYLIB="${CARGO_TARGET_DIR:-$PWD/third_party/veil/target}/debug/libveilclient_ffi.dylib" \
+XVEIL_HV_DYLIB="${CARGO_TARGET_DIR:-$PWD/third_party/hidden-volume/target}/debug/libhidden_volume_ffi.dylib" \
 flutter test
 ```
 
@@ -1667,8 +1553,9 @@ cargo test --manifest-path third_party/veil/Cargo.toml \
 cargo test --manifest-path third_party/hidden-volume/Cargo.toml --workspace
 ```
 
-Если приложение macOS, запущенное через Finder, открыло fake-хранилище,
-повторите `scripts/bundle-macos-dylibs.sh` с соответствующим профилем. При iOS
-linker error с неверной архитектурой пересоберите device- или simulator-slice.
+Если macOS не загружает нативные библиотеки, проверьте установленное приложение
+командой `python3 scripts/check_macos_native_load.py /path/to/xveil.app`.
+Пересоберите его с нужным профилем. При ошибке архитектуры в iOS пересоберите
+библиотеку для устройства или симулятора.
 Если Android не находит linker или target, проверьте `ANDROID_NDK_HOME`,
 `cargo-ndk` и наличие всех четырёх Rust target.

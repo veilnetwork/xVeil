@@ -68,7 +68,7 @@ Keep it stable across updates. It is separate from network access keys.
 
 Use a verified Linux Veil CLI build with the publication-time subcommands.
 Keep the network daemon and its keys separate. As root, from the checkout
-with the service template, set `CLI` to the verified executable path,
+with the [service template](../scripts/systemd/veil-publication-time.service), set `CLI` to the verified executable path,
 `SCOPE` to the shared hex value and `LISTEN` to this host's literal bind
 address and unused TCP port above 1024. Run the following on first install.
 
@@ -103,7 +103,7 @@ of three objects. Each has a public `address` (IPv4:port or [IPv6]:port)
 and its 64-digit hex `public_key`. Use reachable endpoints instead of
 wildcard bind addresses. Never put signing keys in the build environment.
 
-From a Linux host outside the deployment, run the following with the
+From a Linux host outside the deployment, run [the probe](../scripts/check_publication_time.py) with the
 same verified CLI and public configuration intended for the release.
 
 ```sh

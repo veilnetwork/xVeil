@@ -1,12 +1,12 @@
 # Свой узел Veil: от установки до проверки
 
 Это руководство для владельца Linux-сервера (Debian/Ubuntu с systemd).
-Для настройки с телефона без SSH разрабатывается
+Для настройки с телефона без SSH доступно
 [подключение через дополнительный QR-помощник](NODE-CONNECT-QR-RU.md).
 Для HTTPS/WebSocket-входа через nginx, без Docker, используйте
 [отдельную пошаговую инструкцию Debian + nginx](NODE-DEBIAN-NGINX-RU.md).
 Команды управления сверены с текущим `veil-cli` в репозитории. Для macOS и
-Windows также есть [общая инструкция установки CLI](../third_party/veil/docs/ru/install.md).
+Windows также есть [общая инструкция установки CLI](https://github.com/veilnetwork/veil/blob/main/docs/ru/install.md).
 Отдельный маршрут для Windows приведён в конце этого документа.
 Команды с `203.0.113.10` — пример: замените адрес своим публичным IP или DNS-именем.
 
@@ -27,7 +27,7 @@ Windows также есть [общая инструкция установки 
 
 ## 2. Подготовка
 
-Нужен сервер с доступным входящим портом, SSH и возможностью запускать службу.
+Для ручной настройки нужен сервер с доступным входящим портом, SSH или консолью и возможностью запускать службу.
 Если сервер за NAT, настройте проброс порта; DNS-запись сама по себе NAT не обходит.
 Для примера ниже нужны входящие TCP/9000 и UDP/8443 в firewall сервера **и**
 в правилах облачного провайдера. SSH оставьте доступным.
@@ -35,7 +35,7 @@ Windows также есть [общая инструкция установки 
 QUIC/UDP помогает избежать блокировки всего потока потерянным TCP-пакетом,
 но может блокироваться провайдером. TCP оставляем запасным путём. Эти два
 публичных транспорта не маскируют факт использования собственного протокола.
-Если нужна маскировка, настройте obfs4 по [справочнику транспортов](../third_party/veil/docs/en/config-reference.md)
+Если нужна маскировка, настройте obfs4 по [справочнику транспортов](https://github.com/veilnetwork/veil/blob/main/docs/ru/config-reference.md)
 и распространите соответствующее приглашение; не считайте обычный TCP обфускацией.
 
 ## 3. Установить бинарник
@@ -44,11 +44,12 @@ QUIC/UDP помогает избежать блокировки всего по�
 его и запустите. Он скачивает релиз и проверяет контрольные суммы:
 
 ```sh
+workdir=$(mktemp -d) || exit 1
 curl --proto '=https' --tlsv1.2 -sSfL \
   https://raw.githubusercontent.com/veilnetwork/veil/main/scripts/install.sh \
-  -o /tmp/veil-install.sh
-less /tmp/veil-install.sh
-sudo sh /tmp/veil-install.sh --prefix /usr/local --no-modify-path --yes
+  -o "$workdir/veil-install.sh"
+less "$workdir/veil-install.sh"
+sudo sh "$workdir/veil-install.sh" --prefix /usr/local --no-modify-path --no-quickstart --yes
 /usr/local/bin/veil-cli --version
 ```
 
@@ -153,7 +154,7 @@ sudo -u veil /usr/local/bin/veil-cli -c /var/lib/veil/node.toml node listens
 
 В пользовательском конфиге пути сохранения состояния должны быть внутри
 `/var/lib/veil`, иначе ограничения службы запретят запись. Справочник persistence
-и настройка подписи конфига: [Operations](../third_party/veil/docs/ru/OPERATIONS.md).
+и настройка подписи конфига: [Operations](https://github.com/veilnetwork/veil/blob/main/docs/ru/OPERATIONS.md).
 Служба должна запускаться от того же пользователя, что владеет данными.
 
 ## 7. Подключить xVeil и другие узлы
@@ -164,10 +165,10 @@ sudo -u veil /usr/local/bin/veil-cli -c /var/lib/veil/node.toml node listens
 sudo -u veil /usr/local/bin/veil-cli -c /var/lib/veil/node.toml bootstrap invite --qr
 ```
 
-Приглашение использует **первый** listener; проверьте адрес через
+Приглашение использует адрес `advertise` **первого** входа, а при его отсутствии — адрес прослушивания. Проверьте адрес через
 `bootstrap decode --uri 'veil:bootstrap?...'` перед отправкой. Оно должно содержать
 доступный внешний адрес, а не `0.0.0.0` или loopback. В xVeil откройте
-«Сеть» и добавьте точку входа через приглашение/QR. Для второго CLI-узла:
+«Сеть» и добавьте точку входа через приглашение/QR. Это публичное приглашение отличается от секретного QR для управления сервером. Для второго CLI-узла:
 
 ```sh
 veil-cli -c /path/to/second-node.toml bootstrap join --uri 'veil:bootstrap?...'
@@ -184,7 +185,7 @@ veil-cli -c /path/to/second-node.toml node reload
 отдельно отключите посторонние источники bootstrap/объявления в конфиге.
 `global.bootstrap=false` выключает собственную публикацию, но не всю внешнюю
 разведку. Один этот флаг не обеспечивает изоляцию. Полный перечень источников
-и политик смотрите в [справочнике](../third_party/veil/docs/en/config-reference.md).
+и политик смотрите в [справочнике](https://github.com/veilnetwork/veil/blob/main/docs/ru/config-reference.md).
 
 ## 8. Проверить полезную работу
 

@@ -12,9 +12,16 @@ access to the files. Upgrading preserves existing hidden containers.
 
 | Mode | Listed in the catalog | Local content encrypted |
 | --- | --- | --- |
-| Encrypted (default) | Yes | Yes |
-| Hidden | No | Yes |
-| Unencrypted | Yes | No |
+| Encrypted storage (default) | Yes | Yes |
+| Hidden space | No | Yes |
+| Unencrypted storage | Yes | No |
+
+This setting controls local storage only. Network encryption applies in all
+three modes. To open hidden storage, choose **Hidden space** at sign-in and
+enter its password. Files you export can remain visible outside the space.
+
+If you link identities to an unencrypted master, it stores all their keys
+in plaintext. Check the master’s protection before linking an identity.
 
 Keep a separate backup of your data. A recovery certificate restores your
 identity address. See [Security notes](SECURITY-NOTES.md) for what can

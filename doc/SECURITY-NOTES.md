@@ -16,7 +16,7 @@ Nostr relays see your IP address. The selected node receives your device ID.
 
 ## Local storage and deniability
 
-New identities default to **encrypted** storage. The choice affects what
+In the installed app, new identities default to **encrypted** storage. The choice affects what
 someone with access to the device can learn. Network encryption applies in
 all three [storage modes](STORAGE-MODES.md).
 
@@ -26,10 +26,11 @@ all three [storage modes](STORAGE-MODES.md).
 | Hidden | A password opens one space. There is no public catalog entry for that space. |
 | Unencrypted | Anyone who can read the store can read its messages, files and identity keys. |
 
+An unencrypted master stores the keys of every linked identity in plaintext.
+
 Hidden storage cannot conceal evidence you leave elsewhere, such as a
-download, clipboard entry, screenshot or exported archive. Keep the error
-for an unknown hidden space indistinguishable from a wrong password. Never
-add a reference to a hidden space to the public catalog.
+download, clipboard entry, screenshot or exported archive. The sign-in error does
+not distinguish an unknown hidden space from an incorrect password.
 
 The embedded node reads its real configuration from the unlocked store.
 It starts with a throwaway identity in deferred mode and applies the real
@@ -55,7 +56,7 @@ address even when the private material is protected.
 | Protection | What to keep |
 | --- | --- |
 | Separate random code (recommended) | Store the code separately from the certificate. |
-| Your own password | Use a long, unique password of at least 12 characters. Argon2id increases the cost of each offline guess. Weak passwords can still be guessed. |
+| Your own password | Use a long, unique password of at least 12 characters and at most 256 UTF-8 bytes. Argon2id increases the cost of each offline guess. Weak passwords can still be guessed. |
 | File only | Anyone with a copy can take control of the identity. Secure the file and every archive that includes it. |
 
 **Reissuing a certificate does not revoke earlier copies.** Anyone with an
@@ -122,7 +123,10 @@ See [certificate validity and replica leases](PUBLICATION-TIME-OPERATIONS.md).
 ## File transfer
 
 Check the [download policy](../lib/domain/file_download_policy.dart) for
-each identity. The default asks where to store large files. An encrypted
+each identity. By default, automatic downloads are limited to 2 MiB.
+Files with extensions on the exclusion list always need your approval.
+For large files, the default is to ask you to choose encrypted or
+unencrypted storage. An encrypted
 download can still reveal that a file exists. An unencrypted download or
 a copy exported to another app can expose its contents.
 

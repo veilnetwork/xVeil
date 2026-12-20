@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>xVeil · Decentralized messenger</title>
+<meta name="description" content="Chat, call and share files over the Veil network. Download xVeil for Android, Windows and Linux.">
+<link rel="alternate" hreflang="ru" href="index.html">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="./index.en.html"><img src="icon.png" alt="" width="42" height="42">xVeil</a>
+  <nav aria-label="Resources">
+    <a href="./install.en.html">Install</a>
+    <a href="./docs.en.html">Documentation</a>
+    <a href="https://github.com/veilnetwork/xVeil">GitHub ↗</a>
+  </nav>
+  <nav class="languages" aria-label="Language"><a lang="ru" hreflang="ru" href="index.html">RU</a><a lang="en" hreflang="en" href="index.en.html" aria-current="true">EN</a></nav>
+</header>
+<main>
+  <section>
+    <p class="label">Decentralized messenger</p>
+    <h1>Connect over<br><em>Veil.</em></h1>
+    <p class="lead">Exchange invitations to start a conversation. Message friends, make video calls and share files directly or through relays.</p>
+    <div class="actions">
+      <a class="download" href="./app/">Open in browser <span aria-hidden="true">→</span></a>
+      <a class="download secondary" href="./install.en.html">Download xVeil <span aria-hidden="true">↓</span></a>
+    </div>
+    <p class="preview">Use a test identity in the browser preview. Keep your main profile and recovery certificate out of the preview.</p>
+    <p class="platforms">Android · Windows · Linux</p>
+    <p class="apple">macOS and iOS · <a href="./building.en.html#english">Build from source</a></p>
+  </section>
+  <figure>
+    <div class="orbit"><img id="screen" src="screenshots/conversation.png" width="780" height="1520" alt="Conversation with Maya"></div>
+    <figcaption hidden>
+      <button data-shot="chats" data-alt="Chat list" aria-pressed="false">Chats</button>
+      <button data-shot="conversation" data-alt="Conversation with Maya" aria-pressed="true">Chat</button>
+      <button data-shot="cloud" data-alt="Personal cloud folders and files" aria-pressed="false">Cloud</button>
+    </figcaption>
+  </figure>
+</main>
+<footer><span>xVeil</span><a href="./security.en.html">Security</a></footer>
+<script src="./language.js"></script>
+<script>
+const controls = document.querySelector('figcaption');
+const screenImage = document.querySelector('#screen');
+controls.hidden = false;
+for (const button of controls.children) {
+  button.onclick = () => {
+    screenImage.src = 'screenshots/' + button.dataset.shot + '.png';
+    screenImage.alt = button.dataset.alt;
+    for (const other of controls.children) other.setAttribute('aria-pressed', String(other === button));
+  };
+}
+</script>
+</body>
+</html>

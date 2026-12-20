@@ -6,7 +6,8 @@ on:
     paths:
       - 'docs/**'
       - 'doc/*.md'
-      - 'browser/README.md'
+      - 'browser/README*.md'
+      - 'browser/BUILDING*.md'
       - 'BUILDING.md'
       - 'INSTALL.md'
       - 'scripts/build-docs.py'
