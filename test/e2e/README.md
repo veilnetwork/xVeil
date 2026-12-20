@@ -126,12 +126,32 @@ token. DNS lookups fail the test during the warm and restarted lookups.
 ### Direct IPv6 transport for Yggdrasil
 
 Set `VEIL_FFI_DYLIB` to an embedded Veil library matching the Dart bindings.
-Run `flutter test --no-pub test/yggdrasil_listener_native_test.dart`. The test
-starts two nodes without seeds or meeting points, binds the extra trusted TCP
-listeners to IPv6 loopback in place of system Yggdrasil addresses and checks
-bidirectional datagrams and sender IDs. Both nodes also have QUIC listeners.
-The test skips without the library. It does not exercise a live Yggdrasil
-interface, chat delivery receipts or outbox retries.
+Set `HIDDEN_VOLUME_FFI_DYLIB` and `XVEIL_HV_DYLIB` to the same storage
+library. On macOS use `TMPDIR=/private/tmp/`. The standalone Flutter test
+skips when the required libraries are absent. Run from the repository root.
+
+```sh
+export TMPDIR=/private/tmp/
+flutter test --no-pub test/yggdrasil_listener_native_test.dart
+docker build -t xveil-ygg-stand:local tool/yggdrasil
+python3 tool/yggdrasil_stand.py -r expanded
+```
+
+The first run uses IPv6 loopback. The Python runner repeats the test through
+two Yggdrasil nodes on an internal Docker network. Each container needs
+`NET_ADMIN` and `/dev/net/tun`. No ports are published. Local TCP adapters
+connect the macOS runners to the container sockets. The runner checks traffic
+in both directions on both ygg0 interfaces after the initial ping and removes
+the containers and network on exit.
+
+The test preloads a contact route in a temporary encrypted profile, stops
+the recipient, queues a text and restarts both embedded nodes without seeds
+or meeting points. The sender must redial the stored route automatically.
+Both directions require a delivery receipt and a single notification per
+message. After reconciliation and another storage reopen, both histories must
+contain exactly the same two IDs and retain outgoing delivery status.
+This covers isolated Yggdrasil traffic. Host interface detection, real VPN
+coexistence and the initial exchange of contact addresses need separate checks.
 
 Run `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
 for interface selection, consent, endpoint exchange and restart with a simulated
@@ -142,13 +162,26 @@ contact address is eligible for restore for seven days after local recording.
 ### Прямой транспорт IPv6 для Yggdrasil
 
 Укажите в `VEIL_FFI_DYLIB` библиотеку встроенного узла Veil, соответствующую
-Dart-привязкам. Запустите `flutter test --no-pub test/yggdrasil_listener_native_test.dart`.
-Два узла стартуют без начальных серверов и точек встречи. Вместо адресов
-Yggdrasil используются локальные адреса IPv6. Помимо QUIC каждый узел
-открывает TCP-порт в режиме trusted. Тест проверяет обмен датаграммами
-в обе стороны и идентификаторы отправителей. Без библиотеки тест пропускается.
-Для проверки реальной сети Yggdrasil, подтверждений в чате и повторной
-отправки из очереди нужен отдельный стенд.
+Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` задайте путь
+к одной и той же библиотеке хранилища. Выполните команды выше из корня
+репозитория. Без библиотек отдельный тест Flutter пропускается.
+
+Первый запуск использует локальный IPv6. Затем Python запускает тот же
+тест через два узла Yggdrasil во внутренней сети Docker. Контейнерам нужны
+`NET_ADMIN` и `/dev/net/tun`. Порты наружу не публикуются. Локальные
+переходники TCP соединяют процессы macOS с сокетами контейнеров. После
+начального ping стенд проверяет встречный трафик на обоих интерфейсах ygg0.
+При выходе он удаляет контейнеры и сеть.
+
+Тест заранее записывает адрес контакта во временный зашифрованный профиль,
+останавливает получателя, ставит текст в очередь и перезапускает оба узла
+без начальных серверов и точек встречи. Отправитель должен автоматически
+подключиться по сохранённому адресу. Для сообщения и ответа проверяются
+подтверждение доставки и однократное уведомление. После синхронизации и
+повторного открытия хранилищ обе истории должны содержать ровно два тех же
+идентификатора и сохранить статус доставки исходящих. Отдельной проверки
+требуют обнаружение интерфейса на устройстве, работа с VPN и первый обмен
+адресами контактов.
 
 Команда `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
 проверяет выбор интерфейса, разрешения, обмен адресами и перезапуск с имитацией
