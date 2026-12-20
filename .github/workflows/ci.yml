@@ -107,6 +107,12 @@ jobs:
           # `[master, main]` and `[main, master]` gave different verdicts.
           ./scripts/check-workflow-branches.sh --self-test
           ./scripts/check-workflow-branches.sh
+      - name: Render documentation and check section links
+        run: |
+          python3 -m venv "$RUNNER_TEMP/guide"
+          source "$RUNNER_TEMP/guide/bin/activate"
+          python -m pip install --require-hashes -r scripts/docs-requirements.txt
+          python scripts/build-docs.py "$RUNNER_TEMP/site"
 
   pins:
     name: every tool CI installs is pinned

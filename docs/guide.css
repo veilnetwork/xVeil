@@ -1,0 +1,38 @@
+main { display: grid; grid-template-columns: minmax(200px, 24%) minmax(0, 1fr); align-items: start; gap: 6%; min-height: auto }
+aside { position: sticky; top: 24px; max-height: calc(100svh - 48px); overflow: auto; font-size: 15px; color: #b6ccc6 }
+aside a, summary { display: block; padding: 6px 0; text-decoration: none }
+details { border-block: 1px solid #344843; margin: 14px 0; padding-block: 10px }
+summary { display: list-item; cursor: pointer; color: #effbf7 }
+.h3 { padding-left: 14px; font-size: 14px }
+article section { max-width: none }
+article { max-width: 80ch; min-width: 0; font-size: 17px; line-height: 1.65; color: #c9dcd7; overflow-wrap: anywhere }
+h1, h2, h3, h4, strong { color: #f0faf7; line-height: 1.24; scroll-margin-top: 20px }
+h1 { margin-top: 0; font-size: clamp(32px, 4vw, 52px) }
+h2 { margin: 1.6em 0 .6em; font-size: 1.5em }
+h3 { margin: 1.5em 0 .5em }
+li + li { margin-top: .5em }
+article a, aside a:hover, li::marker { color: var(--mint) }
+article a:hover { color: white }
+hr { border: 0; border-top: 1px solid #344843; margin: 3em 0 }
+code { font-size: .9em; background: #152b26; border-radius: 4px; padding: .12em .25em }
+pre { padding: 1em; background: #102421; border-radius: 12px; overflow: auto }
+pre code { background: transparent; padding: 0 }
+table { display: block; overflow: auto; border-collapse: collapse; font-size: .92em }
+th, td { padding: .75em; border-bottom: 1px solid #344843; text-align: left; vertical-align: top }
+th { background: #102421; color: #effbf7 }
+@media (max-width: 800px) {
+  main { display: flex; padding: 24px 0; gap: 22px }
+  aside { order: 2; position: static; width: 100%; max-height: none }
+
+  article { font-size: 16px; width: 100% }
+  th, td { padding: .45em }
+  ul, ol { padding-left: 1.25em }
+}
+@media (max-width: 580px) {
+  article.install table, article.install tbody, article.install td { display: block }
+  article.install thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden }
+  article.install tr { display: block; padding: 12px 0; border-top: 1px solid #344843 }
+  article.install td { border: 0; padding: 3px 0 }
+  article.install td:first-child { font-weight: 650; color: #effbf7 }
+  article.install td a { display: inline-block; padding: 8px 0 }
+}

@@ -1,97 +1,84 @@
 # xVeil architecture
 
-xVeil is a cross-platform (Android · iOS · Windows · Linux · macOS) Flutter client
-for the [veil](https://github.com/veilnetwork/veil) overlay network. It is
-**messenger-first**: a Telegram-grade chat experience whose primary differentiator
-is decentralization and deniability. Proxy/VPN routing and node management are
-secondary surfaces. Cloud file storage is shipped, not planned — its own screens,
-folder sync, a trash with undo, and per-folder ACLs.
+xVeil is a Flutter messenger for Android, iOS, Windows, Linux and macOS.
+The [Veil](https://github.com/veilnetwork/veil) overlay carries messages,
+calls and file transfers. The client also provides communities, shared
+documents, folder sync, media libraries and tools for managing nodes.
+See [Security notes](SECURITY-NOTES.md) for the threat model.
 
-It is built for people in censored / authoritarian environments. The two design
-rules that follow from that — minimal user actions, and no central source of data —
-shape every decision below.
+## Browser preview
+
+The [Web preview](../browser/README.md) runs a separate Flutter entry point
+in the browser. It discovers public nodes via Nostr, opens a secure WebSocket
+and uses the WebAssembly protocol module. The native adapters and storage
+modes below apply to the installed application.
 
 ## Ports & adapters
 
-Every external dependency sits behind a **port** (a Dart `abstract interface`) with
-**both a real adapter and an in-memory fake**. The fakes let the whole app build/run/test
-without the native Rust stack; selecting real vs fake is a provider choice in
-`lib/state/providers.dart` (+ `main()` bootstrap). All three real adapters are
-implemented and verified end-to-end.
+Dart interfaces separate storage, node lifecycle and transport from the UI.
+[`main.dart`](../lib/main.dart) configures the native adapters at startup.
+Tests can override providers with in-memory implementations.
 
-| Port | File | Real adapter | Fake (dev/tests) |
-|------|------|--------------|------------------|
-| `Storage` | `lib/data/storage/` | `HiddenVolumeStorage` over `hidden_volume` (deniable container; `HvKvLogStore`) | `HiddenVolumeStorage` over `FakeKvLogStore` |
-| `NodeController` | `lib/data/node/` | `EmbeddedNodeController` (node in-process via FFI) **or** `SubprocessNodeController` (`veil-cli node run`) | `FakeNodeController` |
-| `VeilTransport` | `lib/data/transport/` | `VeilFlutterTransport` (`veil_flutter` `VeilClient`/`AppHandle`, `xveil/inbox` endpoint) | `LoopbackTransport` (echoes) |
-
-`RealVeilStack` (`lib/data/veil_stack.dart`) composes the real node + transport + this
-device's bootstrap invite; `main()` activates it when `XVEIL_VEIL_CLI`/`XVEIL_VEIL_CONFIG`
-are set (`XVEIL_NODE_MODE=embedded` picks the in-process node), else the app stays on fakes.
-
-```
-UI (features/*)  ──►  Riverpod state (state/*)  ──►  Ports (data/*)  ──►  fake | native
-                         AppController                Storage
-                         MessagingService             NodeController
-                                                      VeilTransport
-```
+| Port | Runtime implementation | Test implementation |
+|---|---|---|
+| [`Storage`](../lib/data/storage/) | `ProfileStorageRouter` selects the storage backend for the active identity | `HiddenVolumeStorage` with `FakeKvLogStore` |
+| [`NodeController`](../lib/data/node/) | Embedded or desktop subprocess controller for config-file startup | `FakeNodeController` |
+| [`VeilTransport`](../lib/data/transport/) | `VeilFlutterTransport` connects to the local Veil node | `LoopbackTransport` |
 
 ## Key decisions
 
-1. **Node runtime — embedded or subprocess (both done).** The veil client FFI only
-   *connects* to a running node. xVeil starts one two ways behind `NodeController`:
-   `SubprocessNodeController` spawns `veil-cli node run` (desktop/Android); the
-   **embedded** path runs the node IN-PROCESS via a new `veil_node_start/stop` FFI
-   (`node-embedded` feature in `veilclient-ffi`) — required for iOS and sandboxed
-   desktop (no subprocess), and verified end-to-end. The embedded build drops RocksDB
-   (in-memory DHT) so mobile stays slim.
-2. **Storage — hidden-volume.** Default is a deniable hidden space; plain storage is an
-   explicit, warned opt-in. A **master vault** (`MasterVault`) that unlocks several
-   child spaces with one password is an app-layer construct (the library does 1
-   password → 1 space). `loadConversations` derives from a contacts index + the message
-   log (hidden-volume has no KV key enumeration).
-3. **Consent gate.** Strangers can't message unsolicited: a typed `WireEnvelope`
-   carries request/accept/message; a relationship is `pending → accepted` before free
-   messaging (`MessagingService`; `ContactStatus`). Messages from non-accepted/blocked
-   peers are dropped.
-4. **Fakes-first.** The fakes keep the whole app build/run/test-able without the native
-   stack; the real stack is verified by env-gated tests under `test/native/`.
+1. **Node startup.** In a normal online launch, the client unlocks the
+   identity and starts the embedded node through
+   [`RealVeilStack.startDeniable`](../lib/data/veil_stack.dart). Android and
+   iOS always use the in-process path for online operation. Desktop developers
+   can opt into a separate config-file path that starts `veil-cli` or embeds
+   the node at launch. See [running two clients](REAL-MODE.md). Explicit
+   offline startup uses `FailClosedTransport`.
+2. **Storage.** New identities default to encrypted storage. The other
+   choices are hidden storage and explicitly unencrypted storage.
+   Existing hidden containers retain their backend. A profile holds storage
+   and preferences. A master vault can unlock multiple identities within a
+   profile. See [storage modes](STORAGE-MODES.md).
+3. **Contact consent.** The recipient accepts an incoming request before
+   ordinary chat begins. Only requests and acceptances qualify for the
+   [offline mailbox](../lib/state/messaging_mailbox_delivery.dart).
+   Chat messages, file transfers and calls use other delivery paths.
 
 ## State & navigation
 
-- **Riverpod** for DI and state. `AppController` exposes an `AppPhase`
-  (`bootstrapping → onboarding | locked → ready`).
-- **go_router** gates navigation on `AppPhase` via a redirect bridged from Riverpod.
-- **MessagingService** is the single seam where `VeilTransport` meets `Storage`:
-  inbound payloads are persisted then surfaced; `sendText` persists then transmits.
+- [`AppController`](../lib/state/app_controller.dart) exposes `AppPhase`
+  through Riverpod. Depending on the profile, startup may include onboarding,
+  unlocking, identity selection and node preparation before `ready`.
+  Damaged identities and interrupted setup or erasure have separate states.
+- [Routing](../lib/routing/) uses `go_router` redirects to gate screens on
+  the current phase. Reaching the chat UI does not imply network connectivity.
+- [`MessagingService`](../lib/state/messaging_core.dart) coordinates
+  message persistence and transport. An outgoing message can be stored
+  locally while it still awaits delivery.
+
+## Feature entry points
+
+| Area | Source |
+|---|---|
+| Contacts and devices | [Nickname claims](../lib/state/nickname_controller.dart), [device pairing](../lib/domain/device_pairing.dart) and [sync](../lib/domain/device_sync.dart) |
+| Files and cloud | [Chat attachments](../lib/state/messaging_file_transfer.dart), [cloud storage](../lib/state/cloud_service.dart) and [capability links](../lib/state/cloud_capability_service.dart) |
+| Audio and video | [Direct calls](../lib/state/call_service.dart), [group calls](../lib/state/group_call_service.dart) and [media libraries](../lib/state/media_library_repository.dart) |
+| Communities | [Spaces and channels](../lib/features/spaces/) |
+| Network | [Node controls](../lib/features/network/) and [VPN integration](../lib/data/vpn/) |
 
 ## Status
 
-**Done & verified:** native storage (deniable container on desktop); node lifecycle
-(subprocess **and** embedded in-process FFI); pure-Dart BLAKE3 → `app_id`/`node_id`;
-real transport (`send`/`messages`); **two-node real chat**; bootstrap-invite contact
-exchange (QR + paste); `RealVeilStack` composition; consent gate (request/accept);
-`MasterVault`; recovery-phrase input; app icons; lock-screen "start over" recovery.
-Test harness: ~5,700 tests in 566 files. Live cases in `test/native/` and
-`test/e2e/` skip under a plain `flutter test` when their native libraries are
-missing; the multi-device harness also needs a `veil-cli` from the same build.
-`.github/workflows/nightly.yml` builds these artifacts and schedules the
-locally runnable live cases, while the push CI covers the regular Dart suite.
+The [native tests](../test/native/) and [multi-device harness](../test/e2e/README.md)
+include live checks that require explicit environment settings and matching
+native artifacts. A plain `flutter test` can skip those cases. See the
+[nightly workflow](../.github/workflows/nightly.yml) for CI coverage.
 
-**Shipped since this section was written** — each was roadmap here, each is wired into
-the app rather than merely present as a file:
+## Historical test and implementation log
 
-- Veil FFI follow-ups: `veil_config_init` and `apply_config` (deferred mode) are bound
-  and called from `RealVeilStack`; iOS dylib bundling is `scripts/build-mobile.sh ios`, TCP-loopback IPC is in `embedded_node.dart`.
-- Identity restore/import, via `veil_config_init_from_phrase`.
-- Username claiming — rarity-proportional PoW through `veil_flutter`
-  (`claimNickname`/`resolveNickname`), UI in `features/settings/nickname_screen.dart`.
-- Multi-device pairing (`device_link_invite`), mailbox offline delivery
-  (`mailbox_service` + `mailbox_orchestrator`).
-- File / image / video transfer (`messaging_file_transfer`).
-- Audio / video calls (`call_service`, `group_call_service`). New video starts at 45 kbit/s at 1.2 fps on direct calls (8 kbit/s at 0.3 fps on anonymous/group calls) with the low-rate native API; older libraries retain 45/30 kbit/s at 1 fps, then grows one rung per 12 healthy audio samples with known RTT. Missing, expired or stalled audio feedback cannot increase video. Rebuilding the same unicast call/profile retains its video budget and hysteresis; the new native encoder starts at that budget. Desired microphone state belongs to the call, survives media-engine recreation and asynchronous opening, and is cleared on final hangup. Reusing an older call snapshot cannot undo a mute chosen during the call; cancelled or replaced opening remains muted.
-- Built-in S3-style object storage across identities (`cloud_*`).
-- Proxy/VPN (oproxy/ogate), SSH node provisioning.
+The entries below describe individual builds and experiments. Their numerical
+thresholds, unresolved issues and test results apply to the runs described.
+For current call behavior, see [`CallService`](../lib/state/call_service.dart)
+and [`GroupCallService`](../lib/state/group_call_service.dart).
 
 Loaded-call check (Android debug 2150, 2026-10-04): both cellular/Wi-Fi phone
 video calls remained active for at least 85 seconds. One concurrent 8 MiB file

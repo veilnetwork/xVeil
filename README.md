@@ -11,6 +11,9 @@ start a conversation, share files or make a call.
 Release packages are available for **Android, Windows and Linux**.
 For **macOS and iOS**, follow the [Apple build instructions](BUILDING.md).
 
+[Documentation / Документация](doc/README.md) · [На сайте](https://veilnetwork.github.io/xVeil/docs.html) ·
+[Web preview for test identities](browser/README.md) · [Обновление сайта](doc/WEBSITE.md)
+
 ## Screenshots
 
 | Chats | Conversation | Personal cloud |

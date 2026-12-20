@@ -165,17 +165,15 @@ and nothing else, and the release job builds the Linux bundle without it. Linux
 plays video attachments through the native `veil_media` path instead. If you
 have it installed, nothing here uses it.
 
-Flutter has no official linux-arm64 tarball; on an ARM machine clone the SDK
-instead (`git clone -b stable https://github.com/flutter/flutter.git`) — the
-tool then fetches an arm64 Dart SDK and works. Note that a linux-arm64 host
-runs into a harder problem later: the prebuilt call engine is published for
-linux-**x64** only, and the Linux build refuses to configure without it. See
-[Call media engine](#call-media-engine-webrtc).
+On Linux ARM64, clone the Flutter SDK with
+`git clone -b stable https://github.com/flutter/flutter.git` and add its
+`bin` directory to PATH. Run `python3 fetch-deps.py linux` in the xVeil
+checkout to fetch the ARM64 media engine.
 
 **Then, for every host:**
 
 ```sh
-git clone --recurse-submodules https://github.com/veilnetwork/xVeil.git
+git -c url."https://github.com/".insteadOf=git@github.com: clone --recurse-submodules https://github.com/veilnetwork/xVeil.git
 cd xVeil
 ./prepare.py            # or: ./prepare.py android|ios|linux|windows|macos
 flutter doctor -v       # should report no blocking issues for your target
@@ -199,7 +197,7 @@ Common requirements:
 - Git with submodule support;
 - Flutter stable. Flutter 3.44.0 with Dart 3.12.0 is the currently verified
   toolchain; `pubspec.yaml` requires Dart 3.12 or newer;
-- Rust stable. Rust 1.97.0 is the currently verified toolchain;
+- Rust stable. respect the rust-toolchain.toml pins in the native dependencies;
 - the platform toolchain reported by `flutter doctor -v`.
 
 Additional platform requirements:
@@ -229,17 +227,13 @@ commits stored by the parent repository.
 
 ### Production network material
 
-Production seed addresses are compiled into release builds, but the deployment
-obfs4 pre-shared key is intentionally not stored in Git. Before producing a
-distributable build, place the deployment key at:
+Release builds default to the production network. Debug builds default to
+the testnet. Set `XVEIL_NETWORK=prod` or `XVEIL_NETWORK=testnet` when invoking
+the builder to select a network explicitly.
 
-```text
-assets/prod/obfs4_psk.b64
-```
-
-Keep this file private and never commit it. A build without it can compile, but
-the embedded node cannot bootstrap through production obfs4 seeds and may fall
-back to a non-live development posture.
+For production obfs4 seeds, place the deployment key in
+`assets/prod/obfs4_psk.b64` before building. Keep it out of Git.
+The Android builder checks for the key in every production release APK.
 
 ### Native dependencies: what is not in the checkout
 
@@ -248,7 +242,7 @@ a fresh clone has none of them, and each arrives by a different route:
 
 | Piece | What it is for | How it arrives | Absent, you lose |
 |---|---|---|---|
-| `libveil_media` | WebRTC call engine | prebuilt, downloaded from a pinned CI run | calls, voice messages, video notes, in-chat video and speech-to-text |
+| `libveil_media` | WebRTC call engine | pinned engine release for Android, Linux and Windows | calls, voice messages, video notes, in-chat video and speech-to-text |
 | whisper.cpp | on-device speech-to-text | upstream checkout at a pinned commit, built by a wrapper script | the Transcribe affordance |
 | CTranslate2 + SentencePiece | on-device translation | two out-of-repo checkouts, built static with specific cmake flags | the translation affordance |
 
@@ -297,14 +291,8 @@ anything in it, not whether any profile matches this app. A machine holding
 unrelated profiles from some other project will take the signed path and fail
 at signing; force the ad-hoc script by hand if that happens.
 
-**What you get, and what you can do with it.** A local build is fine to run on
-the machine that made it. It is not something to hand out: without a Developer
-ID it cannot be notarised, so on any other Mac Gatekeeper refuses it until the
-recipient runs `xattr -dr com.apple.quarantine /Applications/xveil.app` — a
-command that removes the check that would otherwise stop an unidentified
-application, and not one to ask people to run casually. macOS is deliberately
-not a published artifact for exactly this reason. For real distribution, get a
-Developer ID and use the normal signed build.
+Use an ad-hoc build locally on the Mac that built it. For distribution,
+sign with Developer ID and submit the application for Apple notarization.
 
 **By hand**, if you want the individual steps — debug build:
 
@@ -508,56 +496,34 @@ VP8 through the windowed player, Opus through the voice player. Nothing here
 needs `libmpv-dev` on the build host or `libmpv2` on a deployed one; this
 document asked for both until the claim was checked against the source.
 
-**A clean checkout cannot complete this build.** The prebuilt call engine
-`libveil_media.so` is gitignored, and `veil_media/linux/CMakeLists.txt` raises a
-CMake `FATAL_ERROR` when it is absent rather than producing a bundle that
-throws at the first voice message. Stage it first — see
-[Call media engine](#call-media-engine-webrtc) for where to get one — then:
+Fetch the call engine before building a release.
 
 ```sh
-scripts/build-native.sh --release
-flutter build linux --release
+python3 fetch-deps.py linux
+python3 builder.py linux --release
 ```
 
-Output: `build/linux/<architecture>/release/bundle/`.
-
-For a debug build, omit `--release` from the native script and use
-`flutter build linux --debug`; the native and Flutter profiles must match.
+Find the result in `build/linux/<architecture>/release/bundle/`.
+For a debug build, run `python3 builder.py linux --debug`.
+CI checks the x64 and ARM64 bundles against Ubuntu 22.04 symbol ceilings
+of glibc 2.35 and GLIBCXX 3.4.30.
 
 On-device voice transcription is optional and built separately; see
 [On-device speech-to-text](#on-device-speech-to-text-whispercpp) below.
 
 ### Windows
 
-The hidden-volume Windows plugin has automatic DLL bundling. The veil client
-DLL still requires a manual staging step. The system-VPN engine is different:
-the Windows CMake build invokes `scripts/stage-windows-vpn.ps1`, builds
-`veil-vpn-helper`, and stages both `veil_vpn_helper.dll` and the official
-signed `wintun.dll` selected from the locked Cargo package.
-
-As on Linux, a clean checkout cannot finish this build: `veil_media.dll` is a
-gitignored prebuilt and `veil_media/windows/CMakeLists.txt` raises a CMake
-`FATAL_ERROR` without it. Stage it first — see
-[Call media engine](#call-media-engine-webrtc).
-
-Run these commands from a Developer PowerShell:
+From Developer PowerShell, fetch the engine and build the app.
 
 ```powershell
-cargo build --manifest-path third_party\hidden-volume\Cargo.toml `
-  -p hidden-volume-ffi --release
-New-Item -ItemType Directory -Force `
-  third_party\hidden-volume\experimental\flutter_plugin\hidden_volume\windows\lib
-Copy-Item third_party\hidden-volume\target\release\hidden_volume_ffi.dll `
-  third_party\hidden-volume\experimental\flutter_plugin\hidden_volume\windows\lib\
-
-cargo build --manifest-path third_party\veil\Cargo.toml `
-  -p veilclient-ffi --release --features node-embedded,production-seeds
-flutter build windows --release
-Copy-Item third_party\veil\target\release\veilclient_ffi.dll `
-  build\windows\x64\runner\Release\
+python fetch-deps.py windows
+python builder.py windows --release
 ```
 
-Output: `build\windows\x64\runner\Release\`.
+The builder stages `veilclient_ffi.dll` beside the executable. The hidden-volume
+plugin bundles its own DLL. CMake runs `scripts/stage-windows-vpn.ps1` to build
+`veil-vpn-helper` and stage the signed `wintun.dll`.
+The output directory is `build\windows\<architecture>\runner\Release\`.
 
 Keep `veilclient_ffi.dll`, `veil_vpn_helper.dll`, `wintun.dll`, and the
 hidden-volume DLL beside `xveil.exe` when redistributing the directory. Keep
@@ -569,183 +535,50 @@ before distribution.
 
 ### Call media engine (WebRTC)
 
-Voice messages, video notes, in-chat video, calls and speech-to-text all load
-one native library — `libveil_media` — and **this repository does not build
-it**. It is a prebuilt, produced from a from-source WebRTC checkout: hours of
-compilation and tens of gigabytes on disk (~33 GB for the checkout alone),
-which is why neither `builder.py` nor the release job attempts it.
+Calls, voice messages, video notes and transcription use `libveil_media`.
+A fresh clone omits the binaries. For Android, Linux and Windows, run
+`python3 fetch-deps.py <target>` before a release build. It chooses the host
+architecture for desktop and fetches all three Android variants for Android.
 
-It is gitignored on every platform, so **a fresh clone has none**, and what
-happens next is not the same everywhere:
-
-| Platform | A clean checkout, with no engine |
+| Platform | What happens without the engine |
 |---|---|
-| Linux | `flutter build linux` **stops at CMake configure** — `veil_media/linux/CMakeLists.txt` raises `FATAL_ERROR` |
-| Windows | `flutter build windows` **stops at CMake configure** — the same `FATAL_ERROR` in `veil_media/windows/CMakeLists.txt` |
-| iOS | the CocoaPods link **fails** — `veil_media.podspec` `-force_load`s four archives that are not there. `builder.py ios` refuses earlier, with a clearer message |
-| Android | a **debug** APK builds and installs, and throws `library libveil_media.so not found` at the first voice message. `builder.py` refuses a **release** build |
-| macOS | the build **succeeds** without it. `scripts/bundle-macos-dylibs.sh` prints that it is bundling without calls-media |
-
-So on Linux, Windows and iOS the engine is effectively required to produce any
-build at all; only macOS degrades quietly, and only Android lets a debug build
-through.
-
-**Where the prebuilts come from.** Two workflows in `.github/workflows/` build
-the engine and upload it as a run artifact — `webrtc-linux.yml` (producing
-`libveil_media-linux-x64` and `libveil_media-android-arm64`) and
-`webrtc-windows.yml` (producing `libveil_media-win-x64`). Both pin the WebRTC
-revision itself in `WEBRTC_PIN`. `release.yml` then pins the *run id* it
-downloads each artifact from, and checks the result against the symbols the
-Dart layer looks up before building anything with it.
-
-Neither of those workflows builds WebRTC any more. They download a prebuilt
-**WebRTC SDK bundle** — a pruned slice of the checkout: `libwebrtc.a`, the
-clang that compiled it, its `__Cr` libc++ headers and objects, the sysroot and
-the generated headers, at the same relative paths a real checkout has — from
-[`veilnetwork/libwebrtc-builds`](https://github.com/veilnetwork/libwebrtc-builds),
-which publishes one release per WebRTC pin. The wrapper build scripts are
-unchanged by that: they replay `call.cc`'s own compile command out of
-`compile_commands.json`, and the bundle carries one. `WEBRTC_PIN` is now the
-*expected* pin — `fetch-sdk.sh` refuses before downloading when the published
-manifest disagrees, and each job then re-checks the pin and the gn args against
-the manifest inside the extract before compiling anything. A job that took
-forty minutes takes about one.
-
-For a local build on those three targets, use:
-
-```sh
-./fetch-deps.py [target]
-```
-
-It reads the pins out of `release.yml` rather than keeping a second copy, picks
-the route (`ENGINE_RELEASE` if that job has one, `ENGINE_RUN` otherwise), stages
-the result in the right directory, runs `scripts/check-media-symbols.sh` on it,
-and — on the run route — prints how many days are left on the pin. Doing it by
-hand is still fine:
-
-```sh
-# linux-x64 via the release route — no token, nothing expires
-tag=<the ENGINE_RELEASE pinned in .github/workflows/release.yml>
-curl -fL -o third_party/veil/flutter/veil_media/linux/libveil_media.so \
-  "https://github.com/veilnetwork/xVeil/releases/download/$tag/libveil_media-linux-x64.so"
-curl -fL -o third_party/veil/flutter/veil_media/linux/libveil_media.so.provenance \
-  "https://github.com/veilnetwork/xVeil/releases/download/$tag/libveil_media-linux-x64.so.provenance"
-python3 scripts/verify-media-provenance.py \
-  --provenance third_party/veil/flutter/veil_media/linux/libveil_media.so.provenance \
-  --binary third_party/veil/flutter/veil_media/linux/libveil_media.so
-bash scripts/check-media-symbols.sh \
-  third_party/veil/flutter/veil_media/linux/libveil_media.so
-
-# or via the older run route, which needs a token and expires
-gh run download <ENGINE_RUN> -n libveil_media-linux-x64 \
-  -D third_party/veil/flutter/veil_media/linux
-```
-
-The same shape works for `libveil_media-android-arm64` into
-`android/app/src/main/jniLibs/arm64-v8a` and `veil_media-win-x64.dll` into
-`third_party/veil/flutter/veil_media/windows`. Run
-`scripts/check-media-symbols.sh` afterwards either way: a stale engine links
-and then fails at `dlsym` on the first call, which is a much worse place to
-find out. It is not a hypothetical — the engine staged on one machine here was
-short six symbols, including every screen-sharing entry point.
-
-**A token is required, and there is no way around it.** A run artifact is not
-public even on a public repository. The artifact *list* endpoint answers
-without credentials — which is how `fetch-deps.py` can tell you an artifact has
-expired before it asks you for anything — but the download answers `401`.
-`GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth login` all satisfy it; `gh` is not
-otherwise needed, and `fetch-deps.py` reads it only as a place a token may
-already be sitting.
-
-**The engine cannot be had at all on some hosts.** The published Linux engine is
-x86-64 only, and WebRTC's own build asserts on the host architecture and ships
-`linux-x86_64` toolchains only — so an aarch64 Linux machine can neither
-download one nor build one. `fetch-deps.py` says so rather than failing at the
-download. Use an x86-64 host for a Linux build with calls.
+| Linux and Windows | Release builds via `builder.py` require the engine. A local debug build may run without calling support. |
+| Android | Every selected ABI needs a media engine, including in debug builds. |
+| iOS | Linking requires the static archives. Run `scripts/build-mobile.sh ios` first. |
+| macOS | Packaging skips an absent library. If present, its provenance and exported symbols must pass verification. |
 
 #### Two routes to the engine: releases, and the expiring one
 
-GitHub deletes run artifacts after its retention window — 90 days here — so a
-pin that worked last month starts returning `410 Gone`, and there is no way to
-recover the artifact from an expired run. The runs pinned today lapse on
-2026-11-10 (linux, android) and 2026-10-29 (windows).
+[release.yml](.github/workflows/release.yml) pins an `ENGINE_RELEASE` tag.
+Public engine release assets can be downloaded without a token. Older jobs
+that pin only `ENGINE_RUN` require access to GitHub Actions artifacts and a
+valid token. Run artifacts expire after the retention period.
 
-**So the engines are published as GitHub Release assets**, which on a public
-repository never expire and download with no credential at all. Both
-`webrtc-linux.yml` and `webrtc-windows.yml` end in a `publish` job that attaches
-what they built:
+The `webrtc-linux.yml` and `webrtc-windows.yml` workflows build the wrappers
+against SDKs from [libwebrtc-builds](https://github.com/veilnetwork/libwebrtc-builds).
+Both use the same WebRTC revision. An engine release includes seven binaries
+and their provenance records.
 
-| asset | from |
+| Target | Assets |
 |---|---|
-| `libveil_media-linux-x64.so` | `webrtc-linux.yml`, job `engine` |
-| `libveil_media-android-arm64.so` | `webrtc-linux.yml`, job `engine-android` |
-| `veil_media-win-x64.dll` | `webrtc-windows.yml`, job `engine-windows` |
+| Linux | `libveil_media-linux-x64.so`, `libveil_media-linux-arm64.so` |
+| Android | `libveil_media-android-arm64.so`, `libveil_media-android-arm.so`, `libveil_media-android-x64.so` |
+| Windows | `veil_media-win-x64.dll`, `veil_media-win-arm64.dll` |
 
-The release is tagged **`engine-YYYY.MM.DD`** and marked a **prerelease** — not
-because it is unfinished, but because these are build inputs rather than
-something a person downloads, and GitHub never marks a prerelease "Latest", so
-the app's own `vX.Y.Z` release stays the one the front page offers. The windows
-engine is built on a different host by a different workflow, so it joins the
-release as a second run: pass the linux run's tag as `release_tag` and all three
-engines from one WebRTC pin sit together.
+Keep each library's `.provenance` record beside it, using the local library
+name followed by `.provenance`. Release builds check the source digest and
+binary SHA-256. A library with a matching symbol list can still contain an
+outdated implementation. Rebuild stale engines from the pinned source.
 
-**Every asset has a sibling `.provenance` file**, and that is the authoritative
-record — the WebRTC pin, the depot_tools pin, the xVeil commit, the veil
-submodule commit, the sha256, whether it was stripped, and what the symbol gate
-counted. It is written by the job that built the binary, not reconstructed by
-the job that uploads it. An asset with no provenance is the pinned-run problem
-in a nicer wrapper: downloadable forever, and still no way to tell what it came
-from.
+When `ENGINE_RELEASE` is set, a failed download stops the release build.
+The workflow does not silently substitute an older run artifact. The build jobs
+have read access. Only the separate publishing job can write release assets.
 
-Keep that record beside the staged binary, using its local installed name plus
-`.provenance`. Local release builds verify the current native-source digest and
-binary SHA before compilation, then check the copy inside the APK/desktop bundle.
-Matching exports alone cannot detect an old implementation. The Android APK
-excludes provenance records and preserves the producer's media-library bytes.
-Current Linux/Android/Windows wrapper builds create the record themselves;
-workflow artifacts carry it with the binary. Older artifacts without a matching
-record must be rebuilt. Debug presence admission stays permissive for controlled
-stand builds; it does not establish release qualification.
+To publish a new engine, use the same fresh `release_tag` for `webrtc-linux`
+and `webrtc-windows`. Then update `ENGINE_RELEASE` in the Android, Linux and
+Windows jobs in `release.yml`.
 
-Downloading one needs nothing at all:
-
-```sh
-tag=engine-2026.08.13   # whatever release.yml pins
-base=https://github.com/veilnetwork/xVeil/releases/download/$tag
-curl -fLO "$base/libveil_media-linux-x64.so"
-curl -fLO "$base/libveil_media-linux-x64.so.provenance"
-sha256sum libveil_media-linux-x64.so   # compare with the provenance record
-```
-
-**Which route a job takes is decided by which variable is set, never by which
-download happened to work.** `ENGINE_RELEASE` in a `release.yml` job takes the
-release route; a job with only `ENGINE_RUN` keeps the old one. A job with
-`ENGINE_RELEASE` set does **not** fall back to `ENGINE_RUN` when the release
-download fails — a silent fallback would answer "the durable pin is broken" by
-quietly building against an older engine, which is the stale-prebuilt failure
-this repository keeps paying for. `fetch-deps.py` makes the same choice in the
-same order, so a laptop and CI cannot disagree about which engine they built
-against.
-
-The permission split is the part worth not getting wrong. The jobs that *build*
-the engine run depot_tools and thousands of lines of third-party build script,
-and giving those `contents: write` is precisely the privilege audit X-08 took
-away. So each `publish` job holds the write alone, does not check out the
-repository, and runs nothing but a download, a rename and an upload.
-
-Publishing refuses to overwrite an asset already present under a tag, because a
-pin names a tag: replacing an asset would change what every existing pin
-resolves to without any pin changing. Dispatch with a fresh `release_tag`, or
-set `replace_assets` when deliberately correcting a bad upload.
-
-To cut a new engine release: run `webrtc-linux` from the Actions tab (3-5
-hours), note the tag its `publish` job reports, run `webrtc-windows` with that
-tag as `release_tag`, then set `ENGINE_RELEASE` in the matching `release.yml`
-jobs.
-
-**Apple platforms have no published artifact at all.** Neither workflow builds
-a macOS or iOS engine, so there is nothing to download and the only route is
-from source, against a WebRTC checkout:
+**Apple platforms.** Build the `veil_media` wrapper locally.
 
 The macOS WebRTC cache must enable `rtc_enable_protobuf = true` in `args.gn`.
 Rebuild `webrtc` and export its compile commands after changing that setting.
@@ -777,24 +610,13 @@ For an ad-hoc macOS build, `XVEIL_PACKET_TUNNEL_TARGET_BASE` can place the
 separate PacketTunnel Cargo cache on a disk with enough space. Architecture
 subdirectories remain isolated; the ordinary FFI `CARGO_TARGET_DIR` is not reused.
 
-Both need `WEBRTC_ROOT`/`WEBRTC_SRC` to name a checkout that has already been
-built with `gn`/`ninja`, plus `depot_tools` beside it — the iOS script uses
-`$WEBRTC_ROOT/depot_tools/gn` and the WebRTC checkout's own bundled clang, and
-exits immediately if either is missing. Producing that checkout is the hours
-and tens of gigabytes described above; this repository does not automate it,
-and no longer contains a worked example of it either — the `fetch`/`gclient
-sync`/`gn gen` sequence now lives in
-[`veilnetwork/libwebrtc-builds`](https://github.com/veilnetwork/libwebrtc-builds),
-whose `build.yml` runs it once per pin and publishes the result.
-`third_party/veil/flutter/veil_media/BUILD-INTEGRATION.md` records the
-codec-stripped GN args.
-
-A **mac-arm64** and an **ios-arm64** bundle are published there too, so the
-33 GB checkout is avoidable on Apple as well: extract the bundle, run its
-`setup.sh` (which repoints `-isysroot` at the locally installed Xcode SDK), and
-point `WEBRTC_SRC`/`WEBRTC_OUT` at it. The macOS script takes those directly.
-The iOS one still runs `gn gen`/`autoninja` itself, so it needs a real checkout
-until that guard lands in `veil`.
+On macOS, point `WEBRTC_SRC` and `WEBRTC_OUT` at a built WebRTC checkout
+or a compatible mac-arm64 SDK from
+[libwebrtc-builds](https://github.com/veilnetwork/libwebrtc-builds).
+Run the SDK's `setup.sh` first to select the local Xcode SDK. The iOS script
+runs `gn gen` and `autoninja`, so it needs a full checkout with `depot_tools`
+and clang. See `third_party/veil/flutter/veil_media/BUILD-INTEGRATION.md` for
+the GN arguments.
 
 **If you build WebRTC from source for android anyway**, keep
 `build_libwebrtc_android_linux.sh`'s `ARGS` identical to the argument list
@@ -1217,17 +1039,15 @@ configure на любом не-Debian дистрибутиве *после* ус
 Linux проигрывает нативным путём `veil_media`. Если он у вас установлен —
 ничто здесь его не использует.
 
-Официального архива Flutter под linux-arm64 не существует: на ARM-машине
-клонируйте SDK (`git clone -b stable https://github.com/flutter/flutter.git`) —
-инструмент подтянет arm64-сборку Dart SDK и заработает. Учтите, что дальше
-linux-arm64 упирается в более серьёзную проблему: прибилт движка звонков
-публикуется только под linux-**x64**, а без него Linux-сборка не проходит
-configure. См. «Движок звонков».
+На Linux ARM64 клонируйте Flutter SDK командой
+`git clone -b stable https://github.com/flutter/flutter.git` и добавьте его
+каталог `bin` в PATH. В каталоге xVeil запустите `python3 fetch-deps.py linux`
+для загрузки движка звонков под ARM64.
 
 **Дальше — одинаково для всех хостов:**
 
 ```sh
-git clone --recurse-submodules https://github.com/veilnetwork/xVeil.git
+git -c url."https://github.com/".insteadOf=git@github.com: clone --recurse-submodules https://github.com/veilnetwork/xVeil.git
 cd xVeil
 ./prepare.py            # или: ./prepare.py android|ios|linux|windows|macos
 flutter doctor -v       # для вашей цели не должно остаться блокирующих пунктов
@@ -1250,7 +1070,7 @@ packet-tunnel, и приложение вместе с расширением п
 - Git с поддержкой submodule;
 - стабильный Flutter. Сейчас проверена связка Flutter 3.44.0 и Dart 3.12.0;
   `pubspec.yaml` требует Dart 3.12 или новее;
-- стабильный Rust. Сейчас проверен Rust 1.97.0;
+- стабильный Rust. Учитывайте версии из rust-toolchain.toml нативных зависимостей;
 - платформенный toolchain, который проверяет `flutter doctor -v`.
 
 Дополнительные требования:
@@ -1280,17 +1100,13 @@ flutter pub get
 
 ### Материалы production-сети
 
-Адреса production seed-узлов встраиваются в release-сборки, но общий obfs4 PSK
-конкретного развёртывания намеренно не хранится в Git. Перед сборкой дистрибутива
-поместите ключ сюда:
+По умолчанию релизные сборки используют production-сеть, а отладочные —
+тестовую сеть. Для явного выбора задайте `XVEIL_NETWORK=prod` или
+`XVEIL_NETWORK=testnet` при запуске сборщика.
 
-```text
-assets/prod/obfs4_psk.b64
-```
-
-Не коммитьте и не публикуйте этот файл. Сборка без него завершится, но
-встроенный узел не сможет подключиться к production seed-узлам через obfs4 и
-может перейти в режим разработки, непригодный для production-сети.
+Для подключения к production-узлам через obfs4 до сборки поместите общий
+ключ в `assets/prod/obfs4_psk.b64`. Этот файл исключён из Git. Не добавляйте
+его в коммиты. Сборщик Android проверяет наличие ключа в каждом релизном APK.
 
 ### Нативные зависимости: чего нет в чекауте
 
@@ -1299,7 +1115,7 @@ assets/prod/obfs4_psk.b64
 
 | Кусок | Для чего | Как приходит | Без него теряется |
 |---|---|---|---|
-| `libveil_media` | движок звонков WebRTC | прибилт, скачивается из закреплённого прогона CI | звонки, голосовые, видеозаметки, видео в чате и распознавание речи |
+| `libveil_media` | движок звонков WebRTC | готовая библиотека из закреплённого релиза для Android, Linux и Windows | звонки, голосовые, видеозаметки, видео в чате и распознавание речи |
 | whisper.cpp | распознавание речи на устройстве | чекаут апстрима на закреплённом коммите, собирается обёрткой | кнопка «Расшифровать» |
 | CTranslate2 + SentencePiece | перевод на устройстве | два чекаута вне репозитория, собираются статически с конкретными флагами cmake | перевод |
 
@@ -1349,15 +1165,8 @@ dylib'ы и в конце проверяет РЕЗУЛЬТАТ: что обе �
 от другого проекта уйдёт на путь с подписью и упадёт на ней — тогда запускайте
 ad-hoc-скрипт руками.
 
-**Что получается и что с этим можно делать.** Локальная сборка годится для
-запуска на той машине, где сделана. Раздавать её нельзя: без Developer ID её
-не нотаризовать, поэтому на чужом маке Gatekeeper откажется её открывать, пока
-получатель не выполнит `xattr -dr com.apple.quarantine /Applications/xveil.app`
-— команду, которая снимает проверку, не дающую запустить неопознанное
-приложение, и просить о ней походя не стоит. Именно поэтому macOS намеренно не
-публикуется. Для настоящей раздачи нужен Developer ID и обычная подписанная
-сборка.
-
+Сборка с локальной подписью ad-hoc предназначена для проверки на этом Mac.
+Для распространения приложения используйте Developer ID и нотариализацию Apple.
 **Руками**, если нужны отдельные шаги. Debug-сборка:
 
 ```sh
@@ -1548,54 +1357,34 @@ Dart, VP8 идёт через оконный плеер, Opus — через п�
 `libmpv-dev` на машине сборки, ни `libmpv2` у пользователя не требуются; этот
 документ требовал и то и другое, пока утверждение не сверили с исходниками.
 
-**Чистый чекаут эту сборку не доведёт до конца.** Прибилт движка звонков
-`libveil_media.so` лежит в gitignore, и `veil_media/linux/CMakeLists.txt`
-выдаёт `FATAL_ERROR` при его отсутствии — вместо бандла, который падал бы на
-первом голосовом. Сначала выложите движок (см. «Движок звонков» ниже), потом:
+Для релизной сборки загрузите движок звонков и соберите приложение.
 
 ```sh
-scripts/build-native.sh --release
-flutter build linux --release
+python3 fetch-deps.py linux
+python3 builder.py linux --release
 ```
 
-Результат: `build/linux/<architecture>/release/bundle/`.
-
-Для debug-сборки уберите `--release` у нативного скрипта и используйте
-`flutter build linux --debug`. Профили Rust- и Flutter-сборки должны совпадать.
+Результат находится в `build/linux/<архитектура>/release/bundle/`.
+Для отладки используйте `python3 builder.py linux --debug`.
+В CI сборки x64 и ARM64 проходят проверку версий символов на совместимость
+с Ubuntu 22.04. Верхние границы составляют glibc 2.35 и GLIBCXX 3.4.30.
 
 Локальная транскрипция голосовых необязательна и собирается отдельно — см.
 «Распознавание речи на устройстве» ниже.
 
 ### Windows
 
-Windows-плагин hidden-volume умеет автоматически добавлять DLL. Для клиентской
-veil DLL пока нужен ручной шаг staging. System VPN собирается иначе: Windows
-CMake вызывает `scripts/stage-windows-vpn.ps1`, собирает `veil-vpn-helper` и
-автоматически кладёт рядом с приложением `veil_vpn_helper.dll` и официальный
-подписанный `wintun.dll` из зафиксированной Cargo-зависимости.
-
-Как и на Linux, чистый чекаут эту сборку не закончит: `veil_media.dll` —
-прибилт в gitignore, и `veil_media/windows/CMakeLists.txt` без него выдаёт
-`FATAL_ERROR`. Сначала выложите движок — см. «Движок звонков» ниже.
-
-Выполните в Developer PowerShell:
+Из Developer PowerShell выполните следующие команды.
 
 ```powershell
-cargo build --manifest-path third_party\hidden-volume\Cargo.toml `
-  -p hidden-volume-ffi --release
-New-Item -ItemType Directory -Force `
-  third_party\hidden-volume\experimental\flutter_plugin\hidden_volume\windows\lib
-Copy-Item third_party\hidden-volume\target\release\hidden_volume_ffi.dll `
-  third_party\hidden-volume\experimental\flutter_plugin\hidden_volume\windows\lib\
-
-cargo build --manifest-path third_party\veil\Cargo.toml `
-  -p veilclient-ffi --release --features node-embedded,production-seeds
-flutter build windows --release
-Copy-Item third_party\veil\target\release\veilclient_ffi.dll `
-  build\windows\x64\runner\Release\
+python fetch-deps.py windows
+python builder.py windows --release
 ```
 
-Результат: `build\windows\x64\runner\Release\`.
+Сборщик помещает `veilclient_ffi.dll` рядом с приложением. Плагин hidden-volume
+добавляет свою DLL. CMake запускает `scripts/stage-windows-vpn.ps1` для сборки
+`veil-vpn-helper` и установки подписанной `wintun.dll`.
+Результат находится в `build\windows\<архитектура>\runner\Release\`.
 
 При распространении оставляйте рядом с `xveil.exe` `veilclient_ffi.dll`,
 `veil_vpn_helper.dll`, `wintun.dll` и DLL hidden-volume, а также включайте
@@ -1606,162 +1395,51 @@ Copy-Item third_party\veil\target\release\veilclient_ffi.dll `
 
 ### Движок звонков (WebRTC)
 
-Голосовые, видеозаметки, видео в чате, звонки и распознавание речи грузят одну
-нативную библиотеку — `libveil_media`, — и **этот репозиторий её не собирает**.
-Это прибилт, который делается из исходного чекаута WebRTC: часы компиляции и
-десятки гигабайт на диске (~33 ГБ на один чекаут), поэтому за него не берутся
-ни `builder.py`, ни релизная джоба.
+Звонки, голосовые сообщения, видеозаметки и распознавание речи используют
+`libveil_media`. Репозиторий не хранит готовые библиотеки. Для Android, Linux
+и Windows выполните `python3 fetch-deps.py <платформа>` до релизной сборки.
+Скрипт выберет архитектуру компьютера для настольной версии и загрузит
+все три варианта для Android.
 
-Он в gitignore на всех платформах, то есть **в свежем клоне его нет**, и
-дальше платформы ведут себя по-разному:
-
-| Платформа | Чистый чекаут без движка |
+| Платформа | Что происходит без движка |
 |---|---|
-| Linux | `flutter build linux` **останавливается на configure** — `FATAL_ERROR` в `veil_media/linux/CMakeLists.txt` |
-| Windows | `flutter build windows` **останавливается на configure** — тот же `FATAL_ERROR` |
-| iOS | **падает линковка** CocoaPods: `veil_media.podspec` делает `-force_load` четырёх архивов, которых нет |
-| Android | **debug**-APK собирается и ставится, а на первом голосовом бросает `library libveil_media.so not found`. `builder.py` отказывает в **release** |
-| macOS | сборка **проходит**; `scripts/bundle-macos-dylibs.sh` сообщает, что собрал без медиа звонков |
-
-**Откуда берутся прибилты.** Их собирают воркфлоу `webrtc-linux.yml`
-(артефакты `libveil_media-linux-x64` и `libveil_media-android-arm64`) и
-`webrtc-windows.yml` (`libveil_media-win-x64`); ревизия самого WebRTC там
-закреплена в `WEBRTC_PIN`. `release.yml` закрепляет уже *id прогона*, из
-которого качает, и проверяет скачанное по символам, которые ищет Dart.
-
-Сам WebRTC эти воркфлоу больше не собирают. Они скачивают готовый **комплект
-WebRTC** — обрезанный срез чекаута: `libwebrtc.a`, тот самый clang, заголовки и
-объекты его `__Cr` libc++, sysroot и сгенерированные заголовки, по тем же
-относительным путям, что и в настоящем чекауте — из
-[`veilnetwork/libwebrtc-builds`](https://github.com/veilnetwork/libwebrtc-builds),
-где на каждый пин WebRTC публикуется свой релиз. Скрипты сборки обёртки от
-этого не меняются: они берут точную команду компиляции `call.cc` из
-`compile_commands.json`, а комплект её несёт. `WEBRTC_PIN` теперь ОЖИДАЕМЫЙ
-пин — `fetch-sdk.sh` отказывается ещё до скачивания, если манифест говорит
-другое, а затем задача сама перепроверяет пин и аргументы gn по манифесту
-внутри распакованного комплекта, прежде чем что-либо компилировать. Задача,
-занимавшая сорок минут, занимает около одной.
-
-Локально для этих трёх целей:
-
-```sh
-./fetch-deps.py [target]
-```
-
-Он читает пины из `release.yml`, а не держит вторую копию, выбирает путь
-(`ENGINE_RELEASE`, если он есть у этой задачи, иначе `ENGINE_RUN`), кладёт
-результат в нужный каталог, прогоняет по нему `scripts/check-media-symbols.sh`
-и — на пути через прогон — печатает, сколько дней осталось у пина. Руками тоже
-можно:
-
-```sh
-# через релиз — без токена, ничего не истекает
-tag=<значение ENGINE_RELEASE из .github/workflows/release.yml>
-curl -fL -o third_party/veil/flutter/veil_media/linux/libveil_media.so \
-  "https://github.com/veilnetwork/xVeil/releases/download/$tag/libveil_media-linux-x64.so"
-bash scripts/check-media-symbols.sh \
-  third_party/veil/flutter/veil_media/linux/libveil_media.so
-
-# либо через прогон — нужен токен, и артефакт истекает
-gh run download <ENGINE_RUN> -n libveil_media-linux-x64 \
-  -D third_party/veil/flutter/veil_media/linux
-```
-
-`<ENGINE_RUN>` — это значение из `.github/workflows/release.yml`. Так же
-качаются `libveil_media-android-arm64` в
-`android/app/src/main/jniLibs/arm64-v8a` и `libveil_media-win-x64` в
-`third_party/veil/flutter/veil_media/windows`. Проверку символов делайте в
-любом случае: устаревший движок линкуется молча и падает на `dlsym` при первом
-звонке. Это не гипотеза — движок, лежавший на одной из здешних машин, оказался
-без шести символов, включая все точки входа демонстрации экрана.
-
-**Нужен токен, и обойти это нельзя.** Артефакт прогона не публичен даже в
-публичном репозитории. Эндпоинт со *списком* артефактов отвечает без
-учётных данных — именно поэтому `fetch-deps.py` может сказать, что артефакт
-истёк, ещё до того, как что-то у вас попросит, — а скачивание отвечает `401`.
-Годится `GH_TOKEN`, `GITHUB_TOKEN` или `gh auth login`; сам `gh` больше ни для
-чего не нужен, `fetch-deps.py` читает его только как место, где токен может уже
-лежать.
-
-**На части хостов движка не будет вовсе.** Опубликованный Linux-движок — только
-x86-64, а сборка WebRTC проверяет архитектуру хоста и содержит тулчейны лишь
-под `linux-x86_64`, так что машина на aarch64 не может ни скачать его, ни
-собрать. `fetch-deps.py` говорит это прямо, а не падает на скачивании. Для
-Linux-сборки со звонками нужен хост x86-64.
+| Linux и Windows | `builder.py --release` требует движок. Локальная отладочная сборка может работать без звонков. |
+| Android | Каждой выбранной ABI нужен движок, в том числе в отладочной сборке. |
+| iOS | Для линковки нужны статические библиотеки. Подготовьте их командой `scripts/build-mobile.sh ios`. |
+| macOS | Упаковка пропускает отсутствующую библиотеку. Если она есть, проверяются происхождение и экспортируемые символы. |
 
 #### Два пути к движку: релизы и истекающий
 
-GitHub удаляет артефакты прогонов по истечении срока хранения — здесь это 90
-дней, — поэтому пин, работавший месяц назад, начинает отдавать `410 Gone`, и
-вернуть артефакт истёкшего прогона нельзя. Закреплённые сейчас прогоны истекают
-2026-11-10 (linux, android) и 2026-10-29 (windows).
+В [release.yml](.github/workflows/release.yml) указан тег `ENGINE_RELEASE`.
+Библиотеки этого релиза доступны без токена. Для старых версий с одним
+`ENGINE_RUN` нужен доступ к артефактам GitHub Actions и действующий токен.
+После истечения срока хранения артефакты прогона могут быть недоступны.
 
-**Поэтому движки публикуются ассетами релиза GitHub**: в публичном репозитории
-они не истекают никогда и качаются вообще без учётных данных. И `webrtc-linux.yml`,
-и `webrtc-windows.yml` заканчиваются задачей `publish`, которая прикладывает
-собранное:
+Процессы `webrtc-linux.yml` и `webrtc-windows.yml` собирают обёртки на основе
+SDK из [libwebrtc-builds](https://github.com/veilnetwork/libwebrtc-builds).
+Оба процесса используют одну ревизию WebRTC. В релиз движка входят семь
+библиотек и записи о происхождении каждой.
 
-| ассет | откуда |
+| Платформа | Библиотеки |
 |---|---|
-| `libveil_media-linux-x64.so` | `webrtc-linux.yml`, задача `engine` |
-| `libveil_media-android-arm64.so` | `webrtc-linux.yml`, задача `engine-android` |
-| `veil_media-win-x64.dll` | `webrtc-windows.yml`, задача `engine-windows` |
+| Linux | `libveil_media-linux-x64.so`, `libveil_media-linux-arm64.so` |
+| Android | `libveil_media-android-arm64.so`, `libveil_media-android-arm.so`, `libveil_media-android-x64.so` |
+| Windows | `veil_media-win-x64.dll`, `veil_media-win-arm64.dll` |
 
-Тег релиза — **`engine-YYYY.MM.DD`**, и он помечен **предрелизом**: не потому
-что незакончен, а потому что это входные данные сборки, а не то, что качает
-человек. Предрелиз GitHub никогда не помечает «Latest», так что на главной
-странице репозитория по-прежнему предлагается релиз приложения `vX.Y.Z`.
-Windows-движок собирается на другом хосте другим воркфлоу и присоединяется к
-релизу вторым прогоном: передайте тег linux-прогона в `release_tag`, и все три
-движка от одного пина WebRTC окажутся вместе.
+Храните файл `.provenance` рядом с библиотекой, добавив это расширение
+к её локальному имени. Релизная сборка проверяет хеш исходников и SHA-256
+библиотеки. Даже при совпадении списка символов реализация может оказаться
+устаревшей. В этом случае пересоберите движок из закреплённых исходников.
 
-**У каждого ассета есть файл-спутник `.provenance`** — и это авторитетная
-запись: пин WebRTC, пин depot_tools, коммит xVeil, коммит сабмодуля veil,
-sha256, стрипнут ли бинарник и что насчитал гейт символов. Его пишет задача,
-которая собрала бинарник, а не та, что его выгружает. Ассет без происхождения —
-это та же проблема закреплённого прогона в красивой обёртке: качать можно
-вечно, а откуда он взялся — по-прежнему не узнать.
+Если задана переменная `ENGINE_RELEASE`, ошибка скачивания останавливает
+релизную сборку. Автоматической подмены старым артефактом нет. Задачи сборки
+получают доступ на чтение. Право записи есть у отдельной задачи публикации.
 
-Скачивание не требует ничего:
+Чтобы выпустить новую версию движка, используйте один новый `release_tag`
+в процессах `webrtc-linux` и `webrtc-windows`. После публикации обновите
+`ENGINE_RELEASE` для Android, Linux и Windows в `release.yml`.
 
-```sh
-tag=engine-2026.08.13   # то, что закреплено в release.yml
-base=https://github.com/veilnetwork/xVeil/releases/download/$tag
-curl -fLO "$base/libveil_media-linux-x64.so"
-curl -fLO "$base/libveil_media-linux-x64.so.provenance"
-sha256sum libveil_media-linux-x64.so   # сверить с записью в provenance
-```
-
-**Какой путь выберет задача, решает то, какая переменная задана, а не то, какое
-скачивание случайно удалось.** `ENGINE_RELEASE` в задаче `release.yml` включает
-путь через релиз; задача, у которой есть только `ENGINE_RUN`, остаётся на
-старом. Задача с заданным `ENGINE_RELEASE` **не** откатывается на `ENGINE_RUN`
-при неудачном скачивании: молчаливый откат отвечал бы на «долговечный пин
-сломан» тихой сборкой против более старого движка — ровно тот отказ через
-устаревший prebuilt, за который этот репозиторий уже не раз платил.
-`fetch-deps.py` делает тот же выбор в том же порядке, поэтому ноутбук и CI не
-могут разойтись в том, против какого движка собирали.
-
-Разделение прав — та часть, которую важно не испортить. Задачи, которые
-*собирают* движок, гоняют depot_tools и тысячи строк стороннего build-скрипта, а
-выдать им `contents: write` — ровно та привилегия, которую отобрал аудит X-08.
-Поэтому право записи держит только задача `publish`: она не делает checkout
-репозитория и не делает ничего, кроме скачивания, переименования и выгрузки.
-
-Публикация отказывается перезаписать ассет, уже лежащий под этим тегом: пин
-называет тег, и подмена ассета изменила бы то, во что разрешается каждый
-существующий пин, при том что сам пин не менялся. Запускайте с новым
-`release_tag` либо задайте `replace_assets`, если осознанно исправляете плохую
-выгрузку.
-
-Как выпустить новый движок: запустите `webrtc-linux` со вкладки Actions (3-5
-часов), запомните тег, который сообщит её задача `publish`, запустите
-`webrtc-windows` с этим тегом в `release_tag`, затем пропишите `ENGINE_RELEASE`
-в соответствующих задачах `release.yml`.
-
-**Для платформ Apple артефактов нет вообще.** Ни один воркфлоу не собирает
-движок под macOS или iOS, качать нечего, и единственный путь — из исходников,
-против чекаута WebRTC:
+**Платформы Apple.** Соберите обёртку `veil_media` локально.
 
 В кэше WebRTC для macOS в `args.gn` нужно включить `rtc_enable_protobuf = true`,
 заново собрать `webrtc` и экспортировать команды компиляции. Сборка движка
@@ -1792,20 +1470,13 @@ WEBRTC_ROOT=~/Projects/veilnetwork/webrtc-checkout \
 отдельного Cargo-кэша PacketTunnel на диске с достаточным местом. Подкаталоги
 архитектур остаются раздельными; обычный `CARGO_TARGET_DIR` FFI не используется.
 
-Обоим нужен уже собранный чекаут и `depot_tools` рядом с ним; iOS-скрипт берёт
-`$WEBRTC_ROOT/depot_tools/gn` и клang из самого чекаута и завершается сразу,
-если чего-то из этого нет. Полного рабочего примера последовательности
-`fetch`/`gclient sync`/`gn gen` в этом репозитории больше нет — она переехала в
-[`veilnetwork/libwebrtc-builds`](https://github.com/veilnetwork/libwebrtc-builds),
-где `build.yml` прогоняет её один раз на пин и публикует результат.
-GN-аргументы с урезанными кодеками записаны в
+На macOS укажите WEBRTC_SRC и WEBRTC_OUT для собранного дерева WebRTC
+или совместимого комплекта mac-arm64 из
+[libwebrtc-builds](https://github.com/veilnetwork/libwebrtc-builds).
+Для комплекта сначала выполните его `setup.sh`, чтобы выбрать SDK локального Xcode.
+Для iOS нужен полный чекаут с `depot_tools` и clang, поскольку скрипт запускает
+`gn gen` и `autoninja`. Параметры GN описаны в
 `third_party/veil/flutter/veil_media/BUILD-INTEGRATION.md`.
-
-Для **mac-arm64** и **ios-arm64** там тоже публикуются комплекты, так что 33 ГБ
-чекаута можно не разворачивать и на Apple: распаковать, запустить `setup.sh`
-(он переставит `-isysroot` на локальный Xcode SDK) и указать
-`WEBRTC_SRC`/`WEBRTC_OUT` на него. macOS-скрипт их принимает напрямую;
-iOS-скрипт пока сам зовёт `gn gen`/`autoninja`, и ему нужен настоящий чекаут.
 
 **Если всё же собираете WebRTC из исходников под android**, держите `ARGS` в
 `build_libwebrtc_android_linux.sh` в точности такими же, как список в

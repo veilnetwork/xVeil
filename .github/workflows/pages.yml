@@ -5,6 +5,12 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'doc/*.md'
+      - 'browser/README.md'
+      - 'BUILDING.md'
+      - 'INSTALL.md'
+      - 'scripts/build-docs.py'
+      - 'scripts/docs-requirements.txt'
       - '.github/workflows/pages.yml'
 
 permissions:
@@ -22,7 +28,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          sparse-checkout: docs
+          sparse-checkout: |
+            docs
+            doc
+            scripts
+            browser
+      - name: Render documentation and check section links
+        run: |
+          python3 -m venv "$RUNNER_TEMP/guide"
+          source "$RUNNER_TEMP/guide/bin/activate"
+          python -m pip install --require-hashes -r scripts/docs-requirements.txt
+          python scripts/build-docs.py docs
       - name: Verify the exact preview before adding it to the site
         env:
           GH_TOKEN: ${{ github.token }}

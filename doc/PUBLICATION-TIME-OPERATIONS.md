@@ -21,19 +21,26 @@ grant must still be valid under both projections. Only a fresh signed grant
 and matching acknowledgment can replace it. The holder's calendar never
 sets the client clock or another holder's validity window.
 
-Before sending the grant, the client checks the document and delegated keys
-against its own local interval covering the four-second exchange. It measures
-the deadline with a sleep-inclusive monotonic clock. The holder checks its
-own single-use challenge and independently validates the portable credentials.
-A bad local calendar can still affect that verifier's first assessment of a
-pre-existing credential. A storage grant cannot establish UTC or renew an
-expired device certificate.
+On a cold start, a client with a skewed clock may have an older signed
+document that names no holder. In the ordinary app and daemon, Veil checks
+the document, its signer and the publishing device against the selected
+holder's interval for this placement alone. Their validity must cover the
+four-second exchange budget. A monotonic clock counts time asleep against
+that budget. The holder checks its single-use challenge and independently
+verifies the credentials on its own clock.
+
+If the client's calendar also falls inside the signed window, the earlier
+expiry wins. A matching prior receipt further caps the remaining lifetime
+even after a reconnect. This lets a client place a document with one holder
+without treating that holder as an authority for UTC, another placement or
+device renewal. A holder with an incorrect clock can still reject its own
+placement.
 
 ## Explicit standalone verifier and older builds
 
 The following operations apply to standalone installations configured with
-a shared verifier and older clients. The release workflow still validates
-legacy pins. Supplying them at build time no longer enables witness queries
+a shared verifier and older clients. The [release workflow](../.github/workflows/release.yml) still validates
+legacy pins using [the builder](../builder.py). Supplying them at build time no longer enables witness queries
 during ordinary app or daemon startup.
 
 An issuer queries three pinned witnesses with a fresh challenge. At least

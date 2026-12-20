@@ -1,60 +1,67 @@
-# Running xVeil in real mode (real veil overlay)
+# Running two xVeil clients on macOS
 
-By default the app runs on an in-memory loopback (no node, no network) so the
-UI works without the native stack. **Real mode** runs an actual veil node and
-routes messages over the overlay. It is opt-in via env vars, so the default
-startup is never affected.
+A packaged xVeil client normally starts Veil **in process** after you unlock
+an identity. You can use that same path for a manual chat test. No external
+`veil-cli` or node configuration file is required. For automated tests using
+a local relay, see [the multi-device harness](../test/e2e/README.md).
 
-## One-time
+## Start two test profiles
 
-```sh
-scripts/build-native.sh          # build veil-cli + both FFI dylibs
-flutter build macos --debug      # build the app
-```
-
-## Two nodes, correctly peered
-
-`send` routes by node id over a **session**, and veil's directional dedup
-requires the session to form lower-node-id=listener ← higher-node-id=dialer.
-So **each** node needs its own listener and the two must **mutually**
-`bootstrap join` each other's invite (otherwise the link drops with EOF and
-every send hits `route.discovery.miss`).
-
-`scripts/dev-real-pair.sh` encodes exactly this — it mines two identities
-(first run only), gives each a listener, enables the app IPC socket, mutually
-bootstraps them, and starts both nodes under `.dev-nodes/`.
-
-## Two app instances on one machine
+Follow the [macOS build instructions](../BUILDING.md#macos) to prepare the native
+dependencies. From the repository root, build a debug app.
 
 ```sh
-scripts/run-real-instance.sh .dev-nodes/a/config.toml /tmp/xveil-a.store
-scripts/run-real-instance.sh .dev-nodes/b/config.toml /tmp/xveil-b.store
+export TMPDIR=/private/tmp/
+python3 builder.py macos --debug
 ```
 
-`XVEIL_STORE_PATH` gives each instance its own container.
+Use a clean shell without node, library or storage overrides. Run each command
+in a **separate terminal** from the repository root. Choose unused profile
+names and ports. The examples reuse the same test data on subsequent launches.
 
-Preferences are no longer shared between them either. They used to be: one app
-bundle meant one `shared_preferences` store, so both windows read and wrote the
-same settings. App preferences now live in a file inside the ACTIVE PROFILE's
-own directory (`ProfilePreferencesStore`), which is what took the app's posture
-out of iCloud and out of the key names — so two instances on different profiles
-(`--profile`, or `XVEIL_PROFILE`) have separate settings as well as separate
-storage. Two instances on the SAME profile still share a preference file,
-because it is the same profile.
+```sh
+TMPDIR=/private/tmp/ XVEIL_LISTEN_PORT=19101 XVEIL_METRICS_PORT=19201 \
+  build/macos/Build/Products/Debug/xveil.app/Contents/MacOS/xveil --profile demo-a
+```
 
-In each window: finish onboarding (any password) → **+** (add contact) shows
-**this** instance's invite; paste the **other** instance's invite → send. The
-peer's app auto-creates the conversation from the inbound node id.
+```sh
+TMPDIR=/private/tmp/ XVEIL_LISTEN_PORT=19102 XVEIL_METRICS_PORT=19202 \
+  build/macos/Build/Products/Debug/xveil.app/Contents/MacOS/xveil --profile demo-b
+```
 
-## Env vars
+Profiles separate preferences and storage. **They do not isolate the network.**
+Each client can contact peers according to its build and discovery settings.
+Use test identities and avoid personal data. For a private test, choose the
+local harness above.
 
-| var | meaning |
-|-----|---------|
-| `XVEIL_VEIL_CLI` | path to `veil-cli` (enables real mode with `XVEIL_VEIL_CONFIG`) |
-| `XVEIL_VEIL_CONFIG` | node config.toml (listener + ipc enabled) |
-| `VEIL_FFI_DYLIB` | `libveilclient_ffi` (veil_flutter loader honours this) |
-| `XVEIL_HV_DYLIB` | `libhidden_volume_ffi` (real deniable storage) |
-| `XVEIL_STORE_PATH` | container file path (per-instance) |
+1. Complete onboarding in each window and check that both nodes can reach
+   the same network. A debug build may lack production network assets.
+2. In the first window, open **Add contact** and copy your invite from the
+   sharing tab.
+3. In the second window, paste the invite into the add tab and send a request.
+   Accept it in the first window.
+4. Send a different message in each direction and check it appears in the
+   other window. The peer count alone does not establish delivery.
+5. Quit both test clients when finished. Closing a window may leave a desktop
+   client running in the tray.
 
-Real cross-**device** chat works the same way once each device runs its own
-node with a reachable listener and the two exchange invites.
+## Desktop development overrides
+
+On macOS, Linux and Windows, setting **both** `XVEIL_VEIL_CLI` and
+`XVEIL_VEIL_CONFIG` selects the config-file startup path in
+[`main.dart`](../lib/main.dart). It starts a node at launch. Give each
+instance its own config, listener and IPC endpoint. Leave the node stopped
+before launching the client so it can own the listener and socket.
+
+| Variable | Effect |
+|---|---|
+| `XVEIL_VEIL_CLI` | Path to the matching `veil-cli` executable. The config-file path normally starts it as a subprocess. |
+| `XVEIL_VEIL_CONFIG` | Path to the node configuration. Enable IPC and configure the app socket as `app.sock` beside the config on macOS. |
+| `XVEIL_NODE_MODE=embedded` | Run this config in process. The two variables above still select config-file startup. |
+| `XVEIL_PROFILE` | Choose a profile for this launch. A valid desktop `--profile` argument takes precedence. |
+| `XVEIL_STORE_PATH` | Override the container path. Managed stores live under `visible-storage` in its parent directory. Different filenames in one directory can still share this location. Use separate profiles and directories. |
+| `VEIL_FFI_DYLIB`, `XVEIL_HV_DYLIB` | Absolute paths to trusted Veil and hidden-volume libraries for development. |
+
+**Legacy helper warning.** `scripts/dev-real-pair.sh` runs a broad
+`pkill -f "veil-cli.*node run"` before starting its two nodes. It can stop
+unrelated local nodes. The two-profile procedure above does not use this script.

@@ -1,121 +1,143 @@
 # Security notes
 
-xVeil is used by people for whom a privacy failure can mean prison or worse. These
-constraints are not optional polish — treat a violation as a release blocker.
+**Keep the recovery certificate and a backup of your data.** The certificate
+restores the address your contacts know. It does not contain your messages
+or files. Before erasing a device, check which items your transfer archive
+includes and whether you have the credentials to open them.
 
-## Where data lives
+## Browser preview
 
-- **Secrets, messages, contacts, identity, node config → the hidden-volume container
-  only.** Never the OS keychain, never plaintext files, never logs.
-- **`shared_preferences` is for non-sensitive UI state ONLY** (theme, locale, and the
-  boolean "has the user completed onboarding"). The onboarded flag reveals only that
-  the app was set up — which the app's mere presence already implies — and never which
-  spaces or data exist. Putting anything sensitive here is a bug.
+Use a separate test identity in the [Web preview](../browser/README.md).
+Pages under the same origin share access to browser storage, including
+IndexedDB. A different URL path on GitHub Pages does not isolate a profile.
+Do not enter your recovery certificate or link your primary identity there.
+Clearing site data can remove your local profile. During public discovery,
+Nostr relays see your IP address. The selected node receives your device ID.
 
-## Deniability
+## Local storage and deniability
 
-- Default storage is a **hidden space**: an adversary with the device + one password
-  cannot prove other spaces (or any specific data) exist. Plain storage is an explicit,
-  warned opt-in for low-risk users only.
-- The lock screen must not distinguish "wrong password" from "no such space" — the
-  hidden-volume `AuthFailed` error deliberately conflates them. Do not leak the difference.
-- A "master space" that unlocks child spaces is app-layer. **Never anchor / reference a
-  decoy or hidden space from a discoverable location.**
+New identities default to **encrypted** storage. The choice affects what
+someone with access to the device can learn. Network encryption applies in
+all three [storage modes](STORAGE-MODES.md).
 
-## Anonymity & metadata
+| Mode | What someone inspecting local storage can learn |
+| --- | --- |
+| Encrypted | The identity has a visible catalog entry. Its store is encrypted. |
+| Hidden | A password opens one space. There is no public catalog entry for that space. |
+| Unencrypted | Anyone who can read the store can read its messages, files and identity keys. |
 
-- Prefer the network's anonymous / onion send paths for sensitive flows; surface the
-  trade-offs in plain language, not jargon.
-- **Per-identity onion routing is available** (opt-in): an identity marked anonymous boots
-  its node with `[anonymity]` armed (onion_service), so it is reachable over a
-  location-anonymous onion path under its real identity. Set it at Add-identity or toggle it
-  later in the identity switcher. Trade-off (surface it plainly): always-on co-located nodes
-  (the `keepAllOnline` mode) can be correlated by an observer — mark the identities that must
-  stay uncorrelated as anonymous. Caveat: end-to-end onion delivery over a live relay network
-  is not yet verified on a real multi-node run (the local arming is).
-- No central server, no phone number, no analytics, no crash telemetry that leaves the
-  device without explicit, informed, opt-in consent.
+Hidden storage cannot conceal evidence you leave elsewhere, such as a
+download, clipboard entry, screenshot or exported archive. Keep the error
+for an unknown hidden space indistinguishable from a wrong password. Never
+add a reference to a hidden space to the public catalog.
 
-## Recovery keys
+The embedded node reads its real configuration from the unlocked store.
+It starts with a throwaway identity in deferred mode and applies the real
+configuration in memory. Keep snapshot persistence disabled in both stages
+so DHT records, peer keys and routing tables stay out of the working directory.
+The [native adapter](../lib/data/node/embedded_node.dart) wipes the temporary
+configuration buffers after the call. A separate `veil-cli` installation
+has its own configuration and permissions.
 
-- The 24-word phrase is shown once for backup and then lives only inside the container.
-  Never persist it elsewhere, never copy it to the clipboard without a clear warning,
-  never include it in any export that is not itself encrypted.
+Some state lives outside the identity store. Profile preferences can include
+the locale, screen capture policy and a local clock continuity record.
+[Quick sign-in after restart](../lib/core/quick_unlock_vault.dart) uses
+OS-protected storage. Treat a device with saved access as sensitive even
+when xVeil is closed. Keep private keys, passwords and message content out
+of preferences, diagnostic reports and logs.
+
+## Recovering an identity
+
+When you create or reissue a [recovery certificate](../lib/domain/sovereign_recovery.dart),
+choose how to protect it. The certificate header includes the identity
+address even when the private material is protected.
+
+| Protection | What to keep |
+| --- | --- |
+| Separate random code (recommended) | Store the code separately from the certificate. |
+| Your own password | Use a long, unique password of at least 12 characters. Argon2id increases the cost of each offline guess. Weak passwords can still be guessed. |
+| File only | Anyone with a copy can take control of the identity. Secure the file and every archive that includes it. |
+
+**Reissuing a certificate does not revoke earlier copies.** Anyone with an
+old certificate and its required secret can still recover the same identity.
+Changing the local unlock password does not invalidate a leaked certificate.
+
+Use a 24-word phrase on its own only for a legacy identity created from that
+phrase. For a certificate-based identity, using the words alone can restore
+a different address. Compare the address before relying on a restored device.
+
+[Data transfer](../lib/state/data_export.dart) supports archive export and
+import. An archive can omit the identity or carry only a device key. The
+archive password protects the archive itself. You may still need the
+separate recovery secret for the identity inside. Choose an encrypted
+archive when exporting sensitive data.
+
+## Device certificates and time
+
+A device certificate authorizes a device to act for an identity for a limited
+period. Expiry can prevent network operations while local data remains
+available for export. If xVeil asks you to confirm a date before renewal,
+check the displayed date first. The [calendar guard](../lib/core/delegation_calendar_guard.dart)
+can detect a clock jump by comparing elapsed time with calendar time.
+It cannot establish the correct date on a machine that started with a wrong
+clock.
+
+With **Trusted device** enabled, xVeil can renew a credential automatically.
+It encrypts the recovery secret locally and keeps a random wrapping key in
+the [system vault](../lib/data/storage/trusted_renewal_vault.dart). Someone
+who controls both the device and the unlocked identity may be able to
+recover it. [Trust settings](../lib/state/trusted_device_renewal.dart)
+stay on that device and are excluded from settings sync and transfer archives.
+Use **Forget device trust** in **My devices** to remove saved access.
+
+### Publishing a document to the network
+
+One reachable replica holder is enough for a storage grant. Each holder
+returns a signed challenge bound to that holder, the publisher and the
+document digest. Veil maps the holder's validity interval to local elapsed
+time, including time spent asleep. Delays narrow the usable interval.
+A holder's clock cannot set the client clock, change another holder's
+grant or extend an existing receipt.
+
+After a cold start with a skewed clock, Veil can use a holder's challenge
+to establish placement for an older signed document. That permission is
+limited to storage on that holder. It cannot renew a device certificate
+or authorize the device elsewhere. A transport connection can therefore
+appear in the peer list while identity verification still needs attention.
+See [certificate validity and replica leases](PUBLICATION-TIME-OPERATIONS.md).
+
+## Network and screen privacy
+
+- Discovery can expose your network address to BitTorrent directory peers
+  and public Nostr relays. Local discovery is visible to nearby devices on
+  the same network. Check discovery settings for each identity.
+- Direct connections can expose your address to the other endpoint. Onion
+  routing is optional per identity. An observer may still correlate several
+  identities kept online together by their timing and traffic patterns.
+- [Screen protection](../lib/core/secure_screen.dart) applies to guarded
+  screens where the platform supports it. Allowing screenshots and recordings
+  on protected screens affects the whole app profile, including the lock
+  screen. Stop screen sharing before opening recovery material.
 
 ## File transfer
 
-- Files are stored **deniably**, the same as messages: chunked into the hidden-volume
-  append-log (namespace `fileChunks`), never written as plaintext files on disk. They
-  inherit the container's deniability — an adversary with the device + one password
-  cannot prove a stored file exists.
-- The **receive path treats every inbound frame as hostile by default** — chunks arrive
-  from a (possibly compromised) accepted peer. It is hardened along independent axes,
-  each with a regression test:
-  - **Consent** — file frames from a non-accepted / blocked peer are dropped (same gate
-    as chat messages).
-  - **Sender identity** — a chunk is bound to the transfer's originator; a *different*
-    accepted peer cannot contribute to (or hijack) someone else's in-flight transfer by
-    guessing its id.
-  - **Structural validity** — the reassembler rejects out-of-range / duplicate indices
-    and a `total` that shifts mid-transfer, so a peer cannot fake completion or trigger a
-    missing-slot crash.
-  - **Memory** — bounded on two axes so a hostile peer cannot exhaust memory:
-    `kMaxIncomingFileBytes` per transfer (declared size refused up front, real bytes
-    enforced mid-stream) and `kMaxConcurrentIncomingFiles` simultaneous transfers. These
-    are **local safety bounds, not protocol values** — tune them freely; the two sides
-    need not agree.
-  - **Fault isolation** — a malformed datagram (bad JSON, wrong types, bad base64) is
-    dropped and can never throw out of the inbound stream listener to disrupt delivery
-    for other peers.
-- **Anonymity caveat:** file transfers currently use the same direct `app.send` path as
-  chat, not an onion path. Large transfers have correspondingly larger metadata/timing
-  surface — revisit before treating file transfer as a high-risk-safe flow.
+Check the [download policy](../lib/domain/file_download_policy.dart) for
+each identity. The default asks where to store large files. An encrypted
+download can still reveal that a file exists. An unencrypted download or
+a copy exported to another app can expose its contents.
 
-## Node identity lives inside the container (no plaintext config)
+Large transfers use verified manifests and receiver-initiated downloads.
+Direct transfer depends on the global and per-contact policy. Even when
+the payload is encrypted, its size and timing can make a transfer visible
+to an observer.
 
-The veil **node identity** (Ed25519 private key, node_id, PoW nonce) is provisioned
-**in-process** (`veil_config_init`) and stored **inside the unlocked deniable container**
-(`Storage.saveNodeConfig`) — never in a plaintext `config.toml`. At unlock the node boots
-deferred-init and the real config is applied **in memory** (`veil_node_start_deferred` →
-`veil_node_apply_config`, `persist:false`); a fixed throwaway stub identity satisfies the
-boot schema until then. So the only persistent identity material on disk is the encrypted
-container. Verified end-to-end (two-instance chat, no config.toml). See
-[`MULTI-IDENTITY-DESIGN.md`](MULTI-IDENTITY-DESIGN.md).
+For maintainers, keep the following checks on the
+[incoming chunk path](../lib/state/messaging_file_transfer.dart).
 
-Beyond identity, the embedded node also persists **no network-metadata snapshots**: the
-deferred stub and the applied config both set `persist_enabled = false`, so veil writes
-none of its `*_persist_path` files (DHT values, RTT / Vivaldi / gateway tables, peer
-pubkeys, discovered-peer cache) to the working dir. Without this those would leave network
-topology metadata in cleartext OUTSIDE the encrypted container — a deniability leak. The
-node bootstraps from invites + live sessions instead, so it loses nothing it needs.
-
-Residual (not the headline leak): deferred-init briefly writes a **throwaway ephemeral
-stub** identity to veil's own temp dir (scrubbed on graceful shutdown; reveals nothing
-about the real identity). Eliminating stub-to-disk is a veil follow-up.
-
-## Current status
-
-The real adapters are live: data persists to a deniable `hidden-volume` container, and
-messages transmit over the veil overlay (a real node, embedded in-process or via
-`veil-cli`). A **consent gate** stops strangers messaging unsolicited. The constraints
-above are enforced by these adapters, not retrofitted.
-
-Known gaps to close before any real-user release:
-- Desktop dev runs **unsandboxed** (macOS DEBUG entitlement) to reach local node
-  sockets/dylibs; the release build must keep the sandbox, bundle the dylibs, add the
-  network (client/server) entitlements, and keep storage inside the container.
-- Production onboarding generates a real 24-word English BIP-39 master phrase
-  through veil FFI, validates its checksum and deterministically derives the node
-  identity from it. "Restore from recovery phrase" feeds the same derivation, so
-  the node id is stable across disaster recovery. Native input buffers are wiped
-  on every success/error path. Only loopback/test builds without the native
-  library fall back to non-restorable sample words; legacy identities originally
-  created without a phrase remain non-restorable by design and say so in the UI.
-- iOS background is short scheduled windows (BGProcessingTask), not a 24/7 relay —
-  offline delivery must lean on mailbox/rendezvous + push, not a persistent on-device node.
-- File-based backup import remains intentionally unavailable: there is no matching
-  deniable export format yet, and importing veil identity files beside the hidden
-  volume would violate the one-container persistence model. Large content itself
-  uses verified manifests plus receiver-pull over reliable streams; direct P2P is
-  attempted only when the user's global/per-contact policy allows it, otherwise
-  the anonymous stream path remains available.
+- Require an accepted, unblocked contact. Bind all chunks to the original
+  sender so another contact cannot contribute to the same transfer.
+- Reject invalid indices, duplicates and changes to the declared chunk count.
+  Isolate malformed frames so other transfers continue.
+- Check declared and buffered sizes against `kMaxIncomingFileBytes` and
+  bound concurrent reassembly with `kMaxConcurrentIncomingFiles`. These
+  limits protect local memory. Streaming downloads have a separate path.

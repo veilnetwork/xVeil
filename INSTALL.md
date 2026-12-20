@@ -4,320 +4,194 @@
 
 ## English
 
-Builds are published on the [Releases page](https://github.com/veilnetwork/xVeil/releases).
-Every artifact there is produced by CI from a tagged commit on a clean
-checkout, not from anyone's laptop.
+Choose a stable version on the [Releases page](https://github.com/veilnetwork/xVeil/releases/latest).
+For everyday use, choose a file from the table. Release candidates can skip
+automated tests. Keep a backup of your identity before testing one.
+
+To try xVeil without installing, follow the [Web preview guide](browser/README.md).
+Use a test identity. The browser discovers public nodes automatically.
 
 ### What is published
 
-| Platform | File | Notes |
+| Platform | File | How to start |
 |---|---|---|
-| Android | `app-arm64-v8a-release.apk` | almost every phone made since 2016 |
-| Android (32-bit) | `app-armeabi-v7a-release.apk` | older phones |
-| Android (x86) | `app-x86_64-release.apk` | emulators, x86 tablets |
-| Windows | `xveil-windows-x64.zip` | unzip, run `xveil.exe` |
-| Windows on ARM | `xveil-windows-arm64.zip` | same, native ARM64 |
-| Linux | `xveil-linux-x64.tar.gz` | unpack, run `bundle/xveil` |
-| Linux on ARM | `xveil-linux-arm64.tar.gz` | same, native ARM64 |
-| Linux (musl) | `xveil-linux-x64-musl.tar.gz` | Alpine and other musl systems |
+| Android, most phones | [`app-arm64-v8a-release.apk`](https://github.com/veilnetwork/xVeil/releases/latest/download/app-arm64-v8a-release.apk) | Open the APK on the phone |
+| Android, 32-bit ARM | [`app-armeabi-v7a-release.apk`](https://github.com/veilnetwork/xVeil/releases/latest/download/app-armeabi-v7a-release.apk) | Open the APK on the phone |
+| Android, x86-64 | [`app-x86_64-release.apk`](https://github.com/veilnetwork/xVeil/releases/latest/download/app-x86_64-release.apk) | For x86-64 devices and emulators |
+| Windows x64 | [`xveil-windows-x64.zip`](https://github.com/veilnetwork/xVeil/releases/latest/download/xveil-windows-x64.zip) | Extract the whole ZIP and run `xveil.exe` |
+| Windows ARM64 | [`xveil-windows-arm64.zip`](https://github.com/veilnetwork/xVeil/releases/latest/download/xveil-windows-arm64.zip) | Extract the whole ZIP and run `xveil.exe` |
+| Linux x64 | [`xveil-linux-x64.tar.gz`](https://github.com/veilnetwork/xVeil/releases/latest/download/xveil-linux-x64.tar.gz) | Extract and run `bundle/xveil` |
+| Linux ARM64 | [`xveil-linux-arm64.tar.gz`](https://github.com/veilnetwork/xVeil/releases/latest/download/xveil-linux-arm64.tar.gz) | Extract and run `bundle/xveil` |
+| Alpine Linux x64 | [`xveil-linux-x64-musl.tar.gz`](https://github.com/veilnetwork/xVeil/releases/latest/download/xveil-linux-x64-musl.tar.gz) | Install the libraries below and run `bundle/xveil-musl` |
 
-Take the `arm64-v8a` APK unless you know your phone is one of the exceptions.
-
-Starting with 0.13.89, Windows/Linux `-debug` archives and Android `-debug.apk`
-files are release AOT builds with a bounded structured diagnostic report.
-Reproduce the problem, then open **Settings → Copy diagnostic report**, or use
-its save icon to save `xveil-diagnostics.json` and send that file. The bug/save
-buttons on the welcome screen work before identity setup too. The version in
-About includes `(diagnostic)`.
-
-The report contains versions, startup stages, native error codes, delivery/ACK
-counts, call state and numeric audio/video counters. It excludes exception text,
-messages, contacts, keys, peer identifiers/addresses, device names and paths.
-Raw developer logging and the stand control API are disabled. Reports are only
-exported on request; the bounded journal is lost when the process closes or
-crashes. Copy/save it **before restarting**. This is diagnostic evidence, not
-proof that every reported fault has the same cause. Older `-debug` archives used
-raw logs; do not share those logs as anonymous reports.
-
-All three Android ABIs are published again. They were dropped after v0.9.1
-because the call media engine was built for arm64 alone, so the other APKs
-started and then could not record a voice message, play a video note, take a
-call or transcribe anything. `libveil_media`, the hidden-volume library and
-whisper.cpp are all built for `arm64-v8a`, `armeabi-v7a` and `x86_64` now, so
-the reason is gone.
-
-Speech recognition downloads its model (~57 MB) the first time you use it,
-which is why the app itself is small.
+The separate `veil-connect` script and `veil-connect.sha256` checksum are for
+[setting up a server](doc/NODE-CONNECT-QR-RU.md). You can skip them when installing the app.
 
 ### Android
 
-Install the APK directly. Some vendor shells (MIUI in particular) refuse
-installs from `adb` while allowing the same file from the on-device file
-manager — copy it to the phone and open it there if `adb install` is blocked.
+When updating, open the matching APK over the installed version. If Android
+reports a signature mismatch, check the source of both builds before proceeding.
+Uninstalling the old app can erase its local data. If a vendor blocks installation
+over USB, copy the APK to the phone and open it in the file manager.
 
 ### Windows
 
-**Unsigned.** SmartScreen shows "Windows protected your PC" on first run:
-*More info* → *Run anyway*. Authenticode signing costs money and the project
-does not have a certificate yet, so this warning is expected rather than a sign
-of a bad download. Verify the file against the release page if in doubt.
+Check the archive against the SHA-256 digest on the release page before
+running it. The application lacks an Authenticode signature, so SmartScreen
+may warn about an unknown publisher.
 
-**Unpack it somewhere OneDrive does not sync — not the Desktop, not Documents.**
-Those folders are redirected into OneDrive on most Windows installs, and with
-Files On-Demand a file is a placeholder until something opens it: Explorer shows
-the name and the size, and the bytes are not on the disk. Windows cannot load a
-DLL that is a placeholder, and the app cannot read its bundled configuration
-from one. The first three reports of v0.10.0 were all this, wearing three
-different masks — *"the system cannot find hidden_volume_plugin.dll"* for a file
-sitting right there, then a node that would not start. `C:\Users\<you>\Apps\xveil`
-or anywhere off the synced tree is fine.
-
-If you would rather keep it where it is: right-click the extracted folder →
-*Always keep on this device*, and wait until every file shows a green tick
-rather than the blue sync arrows.
+Keep the executable, DLLs and data folder together in a local directory.
+If OneDrive manages the directory, select **Always keep on this device**
+and wait for all files to finish downloading. Online-only DLLs can prevent startup.
 
 ### Linux
 
-Built on Ubuntu 24.04, so it needs that glibc or newer. It will not start on
-Debian 12 or Ubuntu 22.04 — build from source there instead
-(see [BUILDING.md](BUILDING.md)).
+The x64 and ARM64 bundles target Ubuntu 22.04. CI checks the required symbol
+versions against glibc 2.35 and GLIBCXX 3.4.30. Install the GTK 3 runtime
+and `libsecret-1-0` on Debian or Ubuntu. Quick unlock also needs a running
+Secret Service keyring. Password unlock still works without a keyring.
 
-The Linux bundle requires `libsecret-1.so.0` (`libsecret-1-0` on Debian/Ubuntu),
-including when password-based unlock is used.
-
-For Alpine, use the `xveil-linux-x64-musl.tar.gz` bundle and its `xveil-musl`
-launcher. Install the runtime libraries first:
+On Alpine x64, install the runtime libraries before starting `bundle/xveil-musl`.
 
 ```sh
 apk add gcompat gtk+3.0 mesa-gl libsecret
 ```
 
-The optional tray icon also needs `libayatana-appindicator` and
-`libdbusmenu-gtk3`. Quick unlock needs a running Secret Service keyring;
-password-based container opening remains available without one.
+For the optional tray icon, add `libayatana-appindicator` and `libdbusmenu-gtk3`.
 
 ### macOS and iOS — build it yourself
 
-**Nothing is published for Apple platforms, and the reason is not laziness.**
-Both require an Apple Developer account, and without one there is nothing
-useful to hand out:
+Apple platforms require a local build. Follow [BUILDING.md](BUILDING.md)
+for Xcode, native libraries, media support and network configuration.
 
-- macOS: Gatekeeper refuses an unsigned application downloaded from the
-  internet. A build signed only ad-hoc runs on the machine that made it.
-- iOS: an application cannot be installed on a device at all without a
-  provisioning profile, which needs an account.
+On a Mac without provisioning profiles, `python3 builder.py macos --release`
+produces an ad-hoc signed `build/macos/Build/Products/Release/xveil.app`
+for local use. This variant omits the system VPN extension. Installing on
+an iPhone requires provisioning profiles for the app and its packet tunnel,
+including the Network Extension capability.
 
-So on Apple platforms you build it yourself. Both paths are documented in
-[BUILDING.md](BUILDING.md); the shape of them:
+### First connection
 
-**macOS**, without a developer account:
+Create an identity or open an existing one. In **Add contact**, share your
+invitation. Ask the other person to open it and send a request. Accept the
+request and exchange a message.
 
-```sh
-scripts/build-native.sh --release
-scripts/build-macos-adhoc.sh release
-```
+Open **Overlay network** to check connectivity and read any startup warning.
+If you chose manual discovery, add a peer using a `veil:bootstrap?…` link.
+An active peer count confirms overlay connections. Check the recipient's
+acceptance of the contact request separately.
 
-This signs ad-hoc against the `NoVpn` entitlements and drops the packet-tunnel
-extension, so the result has no VPN — which costs nothing today, because the
-macOS VPN has never worked without that entitlement anyway. The result is
-`build/macos/Build/Products/Release/xveil.app`.
+### Diagnostics
 
-If someone hands you such a build rather than making it yourself, macOS will
-quarantine it:
+Choose a diagnostic build only when investigating a problem. Look for
+`-release-debug.apk` on Android, `-debug.zip` on Windows or `-debug.tar.gz`
+on glibc Linux. These builds include a bounded, in-memory event journal.
 
-```sh
-xattr -dr com.apple.quarantine /Applications/xveil.app
-```
+1. Reproduce the issue. Keep xVeil open.
+2. Go to **Settings → Copy diagnostic report** or use the save icon to export
+   `xveil-diagnostics.json`. The welcome screen also offers these controls.
+3. Review the report before sharing. For a delivery or call issue, collect
+   a report on each device during the same attempt.
 
-Understand what that command does before running it: it removes the check that
-would otherwise stop an unidentified application. Only do it for a build whose
-origin you trust.
-
-**iOS** needs Xcode and an Apple ID:
-
-```sh
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-scripts/build-mobile.sh ios
-(cd ios && pod install)
-flutter build ios --release
-```
-
-Open `ios/Runner.xcworkspace` in Xcode to pick a signing team.
-
-Two things are worth knowing before you start, because they cost a day if you
-find them halfway. First, `scripts/build-mobile.sh ios` builds the call engine
-from a from-source WebRTC checkout — hours and tens of gigabytes, with no
-prebuilt to download for Apple platforms — and the build fails at link time
-without it. Second, the app and its packet-tunnel extension both request the
-Network Extension entitlement in every configuration, and unlike macOS there is
-no `NoVpn` variant to fall back on, so the signing team you pick has to be one
-that can provision that capability. Without provisioning profiles the only
-thing you can produce is `flutter build ios --no-codesign`, which compiles but
-cannot be installed on a device. `BUILDING.md` covers both in detail.
-
-### Before it can do anything
-
-The app needs to reach the network. It ships with bootstrap seeds, and if those
-are unreachable a fresh install will start, look healthy, and connect to
-nobody — that state is the network's, not the build's. A peer can also be added
-by hand from a `veil:bootstrap?…` link: **Network → Peers → Add peer**.
+The report includes versions, startup stages, error codes, delivery counters
+and call statistics. It excludes message content, contact names, keys and file
+paths. Closing the process clears the journal. Share reports manually.
 
 ---
 
 ## Русский
 
-Сборки лежат на [странице релизов](https://github.com/veilnetwork/xVeil/releases).
-Каждый артефакт собран в CI из помеченного тегом коммита на чистом клоне, а не
-на чьём-то ноутбуке.
+Откройте [последний стабильный релиз](https://github.com/veilnetwork/xVeil/releases/latest)
+и выберите файл из таблицы. Предварительные версии могут выходить без
+автоматических тестов. Перед их проверкой сделайте резервную копию личности.
+
+Чтобы попробовать xVeil без установки, откройте [инструкцию для браузера](browser/README.md).
+Используйте тестовую личность. Браузер найдёт публичные узлы автоматически.
 
 ### Что публикуется
 
-| Платформа | Файл | Примечание |
+| Платформа | Файл | Как запустить |
 |---|---|---|
-| Android | `app-arm64-v8a-release.apk` | почти все телефоны с 2016 года |
-| Android (32 бита) | `app-armeabi-v7a-release.apk` | телефоны постарше |
-| Android (x86) | `app-x86_64-release.apk` | эмуляторы, планшеты на x86 |
-| Windows | `xveil-windows-x64.zip` | распаковать, запустить `xveil.exe` |
-| Windows на ARM | `xveil-windows-arm64.zip` | то же, нативно под ARM64 |
-| Linux | `xveil-linux-x64.tar.gz` | распаковать, запустить `bundle/xveil` |
-| Linux на ARM | `xveil-linux-arm64.tar.gz` | то же, нативно под ARM64 |
-| Linux (musl) | `xveil-linux-x64-musl.tar.gz` | Alpine и другие системы на musl |
+| Android, большинство телефонов | [`app-arm64-v8a-release.apk`](https://github.com/veilnetwork/xVeil/releases/latest/download/app-arm64-v8a-release.apk) | Откройте APK на телефоне |
+| Android, 32-битный ARM | [`app-armeabi-v7a-release.apk`](https://github.com/veilnetwork/xVeil/releases/latest/download/app-armeabi-v7a-release.apk) | Откройте APK на телефоне |
+| Android, x86-64 | [`app-x86_64-release.apk`](https://github.com/veilnetwork/xVeil/releases/latest/download/app-x86_64-release.apk) | Для устройств и эмуляторов x86-64 |
+| Windows x64 | [`xveil-windows-x64.zip`](https://github.com/veilnetwork/xVeil/releases/latest/download/xveil-windows-x64.zip) | Распакуйте весь архив и запустите `xveil.exe` |
+| Windows ARM64 | [`xveil-windows-arm64.zip`](https://github.com/veilnetwork/xVeil/releases/latest/download/xveil-windows-arm64.zip) | Распакуйте весь архив и запустите `xveil.exe` |
+| Linux x64 | [`xveil-linux-x64.tar.gz`](https://github.com/veilnetwork/xVeil/releases/latest/download/xveil-linux-x64.tar.gz) | Распакуйте и запустите `bundle/xveil` |
+| Linux ARM64 | [`xveil-linux-arm64.tar.gz`](https://github.com/veilnetwork/xVeil/releases/latest/download/xveil-linux-arm64.tar.gz) | Распакуйте и запустите `bundle/xveil` |
+| Alpine Linux x64 | [`xveil-linux-x64-musl.tar.gz`](https://github.com/veilnetwork/xVeil/releases/latest/download/xveil-linux-x64-musl.tar.gz) | Установите библиотеки и запустите `bundle/xveil-musl` |
 
-Берите APK под `arm64-v8a`, если только точно не знаете, что ваш телефон —
-исключение.
-
-Начиная с 0.13.89, архивы Windows/Linux `-debug` и Android-файлы `-debug.apk`
-содержат диагностический вариант релизной AOT-сборки. Воспроизведите сбой,
-затем откройте **Настройки → Скопировать диагностический отчёт**. Кнопка сохранения
-рядом позволяет записать `xveil-diagnostics.json` и прислать файл. Кнопки с жуком
-и сохранением есть и на приветственном экране, до создания личности. В разделе
-«О приложении» версия помечена `(diagnostic)`.
-
-В отчёте — версии, этапы запуска, числовые коды нативных ошибок, счётчики
-отправки и подтверждений, состояние звонка и числовая статистика аудио/видео.
-Тексты ошибок и сообщений, контакты, ключи, идентификаторы и адреса узлов,
-имена устройств и пути не экспортируются. Сырая трассировка и API стенда
-выключены. Отправка только вручную; журнал ограничен по размеру и пропадает
-при закрытии или падении процесса. Скопируйте/сохраните его **до перезапуска**.
-В старых `-debug` архивах использовались сырые журналы — их нельзя считать
-анонимизированными отчётами.
-
-Все три Android-ABI снова публикуются. Их перестали выкладывать после v0.9.1,
-потому что движок звонков собирался лишь под arm64 и те APK запускались, но не
-могли ни записать голосовое, ни проиграть кружочек, ни принять звонок, ни
-распознать речь. Сейчас `libveil_media`, библиотека hidden-volume и whisper.cpp
-собираются под `arm64-v8a`, `armeabi-v7a` и `x86_64` — причина отпала.
-
-Модель распознавания речи (~57 МБ) докачивается при первом использовании —
-поэтому само приложение небольшое.
+Скрипт `veil-connect` и контрольная сумма `veil-connect.sha256` нужны для
+[настройки сервера](doc/NODE-CONNECT-QR-RU.md). При установке приложения их можно пропустить.
 
 ### Android
 
-APK ставится напрямую. Некоторые оболочки (заметнее всего MIUI) запрещают
-установку через `adb`, но разрешают тот же файл из файлового менеджера на
-телефоне — если `adb install` блокируется, скопируйте файл на устройство и
-откройте его там.
+Для обновления откройте подходящий APK поверх установленной версии.
+Если Android сообщает о несовпадении подписей, проверьте происхождение обеих
+сборок. Удаление старого приложения может стереть локальные данные. Если
+телефон блокирует установку по USB, скопируйте APK на устройство и откройте
+его в файловом менеджере.
 
 ### Windows
 
-**Без подписи.** При первом запуске SmartScreen скажет «Windows protected your
-PC»: *Подробнее* → *Выполнить в любом случае*. Подпись Authenticode стоит
-денег, сертификата у проекта пока нет — то есть предупреждение ожидаемо и не
-означает испорченной загрузки. Сомневаетесь — сверьте файл со страницей релиза.
+До запуска сверьте SHA-256 архива с контрольной суммой на странице релиза.
+У приложения нет подписи Authenticode, поэтому SmartScreen может предупредить
+о неизвестном издателе.
 
-**Распаковывайте туда, где нет синхронизации OneDrive — не на Рабочий стол и не
-в Документы.** На большинстве установок Windows эти папки перенаправлены в
-OneDrive, а при включённой подгрузке по требованию файл до первого обращения
-остаётся заполнителем: имя и размер в проводнике видны, а байтов на диске нет.
-Windows не может загрузить библиотеку-заполнитель, а приложение не может
-прочитать из неё свою настройку. Первые три отчёта о v0.10.0 оказались именно
-этим в трёх разных обличьях — «система не обнаружила hidden_volume_plugin.dll»
-про файл, лежащий на месте, а затем узел, который не стартует. Подойдёт
-`C:\Users\<вы>\Apps\xveil` или любое место вне синхронизируемого дерева.
-
-Если переносить не хочется: правой кнопкой по распакованной папке → «Всегда
-сохранять на этом устройстве», и дождитесь, чтобы у всех файлов была зелёная
-галочка, а не синие стрелки синхронизации.
+Оставьте программу, DLL и папку данных вместе в локальном каталоге.
+Если им управляет OneDrive, выберите «Всегда сохранять на этом устройстве»
+и дождитесь загрузки всех файлов. Когда DLL доступны только в облаке,
+программа может не запуститься.
 
 ### Linux
 
-Собрано на Ubuntu 24.04, поэтому требует такой же glibc или новее. На Debian 12
-и Ubuntu 22.04 не запустится — там собирайте из исходников
-(см. [BUILDING.md](BUILDING.md)).
+Сборки x64 и ARM64 рассчитаны на Ubuntu 22.04. В CI проверяются версии
+символов вплоть до glibc 2.35 и GLIBCXX 3.4.30. На Debian и Ubuntu установите
+библиотеки GTK 3 и `libsecret-1-0`. Для быстрой разблокировки нужна работающая
+связка ключей Secret Service. Вход по паролю доступен и без неё.
 
-Linux-сборке нужна `libsecret-1.so.0` (пакет `libsecret-1-0` в Debian/Ubuntu),
-в том числе при открытии контейнера по паролю.
-
-Для Alpine используйте архив `xveil-linux-x64-musl.tar.gz` и его скрипт
-`xveil-musl`. Сначала установите библиотеки:
+На Alpine x64 перед запуском `bundle/xveil-musl` установите библиотеки.
 
 ```sh
 apk add gcompat gtk+3.0 mesa-gl libsecret
 ```
 
-Для необязательного значка в трее также нужны `libayatana-appindicator` и
-`libdbusmenu-gtk3`. Быстрая разблокировка требует работающей связки ключей
-Secret Service; открытие контейнера по паролю доступно и без неё.
+Для значка в трее дополнительно нужны `libayatana-appindicator` и `libdbusmenu-gtk3`.
 
 ### macOS и iOS — собирать самому
 
-**Для платформ Apple ничего не публикуется, и причина не в лени.** Обе требуют
-учётной записи Apple Developer, а без неё раздавать просто нечего:
+Для платформ Apple нужна локальная сборка. Подготовка Xcode, нативных
+библиотек, движка звонков и параметров сети описана в [инструкции по сборке](BUILDING.md#русский).
 
-- macOS: Gatekeeper не запустит неподписанное приложение, скачанное из
-  интернета. Сборка с ad-hoc подписью работает на той машине, где сделана.
-- iOS: приложение вообще нельзя поставить на устройство без provisioning
-  profile, а он требует учётной записи.
+На Mac без профилей подготовки команда `python3 builder.py macos --release`
+создаёт приложение `build/macos/Build/Products/Release/xveil.app` с локальной
+подписью ad-hoc. Системное расширение VPN в эту сборку не входит.
+Для установки на iPhone нужны профили подготовки приложения и туннеля
+с разрешением Network Extension.
 
-Поэтому на платформах Apple вы собираете сами. Оба пути описаны в
-[BUILDING.md](BUILDING.md); коротко:
+### Первое подключение
 
-**macOS**, без учётной записи разработчика:
+Создайте личность или войдите в существующую. В разделе «Добавить контакт»
+скопируйте приглашение и передайте его собеседнику. Попросите его открыть
+приглашение и отправить запрос. Примите запрос и обменяйтесь сообщениями.
 
-```sh
-scripts/build-native.sh --release
-scripts/build-macos-adhoc.sh release
-```
+Откройте «Оверлей-сеть» и проверьте состояние подключения и предупреждения
+о запуске. Если выбран ручной поиск, добавьте пир по ссылке `veil:bootstrap?…`.
+Счётчик активных узлов показывает соединения с сетью. Отдельно проверьте,
+принял ли собеседник запрос на добавление в контакты.
 
-Подпись ad-hoc против entitlements `NoVpn`, расширение packet-tunnel
-выбрасывается — то есть без VPN. Сегодня это ничего не стоит: macOS-VPN и так
-никогда не работал именно из-за отсутствия этого entitlement. Результат:
-`build/macos/Build/Products/Release/xveil.app`.
+### Диагностика
 
-Если такую сборку вам передали, а не вы её сделали, macOS поставит карантин:
+Для разбора проблем есть сборки с ограниченным журналом событий в памяти.
+Выбирайте файл с окончанием `-release-debug.apk` для Android, `-debug.zip` для
+Windows или `-debug.tar.gz` для Linux с glibc.
 
-```sh
-xattr -dr com.apple.quarantine /Applications/xveil.app
-```
+1. Воспроизведите проблему и оставьте приложение открытым.
+2. Выберите «Настройки → Скопировать диагностический отчёт» или сохраните
+   `xveil-diagnostics.json` значком рядом. Эти кнопки есть и на экране приветствия.
+3. Просмотрите файл перед отправкой. Если проблема касается доставки или звонков,
+   соберите отчёты на обоих устройствах за одну и ту же попытку.
 
-Понимайте, что делает эта команда, прежде чем её запускать: она снимает
-проверку, которая иначе не даст запустить неопознанное приложение. Делайте так
-только для сборки, чьему происхождению доверяете.
-
-**iOS** требует Xcode и Apple ID:
-
-```sh
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-scripts/build-mobile.sh ios
-(cd ios && pod install)
-flutter build ios --release
-```
-
-Откройте `ios/Runner.xcworkspace` в Xcode и выберите команду для подписи.
-
-Две вещи, которые лучше знать заранее, — иначе они стоят дня, когда
-обнаруживаются на середине. Во-первых, `scripts/build-mobile.sh ios` собирает
-движок звонков из исходного чекаута WebRTC: часы и десятки гигабайт, готового
-прибилта для платформ Apple нет нигде, а без него падает линковка. Во-вторых,
-приложение и его расширение packet-tunnel просят право Network Extension во
-всех конфигурациях, и, в отличие от macOS, варианта `NoVpn` здесь нет — значит,
-выбранная команда должна уметь провизионить эту возможность. Без
-provisioning-профилей собрать можно только `flutter build ios --no-codesign`:
-оно компилируется, но на устройство не ставится. Подробности — в `BUILDING.md`.
-
-### Чтобы приложение заработало
-
-Ему нужно достучаться до сети. В сборку зашиты бутстрап-сиды; если они
-недоступны, свежая установка запустится, будет выглядеть исправной и ни с кем
-не соединится — это состояние сети, а не сборки. Пир можно добавить и вручную
-по ссылке `veil:bootstrap?…`: **Сеть → Пиры → Добавить пир**.
+В отчёте есть версии, этапы запуска, коды ошибок, счётчики доставки и статистика
+звонков. Содержимое сообщений, имена контактов, ключи и пути к файлам
+исключены. При закрытии процесса журнал очищается. Отчёт отправляется вручную.

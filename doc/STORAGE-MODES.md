@@ -1,22 +1,37 @@
 # Three storage modes
 
-Status: enabled by default in unreleased source; not part of the 0.13.101 release.
+## Current defaults
 
-Ordinary builds now use the profile router and default new identities to
-independently owned encrypted storage. Hidden and explicitly unencrypted modes
-remain choices; existing hidden containers retain their backend and are not
-silently migrated. [Default-policy qualification](validation/storage-default-activation-2026-11-16/README.md)
-passes 164 related tests, three retirement controls, an explicit legacy-build
+In the installed application, each new identity defaults to an independent
+[encrypted store](../lib/domain/storage_protection.dart) with a visible
+catalog entry. You can choose hidden storage to keep the space out of that
+catalog. Unencrypted storage leaves local content readable to anyone with
+access to the files. Upgrading preserves existing hidden containers.
+
+## Choosing a mode
+
+| Mode | Listed in the catalog | Local content encrypted |
+| --- | --- | --- |
+| Encrypted (default) | Yes | Yes |
+| Hidden | No | Yes |
+| Unencrypted | Yes | No |
+
+Keep a separate backup of your data. A recovery certificate restores your
+identity address. See [Security notes](SECURITY-NOTES.md) for what can
+be recovered and what an observer can still learn.
+
+## Validation history
+
+The [default-policy checks](validation/storage-default-activation-2026-11-16/README.md)
+covered 164 related tests, three retirement controls, an explicit legacy-build
 control and two small product/AOT policy probes. The shared startup policy also
 keeps preference admission and pending-erasure refusal enabled without a QA flag.
 The [ordinary-default Android runtime follow-up](validation/storage-default-android-runtime-2026-11-16/README.md)
-now qualifies hook-free AOT creation, cold entry and isolated reclamation in all
-three modes without an opt-in define. A controlled legacy-mode → new-default
-in-place update preserves the original hidden container before password entry,
-then its identity, notes and old message ID. This is not an official-old-release
-update matrix. Matching dependency releases, branch integration and final app
-packages remain required before publication; the installed/released application
-is unchanged.
+verified hook-free AOT creation, cold entry and isolated reclamation in all
+three modes without an opt-in define. A controlled in-place update from a
+legacy build preserved the original hidden container before password entry,
+then its identity, notes and old message ID. This test covered one upgrade
+path. It did not cover upgrades from every published release.
 
 The [macOS storage ABI packaging gate](validation/storage-package-abi-gate-2026-11-16/README.md)
 now rejects loadable native storage components whose contract, bound exports or

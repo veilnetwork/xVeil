@@ -16,7 +16,7 @@ nav a, .brand, .download { text-decoration: none }
 nav a:hover, footer a:hover, .apple a:hover { color: var(--mint) }
 .brand { gap: 10px; font-size: 24px; font-weight: 650; letter-spacing: -.04em }
 main { min-height: calc(100svh - 166px); padding: 44px 0; gap: 32px }
-section { max-width: 550px }
+main > section { max-width: 550px }
 .label { color: var(--mint); font-weight: 550 }
 h1 { margin: 24px 0; font-size: clamp(54px, 7vw, 98px); line-height: 1; letter-spacing: -.04em }
 em { color: var(--mint); font-style: normal }
@@ -53,26 +53,7 @@ footer { border-top: 1px solid #25312f; padding: 24px 0 }
   transform: scale(1.15);
 }
 
-[aria-current="page"], .install a:not(.download) { color: var(--mint) }
-.install { align-items: flex-start; gap: 6%; padding: 60px 0 }
-.install section { max-width: 680px; flex: 1; min-width: 0 }
-.install h1 { font-size: clamp(38px, 5vw, 72px); line-height: 1.1 }
-.install .lead { margin-bottom: 32px }
-.install details { border-top: 1px solid #344843 }
-.install summary { cursor: pointer; font-size: 22px; font-weight: 600; padding: 20px 0; list-style: none }
-.install summary::-webkit-details-marker { display: none }
-.install summary::after { content: "+"; float: right; color: var(--mint) }
-.install details[open] summary::after { content: "−" }
-.install details p, .install ol { margin: 0 0 20px; color: #c4d2cf; line-height: 1.6 }
-.install .options { display: flex; flex-wrap: wrap; gap: 8px 18px }
-.install .download { margin: 0 0 20px; font-size: 16px }
-.install pre { white-space: pre-wrap; overflow-wrap: anywhere }
-.install aside { width: 32%; padding: 28px; border-radius: 24px; background: #102421; margin-top: 48px }
-.install h2 { margin: 0 0 16px }
-.install ol { padding-left: 1.4em }
-.install li { padding-left: 6px; margin-bottom: 14px }
-.install li::marker { color: var(--mint) }
-@media (max-width: 800px) {
-  .install { gap: 32px; padding: 32px 0 }
-  .install aside, .install section { width: 100%; max-width: none; margin: 0 }
+@media (max-width: 680px) {
+  header { flex-wrap: wrap; gap: 16px }
+  nav { width: 100%; flex-wrap: wrap; gap: 10px 16px }
 }
