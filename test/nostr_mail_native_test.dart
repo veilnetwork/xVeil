@@ -1023,76 +1023,166 @@ void main() {
       expect((await a.client.mailboxPeers()).any((p) => p.isActive), isFalse);
       expect(await seal(left.service.nostrRouteFor!(bob)!), isNotEmpty);
       // Share a separate ephemeral node through the restored chat route.
-      final reservation = await ServerSocket.bind(
-        InternetAddress.loopbackIPv6,
-        0,
-      );
-      final port = reservation.port;
-      await reservation.close();
-      final volunteer = await VolunteerRelay.startFixture(
-        parent: temp,
-        port: port,
-        seconds: 120,
-        identity: await File(
-          'test/native/fixtures/public_discovery_identity_0.toml',
-        ).readAsString(),
-        permitted: () => true,
-        lib: lib,
-      );
-      addTearDown(volunteer.stop);
-      expect(await volunteer.reachableOffer(owner: alice), isNull);
-      final witness = await stand.start(
-        2,
-        identityFixture:
-            'test/native/fixtures/public_discovery_identity_1.toml',
-      );
-      await witness.client.joinInvite(volunteer.invite.toUri());
-      await until(
-        'missing inbound session',
-        () async => await volunteer.reachableOffer(owner: alice) != null,
-      );
-      final offer = (await volunteer.reachableOffer(owner: alice))!;
-      expect(offer.validAt(offer.expires), isFalse);
-      expect(offer.validAt(offer.issued - 1), isFalse);
-      final fields = jsonDecode(offer.wire) as List;
-      for (final i in [0, 1, 2, 3, 4, 5]) {
-        final changed = [...fields];
-        changed[i] = switch (i) {
-          2 => offer.issued - 1,
-          3 => offer.expires - 1,
-          4 => offer.uri.replaceFirst('::1', '::2'),
-          5 => base64.encode(Uint8List(64)),
-          _ => 'wrong',
-        };
-        expect(
-          VolunteerOffer.verify(jsonEncode(changed), lib: lib),
-          isNull,
-          reason: 'field $i',
+      Future<void> checkVolunteerReplacement() async {
+        await island.stop();
+        Future<bool> isolated() async =>
+            !(await a.client.mailboxPeers()).any((p) => p.isActive) &&
+            !(await b.client.mailboxPeers()).any((p) => p.isActive);
+        await until('isolated relay did not retire', isolated);
+        Future<VolunteerRelay> startVolunteer(int identity) async {
+          final reservation = await ServerSocket.bind(
+            InternetAddress.loopbackIPv6,
+            0,
+          );
+          final port = reservation.port;
+          await reservation.close();
+          final relay = await VolunteerRelay.startFixture(
+            parent: temp,
+            port: port,
+            seconds: 120,
+            identity: await File(
+              'test/native/fixtures/public_discovery_identity_$identity.toml',
+            ).readAsString(),
+            permitted: () => true,
+            lib: lib,
+          );
+          addTearDown(relay.stop);
+          expect(await relay.reachableOffer(owner: alice), isNull);
+          return relay;
+        }
+
+        final volunteer = await startVolunteer(0);
+        final witness = await stand.start(
+          2,
+          identityFixture:
+              'test/native/fixtures/public_discovery_identity_1.toml',
         );
+        await witness.client.joinInvite(volunteer.invite.toUri());
+        await until(
+          'missing inbound session',
+          () async => await volunteer.reachableOffer(owner: alice) != null,
+        );
+        final offer = (await volunteer.reachableOffer(owner: alice))!;
+        expect(offer.validAt(offer.expires), isFalse);
+        expect(offer.validAt(offer.issued - 1), isFalse);
+        final fields = jsonDecode(offer.wire) as List;
+        for (final i in [0, 1, 2, 3, 4, 5]) {
+          final changed = [...fields];
+          changed[i] = switch (i) {
+            2 => offer.issued - 1,
+            3 => offer.expires - 1,
+            4 => offer.uri.replaceFirst('::1', '::2'),
+            5 => base64.encode(Uint8List(64)),
+            _ => 'wrong',
+          };
+          expect(
+            VolunteerOffer.verify(jsonEncode(changed), lib: lib),
+            isNull,
+            reason: 'field $i',
+          );
+        }
+        final restoredRoute = left.service.nostrRouteFor!(bob)!;
+        expect(await restoredRoute.shareOffer(offer, () => false), 0);
+        expect(await inbound.findOffer(() => true), isNull);
+        expect(
+          await restoredRoute.shareOffer(offer, () => true),
+          greaterThan(0),
+        );
+        expect(jsonEncode(stored), isNot(contains(offer.uri)));
+        expect(await inbound.findOffer(() => false), isNull);
+        final found = await inbound.findOffer(() => true);
+        expect(found?.wire, offer.wire);
+        Future<bool> joined() async => (await b.client.mailboxPeers()).any(
+          (p) =>
+              p.nodeId == volunteer.invite.nodeId &&
+              p.isActive &&
+              p.relayCapable == true,
+        );
+        expect(await joined(), isFalse);
+        // The stand alone permits a loopback address.
+        await b.client.joinInvite(found!.uri);
+        await until('discovered relay did not authenticate', joined);
+        await volunteer.stop();
+        expect(await volunteer.reachableOffer(owner: alice), isNull);
+        await until('volunteer session did not retire', isolated);
+        // The old signature is still valid. Discovery cannot prove liveness.
+        expect(offer.current, isTrue);
+        expect((await inbound.findOffer(() => true))?.wire, offer.wire);
+        expect(await joined(), isFalse);
+        // Give the replacement a strictly newer signed second.
+        await until(
+          'clock did not advance',
+          () async =>
+              DateTime.now().millisecondsSinceEpoch ~/ 1000 > offer.issued,
+        );
+        final replacement = await startVolunteer(2);
+        expect(replacement.invite.nodeId, isNot(volunteer.invite.nodeId));
+        await witness.client.joinInvite(replacement.invite.toUri());
+        await until(
+          'no witness for replacement',
+          () async => await replacement.reachableOffer(owner: alice) != null,
+        );
+        final next = (await replacement.reachableOffer(owner: alice))!;
+        expect(next.issued, greaterThan(offer.issued));
+        expect(
+          await restoredRoute.shareOffer(next, () => true),
+          greaterThan(0),
+        );
+        final selected = await inbound.findOffer(() => true);
+        expect(selected?.wire, next.wire);
+        expect(await isolated(), isTrue);
+        // Disable both Nostr routes before enqueueing. Only the replacement
+        // volunteer can deliver this text or its receipt.
+        expect(await recovered.save(bob, null), isTrue);
+        expect(left.service.nostrRouteFor, isNull);
+        expect(await left.store.hasFile(file), isFalse);
+        receiver.close();
+        expect(right.service.nostrRouteFor, isNull);
+        const rescue = 'Queued between two volunteers';
+        await left.service.sendText(bob, rescue);
+        final queued = (await left.store.loadMessages(
+          bob.hex,
+        )).singleWhere((m) => m.body == rescue);
+        fromAlice[queued.id] = rescue;
+        expect(queued.status, isNot(MessageStatus.delivered));
+        expect(await right.store.loadMessageById(alice.hex, queued.id), isNull);
+        expect(await isolated(), isTrue);
+        await b.client.joinInvite(selected!.uri);
+        await a.client.joinInvite(replacement.invite.toUri());
+        Future<bool> onlyReplacement() async {
+          for (final client in [a.client, b.client]) {
+            final peers = (await client.mailboxPeers()).where(
+              (p) => p.isActive,
+            );
+            if (peers.length != 1 ||
+                peers.single.nodeId != replacement.invite.nodeId ||
+                peers.single.relayCapable != true) {
+              return false;
+            }
+          }
+          return true;
+        }
+
+        await until('replacement did not authenticate', onlyReplacement);
+        await until(
+          'missing receipt via replacement',
+          () async =>
+              (await left.store.loadMessageById(bob.hex, queued.id))?.status ==
+              MessageStatus.delivered,
+        );
+        expect(await onlyReplacement(), isTrue);
+        expect(
+          (await right.store.loadMessageById(alice.hex, queued.id))?.body,
+          rescue,
+        );
+        await replacement.stop();
+        await until('replacement session did not retire', isolated);
       }
-      final restoredRoute = left.service.nostrRouteFor!(bob)!;
-      expect(await restoredRoute.shareOffer(offer, () => false), 0);
-      expect(await inbound.findOffer(() => true), isNull);
-      expect(await restoredRoute.shareOffer(offer, () => true), greaterThan(0));
-      expect(jsonEncode(stored), isNot(contains(offer.uri)));
-      expect(await inbound.findOffer(() => false), isNull);
-      final found = await inbound.findOffer(() => true);
-      expect(found?.wire, offer.wire);
-      Future<bool> joined() async => (await b.client.mailboxPeers()).any(
-        (p) =>
-            p.nodeId == volunteer.invite.nodeId &&
-            p.isActive &&
-            p.relayCapable == true,
+
+      await checkVolunteerReplacement();
+      debugPrint(
+        'Nostr volunteer replacement delivered queued text and receipt',
       );
-      expect(await joined(), isFalse);
-      // The stand alone permits a loopback address.
-      await b.client.joinInvite(found!.uri);
-      await until('discovered relay did not authenticate', joined);
-      await volunteer.stop();
-      expect(await volunteer.reachableOffer(owner: alice), isNull);
-      expect(await recovered.save(bob, null), isTrue);
-      expect(left.service.nostrRouteFor, isNull);
-      expect(await left.store.hasFile(file), isFalse);
       await subscription.cancel();
       expect(
         notifications.whereType<String>(),
@@ -1104,7 +1194,6 @@ void main() {
           ...fromAlice.keys,
         ]),
       );
-      receiver.close();
       await right.close();
       right = await stand.chat(b.client, paths.$2, a.invite, reopen: true);
       for (final (store, peer) in [(left.store, bob), (right.store, alice)]) {

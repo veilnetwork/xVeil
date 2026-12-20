@@ -551,8 +551,9 @@ a settings change. After another restart the sender can seal with no
 active peers. The stand initiates both direct connections. It never
 requests a queue retry or signals the chat service that a peer is back.
 The receiver must emit one incoming message notification for each of
-the four incoming IDs, including the text confirmed via Veil after Nostr
-delivery. Both reopened histories must contain exactly the same five IDs.
+the five incoming IDs, including the text confirmed via Veil after Nostr
+delivery. The sixth text exercises volunteer replacement as described
+below. Both reopened histories must contain exactly the same six IDs.
 
 Run `cargo test --locked -p veil-node-runtime --lib nostr_snapshot` in
 Veil with the configured external target to test actual expiry separately.
@@ -625,9 +626,9 @@ The clients have three minutes after the load phase to settle all receipts.
 The log counts relay events, including retries and receipts. One event
 accepted by the relay does not prove a chat message was delivered.
 
-A ten-minute run adds 30 messages per sender to the five baseline messages.
+A ten-minute run adds 30 messages per sender to the six baseline messages.
 Check incoming notifications for duplicate IDs and both reopened histories
-for the exact 65 IDs. For the added messages the test also checks the
+for the exact 66 IDs. For the added messages the test also checks the
 original text, direction and persisted outgoing delivery status.
 
 On macOS on 2026-12-20 both initial runs missed the 65-second receipt
@@ -717,6 +718,25 @@ and that lookup alone opens no session. The node signature expires within
 The encrypted outer event follows the 24-hour mail policy. This requires
 an existing shared route and does not provide public discovery.
 
+Stop the isolated Veil relay before testing the first volunteer. After the
+recipient connects, stop the volunteer early. Both clients must lose all
+active peers. Its signed invitation remains discoverable while valid.
+Start another volunteer with a different ID in a later second and have a
+third test client confirm inbound access. Share the replacement over Nostr.
+Check that lookup returns the newer invitation without connecting.
+
+Disable Nostr on both clients and queue a text while they have no peers.
+The recipient uses the discovered invitation, the sender uses the local
+invitation. Check that the replacement is the sole active peer of both
+clients through delivery and receipt. After shutdown, check the text, ID,
+direction and sender's delivery status. The stand uses loopback addresses
+and explicit joins. It does not test public reachability or invitations
+issued in the same second.
+
+On 2026-12-21 the six-message run passed on macOS with the local WSS
+server in 2 min 21 s and with nostr-rs-relay in 2 min 24 s. These runs
+used the development Veil checkout at 8ab94038 and no optional load phase.
+
 ### Запасная связь через Nostr
 
 С указанными выше библиотеками, совместимыми Dart-привязками, поддержкой
@@ -752,11 +772,12 @@ an existing shared route and does not provide public discovery.
 через Veil приходит подтверждение. Таймер с интервалом 30 секунд обновляет
 сертификаты без повторного сохранения настроек. После ещё одного запуска
 отправитель может зашифровать сообщение без активных соединений. В обеих
-историях после повторного открытия должны остаться ровно пять одинаковых
+историях после повторного открытия должны остаться ровно шесть одинаковых
 ID сообщений. Стенд устанавливает оба прямых соединения. Клиент сам
 обнаруживает восстановление связи и повторяет отправку. У получателя
-проверяется по одному уведомлению на каждый из четырёх входящих ID,
+проверяется по одному уведомлению на каждый из пяти входящих ID,
 включая сообщение, доставленное через Nostr и подтверждённое через Veil.
+Шестое сообщение проверяет смену добровольца, описанную ниже.
 
 Для отдельной проверки срока действия запустите в Veil с настроенным
 внешним каталогом сборки команду
@@ -830,9 +851,9 @@ TLS на три раунда отклоняет запись и закрывае
 подтверждений отводится три минуты. Счётчик принятых реле событий включает
 повторы и подтверждения. Сам факт приёма события не доказывает доставку.
 
-За десять минут к пяти исходным сообщениям добавляется по 30 от каждого
+За десять минут к шести исходным сообщениям добавляется по 30 от каждого
 клиента. Проверяются отсутствие повторных уведомлений и точное совпадение
-65 ID после повторного открытия обеих историй. Для дополнительных сообщений
+66 ID после повторного открытия обеих историй. Для дополнительных сообщений
 проверяются также тексты, направления и сохранённые статусы доставки
 исходящих.
 
@@ -923,6 +944,25 @@ Veil может доставить сообщение. При прямой св�
 остановили раньше, приглашение может оставаться видимым до истечения срока.
 Для внешнего зашифрованного события действует срок почты в 24 часа.
 Нужен заранее настроенный общий канал. Публичного поиска нет.
+
+Перед проверкой первого добровольца остановите изолированное реле Veil.
+После подключения получателя досрочно остановите добровольца. У обоих
+клиентов должны исчезнуть все активные узлы. Пока подпись действительна,
+поиск по-прежнему возвращает приглашение. В следующую секунду или позже
+запустите добровольца с другим ID. Третий клиент проверяет входящее
+подключение. Передайте новое приглашение через Nostr. Поиск должен вернуть
+более свежее приглашение без автоматического подключения.
+
+Отключите Nostr у обоих клиентов и поставьте текст в очередь без активных
+узлов. Получатель использует найденное приглашение, отправитель — локальное.
+До получения подтверждения у каждого клиента единственным активным узлом
+должен быть новый доброволец. После остановки проверьте текст, ID, направление
+и статус доставки у отправителя. Стенд использует loopback и явное подключение.
+Внешняя доступность и выпуск двух приглашений в одну секунду не проверяются.
+
+21.12.2026 на macOS сценарий с шестью сообщениями прошёл за 2 мин 21 с
+на локальном WSS и за 2 мин 24 с на nostr-rs-relay. Использовалась рабочая
+версия Veil 8ab94038 без дополнительной фазы нагрузки.
 
 ### Temporary volunteer relay
 
