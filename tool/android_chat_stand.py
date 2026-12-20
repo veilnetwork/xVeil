@@ -1,0 +1,262 @@
+"""Build and run an isolated Android xVeil client against a Mac volunteer."""
+
+import contextlib
+import filecmp
+import hashlib
+import ipaddress
+import json
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import zipfile
+from pathlib import Path
+
+from stand_build import guarded_build
+
+ROOT = Path(__file__).resolve().parents[1]
+HV = ROOT / "third_party/hidden-volume"
+DISK = Path("/Volumes/cfb")
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def archive(repo, dest, *paths):
+    dest.mkdir(parents=True, exist_ok=True)
+    with subprocess.Popen(
+        ["git", "-C", repo, "archive", "HEAD", *paths], stdout=subprocess.PIPE
+    ) as git:
+        subprocess.run(["tar", "-xf", "-", "-C", dest], stdin=git.stdout, check=True)
+        if git.wait():
+            raise RuntimeError(f"Cannot stage {repo}")
+
+
+def native(repo, crate, *flags):
+    if output("git", "-C", repo, "status", "--porcelain", "--untracked-files=no"):
+        raise RuntimeError(f"Commit changes in {repo} before staging bindings")
+    if not DISK.is_mount() or DISK.stat().st_dev == Path("/").stat().st_dev:
+        raise RuntimeError("Mount the external target volume")
+    key = hashlib.sha256(os.fsencode(repo)).hexdigest()[:12]
+    target = DISK / "target" / f"xveil-android-stand-{key}"
+    target.mkdir(parents=True, exist_ok=True)
+    guarded_build(
+        repo,
+        target,
+        [
+            "cargo",
+            "ndk",
+            "--target",
+            "arm64-v8a",
+            "--platform",
+            "24",
+            "--",
+            "build",
+            "--locked",
+            "-p",
+            crate,
+            *flags,
+        ],
+    )
+    profile = "release" if "--release" in flags else "debug"
+    lib = (
+        target / "aarch64-linux-android" / profile / f"lib{crate.replace('-', '_')}.so"
+    )
+    deps = lib.with_suffix(".d").read_text()
+    source = repo / "crates" / crate / "src/lib.rs"
+    if str(source) not in deps or source.stat().st_mtime > lib.stat().st_mtime:
+        raise RuntimeError(f"Wrong native input for {crate}")
+    return lib
+
+
+def build(work, veil, package):
+    archive(
+        ROOT,
+        work,
+        "lib",
+        "android",
+        "assets",
+        "browser/src/web-calls.js",
+        "browser/src/rtc-wire.js",
+        "pubspec.yaml",
+        "pubspec.lock",
+        "l10n.yaml",
+        "third_party/video_player_win",
+        "scripts",
+        ".github/workflows/release.yml",
+    )
+    v = work / "third_party/veil"
+    h = work / "third_party/hidden-volume"
+    archive(veil, v, "flutter/veil_flutter", "flutter/veil_media")
+    archive(HV, h, "experimental/flutter_plugin/hidden_volume")
+    for path in ["android/gradlew", "android/gradle/wrapper/gradle-wrapper.jar"]:
+        shutil.copy2(ROOT / path, work / path)
+    shutil.copyfile(ROOT / "tool/android_chat.dart", work / "lib/android_chat.dart")
+    shutil.copyfile(
+        ROOT / "test/native/fixtures/ratchet_state_identity_0.toml",
+        work / "assets/phone.toml",
+    )
+
+    def change(path, old, new):
+        file = work / path
+        text = file.read_text()
+        if text.count(old) != 1:
+            raise RuntimeError(f"Unexpected {path}")
+        file.write_text(text.replace(old, new))
+
+    change("pubspec.yaml", "  assets:\n", "  assets:\n    - assets/phone.toml\n")
+    change(
+        "android/app/build.gradle.kts",
+        'applicationId = "network.veil.xveil"',
+        f'applicationId = "{package}"',
+    )
+    change(
+        "android/app/src/main/AndroidManifest.xml",
+        'android:label="xveil"',
+        'android:label="xVeil P0 Stand"',
+    )
+    inputs = {
+        v / "flutter/veil_flutter": native(
+            veil,
+            "veilclient-ffi",
+            "--no-default-features",
+            "--features",
+            "node-embedded",
+        ),
+        h / "experimental/flutter_plugin/hidden_volume": native(
+            HV, "hidden-volume-ffi", "--release"
+        ),
+    }
+    for plugin, lib in inputs.items():
+        dest = plugin / "android/src/main/jniLibs/arm64-v8a"
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(lib, dest / lib.name)
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            'import sys, xveil_native_deps as n; n.fetch_engine("android"); sys.exit(0 if n.OUTCOMES[-1].got else 1)',
+        ],
+        env=dict(os.environ, PYTHONPATH=str(work / "scripts")),
+        cwd=work,
+        check=True,
+    )
+    subprocess.run(["flutter", "pub", "get", "--offline"], cwd=work, check=True)
+    subprocess.run(
+        [
+            "flutter",
+            "build",
+            "apk",
+            "--debug",
+            "--no-pub",
+            "--target-platform",
+            "android-arm64",
+            "-t",
+            "lib/android_chat.dart",
+        ],
+        cwd=work,
+        env=dict(os.environ, VEIL_SKIP_CARGO="true"),
+        check=True,
+    )
+    apk = work / "build/app/outputs/flutter-apk/app-debug.apk"
+    aapt = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0/aapt"
+    if not output(aapt, "dump", "badging", apk).startswith(
+        f"package: name='{package}'"
+    ):
+        raise RuntimeError("Unexpected package ID")
+    strip = next(
+        Path(os.environ["ANDROID_NDK_HOME"]).glob(
+            "toolchains/llvm/prebuilt/*/bin/llvm-strip"
+        )
+    )
+    with zipfile.ZipFile(apk) as bundle:
+        for lib in inputs.values():
+            expected = work / lib.name
+            subprocess.run([strip, "--strip-unneeded", lib, "-o", expected], check=True)
+            actual = bundle.extract("lib/arm64-v8a/" + lib.name, work)
+            if not filecmp.cmp(expected, actual, shallow=False):
+                raise RuntimeError(f"Wrong APK binary for {lib.name}")
+    return apk
+
+
+@contextlib.contextmanager
+def host_packages(veil):
+    # Flutter also reads package_graph.json next to this override.
+    config = ROOT / ".dart_tool/package_config.json"
+    packages = json.loads(config.read_bytes())
+    for item in packages["packages"]:
+        item["rootUri"] = urllib.parse.urljoin(config.as_uri(), item["rootUri"])
+        if item["name"] == "veil_flutter":
+            item["rootUri"] = (veil / "flutter/veil_flutter").as_uri()
+    with tempfile.NamedTemporaryFile(
+        mode="w", dir=config.parent, prefix="android-stand-", suffix=".json"
+    ) as handle:
+        json.dump(packages, handle)
+        handle.flush()
+        yield handle.name
+
+
+def run():
+    if len(sys.argv) < 3:
+        raise SystemExit(
+            "Usage: android_chat_stand.py MAC_LAN_IP VEIL_DIR [flutter test flags]"
+        )
+    os.chdir(ROOT)
+    os.environ.update(
+        TMPDIR="/private/tmp/",
+        CARGO_PROFILE_DEV_DEBUG="0",
+        CARGO_PROFILE_DEV_INCREMENTAL="false",
+    )
+    host = ipaddress.IPv4Address(sys.argv[1])
+    if not any(
+        host in ipaddress.ip_network(n)
+        for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    ):
+        raise SystemExit("Pass the Mac private LAN address")
+    os.environ["ANDROID_SERIAL"] = output("adb", "get-serialno")
+    route = output("adb", "shell", "ip", "-4", "route", "get", str(host))
+    if "dev wlan" not in route or " via " in route:
+        raise SystemExit("Connect Android and the Mac to the same Wi-Fi LAN")
+    for key in ["HIDDEN_VOLUME_FFI_DYLIB", "VEIL_FFI_DYLIB"]:
+        if not Path(os.environ[key]).is_file():
+            raise SystemExit(f"Set {key}")
+    veil = Path(sys.argv[2]).resolve()
+    package = "network.veil.xveil.qa.p0" + str(secrets.randbits(64))
+    with tempfile.TemporaryDirectory(dir="/private/tmp/", prefix="xvp0-") as tmp:
+        apk = build(Path(tmp), veil, package)
+        subprocess.run(["adb", "install", "-R", "--no-incremental", apk], check=True)
+        try:
+            with host_packages(veil) as selected:
+                subprocess.run(
+                    [
+                        "flutter",
+                        "test",
+                        "--no-pub",
+                        f"--packages={selected}",
+                        *sys.argv[3:],
+                        "test/android_volunteer_native_test.dart",
+                    ],
+                    env=dict(os.environ, XV_ANDROID_QA=package, XV_MAC_LAN=str(host)),
+                    check=True,
+                )
+            result = output("adb", "shell", "run-as", package, "cat", "files/result")
+            if json.loads(result).get("phase") != "passed":
+                raise RuntimeError("Android did not complete the exchange")
+        finally:
+            subprocess.run(["adb", "shell", "am", "force-stop", package], check=True)
+            if (
+                subprocess.run(
+                    ["adb", "shell", "pidof", package], check=False
+                ).returncode
+                != 1
+            ):
+                raise RuntimeError(f"Cannot confirm shutdown of {package}")
+            subprocess.run(["adb", "uninstall", package], check=True)
+
+
+if __name__ == "__main__":
+    run()

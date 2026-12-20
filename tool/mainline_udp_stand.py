@@ -13,6 +13,8 @@ import time
 import urllib.parse
 from pathlib import Path
 
+from stand_build import guarded_build
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -86,21 +88,9 @@ def prepare(source, work):
 
 
 def build(work, target):
-    disk = Path("/Volumes/cfb")
-    device = disk.stat().st_dev
-
-    def check():
-        if (
-            not disk.is_mount()
-            or device == Path("/").stat().st_dev
-            or disk.stat().st_dev != device
-        ):
-            raise RuntimeError("External Rust target volume unavailable")
-        if target.resolve().parent != disk / "target" or target.stat().st_dev != device:
-            raise RuntimeError("Wrong target filesystem")
-
-    check()
-    with subprocess.Popen(
+    guarded_build(
+        work,
+        target,
         [
             "cargo",
             "build",
@@ -111,24 +101,7 @@ def build(work, target):
             "--features",
             "node-embedded",
         ],
-        cwd=work,
-        env=dict(os.environ, CARGO_TARGET_DIR=str(target)),
-        start_new_session=True,
-    ) as process:
-        try:
-            while process.poll() is None:
-                check()
-                try:
-                    process.wait(timeout=0.5)
-                except subprocess.TimeoutExpired:
-                    continue
-            if process.returncode:
-                raise RuntimeError("Fixture build failed")
-            check()
-        except BaseException:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGKILL)
-            raise
+    )
     lib = target / "debug/libveilclient_ffi.dylib"
     deps = lib.with_suffix(".d").read_text()
     for part in [
@@ -334,6 +307,9 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("Usage: python3 tool/mainline_udp_stand.py /path/to/veil")
     os.environ["TMPDIR"] = "/private/tmp/"
+    # Removing debug info can misalign the Mach-O LINKEDIT string pool.
+    # This fixture is dlopened by Flutter on macOS, even with dev debug=0.
+    os.environ["CARGO_PROFILE_DEV_STRIP"] = "none"
     disk = Path("/Volumes/cfb")
     if not disk.is_mount() or disk.stat().st_dev == Path("/").stat().st_dev:
         sys.exit("Mount the external target volume first")

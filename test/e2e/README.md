@@ -623,6 +623,45 @@ On a BV6600Pro and a Mac, the run took 3 min 18 s, including about
 three minutes of identity generation in a debug build. The queued text
 and reply were acknowledged and the listener port was released.
 
+#### Native Android sender and Mac receiver
+
+Connect an authorized ARM64 phone over USB and put both devices on a trusted
+Wi-Fi LAN. Select the phone with ANDROID_SERIAL when needed. Use the same
+verified macOS libraries and Flutter dependencies as above. Set ANDROID_HOME
+and ANDROID_NDK_HOME. The stand uses SDK build-tools 36.0.0, cargo-ndk,
+the aarch64-linux-android Rust target, a cached Flutter pub resolution,
+the local Gradle wrapper and the pinned media download. Mount the external
+build volume at /Volumes/cfb. Replace en0 with the LAN interface if needed.
+
+```sh
+export TMPDIR=/private/tmp/
+python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+XV_ANDROID_INTERRUPT=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+The runner stages committed sources in a temporary directory, builds the
+two ARM64 libraries in separate external targets, compares their stripped
+bytes with the APK entries and installs a debug package with a unique ID.
+It stops and removes only that package. The test uses public fixture
+identities and a new Mac relay reachable on the LAN for up to 210 seconds.
+Keep the phone available while the Mac generates the relay identity.
+
+The Android entrypoint runs the embedded node, encrypted store and xVeil
+messaging service on the phone. The first launch queues a message without
+peers. Normally it closes and reopens the store before the host stops the
+process. With XV_ANDROID_INTERRUPT=1 the host stops it with the store open.
+ADB passes the test peer ID, invitation, message IDs and synchronization
+signals. Chat traffic goes through the temporary relay over Wi-Fi. Both
+clients must see only that relay, confirm delivery and reopen their histories
+with the same two IDs exactly once. External power is sampled on the phone.
+On the BV6600Pro both restart modes delivered the original queued message
+and reply with both receipts. Both reopened stores contained the same two
+IDs. One interrupted run took 5 min 31 s, including 4 min 54 s from
+Mac client startup to relay startup. That interval includes the first phone
+launch and fresh identity generation in a debug build. It is not a delivery
+latency measurement. The normal onboarding UI, battery transitions and
+cellular data need separate testing.
+
 In native builds with both volunteer symbols, open the peer details in
 privacy settings under a non-anonymous profile. Expand **Temporary relay**,
 choose an address both peers can reach and start on external power.
@@ -776,6 +815,47 @@ python3 tool/android_lan_stand.py "$(ipconfig getifaddr en0)" -r expanded
 На BV6600Pro и Mac прогон занял 3 мин 18 с, включая около трёх минут
 на создание личности в отладочной сборке. Сообщение из очереди и ответ
 получили подтверждения, порт освободился.
+
+#### Отправитель на Android и получатель на Mac
+
+Подключите телефон ARM64 по USB, разрешите ADB и подключите оба устройства
+к доверенной сети Wi-Fi. При необходимости выберите телефон через
+ANDROID_SERIAL. Нужны проверенные библиотеки macOS и зависимости Flutter
+из раздела выше. Задайте ANDROID_HOME и ANDROID_NDK_HOME. Стенд использует
+SDK build-tools 36.0.0, cargo-ndk, цель Rust aarch64-linux-android, локальный
+кеш pub, Gradle Wrapper и загрузку закреплённой версии медиадвижка.
+Подключите внешний диск к /Volumes/cfb. При необходимости замените en0.
+
+```sh
+export TMPDIR=/private/tmp/
+python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+XV_ANDROID_INTERRUPT=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+Скрипт копирует исходники из коммитов во временную папку, собирает обе
+библиотеки ARM64 в разных каталогах на внешнем диске и сверяет файлы
+после удаления отладочных символов с содержимым APK. Для отладочного
+пакета создаётся уникальный ID. Скрипт останавливает и удаляет только
+этот пакет. Используются открытые тестовые личности. Новое реле Mac
+доступно в локальной сети максимум 210 секунд. Пока Mac создаёт личность
+реле, оставьте телефон подключённым.
+
+На телефоне работают встроенный узел, зашифрованное хранилище и служба
+сообщений xVeil. Первый запуск ставит сообщение в очередь без подключения
+к другим узлам. В обычном режиме перед остановкой процесса хранилище
+закрывается и открывается заново. При XV_ANDROID_INTERRUPT=1 процесс
+останавливается с открытым хранилищем. По ADB передаются ID собеседника,
+приглашение, ID сообщений и сигналы для синхронизации теста. Чат идёт
+по Wi-Fi через временное реле. Оба клиента должны видеть только это реле,
+получить подтверждения и после повторного открытия увидеть два одинаковых
+ID без дублей. На телефоне проверяется состояние внешнего питания.
+На BV6600Pro в обоих режимах перезапуска дошли исходное сообщение и ответ
+с обоими подтверждениями. В обеих историях совпали ID двух сообщений, дублей не было.
+Один прогон с прерыванием занял 5 мин 31 с. От запуска клиента Mac до старта
+реле прошло 4 мин 54 с, включая первый запуск на телефоне и создание новой
+личности в отладочной сборке. Время доставки отдельно не измерялось.
+Штатный интерфейс регистрации, смена режима питания и мобильная сеть
+требуют отдельного испытания.
 
 В нативной сборке с обеими функциями добровольного реле откройте
 сведения об узлах в настройках приватности обычного профиля. Разверните

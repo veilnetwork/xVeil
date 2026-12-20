@@ -2,6 +2,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/ratchet_ffi.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
@@ -136,6 +137,20 @@ class IsolatedChatStand {
     String path,
     BootstrapInvite peer, {
     bool reopen = false,
+  }) => chatWithId(client, path, peer.nodeId, reopen: reopen);
+
+  Future<
+    ({
+      MessagingService service,
+      HiddenVolumeStorage store,
+      Future<void> Function() close,
+    })
+  >
+  chatWithId(
+    VeilFlutterTransport client,
+    String path,
+    NodeId peer, {
+    bool reopen = false,
   }) async {
     final store = HiddenVolumeStorage.async(workerSpaceOpener(path));
     expect(
@@ -157,7 +172,7 @@ class IsolatedChatStand {
     addTearDown(close);
     if (!reopen) {
       await store.upsertContact(
-        Contact(nodeId: peer.nodeId, status: ContactStatus.accepted),
+        Contact(nodeId: peer, status: ContactStatus.accepted),
       );
     }
     service = MessagingService(client, store, anonymous: false)..start();

@@ -1,0 +1,207 @@
+// Debug-only entrypoint for the isolated ARM64 stand. No production profiles.
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/node/embedded_node.dart';
+import 'package:xveil/data/node/ratchet_ffi.dart';
+import 'package:xveil/data/node/veil_library.dart';
+import 'package:xveil/data/storage/async_kv_log_store.dart';
+import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/transport/bootstrap_invite.dart';
+import 'package:xveil/data/transport/veil_flutter_transport.dart';
+import 'package:xveil/data/veil_stack.dart';
+import 'package:xveil/domain/chat.dart';
+import 'package:xveil/state/battery_power.dart';
+import 'package:xveil/state/messaging.dart';
+import 'package:xveil/state/volunteer_session.dart';
+
+void require(bool ok, String reason) {
+  if (!ok) throw StateError(reason);
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (!kDebugMode || !Platform.isAndroid) return;
+  final dir = (await getApplicationSupportDirectory()).path;
+  require(
+    RegExp(r'/network[.]veil[.]xveil[.]qa[.]p0[0-9]+/files$').hasMatch(dir),
+    'QA package required',
+  );
+  final stage = ValueNotifier('Starting');
+  runApp(
+    MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: ValueListenableBuilder(
+            valueListenable: stage,
+            builder: (_, text, _) =>
+                Text('xVeil · Android P0\n$text', textAlign: TextAlign.center),
+          ),
+        ),
+      ),
+    ),
+  );
+  Future<void> report(Map<String, Object> status) async {
+    final tmp = File('$dir/result.tmp');
+    await tmp.writeAsString(jsonEncode(status), flush: true);
+    await tmp.rename('$dir/result');
+    stage.value = status['phase'].toString();
+  }
+
+  try {
+    await report({'phase': 'starting'});
+    final input = jsonDecode(await File('$dir/command').readAsString()) as Map;
+    final peer = NodeId.fromHex(input['peer'] as String);
+    final resume = input['relay'] != null;
+    final lib = verifiedVeilLibrary();
+    final work = await Directory(dir).createTemp('ipc');
+    final plan = localEndpointPlanFor('android', runtimeDir: work.path);
+    final settings = EmbeddedNode.composeConfig(
+      identityToml: await rootBundle.loadString('assets/phone.toml'),
+      listenTransport: 'quic://127.0.0.1:0',
+      adminSocket: plan.adminEndpoint(work.path),
+      ipcSocket: plan.ipcEndpoint(work.path),
+      useBundledSeeds: false,
+      meetingPoints: const [],
+      lib: lib,
+    );
+    final node = EmbeddedNode.startDeferred(
+      plan.adminEndpoint(work.path),
+      lib: lib,
+    );
+    final store = HiddenVolumeStorage.async(workerSpaceOpener('$dir/phone.hv'));
+    VeilFlutterTransport? transport;
+    FfiRatchetStateHandle? handle;
+    MessagingService? service;
+    final result = <String, Object>{'externalPower': await hasVolunteerPower()};
+    try {
+      await node.applyConfigAsync(settings);
+      final socket = plan.ipcSocket(work.path);
+      final client = transport = await VeilFlutterTransport.connect(socket);
+      handle = FfiRatchetStateHandle.connect(socket, lib: lib);
+      final self = BootstrapInvite.parse(await client.createInvite());
+      result['id'] = self.nodeId.hex;
+      require(
+        await store.open(
+          password: 'android-stand-only',
+          createIfMissing: !resume,
+        ),
+        'storage',
+      );
+      if (!resume) {
+        await store.upsertContact(
+          Contact(nodeId: peer, status: ContactStatus.accepted),
+        );
+      }
+      final chat = service = MessagingService(client, store, anonymous: false)
+        ..start();
+      require(
+        !(await client.peers()).any((p) => p.isActive),
+        'unexpected route',
+      );
+      if (!resume) await chat.sendText(peer, 'Android offline');
+      final pending = (await store.loadMessages(peer.hex)).single;
+      require(
+        pending.body == 'Android offline' &&
+            pending.status != MessageStatus.delivered,
+        'pending status',
+      );
+      result['message'] = pending.id;
+      if (!resume && input['interrupt'] == '1') {
+        // The host force-stops only this disposable QA package. Keep the
+        // native node, messaging service and encrypted store live until then.
+        await report({...result, 'phase': 'open'});
+        await Future<void>.delayed(const Duration(seconds: 90));
+        throw StateError('Host did not interrupt the test process');
+      }
+      if (resume) {
+        require(pending.id == input['message'], 'message changed');
+        final relay = parseVolunteer(input['relay'] as String)!;
+        await client.joinInvite(relay.toUri());
+        Future<void> waitFor(
+          String reason,
+          Future<bool> Function() ready,
+        ) async {
+          final elapsed = Stopwatch()..start();
+          while (elapsed.elapsed < const Duration(seconds: 60)) {
+            if (await ready()) return;
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+          }
+          throw StateError(reason);
+        }
+
+        Future<bool> onlyRelay() async {
+          final peers = (await client.peers()).where((p) => p.isActive);
+          return peers.length == 1 &&
+              peers.single.nodeId == relay.nodeId &&
+              peers.single.relayCapable == true;
+        }
+
+        await waitFor('relay unavailable', onlyRelay);
+        await chat.reconcileOnConnect();
+        await waitFor('receipt or reply missing', () async {
+          final rows = await store.loadMessages(peer.hex);
+          return rows.length == 2 &&
+              rows.any(
+                (m) =>
+                    m.id == pending.id && m.status == MessageStatus.delivered,
+              ) &&
+              rows.any((m) => m.body == 'Mac reply');
+        });
+        await chat.reconcileOnConnect();
+        require(await onlyRelay(), 'route changed');
+        final rows = await store.loadMessages(peer.hex);
+        result['reply'] = rows.singleWhere((m) => m.body == 'Mac reply').id;
+        await report({...result, 'phase': 'received'});
+        await waitFor(
+          'host receipt timeout',
+          () => File('$dir/finish').exists(),
+        );
+      }
+    } finally {
+      await service?.dispose();
+      await store.close();
+      handle?.close();
+      await transport?.dispose();
+      require(
+        await node.stopAsync(budget: const Duration(seconds: 30)),
+        'stop',
+      );
+      await work.delete(recursive: true);
+    }
+    final history = HiddenVolumeStorage.async(
+      workerSpaceOpener('$dir/phone.hv'),
+    );
+    require(
+      await history.open(
+        password: 'android-stand-only',
+        createIfMissing: false,
+      ),
+      'reopen',
+    );
+    try {
+      final rows = await history.loadMessages(peer.hex);
+      final expected = {result['message'], if (resume) result['reply']};
+      require(
+        rows.length == (resume ? 2 : 1) &&
+            expected.length == rows.length &&
+            rows.map((m) => m.id).toSet().containsAll(expected),
+        'history',
+      );
+    } finally {
+      await history.close();
+    }
+    await report({...result, 'phase': resume ? 'passed' : 'queued'});
+  } catch (e, stack) {
+    debugPrint('P0 stand failed: ${e.runtimeType}\n$stack');
+    await report({
+      'phase': 'failed',
+      'type': e.runtimeType.toString(),
+      'at': stack.toString().split('\n').take(3).join('\n'),
+    });
+  }
+}
