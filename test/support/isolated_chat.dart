@@ -31,25 +31,37 @@ class IsolatedChatStand {
   start(
     int index, {
     int listenPort = 0,
+    HiddenVolumeStorage? listenerProfile,
     bool regularRelay = false,
     int? mailboxPeriodSeconds,
     String? identityFixture,
   }) async {
     final dir = await Directory.systemTemp.createTemp('xv-ygg-');
     addTearDown(() => dir.delete(recursive: true));
-    final reservation = await ServerSocket.bind(
-      InternetAddress.loopbackIPv6,
-      listenPort,
-    );
-    final port = reservation.port;
-    await reservation.close();
+    var port = listenPort;
+    if (port == 0) {
+      final reservation = await ServerSocket.bind(
+        InternetAddress.loopbackIPv6,
+        0,
+      );
+      port = reservation.port;
+      await reservation.close();
+    }
     final listener = await YggdrasilListener.discover(
       anonymous: false,
       lanListen: true,
       setting: () async => '1',
       port: port,
+      profile: listenerProfile,
       addresses: () async => [hosts[index]],
-      available: (_, _) async => true,
+      available: (_, candidate) async {
+        final probe = await ServerSocket.bind(
+          InternetAddress.loopbackIPv6,
+          candidate,
+        );
+        await probe.close();
+        return true;
+      },
     );
     // Exercise the real config and sockets without requiring a system VPN.
     var config =
@@ -122,7 +134,7 @@ class IsolatedChatStand {
         return (
           client: client,
           handle: handle,
-          port: port,
+          port: listener.port,
           invite: invite,
           path: '${dir.path}/chat.hv',
           listener: listener,

@@ -3936,6 +3936,7 @@ class RealVeilStack {
       lanListen: lanListen,
       port: listenPort,
       setting: () => storage.getSetting(yggdrasilSetting),
+      profile: storage,
     );
     if (yggdrasilListener != null) fullConfig += yggdrasilListener.config;
     // THE ADDRESSES THIS DEVICE REACHED BEFORE.
@@ -4494,6 +4495,7 @@ class RealVeilStack {
       registeredSeeds: seedsToRegister,
       joinEndpoint: transport.joinP2PEndpoint,
     );
+    await yggdrasilListener?.rememberPort(storage);
     await publicationTimeCheckpoint?.start();
     if (mainline != null &&
         embeddedNode != null &&

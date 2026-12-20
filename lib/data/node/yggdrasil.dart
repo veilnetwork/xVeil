@@ -1,8 +1,10 @@
 import 'dart:io';
 
+import '../storage/storage.dart';
 import '../transport/bootstrap_invite.dart';
 
 const yggdrasilSetting = 'p2p.yggdrasil.v1';
+const yggdrasilPortSetting = 'p2p.yggdrasil.port.v1';
 
 /// System Yggdrasil node addresses only. The adjacent 0300::/8 is routed
 /// subnet space and must not be selected as the device identity.
@@ -48,6 +50,20 @@ class YggdrasilListener {
     );
   }
 
+  int get port => Uri.parse(transport).port;
+
+  /// Save only the port after successful node boot. The interface must
+  /// always come from the current host, even when a profile is moved.
+  Future<void> rememberPort(Storage profile) async {
+    try {
+      await profile
+          .putSetting(yggdrasilPortSetting, port.toString())
+          .timeout(const Duration(milliseconds: 500));
+    } catch (_) {
+      // A preference failure must not tear down the running node.
+    }
+  }
+
   String get config =>
       '\n[[listen]]\nid = "0x00000002"\n'
       'transport = "$transport"\nvisibility = "trusted"\n';
@@ -74,6 +90,7 @@ class YggdrasilListener {
     required bool lanListen,
     required Future<String?> Function() setting,
     required int port,
+    Storage? profile,
     Future<List<String>> Function() addresses = _addresses,
     Future<bool> Function(String, int) available = _available,
   }) async {
@@ -84,13 +101,34 @@ class YggdrasilListener {
       final hosts = (await addresses().timeout(
         deadline,
       )).map(yggdrasilHost).whereType<String>().toSet().toList()..sort();
-      for (final host in hosts.take(2)) {
+      if (hosts.isEmpty) return null;
+      // The main listener alternates ports on profile unlock. Keep the
+      // trusted IPv6 endpoint usable for previously shared invitations.
+      final ports = <int>{};
+      if (profile != null) {
         try {
-          if (await available(host, port).timeout(deadline)) {
-            return YggdrasilListener._('tcp://[$host]:$port');
+          final saved = int.tryParse(
+            await profile.getSetting(yggdrasilPortSetting).timeout(deadline) ??
+                '',
+            radix: 10,
+          );
+          if (saved != null && saved >= 1024 && saved <= 65535) {
+            ports.add(saved);
           }
         } catch (_) {
-          // A VPN interface can disappear between enumeration and bind.
+          // A missing preference must not prevent a fresh bind.
+        }
+      }
+      ports.add(port);
+      for (final candidate in ports) {
+        for (final host in hosts.take(2)) {
+          try {
+            if (await available(host, candidate).timeout(deadline)) {
+              return YggdrasilListener._('tcp://[$host]:$candidate');
+            }
+          } catch (_) {
+            // A previous listener can still be closing during a profile switch.
+          }
         }
       }
     } catch (_) {

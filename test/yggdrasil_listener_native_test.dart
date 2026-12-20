@@ -54,6 +54,7 @@ void main() {
         if (restart) {
           final paths = (a.path, b.path);
           final listenPort = b.port;
+          await b.listener.rememberPort(right.store);
           await right.close();
           await b.stop();
           await left.store.putSetting(yggdrasilSetting, '1');
@@ -68,7 +69,31 @@ void main() {
           await left.close();
           await a.stop();
           a = await stand.start(0);
-          b = await stand.start(1, listenPort: listenPort);
+          // Reopen the encrypted preferences and supply a different default,
+          // as happens when xVeil alternates the main port after locking.
+          final profile = HiddenVolumeStorage.async(
+            workerSpaceOpener(paths.$2),
+          );
+          expect(
+            await profile.open(
+              password: 'ipv6-stand-only',
+              createIfMissing: false,
+            ),
+            isTrue,
+          );
+          try {
+            final changed = listenPort <= 65471
+                ? listenPort + 64
+                : listenPort - 64;
+            b = await stand.start(
+              1,
+              listenPort: changed,
+              listenerProfile: profile,
+            );
+            expect(b.port, listenPort);
+          } finally {
+            await profile.close();
+          }
           expect(a.invite.nodeId, alice);
           expect(b.invite.nodeId, bob);
           right = await stand.chatWithId(

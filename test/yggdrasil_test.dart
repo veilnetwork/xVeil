@@ -5,7 +5,43 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/remembered_peers.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
 
+import 'support/fake_setting_storage.dart';
+
 void main() {
+  test('restore only a usable profile port on a current interface', () async {
+    final profile = FakeSettingStorage();
+    final probes = <int>[];
+    Future<YggdrasilListener?> discover({bool occupied = false}) =>
+        YggdrasilListener.discover(
+          anonymous: false,
+          lanListen: true,
+          setting: () async => '1',
+          port: 9064,
+          profile: profile,
+          addresses: () async => ['201::5'],
+          available: (host, port) async {
+            probes.add(port);
+            if (occupied && port == 9000) throw StateError('busy');
+            return true;
+          },
+        );
+    await profile.putSetting(yggdrasilPortSetting, '9000');
+    expect((await discover())?.transport, 'tcp://[201::5]:9000');
+    expect(probes, [9000]);
+    probes.clear();
+    final moved = await discover(occupied: true);
+    expect(moved?.port, 9064);
+    expect(probes, [9000, 9064]);
+    await moved!.rememberPort(profile);
+    expect(profile.settings.values.single, '9064');
+    for (final invalid in ['9064', '22', '-1', '65536', 'bad']) {
+      probes.clear();
+      await profile.putSetting(yggdrasilPortSetting, invalid);
+      expect((await discover())?.port, 9064);
+      expect(probes, [9064]);
+    }
+  });
+
   test('contact invitations accept only canonical TCP node addresses', () {
     expect(isCanonicalYggdrasilEndpoint('tcp://[201::1]:9000'), isTrue);
     for (final endpoint in [

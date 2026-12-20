@@ -260,8 +260,13 @@ the invitation builder and native join, without a camera or clipboard.
 
 In the `offline restart=true` case, the recipient stops before the
 sender queues the greeting. Both nodes restart and reopen their original
-encrypted profiles. The recipient uses the same address and port. The
-ordinary authenticated route cache must be empty. Only the invitation
+encrypted profiles. Change the recipient's default port by 64 at restart,
+as on a profile switch. Check that the Yggdrasil listener recovers the
+original TCP port from the encrypted profile while using the current
+interface. The harness keeps the Yggdrasil IP unchanged. If the saved port
+is busy, the listener tries the new default. A changed address or port can
+require a new invitation. The ordinary authenticated route cache must be
+empty. Only the invitation
 bound to this pending request may supply the destination. No manual
 reconciliation or second import should be necessary. The test substitutes
 the P2P policy callbacks and does not simulate a crash mid-write.
@@ -345,8 +350,12 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 
 В варианте `offline restart=true` получатель выключается до постановки
 приветствия в очередь. Оба узла перезапускаются и открывают прежние
-зашифрованные профили. Адрес и порт получателя прежние. Кеш подтверждённых
-маршрутов пуст. Адрес берётся из приглашения для этого запроса. Ручная
+зашифрованные профили. При запуске порт по умолчанию меняется на 64,
+как при переключении профиля. Проверьте, что Yggdrasil использует прежний
+TCP-порт из зашифрованного профиля и текущий сетевой интерфейс. Стенд
+сохраняет IPv6-адрес. Если прежний порт занят, приложение пробует новый
+порт по умолчанию. При смене адреса или порта может понадобиться новое
+приглашение. Кеш подтверждённых маршрутов пуст. Адрес берётся из приглашения для этого запроса. Ручная
 синхронизация и повторный импорт не требуются. Стенд подставляет разрешения
 P2P и не имитирует аварийную остановку посреди записи.
 
