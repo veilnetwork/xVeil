@@ -221,7 +221,7 @@ void main() {
         ..remove(ids[7])
         ..add(ids.last);
       expect(await live(), occupied);
-      await pending.service.reconcileOnConnect();
+      // Admission must resume delivery before the explicit replay below.
       await waitFor(
         'Queued message or receipt lost',
         () async =>

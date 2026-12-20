@@ -242,7 +242,7 @@ void main() {
         await node.client.joinInvite(pin.toUri());
       }
       await onlyRelay();
-      await left.service.reconcileOnConnect();
+      // Let the live transport wake the queue before any explicit reconciliation.
       await receipt(
         left.store,
         reopened.store,

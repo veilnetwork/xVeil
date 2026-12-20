@@ -651,6 +651,11 @@ void main() {
       expect(await direct(), isFalse);
       right = await stand.chat(b.client, paths.$2, a.invite, reopen: true);
       expect(await right.store.loadMessages(alice.hex), isEmpty);
+      final notifications = <String?>[];
+      final subscription = right.service.incoming.listen(
+        (event) => notifications.add(event.messageId),
+      );
+      addTearDown(subscription.cancel);
       final receiver = NostrChats(
         bob,
         right.store,
@@ -808,15 +813,13 @@ void main() {
         'direct sessions did not suspend Nostr',
         () async => !await outbound.allowed() && !await inbound.allowed(),
       );
-      left.service.onDirectSessionUp(bob);
-      await left.service.reconcileOnConnect();
+      // Let the running client settle delivery without test-side nudges.
       await until(
         'no receipt after Veil recovery',
         () async =>
             (await left.store.loadMessageById(bob.hex, pending.id))?.status ==
             MessageStatus.delivered,
       );
-      await right.service.reconcileOnConnect();
       // A structurally readable checkpoint can still lack a usable
       // certificate. Damage only the test profile's saved certificate.
       sender.close();
@@ -882,7 +885,6 @@ void main() {
         'direct session did not return after certificate loss',
         direct,
       );
-      await left.service.reconcileOnConnect();
       await until(
         'message did not survive certificate loss',
         () async =>
@@ -972,6 +974,14 @@ void main() {
       expect(await recovered.save(bob, null), isTrue);
       expect(left.service.nostrRouteFor, isNull);
       expect(await left.store.hasFile(file), isFalse);
+      await subscription.cancel();
+      expect(
+        notifications.whereType<String>(),
+        unorderedEquals([sent.id, splitMessage.id, pending.id, waiting.id]),
+      );
+      receiver.close();
+      await right.close();
+      right = await stand.chat(b.client, paths.$2, a.invite, reopen: true);
       for (final (store, peer) in [(left.store, bob), (right.store, alice)]) {
         expect(
           (await store.loadMessages(peer.hex)).map((m) => m.id),

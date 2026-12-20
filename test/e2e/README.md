@@ -257,6 +257,7 @@ Both directions require a delivery receipt and a single notification per
 message. The recipient then stops. The live sender queues a third text.
 The recipient reopens its history with a new listener, and the harness
 connects both clients to one regular Veil relay over loopback. The test
+waits for the receipt before requesting any further reconciliation. It
 checks the relay is their only active peer, the queued ID is delivered
 once, and both reopened histories retain all three IDs and outgoing
 receipts. Redials to the old listener can be refused during this transition.
@@ -290,7 +291,8 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 подтверждение доставки и однократное уведомление. Получатель отключается,
 отправитель без перезапуска ставит третий текст в очередь. Получатель
 открывает историю с новым портом. Стенд подключает обоих клиентов к одному
-штатному реле Veil через loopback. Проверяется, что других активных пиров
+штатному реле Veil через loopback. Стенд дожидается подтверждения до
+повторной синхронизации. Проверяется, что других активных пиров
 нет, сообщение доставлено один раз, а после повторного открытия обе истории
 содержат три одинаковых ID и подтверждения исходящих. При переходе возможны
 отказы подключения к старому порту. Отдельной проверки
@@ -388,7 +390,11 @@ test profile and restarts the sender. Sealing must fail and the fifth
 message must stay queued. When direct Veil service returns, the message
 gets acknowledged and the 30-second timer refreshes the snapshot without
 a settings change. After another restart the sender can seal with no
-active peers. Both histories must contain exactly the same five IDs.
+active peers. The stand initiates both direct connections. It never
+requests a queue retry or signals the chat service that a peer is back.
+The receiver must emit one incoming message notification for each of
+the four incoming IDs, including the text confirmed via Veil after Nostr
+delivery. Both reopened histories must contain exactly the same five IDs.
 
 Run `cargo test --locked -p veil-node-runtime --lib nostr_snapshot` in
 Veil with the configured external target to test actual expiry separately.
@@ -524,7 +530,11 @@ an existing shared route and does not provide public discovery.
 через Veil приходит подтверждение. Таймер с интервалом 30 секунд обновляет
 сертификаты без повторного сохранения настроек. После ещё одного запуска
 отправитель может зашифровать сообщение без активных соединений. В обеих
-историях должны остаться ровно пять одинаковых ID сообщений.
+историях после повторного открытия должны остаться ровно пять одинаковых
+ID сообщений. Стенд устанавливает оба прямых соединения. Клиент сам
+обнаруживает восстановление связи и повторяет отправку. У получателя
+проверяется по одному уведомлению на каждый из четырёх входящих ID,
+включая сообщение, доставленное через Nostr и подтверждённое через Veil.
 
 Для отдельной проверки срока действия запустите в Veil с настроенным
 внешним каталогом сборки команду
@@ -662,8 +672,8 @@ Run `flutter test --no-pub test/volunteer_capacity_native_test.dart`
 with the same libraries and check that the test ran. On loopback, eight
 clients fill the volunteer. A ninth queues a message while two connected
 clients exchange a message and receipt. After one client leaves, the ninth
-reconnects automatically. The test triggers queue reconciliation and
-checks delivery, a receipt and a single copy after a second reconciliation.
+reconnects and delivers its queued message automatically. The test waits
+for a receipt, then requests reconciliation and checks for a single copy.
 Only the volunteer should appear as an active peer of the participants.
 The handshake caps sessions at eight. The congestion monitor uses a scale
 of 16 so seven or eight idle sessions no longer suppress forwarding. A full
@@ -991,9 +1001,10 @@ nonce при штатной сложности использует до дву�
 и убедитесь, что тест запустился. На локальном интерфейсе восемь клиентов
 занимают все места. Девятый ставит сообщение в очередь, пока два участника
 обмениваются сообщением и подтверждением. Когда один клиент уходит, девятый
-автоматически подключается. Тест запускает обработку очереди, проверяет
-доставку и подтверждение, затем повторяет обработку и проверяет отсутствие
-дублей. У собеседников единственным активным соседом должно быть реле.
+автоматически подключается и отправляет сообщение из очереди. Тест ждёт
+подтверждения и только затем запускает повторную синхронизацию, чтобы
+проверить отсутствие дублей. Единственным активным соседом обоих клиентов
+должно быть реле.
 При установке соединения действует лимит в восемь сессий. Для оценки
 нагрузки используется шкала до 16, чтобы семь или восемь открытых сессий
 сами по себе не блокировали пересылку. При заполненной очереди отправки
