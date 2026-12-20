@@ -1,5 +1,28 @@
 # Offline delivery (mailbox / rendezvous) — design
 
+[Русский](OFFLINE-DELIVERY-DESIGN-RU.md)
+
+## Current delivery policy
+
+The [mailbox admission check](../lib/state/messaging_mailbox_delivery.dart)
+permits only `WireKind.request` and `WireKind.accept`. It rejects undecodable
+frames and skips deposits to the sender's own linked devices. An eligible
+frame can still be suppressed by acknowledgments, backoff or relay availability.
+The [orchestrator](../lib/state/mailbox_orchestrator.dart) handles deposit,
+drain, duplicate detection and acknowledgment.
+
+Chat messages, edits, deletion operations and file contents do not enter
+this mailbox. [Durable retries](../lib/state/messaging_outbox.dart) and
+synchronization need an available source. See [message changes](MESSAGE-EDIT-DELETE-DESIGN.md),
+[mailbox tests](../test/messaging_mailbox_stash_test.dart) and case 10 in the
+[multi-device suite](../test/e2e/multi_device_e2e_test.dart).
+
+## Historical proposal and June 2026 progress notes
+
+Sections 1–8 preserve the successive proposals and test reports. Their
+general mailbox fallback, privacy assumptions, unresolved decisions and
+then-current API shapes are historical. The policy above takes precedence.
+
 Status: **draft for review** (no code yet). Closes the "messages are lost when a
 peer is offline" gap flagged in live testing.
 
