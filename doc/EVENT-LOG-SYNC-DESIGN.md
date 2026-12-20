@@ -1,4 +1,29 @@
 # Event-log conversation sync — design
+[Русский](EVENT-LOG-SYNC-DESIGN-RU.md)
+
+## Implementation check
+
+This document preserves the June 2026 design reviews. “Today”, “final”
+and “normative” below refer to that process. Read §§14–15 for its outcome.
+§16 extends the proposal. None of these sections defines the current wire
+format or guarantees recovery of deleted data.
+
+* [LogEvent](../lib/domain/event.dart) includes `void_`, `filePost` and
+  `clear`. The [wire](../lib/data/transport/wire_envelope.dart) retains
+  `message`, `edit`, `del` and `ack` alongside `sync`, `voidSeq`,
+  `fileQuery`, `fileNack` and `reconnect`. There is no generic `WireKind.event`.
+* [Storage](../lib/data/storage/hidden_volume_storage.dart) maintains
+  `conv_seq` per conversation and author. Physical log IDs are allocated
+  separately via `_commitAtNextMessageLogId`. Display order in
+  `_sortDisplayRows` follows §12.6. Ties use sequence and message ID.
+  The author-based tie breaker in §15.1 is historical.
+* [Live sync](../lib/state/messaging_peer_sync.dart) complements the
+  [outbox](../lib/state/messaging_outbox.dart). [Mailbox policy](../lib/state/messaging_mailbox_delivery.dart)
+  permits contact requests and acceptances only. The relay deposits for
+  chat events discussed below are outside that policy.
+
+See the [implementation plan](EVENT-LOG-IMPL-PLAN.md), [edit and delete
+notes](MESSAGE-EDIT-DELETE-DESIGN.md) and [offline delivery notes](OFFLINE-DELIVERY-DESIGN.md).
 
 > ⚠️ **READING ORDER / NORMATIVITY.** This doc grew through three adversarial
 > review passes. **§13 is the current authoritative status; §12 supersedes §11;
