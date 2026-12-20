@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:meta/meta.dart';
 import 'package:veil_flutter/veil_ffi.dart';
 
+import '../../core/continuous_elapsed_clock.dart';
 import '../../core/ids.dart' show NodeId;
 import '../veil_stack.dart'
     show localEndpointPlanFor, registerRuntimeBootstrapPeers;
@@ -23,13 +24,13 @@ String _freshIdentity() => EmbeddedNode.mineVolunteerConfig(
 final class PreparedVolunteer {
   PreparedVolunteer._(this._identity);
   String? _identity;
-  final _age = Stopwatch()..start();
+  final _age = startContinuousElapsedClock();
   static const lifetime = Duration(hours: 1);
 
   String _take() {
     final identity = _identity;
     _identity = null;
-    if (identity == null || _age.elapsed >= lifetime) {
+    if (identity == null || _age() >= lifetime) {
       throw StateError('Volunteer preparation expired or consumed');
     }
     return identity;

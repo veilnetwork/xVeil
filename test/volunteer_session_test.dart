@@ -355,6 +355,33 @@ void main() {
     expect(lease.stopping, isTrue);
   });
 
+  testWidgets('a suspended lease hides its invite before the monitor runs', (
+    tester,
+  ) async {
+    await start(tester);
+    elapsed += const Duration(seconds: 15);
+    expect(session.invite, isNull);
+    expect(permitted(), isFalse);
+    lease.stopping = true;
+    await tester.pump(const Duration(seconds: 5));
+    expect(session.phase, VolunteerPhase.power);
+  });
+
+  testWidgets('sleep during start invalidates the prepared identity', (
+    tester,
+  ) async {
+    await session.prepare();
+    final pending = session.start(ip);
+    await tester.pump();
+    elapsed += PreparedVolunteer.lifetime;
+    expect(session.prepared, isFalse);
+    await tick(tester, 0);
+    await pending;
+    expect(boots + warmBoots, 0);
+    expect(session.phase, VolunteerPhase.power);
+    session.dispose();
+  });
+
   testWidgets('detects native lease expiry', (tester) async {
     await start(tester);
     lease.stopping = true;

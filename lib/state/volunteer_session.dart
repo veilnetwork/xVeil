@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/continuous_elapsed_clock.dart';
 import '../core/ids.dart';
 import '../data/veil_stack.dart';
 import '../data/node/embedded_node.dart' show BootstrapPeerCfg;
@@ -50,12 +51,7 @@ class VolunteerSession extends ChangeNotifier {
     this.confirmed,
     required this.delay,
     Duration Function()? elapsed,
-  }) : _now = elapsed ?? _clock();
-
-  static Duration Function() _clock() {
-    final watch = Stopwatch()..start();
-    return () => watch.elapsed;
-  }
+  }) : _now = elapsed ?? startContinuousElapsedClock();
 
   final Duration Function() _now;
   final Future<bool> Function() power;
@@ -163,13 +159,17 @@ class VolunteerSession extends ChangeNotifier {
   final Future<RelayBoot> Function()? prepareBoot;
   RelayBoot? _preparedBoot;
   Timer? _expires;
-  bool get prepared => _preparedBoot != null;
+  Duration? _preparedAt;
+  bool get prepared =>
+      _preparedBoot != null &&
+      _now() - _preparedAt! < PreparedVolunteer.lifetime;
   bool get canPrepare => canStart && !prepared && prepareBoot != null;
 
   void discardPreparation() {
     _expires?.cancel();
     _expires = null;
-    if (!prepared) return;
+    if (_preparedBoot == null) return;
+    _preparedAt = null;
     _preparedBoot = null;
     if (!_disposed) notifyListeners();
   }
@@ -196,6 +196,7 @@ class VolunteerSession extends ChangeNotifier {
       ++_epoch;
       _timer?.cancel();
       _checking = false;
+      _preparedAt = _now();
       _preparedBoot = ready;
       _expires = Timer(PreparedVolunteer.lifetime, discardPreparation);
       _update(VolunteerPhase.idle);
@@ -235,7 +236,9 @@ class VolunteerSession extends ChangeNotifier {
       _phase != VolunteerPhase.stopping &&
       _phase != VolunteerPhase.stopFailed;
   BootstrapInvite? get invite =>
-      _phase == VolunteerPhase.running && _lease?.stopping == false
+      _phase == VolunteerPhase.running &&
+          _permitted(_epoch) &&
+          _lease?.stopping == false
       ? _lease!.invite
       : null;
   void _update(VolunteerPhase next) {
@@ -272,6 +275,10 @@ class VolunteerSession extends ChangeNotifier {
         if (_current(epoch)) await stop(VolunteerPhase.power);
         return;
       }
+      if (usePrepared && !prepared) {
+        discardPreparation();
+        throw StateError('Preparation expired');
+      }
       final launch = usePrepared ? _preparedBoot : boot;
       if (launch == null) throw StateError('Preparation expired');
       if (usePrepared) discardPreparation();
@@ -296,10 +303,17 @@ class VolunteerSession extends ChangeNotifier {
     if (!_current(epoch) || _checking) return;
     _checking = true;
     try {
+      // The one-second native lease guard can run before this monitor
+      // resumes. A stale sample must report the same reason in either order.
+      if (_poweredAt != null && !_permitted(epoch)) {
+        await stop(VolunteerPhase.power);
+        return;
+      }
       if (_lease?.stopping == true) {
         await stop(VolunteerPhase.expired);
         return;
       }
+      final sampledAt = _now();
       bool plugged;
       try {
         plugged = await power().timeout(const Duration(seconds: 2));
@@ -307,7 +321,7 @@ class VolunteerSession extends ChangeNotifier {
         plugged = false;
       }
       if (!_current(epoch)) return;
-      if (!plugged) {
+      if (!plugged || _now() - sampledAt >= const Duration(seconds: 2)) {
         await stop(VolunteerPhase.power);
         return;
       }
@@ -316,7 +330,7 @@ class VolunteerSession extends ChangeNotifier {
         await stop(VolunteerPhase.power);
         return;
       }
-      _poweredAt = _now();
+      _poweredAt = sampledAt;
       if (_phase == VolunteerPhase.staging) return;
       BootstrapPeerCfg? online;
       try {
@@ -330,6 +344,10 @@ class VolunteerSession extends ChangeNotifier {
         online = null;
       }
       if (!_current(epoch)) return;
+      if (!_permitted(epoch)) {
+        await stop(VolunteerPhase.power);
+        return;
+      }
       if (online == null) {
         _returnedAt = null;
         if (_lease != null) _update(VolunteerPhase.running);
