@@ -66,6 +66,7 @@ Future<void> main() async {
         dir,
         InternetAddress(input['host'] as String),
         int.parse(input['seconds'] as String),
+        input['background'] == '1',
         report,
       );
       return;
@@ -370,6 +371,7 @@ Future<void> hostRelay(
   String dir,
   InternetAddress address,
   int seconds,
+  bool background,
   Future<void> Function(Map<String, Object>) report,
 ) async {
   RangeError.checkValueInInterval(seconds, 30, 480);
@@ -379,10 +381,27 @@ Future<void> hostRelay(
   );
   final parent = await Directory.systemTemp.createTemp('p0-');
   var checks = 0;
+  var pausedChecks = 0;
+  var monitoring = false;
+  var leftBackground = false;
+  var simulateUnplug = false;
+  bool paused() =>
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
+  final lifecycle = AppLifecycleListener(
+    onStateChange: (state) {
+      if (monitoring && state != AppLifecycleState.paused) {
+        leftBackground = true;
+      }
+    },
+  );
   final session = VolunteerSession(
     power: () async {
       final external = await hasVolunteerPower();
-      if (external) checks++;
+      if (simulateUnplug) return false;
+      if (external) {
+        checks++;
+        if (monitoring && paused()) pausedChecks++;
+      }
       return external;
     },
     regular: () async => null,
@@ -412,20 +431,49 @@ Future<void> hostRelay(
     }
     await report({'phase': 'serving', 'invite': invite.toUri()});
     final finish = File('$dir/finish');
+    final requested = File('$dir/background');
     while (session.active && !await finish.exists()) {
+      if (background &&
+          !monitoring &&
+          paused() &&
+          await requested.exists() &&
+          paused()) {
+        monitoring = true;
+        await report({'phase': 'paused'});
+      }
       await Future<void>.delayed(const Duration(milliseconds: 300));
     }
     require(session.phase == VolunteerPhase.running, 'lease interrupted');
-    await session.stop();
-    require(session.phase == VolunteerPhase.idle, 'shutdown failed');
+    if (background) {
+      require(monitoring && pausedChecks > 1, 'no background power checks');
+      // Test only the session's loss-of-power response. Never override the
+      // Android battery service or unplug the USB transport under ADB.
+      simulateUnplug = true;
+      final elapsed = Stopwatch()..start();
+      while ((session.active || session.phase == VolunteerPhase.stopping) &&
+          elapsed.elapsed < const Duration(seconds: 25)) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      require(session.phase == VolunteerPhase.power, 'power shutdown failed');
+      require(paused() && !leftBackground, 'app did not remain paused');
+    } else {
+      await session.stop();
+      require(session.phase == VolunteerPhase.idle, 'shutdown failed');
+    }
     require(await parent.list().isEmpty, 'relay directory retained');
     final released = await ServerSocket.bind(
       address,
       Uri.parse(invite.transport!).port,
     );
     await released.close();
-    await report({'phase': 'passed', 'checks': checks});
+    await report({
+      'phase': 'passed',
+      'checks': checks,
+      'pausedChecks': pausedChecks,
+      'stop': session.phase.name,
+    });
   } finally {
+    lifecycle.dispose();
     await session.stop();
     session.dispose();
     if (await parent.list().isEmpty) await parent.delete();

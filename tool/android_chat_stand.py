@@ -250,6 +250,8 @@ def run():
         raise SystemExit("Connect Android and the Mac to the same Wi-Fi LAN")
     duration = os.environ.get("XV_ANDROID_RELAY_SECONDS")
     nostr = os.environ.get("XV_ANDROID_NOSTR") == "1"
+    if os.environ.get("XV_ANDROID_RELAY_BACKGROUND") == "1" and not duration:
+        raise SystemExit("Set XV_ANDROID_RELAY_SECONDS for the background relay test")
     if duration and (nostr or not 30 <= int(duration) <= 480):
         raise SystemExit("Use 30..480 relay seconds without Nostr")
     if nostr or duration:

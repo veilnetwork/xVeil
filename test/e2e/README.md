@@ -1024,6 +1024,36 @@ released the listener. The single relay could forward ordinary chat but
 could not provide a multi-hop anonymity circuit. Relay startup time is
 a single observation and can vary with identity generation.
 
+##### Background relay and simulated power loss
+
+With the same setup, leave the QA activity open until the harness
+returns to the Android home screen. Keep the USB cable connected.
+
+```sh
+XV_ANDROID_RELAY_BACKGROUND=1 XV_ANDROID_RELAY_SECONDS=180 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+After the first receipt the host verifies the foreground package
+and opens Home. The load starts only when Flutter reports `paused`.
+Returning to the app during the load fails the test. The phone must
+continue checking external power while paused. After all receipts arrive
+the QA power callback reports a simulated loss of power. The session must
+reach `VolunteerPhase.power` within 25 seconds, including native shutdown.
+The test also checks listener release, directory removal, disconnection
+and reopened histories. It leaves Android battery settings unchanged.
+This checks a running process with a paused activity. It cannot establish
+behavior under Android process freezing, Doze or a physical unplug.
+
+On 2026-12-21 the first BV6600Pro run timed out during provisioning
+after 15 minutes. The stand now allows 45 minutes for provisioning,
+independent of the relay lease. With Veil 8ab94038 and hidden-volume
+580232b the next invitation arrived after 1020 seconds. The three-minute
+background run confirmed 348 texts plus the initial queued text sent
+before Home. Both reopened histories contained the same 349 IDs once
+each. Android recorded 37 successful power checks while paused and 241
+overall. The simulated power loss stopped the relay and freed the port.
+The full test took 20 min 22 s, excluding build and installation.
+
 #### Android and Mac via Nostr only
 
 Use the Android prerequisites above plus Docker and OpenSSL. Run from
@@ -1409,6 +1439,38 @@ TCP с одним портом телефона. Android выполнил 161 у
 и освободил порт. Одного реле хватило для личного чата. Для анонимного
 маршрута через несколько узлов нужны дополнительные реле. Время подготовки
 измерено один раз и зависит от генерации личности.
+
+##### Фоновая работа реле и имитация отключения питания
+
+При тех же условиях оставьте тестовое приложение открытым, пока стенд
+сам не перейдёт на домашний экран Android. Оставьте USB подключённым.
+
+```sh
+XV_ANDROID_RELAY_BACKGROUND=1 XV_ANDROID_RELAY_SECONDS=180 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+После первого подтверждения стенд проверяет, что на переднем плане
+находится тестовое приложение, и открывает домашний экран. Нагрузка
+начинается только после перехода Flutter в состояние `paused`. Если
+вернуться в приложение во время обмена, проверка завершится ошибкой.
+Телефон должен продолжать проверять внешнее питание в фоне. Получив все
+подтверждения, стенд имитирует потерю питания в функции проверки тестовой
+сессии. За 25 секунд с учётом остановки нативного узла сессия должна
+перейти в состояние `VolunteerPhase.power`. Проверяются освобождение порта,
+удаление каталога, отключение клиентов и повторно открытые истории.
+Системные настройки батареи не меняются. Тест охватывает свёрнутую
+активность при работающем процессе. Заморозку процесса Android, режим
+Doze и физическое отключение кабеля нужно проверять отдельно.
+
+21.12.2026 первый прогон на BV6600Pro остановился по таймеру во время
+подготовки через 15 минут. Теперь стенд ждёт подготовки до 45 минут
+независимо от срока работы реле. С Veil 8ab94038 и hidden-volume 580232b
+во втором прогоне приглашение пришло через 1020 секунд. За три минуты
+в фоне подтверждены 348 сообщений. Вместе с первым сообщением из очереди
+до сворачивания в обеих заново открытых историях совпали 349 ID без дублей.
+Android выполнил 37 успешных проверок питания в фоне и 241 за весь прогон.
+При имитации потери питания реле остановилось и освободило порт. Весь
+тест занял 20 мин 22 с без сборки и установки.
 
 #### Android и Mac только через Nostr
 

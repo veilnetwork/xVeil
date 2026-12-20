@@ -4323,7 +4323,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get volPreparing =>
-      'Preparando el relé. El cálculo puede continuar unos minutos tras cancelar.';
+      'Creando una identidad temporal para el relé. Si cancelas, el cálculo puede continuar hasta que termine la preparación.';
 
   @override
   String get volRunning =>
@@ -4368,7 +4368,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get volHost =>
-      'Elige una IP accesible. Los participantes la verán. Requiere alimentación externa. Hasta 8 sesiones. Límite medio de 1024 kbit/s por sentido, sin contar el tráfico de control. Puede haber picos breves. Ofrece DHT de Veil sin almacenar correo ni dar salida a internet.';
+      'La preparación puede tardar más de 15 minutos. El tiempo de funcionamiento se cuenta desde que arranca el relé. Elige una IP accesible. Los participantes la verán. Requiere alimentación externa. Hasta 8 sesiones. Límite medio de 1024 kbit/s por sentido, sin contar el tráfico de control. Puede haber picos breves. Ofrece DHT de Veil sin almacenar correo ni dar salida a internet.';
 
   @override
   String get volNoAddress =>

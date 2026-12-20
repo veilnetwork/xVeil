@@ -7475,7 +7475,7 @@ abstract class AppL10n {
   /// No description provided for @volPreparing.
   ///
   /// In en, this message translates to:
-  /// **'Preparing the relay. Computation can continue for several minutes after cancellation.'**
+  /// **'Creating a temporary relay identity. If you cancel, computation may continue until setup finishes.'**
   String get volPreparing;
 
   /// No description provided for @volRunning.
@@ -7553,7 +7553,7 @@ abstract class AppL10n {
   /// No description provided for @volHost.
   ///
   /// In en, this message translates to:
-  /// **'Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions. Average limit of 1024 kbit/s each way, excluding overhead. Short bursts may exceed it. Serves Veil DHT without mail storage or internet exit.'**
+  /// **'Setup can take more than 15 minutes. The 15-minute limit applies only to relay operation. Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions. Average limit of 1024 kbit/s each way, excluding overhead. Short bursts may exceed it. Serves Veil DHT without mail storage or internet exit.'**
   String get volHost;
 
   /// No description provided for @volNoAddress.

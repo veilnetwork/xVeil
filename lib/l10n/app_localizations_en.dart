@@ -4285,7 +4285,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get volPreparing =>
-      'Preparing the relay. Computation can continue for several minutes after cancellation.';
+      'Creating a temporary relay identity. If you cancel, computation may continue until setup finishes.';
 
   @override
   String get volRunning =>
@@ -4330,7 +4330,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get volHost =>
-      'Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions. Average limit of 1024 kbit/s each way, excluding overhead. Short bursts may exceed it. Serves Veil DHT without mail storage or internet exit.';
+      'Setup can take more than 15 minutes. The 15-minute limit applies only to relay operation. Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions. Average limit of 1024 kbit/s each way, excluding overhead. Short bursts may exceed it. Serves Veil DHT without mail storage or internet exit.';
 
   @override
   String get volNoAddress => 'No suitable address. Reopen to retry.';

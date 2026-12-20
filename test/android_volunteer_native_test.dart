@@ -17,11 +17,12 @@ Future<void> until(
   String reason,
   Future<bool> Function() ready, {
   int seconds = 125,
+  Duration interval = const Duration(milliseconds: 350),
 }) async {
   final watch = Stopwatch()..start();
   while (watch.elapsed < Duration(seconds: seconds)) {
     if (await ready()) return;
-    await Future<void>.delayed(const Duration(milliseconds: 350));
+    await Future<void>.delayed(interval);
   }
   fail(reason);
 }
@@ -72,16 +73,23 @@ void main() {
 
       Future<Map> status(String phase) async {
         Map values = {};
-        await until('Android did not reach $phase', () async {
-          final data = await shell(
-            'run-as $package cat files/result',
-            optional: true,
-          );
-          if (!data.startsWith('{')) return false;
-          values = jsonDecode(data) as Map;
-          if (values['phase'] == 'failed') fail('Android: $values');
-          return values['phase'] == phase;
-        }, seconds: phase == 'serving' ? 900 : 125);
+        await until(
+          'Android did not reach $phase',
+          () async {
+            final data = await shell(
+              'run-as $package cat files/result',
+              optional: true,
+            );
+            if (!data.startsWith('{')) return false;
+            values = jsonDecode(data) as Map;
+            if (values['phase'] == 'failed') fail('Android: $values');
+            return values['phase'] == phase;
+          },
+          seconds: phase == 'serving' ? 45 * 60 : 125,
+          interval: phase == 'serving'
+              ? const Duration(seconds: 2)
+              : const Duration(milliseconds: 350),
+        );
         return values;
       }
 
@@ -93,10 +101,28 @@ void main() {
       if (seconds > 0) {
         expect(nostr, isFalse);
         final phone = env['XV_ANDROID_IP']!;
-        await start({'host': phone, 'seconds': '$seconds'});
+        final background = env['XV_ANDROID_RELAY_BACKGROUND'] == '1';
+        await start({
+          'host': phone,
+          'seconds': '$seconds',
+          if (background) 'background': '1',
+        });
+        Future<void> pause() async {
+          final top = await shell(
+            'dumpsys activity activities | grep -E "mResumedActivity:|topResumedActivity="',
+          );
+          expect(top, contains('$package/'));
+          await shell('run-as $package touch files/background');
+          await shell(
+            'am start -a android.intent.action.MAIN -c android.intent.category.HOME',
+          );
+          await status('paused');
+          debugPrint('Android volunteer paused. Starting background traffic.');
+        }
+
         await exercisePhoneRelay(stand, phone, seconds, status, () async {
           await shell('run-as $package touch files/finish');
-        });
+        }, background ? pause : null);
         return;
       }
       final live = nostr && env['XV_ANDROID_RENEW'] == 'live';
@@ -383,7 +409,7 @@ void main() {
         lan == null ||
         path == null ||
         env['HIDDEN_VOLUME_FFI_DYLIB'] == null,
-    timeout: Timeout(Duration(minutes: seconds > 0 ? 30 : 15)),
+    timeout: Timeout(Duration(minutes: seconds > 0 ? 65 : 15)),
   );
 }
 
@@ -393,6 +419,7 @@ Future<void> exercisePhoneRelay(
   int seconds,
   Future<Map> Function(String) status,
   Future<void> Function() finish,
+  Future<void> Function()? pause,
 ) async {
   final watch = Stopwatch()..start();
   final a = await stand.start(0);
@@ -442,6 +469,7 @@ Future<void> exercisePhoneRelay(
     (await right.store.loadMessageById(alice.hex, pending.id))?.body,
     offline,
   );
+  await pause?.call();
   final sent = <String>{offline};
   final load = Stopwatch()..start();
   var nextReport = 0;
@@ -481,6 +509,13 @@ Future<void> exercisePhoneRelay(
   await finish();
   final stopped = await status('passed');
   expect(stopped['checks'], greaterThan(1));
+  if (pause != null) {
+    expect(stopped['stop'], 'power');
+    expect(stopped['pausedChecks'], greaterThan(1));
+    debugPrint(
+      'Android paused power checks: ${stopped['pausedChecks']}, simulated unplug stopped relay',
+    );
+  }
   await until('Android sessions survived shutdown', () async {
     for (final node in [a, b]) {
       if ((await node.client.peers()).any((p) => p.isActive)) return false;
