@@ -30,6 +30,20 @@ void main() {
     );
   });
 
+  test('admission advances a probe once per polling interval', () {
+    const start = Duration(minutes: 3);
+    const tick = Duration(seconds: 30);
+    final window = NostrCertificateWindow(start, const Duration(hours: 2));
+    final probe = NostrProbeSchedule(1, start, window);
+    expect(probe.due(start + const Duration(seconds: 29), 2), isFalse);
+    expect(probe.due(start + tick, 1), isFalse);
+    expect(probe.due(start + tick, 3), isTrue);
+    expect(probe.due(start + const Duration(hours: 1), 1), isTrue);
+    final refreshed = NostrProbeSchedule(3, start + tick, window);
+    expect(refreshed.due(start + tick * 2, 3), isFalse);
+    expect(NostrProbeSchedule(3, start).due(start + tick, 3), isTrue);
+  });
+
   test('only opt-in bypasses a relay, never a direct contact', () {
     PeerInfo peer(
       NodeId id,

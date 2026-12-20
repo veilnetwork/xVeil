@@ -82,6 +82,24 @@ class NostrCertificateWindow {
   }
 }
 
+/// A replacement session may bring a new certificate well before expiry.
+/// Coalesce admission hints within one polling interval.
+class NostrProbeSchedule {
+  NostrProbeSchedule(
+    this.generation,
+    Duration now, [
+    NostrCertificateWindow? window,
+  ]) : earliest = now + const Duration(seconds: 30),
+       scheduled = window?.nextProbe(now) ?? now + const Duration(seconds: 30);
+
+  final int generation;
+  final Duration earliest;
+  final Duration scheduled;
+
+  bool due(Duration now, int currentGeneration) =>
+      now >= scheduled || (generation != currentGeneration && now >= earliest);
+}
+
 class NostrChats {
   NostrChats(
     this.me,
@@ -93,7 +111,7 @@ class NostrChats {
   );
   final FfiRatchetStateHandle? _handle;
   final _clock = Stopwatch()..start();
-  final _refreshAfter = <String, Duration>{};
+  final _refreshAfter = <String, NostrProbeSchedule>{};
   final _saved = <String, ({Uint8List bytes, NostrCertificateWindow window})>{};
   final NodeId me;
 
@@ -189,13 +207,14 @@ class NostrChats {
     // Seal locally only. No probe frame goes to the contact or a relay.
     final now = _clock.elapsed;
     var resolved = false;
-    if ((_refreshAfter[peer.hex] ?? Duration.zero) <= now) {
+    final generation = _service.overlayGeneration;
+    if (_refreshAfter[peer.hex]?.due(now, generation) ?? true) {
       final admitted = await _transport
           .mailboxPeerAdmitted(peer)
           .timeout(const Duration(seconds: 2));
       if (!active()) return;
       if (admitted) {
-        _refreshAfter[peer.hex] = now + const Duration(seconds: 30);
+        _refreshAfter[peer.hex] = NostrProbeSchedule(generation, now);
         try {
           await route.crypto.seal(
             recipient: peer,
@@ -223,7 +242,11 @@ class NostrChats {
     }
     final saved = _saved[peer.hex];
     if (resolved && saved != null) {
-      _refreshAfter[peer.hex] = saved.window.nextProbe(_clock.elapsed);
+      _refreshAfter[peer.hex] = NostrProbeSchedule(
+        generation,
+        now,
+        saved.window,
+      );
     }
   }
 

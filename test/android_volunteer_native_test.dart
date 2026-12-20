@@ -83,12 +83,14 @@ void main() {
       addTearDown(stop);
       final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(path!));
       final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
-      final renew = nostr && env['XV_ANDROID_RENEW'] == '1';
+      final live = nostr && env['XV_ANDROID_RENEW'] == 'live';
+      final renew = live || (nostr && env['XV_ANDROID_RENEW'] == '1');
       var mac = await stand.start(1, earlierMailboxEpoch: renew);
       final command = {'peer': mac.invite.nodeId.hex};
       if (nostr) {
         final relay = await AndroidNostrStand.start(address);
         Map? initial;
+        String? phonePid;
         if (renew) {
           final old = mac;
           final oldPort = await relay.prepareDirect(old.port);
@@ -103,11 +105,16 @@ void main() {
             'wss': relay.url.toString(),
             'pem': relay.pem,
             'direct': previous.toUri(),
-            'prime': '1',
+            'prime': live ? 'live' : '1',
+            if (live) 'interrupt': '1',
           });
           initial = await status('primed');
+          if (live) {
+            phonePid = await shell('pidof $package');
+            expect(phonePid, isNotEmpty);
+          }
           await relay.cut();
-          await stop();
+          if (!live) await stop();
           await old.stop();
           mac = await stand.start(1);
           expect(old.invite.nodeId, mac.invite.nodeId);
@@ -127,13 +134,22 @@ void main() {
           'wss': relay.url.toString(),
           'pem': relay.pem,
         };
-        await start({
-          ...setup,
-          'direct': invite.toUri(),
-          'interrupt': '1',
-          if (renew) 'renew': '1',
-        });
+        if (live) {
+          final uri = base64.encode(utf8.encode(invite.toUri()));
+          await shell(
+            'echo $uri | base64 -d | run-as $package tee files/next.tmp',
+          );
+          await shell('run-as $package mv files/next.tmp files/next');
+        } else {
+          await start({
+            ...setup,
+            'direct': invite.toUri(),
+            'interrupt': '1',
+            if (renew) 'renew': '1',
+          });
+        }
         final prepared = await status('prepared');
+        if (live) expect(await shell('pidof $package'), phonePid);
         if (initial != null) {
           expect(prepared['id'], initial['id']);
           expect(prepared['code'], initial['code']);

@@ -209,6 +209,25 @@ Future<void> main() async {
           );
         }
         require(config.hasCheckpoint(peer), 'phone checkpoint');
+        if (input['prime'] == 'live') {
+          final original = await storedCert();
+          require(original != null, 'initial certificate missing');
+          await report({...result, 'phase': 'primed', 'code': code});
+          await waitFor('first direct path still active', isolated);
+          final next = File('$dir/next');
+          await waitFor('new invitation missing', next.exists);
+          await client.joinP2PEndpoint(await next.readAsString());
+          await waitFor(
+            'direct reconnect',
+            () => client.mailboxPeerAdmitted(peer),
+          );
+          await waitFor('refresh live certificate', () async {
+            final current = await storedCert();
+            return current != null && current != original;
+          });
+          require(config.settings(peer)?.code == code, 'route changed');
+          result['renewed'] = true;
+        }
         if (input['prime'] == '1') {
           await report({...result, 'phase': 'primed', 'code': code});
           await Future<void>.delayed(const Duration(seconds: 90));

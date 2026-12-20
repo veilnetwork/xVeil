@@ -2120,8 +2120,14 @@ class MessagingService {
   bool _disposed = false;
   bool _started = false;
 
+  // Session hints carry no peer ID. Consumers must still check admission
+  // for the specific contact before using a direct path.
+  int _overlayGeneration = 0;
+  int get overlayGeneration => _overlayGeneration;
+
   void _onOverlaySessionAvailable({bool afterOutage = false}) {
     if (_disposed) return;
+    _overlayGeneration++;
     _outbox.onOverlayRestored(afterOutage: afterOutage);
     _messageDelivery.onOverlayRestored();
     if (afterOutage) {
