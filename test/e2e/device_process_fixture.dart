@@ -94,9 +94,8 @@ class ProcessDevice {
   }
 
   Future<void> start() async {
-    if (!Platform.isMacOS) return _startWorker();
-    // Flutter rebuilds and signs the same native_assets/macos dylibs for
-    // every worker in this checkout. Only serialize the startup phase.
+    // Worker builds share NativeAssetsManifest.json on Linux and signed
+    // dylibs on macOS. Serialize only startup across test processes.
     final lock = await File(
       '.dart_tool/xveil-worker-start.lock',
     ).open(mode: FileMode.append);

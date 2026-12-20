@@ -214,7 +214,23 @@ void main() {
       await base.join(b, c);
       await base.join(c, b);
       const attack = 'revocation-crash-rejected-old-B';
-      await b.checked('/send_message', query: {'peer': ci, 'text': attack});
+      // A fresh relay island can still be building the route after join.
+      // Require a successful send before starting the rejection window.
+      expect(await base.contactStatus(b, ci), 'accepted');
+      Map<String, dynamic>? attempt;
+      await waitUntil(
+        () async {
+          attempt = await b.call(
+            '/send_message',
+            query: {'peer': ci, 'text': attack},
+          );
+          return attempt?['ok'] == true;
+        },
+        what: 'B submits the stale-device message on the fresh island',
+        describe: () => '$attempt',
+        interval: const Duration(seconds: 2),
+        timeout: const Duration(seconds: 30),
+      );
       await b.checked('/call_place', query: {'peer': ci});
       final watch = Stopwatch()..start();
       var observations = 0;
