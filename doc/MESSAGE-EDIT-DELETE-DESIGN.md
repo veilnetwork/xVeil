@@ -1,5 +1,19 @@
 # Message edit & delete — design
 
+[Русский](MESSAGE-EDIT-DELETE-DESIGN-RU.md)
+
+**Implementation check · 2026-12-20**
+
+The global ID index in the original implementation below was retired.
+[Storage](../lib/data/storage/hidden_volume_storage.dart) resolves live rows and
+tombstones by conversation **and** message ID through the incremental log fold.
+[Mutations](../lib/state/messaging_mutations.dart) distinguish local-device-group
+and peer deletion. Scrub failures require recovery. Neither logical deletion
+nor a successful container vacuum guarantees erasure of independent copies,
+backups or physical media remnants.
+
+---
+
 Goal (user): "предусмотреть удаление сообщений (в том числе и полученных),
 изменение сообщений (отправленных)." Delete **any** message including received
 ones; edit **own sent** messages. Because xVeil is built for users in hostile
