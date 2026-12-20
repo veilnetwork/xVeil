@@ -22,6 +22,7 @@ You can chat without running a server. These guides are for node operators.
 ## Development
 
 - [Build the app](../BUILDING.md#english) — tools, dependencies and commands for each platform.
+- [Web technical reference](../browser/README-EN.md#network-settings) — node discovery, device linking, sync, calls and interoperability checks.
 - [Build the browser preview](../browser/BUILDING-EN.md) — check the WebAssembly package and cache updates in Chrome.
 - [Test a conversation on macOS](REAL-MODE.md) — run two separate profiles on one Mac.
 - [Architecture](ARCHITECTURE.md) — find the implementation of each component.

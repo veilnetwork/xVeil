@@ -29,8 +29,11 @@ for route, name in {
 }.items():
     PAGES[route] = (f"doc/{name}-RU.md", f"doc/{name}.md")
 ROUTES = {source: route for route, pair in PAGES.items() for source in pair}
+# Keep the original README anchors for the full technical reference.
+PAGES["web-reference"] = PAGES["web"]
 CUTOFF = {
     "browser/README.md": "Настройки сети",
+    "browser/README-EN.md": "Network settings",
     "doc/STORAGE-MODES.md": "Validation history",
     "doc/ARCHITECTURE.md": "Historical test and implementation log",
 }
@@ -41,13 +44,18 @@ def filename(route, lang):
     return route + (".en" if lang == "en" else "") + ".html"
 
 
-def parse(source, lang):
+def parse(source, lang, route):
     text = Path(source).read_text(encoding="utf-8")
     if source in CUTOFF:
         marker = f"\n## {CUTOFF[source]}\n"
         if text.count(marker) != 1:
             raise ValueError(f"{source}: missing or repeated cutoff {marker}")
-        text = text.split(marker)[0]
+        intro, details = text.split(marker)
+        if route == "web-reference":
+            title = "Технический справочник Web" if lang == "ru" else "Web technical reference"
+            text = f"# {title}\n{marker}{details}"
+        else:
+            text = intro
     tokens = MD.parse(text)
     headings = {}
     for i, token in enumerate(tokens):
@@ -92,6 +100,8 @@ def link(source, href, lang, ids):
     if route == "docs" and ROUTES[source] == "website":
         lang = LANGS[PAGES[route].index(target)]
     anchor = unquote(url.fragment)
+    if route == "web" and anchor in ids["web-reference", lang]:
+        route = "web-reference"
     if anchor and anchor not in ids[route, lang]:
         other = "en" if lang == "ru" else "ru"
         if anchor not in ids[route, other]:
@@ -139,7 +149,7 @@ def render(route, lang, tokens, ids):
 <header>
   <a class="brand" href="{filename('index', lang)}"><img src="icon.png" alt="" width="42" height="42">xVeil</a>
   <nav><a href="{docs}">{guide}</a><a href="{filename('install', lang)}">{"Установка" if ru else "Install"}</a>
-  <a href="app/">{"Открыть Web" if ru else "Open Web"} ↗</a></nav>
+  <a href="app/?lang={lang}">{"Открыть Web" if ru else "Open Web"} ↗</a></nav>
   <nav class="languages" aria-label="{"Язык" if ru else "Language"}">{switch}</nav>
 </header>
 <main>
@@ -162,7 +172,7 @@ def build(output):
     pages, ids = {}, {}
     for route, sources in PAGES.items():
         for lang, source in zip(LANGS, sources):
-            tokens = pages[route, lang] = parse(source, lang)
+            tokens = pages[route, lang] = parse(source, lang, route)
             ids[route, lang] = [t.attrGet("id") for t in tokens if t.type == "heading_open"]
         if structure(pages[route, "ru"]) != structure(pages[route, "en"]):
             raise ValueError(f"{route}: section structure differs between languages")

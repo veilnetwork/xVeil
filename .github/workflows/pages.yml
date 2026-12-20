@@ -43,8 +43,8 @@ jobs:
       - name: Verify the exact preview before adding it to the site
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE: web-v0.14.13
-          SHA256: cd4202a3fb5e32cf3a86e774e62e233ccb467b203d17d99d61df4772e5ccdb76
+          RELEASE: web-v0.14.14
+          SHA256: 5191e97c5b8f0792b36a1315f3d977819ffd543e0c6fbc57f40432ea85f09ec2
         run: |
           set -euo pipefail
           archive=xveil-web-preview.zip
