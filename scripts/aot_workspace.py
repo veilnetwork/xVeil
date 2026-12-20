@@ -26,7 +26,10 @@ SOURCE_TREES = (
     "lib", "assets", "android", "ios", "linux", "macos", "windows", "native", "scripts",
     "third_party/veil", "third_party/hidden-volume", "third_party/video_player_win",
 )
+# The installed app also bundles two browser modules declared in pubspec.yaml.
+# Keep the rest of the Web build and its dependencies out of the workspace.
 ROOT_FILES = (
+    "browser/src/web-calls.js", "browser/src/rtc-wire.js",
     "pubspec.yaml", "pubspec.lock", "pubspec_overrides.yaml", "l10n.yaml",
     "analysis_options.yaml", ".metadata", "builder.py", "prepare.py",
 )

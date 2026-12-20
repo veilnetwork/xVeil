@@ -32,6 +32,18 @@ class AotWorkspaceTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, result["workspace"])
         return result, Path(result["source"])
 
+    def test_native_call_assets_without_the_web_build(self):
+        modules = ("browser/src/web-calls.js", "browser/src/rtc-wire.js")
+        for module in modules:
+            self.write(module)
+        self.write("browser/src/other.js")
+        self.write("browser/build/web/main.dart.js")
+        _, staged = self.prepare()
+        for module in modules:
+            self.assertEqual((staged / module).read_bytes(), b"fixture")
+        self.assertFalse((staged / "browser/src/other.js").exists())
+        self.assertFalse((staged / "browser/build").exists())
+
     def test_real_inputs_and_staged_native_files_are_independent_copies(self):
         self.write("lib/main.dart")
         self.write("assets/prod/config.txt")
