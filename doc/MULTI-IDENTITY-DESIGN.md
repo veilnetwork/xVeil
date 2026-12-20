@@ -1,6 +1,22 @@
 # Multi-identity & deniability — design
 
-Status: **draft for review** (no code yet). Supersedes the interim crash-fix
+[Русский](MULTI-IDENTITY-DESIGN-RU.md)
+
+**Implementation check · 2026-12-20**
+
+This document preserves the original hidden-space threat model and staged
+implementation history. The checklist is a set of goals, not a guarantee.
+New identities default to visible encrypted storage. Hidden and unencrypted
+storage are separate choices. An unencrypted master exposes all linked keys.
+See [security notes](SECURITY-NOTES.md) and [storage modes](STORAGE-MODES.md).
+[KeepAllOnlineController](../lib/state/keep_all_online_controller.dart) defaults
+to true, respecting explicit settings. [AppController](../lib/state/app_controller.dart)
+manages unlock and session transitions. [MultiIdentitySession](../lib/state/multi_identity_session.dart)
+coordinates nodes. Onion routing cannot guarantee unlinkability.
+
+---
+
+Original status: **draft for review** (before implementation). Supersedes the interim crash-fix
 in `_createOrOpen` (commit 93a4430), which only prevents a crash and is *not*
 the target behaviour.
 
@@ -96,10 +112,10 @@ to that conversation always send via the owning identity's veil node, so a
 contact only ever sees the node_id you chose for them. A reply arrives on the
 identity it was addressed to and lands in that identity's space.
 
-Resolved (§7b): BOTH are shipped. Default is **one active node** that you switch
+Resolved (§7b): BOTH are shipped. The initial default was **one active node** that you switch
 (simpler, smaller network surface). The opt-in `keepAllOnline` setting runs **all
 roster identities' nodes simultaneously** (you receive on every identity at once,
-instant switch) — heavier and more correlatable, so it's OFF by default and
+instant switch) — heavier and more correlatable, so it was initially OFF by default and
 sensitive identities can be marked anonymous (onion) to stay uncorrelated.
 
 ## 4. On-disk artifact audit — what leaks today
@@ -283,8 +299,8 @@ User chose **path B = multispace in the hidden-volume core**. Built + tested:
   identity drops offline). OFF remains the strict-unlinkability opt-out: with
   every node co-located on one device, an observer can correlate the master's
   identities; one-active keeps only the active identity on the network. Either
-  way, marking an identity `anonymous` routes it over onion and keeps it
-  uncorrelated even when always-on. Resource note: all-online runs N nodes at
+  way, marking an identity `anonymous` routes it over onion and reduces
+  linkability even when always-on. Resource note: all-online runs N nodes at
   once — acceptable on desktop, noticeable on mobile (battery/RAM); an explicit
   pref (either value) always wins over the default.
 
