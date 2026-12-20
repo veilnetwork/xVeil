@@ -98,9 +98,11 @@ sending packets to fixture addresses. A skipped native case proves no restart.
 
 In the Veil checkout run
 `cargo test --locked -p veil-node-runtime --lib runtime::mainline_cache::`.
-The UDP test uses loopback sockets for the router and responding DHT node.
-A second client must locate a peer and announce with a fresh token after the
-router stops. Any DNS lookup on that pass fails the test.
+The loopback UDP test stops all four bootstrap routers after the first
+lookup. The same client repeats discovery using a cached contact, then
+receives no UDP replies for one round. After connectivity returns, a fresh
+client restores the snapshot, finds the peer and announces with a fresh
+token. DNS lookups fail the test during the warm and restarted lookups.
 
 ### Перезапуск Mainline без публичных серверов
 
@@ -114,9 +116,12 @@ router stops. Any DNS lookup on that pass fails the test.
 
 В репозитории Veil выполните
 `cargo test --locked -p veil-node-runtime --lib runtime::mainline_cache::`.
-В UDP-тесте маршрутизатор и узел DHT используют локальные сокеты. После
-остановки маршрутизатора второй клиент должен найти пир и объявить порт
-со свежим токеном. Обращение к DNS при повторном поиске прерывает тест.
+На локальном UDP-стенде после первого поиска отключаются все четыре
+стартовых сервера. Клиент повторяет поиск через сохранённый узел, затем
+целый цикл не получает ответов по UDP. После восстановления связи новый
+клиент загружает сохранённые контакты, находит пир и объявляет порт со
+свежим токеном. При повторном поиске и после перезапуска обращение к DNS
+прерывает тест.
 
 ### Environment gates
 
