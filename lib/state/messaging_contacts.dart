@@ -571,10 +571,12 @@ class _MessagingContacts {
     // Survive a failed deposit, a lost live leg and an application restart.
     // The peer's acceptance or cancellation retires this handshake row.
     if (!isCurrent() ||
-        !await _owner._outbox.admitInitialRequest(
+        !await _owner._outbox.admitRequest(
           dst,
           frameId,
           wire,
+          requestId: requestId,
+          retry: false,
           isCurrent: isCurrent,
         )) {
       return ContactRequestSubmission.refused;
@@ -582,10 +584,6 @@ class _MessagingContacts {
     // Admission may complete just before a newer decision. Its queued result
     // remains truthful, but no new network attempt belongs to the old lifetime.
     if (!isCurrent()) return ContactRequestSubmission.queued;
-    if (_owner._requestRoute != null) {
-      await _owner._bindRequestRoute(dst, requestId);
-      if (!isCurrent()) return ContactRequestSubmission.queued;
-    }
     // Expect the acceptance back as mailbox mail.
     _owner._mailboxDelivery.noteActivity();
     // Deposit the request at the recipient's mailbox relay so a NAT'd /
@@ -688,10 +686,12 @@ class _MessagingContacts {
       contactRequestId: consent?.contact?.outgoingRequestId,
     ).withFrameId(frameId).encode();
     if (!isCurrent() ||
-        !await _owner._outbox.admitRequestRetry(
+        !await _owner._outbox.admitRequest(
           dst,
           frameId,
           wire,
+          requestId: consent?.contact?.outgoingRequestId,
+          retry: true,
           expected: original,
           isCurrent: isCurrent,
         ) ||

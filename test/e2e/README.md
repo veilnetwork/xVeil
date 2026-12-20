@@ -281,8 +281,19 @@ the encrypted profile can supply the address to that request for up to
 seven days from import while Yggdrasil and direct messaging are permitted.
 Acceptance, cancellation, blocking or a different request ID makes that
 record ineligible. This does not guarantee erasure of the stored bytes.
-The outbox and optional route use separate writes. If only the greeting
-survives, import a fresh invitation to update the pending request.
+A new request and its staged address share one encrypted transaction.
+The address stays local. Refreshing an already pending route is a separate
+operation. The local greeting is written before outbox admission.
+
+Run `TMPDIR=/private/tmp/ python3 tool/yggdrasil_request_crash.py -r expanded`
+with the native storage library above. For each boundary the runner creates
+a temporary volume, intentionally exits the writer without closing the volume
+and reopens it in another process. Before commit, expect only the local text.
+Reimport the invitation and retry to restore the original greeting ID. After
+commit, expect one queued request and its matching address. This checks both
+sides of a native commit, without interrupting disk I/O inside the library.
+For lost commit replies and failed readback run
+`TMPDIR=/private/tmp/ flutter test --no-pub test/contact_initial_request_race_test.dart`.
 
 The third case preloads a contact route in a temporary encrypted profile, stops
 the recipient, queues a text and restarts both embedded nodes without seeds
@@ -349,8 +360,19 @@ P2P и не имитирует аварийную остановку посре�
 до семи дней с момента импорта, пока разрешены Yggdrasil и прямой обмен.
 После принятия, отмены, блокировки или смены ID запроса этот адрес для
 повтора больше не используется. Это не гарантирует стирание байтов.
-Очередь и адрес записываются отдельно. Если сохранилось только приветствие,
-повторно импортируйте приглашение, чтобы обновить адрес ожидающего запроса.
+Новый запрос и подготовленный адрес сохраняются одной зашифрованной
+транзакцией. Адрес остаётся локальным. Обновление адреса уже ожидающего
+запроса выполняется отдельно. Текст сохраняется до постановки в очередь.
+
+Запустите `TMPDIR=/private/tmp/ python3 tool/yggdrasil_request_crash.py -r expanded`
+с указанной выше библиотекой хранилища. Для каждой проверки стенд создаёт
+временный том, завершает процесс записи без закрытия тома и открывает его
+в другом процессе. При остановке до фиксации остаётся только локальный текст.
+Повторный импорт и повторная отправка должны сохранить ID приветствия.
+После фиксации ожидаются один запрос в очереди и соответствующий адрес.
+Стенд проверяет обе границы транзакции. Прерывание дисковой операции внутри
+библиотеки не моделируется. Для проверки потери ответа и ошибки чтения
+запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/contact_initial_request_race_test.dart`.
 
 Третий сценарий заранее записывает адрес контакта во временный зашифрованный профиль,
 останавливает получателя, ставит текст в очередь и перезапускает оба узла

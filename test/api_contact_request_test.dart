@@ -86,6 +86,7 @@ class _RefusingOutboxStorage extends HiddenVolumeStorage {
   @override
   Future<bool> admitInitialContactRequest(
     OutboxFrame request, {
+    ContactRequestRoute? route,
     required bool Function() isCurrent,
   }) async {
     attempts++;

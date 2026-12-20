@@ -8101,9 +8101,11 @@ class HiddenVolumeStorage
   @override
   Future<bool> admitInitialContactRequest(
     OutboxFrame request, {
+    ContactRequestRoute? route,
     required bool Function() isCurrent,
   }) => _admitContactRequest(
     request,
+    route: route,
     isCurrent: isCurrent,
     requirePendingOutgoing: false,
   );
@@ -8111,10 +8113,12 @@ class HiddenVolumeStorage
   @override
   Future<bool> admitContactRequestRetry(
     OutboxFrame request, {
+    ContactRequestRoute? route,
     OutboxFrame? expected,
     required bool Function() isCurrent,
   }) => _admitContactRequest(
     request,
+    route: route,
     expected: expected,
     isCurrent: isCurrent,
     requirePendingOutgoing: true,
@@ -8122,6 +8126,7 @@ class HiddenVolumeStorage
 
   Future<bool> _admitContactRequest(
     OutboxFrame request, {
+    ContactRequestRoute? route,
     OutboxFrame? expected,
     required bool Function() isCurrent,
     required bool requirePendingOutgoing,
@@ -8177,10 +8182,26 @@ class HiddenVolumeStorage
                 ((prior?.frameId == held.frameId) ||
                     _bytesEqual(held.wire, record.frame.wire));
           }
+          // Keep the address out of the transmitted payload. A crash or
+          // lost reply must leave the new index and its route all or none.
+          final companion = <KvLogOp>[];
+          if (route != null) {
+            if (route.peer != peer ||
+                contact?.outgoingRequestId != route.requestId ||
+                WireEnvelope.decode(record.frame.wire).contactRequestId !=
+                    route.requestId) {
+              return false;
+            }
+            companion.add(PutOp(
+              Ns.settings,
+              _sk('set:${contactRequestRouteKey(peer)}'),
+              _sk(route.value),
+            ));
+          }
           try {
             final persisted = await _persistOutboxPayloadsCritical(store, [
               record,
-            ]);
+            ], companionOps: companion);
             for (final item in persisted) {
               _outboxById[item.frame.frameId] = item;
             }

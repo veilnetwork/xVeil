@@ -354,8 +354,10 @@ abstract interface class Storage {
   /// and the durable contact still carries outgoing request intent. Crossed
   /// incoming requests retain it. Check and enqueue under outbox/contact lanes;
   /// newer decisions or retraction cannot authorize this obsolete operation.
+  /// Publish [route], when supplied, atomically with the new outbox row.
   Future<bool> admitInitialContactRequest(
     OutboxFrame request, {
+    ContactRequestRoute? route,
     required bool Function() isCurrent,
   });
 
@@ -617,8 +619,10 @@ abstract interface class Storage {
   /// [isCurrent] is a synchronous, side-effect-free cancellation/owner check;
   /// it must not call storage. False makes no new queue entry. Storage faults
   /// still throw. Identical held rows keep their original enqueue age.
+  /// A retry creating a missing row can include the original staged [route].
   Future<bool> admitContactRequestRetry(
     OutboxFrame request, {
+    ContactRequestRoute? route,
     OutboxFrame? expected,
     required bool Function() isCurrent,
   });
@@ -1215,6 +1219,11 @@ final class SharedContentReferenceSnapshot {
   final Set<String> referencedContentIds;
   final bool complete;
 }
+
+/// Local encrypted metadata for one pending request. Never sent on the wire.
+typedef ContactRequestRoute = ({NodeId peer, String requestId, String value});
+
+String contactRequestRouteKey(NodeId peer) => 'ygg.req.1.${peer.hex}';
 
 /// One persisted, not-yet-delivered control frame in the durable outbox.
 class OutboxFrame {

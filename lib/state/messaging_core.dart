@@ -3276,25 +3276,28 @@ class MessagingService {
     }
     _requestRoute = null;
     if (contact?.status == ContactStatus.accepted) return true;
-    _requestRoute = (invite: invite, epoch: epoch, at: _now());
     final id = contact?.outgoingRequestId;
-    if (id != null) await _bindRequestRoute(peer, id);
+    if (id == null) {
+      _requestRoute = (invite: invite, epoch: epoch, at: _now());
+    } else {
+      await YggdrasilContacts(_storage).rememberRequest(invite, id, _now());
+    }
     return _realtimeControl._consentCurrent(peer, epoch);
   }
 
-  Future<void> _bindRequestRoute(NodeId peer, String requestId) async {
+  ContactRequestRoute? _routeForRequest(NodeId peer, String? requestId) {
     final hint = _requestRoute;
-    if (hint == null || hint.invite.nodeId != peer) return;
-    _requestRoute = null;
+    if (hint == null || requestId == null || hint.invite.nodeId != peer) {
+      return null;
+    }
     final age = _now().difference(hint.at);
     if (!_realtimeControl._consentCurrent(peer, hint.epoch) ||
         age.isNegative ||
         age >= const Duration(minutes: 15)) {
-      return;
+      _requestRoute = null;
+      return null;
     }
-    await YggdrasilContacts(
-      _storage,
-    ).rememberRequest(hint.invite, requestId, hint.at);
+    return YggdrasilContacts.requestRoute(hint.invite, requestId, hint.at);
   }
 
   /// Report local admission separately from relay acceptance. A queued result

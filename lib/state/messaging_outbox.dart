@@ -685,35 +685,36 @@ class _MessagingOutbox {
     return admitted.frame;
   }
 
-  Future<bool> admitInitialRequest(
+  Future<bool> admitRequest(
     NodeId peer,
     String frameId,
     Uint8List wire, {
-    required bool Function() isCurrent,
-  }) async {
-    final admitted = await _owner._storage.admitInitialContactRequest(
-      OutboxFrame(frameId: frameId, peerHex: peer.hex, wire: wire),
-      isCurrent: isCurrent,
-    );
-    if (admitted && !_owner._disposed && isCurrent()) {
-      _recordEnqueued(peer, frameId, wire);
-    }
-    return admitted;
-  }
-
-  Future<bool> admitRequestRetry(
-    NodeId peer,
-    String frameId,
-    Uint8List wire, {
+    required String? requestId,
+    required bool retry,
     OutboxFrame? expected,
     required bool Function() isCurrent,
   }) async {
-    final admitted = await _owner._storage.admitContactRequestRetry(
-      OutboxFrame(frameId: frameId, peerHex: peer.hex, wire: wire),
-      expected: expected,
-      isCurrent: isCurrent,
-    );
+    final staged = _owner._requestRoute;
+    final route = _owner._routeForRequest(peer, requestId);
+    final frame = OutboxFrame(frameId: frameId, peerHex: peer.hex, wire: wire);
+    final admitted = retry
+        ? await _owner._storage.admitContactRequestRetry(
+            frame,
+            expected: expected,
+            route: route,
+            isCurrent: isCurrent,
+          )
+        : await _owner._storage.admitInitialContactRequest(
+            frame,
+            route: route,
+            isCurrent: isCurrent,
+          );
     if (admitted && !_owner._disposed && isCurrent()) {
+      // A refused commit can still use the hint on manual retry. A newer
+      // import made while persisting this one belongs to a later submission.
+      if (route != null && _owner._requestRoute == staged) {
+        _owner._requestRoute = null;
+      }
       _recordEnqueued(peer, frameId, wire);
     }
     return admitted;

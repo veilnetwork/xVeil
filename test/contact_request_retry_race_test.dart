@@ -46,6 +46,7 @@ class _HeldQueue extends HiddenVolumeStorage {
   @override
   Future<bool> admitContactRequestRetry(
     OutboxFrame request, {
+    ContactRequestRoute? route,
     OutboxFrame? expected,
     required bool Function() isCurrent,
   }) {
@@ -55,6 +56,7 @@ class _HeldQueue extends HiddenVolumeStorage {
     }
     return super.admitContactRequestRetry(
       request,
+      route: route,
       expected: expected,
       isCurrent: isCurrent,
     );

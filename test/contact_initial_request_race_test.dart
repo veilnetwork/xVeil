@@ -6,6 +6,9 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hidden_volume/hidden_volume.dart' as hv;
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/node/yggdrasil.dart';
+import 'package:xveil/data/node/yggdrasil_contacts.dart';
+import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -19,6 +22,12 @@ import 'package:xveil/domain/chat.dart';
 import 'package:xveil/state/messaging.dart';
 
 NodeId _id(int n) => NodeId(Uint8List(32)..fillRange(0, 32, n));
+
+final _invite = BootstrapInvite(
+  publicKey: Uint8List(32)..fillRange(0, 32, 2),
+  nonce: Uint8List.fromList([1, 2, 3]),
+  transport: 'tcp://[201::2]:9000',
+);
 
 class _FaultStore extends FakeKvLogStore {
   String? fault;
@@ -139,6 +148,40 @@ Future<(_HeldGreeting, _Wire, MessagingService)> _fixture(
 }
 
 void main() {
+  for (final fault in ['before', 'after', 'unreadable']) {
+    test('Yggdrasil hint and request share admission under $fault', () async {
+      final kv = _FaultStore();
+      final (storage, wire, service) = await _fixture(false, log: kv);
+      await storage.putSetting(yggdrasilSetting, '1');
+      final peer = _invite.nodeId;
+      final cache = YggdrasilContacts(storage);
+      expect(await service.stageYggdrasilRequest(_invite), isTrue);
+      kv.fault = fault;
+      final submission = service.submitContactRequest(peer, 'greeting');
+      if (fault == 'after') {
+        expect(await submission, ContactRequestSubmission.queued);
+      } else {
+        await expectLater(submission, throwsStateError);
+        expect(wire.sent, isEmpty);
+      }
+      if (fault == 'before') {
+        expect(await storage.pendingOutboxFrames(), isEmpty);
+        expect(await cache.pendingRequest(peer, DateTime.now()), isNull);
+        await service.resendRequest(peer);
+      }
+      await storage.close();
+      expect(await storage.open(password: 'fixture'), isTrue);
+      final frame = (await storage.pendingOutboxFrames()).single;
+      final greeting = (await storage.loadMessages(peer.hex)).single;
+      expect(frame.frameId, 'request:${greeting.id}');
+      expect(utf8.decode(frame.wire), isNot(contains('201::2')));
+      expect(
+        (await cache.pendingRequest(peer, DateTime.now()))?.toUri(),
+        _invite.toUri(),
+      );
+      expect(await cache.lookup(peer, DateTime.now()), isNull);
+    });
+  }
   for (final fault in ['before', 'after']) {
     test(
       'initial admission reports durable outcome for commit fault $fault',

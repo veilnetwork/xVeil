@@ -13,7 +13,7 @@ class YggdrasilContacts {
   static const lifetime = Duration(days: 7);
   String _key(NodeId contact) => 'ygg.1.${contact.hex}';
 
-  BootstrapInvite? _parse(String raw) {
+  static BootstrapInvite? _parse(String raw) {
     try {
       final invite = BootstrapInvite.parse(raw);
       final t = invite.transport;
@@ -30,35 +30,52 @@ class YggdrasilContacts {
 
   // An imported address is a hint for one outgoing request. Never promote
   // it to an authenticated contact announcement or a discovery seed.
-  String _requestKey(NodeId contact) => 'ygg.req.1.${contact.hex}';
-
-  Future<void> rememberRequest(
+  static ContactRequestRoute? requestRoute(
     BootstrapInvite invite,
     String requestId,
     DateTime now,
-  ) async {
+  ) {
     try {
       final uri = invite.toUri();
       if (requestId.isEmpty ||
           invite.nonce.isEmpty ||
           _parse(uri)?.nodeId != invite.nodeId) {
-        return;
+        return null;
       }
       final value = jsonEncode([now.millisecondsSinceEpoch, uri, requestId]);
       if (utf8.encode(value).length <= 2048) {
-        await _store.putSetting(_requestKey(invite.nodeId), value);
+        return (peer: invite.nodeId, requestId: requestId, value: value);
       }
     } catch (_) {
-      // A failed hint write must never roll back a queued greeting.
+      return null;
+    }
+    return null;
+  }
+
+  /// A fresh import can also update a previously queued request.
+  Future<void> rememberRequest(
+    BootstrapInvite invite,
+    String requestId,
+    DateTime now,
+  ) async {
+    final route = requestRoute(invite, requestId, now);
+    if (route == null) return;
+    try {
+      await _store.putSetting(contactRequestRouteKey(route.peer), route.value);
+    } catch (_) {
+      // The current dial can still succeed without a durable refresh.
     }
   }
 
   Future<BootstrapInvite?> pendingRequest(NodeId peer, DateTime now) async {
     try {
-      final raw = await _store.getSetting(_requestKey(peer));
+      final raw = await _store.getSetting(contactRequestRouteKey(peer));
       if (raw == null || raw.isEmpty) return null;
       final row = jsonDecode(raw);
-      if (row is! List || row.length != 3 || row[2] is! String || row[2] == '') {
+      if (row is! List ||
+          row.length != 3 ||
+          row[2] is! String ||
+          row[2] == '') {
         return null;
       }
       final age = Duration(
