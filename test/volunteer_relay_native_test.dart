@@ -28,11 +28,13 @@ void main() {
   final path = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
   final env = Platform.environment;
+  final lan = env['XV_ANDROID_LAN'];
   final nat = env['XV_NAT_RELAY_PORT'];
-  final bridge = nat == null ? env['XV_YGG_BRIDGE'] : env['XV_NAT_A']!;
+  final bridge =
+      env['XV_ANDROID_BRIDGE'] ?? env['XV_NAT_A'] ?? env['XV_YGG_BRIDGE'];
   final volunteerPort = bridge == null
       ? 0
-      : int.parse(nat ?? env['XV_YGG_PORT']!);
+      : int.parse(env['XV_ANDROID_PORT'] ?? nat ?? env['XV_YGG_PORT']!);
   BootstrapInvite viaBridge(BootstrapInvite invite, {bool second = false}) {
     final port = second ? (nat == null ? null : env['XV_NAT_B']!) : bridge;
     if (port == null) return invite;
@@ -111,14 +113,23 @@ void main() {
       final sent = (await left.store.loadMessages(bob.hex)).single;
       expect(sent.status, isNot(MessageStatus.delivered));
       expect(await right.store.loadMessages(alice.hex), isEmpty);
-      final address = InternetAddress.loopbackIPv6;
+      final address = lan == null
+          ? InternetAddress.loopbackIPv6
+          : InternetAddress(lan);
+      if (lan != null) {
+        expect(env['XV_ANDROID_BRIDGE'], isNotNull);
+        expect(
+          await volunteerAddresses().then((ips) => ips.map((ip) => ip.address)),
+          contains(lan),
+        );
+      }
       final socket = await ServerSocket.bind(address, volunteerPort);
       final port = socket.port;
       await socket.close();
       final workspace = await Directory.systemTemp.createTemp('xv-v-');
       addTearDown(() => workspace.delete(recursive: true));
       var permitted = true;
-      final relay = Platform.environment['XVEIL_VOLUNTEER_FRESH'] == '1'
+      final relay = lan != null || env['XVEIL_VOLUNTEER_FRESH'] == '1'
           ? await VolunteerRelay.start(
               parent: workspace,
               address: address,

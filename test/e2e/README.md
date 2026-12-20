@@ -600,6 +600,29 @@ check uses separate probes. This does not test a carrier network, UDP
 filtering on the whole device, or discovery without an invitation. A relay
 behind NAT still needs a reachable peer to link the groups.
 
+#### Incoming Wi-Fi connection from Android
+
+On a trusted LAN, connect a physical Android device by USB with authorized
+ADB. Select it with ANDROID_SERIAL if needed. Use the Mac's private IPv4
+address on that same Wi-Fi subnet. Replace en0 if needed. The test requires
+Android netcat, macOS lsof and the same native libraries as above.
+
+```sh
+python3 tool/android_lan_stand.py "$(ipconfig getifaddr en0)" -r expanded
+```
+
+The test generates a fresh identity and opens a temporary volunteer listener
+on that interface for up to 90 seconds after boot. Other LAN peers could
+reach it during that time. The first client sends its encrypted stream over
+USB to Android netcat, which opens an outbound Wi-Fi connection to the Mac.
+The stand checks the established connection against the phone's Wi-Fi IP.
+The second client dials locally. Check queued delivery, reply, both receipts
+and listener shutdown. Both xVeil clients run on the Mac. This does not
+exercise an Android installation, mobile power policy or cellular NAT.
+On a BV6600Pro and a Mac, the run took 3 min 18 s, including about
+three minutes of identity generation in a debug build. The queued text
+and reply were acknowledged and the listener port was released.
+
 In native builds with both volunteer symbols, open the peer details in
 privacy settings under a non-anonymous profile. Expand **Temporary relay**,
 choose an address both peers can reach and start on external power.
@@ -728,6 +751,31 @@ python3 tool/nat_stand.py --partition -r expanded
 пакеты. Сеть реального оператора, блокировка UDP на всём устройстве и поиск
 без приглашения требуют отдельных испытаний. Реле за NAT для объединения
 групп по-прежнему нужен доступный узел.
+
+#### Входящее подключение с Android по Wi-Fi
+
+В доверенной локальной сети подключите физический телефон Android по USB
+и разрешите ADB. При необходимости выберите устройство через ANDROID_SERIAL.
+Укажите частный IPv4-адрес Mac в той же подсети Wi-Fi. Замените en0, если
+нужен другой интерфейс. Понадобятся netcat на Android, lsof на macOS и
+указанные выше нативные библиотеки.
+
+```sh
+python3 tool/android_lan_stand.py "$(ipconfig getifaddr en0)" -r expanded
+```
+
+Стенд создаёт новую личность и открывает на выбранном интерфейсе временное
+реле максимум на 90 секунд после запуска узла. Пока оно работает, к нему
+могут обратиться другие устройства локальной сети. Зашифрованный поток
+первого клиента идёт по USB к netcat на Android. Телефон подключается к Mac
+по Wi-Fi. Стенд сверяет адрес установленного соединения с Wi-Fi-адресом
+телефона. Второй клиент подключается локально. Проверяются сообщение из
+очереди, ответ, оба подтверждения и закрытие порта. Оба клиента xVeil
+работают на Mac. Приложение на Android, режим питания телефона и NAT
+мобильного оператора требуют отдельной проверки.
+На BV6600Pro и Mac прогон занял 3 мин 18 с, включая около трёх минут
+на создание личности в отладочной сборке. Сообщение из очереди и ответ
+получили подтверждения, порт освободился.
 
 В нативной сборке с обеими функциями добровольного реле откройте
 сведения об узлах в настройках приватности обычного профиля. Разверните
