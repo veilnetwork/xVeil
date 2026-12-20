@@ -155,17 +155,21 @@ final class VolunteerRelay implements RelayLease {
           config.contains('[capacity]')) {
         throw StateError('Unexpected volunteer configuration');
       }
+      // Match the native volunteer startup configuration. The handshake
+      // caps admissions. Full occupancy alone must allow forwarding.
+      const sessions = 8;
+      const congestionScale = 2 * sessions;
       final forwarding = config
           .replaceFirst('[anonymity]', '''[anonymity]
 relay_capable = true
 advertised_bps = 128000''')
           .replaceFirst('[session]', '''[session]
-max_concurrent = 8
+max_concurrent = $sessions
 referral_headroom = 0''');
       final settings = '''$forwarding
 [capacity]
-max_total_sessions = 8
-max_relay_sessions = 8
+max_total_sessions = $congestionScale
+max_relay_sessions = $congestionScale
 max_inbound_bandwidth_kbps = 1024
 max_outbound_bandwidth_kbps = 1024
 ''';

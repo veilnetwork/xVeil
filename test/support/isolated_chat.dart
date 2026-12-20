@@ -27,7 +27,12 @@ class IsolatedChatStand {
       Future<void> Function() stop,
     })
   >
-  start(int index, {int listenPort = 0, bool regularRelay = false}) async {
+  start(
+    int index, {
+    int listenPort = 0,
+    bool regularRelay = false,
+    String? identityFixture,
+  }) async {
     final dir = await Directory.systemTemp.createTemp('xv-ygg-');
     addTearDown(() => dir.delete(recursive: true));
     final reservation = await ServerSocket.bind(
@@ -48,7 +53,8 @@ class IsolatedChatStand {
     var config =
         EmbeddedNode.composeConfig(
           identityToml: await File(
-            'test/native/fixtures/ratchet_state_identity_$index.toml',
+            identityFixture ??
+                'test/native/fixtures/ratchet_state_identity_$index.toml',
           ).readAsString(),
           listenTransport: 'quic://127.0.0.1:0',
           ipcSocket: '${dir.path}/app.sock',

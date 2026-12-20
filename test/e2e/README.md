@@ -527,6 +527,18 @@ checks both messages, both receipts, the only active peer, unique IDs and
 shutdown when permission is withdrawn. Another case checks expiry, release
 of the listener and removal of the temporary directory.
 
+Run `flutter test --no-pub test/volunteer_capacity_native_test.dart`
+with the same libraries and check that the test ran. On loopback, eight
+clients fill the volunteer. A ninth queues a message while two connected
+clients exchange a message and receipt. After one client leaves, the ninth
+reconnects automatically. The test triggers queue reconciliation and
+checks delivery, a receipt and a single copy after a second reconciliation.
+Only the volunteer should appear as an active peer of the participants.
+The handshake caps sessions at eight. The congestion monitor uses a scale
+of 16 so seven or eight idle sessions no longer suppress forwarding. A full
+transmit queue can still trigger overload. This test does not measure
+sustained bandwidth, battery use or reachability through CGNAT.
+
 With the Yggdrasil image above, run
 `python3 tool/yggdrasil_stand.py --volunteer` to carry the sender's link
 to the relay across two isolated ygg0 interfaces. The recipient connects
@@ -585,6 +597,20 @@ nonce при штатной сложности использует до дву�
 Проверяются сообщение, ответ, оба подтверждения, единственный активный
 сосед, отсутствие дублей и остановка при отзыве согласия. Отдельный тест
 проверяет истечение срока, освобождение порта и удаление временной папки.
+
+С теми же библиотеками выполните
+`flutter test --no-pub test/volunteer_capacity_native_test.dart`
+и убедитесь, что тест запустился. На локальном интерфейсе восемь клиентов
+занимают все места. Девятый ставит сообщение в очередь, пока два участника
+обмениваются сообщением и подтверждением. Когда один клиент уходит, девятый
+автоматически подключается. Тест запускает обработку очереди, проверяет
+доставку и подтверждение, затем повторяет обработку и проверяет отсутствие
+дублей. У собеседников единственным активным соседом должно быть реле.
+При установке соединения действует лимит в восемь сессий. Для оценки
+нагрузки используется шкала до 16, чтобы семь или восемь открытых сессий
+сами по себе не блокировали пересылку. При заполненной очереди отправки
+защита от перегрузки сохраняется. Тест не измеряет длительную нагрузку
+на канал, расход батареи и доступность за CGNAT.
 
 Для проверки с образом Yggdrasil из раздела выше выполните
 `python3 tool/yggdrasil_stand.py --volunteer`. Соединение отправителя
