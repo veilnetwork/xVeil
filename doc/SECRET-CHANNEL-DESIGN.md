@@ -1,5 +1,16 @@
 # Secret channels
 
+[Русский](SECRET-CHANNEL-DESIGN-RU.md)
+
+**Implementation check · 2026-12-20**
+
+The [group service tests](../test/group_service_test.dart) explicitly require
+rejection of channel creation with `SpaceChannelAccess.secret`. The separate
+Space visibility setting is outside this decision. The metadata-hiding layers
+below document an abandoned proposal.
+
+---
+
 Status: **will not be built. `restricted` already does the job.**
 
 ## The decision that closed this
@@ -45,14 +56,14 @@ cleartext carries:
 |---|---|
 | `cid` | this channel exists, and which entries belong to it |
 | `epoch` | how many times its key has been replaced, and when |
-| `key.count` ([group_epoch.dart:83](../lib/domain/group_epoch.dart#L83)) | how many people can read it — the members PLUS the administrator, who is a recipient of their own channel |
+| `key.count` ([group_epoch.dart:91](../lib/domain/group_epoch.dart#L91)) | how many people can read it — the members PLUS the administrator, who is a recipient of their own channel |
 | `enc` length | roughly how much control data it carries |
 | entry author + `createdAtMs` | who administers it and when they act |
 
 Under the decided threat model every row above is ACCEPTABLE: it reveals that
 a team is talking, never what about. That is the line the owner drew.
 
-## What each adversary must not learn
+## Rejected requirement for each adversary
 
 **(b) another member.** From the control chain alone they must not be able to
 say: that a channel exists at all, how many such channels there are, how many
@@ -163,7 +174,7 @@ the administrator, not members alone.
 
 ## What is still true and worth keeping
 
-The leak table above is executable (see below). If someone later decides the
+The leak table above is executable (see above). If someone later decides the
 existence of a channel must be hidden after all, those tests are the starting
 point: each is written as the current truth and an implementation would have
 to make it fail.
