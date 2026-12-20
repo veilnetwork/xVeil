@@ -2590,6 +2590,7 @@
   "callConnectionFailed": "No se pudo establecer la llamada.",
   "groupCallConnectionFailed": "No se pudo conectar a la llamada de grupo.",
   "groupCallStartVideo": "Iniciar una videollamada de grupo",
+  "callRequireP2P": "Permite P2P para este contacto en los ajustes del chat.",
   "callLocalBusy": "Ya hay otra llamada activa",
   "callMediaStopping": "xVeil todavía está liberando el micrófono y la cámara de la llamada anterior. Vuelve a intentarlo en unos segundos.",
   "groupCallLeave": "Salir de la llamada",

@@ -11558,6 +11558,12 @@ abstract class AppL10n {
   /// **'Start group video call'**
   String get groupCallStartVideo;
 
+  /// No description provided for @callRequireP2P.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow P2P for this contact in chat settings.'**
+  String get callRequireP2P;
+
   /// No description provided for @callLocalBusy.
   ///
   /// In en, this message translates to:

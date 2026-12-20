@@ -22,7 +22,11 @@ part of 'messaging_core.dart';
 ///   requester's authenticated device ([WireKind.contentReoffer]). Refuse a
 ///   merely claimed request before the generic ACK/dedup gate.
 ///
-/// Everything else deliberately stays out. Delivery acks, sync beacons, piece
+/// * a sync beacon can redirect missing chat rows to a specific device,
+///   return authored messages or advance a stream past a missing row.
+///   A revoked device can still present the contact's name.
+///
+/// Everything else deliberately stays out. Delivery acks, piece
 /// requests and chunk plumbing carry no attribution a user ever sees, are bound
 /// to ids the honest sender minted, and legitimately arrive over paths that are
 /// [SenderProvenance.claimed] BY CONSTRUCTION — the anonymous one-time reply
@@ -32,6 +36,8 @@ part of 'messaging_core.dart';
 /// separately below; only follow-ups may rely on an existing call capability.
 const _contactPrivilegedKinds = <WireKind>{
   WireKind.message,
+  WireKind.sync,
+  WireKind.voidSeq,
   WireKind.edit,
   WireKind.del,
   WireKind.clear,

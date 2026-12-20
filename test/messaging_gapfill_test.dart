@@ -281,6 +281,29 @@ void main() {
       expect(tA.sentKinds, isNot(contains(WireKind.message)));
     });
 
+    test('a claimed device cannot request history or consume the retry', () async {
+      await mA.sendText(b, 'one');
+      await _settle();
+      final device = _id(7);
+      final request = vector({a.hex: 0});
+      tA.sentTo.clear();
+      void requestFrom(SenderProvenance provenance) {
+        tA._inbound.add(InboundMessage(
+          src: b,
+          srcDevice: device,
+          payload: request,
+          provenance: provenance,
+        ));
+      }
+
+      requestFrom(SenderProvenance.claimed);
+      await _settle();
+      expect(tA.sentTo, isNot(contains((device, WireKind.message))));
+      requestFrom(SenderProvenance.signed);
+      await _settle();
+      expect(tA.sentTo, contains((device, WireKind.message)));
+    });
+
     /// CONTROL, and the premise of the whole group: a beacon that names
     /// NEITHER of our names acknowledges nothing, so the re-ship is right.
     test('an acknowledgement in a name that is not ours re-ships', () async {

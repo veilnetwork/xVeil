@@ -6580,6 +6580,9 @@ class AppL10nEn extends AppL10n {
   String get groupCallStartVideo => 'Start group video call';
 
   @override
+  String get callRequireP2P => 'Allow P2P for this contact in chat settings.';
+
+  @override
   String get callLocalBusy => 'Another call is already active';
 
   @override

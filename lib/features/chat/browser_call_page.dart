@@ -8,7 +8,8 @@ String browserCallPage(String wire, String calls) {
 <html lang="ru"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-xveil'; style-src 'unsafe-inline'; media-src blob:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-xveil'; style-src 'unsafe-inline'; media-src blob:;
+ base-uri 'none'; form-action 'none'">
 <style>
 body,dialog { background:#10171e; color:#f3f6fa; font:16px system-ui; text-align:center }
 body { margin:0 }

@@ -95,7 +95,20 @@ void main() {
                 (await device.checked('/device_events'))['events'] as Map;
             for (final entry in expected.entries) {
               final held = events['msgMirror|${entry.key}'];
-              if (held is! Map || jsonEncode(held) != jsonEncode(entry.value)) {
+              if (held is! Map || held['payload'] is! Map) return false;
+              // Linking backfills the terminal delivery status. Allow only
+              // that promotion, keeping the timestamp, author, position,
+              // provenance and every other field identical.
+              final original = entry.value;
+              final payload = original['payload'] as Map;
+              final delivered = (held['payload'] as Map)['st'] == 'delivered';
+              final target = delivered && !payload.containsKey('st')
+                  ? {
+                      ...original,
+                      'payload': {...payload, 'st': 'delivered'},
+                    }
+                  : original;
+              if (!equals(target).matches(held, <dynamic, dynamic>{})) {
                 return false;
               }
             }

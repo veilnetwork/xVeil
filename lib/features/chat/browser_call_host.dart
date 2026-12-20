@@ -260,11 +260,7 @@ class BrowserCallHostState extends ConsumerState<BrowserCallHost>
           _end();
           return;
         }
-        _fail(
-          l.localeName.startsWith('ru')
-              ? 'Разрешите P2P для этого контакта в настройках чата.'
-              : 'Allow P2P for this contact in chat settings.',
-        );
+        _fail(l.callRequireP2P);
         return;
       }
       final wire = await rootBundle.loadString('browser/src/rtc-wire.js');
