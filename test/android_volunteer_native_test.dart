@@ -83,10 +83,38 @@ void main() {
       addTearDown(stop);
       final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(path!));
       final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
-      final mac = await stand.start(1);
+      final renew = nostr && env['XV_ANDROID_RENEW'] == '1';
+      var mac = await stand.start(1, earlierMailboxEpoch: renew);
       final command = {'peer': mac.invite.nodeId.hex};
       if (nostr) {
         final relay = await AndroidNostrStand.start(address);
+        Map? initial;
+        if (renew) {
+          final old = mac;
+          final oldPort = await relay.prepareDirect(old.port);
+          final previous = BootstrapInvite(
+            publicKey: old.invite.publicKey,
+            nonce: old.invite.nonce,
+            algo: old.invite.algo,
+            transport: 'tcp://${address.address}:$oldPort',
+          );
+          await start({
+            ...command,
+            'wss': relay.url.toString(),
+            'pem': relay.pem,
+            'direct': previous.toUri(),
+            'prime': '1',
+          });
+          initial = await status('primed');
+          await relay.cut();
+          await stop();
+          await old.stop();
+          mac = await stand.start(1);
+          expect(old.invite.nodeId, mac.invite.nodeId);
+          debugPrint(
+            'Old certificate saved on Android. Reconnecting with the same Mac ID.',
+          );
+        }
         final port = await relay.prepareDirect(mac.port);
         final invite = BootstrapInvite(
           publicKey: mac.invite.publicKey,
@@ -99,8 +127,21 @@ void main() {
           'wss': relay.url.toString(),
           'pem': relay.pem,
         };
-        await start({...setup, 'direct': invite.toUri(), 'interrupt': '1'});
+        await start({
+          ...setup,
+          'direct': invite.toUri(),
+          'interrupt': '1',
+          if (renew) 'renew': '1',
+        });
         final prepared = await status('prepared');
+        if (initial != null) {
+          expect(prepared['id'], initial['id']);
+          expect(prepared['code'], initial['code']);
+          expect(prepared['renewed'], isTrue);
+          debugPrint(
+            'Android saved a new certificate without changing route labels.',
+          );
+        }
         final phone = NodeId.fromHex(prepared['id'] as String);
         final chat = await stand.chatWithId(mac.client, mac.path, phone);
         final events = NostrMailEvents.load(library: lib)!;

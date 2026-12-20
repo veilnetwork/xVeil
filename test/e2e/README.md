@@ -876,7 +876,31 @@ hidden-volume 580232b. The first attempt with both clients using the
 Wi-Fi IP timed out on the Mac. The successful run used the separate
 loopback listener for the Mac. This covers cached certificates, Wi-Fi
 and foreground operation. Certificate rotation and cellular service
-remain untested on the phone.
+were outside that run.
+
+To test a change of mailbox key for the same Mac identity, run
+
+```sh
+XV_ANDROID_RENEW=1 XV_ANDROID_NOSTR=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+The first disposable Mac node uses a nine-day rotation interval. Android
+stores the contact certificate and the route in its encrypted profile.
+The stand closes the direct path and stops both processes. The next Mac
+node uses the default eight-day interval. This selects a different key
+epoch without changing the system clock. Check the two epoch numbers in
+the Mac log. Android must update the saved certificate over a new direct
+session without changing the contact code. The stand then closes that
+path and runs the interrupted Nostr-only exchange above. This exercises
+a change across restarts. It does not measure a natural rotation interval
+or continuous operation through a scheduled rotation.
+
+The BV6600Pro and Mac run on 2026-12-20 took 1 min 52 s with Veil
+8ab94038 and hidden-volume 580232b. Mac logs showed epochs 2311 and
+2600. Android retained the contact code and replaced the certificate.
+After the interrupted send and another restart, both messages and
+receipts arrived through Nostr. Each reopened history contained exactly
+the original two IDs. The phone did not need a new invitation for Nostr.
 
 #### Manual volunteer setup
 
@@ -1177,7 +1201,31 @@ Android с открытым хранилищем и перезапускает �
 по тайм-ауту. Успешный прогон использовал отдельный вход для Mac на
 локальном интерфейсе. Проверены сохранённые сертификаты и работа
 по Wi-Fi при открытом приложении. Смена сертификатов и сотовая сеть
-на телефоне пока не проверены.
+в этот прогон не входили.
+
+Чтобы проверить смену ключа почтового ящика при прежнем ID Mac, выполните
+
+```sh
+XV_ANDROID_RENEW=1 XV_ANDROID_NOSTR=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+Для первого тестового узла Mac задан период ротации девять дней.
+Android сохраняет сертификат контакта и маршрут в зашифрованном профиле.
+Стенд закрывает прямое соединение и останавливает оба процесса. Следующий
+узел Mac использует штатный период восемь дней. Так выбирается другая
+эпоха ключа без перевода системных часов. Сверьте номера эпох в журнале
+Mac. В новой прямой сессии Android должен обновить сохранённый сертификат
+и сохранить прежний код контакта. Затем стенд закрывает прямой путь и
+выполняет описанную выше проверку с прерыванием и доставкой только через
+Nostr. Так проверяется смена ключа между запусками. Переход через границу
+эпохи при непрерывной работе требует отдельного прогона.
+
+Проверка 20.12.2026 на BV6600Pro и Mac с Veil 8ab94038 и hidden-volume
+580232b заняла 1 мин 52 с. В журнале Mac зафиксированы эпохи 2311 и 2600.
+Android сохранил прежний код контакта и заменил сертификат. После прерывания
+отправки и нового перезапуска сообщение, ответ и оба подтверждения прошли
+через Nostr. В обеих историях после повторного открытия осталось ровно
+два исходных ID. Заново передавать код контакта Nostr не потребовалось.
 
 #### Ручная настройка временного реле
 

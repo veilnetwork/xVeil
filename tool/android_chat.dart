@@ -63,6 +63,7 @@ Future<void> main() async {
     final peer = NodeId.fromHex(input['peer'] as String);
     final nostr = input['wss'] != null;
     final resume = input['message'] != null;
+    final renew = input['renew'] == '1';
     if (nostr) {
       HttpOverrides.global = StandTrust(
         input['pem'] as String,
@@ -101,11 +102,11 @@ Future<void> main() async {
       require(
         await store.open(
           password: 'android-stand-only',
-          createIfMissing: !resume,
+          createIfMissing: !resume && !renew,
         ),
         'storage',
       );
-      if (!resume) {
+      if (!resume && !renew) {
         await store.upsertContact(
           Contact(nodeId: peer, status: ContactStatus.accepted),
         );
@@ -155,6 +156,21 @@ Future<void> main() async {
       Future<bool> isolated() async =>
           !(await client.peers()).any((p) => p.isActive);
       if (nostr && !resume) {
+        Future<String?> storedCert() async {
+          final data = await store.loadFile(
+            'nostr:peer.v1.${peer.hex}',
+            maxBytes: 131072,
+          );
+          // Concurrent replacement can retire the chunks referenced by a
+          // metadata read. Only count a complete replacement as a refresh.
+          if (data == null) return null;
+          final rows = jsonDecode(utf8.decode(data)) as List;
+          require(rows.length == 3, 'one test device expected');
+          return rows[2] as String;
+        }
+
+        final previous = renew ? await storedCert() : null;
+        require(!renew || previous != null, 'missing initial certificate');
         await client.joinP2PEndpoint(input['direct'] as String);
         await waitFor(
           'direct preparation',
@@ -169,16 +185,35 @@ Future<void> main() async {
           handle,
         );
         routes = config;
-        final code = NostrChatCode.create(self.nodeId, peer);
-        require(
-          await config.save(peer, (
-            code: code,
-            urls: input['wss'] as String,
-            alongsideRelays: false,
-          )),
-          'route save',
-        );
+        final String code;
+        if (renew) {
+          require(
+            await config.ready && config.hasCheckpoint(peer),
+            'restore original checkpoint',
+          );
+          code = config.settings(peer)!.code;
+          await waitFor('refresh certificate', () async {
+            final current = await storedCert();
+            return current != null && current != previous;
+          });
+          result['renewed'] = true;
+        } else {
+          code = NostrChatCode.create(self.nodeId, peer);
+          require(
+            await config.save(peer, (
+              code: code,
+              urls: input['wss'] as String,
+              alongsideRelays: false,
+            )),
+            'route save',
+          );
+        }
         require(config.hasCheckpoint(peer), 'phone checkpoint');
+        if (input['prime'] == '1') {
+          await report({...result, 'phase': 'primed', 'code': code});
+          await Future<void>.delayed(const Duration(seconds: 90));
+          throw StateError('Expected host restart');
+        }
         await report({...result, 'phase': 'prepared', 'code': code});
         await waitFor('cut direct path', isolated);
         // Keep the configured route alive. The stand refuses writes until

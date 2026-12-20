@@ -173,5 +173,5 @@ class AndroidNostrStand {
     return proxy.port;
   }
 
-  late final Future<void> Function() cut;
+  late Future<void> Function() cut;
 }
