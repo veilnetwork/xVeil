@@ -1,45 +1,54 @@
 # Group state-log compaction
 
+[Русский](GROUP-LOG-COMPACTION-DESIGN-RU.md)
+
 ## Scope
 
-The G1 sync vector is `author -> maxSeq`; its size is proportional to the
-number of authors, not the number of log rows. Compaction therefore must not
-delete ordinary group messages merely to make the vector smaller. Those rows
-are user-visible chat history.
+The original G1 vector maps authors to their maximum sequence numbers.
+Deleting ordinary chat history would not reduce the number of authors.
+[Compaction](../lib/state/group_service_compaction.dart) keeps ordinary
+messages, removing exact duplicates and rows for another group. Control
+entries with no group ID remain eligible for legacy compatibility.
 
-Only superseded state is compacted:
-
-- reactions: latest fold winner per `(author, target)`;
-- the hidden device group: latest `DeviceSyncEvent` per `(kind, key)`;
-- invalid signatures and cross-group rows are discarded during the rewrite.
-
-Unknown device-event bodies are retained so an older build cannot erase state
-introduced by a newer vocabulary.
+A missing device document at cold start can temporarily prevent signature
+verification. Such a failure alone must not erase a message. The device
+group checks preference grants and retired-device exceptions, resolves
+verified state among current members and carries unverified messages
+through separately. It preserves unknown event bodies so an older client
+cannot erase newer event types.
 
 ## High-water invariant
 
-For every author, compaction also retains the valid row with the greatest
-`seq`, even when that row is not a fold winner. Consequently:
+- Reaction selection uses verified, materialized reactions. Keep the latest
+  per `(author, targetKind, target)` and the highest sequence for each
+  author and generation.
+- The device log retains state winners and author heads, including heads
+  outside the ordinary retention window. Some state needs extra rows,
+  including note conflicts, deletion boundaries and predecessors of
+  chained identity documents.
+- Per-item events have windows of 250 rows and seven days. Mirrors and
+  statuses share one pool. Edits, call records and each reaction kind
+  have separate pools. This limits replay for devices that were offline.
+- Expired private message bodies can be removed separately. Local sequence
+  floors prevent reuse after removal. They never authorize skipping unrelated
+  earlier rows. Pending storage cleanup survives restart.
 
-- `author -> maxSeq` is byte-for-byte unchanged;
-- the author's next locally allocated sequence cannot rewind;
-- a fresh device receiving the compacted snapshot reconstructs the same fold;
-- an already-synchronised device needs no compaction marker or activity-revealing
-  floor message.
+The original design aimed for byte-identical high-water vectors and the
+same folded state on a new device. Windowing and expiry limit this claim.
+The protocol still avoids unsigned remote floors that could suppress
+missing rows or reveal activity.
 
-This deliberately avoids adding an unsigned floor/checkpoint to the wire. A
-peer-supplied floor could suppress another author's missing entries and become
-both a denial primitive and an activity oracle.
+## Triggers
 
-## Trigger
+[GroupService](../lib/state/group_service.dart) waits for documents at boot,
+then calls `compactStateLogs()` before requesting synchronization. An hourly
+pass handles expiry. Device-log saves also schedule compaction, initially
+at 400 rows, then with a growth margin above retained state. A rewrite
+requires changed row counts or pending cleanup. The debug hook
+`/group_compact` exercises the same operation.
 
-`GroupService.nudgeGroupSyncAll()` compacts each known group before emitting its
-boot sync vector. The operation is idempotent and persists only when row counts
-actually shrink. `compactStateLogs()` and the debug `/group_compact` hook make
-the same operation directly testable.
+## Limits
 
-## Not covered
-
-Control-log checkpointing and deletion/retention of ordinary chat history need
-a separately signed group checkpoint protocol. They are not approximated by
-local truncation.
+Local compaction does not implement a signed control-log checkpoint or a
+general retention policy for ordinary chats. See the
+[group service tests](../test/group_service_test.dart).
