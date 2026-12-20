@@ -1,6 +1,29 @@
 # Multi-device (design)
 
-Status: v1 sync, guided production-safe sovereign link/re-adopt and
+[Русский](MULTIDEVICE-DESIGN-RU.md)
+
+## Reading this design today
+
+The July sections describe the original v1 decisions. A physical device
+has a separate node ID in an application-level registry. The original
+`InstanceRegistry` analogy below does not mean that xVeil uses a single
+native registry for all linked devices. The [event vocabulary](../lib/domain/device_sync.dart)
+now also includes delivery status, edits, deletions, clearing conversations,
+cloud state, identity documents, reactions, pins, group preferences, sticker
+packs and read positions. [Causal preference versions](DEVICE-PREFERENCE-LOGICAL-VERSIONS.md)
+remain a debug opt-in.
+
+For recovery, follow [Security notes](SECURITY-NOTES.md). Current certificate
+protection options include a separate random code, a user password and
+file-only recovery. Do not rely on the July phrase-only assumptions about
+what a person holding a device can do. For delivery, the [relay mailbox](OFFLINE-DELIVERY-DESIGN.md)
+admits contact requests and acceptances only. [Live history synchronization](../lib/state/messaging_own_history.dart)
+can fill gaps automatically when another device is reachable. See also the
+[dated test record](MULTIDEVICE-VERIFICATION-2026-09-30.md).
+
+## July design and implementation milestones
+
+Status: v1 sync, guided sovereign link/re-adopt and
 node-preserving all-devices-lost recovery are shipped. Padding/registry
 privacy remains a separate follow-up.
 Agreed decisions (2026-07-09, ROADMAP «Эпик: мультиустройства») are
@@ -28,9 +51,9 @@ and apply-loop into the local store.
 
 ## Identity vs device keys
 
-* Each device runs its own per-device instance identity (veil-core:
-  InstanceRegistry, identity_document.bin + instance.toml — already in
-  the FFI). It signs sync events but NEVER device-registry mutations.
+* Each device runs its own identity. The early model referred to the
+  veil-core InstanceRegistry, identity_document.bin and instance.toml
+  available through the FFI. It signs sync events but NEVER device-registry mutations.
 * The device group's OWNER is the sovereign. Its signed v2 manifest and
   every addMember/removeMember entry carry an explicit signature algorithm;
   keys/signatures are variable-length so Falcon/hybrid bundles fit without a
@@ -164,14 +187,14 @@ when the required holder becomes available again.
 ## Live history records larger than one page (2026-11-03)
 
 The live-only own-history exchange keeps its 128-KiB/64-slice page bound.
-A page request can specify integer `rows` from 1 through 128; current clients
-request 128 short events per page (2026-11-09). A missing field retains the
+The 2026-11-09 design allowed 128 rows. Current requests accept an
+integer `rows` from 1 through 256 and request up to 256 short events. A missing field retains the
 previous 64-event limit, and malformed limits are rejected before reading the
 conversation snapshot. The receiver checks the response against its own
-requested cap. Inventory remains at eight conversations. Durable publication
-still uses at most 64 rows per cohort: a 128-event page needs two independently
-authorized publications before its cursor can advance. Ordinary live-message
-coalescing remains capped at 16. Old-version compatibility was explicitly
+requested cap. Inventory remains at eight conversations. The original 64-row publication cohorts required
+two independent authorizations for a 128-event page. Preparation and atomic
+publication now have separate byte limits and a 256-row bound. The original
+16-row live coalescing limit was independent of history paging. Old-version compatibility was explicitly
 waived by the owner; the missing-field default is not a mixed-version claim.
 The byte ceiling may end a message page earlier. A receiver rejects an over-cap
 page before applying any event. Current sibling authorization is rechecked at
