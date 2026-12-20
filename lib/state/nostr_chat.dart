@@ -1,0 +1,220 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../core/ids.dart';
+import '../data/storage/storage.dart';
+import '../data/transport/nostr_mail.dart';
+import '../data/transport/veil_flutter_transport.dart';
+import '../data/transport/veil_transport.dart';
+import 'messaging.dart';
+import 'providers.dart';
+
+/// Two independent public routing labels. Possession grants neither the
+/// ability to decrypt a message nor the right to impersonate either peer.
+class NostrChatCode {
+  static String create(NodeId me, NodeId peer) {
+    final random = Random.secure();
+    final bytes = List.generate(64, (_) => random.nextInt(256));
+    return 'xvn1.${me.hex}.${peer.hex}.${base64Url.encode(bytes)}';
+  }
+
+  static ({Uint8List incoming, Uint8List outgoing}) parse(
+    String code,
+    NodeId me,
+    NodeId peer,
+  ) {
+    final fields = code.split('.');
+    if (me == peer ||
+        fields.length != 4 ||
+        fields[0] != 'xvn1' ||
+        fields[3].length != 88) {
+      throw const FormatException();
+    }
+    final mine = fields[1] == me.hex && fields[2] == peer.hex;
+    if (!mine && !(fields[1] == peer.hex && fields[2] == me.hex)) {
+      throw const FormatException();
+    }
+    final bytes = base64Url.decode(fields[3]);
+    if (bytes.length != 64 || base64Url.encode(bytes) != fields[3]) {
+      throw const FormatException();
+    }
+    final first = bytes.sublist(0, 32);
+    final second = bytes.sublist(32);
+    return (outgoing: mine ? first : second, incoming: mine ? second : first);
+  }
+}
+
+typedef NostrChatSettings = ({String code, String urls});
+
+class NostrChats {
+  NostrChats(
+    this.me,
+    this._store,
+    this._transport,
+    this._service,
+    this._events,
+  );
+  final NodeId me;
+  final Storage _store;
+  final VeilFlutterTransport _transport;
+  final MessagingService _service;
+  final NostrMailEvents _events;
+  static const _key = 'chat.nostr.routes.v1';
+  final _settings = <String, NostrChatSettings>{};
+  final _routes = <String, NostrChatRoute>{};
+  bool _closed = false;
+  bool _saving = false;
+  Timer? _timer;
+  late final ready = _restore();
+  NostrChatSettings? settings(NodeId peer) => _settings[peer.hex];
+
+  NostrChatRoute _route(NodeId peer, NostrChatSettings config) {
+    final labels = NostrChatCode.parse(config.code, me, peer);
+    final urls = const LineSplitter()
+        .convert(config.urls)
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    if (urls.isEmpty || urls.length > 4) throw const FormatException();
+    return NostrChatRoute(
+      me: me,
+      peer: peer,
+      crypto: _transport.mailboxCrypto(),
+      incoming: labels.incoming,
+      outgoing: labels.outgoing,
+      relays: [for (final url in urls) NostrMailRelay(Uri.parse(url), _events)],
+      allowed: () async {
+        if (_closed ||
+            _service.isAnonymousIdentity ||
+            (await _store.getContact(peer))?.canMessage != true) {
+          return false;
+        }
+        final peers = await _transport.peers().timeout(
+          const Duration(seconds: 2),
+        );
+        return !_closed &&
+            !peers.any(
+              (p) =>
+                  p.state == PeerState.active &&
+                  (p.nodeId == peer || p.relayCapable != false),
+            );
+      },
+    );
+  }
+
+  Future<bool> _restore() async {
+    try {
+      final raw = await _store.getSetting(_key);
+      if (_closed) return false;
+      if (raw != null && raw.isNotEmpty) {
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        for (final entry in map.entries) {
+          final peer = NodeId.fromHex(entry.key);
+          final record = (
+            code: entry.value[0] as String,
+            urls: entry.value[1] as String,
+          );
+          _routes[peer.hex] = _route(peer, record);
+          _settings[peer.hex] = record;
+        }
+      }
+      _schedule();
+      return true;
+    } catch (_) {
+      _routes.clear();
+      _settings.clear();
+      return false;
+    }
+  }
+
+  NostrChatRoute? _lookup(NodeId peer) => _closed ? null : _routes[peer.hex];
+
+  Future<bool> save(NodeId peer, NostrChatSettings? config) async {
+    if (!await ready || _closed || _saving) return false;
+    _saving = true;
+    try {
+      final route = config == null ? null : _route(peer, config);
+      final next = {..._settings}..remove(peer.hex);
+      if (config != null) next[peer.hex] = config;
+      final raw = jsonEncode({
+        for (final e in next.entries) e.key: [e.value.code, e.value.urls],
+      });
+      if (utf8.encode(raw).length > 2048) return false;
+      await _store.putSetting(_key, raw);
+      if (_closed) return false;
+      _routes.remove(peer.hex)?.close();
+      if (route != null) _routes[peer.hex] = route;
+      _settings
+        ..clear()
+        ..addAll(next);
+      _schedule();
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _saving = false;
+    }
+  }
+
+  void _schedule() {
+    _timer?.cancel();
+    if (_closed || _routes.isEmpty) {
+      if (_service.nostrRouteFor == _lookup) _service.nostrRouteFor = null;
+      return;
+    }
+    _service.nostrRouteFor = _lookup;
+    unawaited(_poll());
+    _timer = Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => unawaited(_poll()),
+    );
+  }
+
+  Future<void> _poll() async {
+    for (final route in _routes.values.toList()) {
+      if (_closed) return;
+      try {
+        await route.drain(
+          (msg) => _service.deliverInbound(msg, waitForReceipts: false),
+        );
+      } catch (_) {
+        // Retry on the next tick without logging contact or relay addresses.
+      }
+    }
+  }
+
+  void close() {
+    _closed = true;
+    _timer?.cancel();
+    for (final route in _routes.values) {
+      route.close();
+    }
+    if (_service.nostrRouteFor == _lookup) _service.nostrRouteFor = null;
+  }
+}
+
+final nostrChatsProvider = Provider<NostrChats?>((ref) {
+  if (kIsWeb) return null;
+  final stack = ref.watch(realStackProvider);
+  final transport = stack?.transport;
+  if (stack == null || transport is! VeilFlutterTransport) return null;
+  final service = ref.watch(messagingServiceProvider);
+  if (service.isAnonymousIdentity) return null;
+  final events = NostrMailEvents.load();
+  if (events == null) return null;
+  final chats = NostrChats(
+    stack.myInvite.nodeId,
+    ref.watch(storageProvider),
+    transport,
+    service,
+    events,
+  );
+  ref.onDispose(chats.close);
+  unawaited(chats.ready);
+  return chats;
+});

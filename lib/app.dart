@@ -29,6 +29,7 @@ import 'state/resume_reconnect.dart';
 import 'state/network_reconnect.dart';
 import 'state/group_service_providers.dart';
 import 'state/group_call_service.dart';
+import 'state/nostr_chat.dart';
 import 'state/p2p_endpoint_service.dart';
 import 'state/locale_controller.dart';
 import 'state/model_exchange_service.dart';
@@ -227,6 +228,7 @@ class _GroupBridge extends ConsumerWidget {
     // the first calls after a restart stayed on relay (live stand,
     // 2026-07-24).
     ref.watch(p2pEndpointServiceProvider);
+    ref.watch(nostrChatsProvider);
     // Multi-device brick 4: contacts/settings/call-journal sync taps, plus the
     // journal recorder itself (calls are journaled even without a journal UI).
     ref.watch(deviceSyncBridgeProvider);

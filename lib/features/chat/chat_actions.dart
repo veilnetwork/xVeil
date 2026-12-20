@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../common/safe_modal_sheet.dart';
+import 'nostr_chat_dialog.dart';
+import '../../state/nostr_chat.dart';
 import '../../core/ids.dart';
 import '../../core/log.dart';
 import '../../data/transport/wire_envelope.dart' show disappearingMarker;
@@ -33,6 +35,7 @@ Future<void> showConversationActions(
   final l = AppL10n.of(context);
   final svc = ref.read(messagingServiceProvider);
   final peer = contact.nodeId;
+  final nostr = contact.canMessage ? ref.read(nostrChatsProvider) : null;
   final notificationMode = contact.notificationModeAt(DateTime.now());
   final notificationPolicy = contact.notificationPolicy;
   await showAppModalBottomSheet<void>(
@@ -187,6 +190,15 @@ Future<void> showConversationActions(
                 pickContactP2P(context, ref, peer, contact.p2pOverride);
               },
             ),
+            if (nostr != null)
+              ListTile(
+                leading: const Icon(Icons.hub_outlined),
+                title: Text(l.nostrChatTitle),
+                onTap: () {
+                  Navigator.of(sheet).pop();
+                  showNostrChatDialog(context, ref, peer, nostr);
+                },
+              ),
             // Receiver policy for a SINGLE-MESSAGE unsend. It used to gate the
             // whole-chat clear as well, and could therefore only say always or
             // never — the four-valued answer to that question now lives in the

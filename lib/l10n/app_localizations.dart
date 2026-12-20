@@ -7310,6 +7310,48 @@ abstract class AppL10n {
   /// **'Communication settings'**
   String get chatMenuCommunicationSettings;
 
+  /// No description provided for @nostrChatTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr fallback'**
+  String get nostrChatTitle;
+
+  /// No description provided for @nostrChatHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'While Veil is available, create a code and share it with your contact in a secure chat. Save the same code and at least one common relay on both devices. Valid contact certificates are required.'**
+  String get nostrChatHelp;
+
+  /// No description provided for @nostrChatPrivacy.
+  ///
+  /// In en, this message translates to:
+  /// **'When Veil is unavailable, the selected relays see your IP address, timing, size and chat label. They may retain encrypted data. The code includes both participants’ IDs.'**
+  String get nostrChatPrivacy;
+
+  /// No description provided for @nostrChatCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat code'**
+  String get nostrChatCode;
+
+  /// No description provided for @nostrChatCreate.
+  ///
+  /// In en, this message translates to:
+  /// **'Create code'**
+  String get nostrChatCreate;
+
+  /// No description provided for @nostrChatRelays.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to four wss:// addresses, one per line'**
+  String get nostrChatRelays;
+
+  /// No description provided for @nostrChatError.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save this setting. Check the code, relay addresses and available settings space.'**
+  String get nostrChatError;
+
   /// No description provided for @chatMenuP2P.
   ///
   /// In en, this message translates to:

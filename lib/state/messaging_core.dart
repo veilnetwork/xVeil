@@ -35,6 +35,7 @@ import '../data/storage/local_history_media_window.dart';
 import '../data/storage/message_batch_store.dart';
 import '../data/storage/message_rows_reader.dart';
 import '../data/transport/device_pairing_overlay.dart';
+import '../data/transport/nostr_mail.dart' show NostrChatRoute;
 import '../data/transport/veil_mailbox.dart' show MailboxPeerUnresolved;
 import '../data/transport/veil_transport.dart';
 import '../data/transport/stream_write_idle.dart';
@@ -1333,6 +1334,21 @@ class MessagingService {
     }
   }
 
+  // Bound by the active profile only after explicit contact consent. Never
+  // count relay acceptance as an ACK or bypass the ordinary durable retry.
+  NostrChatRoute? Function(NodeId peer)? nostrRouteFor;
+
+  Future<void> _depositNostr(NodeId peer, Uint8List payload) async {
+    try {
+      final route = nostrRouteFor?.call(peer);
+      if (route != null && route.peer == peer && !_disposed) {
+        await route.deposit(payload);
+      }
+    } catch (_) {
+      // Unavailable certificates and relays leave the local queue intact.
+    }
+  }
+
   Future<bool> _sendImpl(
     NodeId dst,
     Uint8List payload, {
@@ -1381,6 +1397,7 @@ class MessagingService {
     // route. For a pinned call reply, use that device only when it is the
     // caller's device; another live device cannot answer this call for them.
     // Otherwise keep the identity for the seal and mailbox fallback.
+    final contact = dst;
     final sourceTransport = _transport;
     final relayRetry =
         retryViaRelay &&
@@ -1448,6 +1465,9 @@ class MessagingService {
       throw StateError('messaging is disposing');
     }
     if (admitTransport?.call() == false) return false;
+    if (!_anonymous && !_disposed && nostrRouteFor != null) {
+      unawaited(_depositNostr(contact, payload));
+    }
     final sw = Stopwatch()..start();
     if (relayRetry != null) {
       await relayRetry.sendRetryViaRelay(dst, payload);

@@ -4191,6 +4191,30 @@ class AppL10nEn extends AppL10n {
   String get chatMenuCommunicationSettings => 'Communication settings';
 
   @override
+  String get nostrChatTitle => 'Nostr fallback';
+
+  @override
+  String get nostrChatHelp =>
+      'While Veil is available, create a code and share it with your contact in a secure chat. Save the same code and at least one common relay on both devices. Valid contact certificates are required.';
+
+  @override
+  String get nostrChatPrivacy =>
+      'When Veil is unavailable, the selected relays see your IP address, timing, size and chat label. They may retain encrypted data. The code includes both participants’ IDs.';
+
+  @override
+  String get nostrChatCode => 'Chat code';
+
+  @override
+  String get nostrChatCreate => 'Create code';
+
+  @override
+  String get nostrChatRelays => 'Up to four wss:// addresses, one per line';
+
+  @override
+  String get nostrChatError =>
+      'Could not save this setting. Check the code, relay addresses and available settings space.';
+
+  @override
   String get chatMenuP2P => 'P2P connection';
 
   @override

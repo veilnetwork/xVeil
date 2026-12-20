@@ -4228,6 +4228,31 @@ class AppL10nEs extends AppL10n {
   String get chatMenuCommunicationSettings => 'Ajustes de comunicación';
 
   @override
+  String get nostrChatTitle => 'Conexión alternativa por Nostr';
+
+  @override
+  String get nostrChatHelp =>
+      'Mientras Veil esté disponible, crea un código y compártelo con tu contacto en un chat seguro. Guarda el mismo código y al menos un relé común en ambos dispositivos. Se necesitan certificados de contacto vigentes.';
+
+  @override
+  String get nostrChatPrivacy =>
+      'Cuando Veil no esté disponible, los relés elegidos verán tu IP, el horario, el tamaño y la etiqueta del chat. Pueden conservar datos cifrados. El código incluye los ID de ambos participantes.';
+
+  @override
+  String get nostrChatCode => 'Código del chat';
+
+  @override
+  String get nostrChatCreate => 'Crear código';
+
+  @override
+  String get nostrChatRelays =>
+      'Hasta cuatro direcciones wss://, una por línea';
+
+  @override
+  String get nostrChatError =>
+      'No se pudo guardar la configuración. Comprueba el código, las direcciones de los relés y el espacio disponible.';
+
+  @override
   String get chatMenuP2P => 'Conexión P2P';
 
   @override

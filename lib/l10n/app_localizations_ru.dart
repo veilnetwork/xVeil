@@ -4227,6 +4227,30 @@ class AppL10nRu extends AppL10n {
   String get chatMenuCommunicationSettings => 'Настройки общения';
 
   @override
+  String get nostrChatTitle => 'Запасная связь через Nostr';
+
+  @override
+  String get nostrChatHelp =>
+      'Пока Veil доступен, создайте код и передайте его собеседнику в защищённом чате. На обоих устройствах сохраните один код и хотя бы одно общее реле. Нужны действующие сертификаты контактов.';
+
+  @override
+  String get nostrChatPrivacy =>
+      'Без связи через Veil выбранные реле увидят ваш IP, время, размер и метку переписки. Они могут сохранять зашифрованные данные. Код содержит ID обоих участников.';
+
+  @override
+  String get nostrChatCode => 'Код этого чата';
+
+  @override
+  String get nostrChatCreate => 'Создать код';
+
+  @override
+  String get nostrChatRelays => 'До четырёх адресов wss://, по одному в строке';
+
+  @override
+  String get nostrChatError =>
+      'Не удалось сохранить настройку. Проверьте код, адреса реле и свободное место в настройках.';
+
+  @override
   String get chatMenuP2P => 'Связь P2P';
 
   @override
