@@ -61,6 +61,7 @@ void main() {
   late _Lease lease;
   late VolunteerSession session;
   late int joins, boots;
+  late Future<bool> Function(BootstrapInvite) check;
   Completer<void>? gate;
   late bool Function() permitted;
   Duration elapsed = Duration.zero;
@@ -68,6 +69,7 @@ void main() {
     lease = _Lease();
     gate = null;
     joins = boots = 0;
+    check = (_) async => true;
     plugged = true;
     online = false;
     elapsed = Duration.zero;
@@ -85,6 +87,7 @@ void main() {
       },
       delay: Duration.zero,
       elapsed: () => elapsed,
+      confirmed: (target) => check(target),
     );
   });
 
@@ -342,6 +345,30 @@ void main() {
     await session.stop();
   });
 
+  testWidgets('registration alone cannot confirm a stopped relay', (
+    tester,
+  ) async {
+    check = (_) async => false;
+    final pending = session.join(link());
+    await tester.pump();
+    await tick(tester, 8);
+    expect(await pending, isFalse);
+    expect(joins, 1);
+  });
+
+  testWidgets('a late successful peer query cannot outlive the profile', (
+    tester,
+  ) async {
+    final result = Completer<bool>();
+    check = (_) => result.future;
+    final pending = session.join(link());
+    await tester.pump();
+    session.dispose();
+    result.complete(true);
+    await tester.pump();
+    expect(await pending, isFalse);
+  });
+
   testWidgets('preview requires explicit confirmation', (tester) async {
     await tester.pumpWidget(
       ProviderScope(
@@ -369,6 +396,20 @@ void main() {
     await tester.ensureVisible(connect);
     await tester.tap(connect);
     await tester.pumpAndSettle();
+    expect(
+      find.text('Connected to the verified temporary relay.'),
+      findsOneWidget,
+    );
     expect(joins, 1);
+    check = (_) async => throw StateError('peer table unavailable');
+    await tester.ensureVisible(connect);
+    await tester.tap(connect);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Connected to the verified temporary relay.'),
+      findsNothing,
+    );
+    expect(find.textContaining('Connection unconfirmed'), findsOneWidget);
+    expect(joins, 2);
   });
 }

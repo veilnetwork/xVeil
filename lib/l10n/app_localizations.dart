@@ -7478,12 +7478,6 @@ abstract class AppL10n {
   /// **'Connect to this relay'**
   String get volJoin;
 
-  /// No description provided for @volRegistered.
-  ///
-  /// In en, this message translates to:
-  /// **'Address added. Check the connection in chat.'**
-  String get volRegistered;
-
   /// No description provided for @volFind.
   ///
   /// In en, this message translates to:

@@ -54,20 +54,28 @@ class _ControlsState extends State<_Controls> {
   Future<void> join({bool bridge = false}) async {
     final target = peer;
     if (busy || target == null) return;
-    setState(() => busy = true);
     final l = AppL10n.of(context);
+    setState(() {
+      busy = true;
+      feedback = l.networkStatusConnecting;
+    });
     try {
       if (bridge) {
         await widget.session.bridge(target);
         feedback = l.volBridgeRegistered;
       } else {
-        await widget.session.join(target);
-        feedback = l.volRegistered;
+        final connected = await widget.session.join(target);
+        feedback = connected ? l.volConnected : l.volPending;
       }
     } catch (_) {
       feedback = l.volFailed;
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) {
+        setState(() {
+          busy = false;
+          if (peer != target) feedback = null;
+        });
+      }
     }
   }
 

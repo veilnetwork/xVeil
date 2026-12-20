@@ -4287,9 +4287,6 @@ class AppL10nEn extends AppL10n {
   String get volJoin => 'Connect to this relay';
 
   @override
-  String get volRegistered => 'Address added. Check the connection in chat.';
-
-  @override
   String get volFind => 'Find this contact’s relay';
 
   @override

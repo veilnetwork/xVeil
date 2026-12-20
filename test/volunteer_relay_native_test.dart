@@ -7,6 +7,7 @@ import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/state/volunteer_session.dart';
+import 'package:xveil/state/messaging.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/volunteer_relay.dart';
 import 'package:xveil/data/node/volunteer_offer.dart';
@@ -16,9 +17,13 @@ import 'package:xveil/domain/chat.dart';
 
 import 'support/isolated_chat.dart';
 
-Future<void> until(String reason, Future<bool> Function() check) async {
+Future<void> until(
+  String reason,
+  Future<bool> Function() check, {
+  Duration timeout = const Duration(seconds: 35),
+}) async {
   final clock = Stopwatch()..start();
-  while (clock.elapsed < const Duration(seconds: 35)) {
+  while (clock.elapsed < timeout) {
     if (await check()) return;
     await Future<void>.delayed(const Duration(milliseconds: 300));
   }
@@ -46,6 +51,204 @@ void main() {
       transport: 'tcp://[::1]:${int.parse(port)}',
     );
   }
+
+  test(
+    'first contact survives isolation, early relay loss and cold restart',
+    () async {
+      final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(path!));
+      final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
+      var a = await stand.start(0);
+      var b = await stand.start(1);
+      final alice = a.invite.nodeId, bob = b.invite.nodeId;
+      final paths = (a.path, b.path);
+      // No preaccepted contact, route, checkpoint or app history on either side.
+      var left = await stand.chatWithId(a.client, paths.$1, null);
+      var right = await stand.chatWithId(b.client, paths.$2, null);
+      expect(await left.store.getContact(bob), isNull);
+      expect(await right.store.getContact(alice), isNull);
+      expect(await left.store.loadMessages(bob.hex), isEmpty);
+      expect(await right.store.loadMessages(alice.hex), isEmpty);
+      for (final node in [a, b]) {
+        expect(await node.client.peers(), isEmpty);
+      }
+      const greeting = 'first greeting without a route';
+      expect(
+        await left.service.submitContactRequest(bob, greeting),
+        ContactRequestSubmission.queued,
+      );
+      final sent = (await left.store.loadMessages(bob.hex)).single;
+      final original = (await left.store.pendingOutboxFrames()).singleWhere(
+        (f) => f.frameId == 'request:${sent.id}',
+      );
+      final request = (await left.store.getContact(bob))!.outgoingRequestId;
+      expect(request, isNotNull);
+      Future<void> isolated() async {
+        final pending = await left.store.getContact(bob);
+        expect(pending?.status, ContactStatus.pendingOutgoing);
+        expect(pending?.outgoingRequestId, request);
+        expect(await left.store.containsOutboxFrame(original), isTrue);
+        final stored = (await left.store.loadMessages(bob.hex)).single;
+        expect(stored.id, sent.id);
+        expect(stored.status, isNot(MessageStatus.delivered));
+        expect(await right.store.getContact(alice), isNull);
+        expect(await right.store.loadMessages(alice.hex), isEmpty);
+      }
+
+      await isolated();
+      final workspace = await Directory.systemTemp.createTemp('xv-first-');
+      addTearDown(() => workspace.delete(recursive: true));
+      Future<VolunteerRelay> boot(String fixture) async {
+        final listener = await ServerSocket.bind(
+          InternetAddress.loopbackIPv6,
+          0,
+        );
+        final port = listener.port;
+        await listener.close();
+        final relay = await VolunteerRelay.startFixture(
+          parent: workspace,
+          port: port,
+          seconds: 150,
+          identity: await File(
+            'test/native/fixtures/$fixture.toml',
+          ).readAsString(),
+          permitted: () => true,
+          lib: lib,
+        );
+        addTearDown(relay.stop);
+        return relay;
+      }
+
+      final first = await boot('ratchet_state_identity_2');
+      await a.client.joinP2PEndpoint(first.invite.toUri());
+      await until(
+        'first relay was not reached',
+        () async => await first.reachableOffer() != null,
+      );
+      final stale = (await first.reachableOffer())!;
+      await left.service.reconcileOnConnect();
+      expect(await b.client.peers(), isEmpty);
+      await isolated();
+      await first.stop();
+      expect(stale.current, isTrue);
+      expect(await first.reachableOffer(), isNull);
+      await left.close();
+      await right.close();
+      await a.stop();
+      await b.stop();
+      a = await stand.start(0);
+      b = await stand.start(1);
+      expect(a.invite.nodeId, alice);
+      expect(b.invite.nodeId, bob);
+      left = await stand.chatWithId(a.client, paths.$1, null, reopen: true);
+      right = await stand.chatWithId(b.client, paths.$2, null, reopen: true);
+      await isolated();
+      // Registration of an unexpired offer can succeed after its owner
+      // stopped. Only an authenticated session can drive recovery.
+      expect(stale.current, isTrue);
+      final observations = <int>[];
+      final changes = a.client.sessionCount().listen(observations.add);
+      addTearDown(changes.cancel);
+      await until(
+        'missing initial offline state',
+        () async => observations.lastOrNull == 0,
+      );
+      await a.client.joinP2PEndpoint(stale.uri);
+      await Future<void>.delayed(const Duration(seconds: 2));
+      expect(observations, everyElement(0));
+      expect((await a.client.peers()).where((peer) => peer.isActive), isEmpty);
+      await isolated();
+      final shared = await boot('public_discovery_identity_0');
+      expect(shared.invite.nodeId, isNot(first.invite.nodeId));
+      for (final node in [b, a]) {
+        await node.client.joinP2PEndpoint(shared.invite.toUri());
+        await until(
+          'common relay unavailable',
+          () async => (await node.client.peers()).any(
+            (p) =>
+                p.state == PeerState.active &&
+                p.nodeId == shared.invite.nodeId &&
+                p.relayCapable == true,
+          ),
+        );
+      }
+      await until(
+        'missing reconnect event',
+        () async => observations.lastOrNull == 1,
+      );
+      await changes.cancel();
+      // Leave recovery to the ordinary retry loop. No manual resend or
+      // explicit flush after joining the second relay.
+      await until(
+        'request did not reach new profile',
+        () async =>
+            (await right.store.getContact(alice))?.status ==
+            ContactStatus.pendingIncoming,
+      );
+      await until(
+        'greeting missing',
+        () async =>
+            (await right.store.loadMessageById(alice.hex, sent.id))?.body ==
+            greeting,
+      );
+      await right.service.acceptContact(alice);
+      await until(
+        'acceptance not returned',
+        () async =>
+            (await left.store.getContact(bob))?.status ==
+            ContactStatus.accepted,
+      );
+      await until(
+        'request remained queued after acceptance',
+        () async => !await left.store.containsOutboxFrame(original),
+      );
+      await until(
+        'greeting not acknowledged',
+        () async =>
+            (await left.store.loadMessageById(bob.hex, sent.id))?.status ==
+            MessageStatus.delivered,
+      );
+      await right.service.sendText(alice, 'first reply');
+      final reply = (await right.store.loadMessages(
+        alice.hex,
+      )).singleWhere((m) => m.body == 'first reply');
+      await until(
+        'reply missing',
+        () async =>
+            (await left.store.loadMessageById(bob.hex, reply.id))?.body ==
+            reply.body,
+      );
+      await until(
+        'reply not acknowledged',
+        () async =>
+            (await right.store.loadMessageById(alice.hex, reply.id))?.status ==
+            MessageStatus.delivered,
+      );
+      await left.service.reconcileOnConnect();
+      await right.service.reconcileOnConnect();
+      for (final node in [a, b]) {
+        expect(
+          (await node.client.peers())
+              .where((p) => p.state == PeerState.active)
+              .map((p) => p.nodeId),
+          [shared.invite.nodeId],
+        );
+      }
+      await left.close();
+      await right.close();
+      await shared.stop();
+      left = await stand.chatWithId(a.client, paths.$1, null, reopen: true);
+      right = await stand.chatWithId(b.client, paths.$2, null, reopen: true);
+      for (final (store, peer) in [(left.store, bob), (right.store, alice)]) {
+        expect((await store.getContact(peer))?.status, ContactStatus.accepted);
+        expect(
+          (await store.loadMessages(peer.hex)).map((m) => m.id),
+          unorderedEquals([sent.id, reply.id]),
+        );
+      }
+    },
+    skip: path == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
 
   test('signed offers require a usable address and a live session', () async {
     final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(path!));
@@ -412,6 +615,7 @@ void main() {
       );
 
       final volunteerId = host.invite!.nodeId;
+      final recoveryClock = Stopwatch()..start();
       final restored = await stand.start(
         2,
         regularRelay: true,
@@ -432,10 +636,24 @@ void main() {
       );
       await exchange('during overlap');
       expect(host.phase, VolunteerPhase.returning);
+      // A 30 s continuous return is sampled every 5 s. A tick just
+      // before the boundary leaves another full interval. Check the
+      // decision separately from the native stop and directory cleanup.
       await until(
-        'volunteer still running',
-        () async => host.phase == VolunteerPhase.restored,
+        'handover never initiated shutdown',
+        () async => !host.active,
+        timeout: const Duration(seconds: 40),
       );
+      expect(
+        recoveryClock.elapsed,
+        greaterThanOrEqualTo(const Duration(seconds: 30)),
+      );
+      await until(
+        'native shutdown did not finish',
+        () async => host.phase != VolunteerPhase.stopping,
+        timeout: const Duration(seconds: 20),
+      );
+      expect(host.phase, VolunteerPhase.restored);
       expect(await parent.list().isEmpty, isTrue);
       await only(restored.invite);
       await exchange('after recovery', reply: true);

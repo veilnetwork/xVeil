@@ -149,7 +149,7 @@ class IsolatedChatStand {
   chatWithId(
     VeilFlutterTransport client,
     String path,
-    NodeId peer, {
+    NodeId? peer, {
     bool reopen = false,
   }) async {
     final store = HiddenVolumeStorage.async(workerSpaceOpener(path));
@@ -170,7 +170,7 @@ class IsolatedChatStand {
     }
 
     addTearDown(close);
-    if (!reopen) {
+    if (!reopen && peer != null) {
       await store.upsertContact(
         Contact(nodeId: peer, status: ContactStatus.accepted),
       );

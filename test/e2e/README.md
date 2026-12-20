@@ -549,10 +549,22 @@ Veil может доставить сообщение. При прямой св�
 Use matching embedded Veil bindings with `veil_node_start_volunteer`, the
 native libraries above and `TMPDIR=/private/tmp/` on macOS. Run
 `flutter test --no-pub test/volunteer_relay_native_test.dart`. Check that
-all five tests ran. The default uses public test identities on loopback.
+all seven tests ran. The default uses public test identities on loopback.
 Set `XVEIL_VOLUNTEER_FRESH=1` to provision a new identity for the chat
 case. Canonical proof of work runs on at most two workers and can take
 minutes in a debug build. The lease starts at native node boot.
+
+The first-contact case starts with empty encrypted stores. The sender
+knows only the recipient ID. Check that the request stays queued while
+only the sender has a relay. Stop that relay early, restart both clients
+with fresh node directories and reopen their original stores. Register
+the still-valid invitation to the stopped relay and check that the active
+session count stays zero. The original request frame and greeting ID must
+survive. Supply a different volunteer invitation to both clients out of
+band. Wait for automatic delivery, accept the contact and reply. Check
+both receipts and reopen both stores to verify exactly two matching IDs.
+This loopback test uses fixed identities and the native dial path. It
+does not exercise the UI or discover a route without a shared channel.
 
 The sender queues a text before the volunteer exists. Each client receives
 only the volunteer's bootstrap invite. No seed, public discovery service or
@@ -706,8 +718,10 @@ This is off by default and applies to one run. One returning pinned relay
 can learn the volunteer's IP and temporary ID. Without that link, messages
 may wait until the volunteer stops if the relays cannot reach each other.
 Copy the invitation and send it privately to both peers. Each recipient must
-check the address and node ID before connecting. Registration can retry
-until node restart. Confirm delivery and receipts in chat. No public
+check the address and node ID before connecting. After registration the
+app checks for an active session with that ID and the relay capability.
+If it cannot confirm the session, the node may still retry until restart.
+Confirm delivery and receipts in chat. No public
 announcement or automatic start occurs. The installed stable build lacks
 these symbols.
 
@@ -732,11 +746,23 @@ and regular peers. Device power behavior still requires physical tests.
 Нужны совместимые привязки Veil с функцией `veil_node_start_volunteer`,
 указанные выше нативные библиотеки и `TMPDIR=/private/tmp/` на macOS.
 Запустите `flutter test --no-pub test/volunteer_relay_native_test.dart`.
-Убедитесь, что выполнились все пять тестов. По умолчанию стенд использует
+Убедитесь, что выполнились все семь тестов. По умолчанию стенд использует
 публичную тестовую личность на локальном интерфейсе. При
 `XVEIL_VOLUNTEER_FRESH=1` для чата создаётся новая личность. Подбор
 nonce при штатной сложности использует до двух потоков и в отладочной
 сборке может занять несколько минут. Отсчёт срока начинается с запуска узла.
+
+В сценарии первого контакта оба зашифрованных хранилища пусты.
+Отправитель знает только ID получателя. Пока реле есть лишь у отправителя,
+запрос должен оставаться в очереди. Остановите реле досрочно, перезапустите
+оба узла с чистыми рабочими папками и откройте прежние хранилища.
+Регистрация ещё действующего приглашения остановленного реле должна
+оставить число активных сессий на нуле. Сверьте исходный кадр запроса
+и ID приветствия. Передайте обоим клиентам приглашение другого добровольца
+по отдельному каналу. Дождитесь автоматической доставки, примите запрос
+и ответьте. Проверьте оба подтверждения и ровно два одинаковых ID в заново
+открытых историях. Стенд использует фиксированные личности и локальные
+соединения. Интерфейс и поиск без общего канала в этот тест не входят.
 
 Отправитель ставит сообщение в очередь до появления добровольца. Оба
 клиента получают только приглашение добровольца. Штатные точки входа,
@@ -902,8 +928,10 @@ ID без дублей. На телефоне проверяется состо�
 добровольца. Если у реле нет связи друг с другом, сообщения могут ждать
 остановки добровольца. Запустите реле, скопируйте приглашение и передайте
 обоим по доверенному каналу. Каждый получатель сверяет адрес и ID узла,
-подтверждает подключение и проверяет доставку и подтверждения в чате.
-Узел может повторять попытки до перезапуска. Автозапуска и публичного
+затем нажимает **Подключиться к этому реле**. Приложение проверяет
+активную сессию с указанным ID и признаком реле. Если подтвердить связь
+не удалось, узел может повторять попытки до перезапуска. Проверьте
+доставку и подтверждения в чате. Автозапуска и публичного
 объявления нет. В установленной стабильной сборке этих функций пока нет.
 
 Чтобы связать две изолированные группы, один доброволец передаёт

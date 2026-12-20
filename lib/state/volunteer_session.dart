@@ -80,28 +80,41 @@ class VolunteerSession extends ChangeNotifier {
     if (target == null || !offer.current) {
       throw StateError('Expired or invalid offer');
     }
-    await join(target);
-    final check = confirmed;
-    if (check == null) return false;
-    final elapsed = Stopwatch()..start();
-    while (!_disposed &&
-        offer.current &&
-        elapsed.elapsed < const Duration(seconds: 8)) {
-      if (await check(
-        target,
-      ).timeout(const Duration(seconds: 2), onTimeout: () => false)) {
-        return !_disposed && offer.current;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-    }
-    return false;
+    return _joinAndConfirm(target, offer);
   }
 
-  Future<void> join(BootstrapInvite peer) async {
-    if (_disposed || parseVolunteer(peer.toUri()) == null) {
+  /// Registration schedules retries. Report success only when this specific
+  /// peer has authenticated and advertised the relay capability.
+  Future<bool> join(BootstrapInvite peer) => _joinAndConfirm(peer, null);
+
+  Future<bool> _joinAndConfirm(
+    BootstrapInvite peer,
+    VolunteerOffer? offer,
+  ) async {
+    bool current() => !_disposed && (offer?.current ?? true);
+    if (!current() || parseVolunteer(peer.toUri()) == null) {
       throw StateError('Volunteer route unavailable');
     }
     await _join(peer);
+    final check = confirmed;
+    if (check == null) return false;
+    final deadline = _now() + const Duration(seconds: 8);
+    while (current() && _now() < deadline) {
+      try {
+        final active = await check(peer).timeout(const Duration(seconds: 2));
+        if (active) return current();
+      } on TimeoutException {
+        // Retry while the status window is open.
+      } on StateError {
+        return false;
+      } on Exception {
+        // A failed status query does not undo registration.
+        return false;
+      }
+      if (!current()) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    return false;
   }
 
   // The native node retries registered routes until shutdown. Allow only

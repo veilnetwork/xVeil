@@ -4326,9 +4326,6 @@ class AppL10nRu extends AppL10n {
   String get volJoin => 'Подключиться к этому реле';
 
   @override
-  String get volRegistered => 'Адрес добавлен. Проверьте связь в чате.';
-
-  @override
   String get volFind => 'Найти реле собеседника';
 
   @override

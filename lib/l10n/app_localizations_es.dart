@@ -4325,10 +4325,6 @@ class AppL10nEs extends AppL10n {
   String get volJoin => 'Conectar a este relé';
 
   @override
-  String get volRegistered =>
-      'Dirección añadida. Comprueba la conexión en el chat.';
-
-  @override
   String get volFind => 'Buscar el relé del contacto';
 
   @override

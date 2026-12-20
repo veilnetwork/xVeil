@@ -1693,7 +1693,6 @@
   "volBridgeHelp": "Si cada grupo tiene su propio relé, enlázalos desde un solo lado. El otro relé verá tu IP y el ID del nodo temporal. Tu relé podrá reintentar la conexión con este único destino hasta que se detenga.",
   "volBridgeRegistered": "Tu relé registró la invitación. Comprueba la entrega al otro grupo.",
   "volJoin": "Conectar a este relé",
-  "volRegistered": "Dirección añadida. Comprueba la conexión en el chat.",
   "volFind": "Buscar el relé del contacto",
   "volSend": "Enviar la dirección de mi relé al contacto",
   "volDisclosure": "El contacto verá tu IP y el ID del nodo temporal. La invitación caduca al final de la sesión, en 15 minutos como máximo. Los relés Nostr pueden conservar la copia cifrada más tiempo.",

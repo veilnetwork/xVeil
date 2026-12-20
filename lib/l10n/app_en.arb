@@ -1797,7 +1797,6 @@
   "volBridgeHelp": "If each group has its own relay, link them from one side. The other relay sees your IP and temporary node ID. Your relay can retry this one destination until it stops.",
   "volBridgeRegistered": "Your relay registered the invitation. Check delivery to the other group.",
   "volJoin": "Connect to this relay",
-  "volRegistered": "Address added. Check the connection in chat.",
   "volFind": "Find this contact’s relay",
   "volSend": "Send my relay address to this contact",
   "volDisclosure": "This contact will see your IP and temporary node ID. The invitation expires when the lease ends (up to 15 minutes). Nostr relays may retain the encrypted copy longer.",
