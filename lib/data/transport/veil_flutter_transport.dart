@@ -2061,6 +2061,19 @@ class VeilFlutterTransport
       !_disposing && (await _mailboxClient.peerPnetStatus(peer.bytes)).admitted;
 
   Future<List<PeerInfo>>? _mailboxPeerRead;
+  final _mailboxReadClock = Stopwatch();
+
+  Future<List<PeerInfo>> _mailboxSnapshot() async {
+    // The local query budget replenishes at 10/s. Leave headroom for
+    // other requests and coalesce concurrent checks while waiting.
+    if (_mailboxReadClock.isRunning) {
+      final wait = const Duration(milliseconds: 125) - _mailboxReadClock.elapsed;
+      if (wait > Duration.zero) await Future<void>.delayed(wait);
+    }
+    if (_disposing) throw StateError('transport disposed');
+    _mailboxReadClock..reset()..start();
+    return _readPeers(_mailboxClient);
+  }
 
   /// Chat sends can block on repeated route discovery during a partition.
   /// Share one in-flight check on the mailbox connection, with no cached
@@ -2071,7 +2084,7 @@ class VeilFlutterTransport
     if (failure != null) {
       return Future.error(LocalIpcClosed(LocalIpcLane.mailbox, failure));
     }
-    return _mailboxPeerRead ??= _readPeers(_mailboxClient).whenComplete(() {
+    return _mailboxPeerRead ??= _mailboxSnapshot().whenComplete(() {
       _mailboxPeerRead = null;
     });
   }

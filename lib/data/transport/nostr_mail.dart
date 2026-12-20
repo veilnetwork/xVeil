@@ -152,21 +152,33 @@ class NostrMailRelay {
     return accepted;
   }
 
-  // One relay instance per route. Keep only a single in-memory history
-  // cursor. Always poll the newest events too, so catching up cannot block
-  // a new receipt. The timestamp boundary is inclusive (second precision).
-  ({String label, int until, int limit})? _history;
+  // Each route has its own relay instance. Keep the newest subscription
+  // independent of history so a backlog cannot hide a new receipt.
+  _History? _history;
+  String? _lastHead;
+  int _rescanAt = 0;
 
-  Future<Map<String, Uint8List>> fetch(Uint8List label) async {
+  Future<Map<String, Uint8List>> fetch(
+    Uint8List label, {
+    required Future<bool> Function() allowed,
+  }) async {
     if (label.length != 32) throw ArgumentError('Expected 32-byte label');
     final hex = label.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     final rows = <String, Uint8List>{};
-    final since = DateTime.now().millisecondsSinceEpoch ~/ 1000 - 86400;
-    Future<int?> page(int limit, {int? until}) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final since = now - 86400;
+
+    Future<_Page> page(int limit, {int? until, _Range? range}) async {
       const sub = 'inbox';
-      final ids = <String>{};
-      int? oldest;
-      var ended = false;
+      final result = _Page();
+      final start = range == null ? since : until!;
+      final buckets = range == null
+          ? null
+          : {
+              for (var i = range.first; i < range.end; i++)
+                i.toRadixString(16).padLeft(2, '0'),
+            };
+      if (!await allowed()) throw const _SubscriptionStopped();
       await _exchange(
         [
           'REQ',
@@ -174,7 +186,8 @@ class NostrMailRelay {
           {
             'kinds': [30078],
             '#d': [hex],
-            'since': since,
+            if (buckets != null) '#b': buckets.toList(),
+            'since': start,
             'until': ?until,
             'limit': limit,
           },
@@ -182,55 +195,140 @@ class NostrMailRelay {
         (msg) {
           if (msg.length < 2 || msg[1] != sub) return false;
           if (msg[0] == 'EOSE') {
-            ended = true;
+            result.ended = true;
             return true;
           }
-          if (msg[0] == 'CLOSED') return true;
+          if (msg[0] == 'CLOSED') {
+            result.closed = true;
+            return true;
+          }
           if (msg[0] != 'EVENT' || msg.length != 3) return false;
           final event = msg[2];
           if (event is! Map<String, dynamic>) return false;
           final time = event['created_at'];
-          if (time is! int || time < since || (until != null && time > until)) {
+          if (time is! int || time < start || (until != null && time > until)) {
             return false;
           }
           final blob = events.verify(label, event);
           if (blob == null) return false;
+          // The native verifier accepts only the legacy two tags or those
+          // same tags followed by the signed author prefix.
+          final tags = event['tags'] as List;
+          final bucket = tags.length == 3 ? tags.last[1] as String : null;
+          if (buckets != null && !buckets.contains(bucket)) return false;
           final id = event['id'] as String;
-          ids.add(id);
           rows[id] = blob;
-          if (oldest == null || time < oldest!) oldest = time;
-          return ids.length >= limit;
+          result.ids.add(id);
+          if (bucket != null) result.bucket = int.parse(bucket, radix: 16);
+          if (result.oldest == null || time < result.oldest!) {
+            result.oldest = time;
+          }
+          return result.ids.length >= limit;
         },
       );
-      // A frame/byte budget cutoff is not proof of an exhausted page.
-      return ended && ids.length < limit ? null : oldest;
+      return result;
     }
 
     final head = await page(32);
-    final cursor = _history;
-    if (cursor == null || cursor.label != hex || cursor.until < since) {
-      _history = head == null ? null : (label: hex, until: head, limit: 64);
+    if (_history?.label != hex || (_history?.until ?? 0) < since) {
+      _history = null;
     }
-    final older = _history;
-    if (older != null) {
-      try {
-        final next = await page(older.limit, until: older.until);
-        if (next == null) {
-          _history = null;
-        } else if (next < older.until) {
-          _history = (label: hex, until: next, limit: 64);
-        } else if (older.limit < 128) {
-          _history = (label: hex, until: next, limit: 128);
-        } else {
-          // A saturated single second has no finer time cursor. Continue
-          // to older seconds rather than starving the rest of the queue.
-          _history = (label: hex, until: next - 1, limit: 64);
-        }
-      } on Exception {
-        // Preserve the history cursor and deliver the head despite a failure.
+    if (_history == null && head.oldest != null) {
+      // Even a short EOSE can be a silently capped page. Probe the
+      // inclusive boundary, but avoid rescanning unchanged history on
+      // every poll. Revisit it periodically for late arrivals.
+      final key = '$hex:${(head.ids.toList()..sort()).join()}';
+      if (_lastHead != key || now >= _rescanAt) {
+        _history = _History(hex, head.oldest!, head.ids.length, key);
       }
     }
+    final history = _history;
+    if (history == null) return rows;
+    try {
+      if (history.pending.isEmpty) {
+        final older = await page(64, until: history.until);
+        final oldest = older.oldest;
+        if (oldest == null) {
+          if (older.ended) {
+            _lastHead = history.head;
+            _rescanAt = now + 300;
+            _history = null;
+          }
+          return rows;
+        }
+        if (oldest < history.until) {
+          history.until = oldest;
+          history.capacity = older.ids.length;
+          return rows;
+        }
+        if (older.bucket != null &&
+            (!older.ended || older.ids.length >= history.capacity)) {
+          // A single second fills the page. Divide the public author byte
+          // into disjoint sets instead of discarding the boundary second.
+          history.capacity = older.ids.length;
+          history.split((first: 0, end: 256), older);
+        } else {
+          history.until--;
+        }
+      }
+      // At most two extra requests per poll, each with the usual byte,
+      // frame and time bounds. Keep unfinished ranges for the next tick.
+      for (var i = 0; i < 2 && history.pending.isNotEmpty; i++) {
+        final range = history.pending.first;
+        final batch = await page(64, until: history.until, range: range);
+        history.pending.removeAt(0);
+        if (!batch.closed &&
+            batch.ids.isNotEmpty &&
+            (!batch.ended || batch.ids.length >= history.capacity)) {
+          history.split(range, batch);
+        }
+        if (history.pending.isEmpty) history.until--;
+      }
+    } on Exception {
+      // Keep the cursor for the next poll. The head is still usable.
+    }
     return rows;
+  }
+}
+
+class _SubscriptionStopped implements Exception {
+  const _SubscriptionStopped();
+}
+
+class _Page {
+  final ids = <String>{};
+  int? oldest;
+  int? bucket;
+  bool ended = false;
+  bool closed = false;
+}
+
+typedef _Range = ({int first, int end});
+
+class _History {
+  _History(this.label, this.until, this.capacity, this.head);
+  final String label;
+  final String head;
+  int until;
+  int capacity;
+  final pending = <_Range>[];
+
+  void split(_Range range, _Page page) {
+    if (range.end - range.first < 2) return;
+    // A one-result cap cannot reveal a second event with the same
+    // byte. Avoid repeatedly fetching a lone event in an idle chat.
+    final omit = capacity == 1 && page.ids.length == 1 ? page.bucket : null;
+    final mid = (range.first + range.end) ~/ 2;
+    if (omit == null) {
+      pending.add((first: range.first, end: mid));
+      pending.add((first: mid, end: range.end));
+    } else {
+      for (final (start, end) in [(range.first, omit), (omit + 1, range.end)]) {
+        for (var i = start; i < end; i += 128) {
+          pending.add((first: i, end: i + 128 < end ? i + 128 : end));
+        }
+      }
+    }
   }
 }
 
@@ -242,6 +340,7 @@ class NostrChatRoute {
     required this.peer,
     required this.crypto,
     required this.allowed,
+    required this.accepted,
     required List<NostrMailRelay> relays,
     required Uint8List incoming,
     required Uint8List outgoing,
@@ -262,6 +361,7 @@ class NostrChatRoute {
   final NodeId peer;
   final VeilMailboxCrypto crypto;
   final Future<bool> Function() allowed;
+  final Future<bool> Function() accepted;
   final Uint8List _incoming;
   final Uint8List _outgoing;
   final List<NostrMailRelay> _relays;
@@ -321,11 +421,10 @@ class NostrChatRoute {
     if (_reading || _closed) return;
     _reading = true;
     try {
-      if (!await _active()) return;
       final batches = await Future.wait(
         _relays.map((relay) async {
           try {
-            return await relay.fetch(_incoming);
+            return await relay.fetch(_incoming, allowed: _active);
           } catch (_) {
             return <String, Uint8List>{};
           }
@@ -334,7 +433,7 @@ class NostrChatRoute {
       final rows = {for (final batch in batches) ...batch};
       for (final MapEntry(key: eventId, value: blob) in rows.entries) {
         if (_consumed.contains(eventId)) continue;
-        if (!await _active()) return;
+        if (_closed) return;
         try {
           final opened = await crypto.open(blob: blob, ourCertVersion: 0);
           if (opened.verifiedSender != peer ||
@@ -343,7 +442,10 @@ class NostrChatRoute {
               !_chat(opened.data)) {
             continue;
           }
-          if (!await _active()) return;
+          // The network policy was checked for every subscription. Check
+          // local consent again for each delivery, without another peers
+          // query. Any outbound receipt goes through its own send gate.
+          if (_closed || !await accepted() || _closed) return;
           var declined = false;
           await deliver(
             InboundMessage(
@@ -355,7 +457,7 @@ class NostrChatRoute {
           );
           if (!declined) {
             _consumed.add(eventId);
-            if (_consumed.length > 256) _consumed.remove(_consumed.first);
+            if (_consumed.length > 1024) _consumed.remove(_consumed.first);
           }
         } catch (_) {
           // A failed open cannot consume another event or acknowledge it.

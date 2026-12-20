@@ -100,7 +100,13 @@ class NostrChats {
         .where((s) => s.isNotEmpty)
         .toSet();
     if (urls.isEmpty || urls.length > 4) throw const FormatException();
+    Future<bool> accepted() async =>
+        !_closed &&
+        !_service.isAnonymousIdentity &&
+        (await _store.getContact(peer))?.canMessage == true &&
+        !_closed;
     return NostrChatRoute(
+      accepted: accepted,
       me: me,
       peer: peer,
       crypto: _transport.mailboxCrypto(),
@@ -108,11 +114,7 @@ class NostrChats {
       outgoing: labels.outgoing,
       relays: [for (final url in urls) NostrMailRelay(Uri.parse(url), _events)],
       allowed: () async {
-        if (_closed ||
-            _service.isAnonymousIdentity ||
-            (await _store.getContact(peer))?.canMessage != true) {
-          return false;
-        }
+        if (!await accepted()) return false;
         final List<PeerInfo> peers;
         try {
           peers = await _transport.mailboxPeers().timeout(

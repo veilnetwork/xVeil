@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
+import 'package:xveil/data/transport/veil_addressing.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/state/nostr_chat.dart';
@@ -139,6 +140,8 @@ void main() {
       var reject = true;
       var rejected = 0;
       var historyRequests = 0;
+      var bucketRequests = 0;
+      var capped = false;
       String? withheldLabel;
       server.listen((request) async {
         final ws = await WebSocketTransformer.upgrade(request);
@@ -149,6 +152,10 @@ void main() {
             continue;
           }
           if (msg.first == 'REQ' && msg[2]['until'] != null) historyRequests++;
+          if (msg.first == 'REQ' && capped) {
+            if (msg[2]['#b'] != null) bucketRequests++;
+            if (msg[2]['limit'] > 12) msg[2]['limit'] = 12;
+          }
           // Except during the simulated outage, forward frames through
           // this test-only TLS terminator to an unmodified local relay.
           if (relayPort != null && !reject) {
@@ -156,7 +163,7 @@ void main() {
               'ws://127.0.0.1:${int.parse(relayPort)}/',
             );
             try {
-              relay.add(frame);
+              relay.add(jsonEncode(msg));
               await for (final reply in relay.timeout(
                 const Duration(seconds: 6),
               )) {
@@ -191,9 +198,12 @@ void main() {
             final label = msg[2]['#d'][0];
             final limit = msg[2]['limit'] as int;
             final until = msg[2]['until'] as int?;
+            final buckets = msg[2]['#b'] as List?;
             final matching = stored.reversed.where(
               (e) =>
                   e['tags'][0][1] == label &&
+                  (buckets == null || buckets.contains(e['tags'][2][1])) &&
+                  e['created_at'] >= msg[2]['since'] &&
                   (until == null || (e['created_at'] as int) <= until),
             );
             for (final row in matching.take(limit).toList()) {
@@ -295,6 +305,7 @@ void main() {
             peer: route.peer,
             crypto: route.crypto,
             allowed: route.allowed,
+            accepted: route.accepted,
             outgoing: sending ? stress.outgoing : stress.incoming,
             incoming: sending ? stress.incoming : stress.outgoing,
             relays: [NostrMailRelay(Uri.parse(settings.urls), events)],
@@ -311,15 +322,61 @@ void main() {
           () async => await writer.deposit(wire) == 1,
         );
       }
+      // Seal first, then sign each burst in one actual second.
+      // No synthetic timestamps or disabled signature checks.
+      final burst = <Uint8List>[];
+      for (var i = 0; i < 300; i++) {
+        final id = 'burst-$i';
+        ids.add(id);
+        burst.add(
+          await writer.crypto.seal(
+            recipient: bob,
+            appId: chatAppIdFor(bob),
+            endpointId: veilChatEndpointId,
+            data: WireEnvelope(WireKind.message, 'burst', id: id).encode(),
+          ),
+        );
+      }
+      final relay = NostrMailRelay(Uri.parse(settings.urls), events);
+      final seconds = <int>{};
+      for (final chunk in [burst.take(150), burst.skip(150)]) {
+        await Future<void>.delayed(
+          Duration(milliseconds: 1010 - DateTime.now().millisecond),
+        );
+        final signed = [
+          for (final blob in chunk) events.signSealed(stress.outgoing, blob)!,
+        ];
+        expect(signed.map((row) => row['created_at']).toSet(), hasLength(1));
+        seconds.add(signed.first['created_at'] as int);
+        for (final event in signed) {
+          expect(await relay.publish(event), isTrue);
+        }
+      }
+      expect(seconds, hasLength(2));
+      capped = true;
       final received = <String>[];
       Future<void> readBacklog() => reader.drain((msg) async {
         received.add(WireEnvelope.decode(msg.payload).id!);
       });
-      await until('backlog did not drain', () async {
+      for (var i = 0; i < 80 && received.length < ids.length; i++) {
         await readBacklog();
-        return received.length >= ids.length;
-      });
+        if (i == 0) {
+          expect(received.length, lessThan(150));
+          await Future<void>.delayed(const Duration(seconds: 1));
+          ids.add('new-during-history');
+          expect(
+            await writer.deposit(
+              WireEnvelope(WireKind.message, 'new', id: ids.last).encode(),
+            ),
+            1,
+          );
+        }
+        if (i == 1) expect(received, contains(ids.last));
+      }
+      expect(bucketRequests, greaterThan(0));
+      expect(received, unorderedEquals(ids));
       await readBacklog();
+      capped = false;
       expect(historyRequests, greaterThan(0));
       expect(received, unorderedEquals(ids));
       expect(await direct(), isFalse);
@@ -560,6 +617,6 @@ void main() {
       }
     },
     skip: dylib == null || hv == null,
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: const Timeout(Duration(minutes: 6)),
   );
 }

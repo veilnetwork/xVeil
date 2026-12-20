@@ -230,13 +230,24 @@ receipt subscription. The independent relay handles successful deposits
 and the remaining subscriptions. Only the built-in test relay injects corrupt
 frames and duplicates.
 
-Both modes also send 44 distinct encrypted chat frames on separate labels.
-The test requires a history query and exactly one delivery per ID across
-repeated polls. These frames exercise the transport independently of the
-four-message chat history. Each poll requests the newest 32 events and
-at most one older page, including the boundary second. A relay that silently
-caps results, or a single second exceeding the frame, byte or 128-event
-limit, can leave events unread. The sender retains unacknowledged messages.
+Both modes also exercise 345 encrypted transport frames on a separate
+label. The test queues 44 older frames, then signs two bursts of 150
+events each in two distinct seconds. The test TLS endpoint silently caps
+history and head requests at 12 results. One more frame arrives while the
+reader is catching up. The next poll must deliver that new frame. All
+345 IDs must arrive exactly once across repeated polls. This part skips
+the chat database and accelerates polling.
+
+Use the matching Veil build on both sides. New signed events include a
+`b` tag with the first byte of the disposable author's public key in hex.
+The new reader accepts earlier events without it. Older experimental readers
+reject the additional tag. Each poll requests the newest 32 events and
+at most one inclusive history page plus two filtered requests for a crowded
+second. The reader divides the 256 possible values into smaller groups.
+A relay that ignores `#b`, a saturated single value, or a burst of legacy
+events can still leave events unread. Each exchange remains limited to
+128 frames and a 1 MiB budget for ASCII JSON. The route remembers up to
+1024 consumed event IDs in memory. Unacknowledged messages stay queued.
 
 For a manual check, open **Nostr fallback** in each accepted contact's chat
 menu. Share one code via a trusted channel and save at least one common WSS
@@ -293,14 +304,26 @@ EVENT, OK, REQ и EOSE. Временный сертификат закреплё
 обрабатывает независимое реле. Повторы и повреждённые события
 добавляет только встроенное тестовое реле.
 
-Оба варианта дополнительно передают 44 разных зашифрованных сообщения
-с отдельными метками. Стенд проверяет запрос истории и однократную
-доставку каждого ID при повторных опросах. Эта часть проверяет транспорт
-отдельно от истории чата из четырёх сообщений. За один опрос клиент запрашивает
-32 свежих события и до одной страницы истории с включением граничной секунды.
-Если реле молча сокращает выборку или за одну секунду превышен лимит кадров,
-объёма данных или 128 событий, часть событий может остаться непрочитанной.
-Неподтверждённые сообщения остаются у отправителя в очереди.
+На обоих стендах отдельно проверяются 345 зашифрованных кадров транспорта.
+После 44 старых кадров стенд подписывает две серии по 150 событий, каждую
+за одну секунду. Тестовый сервер TLS ограничивает ответы на запросы
+истории и свежих событий до 12 записей. Ещё один кадр приходит во время
+чтения истории. Он должен дойти при следующем опросе. Все 345 ID должны
+появиться ровно один раз при повторных опросах. Эта часть работает
+с отдельной меткой, без базы чата и с ускоренным опросом.
+
+Используйте совместимую сборку Veil с обеих сторон. В новых подписанных
+событиях метка `b` содержит первый байт открытого ключа одноразового
+автора в шестнадцатеричном виде. Новый клиент читает старые события
+без этой метки. Прежние экспериментальные сборки отвергают новую метку.
+За один опрос клиент запрашивает 32 свежих события, до одной страницы
+истории с включением граничной секунды и до двух выборок по метке для
+перегруженной секунды. Клиент делит 256 возможных значений на группы.
+Если реле игнорирует фильтр `#b`, переполнено одно значение или пришло
+много старых событий без метки, часть событий может остаться непрочитанной.
+Каждый обмен ограничен 128 кадрами и 1 МиБ для JSON в ASCII. Клиент помнит
+до 1024 обработанных ID событий на маршрут в памяти. Неподтверждённые
+сообщения остаются в очереди.
 
 Для ручной проверки откройте **Запасная связь через Nostr** в меню чата
 с принятым контактом. Передайте общий код по доверенному каналу и сохраните
