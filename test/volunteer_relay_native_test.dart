@@ -27,18 +27,23 @@ Future<void> until(String reason, Future<bool> Function() check) async {
 void main() {
   final path = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
-  final bridge = Platform.environment['XV_YGG_BRIDGE'];
+  final env = Platform.environment;
+  final nat = env['XV_NAT_RELAY_PORT'];
+  final bridge = nat == null ? env['XV_YGG_BRIDGE'] : env['XV_NAT_A']!;
   final volunteerPort = bridge == null
       ? 0
-      : int.parse(Platform.environment['XV_YGG_PORT']!);
-  BootstrapInvite viaBridge(BootstrapInvite invite) => bridge == null
-      ? invite
-      : BootstrapInvite(
-          publicKey: invite.publicKey,
-          nonce: invite.nonce,
-          algo: invite.algo,
-          transport: 'tcp://[::1]:${int.parse(bridge)}',
-        );
+      : int.parse(nat ?? env['XV_YGG_PORT']!);
+  BootstrapInvite viaBridge(BootstrapInvite invite, {bool second = false}) {
+    final port = second ? (nat == null ? null : env['XV_NAT_B']!) : bridge;
+    if (port == null) return invite;
+    return BootstrapInvite(
+      publicKey: invite.publicKey,
+      nonce: invite.nonce,
+      algo: invite.algo,
+      transport: 'tcp://[::1]:${int.parse(port)}',
+    );
+  }
+
   test('no relay without consent or with unsafe bounds', () async {
     Future<VolunteerRelay> attempt({
       bool consent = true,
@@ -133,11 +138,12 @@ void main() {
               ).readAsString(),
             );
       addTearDown(relay.stop);
-      // A must reach the volunteer over the bridge when enabled. B is
-      // on the volunteer's side. Neither client learns a direct invite.
+      // The NAT stand assigns a separate outbound link to each client.
+      // Yggdrasil mode bridges A only. Neither client gets a direct invite.
       final invite = relay.invite;
       final remote = viaBridge(invite);
-      for (final (node, target) in [(a, remote), (b, invite)]) {
+      final second = viaBridge(invite, second: true);
+      for (final (node, target) in [(a, remote), (b, second)]) {
         await node.client.joinInvite(target.toUri());
         await until(
           'volunteer offline',
@@ -425,7 +431,9 @@ void main() {
       final west = await boot(0, 0);
       final east = await boot(1, volunteerPort);
       await a.client.joinInvite(west.invite.toUri());
-      await b.client.joinInvite(east.invite.toUri());
+      // With double NAT, A and west share a LAN. West and B dial east
+      // through separate subscriber links. East cannot initiate either link.
+      await b.client.joinInvite(viaBridge(east.invite, second: true).toUri());
       Future<bool> separated() async {
         for (final (client, relay) in [(a.client, west), (b.client, east)]) {
           final peers = (await client.peers()).where((p) => p.isActive);

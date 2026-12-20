@@ -568,6 +568,38 @@ the checkpoints. In Yggdrasil mode the inter-relay link traverses ygg0.
 The test supplies a trusted invitation directly to the relay. The separate
 controller and UI tests cover accepting the invitation.
 
+#### Shared IPv4 and blocked UDP
+
+Use the same native libraries and Flutter packages. The Docker engine must
+support internal networks, NET_ADMIN and iptables with connection tracking.
+Run the cases sequentially. Both reserve the isolated 100.100.96.0/24 subnet.
+
+```sh
+docker build -t xveil-nat-stand:local tool/nat
+python3 tool/nat_stand.py -r expanded
+python3 tool/nat_stand.py --partition -r expanded
+```
+
+Two subscriber LANs have separate Linux routers. A third router translates
+both addresses to one IP. The relay adapter accepts only that IP. Before chat,
+the stand sends a UDP datagram from each LAN and initiates TCP from the
+relay side towards each subscriber router. All four DROP counters must
+increase. Each subscriber must then transfer at least 1 KiB of TCP traffic
+per direction through both NAT layers.
+
+The first run sends queued text, a reply and both receipts through an
+accessible volunteer. With `--partition`, one client and its local volunteer
+share the first LAN. That volunteer and the second client independently
+dial the accessible volunteer. The test cuts the link between volunteers
+and checks automatic reconnect, all four receipts and both histories as
+above. NAT counters include retries during shutdown.
+
+This is a single-host CGNAT simulation. The native nodes run on the host.
+Only the specified TCP links cross Docker via stdio adapters. The UDP drop
+check uses separate probes. This does not test a carrier network, UDP
+filtering on the whole device, or discovery without an invitation. A relay
+behind NAT still needs a reachable peer to link the groups.
+
 In native builds with both volunteer symbols, open the peer details in
 privacy settings under a non-anonymous profile. Expand **Temporary relay**,
 choose an address both peers can reach and start on external power.
@@ -661,6 +693,41 @@ CGNAT, поиск, расход батареи, ограничения под н
 В режиме Yggdrasil связь между реле проходит через ygg0. Стенд передаёт
 доверенное приглашение прямо реле. Принятие приглашения проверяется
 отдельно в тестах контроллера и интерфейса.
+
+#### Общий IPv4 и заблокированный UDP
+
+Используйте те же нативные библиотеки и пакеты Flutter. Нужен Docker
+с поддержкой внутренних сетей, NET_ADMIN и iptables с отслеживанием
+соединений. Запускайте сценарии последовательно. Оба используют
+изолированную подсеть 100.100.96.0/24.
+
+```sh
+docker build -t xveil-nat-stand:local tool/nat
+python3 tool/nat_stand.py -r expanded
+python3 tool/nat_stand.py --partition -r expanded
+```
+
+У каждой из двух абонентских сетей свой маршрутизатор Linux. Третий
+маршрутизатор подменяет оба адреса одним IP. Адаптер реле принимает
+соединения только с этого IP. Перед проверкой чата стенд отправляет UDP
+из каждой сети и пытается открыть TCP со стороны реле к каждому абонентскому
+маршрутизатору. Должны сработать все четыре правила DROP. Затем для каждого
+абонента проверяется передача минимум 1 КиБ по TCP в каждом направлении
+через оба уровня NAT.
+
+В первом прогоне через доступное реле проходят сообщение из очереди, ответ
+и оба подтверждения. С флагом `--partition` первый клиент и его доброволец
+находятся в одной локальной сети. Этот доброволец и второй клиент независимо
+подключаются к доступному реле. Стенд разрывает связь между реле и проверяет
+автоматическое восстановление, четыре подтверждения и обе истории, как описано
+выше. Счётчики NAT учитывают повторные подключения при остановке.
+
+Это модель CGNAT на одном компьютере. Нативные узлы работают на хосте.
+Через Docker проходят только указанные TCP-соединения с переходниками
+через стандартный ввод и вывод. Для UDP используются отдельные проверочные
+пакеты. Сеть реального оператора, блокировка UDP на всём устройстве и поиск
+без приглашения требуют отдельных испытаний. Реле за NAT для объединения
+групп по-прежнему нужен доступный узел.
 
 В нативной сборке с обеими функциями добровольного реле откройте
 сведения об узлах в настройках приватности обычного профиля. Разверните
