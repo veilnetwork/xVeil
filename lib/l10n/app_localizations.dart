@@ -7322,6 +7322,132 @@ abstract class AppL10n {
   /// **'Settings saved. Contact certificates are still missing. To send after a restart, connect directly to your contact in Veil and save again.'**
   String get nostrChatNoCache;
 
+  /// No description provided for @volTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Temporary relay'**
+  String get volTitle;
+
+  /// No description provided for @volIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Use an invitation or help others during an outage.'**
+  String get volIdle;
+
+  /// No description provided for @volPreparing.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing the relay. Computation can continue for several minutes after cancellation.'**
+  String get volPreparing;
+
+  /// No description provided for @volRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay active. Share the invitation with both contacts.'**
+  String get volRunning;
+
+  /// No description provided for @volReturning.
+  ///
+  /// In en, this message translates to:
+  /// **'Regular relay detected. Stopping after 30 seconds of stable service.'**
+  String get volReturning;
+
+  /// No description provided for @volStopping.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping…'**
+  String get volStopping;
+
+  /// No description provided for @volPower.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay off. Connect external power and disable power saving.'**
+  String get volPower;
+
+  /// No description provided for @volRestored.
+  ///
+  /// In en, this message translates to:
+  /// **'A regular relay is available.'**
+  String get volRestored;
+
+  /// No description provided for @volExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay session ended.'**
+  String get volExpired;
+
+  /// No description provided for @volFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Action failed. Check the network and retry.'**
+  String get volFailed;
+
+  /// No description provided for @volStopFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Shutdown unconfirmed. Quit xVeil.'**
+  String get volStopFailed;
+
+  /// No description provided for @volStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop relay'**
+  String get volStop;
+
+  /// No description provided for @volShare.
+  ///
+  /// In en, this message translates to:
+  /// **'Recipients need access to this address. Copying clears the entire clipboard after 45 seconds.'**
+  String get volShare;
+
+  /// No description provided for @volHost.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions and 1024 kbit/s each way. Serves Veil DHT without mail storage or internet exit.'**
+  String get volHost;
+
+  /// No description provided for @volNoAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'No suitable address. Reopen to retry.'**
+  String get volNoAddress;
+
+  /// No description provided for @volStart.
+  ///
+  /// In en, this message translates to:
+  /// **'Run for up to 15 minutes'**
+  String get volStart;
+
+  /// No description provided for @volTrust.
+  ///
+  /// In en, this message translates to:
+  /// **'Only use a trusted invitation. Check the IP and ID. The relay sees your IP. Connection attempts can repeat until node restart.'**
+  String get volTrust;
+
+  /// No description provided for @volLink.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay invitation'**
+  String get volLink;
+
+  /// No description provided for @volInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid invitation'**
+  String get volInvalid;
+
+  /// No description provided for @volJoin.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect to this relay'**
+  String get volJoin;
+
+  /// No description provided for @volRegistered.
+  ///
+  /// In en, this message translates to:
+  /// **'Address added. Check the connection in chat.'**
+  String get volRegistered;
+
   /// No description provided for @nostrChatHelp.
   ///
   /// In en, this message translates to:

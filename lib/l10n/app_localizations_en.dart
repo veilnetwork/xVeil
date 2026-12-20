@@ -4198,6 +4198,76 @@ class AppL10nEn extends AppL10n {
       'Settings saved. Contact certificates are still missing. To send after a restart, connect directly to your contact in Veil and save again.';
 
   @override
+  String get volTitle => 'Temporary relay';
+
+  @override
+  String get volIdle => 'Use an invitation or help others during an outage.';
+
+  @override
+  String get volPreparing =>
+      'Preparing the relay. Computation can continue for several minutes after cancellation.';
+
+  @override
+  String get volRunning =>
+      'Relay active. Share the invitation with both contacts.';
+
+  @override
+  String get volReturning =>
+      'Regular relay detected. Stopping after 30 seconds of stable service.';
+
+  @override
+  String get volStopping => 'Stopping…';
+
+  @override
+  String get volPower =>
+      'Relay off. Connect external power and disable power saving.';
+
+  @override
+  String get volRestored => 'A regular relay is available.';
+
+  @override
+  String get volExpired => 'Relay session ended.';
+
+  @override
+  String get volFailed => 'Action failed. Check the network and retry.';
+
+  @override
+  String get volStopFailed => 'Shutdown unconfirmed. Quit xVeil.';
+
+  @override
+  String get volStop => 'Stop relay';
+
+  @override
+  String get volShare =>
+      'Recipients need access to this address. Copying clears the entire clipboard after 45 seconds.';
+
+  @override
+  String get volHost =>
+      'Choose a reachable IP. Peers see this IP. Requires external power. Up to 8 sessions and 1024 kbit/s each way. Serves Veil DHT without mail storage or internet exit.';
+
+  @override
+  String get volNoAddress => 'No suitable address. Reopen to retry.';
+
+  @override
+  String get volStart => 'Run for up to 15 minutes';
+
+  @override
+  String get volTrust =>
+      'Only use a trusted invitation. Check the IP and ID. The relay sees your IP. Connection attempts can repeat until node restart.';
+
+  @override
+  String get volLink => 'Relay invitation';
+
+  @override
+  String get volInvalid => 'Invalid invitation';
+
+  @override
+  String get volJoin => 'Connect to this relay';
+
+  @override
+  String get volRegistered => 'Address added. Check the connection in chat.';
+
+  @override
   String get nostrChatHelp =>
       'While Veil is available, create a code and share it with your contact in a secure chat. Save the same code and at least one common relay on both devices. Valid contact certificates are required.';
 

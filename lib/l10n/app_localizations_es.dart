@@ -4235,6 +4235,78 @@ class AppL10nEs extends AppL10n {
       'Ajustes guardados. Aún faltan los certificados del contacto. Para enviar mensajes tras reiniciar, conéctate directamente con tu contacto en Veil y vuelve a guardar.';
 
   @override
+  String get volTitle => 'Relé temporal';
+
+  @override
+  String get volIdle => 'Usa una invitación o ayuda durante una interrupción.';
+
+  @override
+  String get volPreparing =>
+      'Preparando el relé. El cálculo puede continuar unos minutos tras cancelar.';
+
+  @override
+  String get volRunning =>
+      'Relé activo. Comparte la invitación con ambos contactos.';
+
+  @override
+  String get volReturning =>
+      'Relé habitual detectado. Se detendrá tras 30 segundos de conexión estable.';
+
+  @override
+  String get volStopping => 'Deteniendo…';
+
+  @override
+  String get volPower =>
+      'Relé apagado. Conecta la alimentación y desactiva el ahorro de energía.';
+
+  @override
+  String get volRestored => 'Hay un relé habitual disponible.';
+
+  @override
+  String get volExpired => 'La sesión del relé ha terminado.';
+
+  @override
+  String get volFailed => 'Error. Comprueba la red e inténtalo de nuevo.';
+
+  @override
+  String get volStopFailed => 'No se confirmó la detención. Cierra xVeil.';
+
+  @override
+  String get volStop => 'Detener relé';
+
+  @override
+  String get volShare =>
+      'Los destinatarios necesitan acceso a esta dirección. El portapapeles se vaciará por completo 45 segundos después de copiar.';
+
+  @override
+  String get volHost =>
+      'Elige una IP accesible. Los participantes la verán. Requiere alimentación externa. Hasta 8 sesiones y 1024 kbit/s por sentido. Ofrece DHT de Veil sin almacenar correo ni dar salida a internet.';
+
+  @override
+  String get volNoAddress =>
+      'No hay dirección disponible. Vuelve a abrir la sección.';
+
+  @override
+  String get volStart => 'Activar hasta 15 minutos';
+
+  @override
+  String get volTrust =>
+      'Usa solo invitaciones de confianza. Verifica la IP y el ID. El relé verá tu IP. Puede haber reintentos hasta reiniciar el nodo.';
+
+  @override
+  String get volLink => 'Invitación del relé';
+
+  @override
+  String get volInvalid => 'Invitación no válida';
+
+  @override
+  String get volJoin => 'Conectar a este relé';
+
+  @override
+  String get volRegistered =>
+      'Dirección añadida. Comprueba la conexión en el chat.';
+
+  @override
   String get nostrChatHelp =>
       'Mientras Veil esté disponible, crea un código y compártelo con tu contacto en un chat seguro. Guarda el mismo código y al menos un relé común en ambos dispositivos. Se necesitan certificados de contacto vigentes.';
 

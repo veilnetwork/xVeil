@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:meta/meta.dart';
 import 'package:veil_flutter/veil_ffi.dart';
 
+import '../veil_stack.dart' show localEndpointPlanFor;
 import '../native_libs.dart' show openEnvLib;
 import '../transport/bootstrap_invite.dart';
 import 'embedded_node.dart';
@@ -15,14 +16,23 @@ String _freshIdentity() => EmbeddedNode.mineVolunteerConfig(
   lib: verifiedVeilLibrary(lib: openEnvLib('VEIL_FFI_DYLIB')),
 );
 
+abstract interface class RelayLease {
+  BootstrapInvite get invite;
+  bool get stopping;
+  Future<void> stop();
+}
+
 /// Dedicated, opt-in volunteer. No profile identity, discovery seeds, exit,
 /// or mailbox store. Connected peers learn its address and relay role.
-final class VolunteerRelay {
+final class VolunteerRelay implements RelayLease {
   VolunteerRelay._(this._node, this._dir, this.invite);
   final EmbeddedNode _node;
   final Directory _dir;
+  @override
   final BootstrapInvite invite;
   Future<void>? _closing;
+  @override
+  bool get stopping => _closing != null;
   Timer? _timer;
   Timer? _guard;
 
@@ -63,6 +73,18 @@ final class VolunteerRelay {
     fixture: identity,
   );
 
+  // Revoking consent cannot interrupt synchronous native provisioning.
+  static bool _provisioning = false;
+  static Future<String> _provision() async {
+    if (_provisioning) throw StateError('Provisioning already in progress');
+    _provisioning = true;
+    try {
+      return await Isolate.run<String>(_freshIdentity);
+    } finally {
+      _provisioning = false;
+    }
+  }
+
   static Future<VolunteerRelay> _start({
     required Directory parent,
     required InternetAddress address,
@@ -92,11 +114,15 @@ final class VolunteerRelay {
     if (!dl.providesSymbol('veil_node_start_volunteer')) {
       throw UnsupportedError('This Veil build lacks volunteer support');
     }
-    final identity = fixture ?? await Isolate.run<String>(_freshIdentity);
+    final identity = fixture ?? await _provision();
     if (!allowed()) throw StateError('Volunteer permission withdrawn');
     final dir = await parent.createTemp('xv-relay-');
-    final admin = '${dir.path}/admin.sock';
-    final ipc = '${dir.path}/app.sock';
+    final plan = localEndpointPlanFor(
+      Platform.operatingSystem,
+      runtimeDir: dir.path,
+    );
+    final admin = plan.adminEndpoint(dir.path);
+    final ipc = plan.ipcEndpoint(dir.path);
     final transport = Uri(
       scheme: 'tcp',
       host: address.address,
@@ -137,7 +163,7 @@ max_outbound_bandwidth_kbps = 1024
       node = EmbeddedNode.startVolunteer(admin, seconds: seconds, lib: dl);
       final elapsed = Stopwatch()..start();
       await node.applyConfigAsync(settings);
-      final client = await VeilClient.connect(ipc);
+      final client = await VeilClient.connect(plan.ipcSocket(dir.path));
       final BootstrapInvite identityInvite;
       try {
         final reply = await client.createBootstrapInvite();
@@ -178,6 +204,7 @@ max_outbound_bandwidth_kbps = 1024
     }
   }
 
+  @override
   Future<void> stop() => _closing ??= _stop();
 
   Future<void> _stop() async {

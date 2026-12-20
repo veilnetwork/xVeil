@@ -1,4 +1,5 @@
 import 'quick_unlock_screen.dart';
+import 'volunteer_relay_tile.dart';
 import 'dart:async';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -226,6 +227,7 @@ class PrivacySettingsScreen extends ConsumerWidget {
               if (!kIsWeb &&
                   !ref.read(p2pPolicyProvider.notifier).localAnonymous)
                 const _YggdrasilSwitch(),
+              if (!kIsWeb) const VolunteerRelayTile(),
               // Manage the "Only selected" contact set. Shown only under that
               // policy — for the others the per-contact override in each chat is
               // the finer control (this screen just batches it).

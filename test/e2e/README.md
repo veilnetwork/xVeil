@@ -313,7 +313,24 @@ to the relay across two isolated ygg0 interfaces. The recipient connects
 locally to the same relay. This is a single-host lab. The invite is passed
 by the harness. Public reachability, CGNAT, discovery, mobile power policy,
 load shedding and handover to regular relays still need separate tests.
-The native component has no automatic activation or user-facing switch yet.
+
+In native builds with both volunteer symbols, open the peer details in
+privacy settings under a non-anonymous profile. Expand **Temporary relay**,
+choose an address both peers can reach and start on external power. Copy
+the invitation and send it privately to both peers. Each recipient must
+check the address and node ID before connecting. Registration can retry
+until node restart. Confirm delivery and receipts in chat. No public
+announcement or automatic start occurs. The installed stable build lacks
+these symbols.
+
+Run `flutter test --no-pub test/volunteer_session_test.dart` for the
+controller and invitation UI. Simulated power loss, profile retirement,
+manual cancellation and expiry revoke the lease. A pinned relay must stay
+connected for 30 seconds before automatic shutdown. A new lease lasts at
+most 15 minutes. Cancelling during preparation prevents activation but
+computation already in progress may finish. The tests use simulated power
+and regular peers. They do not establish device power behavior or live
+handover.
 
 ### Временное добровольное реле
 
@@ -341,7 +358,24 @@ nonce при штатной сложности использует до дву�
 подключён к тому же реле локально. Стенд работает на одном компьютере
 и сам передаёт приглашение. Отдельно нужно проверить внешнюю доступность,
 CGNAT, поиск, расход батареи, ограничения под нагрузкой и возврат штатных
-реле. Автовключения и пользовательского переключателя пока нет.
+реле.
+
+В нативной сборке с обеими функциями добровольного реле откройте
+сведения об узлах в настройках приватности обычного профиля. Разверните
+**Временное реле**, выберите доступный обоим собеседникам адрес и
+запустите реле при внешнем питании. Скопируйте приглашение и передайте
+обоим по доверенному каналу. Каждый получатель сверяет адрес и ID узла,
+подтверждает подключение и проверяет доставку и подтверждения в чате.
+Узел может повторять попытки до перезапуска. Автозапуска и публичного
+объявления нет. В установленной стабильной сборке этих функций пока нет.
+
+Команда `flutter test --no-pub test/volunteer_session_test.dart` проверяет
+управление реле и интерфейс приглашения. Реле отключается при потере
+питания, закрытии профиля, ручной отмене и истечении срока до 15 минут.
+Для остановки при возврате штатного реле нужна устойчивая связь с известным
+при запуске реле в течение 30 секунд. Отмена подготовки предотвращает
+запуск, хотя начатые вычисления могут завершиться позже. Питание и возврат
+связи имитируются. На устройствах эти сценарии требуют отдельной проверки.
 
 ### Environment gates
 

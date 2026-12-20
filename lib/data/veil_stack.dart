@@ -1899,6 +1899,41 @@ class RealVeilStack {
   /// The seed set this boot registered, kept for [redialSeeds]. Empty on
   /// paths that never dialed (fakes, config-driven boots).
   final List<BootstrapPeerCfg> _registeredSeeds;
+
+  /// Only a pinned boot peer can establish the return of regular service.
+  late final Set<String> _regularIds = {
+    for (final seed in _registeredSeeds)
+      ?_seedId(seed),
+  };
+
+  static String? _seedId(BootstrapPeerCfg seed) {
+    try {
+      final key = base64.decode(seed.publicKey);
+      if (key.length != 32) return null;
+      return BootstrapInvite(publicKey: key, nonce: Uint8List(0)).nodeId.hex;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  final _temporaryIds = <String>{};
+
+  Future<bool> regularRelayOnline() async => (await transport.peers()).any(
+    (p) =>
+        p.isActive && p.relayCapable == true && _regularIds.contains(p.nodeId.hex),
+  );
+
+  Future<void> joinVolunteer(BootstrapInvite peer) async {
+    final live = transport;
+    if (_disposing ||
+        live is! VeilFlutterTransport ||
+        peer.nodeId == myInvite.nodeId) {
+      throw StateError('Volunteer route unavailable');
+    }
+    _temporaryIds.add(peer.nodeId.hex);
+    await live.joinP2PEndpoint(peer.toUri());
+  }
+
   final Future<void> Function(String uri)? _joinEndpoint;
 
   /// Re-dial the boot's seed set over the SAME join primitive the boot used.
@@ -4604,6 +4639,7 @@ class RealVeilStack {
             // (report27 X21). A peer that called us is reachable only if it
             // also announces somewhere, and then discovery finds it there.
             if (peer.isActive &&
+                !_temporaryIds.contains(peer.nodeId.hex) &&
                 peer.direction == PeerDirection.outbound &&
                 peer.transport.trim().isNotEmpty)
               peer.transport.trim(),

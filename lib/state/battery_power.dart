@@ -59,7 +59,7 @@ bool _windowsBattery() {
   }
 }
 
-Future<bool> linuxBattery(Directory supplies) async {
+Future<bool> linuxBattery(Directory supplies, {bool strict = false}) async {
   await for (final entry in supplies.list()) {
     try {
       Future<String> read(String field) async =>
@@ -69,10 +69,36 @@ Future<bool> linuxBattery(Directory supplies) async {
           await read('scope') == 'Device') {
         continue;
       }
-      if (await read('status') == 'Discharging') return true;
+      final status = await read('status');
+      if (status == 'Discharging' ||
+          (strict && status != 'Charging' && status != 'Full')) {
+        return true;
+      }
     } on FileSystemException {
+      if (strict) return true;
       continue;
     }
   }
   return false;
+}
+
+/// Volunteering is opt-in and stops when the supply cannot be verified.
+Future<bool> hasVolunteerPower() async {
+  if (Platform.isWindows) {
+    final data = calloc<Uint8>(12);
+    try {
+      return _getSystemPowerStatus(data) != 0 && data[0] == 1 && data[3] == 0;
+    } finally {
+      calloc.free(data);
+    }
+  }
+  if (Platform.isLinux) {
+    final supplies = Directory('/sys/class/power_supply');
+    return await supplies.exists() &&
+        !await linuxBattery(supplies, strict: true);
+  }
+  return await const MethodChannel(
+        'xveil/power',
+      ).invokeMethod<bool>('externalPower') ==
+      true;
 }

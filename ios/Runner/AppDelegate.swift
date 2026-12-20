@@ -206,6 +206,16 @@ final class ScreenPrivacyGuard {
       xVeilLog("xVeil: media permissions registrar unavailable")
       return
     }
+    let power = FlutterMethodChannel(name: "xveil/power", binaryMessenger: registrar.messenger())
+    power.setMethodCallHandler { call, result in
+      guard call.method == "externalPower" else { result(FlutterMethodNotImplemented); return }
+      let device = UIDevice.current
+      let previous = device.isBatteryMonitoringEnabled
+      device.isBatteryMonitoringEnabled = true
+      defer { device.isBatteryMonitoringEnabled = previous }
+      let state = device.batteryState
+      result((state == .charging || state == .full) && !ProcessInfo.processInfo.isLowPowerModeEnabled)
+    }
     let channel = FlutterMethodChannel(
       name: "xveil/media_permissions",
       binaryMessenger: registrar.messenger())

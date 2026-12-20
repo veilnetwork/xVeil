@@ -204,6 +204,16 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xveil/power")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "externalPower") {
+                    result.notImplemented()
+                } else {
+                    val battery = getSystemService(android.os.BatteryManager::class.java)
+                    val power = getSystemService(android.os.PowerManager::class.java)
+                    result.success(battery?.isCharging == true && power?.isPowerSaveMode == false)
+                }
+            }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "xveil/boot_clock",

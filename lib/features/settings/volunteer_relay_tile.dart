@@ -1,0 +1,190 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/clipboard_secret.dart';
+import '../../data/transport/bootstrap_invite.dart';
+import '../../l10n/app_localizations.dart';
+import '../../state/volunteer_session.dart';
+
+class VolunteerRelayTile extends ConsumerWidget {
+  const VolunteerRelayTile({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final session = ref.watch(volunteerSessionProvider);
+    if (session == null) return const SizedBox.shrink();
+    return _Controls(key: ObjectKey(session), session: session);
+  }
+}
+
+class _Controls extends StatefulWidget {
+  const _Controls({required super.key, required this.session});
+  final VolunteerSession session;
+  @override
+  State<_Controls> createState() => _ControlsState();
+}
+
+class _ControlsState extends State<_Controls> {
+  List<InternetAddress>? addresses;
+  InternetAddress? selected;
+  BootstrapInvite? peer;
+  bool busy = false;
+  String? feedback;
+
+  Future<void> refresh() async {
+    List<InternetAddress> list;
+    try {
+      list = await volunteerAddresses();
+    } catch (_) {
+      list = [];
+    }
+    if (mounted) {
+      setState(() {
+        addresses = list;
+        selected = list.firstOrNull;
+      });
+    }
+  }
+
+  Future<void> join() async {
+    final target = peer;
+    if (busy || target == null) return;
+    setState(() => busy = true);
+    final l = AppL10n.of(context);
+    try {
+      await widget.session.join(target);
+      feedback = l.volRegistered;
+    } catch (_) {
+      feedback = l.volFailed;
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    final session = widget.session;
+    return ListenableBuilder(
+      listenable: session,
+      builder: (context, _) {
+        final status = switch (session.phase) {
+          VolunteerPhase.idle => l.volIdle,
+          VolunteerPhase.preparing => l.volPreparing,
+          VolunteerPhase.running => l.volRunning,
+          VolunteerPhase.returning => l.volReturning,
+          VolunteerPhase.stopping => l.volStopping,
+          VolunteerPhase.power => l.volPower,
+          VolunteerPhase.restored => l.volRestored,
+          VolunteerPhase.expired => l.volExpired,
+          VolunteerPhase.failed => l.volFailed,
+          VolunteerPhase.stopFailed => l.volStopFailed,
+        };
+        return ExpansionTile(
+          leading: const Icon(Icons.hub_outlined),
+          title: Text(l.volTitle),
+          subtitle: Text(status),
+          onExpansionChanged: (open) {
+            if (open) {
+              unawaited(refresh());
+            } else {
+              setState(() {
+                peer = null;
+                feedback = null;
+                addresses = null;
+                selected = null;
+              });
+            }
+          },
+          childrenPadding: const EdgeInsets.all(16),
+          children: [
+            if (session.active)
+              OutlinedButton(
+                onPressed: () => session.stop(),
+                child: Text(l.volStop),
+              ),
+            if (session.invite case final invite?) ...[
+              SelectableText(invite.transport!),
+              Text(l.volShare),
+              FilledButton(
+                onPressed: () async {
+                  if (session.invite != invite) return;
+                  final messenger = ScaffoldMessenger.of(context);
+                  try {
+                    await Clipboard.setData(
+                      ClipboardData(text: invite.toUri()),
+                    );
+                    unawaited(clearClipboardLater());
+                    if (mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(content: Text(l.inviteCopied)),
+                      );
+                    }
+                  } catch (_) {
+                    if (mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(content: Text(l.volFailed)),
+                      );
+                    }
+                  }
+                },
+                child: Text(l.actionCopy),
+              ),
+            ],
+            if (session.canStart) ...[
+              Text(l.volHost),
+              if (addresses?.isEmpty == true) Text(l.volNoAddress),
+              if (selected != null)
+                DropdownButton<InternetAddress>(
+                  isExpanded: true,
+                  value: selected,
+                  items: [
+                    for (final ip in addresses!)
+                      DropdownMenuItem(value: ip, child: Text(ip.address)),
+                  ],
+                  onChanged: (ip) => setState(() => selected = ip),
+                ),
+              FilledButton(
+                onPressed: selected == null
+                    ? null
+                    : () => session.start(selected!),
+                child: Text(l.volStart),
+              ),
+            ],
+            const Divider(),
+            Text(l.volTrust),
+            TextField(
+              enabled: !busy,
+              autocorrect: false,
+              enableSuggestions: false,
+              inputFormatters: [
+                LengthLimitingTextInputFormatter(
+                  BootstrapInvite.maxUriChars + 1,
+                ),
+              ],
+              decoration: InputDecoration(labelText: l.volLink),
+              onChanged: (value) => setState(() {
+                peer = parseVolunteer(value);
+                feedback = value.trim().isNotEmpty && peer == null
+                    ? l.volInvalid
+                    : null;
+              }),
+            ),
+            if (peer case final target?) ...[
+              SelectableText('${target.transport}\n${target.nodeId.hex}'),
+              OutlinedButton(
+                onPressed: busy ? null : join,
+                child: Text(l.volJoin),
+              ),
+            ],
+            if (feedback != null) Text(feedback!),
+          ],
+        );
+      },
+    );
+  }
+}

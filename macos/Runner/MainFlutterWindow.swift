@@ -42,11 +42,22 @@ class MainFlutterWindow: NSWindow {
       name: "xveil/power",
       binaryMessenger: flutterViewController.engine.binaryMessenger)
     power.setMethodCallHandler { call, result in
-      guard call.method == "onBattery" else { result(FlutterMethodNotImplemented); return }
+      guard call.method == "onBattery" || call.method == "externalPower" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
       guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
             let source = IOPSGetProvidingPowerSourceType(info)?.takeUnretainedValue()
       else { result(false); return }
-      result(source as String == kIOPSBatteryPowerValue)
+      if call.method == "externalPower" {
+        if #available(macOS 12.0, *), ProcessInfo.processInfo.isLowPowerModeEnabled {
+          result(false)
+          return
+        }
+        result(source as String == kIOPSACPowerValue)
+      } else {
+        result(source as String == kIOPSBatteryPowerValue)
+      }
     }
 
     // Calls (Phase 3): the canonical macOS way to trigger the microphone/camera

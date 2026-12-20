@@ -1,0 +1,316 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../data/veil_stack.dart';
+import '../data/node/veil_library.dart';
+import '../data/node/volunteer_relay.dart';
+import '../data/transport/bootstrap_invite.dart';
+import '../data/transport/veil_flutter_transport.dart';
+import 'battery_power.dart';
+import 'messaging.dart';
+import 'providers.dart';
+
+enum VolunteerPhase {
+  idle,
+  preparing,
+  running,
+  returning,
+  stopping,
+  power,
+  restored,
+  expired,
+  failed,
+  stopFailed,
+}
+
+typedef RelayBoot =
+    Future<RelayLease> Function(
+      InternetAddress address,
+      bool Function() permitted,
+    );
+
+/// No persistent opt-in. Each run belongs to one open profile and one address.
+class VolunteerSession extends ChangeNotifier {
+  VolunteerSession({
+    required this.power,
+    required this.regular,
+    required this.boot,
+    required this._join,
+    required this.delay,
+    Duration Function()? elapsed,
+  }) : _now = elapsed ?? _clock();
+
+  static Duration Function() _clock() {
+    final watch = Stopwatch()..start();
+    return () => watch.elapsed;
+  }
+
+  final Duration Function() _now;
+  final Future<bool> Function() power;
+  final Future<bool> Function() regular;
+  final Future<void> Function(BootstrapInvite) _join;
+  Future<void> join(BootstrapInvite peer) async {
+    if (_disposed || parseVolunteer(peer.toUri()) == null) {
+      throw StateError('Volunteer route unavailable');
+    }
+    await _join(peer);
+  }
+
+  final RelayBoot boot;
+  final Duration delay;
+  VolunteerPhase _phase = VolunteerPhase.idle;
+  VolunteerPhase get phase => _phase;
+  RelayLease? _lease;
+  Timer? _timer;
+  bool _disposed = false;
+  bool _checking = false;
+  int _epoch = 0;
+  Duration? _poweredAt;
+  Duration? _returnedAt;
+  bool get active => switch (_phase) {
+    VolunteerPhase.preparing ||
+    VolunteerPhase.running ||
+    VolunteerPhase.returning => true,
+    _ => false,
+  };
+  bool get canStart =>
+      !_disposed &&
+      !active &&
+      _phase != VolunteerPhase.stopping &&
+      _phase != VolunteerPhase.stopFailed;
+  BootstrapInvite? get invite =>
+      _phase == VolunteerPhase.running && _lease?.stopping == false
+      ? _lease!.invite
+      : null;
+  void _update(VolunteerPhase next) {
+    if (_disposed || next == _phase) return;
+    _phase = next;
+    notifyListeners();
+  }
+
+  bool _current(int epoch) => !_disposed && epoch == _epoch && active;
+  bool _permitted(int epoch) =>
+      _current(epoch) &&
+      _poweredAt != null &&
+      _now() - _poweredAt! < const Duration(seconds: 15);
+
+  Future<void> start(InternetAddress address) async {
+    if (!canStart) return;
+    final epoch = ++_epoch;
+    _poweredAt = null;
+    _returnedAt = null;
+    _update(VolunteerPhase.preparing);
+    await _check(epoch);
+    if (!_permitted(epoch)) {
+      if (_current(epoch)) await stop(VolunteerPhase.power);
+      return;
+    }
+    _timer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => unawaited(_check(epoch)),
+    );
+    try {
+      // Spread starts when several devices notice the same outage.
+      await Future<void>.delayed(delay);
+      if (!_permitted(epoch)) {
+        if (_current(epoch)) await stop(VolunteerPhase.power);
+        return;
+      }
+      final lease = await boot(address, () => _permitted(epoch));
+      if (!_permitted(epoch)) {
+        if (_current(epoch)) await stop(VolunteerPhase.power);
+        await lease.stop();
+        return;
+      }
+      _lease = lease;
+      _update(VolunteerPhase.running);
+    } catch (_) {
+      if (_current(epoch)) await stop(VolunteerPhase.failed);
+    }
+  }
+
+  Future<void> _check(int epoch) async {
+    if (!_current(epoch) || _checking) return;
+    _checking = true;
+    try {
+      if (_lease?.stopping == true) {
+        await stop(VolunteerPhase.expired);
+        return;
+      }
+      bool plugged;
+      try {
+        plugged = await power().timeout(const Duration(seconds: 2));
+      } catch (_) {
+        plugged = false;
+      }
+      if (!_current(epoch)) return;
+      if (!plugged) {
+        await stop(VolunteerPhase.power);
+        return;
+      }
+      // Time asleep cannot count towards a stable return.
+      if (_poweredAt != null && !_permitted(epoch)) {
+        await stop(VolunteerPhase.power);
+        return;
+      }
+      _poweredAt = _now();
+      bool online;
+      try {
+        online = await regular().timeout(const Duration(seconds: 2));
+      } catch (_) {
+        if (!_current(epoch)) return;
+        if (_lease == null) {
+          await stop(VolunteerPhase.failed);
+          return;
+        }
+        online = false;
+      }
+      if (!_current(epoch)) return;
+      if (!online) {
+        _returnedAt = null;
+        if (_lease != null) _update(VolunteerPhase.running);
+        return;
+      }
+      _returnedAt ??= _now();
+      if (_lease == null ||
+          _now() - _returnedAt! >= const Duration(seconds: 30)) {
+        await stop(VolunteerPhase.restored);
+      } else {
+        _update(VolunteerPhase.returning);
+      }
+    } finally {
+      if (epoch == _epoch) _checking = false;
+    }
+  }
+
+  Future<void> stop([VolunteerPhase reason = VolunteerPhase.idle]) async {
+    if (!active) return;
+    ++_epoch;
+    _timer?.cancel();
+    _checking = false;
+    final lease = _lease;
+    _lease = null;
+    _update(VolunteerPhase.stopping);
+    try {
+      await lease?.stop();
+      _update(reason);
+    } catch (_) {
+      _update(VolunteerPhase.stopFailed);
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    unawaited(stop());
+    super.dispose();
+  }
+}
+
+final volunteerSessionProvider = Provider<VolunteerSession?>((ref) {
+  if (kIsWeb) return null;
+  if (ref.watch(activeIdentityProvider) == null) return null;
+  final stack = ref.watch(realStackProvider);
+  if (stack == null ||
+      stack.transport is! VeilFlutterTransport ||
+      ref.watch(messagingServiceProvider).isAnonymousIdentity) {
+    return null;
+  }
+  try {
+    return _session(ref, stack);
+  } catch (_) {
+    return null;
+  }
+});
+
+VolunteerSession? _session(Ref ref, RealVeilStack stack) {
+  final lib = verifiedVeilLibrary();
+  if (!lib.providesSymbol('veil_node_start_volunteer') ||
+      !lib.providesSymbol('veil_config_init_volunteer')) {
+    return null;
+  }
+  final session = VolunteerSession(
+    power: hasVolunteerPower,
+    regular: stack.regularRelayOnline,
+    join: stack.joinVolunteer,
+    delay: Duration(seconds: 1 + Random.secure().nextInt(5)),
+    boot: (address, permitted) async {
+      final reservation = await ServerSocket.bind(address, 0);
+      final port = reservation.port;
+      await reservation.close();
+      return VolunteerRelay.start(
+        parent: Directory.systemTemp,
+        address: address,
+        port: port,
+        seconds: 900,
+        permitted: permitted,
+        lib: lib,
+      );
+    },
+  );
+  ref.onDispose(session.dispose);
+  return session;
+}
+
+bool _usable(InternetAddress ip) {
+  final bytes = ip.rawAddress;
+  if (ip.isLoopback ||
+      ip.isLinkLocal ||
+      ip.isMulticast ||
+      ip.address.contains('%')) {
+    return false;
+  }
+  if (bytes.length == 4) return bytes.first > 0 && bytes.first < 224;
+  return bytes.take(12).any((b) => b != 0) &&
+      !(bytes.take(10).every((b) => b == 0) &&
+          bytes[10] == 255 &&
+          bytes[11] == 255);
+}
+
+Future<List<InternetAddress>> volunteerAddresses() async {
+  final interfaces = await NetworkInterface.list();
+  final addresses = {
+    for (final interface in interfaces)
+      for (final ip in interface.addresses)
+        if (_usable(ip)) ip.address: ip,
+  }.values.toList();
+  int rank(InternetAddress ip) => ip.rawAddress.length == 4
+      ? 1
+      : ip.rawAddress.first == 2
+      ? 0
+      : 2;
+  addresses.sort((a, b) => rank(a).compareTo(rank(b)));
+  return addresses;
+}
+
+BootstrapInvite? parseVolunteer(String text) {
+  try {
+    final peer = BootstrapInvite.parse(text);
+    if (peer.toUri() != text.trim() ||
+        peer.algo != 'ed25519' ||
+        peer.publicKey.length != 32 ||
+        peer.nonce.length != 4 ||
+        peer.transport == null) {
+      return null;
+    }
+    final uri = Uri.parse(peer.transport!);
+    final ip = InternetAddress.tryParse(uri.host);
+    if (ip == null ||
+        !_usable(ip) ||
+        uri.port < 1 ||
+        uri.port > 65535 ||
+        Uri(scheme: 'tcp', host: ip.address, port: uri.port).toString() !=
+            peer.transport) {
+      return null;
+    }
+    return peer;
+  } on FormatException {
+    return null;
+  } on ArgumentError {
+    return null;
+  }
+}
