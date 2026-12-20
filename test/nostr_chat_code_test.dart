@@ -2,12 +2,51 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/state/nostr_chat.dart';
 
 void main() {
   final a = NodeId(Uint8List(32)..first = 1);
   final b = NodeId(Uint8List(32)..first = 2);
   final c = NodeId(Uint8List(32)..first = 3);
+
+  test('only opt-in bypasses a relay, never a direct contact', () {
+    PeerInfo peer(
+      NodeId id,
+      bool? relay, {
+      PeerState state = PeerState.active,
+    }) => PeerInfo(
+      nodeId: id,
+      state: state,
+      direction: PeerDirection.inbound,
+      transport: '',
+      relayCapable: relay,
+    );
+    for (final relay in [true, false, null]) {
+      final island = peer(c, relay);
+      expect(
+        nostrChatPermitted(b, [island], alongsideRelays: false),
+        relay == false,
+      );
+      expect(nostrChatPermitted(b, [island], alongsideRelays: true), isTrue);
+      for (final enabled in [true, false]) {
+        expect(
+          nostrChatPermitted(b, [
+            island,
+            peer(b, relay),
+          ], alongsideRelays: enabled),
+          isFalse,
+        );
+        expect(
+          nostrChatPermitted(b, [
+            peer(b, relay, state: PeerState.closed),
+          ], alongsideRelays: enabled),
+          isTrue,
+        );
+        expect(nostrChatPermitted(b, [], alongsideRelays: enabled), isTrue);
+      }
+    }
+  });
 
   test('both contacts agree on two independent directional labels', () {
     final code = NostrChatCode.create(a, b);

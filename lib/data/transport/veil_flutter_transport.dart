@@ -2052,13 +2052,32 @@ class VeilFlutterTransport
     }
     if (_peerReads.length >= 2) return _peerReads.last;
     late final Future<List<PeerInfo>> read;
-    read = _readPeers().whenComplete(() => _peerReads.remove(read));
+    read = _readPeers(_client).whenComplete(() => _peerReads.remove(read));
     _peerReads.add(read);
     return read;
   }
 
-  Future<List<PeerInfo>> _readPeers() async {
-    final raw = await _client.peers();
+  Future<bool> mailboxPeerAdmitted(NodeId peer) async =>
+      !_disposing && (await _mailboxClient.peerPnetStatus(peer.bytes)).admitted;
+
+  Future<List<PeerInfo>>? _mailboxPeerRead;
+
+  /// Chat sends can block on repeated route discovery during a partition.
+  /// Share one in-flight check on the mailbox connection, with no cached
+  /// decision once it completes.
+  Future<List<PeerInfo>> mailboxPeers() {
+    if (_disposing) return Future.error(StateError('transport disposed'));
+    final failure = _ipcFailures[LocalIpcLane.mailbox];
+    if (failure != null) {
+      return Future.error(LocalIpcClosed(LocalIpcLane.mailbox, failure));
+    }
+    return _mailboxPeerRead ??= _readPeers(_mailboxClient).whenComplete(() {
+      _mailboxPeerRead = null;
+    });
+  }
+
+  Future<List<PeerInfo>> _readPeers(VeilClient client) async {
+    final raw = await client.peers();
     return raw.map((p) => PeerInfo(
       nodeId: NodeId(p.nodeId), state: _mapState(p.state),
       direction: _mapDir(p.direction), transport: p.transport,

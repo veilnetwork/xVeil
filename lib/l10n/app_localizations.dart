@@ -7466,10 +7466,22 @@ abstract class AppL10n {
   /// **'While Veil is available, create a code and share it with your contact in a secure chat. Save the same code and at least one common relay on both devices. Valid contact certificates are required.'**
   String get nostrChatHelp;
 
+  /// No description provided for @nostrChatAlongside.
+  ///
+  /// In en, this message translates to:
+  /// **'Use Nostr even when Veil relays are available'**
+  String get nostrChatAlongside;
+
+  /// No description provided for @nostrChatAlongsideHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable on both sides if Veil relays are reachable but messages do not arrive. Until you have a direct connection to your contact, xVeil will also send and receive messages via Nostr.'**
+  String get nostrChatAlongsideHelp;
+
   /// No description provided for @nostrChatPrivacy.
   ///
   /// In en, this message translates to:
-  /// **'When Veil is unavailable, the selected relays see your IP address, timing, size and chat label. They may retain encrypted data. The code includes both participants’ IDs.'**
+  /// **'When using Nostr, the selected relays see your IP address, timing, size and chat label. They may retain encrypted data. The code includes both participants’ IDs.'**
   String get nostrChatPrivacy;
 
   /// No description provided for @nostrChatCode.

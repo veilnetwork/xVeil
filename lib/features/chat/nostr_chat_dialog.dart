@@ -45,6 +45,7 @@ class _DialogState extends State<_Dialog> {
   late final existing = widget.chats.settings(widget.peer);
   late final code = TextEditingController(text: existing?.code);
   late final urls = TextEditingController(text: existing?.urls);
+  late bool alongsideRelays = existing?.alongsideRelays ?? false;
   bool saving = false;
   String? notice;
 
@@ -60,7 +61,13 @@ class _DialogState extends State<_Dialog> {
     setState(() => saving = true);
     final result = await widget.chats.save(
       widget.peer,
-      remove ? null : (code: code.text.trim(), urls: urls.text.trim()),
+      remove
+          ? null
+          : (
+              code: code.text.trim(),
+              urls: urls.text.trim(),
+              alongsideRelays: alongsideRelays,
+            ),
     );
     if (!mounted) return;
     if (result || !widget.current()) {
@@ -146,6 +153,15 @@ class _DialogState extends State<_Dialog> {
             autocorrect: false,
             enableSuggestions: false,
             decoration: InputDecoration(hintText: l.nostrChatRelays),
+          ),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: alongsideRelays,
+            title: Text(l.nostrChatAlongside),
+            subtitle: Text(l.nostrChatAlongsideHelp),
+            onChanged: saving
+                ? null
+                : (value) => setState(() => alongsideRelays = value == true),
           ),
           if (notice != null) Text(notice!),
         ],

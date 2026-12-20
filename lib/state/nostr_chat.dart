@@ -51,7 +51,19 @@ class NostrChatCode {
   }
 }
 
-typedef NostrChatSettings = ({String code, String urls});
+typedef NostrChatSettings = ({String code, String urls, bool alongsideRelays});
+
+/// An active relay can be on the wrong side of a network partition.
+/// Keep the original privacy boundary unless this contact opted in.
+bool nostrChatPermitted(
+  NodeId peer,
+  Iterable<PeerInfo> peers, {
+  required bool alongsideRelays,
+}) => !peers.any(
+  (p) =>
+      p.isActive &&
+      (p.nodeId == peer || (!alongsideRelays && p.relayCapable != false)),
+);
 
 class NostrChats {
   NostrChats(
@@ -103,16 +115,18 @@ class NostrChats {
         }
         final List<PeerInfo> peers;
         try {
-          peers = await _transport.peers().timeout(const Duration(seconds: 2));
+          peers = await _transport.mailboxPeers().timeout(
+            const Duration(seconds: 2),
+          );
         } on Exception {
           // A busy node is not evidence that the fallback is allowed.
           return false;
         }
         return !_closed &&
-            !peers.any(
-              (p) =>
-                  p.state == PeerState.active &&
-                  (p.nodeId == peer || p.relayCapable != false),
+            nostrChatPermitted(
+              peer,
+              peers,
+              alongsideRelays: config.alongsideRelays,
             );
       },
     );
@@ -144,9 +158,11 @@ class NostrChats {
     // Seal locally only. No probe frame goes to the contact or a relay.
     final now = DateTime.now();
     if (_refreshAfter[peer.hex]?.isAfter(now) != true) {
-      final status = await _transport.peerPnetStatus(peer.bytes);
+      final admitted = await _transport
+          .mailboxPeerAdmitted(peer)
+          .timeout(const Duration(seconds: 2));
       if (!active()) return;
-      if (status.admitted) {
+      if (admitted) {
         _refreshAfter[peer.hex] = now.add(const Duration(minutes: 2));
         try {
           await route.crypto.seal(
@@ -177,9 +193,11 @@ class NostrChats {
         final map = jsonDecode(raw) as Map<String, dynamic>;
         for (final entry in map.entries) {
           final peer = NodeId.fromHex(entry.key);
+          final fields = entry.value as List;
           final record = (
-            code: entry.value[0] as String,
-            urls: entry.value[1] as String,
+            code: fields[0] as String,
+            urls: fields[1] as String,
+            alongsideRelays: fields.length == 3 && fields[2] == true,
           );
           _routes[peer.hex] = _route(peer, record);
           _settings[peer.hex] = record;
@@ -210,7 +228,12 @@ class NostrChats {
       final next = {..._settings}..remove(peer.hex);
       if (config != null) next[peer.hex] = config;
       final raw = jsonEncode({
-        for (final e in next.entries) e.key: [e.value.code, e.value.urls],
+        for (final e in next.entries)
+          e.key: [
+            e.value.code,
+            e.value.urls,
+            if (e.value.alongsideRelays) true,
+          ],
       });
       if (utf8.encode(raw).length > 2048) return false;
       await _store.putSetting(_key, raw);

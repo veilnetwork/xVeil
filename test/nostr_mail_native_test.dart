@@ -13,9 +13,13 @@ import 'package:xveil/state/nostr_chat.dart';
 
 import 'support/isolated_chat.dart';
 
-Future<void> until(String stage, Future<bool> Function() check) async {
+Future<void> until(
+  String stage,
+  Future<bool> Function() check, {
+  Duration timeout = const Duration(seconds: 30),
+}) async {
   final watch = Stopwatch()..start();
-  while (watch.elapsed < const Duration(seconds: 30)) {
+  while (watch.elapsed < timeout) {
     if (await check()) return;
     await Future<void>.delayed(const Duration(milliseconds: 150));
   }
@@ -49,7 +53,7 @@ void main() {
         markTestSkipped('Veil library lacks Nostr mail support');
         return;
       }
-      final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
+      final stand = IsolatedChatStand(lib, ['201::1', '201::2', '201::3']);
       var a = await stand.start(0);
       var b = await stand.start(1);
       final alice = a.invite.nodeId;
@@ -135,10 +139,15 @@ void main() {
       var reject = true;
       var rejected = 0;
       var historyRequests = 0;
+      String? withheldLabel;
       server.listen((request) async {
         final ws = await WebSocketTransformer.upgrade(request);
         await for (final frame in ws) {
           final msg = jsonDecode(frame as String) as List;
+          if (msg.first == 'REQ' && msg[2]['#d'][0] == withheldLabel) {
+            ws.add(jsonEncode(['EOSE', msg[1]]));
+            continue;
+          }
           if (msg.first == 'REQ' && msg[2]['until'] != null) historyRequests++;
           // Except during the simulated outage, forward frames through
           // this test-only TLS terminator to an unmodified local relay.
@@ -217,7 +226,12 @@ void main() {
       final labels = NostrChatCode.parse(code, alice, bob);
       final ab = labels.outgoing;
       final ba = labels.incoming;
-      final settings = (code: code, urls: 'wss://127.0.0.1:${server.port}');
+      final settings = (
+        code: code,
+        urls: 'wss://127.0.0.1:${server.port}',
+        alongsideRelays: false,
+      );
+      final parallel = (code: code, urls: settings.urls, alongsideRelays: true);
       final first = NostrChats(
         alice,
         left.store,
@@ -227,7 +241,7 @@ void main() {
         a.handle,
       );
       addTearDown(first.close);
-      expect(await first.save(bob, settings), isTrue);
+      expect(await first.save(bob, parallel), isTrue);
       final other = NostrChats(
         bob,
         right.store,
@@ -343,7 +357,7 @@ void main() {
       );
       addTearDown(sender.close);
       expect(await sender.ready, isTrue);
-      expect(sender.settings(bob), settings);
+      expect(sender.settings(bob), parallel);
       expect(sender.hasCheckpoint(bob), isTrue);
       final outbound = left.service.nostrRouteFor!(bob)!;
       expect(
@@ -381,9 +395,17 @@ void main() {
       addTearDown(receiver.close);
       expect(await receiver.ready, isTrue);
       expect(receiver.settings(alice), settings);
-      final inbound = right.service.nostrRouteFor!(alice)!;
+      var inbound = right.service.nostrRouteFor!(alice)!;
+      // Match the production poller. Do not block a subscription on the
+      // independent attempt to send a receipt through the partition.
+      Future<void> pollBob() => inbound.drain(
+        (msg) => right.service.deliverInbound(msg, waitForReceipts: false),
+      );
+      Future<void> pollAlice() => outbound.drain(
+        (msg) => left.service.deliverInbound(msg, waitForReceipts: false),
+      );
       await until('receiver did not open the Nostr message', () async {
-        await inbound.drain(right.service.deliverInbound);
+        await pollBob();
         return (await right.store.loadMessages(alice.hex)).isNotEmpty;
       });
       expect((await right.store.loadMessages(alice.hex)).single.body, body);
@@ -395,14 +417,14 @@ void main() {
         (await left.store.loadMessages(bob.hex)).single.status,
         isNot(MessageStatus.delivered),
       );
-      await outbound.drain(left.service.deliverInbound);
+      await pollAlice();
       await until(
         'receipt did not settle the outbox',
         () async =>
             (await left.store.loadMessageById(bob.hex, sent.id))?.status ==
             MessageStatus.delivered,
       );
-      await inbound.drain(right.service.deliverInbound);
+      await pollBob();
       expect((await right.store.loadMessages(alice.hex)).single.id, sent.id);
       expect(await direct(), isFalse);
 
@@ -412,12 +434,12 @@ void main() {
         alice.hex,
       )).singleWhere((m) => m.body == reply);
       await until('reply missing', () async {
-        await outbound.drain(left.service.deliverInbound);
+        await pollAlice();
         return (await left.store.loadMessageById(bob.hex, response.id))?.body ==
             reply;
       });
       await until('reply receipt missing', () async {
-        await inbound.drain(right.service.deliverInbound);
+        await pollBob();
         return (await right.store.loadMessageById(
               alice.hex,
               response.id,
@@ -426,18 +448,76 @@ void main() {
       });
       expect(await direct(), isFalse);
 
+      // Bob can see a relay, but Alice is in a separate partition.
+      // Keep the original offline-only policy until Bob opts in.
+      final island = await stand.start(2, regularRelay: true);
+      await b.client.joinP2PEndpoint(
+        BootstrapInvite(
+          publicKey: island.invite.publicKey,
+          nonce: island.invite.nonce,
+          transport: 'tcp://[::1]:${island.port}',
+        ).toUri(),
+      );
+      Future<bool> partitioned() async =>
+          !(await a.client.mailboxPeers()).any((p) => p.isActive) &&
+          (await b.client.mailboxPeers()).any(
+            (p) =>
+                p.isActive &&
+                p.relayCapable == true &&
+                p.nodeId == island.invite.nodeId,
+          );
+      await until('isolated relay missing', partitioned);
+      expect(await inbound.allowed(), isFalse);
+      const split = 'Across a partition with one visible Veil relay';
+      final beforeSplit = stored.length;
+      await left.service.sendText(bob, split);
+      await until(
+        'missing Nostr deposit in partition',
+        () async =>
+            stored.skip(beforeSplit).any((e) => events.verify(ab, e) != null),
+      );
+      final splitMessage = (await left.store.loadMessages(
+        bob.hex,
+      )).singleWhere((m) => m.body == split);
+      await pollBob();
+      expect(
+        await right.store.loadMessageById(alice.hex, splitMessage.id),
+        isNull,
+      );
+      expect(await receiver.save(alice, parallel), isTrue);
+      inbound = right.service.nostrRouteFor!(alice)!;
+      expect(await inbound.allowed(), isTrue);
+      // Rely on the real startup and periodic subscriptions for this
+      // exchange, including the sender's 30-second background poll.
+      await until('partitioned delivery failed', () async {
+        return (await right.store.loadMessageById(
+              alice.hex,
+              splitMessage.id,
+            ))?.body ==
+            split;
+      });
+      await until('partitioned receipt failed', () async {
+        return (await left.store.loadMessageById(
+              bob.hex,
+              splitMessage.id,
+            ))?.status ==
+            MessageStatus.delivered;
+      }, timeout: const Duration(seconds: 65));
+      expect(await partitioned(), isTrue);
+
       // The last Nostr message reaches the recipient. Withhold the
       // receipt subscription while Veil reconnects and settles the retry.
+      withheldLabel = ba.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
       const second = 'Pending during recovery';
 
       await left.service.sendText(bob, second);
       await until('last message not delivered', () async {
-        await inbound.drain(right.service.deliverInbound);
+        await pollBob();
         return (await right.store.loadMessages(
           alice.hex,
         )).any((m) => m.body == second);
       });
-      await inbound.drain(right.service.deliverInbound);
+      await pollBob();
       final pending = (await left.store.loadMessages(
         bob.hex,
       )).singleWhere((m) => m.body == second);
@@ -446,7 +526,7 @@ void main() {
         (await right.store.loadMessageById(alice.hex, pending.id))?.body,
         second,
       );
-      expect(await direct(), isFalse);
+      expect(await partitioned(), isTrue);
       await a.client.joinP2PEndpoint(
         BootstrapInvite(
           publicKey: b.invite.publicKey,
@@ -456,6 +536,10 @@ void main() {
         ).toUri(),
       );
       await until('no recovery', direct);
+      await until(
+        'direct sessions did not suspend Nostr',
+        () async => !await outbound.allowed() && !await inbound.allowed(),
+      );
       left.service.onDirectSessionUp(bob);
       await left.service.reconcileOnConnect();
       await until(
@@ -471,7 +555,7 @@ void main() {
       for (final (store, peer) in [(left.store, bob), (right.store, alice)]) {
         expect(
           (await store.loadMessages(peer.hex)).map((m) => m.id),
-          unorderedEquals([sent.id, response.id, pending.id]),
+          unorderedEquals([sent.id, response.id, splitMessage.id, pending.id]),
         );
       }
     },
