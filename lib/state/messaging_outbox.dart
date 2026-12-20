@@ -6,6 +6,7 @@ typedef _OutboxRedrive = ({
   bool callSignal,
   bool contactIdentity,
   Object consentEpoch,
+  String? restoreRequestId,
 });
 
 typedef _OutboxLiveLane = ({String peerHex, bool call});
@@ -1435,6 +1436,9 @@ class _MessagingOutbox {
         _pendingByPeer[frame.peerHex] =
             (_pendingByPeer[frame.peerHex] ?? 0) + 1;
       }
+      _checkedRequestRoutes.removeWhere(
+        (peer, _) => !_pendingByPeer.containsKey(peer),
+      );
       _pendingSeeded = true;
       final oldest = <String, int>{};
       for (final frame in pending) {
@@ -1712,8 +1716,19 @@ class _MessagingOutbox {
       // Reserve only this pass's slot here. The persisted probe cadence and
       // retry ladder advance when the actual attempt starts, not while it is
       // waiting behind another peer. A cancelled candidate spends neither.
+      String? restoreRequestId;
       if (!isCallSignal) {
-        if (!_canTakeSilentProbe(frame.peerHex, now)) continue;
+        if (!_canTakeSilentProbe(frame.peerHex, now)) {
+          if (_owner._anonymous ||
+              _owner.restorePendingRequest == null ||
+              contact?.outgoingRequestId == null ||
+              _checkedRequestRoutes[frame.peerHex] ==
+                  contact!.outgoingRequestId) {
+            continue;
+          }
+          restoreRequestId = _decodeContactRequest(frame)?.contactRequestId;
+          if (restoreRequestId != contact.outgoingRequestId) continue;
+        }
         final heard =
             _lastHeard[frame.peerHex]?.elapsed ??
             _quietSince[frame.peerHex]?.elapsed ??
@@ -1729,6 +1744,7 @@ class _MessagingOutbox {
         callSignal: isCallSignal,
         contactIdentity: contact?.status == ContactStatus.accepted,
         consentEpoch: consentEpoch,
+        restoreRequestId: restoreRequestId,
       ));
     }
     // Give each due recipient a slot before taking another from its backlog.
@@ -1739,7 +1755,12 @@ class _MessagingOutbox {
       for (final lane in redrive.entries)
         if (lane.key.call) lane,
       for (final lane in redrive.entries)
-        if (!lane.key.call) lane,
+        if (!lane.key.call && lane.value.first.restoreRequestId == null) lane,
+      // Give already due frames precedence. At most half the workers may
+      // wait on optional route checks, even with many pending invitations.
+      ...redrive.entries
+          .where((lane) => lane.value.first.restoreRequestId != null)
+          .take(2),
     ];
     var left = _maxLiveRedrivesPerPass;
     for (var index = 0; left > 0; index++) {
@@ -1816,10 +1837,14 @@ class _MessagingOutbox {
     final key = _key(entry.frame.peerHex, entry.frame.frameId);
     final backoff = _liveBackoff[key];
     if (backoff != null && now.isBefore(backoff.nextAt)) return true;
-    if (!entry.callSignal && !_takeSilentProbe(entry.frame.peerHex, now)) {
+    final restoreId = entry.restoreRequestId;
+    if (restoreId != null) {
+      if (_checkedRequestRoutes[entry.peer.hex] == restoreId) return true;
+      _checkedRequestRoutes[entry.peer.hex] = restoreId;
+    } else if (!entry.callSignal &&
+        !_takeSilentProbe(entry.frame.peerHex, now)) {
       return true;
     }
-    _recordLiveRedrive(entry.frame, now, callSignal: entry.callSignal);
     // A timed-out flush releases its snapshot while the transport can still
     // be preparing. Keep just this attempt's invalidation state until it ends.
     final attempt = _LiveOutboxAttempt(entry.frame.frameId);
@@ -1827,10 +1852,35 @@ class _MessagingOutbox {
     var completed = false;
     Future<void> send() async {
       try {
+        if (restoreId != null) {
+          final restore = _owner.restorePendingRequest;
+          if (restore == null) return;
+          var expired = false;
+          bool current() =>
+              !expired &&
+              !attempt.invalidated &&
+              consentCurrent() &&
+              identical(restore, _owner.restorePendingRequest);
+          final admitted = await restore(entry.peer, restoreId, current)
+              .timeout(
+                const Duration(seconds: 5),
+                onTimeout: () {
+                  expired = true;
+                  return false;
+                },
+              );
+          if (!admitted || !current()) return;
+        }
+        _recordLiveRedrive(
+          entry.frame,
+          restoreId == null ? now : _owner._retryNow(),
+          callSignal: entry.callSignal,
+        );
         await _redriveLive(
           entry.peer,
           entry.frame,
           contactIdentity: entry.contactIdentity,
+          warmDirectRoute: restoreId == null,
           admitTransport: () =>
               !attempt.invalidated && consentCurrent() &&
               !_transientExpired(entry.frame),
@@ -1886,6 +1936,7 @@ class _MessagingOutbox {
     NodeId peer,
     OutboxFrame frame, {
     required bool contactIdentity,
+    required bool warmDirectRoute,
     required bool Function() admitTransport,
   }) {
     final wire = frame.wire;
@@ -1922,6 +1973,7 @@ class _MessagingOutbox {
           peer,
           wire,
           background: _backgroundWire(wire),
+          warmDirectRoute: warmDirectRoute,
           admitTransport: admitTransport,
         );
     }
@@ -1936,6 +1988,10 @@ class _MessagingOutbox {
   /// When this process last probed each silent peer. Stored with
   /// [_quietSince], so the probe cadence survives a restart too.
   final Map<String, _SilenceMark> _lastContact = {};
+
+  // One extra direct check per pending request between ordinary probes.
+  // Never update last-seen or release unrelated frames on a TCP admission.
+  final _checkedRequestRoutes = <String, String>{};
 
   /// For a peer with no stored "last seen" at all: when a pass first had
   /// something for it. Timing a silence from there, and remembering it, is
@@ -2136,6 +2192,7 @@ class _MessagingOutbox {
     _silenceNoted.remove(peerHex);
     // The silence is over, so what was stored about it is too. Written only
     // when there was something, so an ordinary inbound frame costs no write.
+    _checkedRequestRoutes.remove(peerHex);
     final hadContact = _lastContact.remove(peerHex) != null;
     final hadQuiet = _quietSince.remove(peerHex) != null;
     if (hadContact || hadQuiet) _storeSilence(peerHex);
@@ -2194,6 +2251,7 @@ class _MessagingOutbox {
     // peer had said nothing when it was last asked. A probe from before the
     // peer was last heard belongs to an earlier silence and does not count.
     if (!_canTakeSilentProbe(peerHex, now)) return false;
+    _checkedRequestRoutes.remove(peerHex);
     _lastContact[peerHex] = (wall: _owner._now(), elapsed: now);
     _storeSilence(peerHex);
     final every = silentProbeInterval(now.difference(heard));
@@ -2731,6 +2789,7 @@ class _MessagingOutbox {
     _flushSnapshot?.cancel();
     _callRecoverySnapshot?.cancel();
     _activeLiveLanes.clear();
+    _checkedRequestRoutes.clear();
     _requestSends.clear();
     for (final timer in _fastCallRetryTimers.values) {
       timer.cancel();

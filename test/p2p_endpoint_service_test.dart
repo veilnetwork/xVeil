@@ -226,6 +226,42 @@ void main() {
     available: (_, _) async => true,
   );
 
+  test('silent recovery verifies request, permission and admission', () async {
+    final store = _RequestStore();
+    final cache = YggdrasilContacts(store);
+    final peer = _peer(1);
+    final uri = _inviteUri(1, host: '[201::2]');
+    final h = _Harness(ygg: await listener(), cache: cache);
+    addTearDown(h.svc.dispose);
+    store.contact = Contact(
+      nodeId: peer,
+      status: ContactStatus.pendingOutgoing,
+      outgoingRequestId: 'original',
+    );
+    await store.putSetting(yggdrasilSetting, '1');
+    await cache.rememberRequest(BootstrapInvite.parse(uri), 'original', h.now);
+    Future<bool> restore([String id = 'original']) =>
+        h.svc.restorePendingRequest(peer, id, () => true);
+    expect(await restore(), isFalse);
+    h.messagingAllows = true;
+    expect(await restore('obsolete'), isFalse);
+    h.allows = false;
+    expect(await restore(), isFalse);
+    expect(h.joined, isEmpty);
+    h.allows = true;
+    expect(await restore(), isFalse);
+    expect(h.joined, [uri]);
+    h.joinHandler = (_) async {
+      h.admitted = true;
+      await store.putSetting(yggdrasilSetting, '0');
+    };
+    expect(await restore(), isFalse);
+    await store.putSetting(yggdrasilSetting, '1');
+    expect(await restore(), isTrue);
+    expect(h.joined, [uri, uri]);
+    expect(h.messaging.sentEndpoints, isEmpty);
+  });
+
   test('an imported address is scoped to one pending request and opt-in', () async {
     final store = _RequestStore();
     final cache = YggdrasilContacts(store);

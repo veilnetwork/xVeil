@@ -3230,6 +3230,11 @@ class MessagingService {
 
   void Function(NodeId peer)? prepareDirectRoute;
 
+  /// Optional one-shot check of a saved invitation when ordinary live probes
+  /// are throttled. Registration alone must never report success.
+  Future<bool> Function(NodeId peer, String requestId, bool Function() current)?
+  restorePendingRequest;
+
   // ── Opt-in authorship attestation ─────────────────────────────────────────
 
   /// Author-side answer to incoming requests. Null means ask every time.

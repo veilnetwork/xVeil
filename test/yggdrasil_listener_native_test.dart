@@ -17,9 +17,13 @@ import 'support/isolated_chat.dart';
 void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
-  for (final restart in [false, true]) {
+  for (final (restart, silent) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
     test(
-      'first contact via a single Yggdrasil invitation without Veil relays (offline restart=$restart)',
+      'first contact via a single Yggdrasil invitation without Veil relays (offline restart=$restart, long silence=$silent)',
       () async {
         final elapsed = Stopwatch()..start();
         void mark(String stage) => stdout.writeln(
@@ -51,6 +55,7 @@ void main() {
           transport:
               'tcp://[::1]:${bridge ?? Uri.parse(endpoint.transport!).port}',
         ).toUri();
+        var checks = 0;
         if (restart) {
           final paths = (a.path, b.path);
           final listenPort = b.port;
@@ -66,6 +71,16 @@ void main() {
             (await left.store.getContact(bob))?.status,
             ContactStatus.pendingOutgoing,
           );
+          if (silent) {
+            // Model a five-hour outage with a failed probe one minute ago.
+            // A normal offline retry would wait another 29 minutes.
+            final now = DateTime.now();
+            await left.store.putSetting(
+              'peer_probe:${bob.hex}',
+              '${now.subtract(const Duration(hours: 5)).millisecondsSinceEpoch},'
+                  '${now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch}',
+            );
+          }
           await left.close();
           await a.stop();
           a = await stand.start(0);
@@ -136,6 +151,10 @@ void main() {
             mark('direct callback');
             left.service.onDirectSessionUp(peer);
           };
+          left.service.restorePendingRequest = (peer, requestId, current) {
+            checks++;
+            return endpoints.restorePendingRequest(peer, requestId, current);
+          };
           left.service.routeFor = endpoints.routeFor;
           left.service.prepareDirectRoute = (peer) {
             if (peer != alice) unawaited(endpoints.warmForMessaging(peer));
@@ -171,6 +190,7 @@ void main() {
               (await right.store.getContact(alice))?.status ==
               ContactStatus.pendingIncoming,
         );
+        expect(checks, silent ? 1 : 0);
         await right.service.acceptContact(alice);
         await waitFor(
           'acceptance and greeting receipt',

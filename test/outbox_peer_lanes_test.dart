@@ -143,6 +143,98 @@ void main() {
 
   void flush() => runs.add(service.debugFlushOutboxFrames());
 
+  test('silent invitations leave workers for a due recipient', () async {
+    var clock = DateTime.now();
+    service = MessagingService(transport, storage, now: () => clock);
+    final quiet = clock.subtract(const Duration(hours: 5));
+    final last = clock.subtract(const Duration(minutes: 1));
+    for (var n = 2; n < 7; n++) {
+      final peer = _id(n);
+      await storage.putSetting(
+        'peer_probe:${peer.hex}',
+        '${quiet.millisecondsSinceEpoch},${last.millisecondsSinceEpoch}',
+      );
+      await service.submitContactRequest(peer, 'hello');
+    }
+    clock = clock.add(const Duration(seconds: 30));
+    await queue(_id(7), 'edit:due');
+    final pending = Completer<bool>();
+    final checked = <NodeId>[];
+    service.restorePendingRequest = (peer, _, _) {
+      checked.add(peer);
+      return pending.future;
+    };
+    flush();
+    try {
+      await _until(() => transport.sent.any((f) => f.id == 'edit:due'));
+      await pumpEventQueue();
+      expect(checked, hasLength(2));
+    } finally {
+      pending.complete(false);
+    }
+    await Future.wait(runs);
+    await service.debugFlushOutboxFrames();
+    await service.debugFlushOutboxFrames();
+    expect(checked.toSet(), hasLength(5));
+    expect(checked, hasLength(5));
+  });
+
+  for (final result in ['admitted', 'failed', 'cancelled', 'replaced']) {
+    test('silent request gets one scoped direct check ($result)', () async {
+      final peer = _id(2);
+      var clock = DateTime.now();
+      final quiet = clock.subtract(const Duration(hours: 5));
+      final last = clock.subtract(const Duration(minutes: 1));
+      await storage.putSetting(
+        'peer_probe:${peer.hex}',
+        '${quiet.millisecondsSinceEpoch},${last.millisecondsSinceEpoch}',
+      );
+      service = MessagingService(transport, storage, now: () => clock);
+      await service.submitContactRequest(peer, 'hello');
+      final id = transport.sent.single.id;
+      final request = (await storage.getContact(peer))!.outgoingRequestId;
+      final pending = Completer<bool>();
+      var checks = 0;
+      late bool Function() current;
+      service.restorePendingRequest = (target, requestId, valid) {
+        expect(target, peer);
+        expect(requestId, request);
+        current = valid;
+        checks++;
+        return pending.future;
+      };
+      clock = clock.add(const Duration(seconds: 30));
+      flush();
+      await _until(() => checks == 1);
+      expect(current(), isTrue);
+      if (result == 'cancelled') await service.cancelRequest(peer);
+      if (result == 'replaced') service.restorePendingRequest = null;
+      if (result == 'cancelled' || result == 'replaced') {
+        expect(current(), isFalse);
+      }
+      pending.complete(result != 'failed');
+      await Future.wait(runs);
+      clock = clock.add(const Duration(minutes: 1));
+      for (var i = 0; i < 3; i++) {
+        await service.debugFlushOutboxFrames();
+      }
+      expect(checks, 1);
+      expect(
+        transport.sent.where((f) => f.id == id),
+        hasLength(result == 'admitted' ? 2 : 1),
+      );
+      expect((await service.silentFor(peer))!.inHours, 5);
+      if (result != 'cancelled') {
+        clock = clock.add(const Duration(minutes: 30));
+        await service.debugFlushOutboxFrames();
+        expect(
+          transport.sent.where((f) => f.id == id),
+          hasLength(result == 'admitted' ? 3 : 2),
+        );
+      }
+    });
+  }
+
   for (final mapped in [false, true]) {
     test('direct session advances only its pending greeting (mapped=$mapped)', () async {
       final peer = _id(2), other = _id(3);

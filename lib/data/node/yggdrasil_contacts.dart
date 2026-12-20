@@ -67,7 +67,11 @@ class YggdrasilContacts {
     }
   }
 
-  Future<BootstrapInvite?> pendingRequest(NodeId peer, DateTime now) async {
+  Future<BootstrapInvite?> pendingRequest(
+    NodeId peer,
+    DateTime now, {
+    String? requestId,
+  }) async {
     try {
       final raw = await _store.getSetting(contactRequestRouteKey(peer));
       if (raw == null || raw.isEmpty) return null;
@@ -78,6 +82,7 @@ class YggdrasilContacts {
           row[2] == '') {
         return null;
       }
+      if (requestId != null && requestId != row[2]) return null;
       final age = Duration(
         milliseconds: now.millisecondsSinceEpoch - (row[0] as int),
       );

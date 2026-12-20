@@ -250,7 +250,7 @@ connect the macOS runners to the container sockets. The runner checks traffic
 in both directions on both ygg0 interfaces after the initial ping and removes
 the containers and network on exit.
 
-The first two cases start two empty profiles with no relay or preaccepted
+The first three cases start two empty profiles with no relay or preaccepted
 contact. One peer imports a single Yggdrasil invitation from the other.
 Check the pending request, explicit acceptance, greeting, reply and both
 receipts. Both histories must contain the same two IDs exactly once.
@@ -266,10 +266,22 @@ original TCP port from the encrypted profile while using the current
 interface. The harness keeps the Yggdrasil IP unchanged. If the saved port
 is busy, the listener tries the new default. A changed address or port can
 require a new invitation. The ordinary authenticated route cache must be
-empty. Only the invitation
-bound to this pending request may supply the destination. No manual
+empty. Only the invitation bound to this pending request may supply the
+destination. No manual
 reconciliation or second import should be necessary. The test substitutes
 the P2P policy callbacks and does not simulate a crash mid-write.
+
+Run the third case with `--plain-name 'long silence=true'`. The test writes
+five hours of silence and a probe one minute ago into the sender's profile.
+It simulates elapsed time. The ordinary probe would wait another 29 minutes.
+Before the fix, the session timed out at 30 seconds. On the two-node stand
+the session opened in 5.2 seconds and both receipts arrived by 8.2 seconds.
+
+Within one process, each pending request gets one additional check between
+ordinary probes. At most two checks start per pass. Each has five seconds
+to confirm a native session with the invited peer. This uses only the
+unexpired invitation, respects both P2P permissions and does not trigger
+general discovery or change the normal probe schedule.
 
 For a manual check use two trusted test profiles with system Yggdrasil
 enabled, restart xVeil and check that P2P allows the other peer. For
@@ -306,7 +318,7 @@ first retry has one second of grace and runs on the normal queue cadence.
 Later reconnects retain exponential pacing. The measurement includes
 polling time and is not a delivery deadline.
 
-The third case preloads a contact route in a temporary encrypted profile, stops
+The fourth case preloads a contact route in a temporary encrypted profile, stops
 the recipient, queues a text and restarts both embedded nodes without seeds
 or meeting points. The sender must redial the stored route automatically.
 Both directions require a delivery receipt and a single notification per
@@ -340,7 +352,7 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 начального ping стенд проверяет встречный трафик на обоих интерфейсах ygg0.
 При выходе он удаляет контейнеры и сеть.
 
-В первых двух сценариях два пустых профиля, без реле и принятых контактов.
+В первых трёх сценариях два пустых профиля, без реле и принятых контактов.
 Один участник получает приглашение Yggdrasil от другого. Проверяются
 входящий запрос, явное принятие, приветствие, ответ и оба подтверждения.
 В обеих историях должны быть ровно два одинаковых ID без повторов.
@@ -358,6 +370,18 @@ TCP-порт из зашифрованного профиля и текущий 
 приглашение. Кеш подтверждённых маршрутов пуст. Адрес берётся из приглашения для этого запроса. Ручная
 синхронизация и повторный импорт не требуются. Стенд подставляет разрешения
 P2P и не имитирует аварийную остановку посреди записи.
+
+Для третьего сценария добавьте `--plain-name 'long silence=true'`. Тест
+имитирует пять часов без ответа и последнюю попытку минуту назад с помощью
+записей в профиле отправителя. До очередной проверки оставалось 29 минут.
+До исправления тест прерывался через 30 секунд. На стенде из двух узлов
+соединение установилось за 5,2 секунды, оба подтверждения пришли за 8,2 секунды.
+
+Между плановыми проверками процесс может дополнительно проверить каждый
+ожидающий запрос один раз. За проход запускаются до двух таких проверок.
+На подтверждение соединения с адресатом нативным клиентом даётся пять
+секунд. Используется только действующее приглашение с учётом обоих разрешений
+P2P. Общий поиск не запускается, расписание плановых проверок сохраняется.
 
 Для ручной проверки включите системный Yggdrasil и поддержку Yggdrasil
 в двух тестовых профилях, перезапустите xVeil и проверьте разрешения P2P.
@@ -395,7 +419,7 @@ P2P и не имитирует аварийную остановку посре�
 обрабатывается в обычном цикле. При частых переподключениях пауза растёт.
 Замер включает интервал опроса и не гарантирует срок доставки.
 
-Третий сценарий заранее записывает адрес контакта во временный зашифрованный профиль,
+Четвёртый сценарий заранее записывает адрес контакта во временный зашифрованный профиль,
 останавливает получателя, ставит текст в очередь и перезапускает оба узла
 без начальных серверов и точек встречи. Отправитель должен автоматически
 подключиться по сохранённому адресу. Для сообщения и ответа проверяются

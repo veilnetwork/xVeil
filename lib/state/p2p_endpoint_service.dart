@@ -668,6 +668,50 @@ class P2PEndpointService {
     await Future.wait([for (var i = 0; i < parallel; i++) worker()]);
   }
 
+  /// Reopen only the imported address for this pending greeting. Do not
+  /// broadcast endpoints or start the general discovery ladder on cold boot.
+  Future<bool> restorePendingRequest(
+    NodeId peer,
+    String requestId,
+    bool Function() current,
+  ) async {
+    final cache = yggdrasilContacts;
+    bool active() => !_disposed && current() && _lanListenEnabled();
+    if (cache == null || yggdrasilListener == null || !active()) return false;
+    Future<BootstrapInvite?> permitted() async {
+      if (!active() ||
+          !await _localAllowsP2P(peer) ||
+          !active() ||
+          !await _messagingAllowsP2P(peer) ||
+          !active()) {
+        return null;
+      }
+      return cache.pendingRequest(peer, _now(), requestId: requestId);
+    }
+
+    try {
+      final hint = await permitted();
+      if (hint == null || !active()) return false;
+      if (!await _admitted(peer)) {
+        if (!active() || _warming.contains(peer.hex)) return false;
+        final latest = await permitted();
+        if (!active() || latest?.toUri() != hint.toUri()) return false;
+        await _joinEndpoint(hint.toUri());
+        for (var i = 0; i < 10 && active(); i++) {
+          if (await _admitted(peer)) break;
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
+      }
+      final confirmed = await permitted();
+      return confirmed?.toUri() == hint.toUri() &&
+          active() &&
+          await _admitted(peer) &&
+          active();
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Messaging entry to the ladder — the reason a conversation can ever get a
   /// direct route at all. [ensureReady] is the CALL path: it must answer now,
   /// so the caller waits on it. A chat must not wait on anything, so this is
@@ -1829,6 +1873,9 @@ final p2pEndpointServiceProvider = Provider<P2PEndpointService?>((ref) {
         ? null
         : ref.read(groupServiceProvider)?.selfId,
   );
+  if (stack.yggdrasilListener != null) {
+    messaging.restorePendingRequest = svc.restorePendingRequest;
+  }
   messaging.prepareDirectRoute = (peer) {
     // Never toward MYSELF. The master's node id IS the identity address, so
     // its own mirror sends named this node — and the warm then exchanged
@@ -1843,6 +1890,7 @@ final p2pEndpointServiceProvider = Provider<P2PEndpointService?>((ref) {
   unawaited(svc.announceLocalEndpoints());
   ref.onDispose(() {
     masterTimer.cancel();
+    messaging.restorePendingRequest = null;
     messaging.prepareDirectRoute = null;
     messaging.routeFor = null;
     svc.onDirectSessionUp = null;
