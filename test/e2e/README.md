@@ -986,6 +986,44 @@ launch and fresh identity generation in a debug build. It is not a delivery
 latency measurement. The normal onboarding UI, battery transitions and
 cellular data need separate testing.
 
+#### Android as the only volunteer relay
+
+Use the Android setup above on a trusted private Wi-Fi LAN. Keep the
+phone plugged in and the test app in the foreground. Leave
+`XV_ANDROID_NOSTR` unset. Set 30–480 whole seconds of load.
+
+```sh
+XV_ANDROID_RELAY_SECONDS=300 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+The debug APK uses an optimized Veil library with `allow-empty-seeds`.
+Android starts a VolunteerSession with real power checks and a fresh
+temporary identity. The phone listens on its Wi-Fi address for at most
+the requested duration plus 210 seconds. Other LAN devices may reach
+the port during this interval. ADB passes the invitation and controls
+the test. The relay address is not published.
+
+Two embedded clients run on the Mac with separate encrypted stores.
+One queues a message before learning the address. Both must authenticate
+the phone as their only active peer. Once the first receipt arrives,
+each sends roughly one 1 KB text per second. After all receipts arrive,
+the host requests a normal stop. Check that the phone removed the relay
+directory and could bind the port again, both sessions ended and both
+reopened histories matched by ID, text, direction and delivery status.
+This exercises a powered phone on Wi-Fi. Physical disconnection of the
+charger, mobile data and background suspension need separate tests.
+
+On 2026-12-21 the BV6600Pro run with Veil 8ab94038 and hidden-volume
+580232b took 13 min 44 s excluding the build and installation. The Mac
+observed the invitation after 507 s, including phone provisioning. The
+five-minute load phase and the initial queued text produced 579 messages
+with receipts. Each reopened history contained all 579 IDs once. During
+the run a separate macOS lsof check found two TCP connections to the
+same phone endpoint. Android recorded 161 successful power checks and
+released the listener. The single relay could forward ordinary chat but
+could not provide a multi-hop anonymity circuit. Relay startup time is
+a single observation and can vary with identity generation.
+
 #### Android and Mac via Nostr only
 
 Use the Android prerequisites above plus Docker and OpenSSL. Run from
@@ -1331,6 +1369,46 @@ Mac проверяет, что одного собственного соеди�
 личности в отладочной сборке. Время доставки отдельно не измерялось.
 Штатный интерфейс регистрации, смена режима питания и мобильная сеть
 требуют отдельного испытания.
+
+#### Android как единственное добровольное реле
+
+Используйте описанный выше стенд Android в доверенной локальной сети
+Wi-Fi. Оставьте телефон на внешнем питании, а тестовое приложение на
+переднем плане. Не задавайте `XV_ANDROID_NOSTR`. Длительность нагрузки
+задаётся целым числом секунд от 30 до 480.
+
+```sh
+XV_ANDROID_RELAY_SECONDS=300 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+В отладочный APK входит оптимизированная библиотека Veil с
+`allow-empty-seeds`. На телефоне VolunteerSession проверяет питание через
+Android и создаёт отдельную временную личность. Реле слушает адрес Wi-Fi
+не дольше выбранного времени плюс 210 секунд. В это время к порту могут
+подключиться другие устройства локальной сети. ADB передаёт приглашение
+и управляет тестом. Адрес реле не публикуется.
+
+Два встроенных клиента на Mac используют отдельные зашифрованные
+хранилища. Первый ставит сообщение в очередь до получения адреса.
+У обоих единственным активным соседом должен быть телефон с проверенным
+ID и ролью реле. После первого подтверждения каждый отправляет примерно
+по одному тексту размером 1 КБ в секунду. Получив все подтверждения, стенд
+запрашивает штатную остановку. Телефон проверяет удаление каталога реле
+и повторную привязку порта. На Mac проверяются закрытие обеих сессий
+и совпадение ID, текстов, направлений и статусов доставки при повторном
+открытии историй. Физическое отключение зарядки, сотовая сеть и приостановка
+приложения в фоне требуют отдельных проверок.
+
+21.12.2026 прогон на BV6600Pro с Veil 8ab94038 и hidden-volume 580232b
+занял 13 мин 44 с без сборки и установки. Mac получил приглашение через
+507 с с учётом подготовки временной личности на телефоне. За пять минут
+нагрузки с учётом первого сообщения из очереди доставлено 579 сообщений
+с подтверждениями. В каждой заново открытой истории все 579 ID встретились
+ровно один раз. Дополнительно через lsof на Mac подтверждены два соединения
+TCP с одним портом телефона. Android выполнил 161 успешную проверку питания
+и освободил порт. Одного реле хватило для личного чата. Для анонимного
+маршрута через несколько узлов нужны дополнительные реле. Время подготовки
+измерено один раз и зависит от генерации личности.
 
 #### Android и Mac только через Nostr
 

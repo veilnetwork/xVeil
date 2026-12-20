@@ -1,4 +1,4 @@
-"""Build and run an isolated Android xVeil client against a Mac volunteer."""
+"""Run isolated xVeil chat with Android as a client or a Wi-Fi volunteer."""
 
 import contextlib
 import filecmp
@@ -127,6 +127,11 @@ def build(work, veil, package):
             "--no-default-features",
             "--features",
             "node-embedded",
+            *(
+                ["--release", "--features", "allow-empty-seeds"]
+                if os.environ.get("XV_ANDROID_RELAY_SECONDS")
+                else []
+            ),
         ),
         h / "experimental/flutter_plugin/hidden_volume": native(
             HV, "hidden-volume-ffi", "--release"
@@ -243,10 +248,18 @@ def run():
     route = output("adb", "shell", "ip", "-4", "route", "get", str(host))
     if "dev wlan" not in route or " via " in route:
         raise SystemExit("Connect Android and the Mac to the same Wi-Fi LAN")
-    if os.environ.get("XV_ANDROID_NOSTR") == "1":
-        os.environ["XV_ANDROID_IP"] = str(
-            ipaddress.IPv4Address(route.split(" src ", 1)[1].split()[0])
-        )
+    duration = os.environ.get("XV_ANDROID_RELAY_SECONDS")
+    nostr = os.environ.get("XV_ANDROID_NOSTR") == "1"
+    if duration and (nostr or not 30 <= int(duration) <= 480):
+        raise SystemExit("Use 30..480 relay seconds without Nostr")
+    if nostr or duration:
+        phone = ipaddress.IPv4Address(route.split(" src ", 1)[1].split()[0])
+        if duration and not any(
+            phone in ipaddress.ip_network(net)
+            for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+        ):
+            raise SystemExit("Use a private Android Wi-Fi address")
+        os.environ["XV_ANDROID_IP"] = str(phone)
     for key in ["HIDDEN_VOLUME_FFI_DYLIB", "VEIL_FFI_DYLIB"]:
         if not Path(os.environ[key]).is_file():
             raise SystemExit(f"Set {key}")

@@ -9,6 +9,7 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/ratchet_ffi.dart';
 import 'package:xveil/data/node/veil_library.dart';
+import 'package:xveil/data/node/volunteer_relay.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
@@ -60,6 +61,15 @@ Future<void> main() async {
   try {
     await report({'phase': 'starting'});
     final input = jsonDecode(await File('$dir/command').readAsString()) as Map;
+    if (input['host'] != null) {
+      await hostRelay(
+        dir,
+        InternetAddress(input['host'] as String),
+        int.parse(input['seconds'] as String),
+        report,
+      );
+      return;
+    }
     final peer = NodeId.fromHex(input['peer'] as String);
     final nostr = input['wss'] != null;
     final resume = input['message'] != null;
@@ -352,5 +362,72 @@ Future<void> main() async {
       'type': e.runtimeType.toString(),
       'at': stack.toString().split('\n').take(3).join('\n'),
     });
+  }
+}
+
+// The phone runs only the volunteer. No chat profile or fixture identity.
+Future<void> hostRelay(
+  String dir,
+  InternetAddress address,
+  int seconds,
+  Future<void> Function(Map<String, Object>) report,
+) async {
+  RangeError.checkValueInInterval(seconds, 30, 480);
+  require(
+    (await volunteerAddresses()).any((ip) => ip.address == address.address),
+    'missing Wi-Fi interface',
+  );
+  final parent = await Directory.systemTemp.createTemp('p0-');
+  var checks = 0;
+  final session = VolunteerSession(
+    power: () async {
+      final external = await hasVolunteerPower();
+      if (external) checks++;
+      return external;
+    },
+    regular: () async => null,
+    join: (_) async => throw UnsupportedError('Relay only'),
+    delay: Duration.zero,
+    boot: (ip, allowed) async {
+      final socket = await ServerSocket.bind(ip, 0);
+      final port = socket.port;
+      await socket.close();
+      return VolunteerRelay.start(
+        parent: parent,
+        address: ip,
+        port: port,
+        seconds: seconds + 210,
+        permitted: allowed,
+        lib: verifiedVeilLibrary(),
+      );
+    },
+  );
+  try {
+    await report({'phase': 'preparing'});
+    await session.start(address);
+    final invite = session.invite;
+    if (invite == null) {
+      await report({'phase': 'failed', 'reason': session.phase.name});
+      return;
+    }
+    await report({'phase': 'serving', 'invite': invite.toUri()});
+    final finish = File('$dir/finish');
+    while (session.active && !await finish.exists()) {
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    }
+    require(session.phase == VolunteerPhase.running, 'lease interrupted');
+    await session.stop();
+    require(session.phase == VolunteerPhase.idle, 'shutdown failed');
+    require(await parent.list().isEmpty, 'relay directory retained');
+    final released = await ServerSocket.bind(
+      address,
+      Uri.parse(invite.transport!).port,
+    );
+    await released.close();
+    await report({'phase': 'passed', 'checks': checks});
+  } finally {
+    await session.stop();
+    session.dispose();
+    if (await parent.list().isEmpty) await parent.delete();
   }
 }

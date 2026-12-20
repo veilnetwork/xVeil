@@ -13,9 +13,13 @@ import 'package:xveil/state/nostr_chat.dart';
 import 'support/android_nostr.dart';
 import 'support/isolated_chat.dart';
 
-Future<void> until(String reason, Future<bool> Function() ready) async {
+Future<void> until(
+  String reason,
+  Future<bool> Function() ready, {
+  int seconds = 125,
+}) async {
   final watch = Stopwatch()..start();
-  while (watch.elapsed < const Duration(seconds: 125)) {
+  while (watch.elapsed < Duration(seconds: seconds)) {
     if (await ready()) return;
     await Future<void>.delayed(const Duration(milliseconds: 350));
   }
@@ -28,8 +32,11 @@ void main() {
   final lan = env['XV_MAC_LAN'];
   final path = env['VEIL_FFI_DYLIB'];
   final nostr = env['XV_ANDROID_NOSTR'] == '1';
+  final seconds = int.parse(env['XV_ANDROID_RELAY_SECONDS'] ?? '0');
   test(
-    nostr
+    seconds > 0
+        ? 'Two offline Mac clients recover through an Android Wi-Fi volunteer'
+        : nostr
         ? 'Android and Mac restart and exchange queued chat via Nostr alone'
         : 'Android restarts offline then exchanges queued chat via one Mac volunteer',
     () async {
@@ -74,7 +81,7 @@ void main() {
           values = jsonDecode(data) as Map;
           if (values['phase'] == 'failed') fail('Android: $values');
           return values['phase'] == phase;
-        });
+        }, seconds: phase == 'serving' ? 900 : 125);
         return values;
       }
 
@@ -83,6 +90,15 @@ void main() {
       addTearDown(stop);
       final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(path!));
       final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
+      if (seconds > 0) {
+        expect(nostr, isFalse);
+        final phone = env['XV_ANDROID_IP']!;
+        await start({'host': phone, 'seconds': '$seconds'});
+        await exercisePhoneRelay(stand, phone, seconds, status, () async {
+          await shell('run-as $package touch files/finish');
+        });
+        return;
+      }
       final live = nostr && env['XV_ANDROID_RENEW'] == 'live';
       final renew = live || (nostr && env['XV_ANDROID_RENEW'] == '1');
       var mac = await stand.start(
@@ -367,6 +383,146 @@ void main() {
         lan == null ||
         path == null ||
         env['HIDDEN_VOLUME_FFI_DYLIB'] == null,
-    timeout: const Timeout(Duration(minutes: 15)),
+    timeout: Timeout(Duration(minutes: seconds > 0 ? 30 : 15)),
+  );
+}
+
+Future<void> exercisePhoneRelay(
+  IsolatedChatStand stand,
+  String phone,
+  int seconds,
+  Future<Map> Function(String) status,
+  Future<void> Function() finish,
+) async {
+  final watch = Stopwatch()..start();
+  final a = await stand.start(0);
+  final b = await stand.start(1);
+  final alice = a.invite.nodeId;
+  final bob = b.invite.nodeId;
+  final left = await stand.chat(a.client, a.path, b.invite);
+  final right = await stand.chat(b.client, b.path, a.invite);
+  const offline = 'Queued before the Android relay was available';
+  await left.service.sendText(bob, offline);
+  final pending = (await left.store.loadMessages(bob.hex)).single;
+  expect(pending.status, isNot(MessageStatus.delivered));
+  expect(await right.store.loadMessages(alice.hex), isEmpty);
+  debugPrint('Waiting for Android volunteer provisioning');
+  final ready = await status('serving');
+  final invite = BootstrapInvite.parse(ready['invite'] as String);
+  final endpoint = Uri.parse(invite.transport!);
+  expect(endpoint.scheme, 'tcp');
+  expect(endpoint.host, phone);
+  expect(invite.nodeId, isNot(alice));
+  expect(invite.nodeId, isNot(bob));
+  debugPrint('Android volunteer ready after ${watch.elapsed.inSeconds}s');
+  for (final node in [b, a]) {
+    expect((await node.client.peers()).where((p) => p.isActive), isEmpty);
+    await node.client.joinInvite(invite.toUri());
+  }
+  Future<bool> connected() async {
+    for (final node in [a, b]) {
+      final live = (await node.client.peers()).where((p) => p.isActive);
+      if (live.length != 1 ||
+          live.single.nodeId != invite.nodeId ||
+          live.single.relayCapable != true) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  await until('Android relay not admitted', connected);
+  await until(
+    'offline message not acknowledged',
+    () async =>
+        (await left.store.loadMessageById(bob.hex, pending.id))?.status ==
+        MessageStatus.delivered,
+  );
+  expect(
+    (await right.store.loadMessageById(alice.hex, pending.id))?.body,
+    offline,
+  );
+  final sent = <String>{offline};
+  final load = Stopwatch()..start();
+  var nextReport = 0;
+  while (load.elapsed.inSeconds < seconds) {
+    final n = sent.length;
+    final payload = '$n ${'x' * 1000}';
+    sent.add('A $payload');
+    sent.add('B $payload');
+    await Future.wait([
+      left.service.sendText(bob, 'A $payload'),
+      right.service.sendText(alice, 'B $payload'),
+    ]);
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(await connected(), isTrue);
+    if (load.elapsed.inSeconds >= nextReport) {
+      debugPrint(
+        'Phone relay ${load.elapsed.inSeconds}s, ${sent.length} texts queued',
+      );
+      nextReport += 60;
+    }
+  }
+  await until('Missing receipts through Android', () async {
+    for (final (store, peer) in [(left.store, bob), (right.store, alice)]) {
+      final rows = await store.loadMessages(peer.hex);
+      if (rows.length < sent.length ||
+          rows.any(
+            (m) =>
+                m.direction == MessageDirection.outgoing &&
+                m.status != MessageStatus.delivered,
+          )) {
+        return false;
+      }
+    }
+    return true;
+  });
+  expect(await connected(), isTrue);
+  await finish();
+  final stopped = await status('passed');
+  expect(stopped['checks'], greaterThan(1));
+  await until('Android sessions survived shutdown', () async {
+    for (final node in [a, b]) {
+      if ((await node.client.peers()).any((p) => p.isActive)) return false;
+    }
+    return true;
+  });
+  await left.close();
+  await right.close();
+  final ids = <String, String>{};
+  for (final (node, peer) in [(a, b), (b, a)]) {
+    final reopened = await stand.chat(
+      node.client,
+      node.path,
+      peer.invite,
+      reopen: true,
+    );
+    final rows = await reopened.store.loadMessages(peer.invite.nodeId.hex);
+    expect(rows.length, sent.length);
+    final seen = <String>{};
+    for (final row in rows) {
+      expect(sent.contains(row.body), isTrue);
+      expect(seen.add(row.body), isTrue);
+      expect(
+        row.direction,
+        (row.body == offline || row.body.startsWith('A ')) == (node == a)
+            ? MessageDirection.outgoing
+            : MessageDirection.incoming,
+      );
+      if (row.direction == MessageDirection.outgoing) {
+        expect(row.status, MessageStatus.delivered);
+      }
+      if (node == a) {
+        ids[row.body] = row.id;
+      } else {
+        expect(row.id, ids[row.body]);
+      }
+    }
+    await reopened.close();
+  }
+  expect(ids.values.toSet().length, sent.length);
+  expect(ids[offline], pending.id);
+  debugPrint(
+    'Phone relay confirmed ${sent.length} messages, ${stopped['checks']} power checks, port released',
   );
 }
