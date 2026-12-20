@@ -16,7 +16,8 @@ external void _cancel();
 external JSPromise<JSString> _finish(JSString token, JSString password);
 
 class PairBrowser extends StatefulWidget {
-  const PairBrowser({super.key});
+  const PairBrowser({super.key, required this.onLinked});
+  final VoidCallback onLinked;
   @override
   State<PairBrowser> createState() => _PairBrowserState();
 }
@@ -27,7 +28,6 @@ class _PairBrowserState extends State<PairBrowser> {
   final password = TextEditingController();
   final confirm = TextEditingController();
   bool busy = false;
-  bool done = false;
   final invitation = GlobalKey();
   String? code;
   String? status;
@@ -122,10 +122,11 @@ class _PairBrowserState extends State<PairBrowser> {
         });
         return;
       }
-      done = result == 'linked';
+      if (result == 'linked') {
+        widget.onLinked();
+        return;
+      }
       status = switch (result) {
-        'linked' =>
-          'Устройство добавлено. Выберите «Войти» и введите пароль браузера.',
         'exists' =>
           'В этом браузере уже есть ключ. Для теста откройте отдельный профиль браузера.',
         'expired' => 'Время ожидания истекло. Создайте новый код.',
@@ -156,104 +157,102 @@ class _PairBrowserState extends State<PairBrowser> {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      if (!done) ...[
-        const Text(
-          'Используйте тестовую личность. Браузер получит новые сообщения. Для переноса истории откройте чат и выберите «Из архива».',
+      const Text(
+        'Используйте тестовую личность. Браузер получит новые сообщения. Для переноса истории откройте чат и выберите «Из архива».',
+      ),
+      TextField(
+        controller: id,
+        // Leave space for the action below the field above a soft keyboard.
+        scrollPadding: const EdgeInsets.fromLTRB(20, 20, 20, 96),
+        enabled: !busy && code == null,
+        autocorrect: false,
+        decoration: const InputDecoration(
+          labelText: 'Приглашение или ID своей личности',
+        ),
+      ),
+      if (code == null) scanButton('Сканировать QR-код личности'),
+      if (code case final value?) ...[
+        Text(
+          'В разделе «Мои устройства» нажмите «Связать новое устройство» и выберите «Сканировать».\nОтсканируйте QR-код или вставьте код браузера в течение 30 минут.',
+          key: invitation,
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Center(
+            child: QrImageView(
+              data: value,
+              size: 252,
+              padding: const EdgeInsets.all(24),
+              backgroundColor: Colors.white,
+              semanticsLabel: 'QR-код привязки браузера',
+            ),
+          ),
+        ),
+        SelectableText(value),
+        TextButton.icon(
+          icon: const Icon(Icons.copy),
+          label: const Text('Скопировать код устройства'),
+          onPressed: () async {
+            try {
+              await Clipboard.setData(ClipboardData(text: value));
+            } catch (_) {
+              if (mounted) {
+                setState(() => status = 'Выделите и скопируйте код вручную.');
+              }
+            }
+          },
         ),
         TextField(
-          controller: id,
-          // Leave space for the action below the field above a soft keyboard.
-          scrollPadding: const EdgeInsets.fromLTRB(20, 20, 20, 96),
-          enabled: !busy && code == null,
+          controller: token,
+          enabled: !busy,
           autocorrect: false,
+          enableSuggestions: false,
           decoration: const InputDecoration(
-            labelText: 'Приглашение или ID своей личности',
+            labelText: 'Ответ основного устройства',
           ),
         ),
-        if (code == null) scanButton('Сканировать QR-код личности'),
-        if (code case final value?) ...[
-          Text(
-            'В разделе «Мои устройства» нажмите «Связать новое устройство» и выберите «Сканировать».\nОтсканируйте QR-код или вставьте код браузера в течение 30 минут.',
-            key: invitation,
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Center(
-              child: QrImageView(
-                data: value,
-                size: 252,
-                padding: const EdgeInsets.all(24),
-                backgroundColor: Colors.white,
-                semanticsLabel: 'QR-код привязки браузера',
-              ),
-            ),
-          ),
-          SelectableText(value),
-          TextButton.icon(
-            icon: const Icon(Icons.copy),
-            label: const Text('Скопировать код устройства'),
-            onPressed: () async {
-              try {
-                await Clipboard.setData(ClipboardData(text: value));
-              } catch (_) {
-                if (mounted) {
-                  setState(() => status = 'Выделите и скопируйте код вручную.');
-                }
-              }
-            },
-          ),
-          TextField(
-            controller: token,
-            enabled: !busy,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: const InputDecoration(
-              labelText: 'Ответ основного устройства',
-            ),
-          ),
-          scanButton('Сканировать ответ'),
-          const Text(
-            'Задайте отдельный пароль для этого браузера. Не вводите код восстановления.',
-          ),
-          TextField(
-            controller: password,
-            enabled: !busy,
-            obscureText: true,
-            decoration: const InputDecoration(labelText: 'Пароль браузера'),
-          ),
-          TextField(
-            controller: confirm,
-            enabled: !busy,
-            obscureText: true,
-            decoration: const InputDecoration(labelText: 'Повторите пароль'),
-          ),
-        ],
-        FilledButton(
-          onPressed: busy ? null : run,
-          child: Text(
-            busy
-                ? 'Подождите…'
-                : code == null
-                ? 'Получить код устройства'
-                : 'Привязать браузер',
-          ),
+        scanButton('Сканировать ответ'),
+        const Text(
+          'Задайте отдельный пароль для этого браузера. Не вводите код восстановления.',
         ),
-        if (code != null)
-          TextButton(
-            onPressed: busy
-                ? null
-                : () {
-                    _cancel();
-                    setState(() {
-                      code = status = null;
-                      token.clear();
-                      password.clear();
-                      confirm.clear();
-                    });
-                  },
-            child: const Text('Отмена'),
-          ),
+        TextField(
+          controller: password,
+          enabled: !busy,
+          obscureText: true,
+          decoration: const InputDecoration(labelText: 'Пароль браузера'),
+        ),
+        TextField(
+          controller: confirm,
+          enabled: !busy,
+          obscureText: true,
+          decoration: const InputDecoration(labelText: 'Повторите пароль'),
+        ),
       ],
+      FilledButton(
+        onPressed: busy ? null : run,
+        child: Text(
+          busy
+              ? 'Подождите…'
+              : code == null
+              ? 'Получить код устройства'
+              : 'Привязать браузер',
+        ),
+      ),
+      if (code != null)
+        TextButton(
+          onPressed: busy
+              ? null
+              : () {
+                  _cancel();
+                  setState(() {
+                    code = status = null;
+                    token.clear();
+                    password.clear();
+                    confirm.clear();
+                  });
+                },
+          child: const Text('Отмена'),
+        ),
       if (status case final text?)
         Semantics(liveRegion: true, child: Text(text)),
     ],

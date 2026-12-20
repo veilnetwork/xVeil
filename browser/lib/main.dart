@@ -73,8 +73,28 @@ void main() => runApp(
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xff70dacb),
+        seedColor: const Color(0xff1e8a7b),
         brightness: Brightness.dark,
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 52),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+      ),
+      cardTheme: CardThemeData(
+        margin: const EdgeInsets.symmetric(vertical: 5),
+        elevation: 0,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide.none,
+        ),
       ),
     ),
     home: const Connection(),
@@ -88,27 +108,28 @@ class Connection extends StatefulWidget {
 }
 
 class _ConnectionState extends State<Connection> {
-  static const publicSeeds = {
-    '134.255.227.83':
-        '1c3ec09b53ddcd5c88b2642c14bd8cdd5f4ccf1e7df056e85b4143de4bff7d81',
-    '87.237.54.48':
-        'caafde325c78562cadb7a964b099eb5b0862fc1b98fa382f1996f3201d3daa27',
-    '94.249.185.219':
-        '5ac04540cd5979f61df1ba549ace3865837beea36846c724400c8ef2117f43ea',
-  };
+  // Trust identities only. WSS endpoints come from signed announcements.
+  static const publicPins = [
+    '1c3ec09b53ddcd5c88b2642c14bd8cdd5f4ccf1e7df056e85b4143de4bff7d81',
+    'caafde325c78562cadb7a964b099eb5b0862fc1b98fa382f1996f3201d3daa27',
+    '5ac04540cd5979f61df1ba549ace3865837beea36846c724400c8ef2117f43ea',
+  ];
+  final network = TextEditingController(text: 'production');
+  bool custom = false;
+  bool diagnostics = false;
+  String get trustedIds => custom ? pin.text.trim() : publicPins.join('\n');
 
-  void usePublicSeeds() {
+  void resetNetwork() {
     setState(() {
       network.text = 'production';
       secret.clear();
-      pin.text = publicSeeds.values.join('\n');
-      endpoint.text = publicSeeds.keys.map((ip) => 'wss://$ip/ws').join('\n');
-      problem = null;
-      fallback = false;
+      pin.clear();
+      endpoint.clear();
+      custom = fallback = diagnostics = false;
+      status = problem = null;
     });
   }
 
-  final network = TextEditingController(text: 'testnet');
   final secret = TextEditingController();
   final pin = TextEditingController();
   final endpoint = TextEditingController();
@@ -131,6 +152,17 @@ class _ConnectionState extends State<Connection> {
   bool canPublish = false;
   bool linked = false;
   bool signedIn = false;
+  bool checkingRoute = false;
+  bool returnToLogin = false;
+  int tab = 0;
+  final screenScroll = ScrollController();
+
+  void selectTab(int index) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (screenScroll.hasClients) screenScroll.jumpTo(0);
+    setState(() => tab = index);
+  }
+
   bool searching = false;
   String? contactResult;
   final contact = TextEditingController();
@@ -145,8 +177,7 @@ class _ConnectionState extends State<Connection> {
   final peers = <String>{};
   final unread = <String>{};
   String? myId, myInvite;
-  String? activeSeed;
-  String? activeRoute;
+
   String? selected;
   String? communityOwner;
   int queuedMirrors = 0;
@@ -827,8 +858,7 @@ class _ConnectionState extends State<Connection> {
   }
 
   void clearContact() {
-    activeSeed = null;
-    activeRoute = null;
+    tab = 0;
     linked = false;
     myId = myInvite = selected = null;
     resetChat();
@@ -893,21 +923,19 @@ class _ConnectionState extends State<Connection> {
     setState(() {
       running = true;
       problem = null;
-      status = 'Подключаемся…';
+      checkingRoute = true;
+      returnToLogin = password != null;
+      status = password == null
+          ? 'Проверяем соединение…'
+          : 'Открываем личность и ищем узел…';
     });
     final authenticated = password != null;
     final callback = ((JSString value) {
       if (!mounted || !running) return;
       setState(() {
         final state = value.toDart;
-        if (state.startsWith('route:')) {
-          activeRoute = state.substring(6);
-          return;
-        }
-        if (state.startsWith('seed:')) {
-          activeSeed = state.substring(5);
-          return;
-        }
+        if (state.startsWith('route:') || state.startsWith('seed:')) return;
+        if (state == 'missing') returnToLogin = false;
         if (state.startsWith('unread:')) {
           if (signedIn) unread.add(state.substring(7));
           return;
@@ -1114,10 +1142,7 @@ class _ConnectionState extends State<Connection> {
           return;
         }
         final retrying = state == 'retrying' || state.startsWith('retrying:');
-        if (retrying) {
-          activeSeed = null;
-          activeRoute = null;
-        }
+        checkingRoute = false;
         if (authenticated && state == 'online') {
           signedIn = true;
           searching = selected != null;
@@ -1145,9 +1170,9 @@ class _ConnectionState extends State<Connection> {
         running =
             canPublish || state == 'online' || retrying || state == 'published';
         showProblem(
-          networkReason(
+          connectionReason(
             state.startsWith('retrying:') ? state.substring(9) : state,
-            pinned: pin.text.trim().isNotEmpty,
+            pinned: trustedIds.isNotEmpty,
           ),
         );
         status = problem != null
@@ -1162,7 +1187,7 @@ class _ConnectionState extends State<Connection> {
                 'closed' => 'Соединение закрыто.',
                 'online' =>
                   authenticated
-                      ? 'Вход выполнен. Узел принял доказательство личности.'
+                      ? 'Вы в сети.'
                       : 'Зашифрованное соединение с узлом установлено.',
                 'invalid' when authenticated =>
                   'Не удалось открыть ключ. Проверьте пароль.',
@@ -1189,7 +1214,7 @@ class _ConnectionState extends State<Connection> {
     if (password != null) {
       loginVeil(
         endpoint.text.trim().toJS,
-        pin.text.trim().toJS,
+        trustedIds.toJS,
         password.toJS,
         callback,
         network.text.toJS,
@@ -1210,7 +1235,7 @@ class _ConnectionState extends State<Connection> {
         network.text.toJS,
         secret.text.toJS,
         endpoint.text.trim().toJS,
-        pin.text.trim().toJS,
+        trustedIds.toJS,
         callback,
         fallback.toJS,
       );
@@ -1225,11 +1250,27 @@ class _ConnectionState extends State<Connection> {
     network.dispose();
     secret.dispose();
     endpoint.dispose();
+    screenScroll.dispose();
     scroll.dispose();
     draft.dispose();
     contact.dispose();
     pin.dispose();
     super.dispose();
+  }
+
+  String? connectionReason(String code, {required bool pinned}) {
+    if (!custom &&
+        const {
+          'empty',
+          'relays',
+          'offline',
+          'silent',
+          'interrupted',
+          'retrying',
+        }.contains(code)) {
+      return 'Не удалось найти доступный узел. Проверьте интернет или попробуйте другую сеть.';
+    }
+    return networkReason(code, pinned: pinned);
   }
 
   Future<void> connect() async {
@@ -1241,7 +1282,7 @@ class _ConnectionState extends State<Connection> {
     String? reason;
     String result;
     try {
-      final expectedId = pin.text.trim();
+      final expectedId = trustedIds;
       final host = (await checkVeil(
         network.text.toJS,
         secret.text.toJS,
@@ -1249,7 +1290,7 @@ class _ConnectionState extends State<Connection> {
         expectedId.toJS,
         fallback.toJS,
       ).toDart).toDart;
-      reason = networkReason(host, pinned: expectedId.isNotEmpty);
+      reason = connectionReason(host, pinned: expectedId.isNotEmpty);
       result =
           reason ??
           switch (host) {
@@ -1260,7 +1301,7 @@ class _ConnectionState extends State<Connection> {
             'invalid' =>
               'Проверьте имя сети или адрес вида wss://example.org/ws.',
             _ =>
-              'Получен ответ Veil по WSS · $host\nПодлинность узла Veil ещё не проверена.',
+              'Узел ответил по WSS. Для проверки подлинности укажите его ID.',
           };
     } catch (_) {
       result = 'Не удалось проверить соединение.';
@@ -1291,150 +1332,417 @@ class _ConnectionState extends State<Connection> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
+    bottomNavigationBar: signedIn
+        ? NavigationBar(
+            selectedIndex: tab,
+            onDestinationSelected: selectTab,
+            destinations: const [
+              NavigationDestination(
+                icon: Icon(Icons.chat_bubble_outline),
+                selectedIcon: Icon(Icons.chat_bubble),
+                label: 'Чаты',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.cloud_outlined),
+                selectedIcon: Icon(Icons.cloud),
+                label: 'Облако',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.apps_outlined),
+                label: 'Меню',
+              ),
+            ],
+          )
+        : null,
     body: SafeArea(
-      child: Center(
+      child: Align(
+        alignment: signedIn ? Alignment.topCenter : Alignment.center,
         child: SingleChildScrollView(
+          controller: screenScroll,
           padding: const EdgeInsets.all(24),
           child: SizedBox(
-            width: 420,
+            width: signedIn ? 640 : 460,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(
-                  'xVeil · Web',
-                  style: Theme.of(context).textTheme.headlineMedium,
-                ),
-                const SizedBox(height: 8),
-                if (!signedIn) ...[
-                  if (problem case final reason?)
-                    NetworkProblem(
-                      key: problemKey,
-                      reason: reason,
-                      stop: running ? () => toggle() : null,
+                Row(
+                  children: [
+                    Icon(
+                      signedIn
+                          ? const [
+                              Icons.forum_outlined,
+                              Icons.cloud_outlined,
+                              Icons.apps_outlined,
+                            ][tab]
+                          : Icons.shield_moon_outlined,
+                      size: 38,
+                      color: Theme.of(context).colorScheme.primary,
                     ),
-                  const Text('Превью для тестовых личностей'),
-                  TextButton.icon(
-                    onPressed: busy || running ? null : usePublicSeeds,
-                    icon: const Icon(Icons.hub_outlined),
-                    label: const Text('Подставить публичные узлы Veil'),
-                  ),
-                  const SizedBox(height: 24),
-                  TextField(
-                    controller: network,
-                    enabled: !busy && !running,
-                    decoration: const InputDecoration(labelText: 'Имя сети'),
-                  ),
-                  TextField(
-                    controller: secret,
-                    enabled: !busy && !running,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Ключ точки встречи (если есть)',
-                    ),
-                  ),
-                  TextField(
-                    controller: endpoint,
-                    onChanged: (_) => setState(() {
-                      fallback = false;
-                      problem = null;
-                    }),
-                    minLines: 1,
-                    maxLines: 4,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    enabled: !busy && !running,
-                    decoration: const InputDecoration(
-                      labelText: 'Адреса WSS вручную',
-                      hintText: 'wss://example.org/ws',
-                      helperText:
-                          'До четырёх адресов по одному на строку. Оставьте пустым для автопоиска.',
-                      helperMaxLines: 3,
-                    ),
-                  ),
-                  TextField(
-                    controller: pin,
-                    maxLines: 4,
-                    minLines: 1,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    enabled: !busy && !running,
-                    decoration: const InputDecoration(
-                      labelText: 'ID узла',
-                      helperText:
-                          'До четырёх доверенных ID. Для адресов одного узла введите один ID, для разных узлов — по ID в порядке адресов.',
-                      helperMaxLines: 5,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  if (endpoint.text.trim().isEmpty)
-                    const Text(
-                      'Браузер запросит адреса узлов у публичных реле Nostr. Они увидят ваш IP-адрес.',
-                    )
-                  else
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      value: fallback,
-                      onChanged: busy || running
-                          ? null
-                          : (value) => setState(() => fallback = value == true),
-                      title: const Text('Искать запасной адрес через Nostr'),
-                      subtitle: const Text(
-                        'Только если ни один адрес не сработал. Ищем те же ID. Публичные реле увидят ваш IP-адрес.',
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        signedIn
+                            ? const ['Чаты', 'Облако', 'Меню'][tab]
+                            : 'xVeil · Web',
+                        style: Theme.of(context).textTheme.headlineSmall,
                       ),
                     ),
-                  const SizedBox(height: 20),
-                ] else if (myId case final id?)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.account_circle_outlined),
-                    title: const Text('Мой ID'),
-                    subtitle: Text(
-                      '${id.substring(0, 12)}…${id.substring(56)}',
-                    ),
-                    trailing: IconButton(
-                      tooltip: 'Скопировать полный ID',
-                      icon: const Icon(Icons.copy),
-                      onPressed: () => copyContact(id, 'ID скопирован'),
-                    ),
+                    if (signedIn && tab != 2)
+                      IconButton(
+                        onPressed: toggle,
+                        tooltip: 'Выйти',
+                        icon: const Icon(Icons.logout),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                if (problem case final reason?)
+                  NetworkProblem(
+                    key: problemKey,
+                    reason: reason,
+                    stop: running ? () => toggle() : null,
                   ),
-                if (myInvite case final String invite when signedIn)
-                  TextButton.icon(
-                    onPressed: () =>
-                        copyContact(invite, 'Приглашение скопировано'),
-                    icon: const Icon(Icons.person_add_alt),
-                    label: const Text('Скопировать приглашение'),
-                  ),
-                if (!running || problem == null)
-                  FilledButton(
-                    onPressed: busy ? null : toggle,
-                    child: Text(running ? 'Отключиться' : 'Подключиться'),
-                  ),
-                if (!running)
-                  TextButton(
-                    onPressed: busy ? null : connect,
-                    child: Text(busy ? 'Проверяем…' : 'Проверить подключение'),
-                  ),
-                if (status != null)
+                if (status != null && (!signedIn || tab != 1))
                   Padding(
-                    padding: const EdgeInsets.only(top: 16),
+                    padding: const EdgeInsets.only(bottom: 12),
                     child: Semantics(liveRegion: true, child: Text(status!)),
                   ),
-                if (activeSeed case final seed?)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.hub_outlined),
-                    title: Text(activeRoute ?? 'Подключённый узел'),
-                    subtitle: Text(
-                      '${seed.substring(0, 12)}…${seed.substring(56)}',
+                if (!signedIn) ...[
+                  if (running) ...[
+                    if (problem == null) ...[
+                      if (checkingRoute)
+                        const LinearProgressIndicator()
+                      else
+                        const Text(
+                          'Вы проверили узел. Отключитесь от него и вернитесь к выбору личности, чтобы открыть чаты.',
+                        ),
+                      const SizedBox(height: 12),
+                      FilledButton(
+                        onPressed: toggle,
+                        child: Text(checkingRoute ? 'Отменить' : 'Отключиться'),
+                      ),
+                    ],
+                  ] else if (diagnostics) ...[
+                    TextButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () => setState(() {
+                              diagnostics = false;
+                              problem = status = null;
+                            }),
+                      icon: const Icon(Icons.arrow_back),
+                      label: const Text('К выбору личности'),
                     ),
-                    trailing: IconButton(
-                      tooltip: 'Скопировать ID узла',
-                      icon: const Icon(Icons.copy),
-                      onPressed: () => copyContact(seed, 'ID узла скопирован'),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Своя сеть'),
+                      subtitle: const Text(
+                        'Для своей сети получите имя сети, ID и адрес у владельца узла.',
+                      ),
+                      value: custom,
+                      onChanged: busy
+                          ? null
+                          : (value) {
+                              if (!value) {
+                                resetNetwork();
+                                return;
+                              }
+                              setState(() {
+                                custom = true;
+                                problem = status = null;
+                              });
+                            },
+                    ),
+                    if (custom) ...[
+                      TextField(
+                        controller: network,
+                        enabled: !busy && !running,
+                        decoration: const InputDecoration(
+                          labelText: 'Имя сети',
+                        ),
+                      ),
+                      TextField(
+                        controller: secret,
+                        enabled: !busy && !running,
+                        obscureText: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Ключ точки встречи (если есть)',
+                        ),
+                      ),
+                      TextField(
+                        controller: endpoint,
+                        onChanged: (_) => setState(() {
+                          fallback = false;
+                          problem = null;
+                        }),
+                        minLines: 1,
+                        maxLines: 4,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        enabled: !busy && !running,
+                        decoration: const InputDecoration(
+                          labelText: 'Адреса WSS вручную',
+                          hintText: 'wss://example.org/ws',
+                          helperText:
+                              'До четырёх адресов по одному на строку. Оставьте пустым для автопоиска.',
+                          helperMaxLines: 3,
+                        ),
+                      ),
+                      TextField(
+                        controller: pin,
+                        maxLines: 4,
+                        minLines: 1,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        enabled: !busy && !running,
+                        decoration: const InputDecoration(
+                          labelText: 'ID узла',
+                          helperText:
+                              'До четырёх доверенных ID. Для адресов одного узла введите один ID, для разных узлов — по ID в порядке адресов.',
+                          helperMaxLines: 5,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                    if (endpoint.text.trim().isEmpty)
+                      const Text(
+                        'Браузер запросит адреса узлов у публичных реле Nostr. Они увидят ваш IP-адрес.',
+                      )
+                    else
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        value: fallback,
+                        onChanged: busy || running
+                            ? null
+                            : (value) =>
+                                  setState(() => fallback = value == true),
+                        title: const Text('Искать запасной адрес через Nostr'),
+                        subtitle: const Text(
+                          'Только если ни один адрес не сработал. Ищем те же ID. Публичные реле увидят ваш IP-адрес.',
+                        ),
+                      ),
+                    const SizedBox(height: 20),
+                    FilledButton(
+                      onPressed: busy ? null : connect,
+                      child: Text(
+                        busy ? 'Проверяем…' : 'Проверить подключение',
+                      ),
+                    ),
+                    if (custom)
+                      TextButton(
+                        onPressed: busy ? null : () => toggle(),
+                        child: const Text('Подключиться'),
+                      ),
+                    const Text(
+                      'Проверка сети не открывает чаты. Для переписки вернитесь к выбору личности.',
+                    ),
+                  ] else ...[
+                    if (custom)
+                      Card(
+                        child: ListTile(
+                          title: Text('Своя сеть · ${network.text}'),
+                          trailing: TextButton(
+                            onPressed: resetNetwork,
+                            child: const Text('Сбросить'),
+                          ),
+                        ),
+                      ),
+                    LocalProfile(
+                      key: const ValueKey('profile'),
+                      showLogin: returnToLogin,
+                      onLogin: (password) => toggle(password),
+                      publicDiscovery: endpoint.text.trim().isEmpty || fallback,
+                      onSettings: () => setState(() {
+                        returnToLogin = false;
+                        diagnostics = true;
+                        problem = status = null;
+                      }),
+                    ),
+                  ],
+                ] else if (tab == 2) ...[
+                  if (myId case final id?)
+                    Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.account_circle_outlined),
+                        title: const Text('Мой ID'),
+                        subtitle: Text(
+                          '${id.substring(0, 12)}…${id.substring(56)}',
+                        ),
+                        trailing: IconButton(
+                          tooltip: 'Скопировать полный ID',
+                          icon: const Icon(Icons.copy),
+                          onPressed: () => copyContact(id, 'ID скопирован'),
+                        ),
+                      ),
+                    ),
+                  if (myInvite case final String invite)
+                    TextButton.icon(
+                      onPressed: () =>
+                          copyContact(invite, 'Приглашение скопировано'),
+                      icon: const Icon(Icons.share_outlined),
+                      label: const Text('Скопировать приглашение'),
+                    ),
+                ],
+                if (signedIn && tab == 0 && canPublish)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 20),
+                    child: ListTile(
+                      leading: const Icon(Icons.vpn_key_outlined),
+                      title: const Text('Подготовить личность к переписке'),
+                      subtitle: const Text(
+                        'Опубликуйте открытые ключи, затем отправьте собеседнику приглашение.',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => selectTab(2),
                     ),
                   ),
-                if (signedIn) ...[
-                  const Divider(height: 32),
+                if (canPublish && tab == 2) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    'Чтобы вам могли написать',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  Text(
+                    linked
+                        ? 'Будет опубликован открытый ключ шифрования браузера. Список устройств обновляется на основном устройстве.'
+                        : 'Будут опубликованы постоянный ID, список устройств и открытые ключи. Другие узлы смогут получить и сохранить эти данные.',
+                  ),
+                  const Text(
+                    'До выхода браузер повторит публикацию при смене ключей и после переподключения.',
+                  ),
+                  OutlinedButton(
+                    onPressed: () {
+                      setState(() {
+                        canPublish = false;
+                        status = 'Проверяем публикацию…';
+                      });
+                      publishVeil();
+                    },
+                    child: const Text('Опубликовать открытые ключи'),
+                  ),
+                ],
+                if (signedIn && tab == 2) ...[
+                  const BrowserLimits(),
+                  OutlinedButton.icon(
+                    onPressed: toggle,
+                    icon: const Icon(Icons.logout),
+                    label: const Text('Выйти из сеанса'),
+                  ),
+                ],
+                if (signedIn)
+                  Offstage(
+                    key: const ValueKey('personal-cloud'),
+                    offstage: tab != 1,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!linked)
+                          const Card(
+                            child: ListTile(
+                              leading: Icon(Icons.devices),
+                              title: Text('Облако доступно после привязки'),
+                              subtitle: Text(
+                                'Откройте веб-версию в отдельном профиле браузера и выберите «Привязать устройство». Понадобится тестовая личность в приложении.',
+                              ),
+                            ),
+                          )
+                        else if (!loadingNote &&
+                            cloudDraft == null &&
+                            !cloudReady &&
+                            cloud.isEmpty)
+                          const Text(
+                            'Откройте приложение на основном устройстве и отправьте данные привязки для синхронизации облака.',
+                          ),
+                        if (linked && queuedMirrors > 0)
+                          ListTile(
+                            leading: const Icon(Icons.sync),
+                            title: const Text(
+                              'Синхронизация с основным устройством',
+                            ),
+                            subtitle: Text(
+                              'Ожидают подтверждения: $queuedMirrors. '
+                              'Браузер повторит отправку автоматически.',
+                            ),
+                          ),
+                        if (linked && loadingNote)
+                          const LinearProgressIndicator(
+                            semanticsLabel: 'Открываем заметку',
+                          )
+                        else if (linked && cloudDraft != null)
+                          CloudNoteEditor(
+                            key: ObjectKey(cloudDraft),
+                            draft: cloudDraft!,
+                            saving: cloudSaving,
+                            publish: publishCloud,
+                            close: () => setState(() => cloudDraft = null),
+                          )
+                        else if (linked && (cloudReady || cloud.isNotEmpty))
+                          PersonalCloud(
+                            key: ValueKey(myId),
+                            rows: cloud,
+                            saving: cloudSaving,
+                            createNote: cloudReady && !cloudSaving
+                                ? (parent) => setState(
+                                    () => cloudDraft = {
+                                      'parent': parent,
+                                      'texts': [],
+                                    },
+                                  )
+                                : null,
+                            readNote: cloudReady && !cloudSaving
+                                ? (id) {
+                                    setState(() => loadingNote = true);
+                                    sendVeil(
+                                      myId!.toJS,
+                                      'readNote'.toJS,
+                                      id.toJS,
+                                    );
+                                  }
+                                : null,
+                            upload: cloudReady && !cloudSaving ? upload : null,
+                            editEntry: cloudReady && !cloudSaving
+                                ? publishCloud
+                                : null,
+                            createFolder: cloudReady && !cloudSaving
+                                ? (parent, name) => publishCloud({
+                                    'folder': true,
+                                    'parent': parent,
+                                    'name': name,
+                                  })
+                                : null,
+                            downloading: mirrorDownload,
+                            openMedia: cloudReady
+                                ? () => openVeilMedia('cloud'.toJS)
+                                : null,
+                            saveTrash: (row) {
+                              setState(() => mirrorDownload = row['cid']);
+                              sendVeil(
+                                myId!.toJS,
+                                'trashDownload'.toJS,
+                                jsonEncode(row).toJS,
+                              );
+                            },
+                            download: (id, cid) {
+                              setState(() => mirrorDownload = cid);
+                              sendVeil(
+                                'cloud:$id'.toJS,
+                                'mirrorFile'.toJS,
+                                cid.toJS,
+                              );
+                            },
+                          ),
+                      ],
+                    ),
+                  ),
+                if (signedIn && tab == 0) ...[
+                  if (myInvite case final String invite when !canPublish)
+                    TextButton.icon(
+                      onPressed: () =>
+                          copyContact(invite, 'Приглашение скопировано'),
+                      icon: const Icon(Icons.share_outlined),
+                      label: const Text('Скопировать приглашение'),
+                    ),
+
                   if (pending.isNotEmpty) ...[
                     const Text(
                       'Входящие пакеты · отправители ещё не проверены',
@@ -1464,72 +1772,6 @@ class _ConnectionState extends State<Connection> {
                       onTap: () {
                         contact.text = id;
                         findContact();
-                      },
-                    ),
-                  if (linked && queuedMirrors > 0)
-                    ListTile(
-                      leading: const Icon(Icons.sync),
-                      title: const Text('Синхронизация с основным устройством'),
-                      subtitle: Text(
-                        'Ожидают подтверждения: $queuedMirrors. '
-                        'Браузер повторит отправку автоматически.',
-                      ),
-                    ),
-                  if (linked && loadingNote)
-                    const LinearProgressIndicator(
-                      semanticsLabel: 'Открываем заметку',
-                    )
-                  else if (linked && cloudDraft != null)
-                    CloudNoteEditor(
-                      key: ObjectKey(cloudDraft),
-                      draft: cloudDraft!,
-                      saving: cloudSaving,
-                      publish: publishCloud,
-                      close: () => setState(() => cloudDraft = null),
-                    )
-                  else if (linked && (cloudReady || cloud.isNotEmpty))
-                    PersonalCloud(
-                      key: ValueKey(myId),
-                      rows: cloud,
-                      saving: cloudSaving,
-                      createNote: cloudReady && !cloudSaving
-                          ? (parent) => setState(
-                              () =>
-                                  cloudDraft = {'parent': parent, 'texts': []},
-                            )
-                          : null,
-                      readNote: cloudReady && !cloudSaving
-                          ? (id) {
-                              setState(() => loadingNote = true);
-                              sendVeil(myId!.toJS, 'readNote'.toJS, id.toJS);
-                            }
-                          : null,
-                      upload: cloudReady && !cloudSaving ? upload : null,
-                      editEntry: cloudReady && !cloudSaving
-                          ? publishCloud
-                          : null,
-                      createFolder: cloudReady && !cloudSaving
-                          ? (parent, name) => publishCloud({
-                              'folder': true,
-                              'parent': parent,
-                              'name': name,
-                            })
-                          : null,
-                      downloading: mirrorDownload,
-                      openMedia: cloudReady
-                          ? () => openVeilMedia('cloud'.toJS)
-                          : null,
-                      saveTrash: (row) {
-                        setState(() => mirrorDownload = row['cid']);
-                        sendVeil(
-                          myId!.toJS,
-                          'trashDownload'.toJS,
-                          jsonEncode(row).toJS,
-                        );
-                      },
-                      download: (id, cid) {
-                        setState(() => mirrorDownload = cid);
-                        sendVeil('cloud:$id'.toJS, 'mirrorFile'.toJS, cid.toJS);
                       },
                     ),
                   if (linked && mirrors.isNotEmpty)
@@ -1610,6 +1852,11 @@ class _ConnectionState extends State<Connection> {
                           ),
                       ],
                     ),
+                  Text(
+                    'Новый чат',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 10),
                   TextField(
                     controller: contact,
                     enabled: !searching,
@@ -1963,31 +2210,6 @@ class _ConnectionState extends State<Connection> {
                       ),
                   ],
                 ],
-                if (canPublish) ...[
-                  const SizedBox(height: 16),
-                  Text(
-                    linked
-                        ? 'Будет опубликован открытый ключ шифрования браузера. Список устройств обновляется на основном устройстве.'
-                        : 'Будут опубликованы постоянный ID, список устройств и открытые ключи. Другие узлы смогут получить и сохранить эти данные.',
-                  ),
-                  Text(
-                    activeSeed == null
-                        ? 'До выхода из этого сеанса браузер повторит публикацию при смене ключей или восстановлении связи с узлом.'
-                        : 'До выхода браузер повторит публикацию при смене ключей и после переподключения, в том числе через другой узел из вашего списка.',
-                  ),
-                  OutlinedButton(
-                    onPressed: () {
-                      setState(() {
-                        canPublish = false;
-                        status = 'Проверяем публикацию…';
-                      });
-                      publishVeil();
-                    },
-                    child: const Text('Опубликовать открытые ключи'),
-                  ),
-                ],
-                if (!running && !busy)
-                  LocalProfile(onLogin: (password) => toggle(password)),
               ],
             ),
           ),

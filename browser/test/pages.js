@@ -137,6 +137,62 @@ try {
     });
   });
   await page.locator("flt-semantics-placeholder").evaluate((e) => e.click());
+  const choose = name => page.getByRole("button", {name}).evaluate(e => e.click());
+  const home = await page.locator("body").innerText();
+  assert.doesNotMatch(home, /testnet|wss:|ID узла|Адреса WSS|Имя сети/);
+  assert.equal(await page.getByRole("textbox").count(), 0);
+  await click("Чем отличается веб-версия");
+  await page.getByText(/Скрытый том доступен только в приложении/).waitFor({state:"attached"});
+  await click("Чем отличается веб-версия");
+  await choose(/^Войти Откройте/);
+  await enter("Тестовый пароль");
+  await page.evaluate(() => {
+    const login = window.loginVeil;
+    window.loginVeil = (endpoint,pins,password,notify,network,key) => {
+      window.loginAttempt = {endpoint,pins,network,key};
+      window.loginVeil = login;
+      setTimeout(() => notify("missing"), 100);
+    };
+  });
+  await click("Войти с этой личностью");
+  const attempt = await page.evaluate(() => window.loginAttempt);
+  assert.equal(attempt.network,"production");
+  assert.equal(attempt.key,"");
+  assert.equal(attempt.endpoint,"");
+  const pins = attempt.pins.split("\n");
+  assert.equal(new Set(pins).size,3);
+  assert.ok(pins.every(pin=>/^[a-f0-9]{64}$/.test(pin)));
+  // The host chooses only the network and trusted identities. Simulate the
+  // worker callback independently of the transport tests in chrome.js.
+  await choose(/^Войти Откройте/);
+  await enter("Тестовый пароль");
+  await page.evaluate(() => {
+    const login = window.loginVeil;
+    window.loginVeil = (endpoint,pins,password,notify,network,key,identity) => {
+      window.loginVeil = login;
+      identity("1".repeat(64),"veil:bootstrap?pk=test",false);
+      notify("online");
+      notify("seed:"+"a".repeat(64));
+      notify("route:private.example");
+    };
+  });
+  await click("Войти с этой личностью");
+  await page.getByRole("tab",{name:"Чаты"}).waitFor();
+  assert.doesNotMatch(await page.locator("body").innerText(),/private\.example|wss:|ID узла/);
+  await choose(/^Подготовить личность/);
+  await page.getByRole("button",{name:"Опубликовать открытые ключи"}).waitFor();
+  await page.getByRole("tab",{name:"Облако"}).click();
+  await page.getByText(/Облако доступно после привязки/).waitFor();
+  await page.getByRole("tab",{name:"Чаты"}).click();
+  await page.getByRole("textbox",{name:"Приглашение или ID собеседника"}).waitFor();
+  await click("Выйти");
+  await click("Назад");
+  console.log("Automatic sign-in, hidden routes, chat navigation and logout passed");
+  await click("Настройки сети");
+  await click("Проверить подключение");
+  await page.getByText(/Не удалось найти доступный узел/).first().waitFor();
+  await page.getByRole("switch",{name:/Своя сеть/}).evaluate(e=>e.click());
+  await page.getByRole("textbox",{name:"Имя сети"}).waitFor({state:"attached"});
   await click("Проверить подключение");
   const problem = page.getByText("Нет подключения к сети Veil");
   await problem.waitFor();
@@ -189,8 +245,7 @@ try {
     const font = await new FontFace("NotoEmoji", await response.arrayBuffer()).load();
     return response.ok && font.status === "loaded";
   }));
-  await click("Локальный ключ личности");
-  await click("Привязать");
+  await choose(/^Привязать устройство/);
   await scanIdentity(page, click);
   // Flutter clips semantic bounds at the viewport edge. A partly visible
   // label can accept focus without activating the underlying button.
@@ -240,9 +295,10 @@ try {
   await qr.waitFor({state: "detached"});
   assert.equal(await page.evaluate(()=>globalThis.finishVeilPairing("","")),"expired");
   console.log("Offline pairing form and temporary key cancellation passed");
-  await click("Создать");
+  await click("Назад");
+  await choose(/^Создать личность/);
   await page
-    .getByRole("button", { name: "Создать ключ" })
+    .getByRole("button", { name: "Создать и войти" })
     .waitFor({ state: "attached" });
   // Capture the estimate the page itself asked for on entering this mode, before
   // anything is typed: wrapping it later would miss the call already made.
@@ -277,10 +333,19 @@ try {
     // Creation mines proof-of-work at the production target, which takes minutes
     // in one thread, so this waits on the result rather than a 15 s wall clock
     // that would abort a merely slow creation.
-    await click("Создать ключ");
+    await page.evaluate(() => {
+      const login = window.loginVeil;
+      window.loginVeil = (...args) => {
+        window.autoLogin = args[0] === "" && args[2] === "pages-test-password" &&
+          args[4] === "production" && args[1].split("\n").length === 3;
+        return login(...args);
+      };
+    });
+    await click("Создать и войти");
     await page.waitForFunction(() => !!globalThis.created, null, {
       timeout: 1_800_000,
     });
+    await page.waitForFunction(()=>window.autoLogin === true);
     const id = await page.evaluate(() => globalThis.created);
     assert.match(id, /^[0-9a-f]{64}$/);
     assert.equal(
