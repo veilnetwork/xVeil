@@ -21,6 +21,10 @@ void main() {
     test(
       'first contact via a single Yggdrasil invitation without Veil relays (offline restart=$restart)',
       () async {
+        final elapsed = Stopwatch()..start();
+        void mark(String stage) => stdout.writeln(
+          'Yggdrasil $stage at ${elapsed.elapsedMilliseconds} ms',
+        );
         final env = Platform.environment;
         final bridge = int.tryParse(env['XV_YGG_BRIDGE'] ?? '');
         final port = int.tryParse(env['XV_YGG_PORT'] ?? '') ?? 0;
@@ -103,7 +107,10 @@ void main() {
             },
           )..start();
           addTearDown(endpoints.dispose);
-          endpoints.onDirectSessionUp = left.service.onDirectSessionUp;
+          endpoints.onDirectSessionUp = (peer) {
+            mark('direct callback');
+            left.service.onDirectSessionUp(peer);
+          };
           left.service.routeFor = endpoints.routeFor;
           left.service.prepareDirectRoute = (peer) {
             if (peer != alice) unawaited(endpoints.warmForMessaging(peer));
@@ -114,7 +121,10 @@ void main() {
         }
         Future<void> waitFor(String stage, Future<bool> Function() done) async {
           for (var i = 0; i < 150; i++) {
-            if (await done()) return;
+            if (await done()) {
+              mark(stage);
+              return;
+            }
             await Future<void>.delayed(const Duration(milliseconds: 200));
           }
           fail(stage);

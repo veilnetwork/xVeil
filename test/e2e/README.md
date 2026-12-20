@@ -295,6 +295,12 @@ sides of a native commit, without interrupting disk I/O inside the library.
 For lost commit replies and failed readback run
 `TMPDIR=/private/tmp/ flutter test --no-pub test/contact_initial_request_race_test.dart`.
 
+Compare the `direct session` and `incoming request` timestamps in the
+offline run. On one Mac the interval dropped from 11.8 s to 2.9 s. The
+first retry has one second of grace and runs on the normal queue cadence.
+Later reconnects retain exponential pacing. The measurement includes
+polling time and is not a delivery deadline.
+
 The third case preloads a contact route in a temporary encrypted profile, stops
 the recipient, queues a text and restarts both embedded nodes without seeds
 or meeting points. The sender must redial the stored route automatically.
@@ -373,6 +379,12 @@ P2P и не имитирует аварийную остановку посре�
 Стенд проверяет обе границы транзакции. Прерывание дисковой операции внутри
 библиотеки не моделируется. Для проверки потери ответа и ошибки чтения
 запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/contact_initial_request_race_test.dart`.
+
+В варианте с перезапуском сравните отметки `direct session` и
+`incoming request`. На одном Mac время сократилось с 11,8 до 2,9 с.
+Перед первым повтором действует пауза в одну секунду, затем очередь
+обрабатывается в обычном цикле. При частых переподключениях пауза растёт.
+Замер включает интервал опроса и не гарантирует срок доставки.
 
 Третий сценарий заранее записывает адрес контакта во временный зашифрованный профиль,
 останавливает получателя, ставит текст в очередь и перезапускает оба узла

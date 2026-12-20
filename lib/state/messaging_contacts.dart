@@ -599,9 +599,7 @@ class _MessagingContacts {
       isCurrent: isCurrent,
     );
     // The ratchet reservation can outlive the request decision.
-    await _owner._outbox.boundedLiveLeg(
-      _owner._send(dst, wire, admitTransport: isCurrent),
-    );
+    await _owner._outbox.sendRequestLive(dst, frameId, wire, isCurrent);
     final deposited = await deposit;
     // A failed mailbox deposit does not prove the live leg failed. On a phone
     // the direct leg can arrive minutes later as routes warm up. Keep the
@@ -713,9 +711,7 @@ class _MessagingContacts {
       wire,
       isCurrent: isCurrent,
     );
-    await _owner._outbox.boundedLiveLeg(
-      _owner._send(dst, wire, admitTransport: isCurrent),
-    );
+    await _owner._outbox.sendRequestLive(dst, frameId, wire, isCurrent);
     final deposited = await deposit;
     // The outbox tracks the logical frame, not this manual attempt key.
     // Drop the attempt bookkeeping and start the logical frame's backoff.

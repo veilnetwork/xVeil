@@ -143,6 +143,63 @@ void main() {
 
   void flush() => runs.add(service.debugFlushOutboxFrames());
 
+  for (final mapped in [false, true]) {
+    test('direct session advances only its pending greeting (mapped=$mapped)', () async {
+      final peer = _id(2), other = _id(3);
+      final direct = mapped ? _id(8) : peer;
+      var clock = DateTime.now();
+      service = MessagingService(transport, storage, now: () => clock);
+      await service.submitContactRequest(peer, 'hello');
+      await service.submitContactRequest(other, 'other');
+      final id = transport.sent.first.id;
+      final otherId = transport.sent.last.id;
+      if (mapped) {
+        service.routeFor = (p) => p == peer ? direct : null;
+      }
+      clock = clock.add(const Duration(seconds: 2));
+      for (var i = 0; i < 10; i++) {
+        service.onDirectSessionUp(direct);
+      }
+      await _until(() => transport.sent.length >= 3);
+      await pumpEventQueue();
+      expect(transport.sent.map((f) => f.id), [id, otherId, id]);
+      expect(transport.sent.last.peer, direct);
+      clock = clock.add(const Duration(seconds: 1));
+      service.onDirectSessionUp(direct);
+      await service.debugFlushOutboxFrames();
+      expect(transport.sent, hasLength(3));
+      await service.cancelRequest(peer);
+      clock = clock.add(const Duration(seconds: 3));
+      service.onDirectSessionUp(direct);
+      await service.debugFlushOutboxFrames();
+      expect(transport.sent.where((f) => f.id == id), hasLength(2));
+      expect(transport.sent.where((f) => f.id == otherId), hasLength(1));
+    });
+  }
+
+  for (final stalled in [false, true]) {
+    test('early route hint retains grace and the normal deadline (stalled=$stalled)', () async {
+      final peer = _id(2);
+      var clock = DateTime.now();
+      service = MessagingService(transport, storage, now: () => clock)
+        ..liveLegDeadline = const Duration(milliseconds: 20);
+      if (stalled) transport.blockedPeers[peer] = Completer<void>();
+      await service.submitContactRequest(peer, 'hello');
+      final id = transport.sent.single.id;
+      service.onDirectSessionUp(peer);
+      await service.debugFlushOutboxFrames();
+      expect(transport.sent, hasLength(1));
+      clock = clock.add(const Duration(seconds: 1));
+      await service.debugFlushOutboxFrames();
+      if (stalled) {
+        expect(transport.sent, hasLength(1));
+        clock = clock.add(const Duration(seconds: 19));
+        await service.debugFlushOutboxFrames();
+      }
+      expect(transport.sent.map((f) => f.id), [id, id]);
+    });
+  }
+
   Future<String> approve(NodeId peer) async {
     await storage.upsertContact(
       Contact(nodeId: peer, status: ContactStatus.pendingIncoming),
