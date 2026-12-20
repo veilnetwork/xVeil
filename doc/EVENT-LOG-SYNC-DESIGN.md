@@ -555,10 +555,15 @@ R9's flooring to **per-device receive-time** makes the same event get a differen
 `effective_ts` on each device → honest devices show different orders.
 **Resolution:** `ts` = the author's clamped send time (identical on both
 devices). Defend the `ts=0` attack **structurally**: floor a peer's `ts` to
-**that peer's own previous max ts** (monotone-per-author, a function of the event
-set alone → both devices compute it identically). Keep `_wireSentAt`'s
-future-clamp. Order = `(effective_ts, author, seq)`, **stable** sort. An attacker
-can then only mis-order **its own** events (the real §10.8 intent).
+**that peer's own previous max ts** in sequence order. When distinct messages
+reuse a sequence number under the same identity, the receiver cannot infer
+a single causal stream and keeps the original timestamps for that identity.
+Keep `_wireSentAt`'s future clamp.
+
+Display rows in `(effective_ts, seq, id)` order. Linked devices see separate
+device authors where the recipient sees one identity. The sequence travels
+with the message and the ID breaks ties even when two devices send at the
+same millisecond with the same sequence number.
 
 ### 12.7 Log-id ceiling — per-conversation namespaces (resolves the new ~15K-cap hole)
 

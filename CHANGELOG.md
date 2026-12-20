@@ -19,6 +19,7 @@ bumps may change behaviour a user notices.
 
 ### Fixed
 
+- Show messages sent in the same millisecond in the same order on linked devices and on the recipient’s device.
 - Recheck device authorization before sending messages over existing sessions and reject unverified history updates after revocation.
 - Explain unavailable browser routes and retry interrupted connections. Keep the last complete offline client available during updates.
 - Reject older device documents after a newer verified grant and remember revocations across browser restarts.

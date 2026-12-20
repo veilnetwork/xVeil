@@ -67,22 +67,37 @@ void main() {
       await holds(f.a, peer, 'simultaneous-B');
       await holds(f.b, peer, 'simultaneous-A');
 
-      await waitUntil(() async {
-        final a = (await f.a.conversationRows(
-          peer,
-        )).where(concurrentRow).toList();
-        final b = (await f.b.conversationRows(
-          peer,
-        )).where(concurrentRow).toList();
-        final c = (await f.c.conversationRows(
-          f.a.identityNodeId,
-        )).where(concurrentRow).toList();
-        return a.length == 6 &&
-            b.length == 6 &&
-            c.length == 6 &&
-            a.map((m) => m.id).join('|') == b.map((m) => m.id).join('|') &&
-            a.map((m) => m.id).join('|') == c.map((m) => m.id).join('|');
-      }, what: 'A/B/C agree on all six concurrent-message IDs and their order');
+      var observed = '';
+      await waitUntil(
+        () async {
+          final a = (await f.a.conversationRows(
+            peer,
+          )).where(concurrentRow).toList();
+          final b = (await f.b.conversationRows(
+            peer,
+          )).where(concurrentRow).toList();
+          final c = (await f.c.conversationRows(
+            f.a.identityNodeId,
+          )).where(concurrentRow).toList();
+          observed = [a, b, c]
+              .map(
+                (rows) => rows
+                    .map(
+                      (m) =>
+                          '${m.body}:${m.id.split('-').first}:${m.orderSeq}:${m.timestamp.millisecondsSinceEpoch}',
+                    )
+                    .join(','),
+              )
+              .join(' / ');
+          return a.length == 6 &&
+              b.length == 6 &&
+              c.length == 6 &&
+              a.map((m) => m.id).join('|') == b.map((m) => m.id).join('|') &&
+              a.map((m) => m.id).join('|') == c.map((m) => m.id).join('|');
+        },
+        describe: () async => observed,
+        what: 'A/B/C agree on all six concurrent-message IDs and their order',
+      );
     },
     skip: gate.skip,
   );
@@ -643,7 +658,10 @@ void main() {
       final f = await ready();
       final bDevice = f.b.deviceNodeId;
       final groups = f.a.groups!;
-      final ownDocumentSlot = (DeviceSyncKind.identityDoc, f.a.deviceNodeId.hex);
+      final ownDocumentSlot = (
+        DeviceSyncKind.identityDoc,
+        f.a.deviceNodeId.hex,
+      );
       Future<DeviceSyncEvent?> announcement() async =>
           (await groups.deviceSyncState())[ownDocumentSlot];
       final before = (await announcement())?.payload['d'];
@@ -658,10 +676,7 @@ void main() {
       expect(result.keyIsRetired, isTrue);
       final signer = await groups.openLocalSovereign(f.a.identity.phrase);
       try {
-        expect(
-          await groups.revokeDevice(bDevice, sovereign: signer),
-          isTrue,
-        );
+        expect(await groups.revokeDevice(bDevice, sovereign: signer), isTrue);
       } finally {
         signer.close();
       }

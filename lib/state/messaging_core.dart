@@ -2576,7 +2576,7 @@ class MessagingService {
   ///
   /// Stored as the sender said, up to [kMessageClockSkew] ahead of this
   /// device's clock, so it is byte-identical on every device the owner has —
-  /// the basis for the convergent (effective_ts, author, seq) display order.
+  /// the basis for the convergent (effective_ts, seq, id) display order.
   /// Past-skew (R9: a peer stamping ts=0 to float ABOVE my messages) is not
   /// this function's business at all; the author-monotone effective_ts FLOOR in
   /// loadMessages handles it deterministically, from the converged event set.

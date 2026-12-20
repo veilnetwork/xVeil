@@ -839,7 +839,7 @@ class WireEnvelope {
 /// gap-fill can detect/heal a missing file. [sentAtMs] is the file message's
 /// send-time, carried so it folds under the SENDER's time (like a text message's
 /// `s`) — otherwise the receiver would stamp its receive time and the convergent
-/// (effective_ts, author, seq) display order would diverge across devices. Both
+/// (effective_ts, seq, id) display order would diverge across devices. Both
 /// null from an older sender.
 typedef FileMetaFrame = ({
   String transferId,

@@ -849,29 +849,50 @@ void main() {
     },
   );
 
-  test(
-    'same-timestamp messages sort by the convergent (author, seq), not id',
-    () async {
-      final c = _id(4).hex;
-      final ts = DateTime(2026, 7, 1, 12);
-      // Identical timestamp, same author (both default to the conv). The display
-      // order is now the CONVERGENT (author, seq) — i.e. causal insertion order
-      // (seq 1 then 2) — NOT the id. 'zzz' was appended first, so it leads even
-      // though its id ('zzz-..') sorts after 'aaa-..'. Because (author, seq)
-      // travels on the wire and is identical on both devices, this order is
-      // cross-device-stable (the id was only ever a proxy for that).
-      await storage.appendMessage(
-        _msg(conv: c, dir: MessageDirection.outgoing, body: 'zzz', ts: ts),
-      );
-      await storage.appendMessage(
-        _msg(conv: c, dir: MessageDirection.incoming, body: 'aaa', ts: ts),
-      );
-      expect((await storage.loadMessages(c)).map((m) => m.body), [
-        'zzz',
-        'aaa',
-      ]);
-    },
-  );
+  for (final secondSeq in [3, 4, 5]) {
+    test(
+      'same-ms order survives identity folding (seq 4 and $secondSeq)',
+      () async {
+        final time = DateTime.utc(2026, 12, 20);
+        for (final folded in [false, true]) {
+          final c = _id(folded ? 7 : 8).hex;
+          for (final (id, device, seq) in [('z', 1, 4), ('a', 2, secondSeq)]) {
+            await storage.appendMessage(
+              Message(
+                id: id,
+                conversationId: c,
+                direction: folded
+                    ? MessageDirection.incoming
+                    : MessageDirection.outgoing,
+                body: id,
+                timestamp: time,
+                author: _id(folded ? 9 : device).hex,
+                seq: seq,
+              ),
+            );
+          }
+          expect(
+            (await storage.loadMessages(c)).map((m) => m.id),
+            secondSeq == 5 ? ['z', 'a'] : ['a', 'z'],
+          );
+        }
+      },
+    );
+  }
+
+  test('same-author timestamp ties prefer sequence over id', () async {
+    final c = _id(4).hex;
+    final ts = DateTime(2026, 7, 1, 12);
+    // Both default to the conversation author. Sequence 1 leads even
+    // though its ID sorts after the ID at sequence 2.
+    await storage.appendMessage(
+      _msg(conv: c, dir: MessageDirection.outgoing, body: 'zzz', ts: ts),
+    );
+    await storage.appendMessage(
+      _msg(conv: c, dir: MessageDirection.incoming, body: 'aaa', ts: ts),
+    );
+    expect((await storage.loadMessages(c)).map((m) => m.body), ['zzz', 'aaa']);
+  });
 
   test(
     'display order floors each author monotonically by seq — a past-skewed ts '

@@ -2423,10 +2423,9 @@ class HiddenVolumeStorage
   }
 
   List<Message> _sortDisplayRows(List<Message> sorted) {
-    // DETERMINISTIC, cross-device-stable display order (EVENT-LOG-SYNC-DESIGN.md
-    // §15.1 R-ORDER): sort by (effective_ts, author, seq), id as the final
-    // tiebreak. Now that (author, seq) travels on the wire and is identical on
-    // both devices (3a/3c), it is the convergent key — NOT receive order.
+    // Break effective-time ties by wire sequence, then message ID. Linked
+    // writers see separate device authors while the recipient sees one
+    // identity, so author cannot be part of the tie-break key.
     //
     // effective_ts is an AUTHOR-MONOTONE FLOOR over each author's own seq order:
     // a message's display time is its own ts raised to never fall below an
@@ -2467,8 +2466,6 @@ class HiddenVolumeStorage
     sorted.sort((a, b) {
       final t = effOf(a).compareTo(effOf(b));
       if (t != 0) return t;
-      final au = (a.orderAuthor ?? '').compareTo(b.orderAuthor ?? '');
-      if (au != 0) return au;
       final s = (a.orderSeq ?? 0).compareTo(b.orderSeq ?? 0);
       return s != 0 ? s : a.id.compareTo(b.id);
     });
