@@ -15266,6 +15266,30 @@ abstract class AppL10n {
   /// **'BitTorrent\'s public index'**
   String get meetingPointDhtBitTorrent;
 
+  /// No description provided for @mainlineSeedsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Mainline DHT addresses'**
+  String get mainlineSeedsTitle;
+
+  /// No description provided for @mainlineSeedsSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional. Use when starting without cached contacts or reachable bootstrap servers.'**
+  String get mainlineSeedsSummary;
+
+  /// No description provided for @mainlineSeedsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Ask a network operator or someone running a Mainline client for a DHT node’s public IP and UDP port. Enter up to three addresses, one per line. Nodes will see your IP. Leave blank for automatic discovery.'**
+  String get mainlineSeedsHelp;
+
+  /// No description provided for @mainlineSeedsInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter up to three distinct public IPs with ports from 1 to 65535. Enclose IPv6 in brackets.'**
+  String get mainlineSeedsInvalid;
+
   /// What using that meeting point costs the person.
   ///
   /// In en, this message translates to:

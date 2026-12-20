@@ -8894,6 +8894,21 @@ class AppL10nEs extends AppL10n {
   String get meetingPointDhtBitTorrent => 'El índice público de BitTorrent';
 
   @override
+  String get mainlineSeedsTitle => 'Direcciones de Mainline DHT';
+
+  @override
+  String get mainlineSeedsSummary =>
+      'Opcional. Útil al iniciar sin contactos guardados ni servidores de arranque disponibles.';
+
+  @override
+  String get mainlineSeedsHelp =>
+      'Pide a un operador de red o a alguien que use Mainline la IP pública y el puerto UDP de un nodo DHT. Hasta tres direcciones, una por línea. Los nodos verán tu IP. Deja el campo vacío para la búsqueda automática.';
+
+  @override
+  String get mainlineSeedsInvalid =>
+      'Introduce hasta tres IP públicas distintas con puertos del 1 al 65535. Pon las IPv6 entre corchetes.';
+
+  @override
   String get meetingPointDhtBitTorrentSub =>
       'Millones de nodos que nadie opera. Quienes reciban la consulta conocerán la dirección desde la que se conecta este dispositivo.';
 

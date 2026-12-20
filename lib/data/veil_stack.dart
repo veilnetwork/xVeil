@@ -32,6 +32,7 @@ import 'node/bundled_seeds.dart'
 import 'node/dht_participation.dart';
 import 'node/device_delegation_health.dart';
 import 'node/mainline_checkpoint.dart';
+import 'node/mainline_seeds.dart';
 import 'node/remembered_peers.dart';
 import 'node/yggdrasil.dart';
 import 'node/embedded_node.dart';
@@ -3947,8 +3948,9 @@ class RealVeilStack {
     // Places to look, not vouched-for peers: they carry no key and the node
     // dials them exactly as it dials a rendezvous find.
     final rememberedScope = rememberedPeerScope(rendezvous);
-    final mainline =
-        meetingPoints == null || meetingPoints.contains('dht_bit_torrent')
+    final mainlineEnabled =
+        meetingPoints == null || meetingPoints.contains('dht_bit_torrent');
+    final mainline = mainlineEnabled
         ? await MainlineCheckpoint.open(storage, rememberedScope)
         : null;
     try {
@@ -4073,7 +4075,13 @@ class RealVeilStack {
         final timer = Stopwatch()..start();
         final contacts = mainline?.initial;
         if (contacts != null) node.restoreMainlineContacts(contacts);
-        await node.applyConfigAsync(fullConfig);
+        final configured = !anonymous &&
+                mainlineEnabled &&
+                rememberedScope != null &&
+                node.supportsMainlineContacts
+            ? await MainlineSeeds.compose(fullConfig, storage, rememberedScope)
+            : fullConfig;
+        await node.applyConfigAsync(configured);
         devLog(
           () => 'xVeil[deniable]: applyConfig +${timer.elapsedMilliseconds}ms',
         );

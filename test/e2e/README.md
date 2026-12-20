@@ -88,6 +88,25 @@ XVEIL_E2E_SYNTHETIC_MEDIA=1 VEIL_MEDIA_TEST_VIDEO=1 \
 
 ### Mainline restart without public bootstrap
 
+In an open, non-anonymous native profile, enable **Look for available nodes**
+and **BitTorrent's public index** in Network. Open **Mainline DHT addresses**
+and enter up to three distinct public IPs with UDP ports, one per line.
+Use `IPv4:port` or `[IPv6]:port`. Ask someone running a reachable Mainline
+node for its address. Veil invites and WSS URLs cannot be used here.
+Save and restart the node. Leave the field empty to clear manual hints.
+The setting belongs to this identity and rendezvous configuration. A
+manual hint enters the contact cache only after a response. These nodes
+see your source IP. Public router DNS remains a fallback.
+
+Run `flutter test --no-pub test/bundled_seeds_choice_test.dart` for the
+editor. The native test below reopens the encrypted profile and applies
+both IPv4 and IPv6 hints alongside a separate verified contact. It does
+not attempt to reach the example addresses. The separate opt-in time
+witness lookup uses explicit `global.mainline_seeds` before router DNS.
+It has no live profile cache and is not invoked on normal xVeil startup.
+Veil `15953a6a` tests this with a simulated responder and a DNS future
+that fails if polled.
+
 Run `flutter test --no-pub test/mainline_checkpoint_test.dart` with
 `XVEIL_MAINLINE_TEST_LIB` pointing to the embedded Veil library and
 `HIDDEN_VOLUME_FFI_DYLIB` and `XVEIL_HV_DYLIB` pointing to the same storage
@@ -97,7 +116,7 @@ a fresh node. It starts the discovery worker with a zero peer target to avoid
 sending packets to fixture addresses. A skipped native case proves no restart.
 
 In the Veil checkout run
-`cargo test --locked -p veil-node-runtime --lib runtime::mainline_cache::`.
+`cargo test --locked -p veil-node-runtime --lib -- mainline_cache publication_time_discovery`.
 The loopback UDP test stops all four bootstrap routers after the first
 lookup. The same client repeats discovery using a cached contact, then
 receives no UDP replies for one round. After connectivity returns, a fresh
@@ -105,6 +124,26 @@ client restores the snapshot, finds the peer and announces with a fresh
 token. DNS lookups fail the test during the warm and restarted lookups.
 
 ### Перезапуск Mainline без публичных серверов
+
+В открытом неанонимном профиле нативного приложения включите в разделе
+сети **Искать доступные узлы** и **Открытый указатель BitTorrent**.
+Откройте **Адреса Mainline DHT** и введите до трёх разных публичных IP
+с UDP-портами, по одному на строку. Подходят форматы `IPv4:порт` и
+`[IPv6]:порт`. Адрес можно попросить у владельца доступного узла Mainline.
+Приглашения Veil и адреса WSS здесь не подходят. Сохраните изменения и
+перезапустите узел. Чтобы убрать адреса, сохраните пустое поле. Настройка
+привязана к личности и параметрам точки встречи. В кеш адрес попадёт
+только после ответа. Эти узлы видят ваш IP. При неудаче остаётся поиск
+публичных маршрутизаторов через DNS.
+
+Команда `flutter test --no-pub test/bundled_seeds_choice_test.dart`
+проверяет форму. Нативный тест ниже открывает профиль повторно и применяет
+IPv4 и IPv6 вместе с отдельным контактом из кеша. Он не отправляет пакеты
+по адресам из примера. Отдельный поиск свидетелей времени при явном
+включении использует `global.mainline_seeds` до DNS. У него нет доступа
+к кешу запущенного профиля. При обычном старте xVeil он не вызывается.
+В Veil `15953a6a` этот путь проверяется с имитацией отвечающего узла.
+Любое обращение к DNS при его успешном ответе прерывает тест.
 
 Запустите `flutter test --no-pub test/mainline_checkpoint_test.dart`.
 В `XVEIL_MAINLINE_TEST_LIB` укажите библиотеку встроенного узла. Переменные
@@ -115,7 +154,7 @@ token. DNS lookups fail the test during the warm and restarted lookups.
 адресам достаточно нуля пиров. При пропуске этого теста перезапуск не проверен.
 
 В репозитории Veil выполните
-`cargo test --locked -p veil-node-runtime --lib runtime::mainline_cache::`.
+`cargo test --locked -p veil-node-runtime --lib -- mainline_cache publication_time_discovery`.
 На локальном UDP-стенде после первого поиска отключаются все четыре
 стартовых сервера. Клиент повторяет поиск через сохранённый узел, затем
 целый цикл не получает ответов по UDP. После восстановления связи новый

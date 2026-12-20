@@ -1292,6 +1292,53 @@ void main() {
       await bundledSeedsAllowed(),
     );
 
+    testWidgets('Mainline hints validate, reopen and clear within the active space', (
+      tester,
+    ) async {
+      final store = _OpenSettingStorage();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            ..._bootOverrides,
+            storageProvider.overrideWithValue(store),
+            appControllerProvider.overrideWith(_ReadyAppController.new),
+            bundledSeedsChoiceProvider.overrideWith((ref) => true),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: const Scaffold(
+              body: SingleChildScrollView(child: SharedSeedsSwitch()),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l = AppL10n.of(tester.element(find.byType(SharedSeedsSwitch)));
+      Future<void> tap(String text) async {
+        await tester.ensureVisible(find.text(text));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(text));
+        await tester.pumpAndSettle();
+      }
+
+      await tap(l.mainlineSeedsTitle);
+      await tester.enterText(find.byType(TextFormField), '127.0.0.1:8080');
+      await tap(l.actionSave);
+      expect(find.text(l.mainlineSeedsInvalid), findsOneWidget);
+      const endpoint = '192.0.2.1:6881';
+      await tester.enterText(find.byType(TextFormField), endpoint);
+      await tap(l.actionSave);
+      expect(store.settings.values, contains(endpoint));
+      await tap(l.mainlineSeedsTitle);
+      expect(find.text(endpoint), findsOneWidget);
+      await tester.enterText(find.byType(TextFormField), '');
+      await tap(l.actionSave);
+      expect(store.settings.values, isNot(contains(endpoint)));
+      await tap(l.meetingPointDhtBitTorrent);
+      expect(find.text(l.mainlineSeedsTitle), findsNothing);
+    });
+
     testWidgets('accepted -> declined reaches BOTH halves of the config', (
       tester,
     ) async {

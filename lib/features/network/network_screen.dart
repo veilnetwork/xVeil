@@ -11,6 +11,7 @@ import 'package:go_router/go_router.dart';
 import '../common/help_label.dart';
 import 'background_node_settings.dart';
 import 'rendezvous_settings_tile.dart';
+import 'mainline_seeds_tile.dart';
 import '../bootstrap/startup_failed_app.dart' show RuntimeRefusalDetails;
 import '../common/shown_cause.dart';
 import '../calls/call_screen_permission.dart';
@@ -974,6 +975,7 @@ class _SharedSeedsSwitchState extends ConsumerState<SharedSeedsSwitch> {
               value: _ticked.contains(point),
               onChanged: _busy ? null : (v) => _setPoints(point, v ?? false),
             ),
+          if (_ticked.contains('dht_bit_torrent')) const MainlineSeedsTile(),
           if (_ticked.isEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),

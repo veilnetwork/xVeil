@@ -8859,6 +8859,21 @@ class AppL10nRu extends AppL10n {
   String get meetingPointDhtBitTorrent => 'Открытый указатель BitTorrent';
 
   @override
+  String get mainlineSeedsTitle => 'Адреса Mainline DHT';
+
+  @override
+  String get mainlineSeedsSummary =>
+      'Необязательно. Помогут при первом запуске без доступных серверов начальной загрузки.';
+
+  @override
+  String get mainlineSeedsHelp =>
+      'Попросите у оператора сети или знакомого с работающим клиентом Mainline публичный IP и UDP-порт узла DHT. До трёх адресов, по одному на строку. Узлы увидят ваш IP. Оставьте поле пустым для автоматического поиска.';
+
+  @override
+  String get mainlineSeedsInvalid =>
+      'Укажите до трёх разных публичных IP с портами от 1 до 65535. IPv6 заключите в квадратные скобки.';
+
+  @override
   String get meetingPointDhtBitTorrentSub =>
       'Миллионы узлов, которыми никто не управляет. Те, кого вы спросите, узнают адрес, с которого подключается это устройство.';
 

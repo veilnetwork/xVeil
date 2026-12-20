@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/mainline_checkpoint.dart';
+import 'package:xveil/data/node/mainline_seeds.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -88,6 +89,54 @@ void main() {
     expect((await MainlineCheckpoint.open(store, scope))!.initial, one);
   });
 
+  test('manual UDP hints are numeric, bounded and unique by IP', () {
+    expect(MainlineSeeds.parse(' 192.0.2.1:6881\n[2001:db8::1]:65535 '), [
+      '192.0.2.1:6881',
+      '[2001:db8::1]:65535',
+    ]);
+    for (final invalid in [
+      'localhost:6881',
+      '127.0.0.1:6881',
+      '10.1.1.1:1',
+      '172.16.0.2:1',
+      '192.168.1.1:80',
+      '100.64.1.1:53',
+      '169.254.1.1:99',
+      '[::1]:80',
+      '[::ffff:7f00:1]:80',
+      '[fe80::1%en0]:6881',
+      '[fc00::1]:443',
+      '192.0.2.1:0',
+      '192.0.2.1:65536',
+      '192.0.2.1:5"',
+      '192.0.2.1:5\n[global]',
+      '192.0.2.1:1\n192.0.2.1:2',
+      '192.0.2.1:1\n192.0.2.2:1\n192.0.2.3:1\n192.0.2.4:1',
+    ]) {
+      expect(
+        () => MainlineSeeds.parse(invalid),
+        throwsFormatException,
+        reason: invalid,
+      );
+    }
+  });
+
+  test('hints stay scoped and independent of verified contacts', () async {
+    final storage = FakeSettingStorage();
+    const base = '[global]\nmainline_seeds = []\n[identity]\n';
+    await MainlineSeeds.save(storage, scope, '192.0.2.1:6881');
+    expect(await MainlineSeeds.compose(base, storage, 'b' * 64), base);
+    expect(
+      await MainlineSeeds.compose(base, storage, scope),
+      base.replaceFirst('[]', '["192.0.2.1:6881"]'),
+    );
+    expect((await MainlineCheckpoint.open(storage, scope))!.initial, isNull);
+    storage.settings[storage.settings.keys.single] = 'bad';
+    expect(await MainlineSeeds.compose(base, storage, scope), base);
+    await MainlineSeeds.save(storage, scope, '');
+    expect(await MainlineSeeds.read(storage, scope), isEmpty);
+  });
+
   final dylib = Platform.environment['XVEIL_MAINLINE_TEST_LIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
   test(
@@ -125,6 +174,13 @@ void main() {
               ),
               isTrue,
             );
+            if (i == 0) {
+              await MainlineSeeds.save(
+                store,
+                scope,
+                '192.0.2.1:6881\n[2001:db8::1]:6881',
+              );
+            }
             if (i == 1) {
               // Activate the real discovery worker without sending packets to
               // the fixture address. A zero peer target satisfies fallback.
@@ -144,7 +200,18 @@ void main() {
                   );
               expect(config.contains('meeting_min_peers = 0'), isTrue);
               expect(config.contains('bootstrap = true'), isFalse);
-              await node.applyConfigAsync(config);
+              final composed = await MainlineSeeds.compose(
+                config,
+                store,
+                scope,
+              );
+              expect(
+                composed,
+                contains(
+                  'mainline_seeds = ["192.0.2.1:6881", "[2001:db8::1]:6881"]',
+                ),
+              );
+              await node.applyConfigAsync(composed);
               // Once the worker takes ownership, import must be closed.
               for (
                 var retry = 0;
