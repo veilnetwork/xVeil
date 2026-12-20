@@ -159,7 +159,7 @@ final class _ErasureCompletion {
         '.completion-$suffix.pending',
       ),
     );
-    stage.createSync(exclusive: true);
+    gate._fs.reserveNewFile(stage.path);
     final witness = gate._fs.inspect(stage.path);
     var published = false;
     try {

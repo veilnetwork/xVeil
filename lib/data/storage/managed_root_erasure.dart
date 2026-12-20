@@ -281,7 +281,7 @@ final class ManagedRootErasure {
     var published = false;
     try {
       final file = File(ManagedDirectoryCatalog._child(stage, _planName));
-      file.createSync(exclusive: true);
+      fs.reserveNewFile(file.path);
       files[_planName] = fs.inspect(file.path);
       fs.restrictNewFile(file.path);
       ManagedDirectoryCatalog._assertSame(file.path, files[_planName]!, fs);

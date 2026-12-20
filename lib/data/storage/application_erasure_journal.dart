@@ -158,7 +158,7 @@ final class _ApplicationErasureJournal {
         '.application-erasure-$suffix.pending',
       ),
     );
-    stage.createSync(exclusive: true);
+    gate._fs.reserveNewFile(stage.path);
     final witness = gate._fs.inspect(stage.path);
     var published = false;
     try {
