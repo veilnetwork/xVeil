@@ -1,5 +1,19 @@
 # Public cloud capability links
 
+[Русский](CLOUD-CAPABILITY-DESIGN-RU.md)
+
+**Implementation check · 2026-12-20**
+
+[Folder sharing](../lib/state/cloud_folder_share.dart) implements listing
+requests (XLR1/XLP1) and file requests (XFR1/XCP1). Each listing carries
+manifests. The host checks membership in the current listing on each request.
+[The service](../lib/state/cloud_capability_service.dart) counts folders and files
+against the same six slots, storing folder rows separately. See the
+[codec](../lib/domain/cloud_capability.dart) for size and depth limits.
+The device results below describe the dated test runs.
+
+---
+
 Status: CLOUD-2B multi-provider v2 is implemented and cross-device verified.
 Legacy single-record descriptors remain published for old resolvers.
 
@@ -120,23 +134,22 @@ Design (composition over new crypto):
    links.
 2. The folder itself is represented by a LISTING — a small sealed JSON
    document naming the folder and its entries (name, kind, size, mime,
-   subfolder nesting, and each file's own capability link). The listing is
+   subfolder nesting, and each file's inline manifest). The listing is
    sealed with the folder capability's key like a manifest payload.
 3. Liveness: the holder keeps ONE link while contents change, so the listing
    cannot ride the immutable-manifest path. The wire gains one new
    MAC-authorized op — `listing` — answering with the CURRENT sealed listing
    (monotonic `listingRevision` in the AAD; nonce derived from
-   shareId+listingRevision so re-publication never reuses a nonce). Every
-   folder mutation (add/remove/move/rename inside the shared subtree)
-   re-publishes the listing and auto-creates/revokes per-file shares to
-   match.
+   shareId+listingRevision so re-publication never reuses a nonce). On
+   a folder mutation (add/remove/move/rename inside the shared subtree),
+   the host updates the listing and its set of served content IDs.
 4. Revocation: one share, one endpoint - revoking the folder share ends
    listing AND file serving at once; post-revoke requests get the same
    silent denial as v1. Removing a file from the shared folder drops it
    from the next listing revision and its pieces stop being served (the
    host serves only contentIds present in the CURRENT listing).
-5. Registry: folder shares ride the same encrypted cloudCapability registry
-   rows, type-tagged and carrying the current listing revision plus the
+5. Registry: folder shares use a separate encrypted registry
+   carrying the current listing revision plus the
    sealed listing blob, so any owner device hosts and serves identically.
    Pre-folder devices fail-closed on the unknown row keys and simply do not
    host folder shares.
@@ -145,9 +158,9 @@ Design (composition over new crypto):
    sealed); oversized folders refuse to share rather than silently
    truncate.
 
-Open implementation order: listing codec + seal/open (domain) → service
+Original implementation order: listing codec + seal/open (domain) → service
 publish/rehost/revoke lifecycle + listing op serving → download side
-(open link → browse listing → fetch files via embedded links) → UI (share
+(open link → browse listing → fetch files via embedded manifests) → UI (share
 folder, browse a received folder link) → adversarial review (new
 anonymous-serving surface: replay, listing rollback, revoked-child leak,
 nonce reuse) → live two-device verify.
