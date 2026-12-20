@@ -86,6 +86,8 @@ void main() {
       debugPrint(
         'Android persisted the offline message. External power ${first["externalPower"]}',
       );
+      expect(first['before'], 'absent');
+      debugPrint('Android internet check ${first["internet"]}');
       await stop();
 
       final chat = await stand.chatWithId(mac.client, mac.path, phone);
@@ -113,6 +115,7 @@ void main() {
       }
 
       await until('Mac relay unavailable', onlyRelay);
+      expect(await relay.reachableOffer(owner: mac.invite.nodeId), isNull);
       await start({...command, 'message': id, 'relay': relay.invite.toUri()});
       await until('queued message missing on Mac', () async {
         final data = await shell(
@@ -132,6 +135,12 @@ void main() {
       expect(reply.id, isNot(id));
       final received = await status('received');
       expect(received['reply'], reply.id);
+      expect(received['before'], 'absent');
+      expect(received['after'], 'connected');
+      expect(
+        (await relay.reachableOffer(owner: mac.invite.nodeId))?.uri,
+        relay.invite.toUri(),
+      );
       await until(
         'missing Android receipt',
         () async =>

@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'package:meta/meta.dart';
 import 'package:veil_flutter/veil_ffi.dart';
 
+import '../../core/ids.dart' show NodeId;
 import '../veil_stack.dart'
     show localEndpointPlanFor, registerRuntimeBootstrapPeers;
 import '../native_libs.dart' show openEnvLib;
@@ -42,7 +43,9 @@ final class VolunteerRelay implements RelayLease {
   @override
   final BootstrapInvite invite;
   VolunteerOffer? _offer;
-  Future<VolunteerOffer?> reachableOffer() async {
+  // A local profile can connect to its own volunteer even when no
+  // other participant can reach it. Require a different authenticated ID.
+  Future<VolunteerOffer?> reachableOffer({required NodeId owner}) async {
     bool valid() => !stopping && _allowed() && _offer?.current == true;
     if (!valid()) return null;
     final client = await VeilClient.connect(_ipc);
@@ -52,7 +55,8 @@ final class VolunteerRelay implements RelayLease {
           peers.any(
             (p) =>
                 p.state == VeilPeerState.active &&
-                p.direction == VeilPeerDirection.inbound,
+                p.direction == VeilPeerDirection.inbound &&
+                NodeId(p.nodeId) != owner,
           )) {
         return _offer;
       }

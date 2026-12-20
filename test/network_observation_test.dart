@@ -419,6 +419,7 @@ void main() {
       {'kind': 'secret-canary', 'revision': 1},
       {'kind': 'wifi', 'revision': 'secret-canary'},
       {'kind': 'wifi', 'revision': 1, 'metered': 'true'},
+      {'kind': 'wifi', 'revision': 1, 'validated': 1},
     ]) {
       expect(() => NetworkObservation.decode(bad), throwsFormatException);
     }
@@ -426,6 +427,17 @@ void main() {
     expect(value.attachment, NetworkAttachment.wifi);
     expect(value.revision, 2);
     expect(value.metered, isNull);
+    expect(value.validated, isNull);
+    for (final signal in [true, false]) {
+      expect(
+        NetworkObservation.decode({
+          'kind': 'wifi',
+          'revision': 2,
+          'validated': signal,
+        }).validated,
+        signal,
+      );
+    }
   });
 }
 

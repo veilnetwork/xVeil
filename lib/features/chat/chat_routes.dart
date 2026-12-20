@@ -1,0 +1,217 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../core/ids.dart';
+import '../../data/node/yggdrasil.dart';
+import '../../data/transport/veil_flutter_transport.dart';
+import '../../data/transport/veil_transport.dart';
+import '../../l10n/app_localizations.dart';
+import '../../state/network_observation.dart';
+import '../../state/nostr_chat.dart';
+import '../../state/providers.dart';
+
+enum InternetCheck { noNetwork, validated, unverified, attached, unknown }
+
+enum DirectLink { yggdrasil, direct, absent, unknown }
+
+enum RelayLink { connected, absent, unknown }
+
+enum NostrLink { off, suspended, configured, responded, unknown }
+
+/// A snapshot contains no endpoint, peer identifier or chat content.
+class ChatRoutes {
+  const ChatRoutes(
+    this.internet,
+    this.direct,
+    this.relay,
+    this.nostr,
+    this.cached,
+  );
+
+  final InternetCheck internet;
+  final DirectLink direct;
+  final RelayLink relay;
+  final NostrLink nostr;
+  final bool cached;
+
+  factory ChatRoutes.inspect({
+    required NodeId contact,
+    required NetworkObservation? network,
+    required List<PeerInfo>? peers,
+    required bool? alongside,
+    required bool nostrLoaded,
+    required bool responded,
+    required bool cached,
+  }) {
+    final internet = switch (network) {
+      null => InternetCheck.unknown,
+      NetworkObservation(attachment: NetworkAttachment.offline) =>
+        InternetCheck.noNetwork,
+      NetworkObservation(validated: true) => InternetCheck.validated,
+      NetworkObservation(validated: false) => InternetCheck.unverified,
+      _ => InternetCheck.attached,
+    };
+    final active = peers?.where((p) => p.isActive);
+    final direct = active?.where((p) => p.nodeId == contact);
+    return ChatRoutes(
+      internet,
+      direct == null
+          ? DirectLink.unknown
+          : direct.any((p) => isYggdrasilTransport(p.transport))
+          ? DirectLink.yggdrasil
+          : direct.isNotEmpty
+          ? DirectLink.direct
+          : DirectLink.absent,
+      active == null
+          ? RelayLink.unknown
+          : active.any((p) => p.relayCapable == true)
+          ? RelayLink.connected
+          : active.any((p) => p.relayCapable == null)
+          ? RelayLink.unknown
+          : RelayLink.absent,
+      !nostrLoaded
+          ? NostrLink.unknown
+          : alongside == null
+          ? NostrLink.off
+          : peers == null
+          ? NostrLink.unknown
+          : !nostrChatPermitted(contact, peers, alongsideRelays: alongside)
+          ? NostrLink.suspended
+          : responded
+          ? NostrLink.responded
+          : NostrLink.configured,
+      cached,
+    );
+  }
+
+  List<String> describe(AppL10n l) => [
+    switch (internet) {
+      InternetCheck.noNetwork => l.chatRouteOffline,
+      InternetCheck.validated => l.chatRouteInternet,
+      InternetCheck.unverified => l.chatRouteUnverified,
+      InternetCheck.attached => l.chatRouteAttached,
+      InternetCheck.unknown => l.chatRouteUnknown,
+    },
+    switch (direct) {
+      DirectLink.direct => l.chatRouteDirect,
+      DirectLink.yggdrasil => l.chatRouteYgg,
+      DirectLink.absent => l.chatRouteNoDirect,
+      DirectLink.unknown => l.chatRoutePeersUnknown,
+    },
+    if (direct != DirectLink.unknown)
+      switch (relay) {
+        RelayLink.connected => l.chatRouteRelay,
+        RelayLink.absent => l.chatRouteNoRelay,
+        RelayLink.unknown => l.chatRouteRelayUnknown,
+      },
+    switch (nostr) {
+      NostrLink.off => l.chatRouteNostrOff,
+      NostrLink.configured => l.chatRouteNostrWaiting,
+      NostrLink.responded => l.chatRouteNostrReply,
+      NostrLink.suspended => l.chatRouteNostrPaused,
+      NostrLink.unknown => l.chatRouteNostrUnknown,
+    },
+    if (!cached &&
+        (nostr == NostrLink.configured || nostr == NostrLink.responded))
+      l.nostrChatNoCache,
+    if (direct == DirectLink.absent &&
+        relay == RelayLink.absent &&
+        nostr == NostrLink.off)
+      l.chatRouteNoPath
+    else
+      l.chatRouteReceipt,
+  ];
+}
+
+Future<T?> _read<T>(Future<T> Function() load) async {
+  try {
+    return await load().timeout(const Duration(seconds: 3));
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Reads the OS and local IPC only, on demand. The chat route owns all
+/// actual Nostr traffic and its normal per-contact policy.
+class ChatRoutesTile extends ConsumerStatefulWidget {
+  const ChatRoutesTile({super.key, required this.peer, required this.chats});
+  final NodeId peer;
+  final NostrChats? chats;
+  @override
+  ConsumerState<ChatRoutesTile> createState() => _ChatRoutesTileState();
+}
+
+class _ChatRoutesTileState extends ConsumerState<ChatRoutesTile> {
+  late final stack = ref.read(realStackProvider);
+  Future<ChatRoutes>? snapshot;
+
+  Future<ChatRoutes> load(VeilFlutterTransport client) async {
+    final source = ref.read(networkObservationSourceProvider);
+    final chats = widget.chats;
+    final (network, peers, ready) = await (
+      _read(source.current),
+      _read(client.mailboxPeers),
+      _read(() async => chats == null || await chats.ready),
+    ).wait;
+    final route = chats?.volunteerRoute(widget.peer);
+    return ChatRoutes.inspect(
+      contact: widget.peer,
+      network: network,
+      peers: peers,
+      alongside: chats?.settings(widget.peer)?.alongsideRelays,
+      nostrLoaded: ready == true,
+      responded: route?.recentlyResponded == true,
+      cached: chats?.hasCheckpoint(widget.peer) == true,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final client = stack?.transport;
+    if (client is! VeilFlutterTransport ||
+        stack != ref.watch(realStackProvider) ||
+        stack?.myInvite.nodeId == widget.peer) {
+      return const SizedBox.shrink();
+    }
+    final l = AppL10n.of(context);
+    return ExpansionTile(
+      leading: const Icon(Icons.route_outlined),
+      title: Text(l.chatRouteTitle),
+      onExpansionChanged: (open) => setState(() {
+        snapshot = open ? load(client) : null;
+      }),
+      childrenPadding: const EdgeInsets.symmetric(horizontal: 16),
+      children: [
+        if (snapshot != null)
+          FutureBuilder<ChatRoutes>(
+            future: snapshot,
+            builder: (context, state) {
+              if (state.connectionState != ConnectionState.done) {
+                return const LinearProgressIndicator();
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final line
+                      in state.data?.describe(l) ?? [l.chatRouteUnknown])
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(line),
+                    ),
+                  TextButton.icon(
+                    icon: const Icon(Icons.refresh),
+                    label: Text(l.chatRouteRefresh),
+                    onPressed: () => setState(() {
+                      snapshot = load(client);
+                    }),
+                  ),
+                ],
+              );
+            },
+          ),
+      ],
+    );
+  }
+}

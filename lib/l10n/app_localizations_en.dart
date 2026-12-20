@@ -4195,6 +4195,78 @@ class AppL10nEn extends AppL10n {
   String get chatMenuCommunicationSettings => 'Communication settings';
 
   @override
+  String get chatRouteTitle => 'Chat connections';
+
+  @override
+  String get chatRouteRefresh => 'Check again';
+
+  @override
+  String get chatRouteOffline =>
+      'No default network. Local links may still work.';
+
+  @override
+  String get chatRouteInternet => 'The system confirmed internet access.';
+
+  @override
+  String get chatRouteUnverified =>
+      'The system could not confirm internet access on this network.';
+
+  @override
+  String get chatRouteAttached => 'Network connected. Internet access unknown.';
+
+  @override
+  String get chatRouteUnknown => 'Network status unavailable.';
+
+  @override
+  String get chatRouteDirect => 'Direct connection with this contact.';
+
+  @override
+  String get chatRouteYgg => 'Direct connection over Yggdrasil.';
+
+  @override
+  String get chatRouteNoDirect => 'No direct connection with this contact.';
+
+  @override
+  String get chatRoutePeersUnknown =>
+      'Could not check direct connections or Veil relays.';
+
+  @override
+  String get chatRouteRelay => 'Connected to a Veil relay.';
+
+  @override
+  String get chatRouteNoRelay => 'No Veil relay connected.';
+
+  @override
+  String get chatRouteRelayUnknown =>
+      'A connected node has not reported its relay capability.';
+
+  @override
+  String get chatRouteNostrOff => 'Nostr fallback is off for this chat.';
+
+  @override
+  String get chatRouteNostrWaiting =>
+      'Nostr configured. No successful response in the last minute.';
+
+  @override
+  String get chatRouteNostrReply =>
+      'A Nostr relay responded successfully in the last minute.';
+
+  @override
+  String get chatRouteNostrPaused =>
+      'Nostr is paused by this chat’s connection settings.';
+
+  @override
+  String get chatRouteNostrUnknown => 'Could not check Nostr fallback.';
+
+  @override
+  String get chatRouteNoPath =>
+      'xVeil retries queued texts automatically. Ask someone you trust for a temporary relay invitation.';
+
+  @override
+  String get chatRouteReceipt =>
+      'Only the recipient confirms delivery. xVeil retries queued texts automatically.';
+
+  @override
   String get nostrChatTitle => 'Nostr fallback';
 
   @override
@@ -4310,7 +4382,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get volUnreachable =>
-      'First share a direct invitation in Settings and wait for an incoming connection.';
+      'Share a direct invitation from temporary relay settings and wait for a different identity to connect.';
 
   @override
   String get volConnected => 'Connected to the verified temporary relay.';

@@ -15,6 +15,8 @@ import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/features/chat/chat_routes.dart';
+import 'package:xveil/state/network_observation.dart';
 import 'package:xveil/state/battery_power.dart';
 import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/volunteer_session.dart';
@@ -103,6 +105,33 @@ Future<void> main() async {
         !(await client.peers()).any((p) => p.isActive),
         'unexpected route',
       );
+      Future<ChatRoutes> observe() async {
+        final network = NetworkObservation.decode(
+          await const MethodChannel(
+            'xveil/default_network',
+          ).invokeMethod<Object?>('current'),
+        );
+        require(network.validated != null, 'missing system validation');
+        final summary = ChatRoutes.inspect(
+          contact: peer,
+          network: network,
+          peers: await client.mailboxPeers(),
+          alongside: null,
+          nostrLoaded: true,
+          responded: false,
+          cached: false,
+        );
+        require(
+          summary.direct == DirectLink.absent && summary.nostr == NostrLink.off,
+          'unexpected direct or Nostr path',
+        );
+        return summary;
+      }
+
+      final before = await observe();
+      require(before.relay == RelayLink.absent, 'unexpected relay');
+      result['internet'] = before.internet.name;
+      result['before'] = before.relay.name;
       if (!resume) await chat.sendText(peer, 'Android offline');
       final pending = (await store.loadMessages(peer.hex)).single;
       require(
@@ -142,6 +171,9 @@ Future<void> main() async {
         }
 
         await waitFor('relay unavailable', onlyRelay);
+        final after = await observe();
+        require(after.relay == RelayLink.connected, 'relay state missing');
+        result['after'] = after.relay.name;
         await chat.reconcileOnConnect();
         await waitFor('receipt or reply missing', () async {
           final rows = await store.loadMessages(peer.hex);

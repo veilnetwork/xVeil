@@ -122,15 +122,16 @@ void main() {
       await a.client.joinP2PEndpoint(first.invite.toUri());
       await until(
         'first relay was not reached',
-        () async => await first.reachableOffer() != null,
+        () async => await first.reachableOffer(owner: bob) != null,
       );
-      final stale = (await first.reachableOffer())!;
+      expect(await first.reachableOffer(owner: alice), isNull);
+      final stale = (await first.reachableOffer(owner: bob))!;
       await left.service.reconcileOnConnect();
       expect(await b.client.peers(), isEmpty);
       await isolated();
       await first.stop();
       expect(stale.current, isTrue);
-      expect(await first.reachableOffer(), isNull);
+      expect(await first.reachableOffer(owner: bob), isNull);
       await left.close();
       await right.close();
       await a.stop();
@@ -406,7 +407,7 @@ void main() {
       // The NAT stand assigns a separate outbound link to each client.
       // Yggdrasil mode bridges A only. Neither client gets a direct invite.
       final invite = relay.invite;
-      expect(await relay.reachableOffer(), isNull);
+      expect(await relay.reachableOffer(owner: alice), isNull);
       final remote = viaBridge(invite);
       final second = viaBridge(invite, second: true);
       for (final (node, target) in [(a, remote), (b, second)]) {
@@ -421,7 +422,7 @@ void main() {
           ),
         );
       }
-      expect((await relay.reachableOffer())?.uri, invite.toUri());
+      expect((await relay.reachableOffer(owner: alice))?.uri, invite.toUri());
       await left.service.reconcileOnConnect();
       await until(
         'message not delivered',

@@ -40,6 +40,23 @@ fun main() {
     check(events.all { it.keys == setOf("kind", "revision") })
     check(events.none { value -> value.values.any { it in setOf("first", "second", "third") } })
 
+    val checks = mutableListOf<Map<String, Any>>()
+    val validation = DefaultNetworkState<String>(reportsBlockedStatus = true) { checks.add(it) }
+    validation.seed("first", "wifi", validated = false)
+    validation.capabilities("first", "wifi", validated = true)
+    validation.capabilities("first", "wifi", validated = true)
+    check(checks.map { it["validated"] } == listOf(false, true))
+    check(checks.all { it["revision"] == 1L })
+    validation.available("second")
+    validation.capabilities("second", "wifi", validated = false)
+    validation.blockedStatusChanged("second", true)
+    check("validated" !in validation.snapshot())
+    validation.capabilities("first", "wifi", validated = true)
+    validation.blockedStatusChanged("second", false)
+    check(validation.snapshot()["validated"] == false)
+    validation.lost("second")
+    check("validated" !in validation.snapshot())
+
     val linkEvents = mutableListOf<Map<String, Any>>()
     val linkState = DefaultNetworkState<String> { linkEvents.add(it) }
     val original = InetAddress.getByName("192.0.2.1")

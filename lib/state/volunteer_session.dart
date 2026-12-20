@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/ids.dart';
 import '../data/veil_stack.dart';
 import '../data/node/embedded_node.dart' show BootstrapPeerCfg;
 import '../data/node/veil_library.dart';
@@ -66,12 +67,12 @@ class VolunteerSession extends ChangeNotifier {
       offer.current &&
       invite?.toUri() == offer.uri;
 
-  Future<VolunteerOffer?> reachableOffer() async {
+  Future<VolunteerOffer?> reachableOffer(NodeId owner) async {
     final relay = _lease;
     if (relay is! VolunteerRelay || invite == null || !_permitted(_epoch)) {
       return null;
     }
-    final offer = await relay.reachableOffer();
+    final offer = await relay.reachableOffer(owner: owner);
     return offer != null && canShare(offer) ? offer : null;
   }
 

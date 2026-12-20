@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../common/safe_modal_sheet.dart';
 import 'nostr_chat_dialog.dart';
+import 'chat_routes.dart';
 import '../../state/nostr_chat.dart';
 import '../../core/ids.dart';
 import '../../core/log.dart';
@@ -190,6 +191,8 @@ Future<void> showConversationActions(
                 pickContactP2P(context, ref, peer, contact.p2pOverride);
               },
             ),
+            if (contact.canMessage && !svc.isAnonymousIdentity)
+              ChatRoutesTile(peer: peer, chats: nostr),
             if (nostr != null)
               ListTile(
                 leading: const Icon(Icons.hub_outlined),

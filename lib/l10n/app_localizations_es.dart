@@ -4232,6 +4232,79 @@ class AppL10nEs extends AppL10n {
   String get chatMenuCommunicationSettings => 'Ajustes de comunicación';
 
   @override
+  String get chatRouteTitle => 'Conexiones del chat';
+
+  @override
+  String get chatRouteRefresh => 'Volver a comprobar';
+
+  @override
+  String get chatRouteOffline =>
+      'Sin red predeterminada. Las conexiones locales pueden funcionar.';
+
+  @override
+  String get chatRouteInternet => 'El sistema confirmó el acceso a internet.';
+
+  @override
+  String get chatRouteUnverified =>
+      'El sistema no confirmó el acceso a internet en esta red.';
+
+  @override
+  String get chatRouteAttached =>
+      'Red conectada. Se desconoce si hay acceso a internet.';
+
+  @override
+  String get chatRouteUnknown => 'Estado de la red desconocido.';
+
+  @override
+  String get chatRouteDirect => 'Conexión directa con este contacto.';
+
+  @override
+  String get chatRouteYgg => 'Conexión directa por Yggdrasil.';
+
+  @override
+  String get chatRouteNoDirect => 'Sin conexión directa con este contacto.';
+
+  @override
+  String get chatRoutePeersUnknown =>
+      'No se pudieron comprobar las conexiones directas ni los relés Veil.';
+
+  @override
+  String get chatRouteRelay => 'Conexión con un relé Veil.';
+
+  @override
+  String get chatRouteNoRelay => 'Sin conexión a relés Veil.';
+
+  @override
+  String get chatRouteRelayUnknown =>
+      'Un nodo conectado no ha indicado si actúa como relé.';
+
+  @override
+  String get chatRouteNostrOff => 'Nostr está desactivado para este chat.';
+
+  @override
+  String get chatRouteNostrWaiting =>
+      'Nostr configurado. No hubo respuesta satisfactoria en el último minuto.';
+
+  @override
+  String get chatRouteNostrReply =>
+      'Un relé Nostr respondió correctamente en el último minuto.';
+
+  @override
+  String get chatRouteNostrPaused =>
+      'La configuración del chat ha pausado Nostr.';
+
+  @override
+  String get chatRouteNostrUnknown => 'No se pudo comprobar Nostr.';
+
+  @override
+  String get chatRouteNoPath =>
+      'xVeil reintentará enviar los mensajes pendientes. Pide una invitación a un relé temporal a alguien de confianza.';
+
+  @override
+  String get chatRouteReceipt =>
+      'Solo el destinatario confirma la entrega. xVeil reintentará enviar los mensajes pendientes.';
+
+  @override
   String get nostrChatTitle => 'Conexión alternativa por Nostr';
 
   @override
@@ -4348,7 +4421,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get volUnreachable =>
-      'Primero comparte la invitación directa desde los ajustes del relé temporal y espera una conexión entrante.';
+      'Comparte una invitación directa desde los ajustes del relé temporal y espera a que se conecte otra identidad.';
 
   @override
   String get volConnected => 'Conectado al relé temporal verificado.';

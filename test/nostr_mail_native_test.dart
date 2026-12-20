@@ -460,6 +460,11 @@ void main() {
       stored.clear();
       accepted = 0;
       reject = true;
+      final unavailable = NostrMailRelay(Uri.parse(settings.urls), events);
+      expect(unavailable.recentlyResponded, isFalse);
+      expect(await unavailable.publish(selected.first), isFalse);
+      expect(unavailable.recentlyResponded, isFalse);
+      rejected = 0;
       const body = 'Private text across the isolated relay';
       await left.service.sendText(bob, body);
       await until(
@@ -511,6 +516,10 @@ void main() {
       expect(jsonEncode(stored), isNot(contains(bob.hex)));
       expect(events.verify(ba, stored.first), isNull);
       expect(events.verify(ab, stored.first), isNotNull);
+      await until(
+        'successful deposit not observed',
+        () async => outbound.recentlyResponded,
+      );
       // The recipient is still stopped when the relay accepts the retry.
       b = await stand.start(1);
       expect(b.invite.nodeId, bob);
@@ -542,6 +551,7 @@ void main() {
         return (await right.store.loadMessages(alice.hex)).isNotEmpty;
       });
       expect((await right.store.loadMessages(alice.hex)).single.body, body);
+      expect(inbound.recentlyResponded, isTrue);
       await until(
         'receipt not posted',
         () async => stored.any((e) => events.verify(ba, e) != null),
@@ -784,13 +794,18 @@ void main() {
         lib: lib,
       );
       addTearDown(volunteer.stop);
-      expect(await volunteer.reachableOffer(), isNull);
-      await a.client.joinInvite(volunteer.invite.toUri());
+      expect(await volunteer.reachableOffer(owner: alice), isNull);
+      final witness = await stand.start(
+        2,
+        identityFixture:
+            'test/native/fixtures/public_discovery_identity_1.toml',
+      );
+      await witness.client.joinInvite(volunteer.invite.toUri());
       await until(
         'missing inbound session',
-        () async => await volunteer.reachableOffer() != null,
+        () async => await volunteer.reachableOffer(owner: alice) != null,
       );
-      final offer = (await volunteer.reachableOffer())!;
+      final offer = (await volunteer.reachableOffer(owner: alice))!;
       expect(offer.validAt(offer.expires), isFalse);
       expect(offer.validAt(offer.issued - 1), isFalse);
       final fields = jsonDecode(offer.wire) as List;
@@ -828,7 +843,7 @@ void main() {
       await b.client.joinInvite(found!.uri);
       await until('discovered relay did not authenticate', joined);
       await volunteer.stop();
-      expect(await volunteer.reachableOffer(), isNull);
+      expect(await volunteer.reachableOffer(owner: alice), isNull);
       expect(await recovered.save(bob, null), isTrue);
       expect(left.service.nostrRouteFor, isNull);
       expect(await left.store.hasFile(file), isFalse);

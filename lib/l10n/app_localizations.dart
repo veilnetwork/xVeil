@@ -7316,6 +7316,132 @@ abstract class AppL10n {
   /// **'Communication settings'**
   String get chatMenuCommunicationSettings;
 
+  /// No description provided for @chatRouteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat connections'**
+  String get chatRouteTitle;
+
+  /// No description provided for @chatRouteRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Check again'**
+  String get chatRouteRefresh;
+
+  /// No description provided for @chatRouteOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'No default network. Local links may still work.'**
+  String get chatRouteOffline;
+
+  /// No description provided for @chatRouteInternet.
+  ///
+  /// In en, this message translates to:
+  /// **'The system confirmed internet access.'**
+  String get chatRouteInternet;
+
+  /// No description provided for @chatRouteUnverified.
+  ///
+  /// In en, this message translates to:
+  /// **'The system could not confirm internet access on this network.'**
+  String get chatRouteUnverified;
+
+  /// No description provided for @chatRouteAttached.
+  ///
+  /// In en, this message translates to:
+  /// **'Network connected. Internet access unknown.'**
+  String get chatRouteAttached;
+
+  /// No description provided for @chatRouteUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Network status unavailable.'**
+  String get chatRouteUnknown;
+
+  /// No description provided for @chatRouteDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct connection with this contact.'**
+  String get chatRouteDirect;
+
+  /// No description provided for @chatRouteYgg.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct connection over Yggdrasil.'**
+  String get chatRouteYgg;
+
+  /// No description provided for @chatRouteNoDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'No direct connection with this contact.'**
+  String get chatRouteNoDirect;
+
+  /// No description provided for @chatRoutePeersUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not check direct connections or Veil relays.'**
+  String get chatRoutePeersUnknown;
+
+  /// No description provided for @chatRouteRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to a Veil relay.'**
+  String get chatRouteRelay;
+
+  /// No description provided for @chatRouteNoRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'No Veil relay connected.'**
+  String get chatRouteNoRelay;
+
+  /// No description provided for @chatRouteRelayUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'A connected node has not reported its relay capability.'**
+  String get chatRouteRelayUnknown;
+
+  /// No description provided for @chatRouteNostrOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr fallback is off for this chat.'**
+  String get chatRouteNostrOff;
+
+  /// No description provided for @chatRouteNostrWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr configured. No successful response in the last minute.'**
+  String get chatRouteNostrWaiting;
+
+  /// No description provided for @chatRouteNostrReply.
+  ///
+  /// In en, this message translates to:
+  /// **'A Nostr relay responded successfully in the last minute.'**
+  String get chatRouteNostrReply;
+
+  /// No description provided for @chatRouteNostrPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr is paused by this chat’s connection settings.'**
+  String get chatRouteNostrPaused;
+
+  /// No description provided for @chatRouteNostrUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not check Nostr fallback.'**
+  String get chatRouteNostrUnknown;
+
+  /// No description provided for @chatRouteNoPath.
+  ///
+  /// In en, this message translates to:
+  /// **'xVeil retries queued texts automatically. Ask someone you trust for a temporary relay invitation.'**
+  String get chatRouteNoPath;
+
+  /// No description provided for @chatRouteReceipt.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the recipient confirms delivery. xVeil retries queued texts automatically.'**
+  String get chatRouteReceipt;
+
   /// No description provided for @nostrChatTitle.
   ///
   /// In en, this message translates to:
@@ -7517,7 +7643,7 @@ abstract class AppL10n {
   /// No description provided for @volUnreachable.
   ///
   /// In en, this message translates to:
-  /// **'First share a direct invitation in Settings and wait for an incoming connection.'**
+  /// **'Share a direct invitation from temporary relay settings and wait for a different identity to connect.'**
   String get volUnreachable;
 
   /// No description provided for @volConnected.

@@ -28,7 +28,12 @@ NetworkAttachment networkAttachmentOf(List<ConnectivityResult> results) {
 
 /// An observer-local revision, never a network handle, SSID, BSSID or address.
 class NetworkObservation {
-  const NetworkObservation(this.attachment, {this.revision, this.metered});
+  const NetworkObservation(
+    this.attachment, {
+    this.revision,
+    this.metered,
+    this.validated,
+  });
   factory NetworkObservation.types(List<ConnectivityResult> results) =>
       NetworkObservation(networkAttachmentOf(results));
 
@@ -36,12 +41,16 @@ class NetworkObservation {
   final int? revision;
   final bool? metered;
 
+  /// OS validation of the default route. A missing signal is inconclusive.
+  final bool? validated;
+
   static NetworkObservation decode(Object? value) {
     if (value is! Map) {
       throw const FormatException('Invalid network observation');
     }
     final revision = value['revision'];
     final metered = value['metered'];
+    final validated = value['validated'];
     final attachment = switch (value['kind']) {
       'wifi' => NetworkAttachment.wifi,
       'cellular' => NetworkAttachment.cellular,
@@ -53,6 +62,7 @@ class NetworkObservation {
     if (attachment == null ||
         revision is! int ||
         revision < 0 ||
+        (validated != null && validated is! bool) ||
         (metered != null && metered is! bool)) {
       throw const FormatException('Invalid network observation');
     }
@@ -60,6 +70,7 @@ class NetworkObservation {
       attachment,
       revision: revision,
       metered: metered as bool?,
+      validated: validated as bool?,
     );
   }
 }

@@ -76,7 +76,8 @@ internal class DefaultNetworkObserver(context: Context, messenger: BinaryMesseng
         val listener = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { owner.available(network) }
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                owner.capabilities(network, kind(caps), metered(caps))
+                owner.capabilities(network, kind(caps), metered(caps),
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
             }
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
                 owner.linkChanged(
@@ -101,7 +102,8 @@ internal class DefaultNetworkObserver(context: Context, messenger: BinaryMesseng
             manager.registerDefaultNetworkCallback(listener, handler)
             val initial = manager.activeNetwork
             val caps = initial?.let(manager::getNetworkCapabilities)
-            owner.seed(initial, kind(caps), metered(caps))
+            owner.seed(initial, kind(caps), metered(caps),
+                caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
         } catch (error: Exception) {
             stop()
             throw error

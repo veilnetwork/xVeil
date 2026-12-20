@@ -4231,6 +4231,80 @@ class AppL10nRu extends AppL10n {
   String get chatMenuCommunicationSettings => 'Настройки общения';
 
   @override
+  String get chatRouteTitle => 'Связь с собеседником';
+
+  @override
+  String get chatRouteRefresh => 'Проверить ещё раз';
+
+  @override
+  String get chatRouteOffline =>
+      'Нет основной сети. Локальная связь может работать.';
+
+  @override
+  String get chatRouteInternet => 'Система подтвердила доступ в интернет.';
+
+  @override
+  String get chatRouteUnverified =>
+      'Система не подтвердила доступ в интернет через эту сеть.';
+
+  @override
+  String get chatRouteAttached =>
+      'Сеть подключена. Доступ в интернет неизвестен.';
+
+  @override
+  String get chatRouteUnknown => 'Состояние сети неизвестно.';
+
+  @override
+  String get chatRouteDirect => 'Есть прямое соединение с собеседником.';
+
+  @override
+  String get chatRouteYgg => 'Есть прямая связь через Yggdrasil.';
+
+  @override
+  String get chatRouteNoDirect => 'Прямого соединения с собеседником нет.';
+
+  @override
+  String get chatRoutePeersUnknown =>
+      'Не удалось проверить прямую связь и реле Veil.';
+
+  @override
+  String get chatRouteRelay => 'Есть соединение с реле Veil.';
+
+  @override
+  String get chatRouteNoRelay => 'Нет подключения к реле Veil.';
+
+  @override
+  String get chatRouteRelayUnknown => 'Роль подключённого узла неизвестна.';
+
+  @override
+  String get chatRouteNostrOff =>
+      'Запасная связь через Nostr для чата выключена.';
+
+  @override
+  String get chatRouteNostrWaiting =>
+      'Nostr настроен. За последнюю минуту успешных ответов не было.';
+
+  @override
+  String get chatRouteNostrReply =>
+      'Реле Nostr успешно ответило за последнюю минуту.';
+
+  @override
+  String get chatRouteNostrPaused =>
+      'Обмен через Nostr приостановлен по настройкам чата.';
+
+  @override
+  String get chatRouteNostrUnknown =>
+      'Не удалось проверить запасную связь через Nostr.';
+
+  @override
+  String get chatRouteNoPath =>
+      'xVeil повторит отправку сообщений из очереди автоматически. Попросите приглашение временного реле у того, кому доверяете.';
+
+  @override
+  String get chatRouteReceipt =>
+      'Доставку подтверждает только получатель. xVeil повторит отправку сообщений из очереди автоматически.';
+
+  @override
   String get nostrChatTitle => 'Запасная связь через Nostr';
 
   @override
@@ -4349,7 +4423,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get volUnreachable =>
-      'Сначала передайте прямое приглашение из настроек временного реле и дождитесь входящего подключения.';
+      'Передайте прямое приглашение из настроек временного реле и дождитесь подключения участника с другим ID.';
 
   @override
   String get volConnected => 'Подключено к проверенному временному реле.';

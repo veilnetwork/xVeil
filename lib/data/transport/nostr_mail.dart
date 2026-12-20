@@ -99,6 +99,15 @@ class NostrMailRelay {
 
   final Uri url;
   final NostrMailEvents events;
+  // Only successful exchanges on this in-memory route count. No probe
+  // traffic, event identifiers, addresses or timestamps are stored.
+  final _responseAge = Stopwatch();
+  bool get recentlyResponded =>
+      _responseAge.isRunning &&
+      _responseAge.elapsed < const Duration(minutes: 1);
+  void _responded() => _responseAge
+    ..reset()
+    ..start();
   static const _timeout = Duration(seconds: 8);
 
   Future<void> _exchange(
@@ -156,6 +165,7 @@ class NostrMailRelay {
         return false;
       }
       accepted = msg[2] == true;
+      if (accepted) _responded();
       return true;
     }, allowed: allowed);
     return accepted;
@@ -210,6 +220,7 @@ class NostrMailRelay {
         (msg) {
           if (msg.length < 2 || msg[1] != sub) return false;
           if (msg[0] == 'EOSE') {
+            _responded();
             result.ended = true;
             return true;
           }
@@ -226,6 +237,7 @@ class NostrMailRelay {
           }
           final blob = events.verify(label, event);
           if (blob == null) return false;
+          _responded();
           // Native verification binds each index to the disposable author.
           final tags = event['tags'] as List;
           final first = tags.length >= 3 ? tags[2][1] as String : null;
@@ -434,6 +446,8 @@ class NostrChatRoute {
   final Uint8List _incoming;
   final Uint8List _outgoing;
   final List<NostrMailRelay> _relays;
+  bool get recentlyResponded =>
+      !_closed && _relays.any((r) => r.recentlyResponded);
   bool _closed = false;
   bool _reading = false;
   final _consumed = <String>{};
