@@ -7406,6 +7406,12 @@ abstract class AppL10n {
   /// **'Nostr fallback is off for this chat.'**
   String get chatRouteNostrOff;
 
+  /// No description provided for @chatRouteNostrScope.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr can carry private texts, receipts and temporary relay invitations. Calls and file transfers need a separate connection.'**
+  String get chatRouteNostrScope;
+
   /// No description provided for @chatRouteNostrWaiting.
   ///
   /// In en, this message translates to:
@@ -8051,7 +8057,7 @@ abstract class AppL10n {
   /// No description provided for @reachOffline.
   ///
   /// In en, this message translates to:
-  /// **'Offline — no other nodes found yet'**
+  /// **'No connection to other Veil nodes'**
   String get reachOffline;
 
   /// No description provided for @reachCannotBeReached.

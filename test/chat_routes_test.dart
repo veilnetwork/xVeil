@@ -129,6 +129,60 @@ void main() {
     expect(inspect(null).internet, InternetCheck.unknown);
   });
 
+  test(
+    'a currently verified device counts as the contact even in parallel mode',
+    () {
+      for (final verified in [true, false]) {
+        final result = ChatRoutes.inspect(
+          contact: contact,
+          network: null,
+          peers: [peer(other)],
+          alongside: true,
+          nostrLoaded: true,
+          responded: true,
+          cached: true,
+          verifiedDevice: (id) => verified && id == other,
+        );
+        expect(
+          result.direct,
+          verified ? DirectLink.yggdrasil : DirectLink.absent,
+        );
+        expect(
+          result.nostr,
+          verified ? NostrLink.suspended : NostrLink.responded,
+        );
+      }
+    },
+  );
+
+  test(
+    'a recent relay response does not imply a certificate or delivery',
+    () async {
+      for (final language in ['en', 'ru', 'es']) {
+        final l = await AppL10n.delegate.load(Locale(language));
+        final result = ChatRoutes.inspect(
+          contact: contact,
+          network: null,
+          peers: [],
+          alongside: false,
+          nostrLoaded: true,
+          responded: true,
+          cached: false,
+        );
+        expect(
+          result.describe(l),
+          containsAll([
+            l.chatRouteNostrReply,
+            l.chatRouteReceipt,
+            l.chatRouteNostrScope,
+            l.nostrChatNoCache,
+          ]),
+        );
+        expect(result.describe(l), isNot(contains(l.chatRouteNoPath)));
+      }
+    },
+  );
+
   testWidgets(
     'only expand and refresh read local status, no addresses appear',
     (tester) async {

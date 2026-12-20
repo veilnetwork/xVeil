@@ -44,6 +44,7 @@ class ChatRoutes {
     required bool nostrLoaded,
     required bool responded,
     required bool cached,
+    bool Function(NodeId)? verifiedDevice,
   }) {
     final internet = switch (network) {
       null => InternetCheck.unknown,
@@ -54,7 +55,12 @@ class ChatRoutes {
       _ => InternetCheck.attached,
     };
     final active = peers?.where((p) => p.isActive);
-    final direct = active?.where((p) => p.nodeId == contact);
+    final devices = <NodeId>{
+      for (final p in active ?? const <PeerInfo>[])
+        if (p.nodeId == contact || verifiedDevice?.call(p.nodeId) == true)
+          p.nodeId,
+    };
+    final direct = active?.where((p) => devices.contains(p.nodeId));
     return ChatRoutes(
       internet,
       direct == null
@@ -77,7 +83,12 @@ class ChatRoutes {
           ? NostrLink.off
           : peers == null
           ? NostrLink.unknown
-          : !nostrChatPermitted(contact, peers, alongsideRelays: alongside)
+          : !nostrChatPermitted(
+              contact,
+              peers,
+              alongsideRelays: alongside,
+              verifiedDevice: devices.contains,
+            )
           ? NostrLink.suspended
           : responded
           ? NostrLink.responded
@@ -113,9 +124,10 @@ class ChatRoutes {
       NostrLink.suspended => l.chatRouteNostrPaused,
       NostrLink.unknown => l.chatRouteNostrUnknown,
     },
-    if (!cached &&
-        (nostr == NostrLink.configured || nostr == NostrLink.responded))
-      l.nostrChatNoCache,
+    if (nostr == NostrLink.configured || nostr == NostrLink.responded) ...[
+      l.chatRouteNostrScope,
+      if (!cached) l.nostrChatNoCache,
+    ],
     if (direct == DirectLink.absent &&
         relay == RelayLink.absent &&
         nostr == NostrLink.off)
@@ -136,7 +148,13 @@ Future<T?> _read<T>(Future<T> Function() load) async {
 /// Reads the OS and local IPC only, on demand. The chat route owns all
 /// actual Nostr traffic and its normal per-contact policy.
 class ChatRoutesTile extends ConsumerStatefulWidget {
-  const ChatRoutesTile({super.key, required this.peer, required this.chats});
+  const ChatRoutesTile({
+    super.key,
+    required this.peer,
+    required this.chats,
+    this.verifiedDevice,
+  });
+  final bool Function(NodeId)? verifiedDevice;
   final NodeId peer;
   final NostrChats? chats;
   @override
@@ -164,6 +182,7 @@ class _ChatRoutesTileState extends ConsumerState<ChatRoutesTile> {
       nostrLoaded: ready == true,
       responded: route?.recentlyResponded == true,
       cached: chats?.hasCheckpoint(widget.peer) == true,
+      verifiedDevice: widget.verifiedDevice,
     );
   }
 

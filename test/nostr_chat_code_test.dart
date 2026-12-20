@@ -45,6 +45,24 @@ void main() {
     for (final relay in [true, false, null]) {
       final island = peer(c, relay);
       expect(
+        nostrChatPermitted(
+          b,
+          [island],
+          alongsideRelays: true,
+          verifiedDevice: (id) => id == c,
+        ),
+        isFalse,
+      );
+      expect(
+        nostrChatPermitted(
+          b,
+          [island],
+          alongsideRelays: true,
+          verifiedDevice: (_) => false,
+        ),
+        isTrue,
+      );
+      expect(
         nostrChatPermitted(b, [island], alongsideRelays: false),
         relay == false,
       );

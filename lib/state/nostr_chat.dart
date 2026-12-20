@@ -59,10 +59,13 @@ bool nostrChatPermitted(
   NodeId peer,
   Iterable<PeerInfo> peers, {
   required bool alongsideRelays,
+  bool Function(NodeId)? verifiedDevice,
 }) => !peers.any(
   (p) =>
       p.isActive &&
-      (p.nodeId == peer || (!alongsideRelays && p.relayCapable != false)),
+      (p.nodeId == peer ||
+          (!alongsideRelays && p.relayCapable != false) ||
+          verifiedDevice?.call(p.nodeId) == true),
 );
 
 /// Relative to a process-local elapsed clock. A refresh attempt cannot
@@ -93,6 +96,10 @@ class NostrChats {
   final _refreshAfter = <String, Duration>{};
   final _saved = <String, ({Uint8List bytes, NostrCertificateWindow window})>{};
   final NodeId me;
+
+  // A restored device can dial under a different key from the chat identity.
+  NodeId get deviceId => _transport.deviceNodeId;
+
   final Storage _store;
   final VeilFlutterTransport _transport;
   final MessagingService _service;
@@ -145,6 +152,8 @@ class NostrChats {
               peer,
               peers,
               alongsideRelays: config.alongsideRelays,
+              verifiedDevice: (device) =>
+                  _service.deviceProofAllowed(peer, device),
             );
       },
     );

@@ -192,7 +192,11 @@ Future<void> showConversationActions(
               },
             ),
             if (contact.canMessage && !svc.isAnonymousIdentity)
-              ChatRoutesTile(peer: peer, chats: nostr),
+              ChatRoutesTile(
+                peer: peer,
+                chats: nostr,
+                verifiedDevice: (device) => svc.deviceProofAllowed(peer, device),
+              ),
             if (nostr != null)
               ListTile(
                 leading: const Icon(Icons.hub_outlined),

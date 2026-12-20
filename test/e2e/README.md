@@ -304,6 +304,56 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 Проверенный адрес контакта можно восстановить в течение семи дней с момента
 локальной записи.
 
+### Chat connection status
+
+In an accepted chat on a non-anonymous native profile, expand **Chat
+connections** in the conversation menu. Use **Check again** after a
+network change. The snapshot reads the OS and local peer table. Opening
+it must not dial the contact or send a probe to a public service. Android
+can report whether the OS validated internet access. With no validation
+signal, a network attachment alone says nothing about internet access.
+Local links can work even with no default network.
+
+Check a direct Yggdrasil session, a connected relay without the contact,
+and a failed peer query separately. Only an active session with the contact
+or its currently verified device counts as direct. The same rule pauses
+Nostr even when parallel relay use is on. A connected relay can be on the wrong side of a partition.
+A failed query must not display a confirmed outage. Nostr uses the saved
+chat policy. Successful publication, subscription completion or a verified
+event on this route within the preceding minute counts as a relay response.
+A response cannot substitute for a recipient receipt. No endpoint, relay
+URL or contact ID is shown in this snapshot.
+
+Run `flutter test --no-pub test/chat_routes_test.dart test/network_observation_test.dart test/network_reconnect_test.dart`.
+The Android state smoke test is `test/native/DefaultNetworkStateSmoke.kt`.
+A change in validation alone must leave the network revision unchanged.
+
+### Состояние связи в чате
+
+В нативном приложении откройте меню чата с принятым контактом в обычном
+профиле и разверните **Связь с собеседником**. После смены сети нажмите
+**Проверить ещё раз**. Снимок состояния использует системные данные и
+локальную таблицу узлов. Открытие раздела не должно вызывать соединение
+с собеседником или проверочные запросы к публичным службам. Android может
+сообщить, подтвердила ли система доступ в интернет. Без этого признака
+подключение к сети не доказывает наличие интернета. Локальная связь
+может работать даже без основной сети.
+
+Проверьте прямое соединение через Yggdrasil, подключение к реле без
+прямой связи и ошибку чтения таблицы узлов. Учитывается только активная
+сессия с самим контактом или его устройством с действующим подтверждением.
+В обоих случаях обмен через Nostr приостанавливается даже при разрешении
+параллельной отправки. Подключённое реле может оказаться в другом
+сегменте сети. Ошибка чтения не должна выглядеть как подтверждённая
+потеря сети. Для Nostr действуют сохранённые настройки чата. Ответом реле
+за последнюю минуту считается успешная публикация, завершение выборки
+или проверенное событие этого маршрута. Доставку подтверждает получатель.
+Адреса, URL и ID в разделе не показываются.
+
+Запустите `flutter test --no-pub test/chat_routes_test.dart test/network_observation_test.dart test/network_reconnect_test.dart`.
+Проверка состояния Android находится в `test/native/DefaultNetworkStateSmoke.kt`.
+Изменение только статуса проверки интернета не должно менять поколение сети.
+
 ### Nostr chat fallback
 
 With the native libraries above, matching bindings, the embedded Veil Nostr
@@ -409,7 +459,9 @@ one client connect using its direct invitation. In the saved Nostr chat
 settings, choose **Send my relay address to this contact**. On the other
 device choose **Find this contact’s relay**, check the IP and node ID, then
 connect separately. These actions follow the same network policy as chat.
-An active inbound session is required before sharing. Only an authenticated
+Sharing requires an active inbound session from a different identity.
+Another profile on the same host can satisfy this condition. Verify external
+reachability separately. Only an authenticated
 active session with the advertised relay ID and relay capability confirms
 the connection on the recipient. The node can retry until restart.
 
@@ -531,7 +583,8 @@ Veil может доставить сообщение. При прямой св�
 чата нажмите **Передать адрес моего реле собеседнику**. На втором устройстве
 нажмите **Найти реле собеседника**, сверьте IP и ID, затем подтвердите
 подключение. Действуют те же ограничения сети, что и для чата. Для отправки
-нужно активное входящее соединение. Получатель подтверждает подключение
+нужно активное входящее соединение с другим ID. Другая личность на том
+же устройстве тоже подходит, поэтому доступность извне проверяйте отдельно. Получатель подтверждает подключение
 по активной сессии с указанным ID и признаком реле. Узел может повторять
 подключение до перезапуска.
 
@@ -702,6 +755,19 @@ ADB passes the test peer ID, invitation, message IDs and synchronization
 signals. Chat traffic goes through the temporary relay over Wi-Fi. Both
 clients must see only that relay, confirm delivery and reopen their histories
 with the same two IDs exactly once. External power is sampled on the phone.
+The phone also checks the Android validation signal and expects the relay
+status to change from absent to connected. The host checks that its own
+session alone cannot qualify the relay for sharing and that the Android
+session qualifies it. This check does not publish an address.
+
+On 2026-12-20 the interrupted BV6600Pro run with xVeil 01f4137fc,
+Veil 6070aacc and hidden-volume 580232b passed in 3 min 22 s including
+the fresh relay identity. Android reported validated internet access and
+no connected Veil relay before the restart. After the invitation, the
+phone detected the relay and the Mac saw a distinct inbound peer. This
+exercised the status logic in a QA entrypoint on Wi-Fi. The chat menu
+and the verified-device policy are covered separately in Flutter tests.
+
 On the BV6600Pro both restart modes delivered the original queued message
 and reply with both receipts. Both reopened stores contained the same two
 IDs. One interrupted run took 5 min 31 s, including 4 min 54 s from
@@ -910,7 +976,20 @@ XV_ANDROID_INTERRUPT=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr 
 приглашение, ID сообщений и сигналы для синхронизации теста. Чат идёт
 по Wi-Fi через временное реле. Оба клиента должны видеть только это реле,
 получить подтверждения и после повторного открытия увидеть два одинаковых
-ID без дублей. На телефоне проверяется состояние внешнего питания.
+ID без дублей. Телефон проверяет внешнее питание, наличие системного
+признака проверки интернета и переход от отсутствия реле к подключению.
+Mac проверяет, что одного собственного соединения для передачи приглашения
+недостаточно, а после подключения Android проверка проходит. Адрес при
+этом не публикуется.
+
+20.12.2026 прогон с прерыванием на BV6600Pro с xVeil 01f4137fc, Veil
+6070aacc и hidden-volume 580232b прошёл за 3 мин 22 с с учётом создания
+личности реле. Перед перезапуском Android подтвердил доступ в интернет
+при отсутствии подключённых реле Veil. После получения приглашения телефон
+обнаружил реле, а Mac увидел входящее соединение с другим узлом. Проверка
+состояния выполнялась в тестовом приложении по Wi-Fi. Меню чата и учёт
+подтверждённых устройств проверяются отдельно в тестах Flutter.
+
 На BV6600Pro в обоих режимах перезапуска дошли исходное сообщение и ответ
 с обоими подтверждениями. В обеих историях совпали ID двух сообщений, дублей не было.
 Один прогон с прерыванием занял 5 мин 31 с. От запуска клиента Mac до старта

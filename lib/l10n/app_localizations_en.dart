@@ -4244,6 +4244,10 @@ class AppL10nEn extends AppL10n {
   String get chatRouteNostrOff => 'Nostr fallback is off for this chat.';
 
   @override
+  String get chatRouteNostrScope =>
+      'Nostr can carry private texts, receipts and temporary relay invitations. Calls and file transfers need a separate connection.';
+
+  @override
   String get chatRouteNostrWaiting =>
       'Nostr configured. No successful response in the last minute.';
 
@@ -4604,7 +4608,7 @@ class AppL10nEn extends AppL10n {
       'Stops extra background discovery when three relays can receive for you. Turn off to use the normal discovery target.';
 
   @override
-  String get reachOffline => 'Offline — no other nodes found yet';
+  String get reachOffline => 'No connection to other Veil nodes';
 
   @override
   String get reachCannotBeReached => 'Connected · Invitations may be delayed';

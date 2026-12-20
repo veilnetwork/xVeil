@@ -4281,6 +4281,10 @@ class AppL10nRu extends AppL10n {
       'Запасная связь через Nostr для чата выключена.';
 
   @override
+  String get chatRouteNostrScope =>
+      'Через Nostr можно передавать личные сообщения, подтверждения и приглашения временных реле. Для звонков и передачи файлов нужно отдельное соединение.';
+
+  @override
   String get chatRouteNostrWaiting =>
       'Nostr настроен. За последнюю минуту успешных ответов не было.';
 
@@ -4645,7 +4649,7 @@ class AppL10nRu extends AppL10n {
       'Останавливает дополнительный фоновый поиск, когда три ретранслятора готовы принимать ваши данные. Выключите, чтобы искать узлы в обычном режиме.';
 
   @override
-  String get reachOffline => 'Офлайн — других узлов пока не найдено';
+  String get reachOffline => 'Нет соединения с другими узлами Veil';
 
   @override
   String get reachCannotBeReached =>

@@ -4282,6 +4282,10 @@ class AppL10nEs extends AppL10n {
   String get chatRouteNostrOff => 'Nostr está desactivado para este chat.';
 
   @override
+  String get chatRouteNostrScope =>
+      'Nostr permite enviar mensajes de texto privados, acuses e invitaciones a relés temporales. Las llamadas y las transferencias de archivos requieren otra conexión.';
+
+  @override
   String get chatRouteNostrWaiting =>
       'Nostr configurado. No hubo respuesta satisfactoria en el último minuto.';
 
@@ -4646,8 +4650,7 @@ class AppL10nEs extends AppL10n {
       'Detiene la búsqueda adicional en segundo plano cuando tres relés pueden recibir datos para ti. Desactiva esta opción para usar la búsqueda normal.';
 
   @override
-  String get reachOffline =>
-      'Sin conexión: aún no se han encontrado otros nodos';
+  String get reachOffline => 'Sin conexión a otros nodos Veil';
 
   @override
   String get reachCannotBeReached =>

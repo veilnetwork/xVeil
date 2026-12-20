@@ -77,6 +77,33 @@ RealVeilStack _stack(_Transport transport) => RealVeilStack.overParts(
 Future<void> _flush() => Future<void>.delayed(Duration.zero);
 
 void main() {
+  test('internet validation alone does not reset Veil sessions', () {
+    fakeAsync((time) {
+      final events = StreamController<NetworkObservation>(sync: true);
+      final changes = <NetworkAttachment>[];
+      NetworkObservation wifi(bool validated) => NetworkObservation(
+        NetworkAttachment.wifi,
+        revision: 1,
+        validated: validated,
+      );
+      final observer = NetworkReconnect.observations(
+        current: () async => wifi(false),
+        changes: events.stream,
+        notify: (kind, _) async => changes.add(kind),
+      );
+      unawaited(observer.start());
+      time.flushMicrotasks();
+      for (final signal in [true, false, true]) {
+        events.add(wifi(signal));
+        time.flushMicrotasks();
+      }
+      expect(changes, [NetworkAttachment.wifi]);
+      unawaited(observer.dispose());
+      unawaited(events.close());
+      time.flushMicrotasks();
+    });
+  });
+
   test('stalled discovery update cannot block latest cost', () {
     fakeAsync((time) {
       final events = StreamController<NetworkObservation>(sync: true);

@@ -120,7 +120,7 @@ class _DialogState extends State<_Dialog> {
 
   Future<String> share(VolunteerSession session, AppL10n l) async {
     final original = session.invite;
-    final offer = await session.reachableOffer(widget.chats.me);
+    final offer = await session.reachableOffer(widget.chats.deviceId);
     if (offer == null || original != session.invite || !current()) {
       return l.volUnreachable;
     }
