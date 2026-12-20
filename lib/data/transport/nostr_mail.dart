@@ -168,7 +168,12 @@ class NostrMailRelay {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final since = now - 86400;
 
-    Future<_Page> page(int limit, {int? until, _Range? range}) async {
+    Future<_Page> page(
+      int limit, {
+      int? until,
+      _Range? range,
+      bool secondary = false,
+    }) async {
       const sub = 'inbox';
       final result = _Page();
       final start = range == null ? since : until!;
@@ -186,7 +191,7 @@ class NostrMailRelay {
           {
             'kinds': [30078],
             '#d': [hex],
-            if (buckets != null) '#b': buckets.toList(),
+            if (buckets != null) (secondary ? '#c' : '#b'): buckets.toList(),
             'since': start,
             'until': ?until,
             'limit': limit,
@@ -211,15 +216,20 @@ class NostrMailRelay {
           }
           final blob = events.verify(label, event);
           if (blob == null) return false;
-          // The native verifier accepts only the legacy two tags or those
-          // same tags followed by the signed author prefix.
+          // Native verification binds each index to the disposable author.
           final tags = event['tags'] as List;
-          final bucket = tags.length == 3 ? tags.last[1] as String : null;
-          if (buckets != null && !buckets.contains(bucket)) return false;
+          final first = tags.length >= 3 ? tags[2][1] as String : null;
+          final second = tags.length >= 4 ? tags[3][1] as String : null;
+          final bucket = secondary ? second : first;
           final id = event['id'] as String;
+          if (buckets != null && !buckets.contains(bucket)) {
+            result.ignoredFilter = true;
+            return false;
+          }
           rows[id] = blob;
           result.ids.add(id);
-          if (bucket != null) result.bucket = int.parse(bucket, radix: 16);
+          result.first = first;
+          result.second = second;
           if (result.oldest == null || time < result.oldest!) {
             result.oldest = time;
           }
@@ -261,12 +271,12 @@ class NostrMailRelay {
           history.capacity = older.ids.length;
           return rows;
         }
-        if (older.bucket != null &&
+        if (older.first != null &&
             (!older.ended || older.ids.length >= history.capacity)) {
           // A single second fills the page. Divide the public author byte
           // into disjoint sets instead of discarding the boundary second.
           history.capacity = older.ids.length;
-          history.split((first: 0, end: 256), older);
+          history.begin(older);
         } else {
           history.until--;
         }
@@ -275,11 +285,30 @@ class NostrMailRelay {
       // frame and time bounds. Keep unfinished ranges for the next tick.
       for (var i = 0; i < 2 && history.pending.isNotEmpty; i++) {
         final range = history.pending.first;
-        final batch = await page(64, until: history.until, range: range);
+        final batch = await page(
+          64,
+          until: history.until,
+          range: range,
+          secondary: history.secondary,
+        );
         history.pending.removeAt(0);
-        if (!batch.closed &&
+        history.missing.removeAll(batch.ids);
+        final full =
             batch.ids.isNotEmpty &&
-            (!batch.ended || batch.ids.length >= history.capacity)) {
+            (!batch.ended || batch.ids.length >= history.capacity);
+        final unsupported = batch.closed || batch.ignoredFilter;
+        if (!history.secondary &&
+            history.boundary.second != null &&
+            (unsupported ||
+                (full && range.end - range.first == 1) ||
+                (history.pending.isEmpty &&
+                    (history.missing.isNotEmpty || history.capacity == 1)))) {
+          // Some relays reject or silently ignore tag filters. A full
+          // single author bucket also needs an independent partition.
+          history.useSecondary();
+        } else if (unsupported) {
+          history.pending.clear();
+        } else if (full) {
           history.split(range, batch);
         }
         if (history.pending.isEmpty) history.until--;
@@ -298,7 +327,9 @@ class _SubscriptionStopped implements Exception {
 class _Page {
   final ids = <String>{};
   int? oldest;
-  int? bucket;
+  String? first;
+  String? second;
+  bool ignoredFilter = false;
   bool ended = false;
   bool closed = false;
 }
@@ -313,22 +344,45 @@ class _History {
   int capacity;
   final pending = <_Range>[];
 
+  bool secondary = false;
+  late _Page boundary;
+  // At most one page of IDs, even when a relay returns changing data.
+  final missing = <String>{};
+
+  void begin(_Page page) {
+    secondary = false;
+    boundary = page;
+    missing.clear();
+    missing.addAll(page.ids);
+    split((first: 0, end: 256), page);
+  }
+
+  void useSecondary() {
+    secondary = true;
+    missing.clear();
+    pending.clear();
+    split((first: 0, end: 256), boundary);
+  }
+
   void split(_Range range, _Page page) {
     if (range.end - range.first < 2) return;
-    // A one-result cap cannot reveal a second event with the same
-    // byte. Avoid repeatedly fetching a lone event in an idle chat.
-    final omit = capacity == 1 && page.ids.length == 1 ? page.bucket : null;
-    final mid = (range.first + range.end) ~/ 2;
-    if (omit == null) {
-      pending.add((first: range.first, end: mid));
-      pending.add((first: mid, end: range.end));
-    } else {
+    if (capacity == 1 && page.ids.length == 1) {
+      // Skip the known prefix instead of bisecting a lone message on
+      // every rescan of an idle chat. Each filter has at most 128 terms.
+      final omit = int.parse(
+        (secondary ? page.second : page.first)!,
+        radix: 16,
+      );
       for (final (start, end) in [(range.first, omit), (omit + 1, range.end)]) {
         for (var i = start; i < end; i += 128) {
           pending.add((first: i, end: i + 128 < end ? i + 128 : end));
         }
       }
+      return;
     }
+    final mid = (range.first + range.end) ~/ 2;
+    pending.add((first: range.first, end: mid));
+    pending.add((first: mid, end: range.end));
   }
 }
 

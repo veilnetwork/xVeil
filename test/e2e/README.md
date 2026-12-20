@@ -240,29 +240,40 @@ For an independent implementation run `tool/nostr_stand.sh` with the same
 libraries, Docker (linux/amd64), curl and OpenSSL. The script starts a pinned
 nostr-rs-relay container with a temporary in-memory database on a random
 loopback port, then removes it on exit. The test handles TLS and injects the
-initial rejection locally. The TLS endpoint also withholds the final
-receipt subscription. The independent relay handles successful deposits
-and the remaining subscriptions. Only the built-in test relay injects corrupt
-frames and duplicates.
+initial rejection locally. The TLS endpoint also withholds the fourth
+receipt subscription and simulates rejection of the primary tag filter.
+The independent relay handles successful deposits and the remaining
+subscriptions. Only the built-in test relay injects corrupt frames and
+duplicates.
 
 Both modes also exercise 345 encrypted transport frames on a separate
 label. The test queues 44 older frames, then signs two bursts of 150
 events each in two distinct seconds. The test TLS endpoint silently caps
 history and head requests at 12 results. One more frame arrives while the
 reader is catching up. The next poll must deliver that new frame. All
-345 IDs must arrive exactly once across repeated polls. This part skips
-the chat database and accelerates polling.
+345 IDs must arrive exactly once across repeated polls. A fresh reader
+repeats the check while the TLS endpoint rejects every `#b` query with
+`CLOSED`. On another label the stand publishes three events in one second
+with the same `b` and distinct `c` values. At response limits of two and
+one, the reader must recover all three event IDs using `#c`. These checks
+skip the chat database and accelerate polling.
 
-Use the matching Veil build on both sides. New signed events include a
-`b` tag with the first byte of the disposable author's public key in hex.
-The new reader accepts earlier events without it. Older experimental readers
-reject the additional tag. Each poll requests the newest 32 events and
-at most one inclusive history page plus two filtered requests for a crowded
-second. The reader divides the 256 possible values into smaller groups.
-A relay that ignores `#b`, a saturated single value, or a burst of legacy
-events can still leave events unread. Each exchange remains limited to
-128 frames and a 1 MiB budget for ASCII JSON. The route remembers up to
-1024 consumed event IDs in memory. Unacknowledged messages stay queued.
+Use Veil `c93fc0f4` or a compatible build on both sides. New events include
+`b` and `c` tags with the first and second bytes of the disposable author's
+public key in hex. The new reader accepts earlier events missing either
+the second index or both. Older experimental readers reject the extra tag.
+Each poll requests the newest 32 events and at most one inclusive history
+page plus two filtered requests for a crowded second. The reader divides
+the 256 possible values into smaller groups. If the primary filter fails
+or one group fills a page at the smallest size, it retries that second
+using the second index. The test relay image returned no events for short
+ID or author prefixes, so these searches use exact tag values.
+
+A relay that ignores both filters, saturation of both indexes, or a burst
+of older events without the needed tags can still leave events unread.
+Each exchange remains limited to 128 frames and a 1 MiB budget for ASCII JSON.
+The route remembers up to 1024 consumed event IDs in memory.
+Unacknowledged messages stay queued.
 
 For a manual check, open **Nostr fallback** in each accepted contact's chat
 menu. Share one code via a trusted channel and save at least one common WSS
@@ -332,28 +343,37 @@ EVENT, OK, REQ и EOSE. Временный сертификат закреплё
 с теми же библиотеками, Docker (linux/amd64), curl и OpenSSL. Скрипт
 запускает закреплённый по хешу образ nostr-rs-relay с временной базой
 в памяти на случайном локальном порту и удаляет контейнер при выходе.
-Стенд обслуживает TLS, имитирует первый отказ и задерживает последнюю
-подписку на подтверждения. Успешные публикации и остальные подписки
-обрабатывает независимое реле. Повторы и повреждённые события
-добавляет только встроенное тестовое реле.
+Стенд обслуживает TLS, имитирует отказ первой отправки и фильтра по
+первой метке, задерживает подписку на четвёртое подтверждение.
+Успешные публикации и остальные подписки обрабатывает независимое реле.
+Повторы и повреждённые события добавляет только встроенное тестовое реле.
 
 На обоих стендах отдельно проверяются 345 зашифрованных кадров транспорта.
 После 44 старых кадров стенд подписывает две серии по 150 событий, каждую
 за одну секунду. Тестовый сервер TLS ограничивает ответы на запросы
 истории и свежих событий до 12 записей. Ещё один кадр приходит во время
 чтения истории. Он должен дойти при следующем опросе. Все 345 ID должны
-появиться ровно один раз при повторных опросах. Эта часть работает
-с отдельной меткой, без базы чата и с ускоренным опросом.
+прийти ровно по одному разу. Новый клиент повторяет чтение, пока тестовый
+TLS-сервер отвечает `CLOSED` на каждый запрос с `#b`. На отдельной метке
+стенд публикует три события за одну секунду с одинаковым значением `b`
+и разными значениями `c`. При ограничении ответа двумя событиями и затем
+одним клиент должен получить все три ID через `#c`. Эти проверки идут
+без базы чата и с ускоренным опросом.
 
-Используйте совместимую сборку Veil с обеих сторон. В новых подписанных
-событиях метка `b` содержит первый байт открытого ключа одноразового
-автора в шестнадцатеричном виде. Новый клиент читает старые события
-без этой метки. Прежние экспериментальные сборки отвергают новую метку.
-За один опрос клиент запрашивает 32 свежих события, до одной страницы
-истории с включением граничной секунды и до двух выборок по метке для
-перегруженной секунды. Клиент делит 256 возможных значений на группы.
-Если реле игнорирует фильтр `#b`, переполнено одно значение или пришло
-много старых событий без метки, часть событий может остаться непрочитанной.
+Обеим сторонам нужна сборка Veil `c93fc0f4` или совместимая. В подписанных
+событиях метки `b` и `c` содержат первый и второй байты открытого ключа
+одноразового автора в шестнадцатеричном виде. Новый клиент читает события
+без второй метки или без обеих. Прежние экспериментальные сборки отвергают
+дополнительную метку. За один опрос клиент запрашивает 32 свежих события,
+до одной страницы истории с включением граничной секунды и до двух выборок
+для перегруженной секунды. Клиент делит 256 возможных значений на группы.
+Если первый фильтр не работает или даже одно значение заполняет страницу,
+клиент повторяет выборку за ту же секунду по второй метке. Стендовое реле
+возвращало пустой ответ на короткие префиксы ID событий и ключей авторов,
+поэтому для поиска используются точные значения меток.
+
+Если реле игнорирует оба фильтра, переполнены обе группы или пришло много
+старых событий без нужных меток, часть событий может остаться непрочитанной.
 Каждый обмен ограничен 128 кадрами и 1 МиБ для JSON в ASCII. Клиент помнит
 до 1024 обработанных ID событий на маршрут в памяти. Неподтверждённые
 сообщения остаются в очереди.

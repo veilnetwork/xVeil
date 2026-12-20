@@ -141,7 +141,9 @@ void main() {
       var rejected = 0;
       var historyRequests = 0;
       var bucketRequests = 0;
-      var capped = false;
+      var secondaryRequests = 0;
+      var rejectBuckets = false;
+      var cap = 0;
       String? withheldLabel;
       server.listen((request) async {
         final ws = await WebSocketTransformer.upgrade(request);
@@ -152,9 +154,16 @@ void main() {
             continue;
           }
           if (msg.first == 'REQ' && msg[2]['until'] != null) historyRequests++;
-          if (msg.first == 'REQ' && capped) {
-            if (msg[2]['#b'] != null) bucketRequests++;
-            if (msg[2]['limit'] > 12) msg[2]['limit'] = 12;
+          if (msg.first == 'REQ' && cap > 0) {
+            if (msg[2]['#c'] != null) secondaryRequests++;
+            if (msg[2]['#b'] != null) {
+              bucketRequests++;
+              if (rejectBuckets) {
+                ws.add(jsonEncode(['CLOSED', msg[1], 'unsupported filter']));
+                continue;
+              }
+            }
+            if (msg[2]['limit'] > cap) msg[2]['limit'] = cap;
           }
           // Except during the simulated outage, forward frames through
           // this test-only TLS terminator to an unmodified local relay.
@@ -199,10 +208,12 @@ void main() {
             final limit = msg[2]['limit'] as int;
             final until = msg[2]['until'] as int?;
             final buckets = msg[2]['#b'] as List?;
+            final secondary = msg[2]['#c'] as List?;
             final matching = stored.reversed.where(
               (e) =>
                   e['tags'][0][1] == label &&
                   (buckets == null || buckets.contains(e['tags'][2][1])) &&
+                  (secondary == null || secondary.contains(e['tags'][3][1])) &&
                   e['created_at'] >= msg[2]['since'] &&
                   (until == null || (e['created_at'] as int) <= until),
             );
@@ -368,7 +379,7 @@ void main() {
         }
       }
       expect(seconds, hasLength(2));
-      capped = true;
+      cap = 12;
       final received = <String>[];
       Future<void> readBacklog() => reader.drain((msg) async {
         received.add(WireEnvelope.decode(msg.payload).id!);
@@ -391,7 +402,55 @@ void main() {
       expect(bucketRequests, greaterThan(0));
       expect(received, unorderedEquals(ids));
       await readBacklog();
-      capped = false;
+      // Replay the same signed history on a fresh reader. Reject every
+      // primary tag query and leave secondary matching to the relay.
+      rejectBuckets = true;
+      final fallback = batchRoute(right.service.nostrRouteFor!(alice)!, false);
+      addTearDown(fallback.close);
+      final replayed = <String>[];
+      final before = secondaryRequests;
+      for (var i = 0; i < 100 && replayed.length < ids.length; i++) {
+        await fallback.drain((msg) async {
+          replayed.add(WireEnvelope.decode(msg.payload).id!);
+        });
+      }
+      expect(secondaryRequests, greaterThan(before));
+      expect(replayed, unorderedEquals(ids));
+      rejectBuckets = false;
+      // Publish only three signed events from the same second and
+      // primary bucket with distinct secondary values on a fresh label.
+      final isolated = NostrChatCode.parse(
+        NostrChatCode.create(alice, bob),
+        alice,
+        bob,
+      ).outgoing;
+      final groups = <String, Map<String, Map<String, dynamic>>>{};
+      final selected = <Map<String, dynamic>>[];
+      for (var i = 0; i < 1500 && selected.isEmpty; i++) {
+        final row = events.signSealed(isolated, burst[i % burst.length])!;
+        final tags = row['tags'] as List;
+        final key = "${row['created_at']}:${tags[2][1]}";
+        final group = groups.putIfAbsent(key, () => {});
+        group[tags[3][1] as String] = row;
+        if (group.length == 3) selected.addAll(group.values);
+      }
+      expect(selected, hasLength(3));
+      for (final row in selected) {
+        expect(await relay.publish(row), isTrue);
+      }
+      for (final limit in [2, 1]) {
+        cap = limit;
+        final inbox = NostrMailRelay(Uri.parse(settings.urls), events);
+        final observed = <String>{};
+        final previousCount = secondaryRequests;
+        for (var i = 0; i < 24 && observed.length < 3; i++) {
+          final page = await inbox.fetch(isolated, allowed: () async => true);
+          observed.addAll(page.keys);
+        }
+        expect(secondaryRequests, greaterThan(previousCount));
+        expect(observed, unorderedEquals(selected.map((row) => row['id'])));
+      }
+      cap = 0;
       expect(historyRequests, greaterThan(0));
       expect(received, unorderedEquals(ids));
       expect(await direct(), isFalse);
