@@ -1,3 +1,4 @@
+import 'language.dart';
 import 'package:flutter/material.dart';
 
 class ChannelSettings extends StatelessWidget {
@@ -12,16 +13,16 @@ class ChannelSettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ExpansionTile(
     leading: const Icon(Icons.tune),
-    title: const Text('Управление каналами'),
+    title: Text(ui('Управление каналами', 'Manage channels')),
     children: [
       ListTile(
         leading: const Icon(Icons.add),
-        title: const Text('Создать текстовый канал'),
+        title: Text(ui('Создать текстовый канал', 'Create text channel')),
         onTap: () => change('create', null),
       ),
       ListTile(
         leading: const Icon(Icons.create_new_folder_outlined),
-        title: const Text('Создать категорию'),
+        title: Text(ui('Создать категорию', 'Create category')),
         onTap: () => change('createCategory', null),
       ),
       for (final c in channels)
@@ -33,9 +34,13 @@ class ChannelSettings extends StatelessWidget {
           title: Text(c['name']),
           subtitle: Text(
             [
-              if (c['default'] == true) 'Основной',
-              if (c['archived'] == true) 'В архиве',
-              if (c['parentArchived'] == true) 'Сначала восстановите категорию',
+              if (c['default'] == true) ui('Основной', 'Default'),
+              if (c['archived'] == true) ui('В архиве', 'Archived'),
+              if (c['parentArchived'] == true)
+                ui(
+                  'Сначала восстановите категорию',
+                  'Restore the category first',
+                ),
               if (c['category'] != null)
                 for (final parent in channels)
                   if (parent['cid'] == c['category']) parent['name'] as String,
@@ -46,30 +51,34 @@ class ChannelSettings extends StatelessWidget {
               ? null
               : PopupMenuButton<String>(
                   tooltip: c['kind'] == 'category'
-                      ? 'Действия с категорией'
-                      : 'Действия с каналом',
+                      ? ui('Действия с категорией', 'Category actions')
+                      : ui('Действия с каналом', 'Channel actions'),
                   onSelected: (action) => change(action, c),
                   itemBuilder: (_) => [
                     if (c['archived'] == true)
-                      const PopupMenuItem(
+                      PopupMenuItem(
                         value: 'restore',
-                        child: Text('Вернуть из архива'),
+                        child: Text(
+                          ui('Вернуть из архива', 'Restore from archive'),
+                        ),
                       )
                     else ...[
-                      const PopupMenuItem(
+                      PopupMenuItem(
                         value: 'edit',
-                        child: Text('Изменить'),
+                        child: Text(ui('Изменить', 'Edit')),
                       ),
                       if (c['default'] != true) ...[
                         if (c['kind'] != 'category')
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'default',
-                            child: Text('Сделать основным'),
+                            child: Text(
+                              ui('Сделать основным', 'Set as default'),
+                            ),
                           ),
                         if (c['hasChildren'] != true)
-                          const PopupMenuItem(
+                          PopupMenuItem(
                             value: 'archive',
-                            child: Text('В архив'),
+                            child: Text(ui('В архив', 'Archive')),
                           ),
                       ],
                     ],
@@ -116,11 +125,11 @@ class _ChannelDialogState extends State<ChannelDialog> {
         folders.isNotEmpty &&
         (parent.isEmpty || folders.any((c) => c['cid'] == parent));
     final label = switch (widget.action) {
-      'create' || 'createCategory' => 'Создать',
-      'edit' => 'Сохранить',
-      'default' => 'Сделать основным',
-      'archive' => 'В архив',
-      _ => 'Вернуть из архива',
+      'create' || 'createCategory' => ui('Создать', 'Create'),
+      'edit' => ui('Сохранить', 'Save'),
+      'default' => ui('Сделать основным', 'Set as default'),
+      'archive' => ui('В архив', 'Archive'),
+      _ => ui('Вернуть из архива', 'Restore from archive'),
     };
     return AlertDialog(
       scrollable: true,
@@ -128,9 +137,11 @@ class _ChannelDialogState extends State<ChannelDialog> {
         editing
             ? folder
                   ? (widget.channel == null
-                        ? 'Новая категория'
-                        : 'Изменить категорию')
-                  : (widget.channel == null ? 'Новый канал' : 'Изменить канал')
+                        ? ui('Новая категория', 'New category')
+                        : ui('Изменить категорию', 'Edit category'))
+                  : (widget.channel == null
+                        ? ui('Новый канал', 'New channel')
+                        : ui('Изменить канал', 'Edit channel'))
             : '$label?',
       ),
       content: Column(
@@ -144,25 +155,29 @@ class _ChannelDialogState extends State<ChannelDialog> {
               autofocus: true,
               initialValue: name,
               maxLength: 100,
-              decoration: const InputDecoration(labelText: 'Название'),
+              decoration: InputDecoration(labelText: ui('Название', 'Name')),
               onChanged: (v) => setState(() => name = v),
             ),
             TextFormField(
               initialValue: description,
               maxLength: 1024,
               maxLines: 3,
-              decoration: const InputDecoration(labelText: 'Описание'),
+              decoration: InputDecoration(
+                labelText: ui('Описание', 'Description'),
+              ),
               onChanged: (v) => setState(() => description = v),
             ),
             if (canMove)
               DropdownButtonFormField<String>(
                 initialValue: parent,
                 isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Категория'),
+                decoration: InputDecoration(
+                  labelText: ui('Категория', 'Category'),
+                ),
                 items: [
-                  const DropdownMenuItem(
+                  DropdownMenuItem(
                     value: '',
-                    child: Text('Без категории'),
+                    child: Text(ui('Без категории', 'No category')),
                   ),
                   for (final c in folders)
                     DropdownMenuItem(
@@ -176,16 +191,32 @@ class _ChannelDialogState extends State<ChannelDialog> {
                 onChanged: (id) => setState(() => parent = id ?? ''),
               ),
             if (folder)
-              const Text('В категорию можно объединить текстовые каналы.')
+              Text(
+                ui(
+                  'В категорию можно объединить текстовые каналы.',
+                  'Group text channels into a category.',
+                ),
+              )
             else
-              const Text('Канал доступен участникам с правом просмотра.'),
+              Text(
+                ui(
+                  'Канал доступен участникам с правом просмотра.',
+                  'Members with permission to view this channel can access it.',
+                ),
+              ),
           ] else ...[
             Text(folder ? name : '#$name'),
             if (widget.action == 'archive')
               Text(
                 folder
-                    ? 'Категория исчезнет из списка.'
-                    : 'Канал исчезнет из списка. История сохранится.',
+                    ? ui(
+                        'Категория исчезнет из списка.',
+                        'The category will disappear from the list.',
+                      )
+                    : ui(
+                        'Канал исчезнет из списка. История сохранится.',
+                        'The channel will disappear from the list. Its history will be preserved.',
+                      ),
               ),
           ],
         ],
@@ -193,7 +224,7 @@ class _ChannelDialogState extends State<ChannelDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('Отмена'),
+          child: Text(ui('Отмена', 'Cancel')),
         ),
         FilledButton(
           onPressed:

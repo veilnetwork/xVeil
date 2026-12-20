@@ -1,3 +1,4 @@
+import 'language.dart';
 import 'package:flutter/material.dart';
 
 typedef HistoryRow = Map<String, dynamic>;
@@ -65,17 +66,22 @@ class _HistoryViewState extends State<HistoryView> {
   @override
   Widget build(BuildContext context) {
     return ExpansionTile(
-      title: Text('Из архива · ${widget.rows.length}'),
+      title: Text(
+        ui(
+          'Из архива · ${widget.rows.length}',
+          'From archive · ${widget.rows.length}',
+        ),
+      ),
       children: [
         TextField(
-          decoration: const InputDecoration(
-            labelText: 'Поиск в архиве',
+          decoration: InputDecoration(
+            labelText: ui('Поиск в архиве', 'Search archive'),
             prefixIcon: Icon(Icons.search),
           ),
           onChanged: (input) => setState(() => filter(input)),
         ),
         if (matches.isEmpty)
-          const Text('Совпадений нет')
+          Text(ui('Совпадений нет', 'No matches'))
         else
           SizedBox(
             height: 320,
@@ -88,7 +94,9 @@ class _HistoryViewState extends State<HistoryView> {
                 final row = matches[matches.length - 1 - index];
                 final name = row['file']?['name'] as String?;
                 final data = files[row['file']?['id']];
-                final sender = row['mine'] == true ? 'Вы' : 'Собеседник';
+                final sender = row['mine'] == true
+                    ? ui('Вы', 'You')
+                    : ui('Собеседник', 'Contact');
                 final body = row['b'] as String;
                 return ListTile(
                   title: SelectableText(
@@ -100,12 +108,18 @@ class _HistoryViewState extends State<HistoryView> {
                   ),
                   subtitle: Text(
                     name != null && data == null
-                        ? '$sender · Файла нет в архиве'
+                        ? ui(
+                            '$sender · Файла нет в архиве',
+                            '$sender · File missing from archive',
+                          )
                         : sender,
                   ),
                   trailing: name != null && data != null
                       ? IconButton(
-                          tooltip: 'Скачать вложение',
+                          tooltip: ui(
+                            'Скачать вложение',
+                            'Download attachment',
+                          ),
                           onPressed: () => widget.download(name, data),
                           icon: const Icon(Icons.download),
                         )
@@ -116,7 +130,12 @@ class _HistoryViewState extends State<HistoryView> {
           ),
         TextButton(
           onPressed: widget.remove,
-          child: const Text('Убрать архивную копию из чата'),
+          child: Text(
+            ui(
+              'Убрать архивную копию из чата',
+              'Remove archived copy from chat',
+            ),
+          ),
         ),
       ],
     );

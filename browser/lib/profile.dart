@@ -1,3 +1,4 @@
+import 'language.dart';
 import 'pairing.dart';
 import 'dart:js_interop';
 import 'package:flutter/material.dart';
@@ -45,7 +46,7 @@ class _LocalProfileState extends State<LocalProfile> {
   bool get create => mode == 1;
   bool busy = false;
   bool hybrid = false;
-  String? status;
+  UiMessage? status;
 
   /// What creating a key costs here, read from the module rather than copied.
   int? targetBits;
@@ -80,9 +81,9 @@ class _LocalProfileState extends State<LocalProfile> {
   }
 
   String _minutes(int seconds) {
-    if (seconds < 90) return '$seconds с';
+    if (seconds < 90) return ui('$seconds с', '$seconds s');
     final m = (seconds / 60).round();
-    return '$m мин';
+    return ui('$m мин', '$m min');
   }
 
   @override
@@ -98,7 +99,10 @@ class _LocalProfileState extends State<LocalProfile> {
         (password.text.runes.length < 12 ||
             password.text != confirmation.text)) {
       setState(
-        () => status = 'Введите одинаковый пароль длиной от 12 символов.',
+        () => status = UiMessage(
+          'Введите одинаковый пароль длиной от 12 символов.',
+          'Enter the same password of at least 12 characters twice.',
+        ),
       );
       return;
     }
@@ -134,14 +138,29 @@ class _LocalProfileState extends State<LocalProfile> {
       if (result == 'exists') choose(0);
       if (result == 'missing') choose(-1);
       status = switch (result) {
-        'storage' => 'Хранилище браузера недоступно.',
-        'invalid' => 'Не удалось открыть ключ. Проверьте пароль.',
-        'exists' => 'В этом браузере уже есть ключ. Введите его пароль.',
-        'missing' => 'Сначала создайте тестовый ключ.',
-        _ => 'Идентификатор тестовой личности\n$result',
+        'storage' => UiMessage(
+          'Хранилище браузера недоступно.',
+          'Browser storage unavailable.',
+        ),
+        'invalid' => UiMessage(
+          'Не удалось открыть ключ. Проверьте пароль.',
+          'Could not unlock the key. Check your password.',
+        ),
+        'exists' => UiMessage(
+          'В этом браузере уже есть ключ. Введите его пароль.',
+          'This browser already has a key. Enter its password.',
+        ),
+        'missing' => UiMessage(
+          'Сначала создайте тестовый ключ.',
+          'Create a test key first.',
+        ),
+        _ => UiMessage(
+          'Идентификатор тестовой личности\n$result',
+          'Test identity ID\n$result',
+        ),
       };
     } catch (_) {
-      status = 'Не удалось выполнить проверку.';
+      status = UiMessage('Не удалось выполнить проверку.', 'Check failed.');
     } finally {
       if (mounted) {
         password.clear();
@@ -165,7 +184,12 @@ class _LocalProfileState extends State<LocalProfile> {
   void login() {
     final value = password.text;
     if (value.isEmpty) {
-      setState(() => status = 'Введите пароль браузера.');
+      setState(
+        () => status = UiMessage(
+          'Введите пароль браузера.',
+          'Enter your browser password.',
+        ),
+      );
       return;
     }
     password.clear();
@@ -179,29 +203,44 @@ class _LocalProfileState extends State<LocalProfile> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (mode == -1) ...[
-          Text('Как начать?', style: theme.textTheme.headlineSmall),
+          Text(
+            ui('Как начать?', 'How do I start?'),
+            style: theme.textTheme.headlineSmall,
+          ),
           const SizedBox(height: 8),
-          const Text(
-            'Превью для тестовых личностей. Не используйте основной профиль или сертификат восстановления.',
+          Text(
+            ui(
+              'Превью для тестовых личностей. Не используйте основной профиль или сертификат восстановления.',
+              'Preview for test identities. Do not use your primary profile or recovery certificate.',
+            ),
           ),
           const SizedBox(height: 14),
           choice(
             1,
             Icons.add_circle_outline,
-            'Создать личность',
-            'Начните с нового тестового профиля.',
+            ui('Создать личность', 'Create identity'),
+            ui(
+              'Начните с нового тестового профиля.',
+              'Start with a new test profile.',
+            ),
           ),
           choice(
             2,
             Icons.add_link,
-            'Привязать устройство',
-            'Используйте QR-код из приложения xVeil.',
+            ui('Привязать устройство', 'Link device'),
+            ui(
+              'Используйте QR-код из приложения xVeil.',
+              'Use a QR code from the xVeil app.',
+            ),
           ),
           choice(
             0,
             Icons.lock_open,
-            'Войти',
-            'Откройте личность, сохранённую в этом браузере.',
+            ui('Войти', 'Sign in'),
+            ui(
+              'Откройте личность, сохранённую в этом браузере.',
+              'Open the identity saved in this browser.',
+            ),
           ),
           const SizedBox(height: 12),
           Row(
@@ -215,8 +254,14 @@ class _LocalProfileState extends State<LocalProfile> {
               Expanded(
                 child: Text(
                   widget.publicDiscovery
-                      ? 'Узлы найдутся автоматически при входе.'
-                      : 'Будет использован ваш узел.',
+                      ? ui(
+                          'Узлы найдутся автоматически при входе.',
+                          'Nodes will be discovered automatically when you sign in.',
+                        )
+                      : ui(
+                          'Будет использован ваш узел.',
+                          'Your own node will be used.',
+                        ),
                 ),
               ),
             ],
@@ -225,22 +270,22 @@ class _LocalProfileState extends State<LocalProfile> {
           TextButton.icon(
             onPressed: widget.onSettings,
             icon: const Icon(Icons.tune),
-            label: const Text('Настройки сети'),
+            label: Text(ui('Настройки сети', 'Network settings')),
           ),
-          const BrowserLimits(),
+          BrowserLimits(),
         ] else ...[
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton.icon(
               onPressed: busy ? null : () => choose(-1),
               icon: const Icon(Icons.arrow_back),
-              label: const Text('Назад'),
+              label: Text(ui('Назад', 'Back')),
             ),
           ),
           Text(switch (mode) {
-            1 => 'Новая тестовая личность',
-            2 => 'Привязать устройство',
-            _ => 'Вход в чаты',
+            1 => ui('Новая тестовая личность', 'New test identity'),
+            2 => ui('Привязать устройство', 'Link device'),
+            _ => ui('Вход в чаты', 'Sign in to chats'),
           }, style: theme.textTheme.titleLarge),
           const SizedBox(height: 12),
           if (mode == 2)
@@ -248,8 +293,14 @@ class _LocalProfileState extends State<LocalProfile> {
           else ...[
             Text(
               create
-                  ? 'Задайте пароль от 12 символов. Ключ сохранится в этом браузере. Не закрывайте вкладку до окончания создания.'
-                  : 'Введите пароль от тестовой личности в этом браузере. Соединение установится автоматически.',
+                  ? ui(
+                      'Задайте пароль от 12 символов. Ключ сохранится в этом браузере. Не закрывайте вкладку до окончания создания.',
+                      'Set a password of at least 12 characters. The key will be saved in this browser. Keep this tab open until creation finishes.',
+                    )
+                  : ui(
+                      'Введите пароль от тестовой личности в этом браузере. Соединение установится автоматически.',
+                      'Enter the password for the test identity in this browser. It will connect automatically.',
+                    ),
             ),
             const SizedBox(height: 16),
             TextField(
@@ -257,7 +308,9 @@ class _LocalProfileState extends State<LocalProfile> {
               obscureText: true,
               enabled: !busy,
               onSubmitted: create || busy ? null : (_) => login(),
-              decoration: const InputDecoration(labelText: 'Тестовый пароль'),
+              decoration: InputDecoration(
+                labelText: ui('Тестовый пароль', 'Test password'),
+              ),
             ),
             if (create) const SizedBox(height: 12),
             if (create)
@@ -265,21 +318,24 @@ class _LocalProfileState extends State<LocalProfile> {
                 controller: confirmation,
                 obscureText: true,
                 enabled: !busy,
-                decoration: const InputDecoration(
-                  labelText: 'Повторите пароль',
+                decoration: InputDecoration(
+                  labelText: ui('Повторите пароль', 'Repeat password'),
                 ),
               ),
             if (create)
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
-                title: const Text('Параметры ключа'),
+                title: Text(ui('Параметры ключа', 'Key settings')),
                 children: [
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Гибридная подпись'),
-                    subtitle: const Text(
-                      'Добавляет Falcon-512 к Ed25519. Приглашения станут длиннее. '
-                      'После создания личности сменить тип ключа нельзя.',
+                    title: Text(ui('Гибридная подпись', 'Hybrid signature')),
+                    subtitle: Text(
+                      ui(
+                        'Добавляет Falcon-512 к Ed25519. Приглашения станут длиннее. '
+                            'После создания личности сменить тип ключа нельзя.',
+                        'Adds Falcon-512 to Ed25519. Invitations will be longer. You cannot change the key type after creating an identity.',
+                      ),
                     ),
                     value: hybrid,
                     onChanged: busy
@@ -297,14 +353,20 @@ class _LocalProfileState extends State<LocalProfile> {
                 padding: const EdgeInsets.only(top: 12),
                 child: Text(
                   targetBits == null
-                      ? 'Создание ключа в одном потоке '
-                            'займёт несколько минут. Ход поиска '
-                            'виден ниже.'
-                      : 'Браузер создаёт ключ в одном потоке. Это занимает '
-                            'в среднем ${_minutes(meanSeconds!)}. '
-                            'Иногда это длится более ${_minutes(p99Seconds!)}. '
-                            'Ход поиска '
-                            'виден ниже.',
+                      ? ui(
+                          'Создание ключа в одном потоке '
+                              'займёт несколько минут. Ход поиска '
+                              'виден ниже.',
+                          'Creating a key on a single thread takes a few minutes. Follow progress below.',
+                        )
+                      : ui(
+                          'Браузер создаёт ключ в одном потоке. Это занимает '
+                              'в среднем ${_minutes(meanSeconds!)}. '
+                              'Иногда это длится более ${_minutes(p99Seconds!)}. '
+                              'Ход поиска '
+                              'виден ниже.',
+                          'This browser creates a key on one thread. It takes ${_minutes(meanSeconds!)} on average and sometimes more than ${_minutes(p99Seconds!)}. Follow progress below.',
+                        ),
                   style: TextStyle(
                     color: Theme.of(context).colorScheme.tertiary,
                   ),
@@ -314,14 +376,20 @@ class _LocalProfileState extends State<LocalProfile> {
               Padding(
                 padding: const EdgeInsets.only(top: 8),
                 child: Text(
-                  'Проверено $tried вариантов, лучше $bestBits из $targetBits бит, '
-                  'прошло ${_minutes(elapsed!)}.',
+                  ui(
+                    'Проверено $tried вариантов, лучше $bestBits из $targetBits бит, '
+                        'прошло ${_minutes(elapsed!)}.',
+                    'Tried $tried candidates, best $bestBits of $targetBits bits, elapsed ${_minutes(elapsed!)}.',
+                  ),
                 ),
               ),
             const SizedBox(height: 12),
             if (widget.publicDiscovery)
-              const Text(
-                'При входе публичные реле Nostr увидят ваш IP-адрес. Узел Veil получит ID устройства.',
+              Text(
+                ui(
+                  'При входе публичные реле Nostr увидят ваш IP-адрес. Узел Veil получит ID устройства.',
+                  'When you sign in, public Nostr relays will see your IP address. The Veil node will receive your device ID.',
+                ),
               ),
             const SizedBox(height: 12),
             FilledButton(
@@ -332,21 +400,32 @@ class _LocalProfileState extends State<LocalProfile> {
                   : login,
               child: Text(
                 busy
-                    ? 'Создаём ключ…'
+                    ? ui('Создаём ключ…', 'Creating key…')
                     : create
-                    ? 'Создать и войти'
-                    : 'Войти с этой личностью',
+                    ? ui('Создать и войти', 'Create and sign in')
+                    : ui(
+                        'Войти с этой личностью',
+                        'Sign in with this identity',
+                      ),
               ),
             ),
             if (!create)
               TextButton(
                 onPressed: busy ? null : run,
-                child: const Text('Проверить пароль без подключения'),
+                child: Text(
+                  ui(
+                    'Проверить пароль без подключения',
+                    'Check password offline',
+                  ),
+                ),
               ),
           ],
         ],
         if (status != null)
-          Semantics(liveRegion: true, child: SelectableText(status!)),
+          Semantics(
+            liveRegion: true,
+            child: SelectionArea(child: Text(status!.text)),
+          ),
       ],
     );
   }
@@ -355,26 +434,37 @@ class _LocalProfileState extends State<LocalProfile> {
 class BrowserLimits extends StatelessWidget {
   const BrowserLimits({super.key});
   @override
-  Widget build(BuildContext context) => const ExpansionTile(
+  Widget build(BuildContext context) => ExpansionTile(
     tilePadding: EdgeInsets.zero,
     leading: Icon(Icons.info_outline),
-    title: Text('Чем отличается веб-версия'),
+    title: Text(ui('Чем отличается веб-версия', 'How the Web preview differs')),
     children: [
       ListTile(
-        title: Text('Сообщения и звонки'),
+        title: Text(ui('Сообщения и звонки', 'Messages and calls')),
         subtitle: Text(
-          'Держите вкладку открытой. Браузер может приостановить её в фоне. Для постоянной работы используйте приложение.',
+          ui(
+            'Держите вкладку открытой. Браузер может приостановить её в фоне. Для постоянной работы используйте приложение.',
+            'Keep the tab open. Your browser may suspend it in the background. Use the app to stay connected.',
+          ),
         ),
       ),
       ListTile(
-        title: Text('Хранение на устройстве'),
+        title: Text(ui('Хранение на устройстве', 'Device storage')),
         subtitle: Text(
-          'Ключ хранится в данных сайта. Если их очистить, браузер потеряет доступ. Скрытый том доступен только в приложении, где есть прямой доступ к файловой системе.',
+          ui(
+            'Ключ хранится в данных сайта. Если их очистить, браузер потеряет доступ. Скрытый том доступен только в приложении, где есть прямой доступ к файловой системе.',
+            'Your key is stored in site data. Clearing it removes browser access. Hidden volumes require direct file system access and are available only in the app.',
+          ),
         ),
       ),
       ListTile(
-        title: Text('Срок сеанса'),
-        subtitle: Text('Через час войдите снова. Пароль остаётся у вас.'),
+        title: Text(ui('Срок сеанса', 'Session duration')),
+        subtitle: Text(
+          ui(
+            'Через час войдите снова. Пароль остаётся у вас.',
+            'Sign in again after one hour. Your password stays with you.',
+          ),
+        ),
       ),
     ],
   );

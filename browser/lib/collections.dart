@@ -1,3 +1,4 @@
+import 'language.dart';
 import 'editor_dialogs.dart';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -31,7 +32,9 @@ class SharedCollection extends StatelessWidget {
         document['editable'] == true &&
         !waiting &&
         document['conflict'] != true;
-    final add = tasks ? 'Добавить задачу' : 'Добавить событие';
+    final add = tasks
+        ? ui('Добавить задачу', 'Add task')
+        : ui('Добавить событие', 'Add event');
     Future<void> open([CollectionRowData? row]) async {
       final result = await dialogs.show<CollectionRowData>(
         document: document,
@@ -54,9 +57,11 @@ class SharedCollection extends StatelessWidget {
 
     return ExpansionTile(
       leading: Icon(tasks ? Icons.checklist : Icons.event),
-      title: Text(tasks ? 'Задачи' : 'Календарь'),
+      title: Text(tasks ? ui('Задачи', 'Tasks') : ui('Календарь', 'Calendar')),
       subtitle: Text(
-        rows.isEmpty ? 'Пока пусто' : rows.first['title'],
+        rows.isEmpty
+            ? ui('Пока пусто', 'Nothing here yet')
+            : rows.first['title'],
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
@@ -94,21 +99,26 @@ class SharedCollection extends StatelessWidget {
             ),
             trailing: edit
                 ? IconButton(
-                    tooltip: 'Изменить',
+                    tooltip: ui('Изменить', 'Edit'),
                     onPressed: () => open(row),
                     icon: const Icon(Icons.edit_outlined),
                   )
                 : null,
           ),
         if (document['conflict'] == true)
-          const Text(
-            'Два устройства изменили одну версию. Здесь сохранён ваш вариант. Сверьте его с владельцем.',
+          Text(
+            ui(
+              'Два устройства изменили одну версию. Здесь сохранён ваш вариант. Сверьте его с владельцем.',
+              'Two devices edited the same version. Your copy is saved here. Compare it with the owner’s copy.',
+            ),
           )
         else if (waiting)
           TextButton.icon(
             onPressed: () => send({'retry': true}),
             icon: const Icon(Icons.refresh),
-            label: const Text('Нет подтверждения · Повторить'),
+            label: Text(
+              ui('Нет подтверждения · Повторить', 'No confirmation · Retry'),
+            ),
           )
         else if (edit)
           TextButton.icon(
@@ -117,7 +127,7 @@ class SharedCollection extends StatelessWidget {
             label: Text(add),
           )
         else
-          const Text('Только просмотр'),
+          Text(ui('Только просмотр', 'View only')),
       ],
     );
   }
@@ -202,8 +212,10 @@ class _EditorState extends State<_Editor> {
   void save() {
     if (!widget.current()) {
       setState(
-        () => error =
-            'Данные изменились или доступ закрыт. Откройте список заново.',
+        () => error = ui(
+          'Данные изменились или доступ закрыт. Откройте список заново.',
+          'The data changed or access was revoked. Reopen the list.',
+        ),
       );
       return;
     }
@@ -215,11 +227,21 @@ class _EditorState extends State<_Editor> {
         utf8.encode(title.trim()).length > 512 ||
         utf8.encode(notes).length > 8192 ||
         utf8.encode(location).length > 1024) {
-      setState(() => error = 'Укажите название и проверьте длину полей.');
+      setState(
+        () => error = ui(
+          'Укажите название и проверьте длину полей.',
+          'Enter a title and check the length of each field.',
+        ),
+      );
       return;
     }
     if (!task && end < start!) {
-      setState(() => error = 'Окончание раньше начала.');
+      setState(
+        () => error = ui(
+          'Окончание раньше начала.',
+          'The end is before the start.',
+        ),
+      );
       return;
     }
     final fields = <String, dynamic>{
@@ -249,10 +271,10 @@ class _EditorState extends State<_Editor> {
     scrollable: true,
     title: Text(
       removing
-          ? 'Удалить запись?'
+          ? ui('Удалить запись?', 'Delete this entry?')
           : task
-          ? 'Задача'
-          : 'Событие',
+          ? ui('Задача', 'Task')
+          : ui('Событие', 'Event'),
     ),
     content: Column(
       mainAxisSize: MainAxisSize.min,
@@ -260,18 +282,18 @@ class _EditorState extends State<_Editor> {
         if (!removing) ...[
           TextFormField(
             initialValue: title,
-            decoration: const InputDecoration(labelText: 'Название'),
+            decoration: InputDecoration(labelText: ui('Название', 'Name')),
             onChanged: (v) => title = v,
           ),
           if (!task) ...[
             TextFormField(
               initialValue: location,
-              decoration: const InputDecoration(labelText: 'Место'),
+              decoration: InputDecoration(labelText: ui('Место', 'Location')),
               onChanged: (v) => location = v,
             ),
             SwitchListTile(
               contentPadding: EdgeInsets.zero,
-              title: const Text('Весь день'),
+              title: Text(ui('Весь день', 'All day')),
               value: allDay,
               onChanged: (v) => setState(() => allDay = v),
             ),
@@ -282,27 +304,37 @@ class _EditorState extends State<_Editor> {
                 onPressed: () => pick(false),
                 child: Text(
                   start == null
-                      ? 'Добавить срок'
-                      : '${task ? "Срок" : "Начало"} · ${_date(start!, allDay)}',
+                      ? ui('Добавить срок', 'Add due date')
+                      : ui(
+                          '${task ? "Срок" : "Начало"} · ${_date(start!, allDay)}',
+                          '${task ? "Due" : "Start"} · ${_date(start!, allDay)}',
+                        ),
                 ),
               ),
               if (task && start != null)
                 IconButton(
                   onPressed: () => setState(() => start = null),
                   icon: const Icon(Icons.close),
-                  tooltip: 'Убрать срок',
+                  tooltip: ui('Убрать срок', 'Remove due date'),
                 ),
               if (!task)
                 TextButton(
                   onPressed: () => pick(true),
-                  child: Text('Конец · ${_date(end, allDay)}'),
+                  child: Text(
+                    ui(
+                      'Конец · ${_date(end, allDay)}',
+                      'End · ${_date(end, allDay)}',
+                    ),
+                  ),
                 ),
             ],
           ),
           TextFormField(
             initialValue: notes,
             maxLines: 3,
-            decoration: const InputDecoration(labelText: 'Описание'),
+            decoration: InputDecoration(
+              labelText: ui('Описание', 'Description'),
+            ),
             onChanged: (v) => notes = v,
           ),
         ] else
@@ -317,17 +349,19 @@ class _EditorState extends State<_Editor> {
     actions: [
       if (!removing && row != null)
         IconButton(
-          tooltip: 'Удалить',
+          tooltip: ui('Удалить', 'Delete'),
           onPressed: () => setState(() => removing = true),
           icon: const Icon(Icons.delete_outline),
         ),
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('Отмена'),
+        child: Text(ui('Отмена', 'Cancel')),
       ),
       FilledButton(
         onPressed: save,
-        child: Text(removing ? 'Удалить' : 'Сохранить'),
+        child: Text(
+          removing ? ui('Удалить', 'Delete') : ui('Сохранить', 'Save'),
+        ),
       ),
     ],
   );

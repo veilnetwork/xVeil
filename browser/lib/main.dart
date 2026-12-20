@@ -1,3 +1,5 @@
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'language.dart';
 import 'history.dart';
 import 'channel_settings.dart';
 import 'reaction_picker.dart';
@@ -68,41 +70,53 @@ external void publishVeil();
 @JS('stopVeil')
 external void stopVeil();
 
-void main() => runApp(
-  MaterialApp(
-    debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xff1e8a7b),
-        brightness: Brightness.dark,
-      ),
-      filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(0, 52),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+void main() {
+  loadLanguage();
+  runApp(
+    ValueListenableBuilder<String>(
+      valueListenable: language,
+      builder: (context, code, _) => MaterialApp(
+        locale: Locale(code),
+        supportedLocales: const [Locale('ru'), Locale('en')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: const Color(0xff1e8a7b),
+            brightness: Brightness.dark,
+          ),
+          filledButtonTheme: FilledButtonThemeData(
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(0, 52),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+          ),
+          cardTheme: CardThemeData(
+            margin: const EdgeInsets.symmetric(vertical: 5),
+            elevation: 0,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+          ),
+          inputDecorationTheme: InputDecorationTheme(
+            filled: true,
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(14),
+              borderSide: BorderSide.none,
+            ),
           ),
         ),
-      ),
-      cardTheme: CardThemeData(
-        margin: const EdgeInsets.symmetric(vertical: 5),
-        elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide.none,
-        ),
+        home: Connection(languageCode: code),
       ),
     ),
-    home: const Connection(),
-  ),
-);
+  );
+}
 
 class Connection extends StatefulWidget {
-  const Connection({super.key});
+  const Connection({super.key, this.languageCode = 'ru'});
+  final String languageCode;
   @override
   State<Connection> createState() => _ConnectionState();
 }
@@ -135,9 +149,9 @@ class _ConnectionState extends State<Connection> {
   final endpoint = TextEditingController();
   bool fallback = false;
   final problemKey = GlobalKey();
-  String? problem;
+  UiMessage? problem;
 
-  void showProblem(String? reason) {
+  void showProblem(UiMessage? reason) {
     if (reason != null && problem == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         final card = problemKey.currentContext;
@@ -164,7 +178,7 @@ class _ConnectionState extends State<Connection> {
   }
 
   bool searching = false;
-  String? contactResult;
+  UiMessage? contactResult;
   final contact = TextEditingController();
 
   final draft = TextEditingController();
@@ -223,7 +237,7 @@ class _ConnectionState extends State<Connection> {
       matches: (item) =>
           item['id'] == doc['id'] && item['version'] == doc['version'],
       builder: (context) => SimpleDialog(
-        title: const Text('Доступ собеседника'),
+        title: Text(ui('Доступ собеседника', 'Contact permissions')),
         children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -235,33 +249,38 @@ class _ConnectionState extends State<Connection> {
                   Navigator.pop(context, editor ? 'viewer' : 'editor'),
               child: Text(
                 editor
-                    ? 'Оставить только просмотр'
-                    : 'Разрешить редактирование',
+                    ? ui('Оставить только просмотр', 'Switch to view only')
+                    : ui('Разрешить редактирование', 'Allow editing'),
               ),
             ),
           if (revoked)
             SimpleDialogOption(
               onPressed: () => Navigator.pop(context, 'viewer'),
-              child: const Text('Разрешить только просмотр'),
+              child: Text(
+                ui('Разрешить только просмотр', 'Allow viewing only'),
+              ),
             ),
           if (!revoked) ...[
-            const Padding(
+            Padding(
               padding: EdgeInsets.symmetric(horizontal: 24),
               child: Text(
-                'После отзыва собеседник больше не получит обновлений. Уже сохранённые копии останутся у него.',
+                ui(
+                  'После отзыва собеседник больше не получит обновлений. Уже сохранённые копии останутся у него.',
+                  'After you revoke access, your contact will no longer receive updates. They will keep any copies already saved.',
+                ),
               ),
             ),
             SimpleDialogOption(
               onPressed: () => Navigator.pop(context, 'revoke'),
               child: Text(
-                'Отозвать доступ',
+                ui('Отозвать доступ', 'Revoke access'),
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             ),
           ],
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Отмена'),
+            child: Text(ui('Отмена', 'Cancel')),
           ),
         ],
       ),
@@ -291,7 +310,12 @@ class _ConnectionState extends State<Connection> {
     final role = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
-        title: Text('Поделиться с собеседником · $title'),
+        title: Text(
+          ui(
+            'Поделиться с собеседником · $title',
+            'Share with contact · $title',
+          ),
+        ),
         children: [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -299,15 +323,15 @@ class _ConnectionState extends State<Connection> {
           ),
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context, 'viewer'),
-            child: const Text('Только просмотр'),
+            child: Text(ui('Только просмотр', 'View only')),
           ),
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context, 'editor'),
-            child: const Text('Разрешить редактирование'),
+            child: Text(ui('Разрешить редактирование', 'Allow editing')),
           ),
           SimpleDialogOption(
             onPressed: () => Navigator.pop(context),
-            child: const Text('Отмена'),
+            child: Text(ui('Отмена', 'Cancel')),
           ),
         ],
       ),
@@ -396,7 +420,9 @@ class _ConnectionState extends State<Connection> {
       context: context,
       builder: (context) => AlertDialog(
         title: Text(
-          discussion == null ? 'Удалить публикацию?' : 'Удалить комментарий?',
+          discussion == null
+              ? ui('Удалить публикацию?', 'Delete post?')
+              : ui('Удалить комментарий?', 'Delete comment?'),
         ),
         content: Text(
           "${space['name']} · ${discussion != null || original['title'] == '' ? original['body'] : original['title']}",
@@ -406,11 +432,11 @@ class _ConnectionState extends State<Connection> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Отмена'),
+            child: Text(ui('Отмена', 'Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Удалить'),
+            child: Text(ui('Удалить', 'Delete')),
           ),
         ],
       ),
@@ -473,11 +499,14 @@ class _ConnectionState extends State<Connection> {
         builder: (context, redraw) => AlertDialog(
           title: Text(
             discussion != null
-                ? "Комментарий · ${space['name']}"
+                ? ui(
+                    "Комментарий · ${space['name']}",
+                    'Comment · ${space['name']}',
+                  )
                 : post
-                ? "Публикация · ${space['name']}"
+                ? ui("Публикация · ${space['name']}", 'Post · ${space['name']}')
                 : channel == null
-                ? 'Добавить строку в заметку'
+                ? ui('Добавить строку в заметку', 'Add a line to the note')
                 : "${space['name']} · ${channelLabel(space, channel)}",
           ),
           scrollable: true,
@@ -504,11 +533,17 @@ class _ConnectionState extends State<Connection> {
                     (replyingTo == null || replyingTo['public'] == true))
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Публичный комментарий'),
+                    title: Text(ui('Публичный комментарий', 'Public comment')),
                     subtitle: Text(
                       publicComment
-                          ? 'Текст и ваш ID смогут прочитать даже те, кто не состоит в сообществе.'
-                          : 'Сейчас комментарий увидят только участники.',
+                          ? ui(
+                              'Текст и ваш ID смогут прочитать даже те, кто не состоит в сообществе.',
+                              'Anyone can read the text and your ID, including people outside the community.',
+                            )
+                          : ui(
+                              'Сейчас комментарий увидят только участники.',
+                              'Only members can see this comment for now.',
+                            ),
                     ),
                     value: publicComment,
                     onChanged: (v) => redraw(() => publicComment = v),
@@ -516,21 +551,35 @@ class _ConnectionState extends State<Connection> {
                 else
                   Text(
                     publicComment
-                        ? 'Комментарий останется публичным.'
-                        : 'Комментарий увидят только участники сообщества.',
+                        ? ui(
+                            'Комментарий останется публичным.',
+                            'This comment will remain public.',
+                          )
+                        : ui(
+                            'Комментарий увидят только участники сообщества.',
+                            'Only community members will see this comment.',
+                          ),
                   ),
                 const SizedBox(height: 12),
               ],
               if (post) ...[
                 Text(
                   space['public'] == true
-                      ? 'Запись будет видна всем'
-                      : 'Только для участников сообщества',
+                      ? ui(
+                          'Запись будет видна всем',
+                          'Everyone will see this post',
+                        )
+                      : ui(
+                          'Только для участников сообщества',
+                          'Community members only',
+                        ),
                 ),
                 TextFormField(
                   initialValue: title,
                   maxLength: 60,
-                  decoration: const InputDecoration(labelText: 'Заголовок'),
+                  decoration: InputDecoration(
+                    labelText: ui('Заголовок', 'Title'),
+                  ),
                   onChanged: (v) => title = v,
                 ),
               ],
@@ -541,12 +590,15 @@ class _ConnectionState extends State<Connection> {
                 maxLines: 4,
                 decoration: InputDecoration(
                   labelText: discussion != null
-                      ? "Комментарий"
+                      ? ui("Комментарий", 'Comment')
                       : post
-                      ? "Текст публикации"
+                      ? ui("Текст публикации", 'Post text')
                       : channel == null
-                      ? 'Текст для владельца заметки'
-                      : 'Ответ в канале',
+                      ? ui(
+                          'Текст для владельца заметки',
+                          'Text for the note owner',
+                        )
+                      : ui('Ответ в канале', 'Channel reply'),
                 ),
                 onChanged: (value) => redraw(() => text = value),
               ),
@@ -566,13 +618,18 @@ class _ConnectionState extends State<Connection> {
                             if (!context.mounted || result.isEmpty) return;
                             image = jsonDecode(result) as Map<String, dynamic>;
                           } catch (_) {
-                            error = 'Выберите PNG, JPEG или WebP до 16 МиБ.';
+                            error = ui(
+                              'Выберите PNG, JPEG или WebP до 16 МиБ.',
+                              'Choose a PNG, JPEG or WebP up to 16 MiB.',
+                            );
                           } finally {
                             if (context.mounted) redraw(() => picking = false);
                           }
                         },
                   icon: const Icon(Icons.add_photo_alternate_outlined),
-                  label: const Text('Добавить сжатое фото'),
+                  label: Text(
+                    ui('Добавить сжатое фото', 'Add compressed photo'),
+                  ),
                 ),
               if (error != null) Text(error!),
               if (image != null)
@@ -585,7 +642,7 @@ class _ConnectionState extends State<Connection> {
                       width: 96,
                     ),
                     IconButton(
-                      tooltip: 'Убрать фото',
+                      tooltip: ui('Убрать фото', 'Remove photo'),
                       onPressed: () => redraw(() => image = null),
                       icon: const Icon(Icons.close),
                     ),
@@ -596,7 +653,7 @@ class _ConnectionState extends State<Connection> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('Отмена'),
+              child: Text(ui('Отмена', 'Cancel')),
             ),
             FilledButton(
               onPressed: picking || (text.trim().isEmpty && image == null)
@@ -611,15 +668,19 @@ class _ConnectionState extends State<Connection> {
                                 d['waiting'] != true,
                           )) {
                         redraw(
-                          () => error =
-                              'Заметка изменилась или доступ закрыт. Скопируйте текст и откройте заметку заново.',
+                          () => error = ui(
+                            'Заметка изменилась или доступ закрыт. Скопируйте текст и откройте заметку заново.',
+                            'The note changed or access was revoked. Copy your text and reopen the note.',
+                          ),
                         );
                         return;
                       }
                       if (!note && !spaces.any(binding.ready)) {
                         redraw(
-                          () => error =
-                              'Не все участники доступны. Скопируйте черновик и проверьте подключение.',
+                          () => error = ui(
+                            'Не все участники доступны. Скопируйте черновик и проверьте подключение.',
+                            'Some members are unavailable. Copy your draft and check your connection.',
+                          ),
                         );
                         return;
                       }
@@ -627,10 +688,10 @@ class _ConnectionState extends State<Connection> {
                     },
               child: Text(
                 original != null
-                    ? 'Сохранить'
+                    ? ui('Сохранить', 'Save')
                     : post
-                    ? 'Опубликовать'
-                    : 'Отправить',
+                    ? ui('Опубликовать', 'Publish')
+                    : ui('Отправить', 'Send'),
               ),
             ),
           ],
@@ -698,18 +759,23 @@ class _ConnectionState extends State<Connection> {
       builder: (context) {
         var value = '';
         return AlertDialog(
-          title: const Text('История из архива'),
+          title: Text(ui('История из архива', 'Archived history')),
           scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text(
-                'Экспортируйте архив этой личности без ключей на основном устройстве. Подойдёт зашифрованный файл до 32 МиБ. Можно читать сообщения этого чата и скачивать вложения, которые включены в архив. Зашифрованная копия в браузере заменит предыдущую копию этого чата. Текущая переписка сохранится.',
+              Text(
+                ui(
+                  'Экспортируйте архив этой личности без ключей на основном устройстве. Подойдёт зашифрованный файл до 32 МиБ. Можно читать сообщения этого чата и скачивать вложения, которые включены в архив. Зашифрованная копия в браузере заменит предыдущую копию этого чата. Текущая переписка сохранится.',
+                  'On your main device, export an encrypted archive for this identity without keys. Choose a file up to 32 MiB. You can read this chat and download attachments included in the archive. The encrypted copy in this browser will replace the previous archive for this chat. Your current conversation will be preserved.',
+                ),
               ),
               TextField(
                 obscureText: true,
                 autofocus: true,
-                decoration: const InputDecoration(labelText: 'Пароль архива'),
+                decoration: InputDecoration(
+                  labelText: ui('Пароль архива', 'Archive password'),
+                ),
                 onChanged: (v) => value = v,
               ),
             ],
@@ -717,13 +783,13 @@ class _ConnectionState extends State<Connection> {
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('Отмена'),
+              child: Text(ui('Отмена', 'Cancel')),
             ),
             FilledButton(
               onPressed: () {
                 if (value.isNotEmpty) Navigator.pop(context, value);
               },
-              child: const Text('Выбрать архив'),
+              child: Text(ui('Выбрать архив', 'Choose archive')),
             ),
           ],
         );
@@ -756,8 +822,14 @@ class _ConnectionState extends State<Connection> {
         SnackBar(
           content: Text(
             result.isEmpty
-                ? 'Проверьте пароль, личность и формат архива.'
-                : 'В архиве нет сообщений этого чата.',
+                ? ui(
+                    'Проверьте пароль, личность и формат архива.',
+                    'Check the password, identity and archive format.',
+                  )
+                : ui(
+                    'В архиве нет сообщений этого чата.',
+                    'This archive contains no messages for this chat.',
+                  ),
           ),
         ),
       );
@@ -778,18 +850,21 @@ class _ConnectionState extends State<Connection> {
           final confirmed = await showDialog<bool>(
             context: context,
             builder: (ctx) => AlertDialog(
-              title: const Text('Заменить файл?'),
+              title: Text(ui('Заменить файл?', 'Replace file?')),
               content: Text(
-                'Содержимое «${replace['name']}» будет заменено файлом «${file['name']}». Изменение передастся на другое устройство.',
+                ui(
+                  'Содержимое «${replace['name']}» будет заменено файлом «${file['name']}». Изменение передастся на другое устройство.',
+                  'The contents of “${replace['name']}” will be replaced with “${file['name']}”. The change will sync to the other device.',
+                ),
               ),
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(ctx),
-                  child: const Text('Отмена'),
+                  child: Text(ui('Отмена', 'Cancel')),
                 ),
                 FilledButton(
                   onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('Заменить'),
+                  child: Text(ui('Заменить', 'Replace')),
                 ),
               ],
             ),
@@ -814,8 +889,13 @@ class _ConnectionState extends State<Connection> {
       if (!mounted) return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Выберите доступный файл от 1 байта до 16 МиБ.'),
+      SnackBar(
+        content: Text(
+          ui(
+            'Выберите доступный файл от 1 байта до 16 МиБ.',
+            'Choose an accessible file between 1 byte and 16 MiB.',
+          ),
+        ),
       ),
     );
   }
@@ -843,8 +923,13 @@ class _ConnectionState extends State<Connection> {
       if (!mounted) return;
     }
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Выберите доступный файл от 1 байта до 16 МиБ.'),
+      SnackBar(
+        content: Text(
+          ui(
+            'Выберите доступный файл от 1 байта до 16 МиБ.',
+            'Choose an accessible file between 1 byte and 16 MiB.',
+          ),
+        ),
       ),
     );
   }
@@ -883,7 +968,7 @@ class _ConnectionState extends State<Connection> {
     try {
       await Clipboard.setData(ClipboardData(text: value));
     } catch (_) {
-      message = 'Не удалось скопировать';
+      message = ui('Не удалось скопировать', 'Could not copy');
     }
     if (mounted) messenger.showSnackBar(SnackBar(content: Text(message)));
   }
@@ -916,7 +1001,7 @@ class _ConnectionState extends State<Connection> {
         running = false;
         canPublish = false;
         problem = null;
-        status = 'Соединение закрыто.';
+        status = UiMessage('Соединение закрыто.', 'Connection closed.');
       });
       return;
     }
@@ -926,8 +1011,11 @@ class _ConnectionState extends State<Connection> {
       checkingRoute = true;
       returnToLogin = password != null;
       status = password == null
-          ? 'Проверяем соединение…'
-          : 'Открываем личность и ищем узел…';
+          ? UiMessage('Проверяем соединение…', 'Checking connection…')
+          : UiMessage(
+              'Открываем личность и ищем узел…',
+              'Unlocking your identity and looking for a node…',
+            );
     });
     final authenticated = password != null;
     final callback = ((JSString value) {
@@ -951,9 +1039,12 @@ class _ConnectionState extends State<Connection> {
           mirrorDownload = null;
           if (state == 'mirror-file:failed') {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
+              SnackBar(
                 content: Text(
-                  'Не удалось скачать файл. Проверьте, что другое устройство на связи и файл доступен.',
+                  ui(
+                    'Не удалось скачать файл. Проверьте, что другое устройство на связи и файл доступен.',
+                    'Download failed. Check that the other device is online and the file is available.',
+                  ),
                 ),
               ),
             );
@@ -971,9 +1062,12 @@ class _ConnectionState extends State<Connection> {
           loadingNote = false;
           if (state == 'cloud-note:failed') {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
+              SnackBar(
                 content: Text(
-                  'Не удалось открыть заметку. Проверьте подключение обоих устройств.',
+                  ui(
+                    'Не удалось открыть заметку. Проверьте подключение обоих устройств.',
+                    'Could not open the note. Check the connection on both devices.',
+                  ),
                 ),
               ),
             );
@@ -999,12 +1093,24 @@ class _ConnectionState extends State<Connection> {
               SnackBar(
                 content: Text(
                   state == 'cloud-write:purged'
-                      ? 'Копия удалена из корзины.'
+                      ? ui(
+                          'Копия удалена из корзины.',
+                          'Copy removed from trash.',
+                        )
                       : state == 'cloud-write:saved'
-                      ? 'Сохранено в браузере. Оставьте вкладку открытой для синхронизации.'
+                      ? ui(
+                          'Сохранено в браузере. Оставьте вкладку открытой для синхронизации.',
+                          'Saved in this browser. Keep the tab open to sync.',
+                        )
                       : cloudDraft != null
-                      ? 'Заметка не сохранена. Скопируйте свой текст и проверьте, нет ли более новой версии.'
-                      : 'Не удалось сохранить. Проверьте подключение и актуальность файла или папки.',
+                      ? ui(
+                          'Заметка не сохранена. Скопируйте свой текст и проверьте, нет ли более новой версии.',
+                          'Note not saved. Copy your text and check for a newer version.',
+                        )
+                      : ui(
+                          'Не удалось сохранить. Проверьте подключение и актуальность файла или папки.',
+                          'Could not save. Check the connection and make sure the file or folder is up to date.',
+                        ),
                 ),
               ),
             );
@@ -1075,9 +1181,12 @@ class _ConnectionState extends State<Connection> {
               );
             if (communityDialogs.reconcile(spaces)) {
               ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
+                SnackBar(
                   content: Text(
-                    'Состав сообщества, права или запись изменились. Действие отменено.',
+                    ui(
+                      'Состав сообщества, права или запись изменились. Действие отменено.',
+                      'Community membership, permissions or the entry changed. Action cancelled.',
+                    ),
                   ),
                 ),
               );
@@ -1123,21 +1232,50 @@ class _ConnectionState extends State<Connection> {
           }
           searching = false;
           contactResult = switch (result) {
-            'badid' =>
+            'badid' => UiMessage(
               'Вставьте приглашение xVeil или полный ID из 64 символов.',
-            'missing' => 'На этом узле нет документа. Попробуйте другой узел.',
-            'registry' => 'Не удалось проверить список устройств собеседника.',
-            'changed' =>
+              'Paste an xVeil invitation or a full 64-character ID.',
+            ),
+            'missing' => UiMessage(
+              'На этом узле нет документа. Попробуйте другой узел.',
+              'No document on this node. Try another node.',
+            ),
+            'registry' => UiMessage(
+              'Не удалось проверить список устройств собеседника.',
+              'Could not verify the contact’s device list.',
+            ),
+            'changed' => UiMessage(
               'Не удалось подтвердить прежний список устройств. Проверьте ключ собеседника ещё раз.',
-            'expired' => 'Срок действия ключей истёк. Проверьте их ещё раз.',
-            'certificate' => 'Не удалось проверить ключ шифрования устройства.',
-            'incomplete' => 'На узле нет полного набора ключей собеседника.',
-            'timeout' => 'Узел не ответил. Повторите поиск.',
-            'unsupported' => 'Этот тип подписи пока не поддерживается.',
-            _ when RegExp(r'^[a-f0-9]{64}$').hasMatch(result) =>
+              'Could not confirm the previous device list. Check the contact’s key again.',
+            ),
+            'expired' => UiMessage(
+              'Срок действия ключей истёк. Проверьте их ещё раз.',
+              'The keys expired. Check them again.',
+            ),
+            'certificate' => UiMessage(
+              'Не удалось проверить ключ шифрования устройства.',
+              'Could not verify the device encryption key.',
+            ),
+            'incomplete' => UiMessage(
+              'На узле нет полного набора ключей собеседника.',
+              'This node does not have all the contact’s keys.',
+            ),
+            'timeout' => UiMessage(
+              'Узел не ответил. Повторите поиск.',
+              'The node did not respond. Search again.',
+            ),
+            'unsupported' => UiMessage(
+              'Этот тип подписи пока не поддерживается.',
+              'This signature type is not supported yet.',
+            ),
+            _ when RegExp(r'^[a-f0-9]{64}$').hasMatch(result) => UiMessage(
               'Ключи устройств проверены. ID подписавшего устройства\n$result',
-            _ =>
+              'Device keys verified. Signing device ID\n$result',
+            ),
+            _ => UiMessage(
               'Не удалось проверить документ личности. Проверьте ID и срок действия ключа.',
+              'Could not verify the identity document. Check the ID and key expiration date.',
+            ),
           };
           return;
         }
@@ -1148,7 +1286,8 @@ class _ConnectionState extends State<Connection> {
           searching = selected != null;
         } else if (authenticated && retrying) {
           signedIn = searching = false;
-          chat = contactResult = null;
+          chat = null;
+          contactResult = null;
           documents.clear();
           documentDialogs.reconcile(documents);
           spaces.clear();
@@ -1180,34 +1319,73 @@ class _ConnectionState extends State<Connection> {
             : switch (state) {
                 'published' =>
                   linked
-                      ? 'Узел подтвердил ключ шифрования браузера.'
-                      : 'Узел подтвердил документ личности, список устройств и ключи шифрования.',
-                'unconfirmed' =>
+                      ? UiMessage(
+                          'Узел подтвердил ключ шифрования браузера.',
+                          'The node confirmed the browser’s encryption key.',
+                        )
+                      : UiMessage(
+                          'Узел подтвердил документ личности, список устройств и ключи шифрования.',
+                          'The node confirmed the identity document, device list and encryption keys.',
+                        ),
+                'unconfirmed' => UiMessage(
                   'Узел не подтвердил публикацию. Можно повторить попытку.',
-                'closed' => 'Соединение закрыто.',
+                  'The node did not confirm publication. You can try again.',
+                ),
+                'closed' => UiMessage(
+                  'Соединение закрыто.',
+                  'Connection closed.',
+                ),
                 'online' =>
                   authenticated
-                      ? 'Вы в сети.'
-                      : 'Зашифрованное соединение с узлом установлено.',
-                'invalid' when authenticated =>
+                      ? UiMessage('Вы в сети.', 'You’re online.')
+                      : UiMessage(
+                          'Зашифрованное соединение с узлом установлено.',
+                          'Encrypted connection to the node established.',
+                        ),
+                'invalid' when authenticated => UiMessage(
                   'Не удалось открыть ключ. Проверьте пароль.',
-                'address' || 'invalid' =>
+                  'Could not unlock the key. Check your password.',
+                ),
+                'address' || 'invalid' => UiMessage(
                   'Проверьте имя сети, ключ точки встречи или адрес WSS.',
-                'epoch:refused' =>
+                  'Check the network name, meeting point key or WSS address.',
+                ),
+                'epoch:refused' => UiMessage(
                   'Не удалось проверить сохранённые ключи почты. Закройте другие вкладки xVeil и войдите снова. Данные сохранены.',
-                'staleLink' =>
+                  'Could not verify stored mailbox keys. Close other xVeil tabs and sign in again. Your data is safe.',
+                ),
+                'staleLink' => UiMessage(
                   'Узел вернул устаревший документ личности. Выберите другой узел или повторите вход позже.',
-                'revoked' =>
+                  'The node returned an outdated identity document. Choose another node or sign in again later.',
+                ),
+                'revoked' => UiMessage(
                   'Доступ этого браузера отозван. Для новой привязки используйте другой профиль браузера.',
-                'delegation' =>
+                  'Access for this browser was revoked. Use a different browser profile to link again.',
+                ),
+                'delegation' => UiMessage(
                   'Не удалось подтвердить привязку. Проверьте срок действия ключа и список устройств на основном устройстве.',
-                'expired' => 'Срок сеанса истёк. Войдите снова.',
-                'missing' => 'Сначала создайте ключ в этом браузере.',
-                'storage' =>
+                  'Could not verify the link. Check the key expiration date and the device list on your main device.',
+                ),
+                'expired' => UiMessage(
+                  'Срок сеанса истёк. Войдите снова.',
+                  'Session expired. Sign in again.',
+                ),
+                'missing' => UiMessage(
+                  'Сначала создайте ключ в этом браузере.',
+                  'Create a key in this browser first.',
+                ),
+                'storage' => UiMessage(
                   'Не удалось прочитать или сохранить данные. Закройте другие вкладки xVeil и проверьте свободное место.',
-                'badpin' =>
+                  'Could not read or save data. Close other xVeil tabs and check available storage.',
+                ),
+                'badpin' => UiMessage(
                   'Каждый ID содержит 64 шестнадцатеричных символа. Для ручного подключения введите один общий ID или по одному на каждый адрес.',
-                _ => 'Проверьте имя сети и адрес WSS.',
+                  'Each ID has 64 hexadecimal characters. For manual connections, enter a shared ID or one per address.',
+                ),
+                _ => UiMessage(
+                  'Проверьте имя сети и адрес WSS.',
+                  'Check the network name and WSS address.',
+                ),
               };
       });
     }).toJS;
@@ -1242,7 +1420,7 @@ class _ConnectionState extends State<Connection> {
     }
   }
 
-  String? status;
+  UiMessage? status;
 
   @override
   void dispose() {
@@ -1258,7 +1436,7 @@ class _ConnectionState extends State<Connection> {
     super.dispose();
   }
 
-  String? connectionReason(String code, {required bool pinned}) {
+  UiMessage? connectionReason(String code, {required bool pinned}) {
     if (!custom &&
         const {
           'empty',
@@ -1268,9 +1446,12 @@ class _ConnectionState extends State<Connection> {
           'interrupted',
           'retrying',
         }.contains(code)) {
-      return 'Не удалось найти доступный узел. Проверьте интернет или попробуйте другую сеть.';
+      return UiMessage(
+        'Не удалось найти доступный узел. Проверьте интернет или попробуйте другую сеть.',
+        'No available node found. Check your internet connection or try another network.',
+      );
     }
-    return networkReason(code, pinned: pinned);
+    return networkMessage(code, pinned: pinned);
   }
 
   Future<void> connect() async {
@@ -1279,8 +1460,8 @@ class _ConnectionState extends State<Connection> {
       status = null;
       problem = null;
     });
-    String? reason;
-    String result;
+    UiMessage? reason;
+    UiMessage result;
     try {
       final expectedId = trustedIds;
       final host = (await checkVeil(
@@ -1294,17 +1475,28 @@ class _ConnectionState extends State<Connection> {
       result =
           reason ??
           switch (host) {
-            'badpin' =>
+            'badpin' => UiMessage(
               'Каждый ID содержит 64 шестнадцатеричных символа. Для ручного подключения введите один общий ID или по одному на каждый адрес.',
-            'verified' when expectedId.isNotEmpty =>
+              'Each ID has 64 hexadecimal characters. For manual connections, enter a shared ID or one per address.',
+            ),
+            'verified' when expectedId.isNotEmpty => UiMessage(
               'Узел подтвердил свой ID и ответил по зашифрованному каналу. Проверка завершена.',
-            'invalid' =>
+              'The node verified its ID and replied over the encrypted channel. Check complete.',
+            ),
+            'invalid' => UiMessage(
               'Проверьте имя сети или адрес вида wss://example.org/ws.',
-            _ =>
+              'Check the network name or enter an address such as wss://example.org/ws.',
+            ),
+            _ => UiMessage(
               'Узел ответил по WSS. Для проверки подлинности укажите его ID.',
+              'The node replied over WSS. Enter its ID to verify its identity.',
+            ),
           };
     } catch (_) {
-      result = 'Не удалось проверить соединение.';
+      result = UiMessage(
+        'Не удалось проверить соединение.',
+        'Connection check failed.',
+      );
     }
     if (mounted) {
       setState(() {
@@ -1336,20 +1528,20 @@ class _ConnectionState extends State<Connection> {
         ? NavigationBar(
             selectedIndex: tab,
             onDestinationSelected: selectTab,
-            destinations: const [
+            destinations: [
               NavigationDestination(
                 icon: Icon(Icons.chat_bubble_outline),
                 selectedIcon: Icon(Icons.chat_bubble),
-                label: 'Чаты',
+                label: ui('Чаты', 'Chats'),
               ),
               NavigationDestination(
                 icon: Icon(Icons.cloud_outlined),
                 selectedIcon: Icon(Icons.cloud),
-                label: 'Облако',
+                label: ui('Облако', 'Cloud'),
               ),
               NavigationDestination(
                 icon: Icon(Icons.apps_outlined),
-                label: 'Меню',
+                label: ui('Меню', 'Menu'),
               ),
             ],
           )
@@ -1382,15 +1574,43 @@ class _ConnectionState extends State<Connection> {
                     Expanded(
                       child: Text(
                         signedIn
-                            ? const ['Чаты', 'Облако', 'Меню'][tab]
+                            ? [
+                                ui('Чаты', 'Chats'),
+                                ui('Облако', 'Cloud'),
+                                ui('Меню', 'Menu'),
+                              ][tab]
                             : 'xVeil · Web',
                         style: Theme.of(context).textTheme.headlineSmall,
                       ),
                     ),
+                    if ((!running && !busy) || (signedIn && tab == 2))
+                      PopupMenuButton<String>(
+                        tooltip: ui('Язык', 'Language'),
+                        initialValue: widget.languageCode,
+                        onSelected: selectLanguage,
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: 'ru', child: Text('Русский')),
+                          PopupMenuItem(value: 'en', child: Text('English')),
+                        ],
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            vertical: 12,
+                            horizontal: 4,
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.language),
+                              const SizedBox(width: 4),
+                              Text(widget.languageCode.toUpperCase()),
+                              const Icon(Icons.arrow_drop_down),
+                            ],
+                          ),
+                        ),
+                      ),
                     if (signedIn && tab != 2)
                       IconButton(
                         onPressed: toggle,
-                        tooltip: 'Выйти',
+                        tooltip: ui('Выйти', 'Sign out'),
                         icon: const Icon(Icons.logout),
                       ),
                   ],
@@ -1399,13 +1619,16 @@ class _ConnectionState extends State<Connection> {
                 if (problem case final reason?)
                   NetworkProblem(
                     key: problemKey,
-                    reason: reason,
+                    reason: reason.text,
                     stop: running ? () => toggle() : null,
                   ),
                 if (status != null && (!signedIn || tab != 1))
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
-                    child: Semantics(liveRegion: true, child: Text(status!)),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(status!.text),
+                    ),
                   ),
                 if (!signedIn) ...[
                   if (running) ...[
@@ -1413,13 +1636,20 @@ class _ConnectionState extends State<Connection> {
                       if (checkingRoute)
                         const LinearProgressIndicator()
                       else
-                        const Text(
-                          'Вы проверили узел. Отключитесь от него и вернитесь к выбору личности, чтобы открыть чаты.',
+                        Text(
+                          ui(
+                            'Вы проверили узел. Отключитесь от него и вернитесь к выбору личности, чтобы открыть чаты.',
+                            'Node check complete. Disconnect and return to identity selection to open chats.',
+                          ),
                         ),
                       const SizedBox(height: 12),
                       FilledButton(
                         onPressed: toggle,
-                        child: Text(checkingRoute ? 'Отменить' : 'Отключиться'),
+                        child: Text(
+                          checkingRoute
+                              ? ui('Отменить', 'Cancel')
+                              : ui('Отключиться', 'Disconnect'),
+                        ),
                       ),
                     ],
                   ] else if (diagnostics) ...[
@@ -1431,13 +1661,18 @@ class _ConnectionState extends State<Connection> {
                               problem = status = null;
                             }),
                       icon: const Icon(Icons.arrow_back),
-                      label: const Text('К выбору личности'),
+                      label: Text(
+                        ui('К выбору личности', 'Back to identities'),
+                      ),
                     ),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('Своя сеть'),
-                      subtitle: const Text(
-                        'Для своей сети получите имя сети, ID и адрес у владельца узла.',
+                      title: Text(ui('Своя сеть', 'Custom network')),
+                      subtitle: Text(
+                        ui(
+                          'Для своей сети получите имя сети, ID и адрес у владельца узла.',
+                          'Ask the node owner for the network name, ID and address.',
+                        ),
                       ),
                       value: custom,
                       onChanged: busy
@@ -1457,16 +1692,19 @@ class _ConnectionState extends State<Connection> {
                       TextField(
                         controller: network,
                         enabled: !busy && !running,
-                        decoration: const InputDecoration(
-                          labelText: 'Имя сети',
+                        decoration: InputDecoration(
+                          labelText: ui('Имя сети', 'Network name'),
                         ),
                       ),
                       TextField(
                         controller: secret,
                         enabled: !busy && !running,
                         obscureText: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Ключ точки встречи (если есть)',
+                        decoration: InputDecoration(
+                          labelText: ui(
+                            'Ключ точки встречи (если есть)',
+                            'Meeting point key (optional)',
+                          ),
                         ),
                       ),
                       TextField(
@@ -1480,11 +1718,16 @@ class _ConnectionState extends State<Connection> {
                         autocorrect: false,
                         enableSuggestions: false,
                         enabled: !busy && !running,
-                        decoration: const InputDecoration(
-                          labelText: 'Адреса WSS вручную',
+                        decoration: InputDecoration(
+                          labelText: ui(
+                            'Адреса WSS вручную',
+                            'Manual WSS addresses',
+                          ),
                           hintText: 'wss://example.org/ws',
-                          helperText:
-                              'До четырёх адресов по одному на строку. Оставьте пустым для автопоиска.',
+                          helperText: ui(
+                            'До четырёх адресов по одному на строку. Оставьте пустым для автопоиска.',
+                            'Up to four addresses, one per line. Leave blank for automatic discovery.',
+                          ),
                           helperMaxLines: 3,
                         ),
                       ),
@@ -1495,18 +1738,23 @@ class _ConnectionState extends State<Connection> {
                         autocorrect: false,
                         enableSuggestions: false,
                         enabled: !busy && !running,
-                        decoration: const InputDecoration(
-                          labelText: 'ID узла',
-                          helperText:
-                              'До четырёх доверенных ID. Для адресов одного узла введите один ID, для разных узлов — по ID в порядке адресов.',
+                        decoration: InputDecoration(
+                          labelText: ui('ID узла', 'Node ID'),
+                          helperText: ui(
+                            'До четырёх доверенных ID. Для адресов одного узла введите один ID, для разных узлов — по ID в порядке адресов.',
+                            'Up to four trusted IDs. Use one ID for multiple addresses of one node, or one ID per node in address order.',
+                          ),
                           helperMaxLines: 5,
                         ),
                       ),
                       const SizedBox(height: 16),
                     ],
                     if (endpoint.text.trim().isEmpty)
-                      const Text(
-                        'Браузер запросит адреса узлов у публичных реле Nostr. Они увидят ваш IP-адрес.',
+                      Text(
+                        ui(
+                          'Браузер запросит адреса узлов у публичных реле Nostr. Они увидят ваш IP-адрес.',
+                          'The browser will request node addresses from public Nostr relays. They will see your IP address.',
+                        ),
                       )
                     else
                       CheckboxListTile(
@@ -1516,34 +1764,52 @@ class _ConnectionState extends State<Connection> {
                             ? null
                             : (value) =>
                                   setState(() => fallback = value == true),
-                        title: const Text('Искать запасной адрес через Nostr'),
-                        subtitle: const Text(
-                          'Только если ни один адрес не сработал. Ищем те же ID. Публичные реле увидят ваш IP-адрес.',
+                        title: Text(
+                          ui(
+                            'Искать запасной адрес через Nostr',
+                            'Find a fallback address via Nostr',
+                          ),
+                        ),
+                        subtitle: Text(
+                          ui(
+                            'Только если ни один адрес не сработал. Ищем те же ID. Публичные реле увидят ваш IP-адрес.',
+                            'Only if all addresses fail. We look for the same IDs. Public relays will see your IP address.',
+                          ),
                         ),
                       ),
                     const SizedBox(height: 20),
                     FilledButton(
                       onPressed: busy ? null : connect,
                       child: Text(
-                        busy ? 'Проверяем…' : 'Проверить подключение',
+                        busy
+                            ? ui('Проверяем…', 'Checking…')
+                            : ui('Проверить подключение', 'Check connection'),
                       ),
                     ),
                     if (custom)
                       TextButton(
                         onPressed: busy ? null : () => toggle(),
-                        child: const Text('Подключиться'),
+                        child: Text(ui('Подключиться', 'Connect')),
                       ),
-                    const Text(
-                      'Проверка сети не открывает чаты. Для переписки вернитесь к выбору личности.',
+                    Text(
+                      ui(
+                        'Проверка сети не открывает чаты. Для переписки вернитесь к выбору личности.',
+                        'A network check does not open chats. Return to identity selection to start messaging.',
+                      ),
                     ),
                   ] else ...[
                     if (custom)
                       Card(
                         child: ListTile(
-                          title: Text('Своя сеть · ${network.text}'),
+                          title: Text(
+                            ui(
+                              'Своя сеть · ${network.text}',
+                              'Custom network · ${network.text}',
+                            ),
+                          ),
                           trailing: TextButton(
                             onPressed: resetNetwork,
-                            child: const Text('Сбросить'),
+                            child: Text(ui('Сбросить', 'Reset')),
                           ),
                         ),
                       ),
@@ -1564,23 +1830,28 @@ class _ConnectionState extends State<Connection> {
                     Card(
                       child: ListTile(
                         leading: const Icon(Icons.account_circle_outlined),
-                        title: const Text('Мой ID'),
+                        title: Text(ui('Мой ID', 'My ID')),
                         subtitle: Text(
                           '${id.substring(0, 12)}…${id.substring(56)}',
                         ),
                         trailing: IconButton(
-                          tooltip: 'Скопировать полный ID',
+                          tooltip: ui('Скопировать полный ID', 'Copy full ID'),
                           icon: const Icon(Icons.copy),
-                          onPressed: () => copyContact(id, 'ID скопирован'),
+                          onPressed: () =>
+                              copyContact(id, ui('ID скопирован', 'ID copied')),
                         ),
                       ),
                     ),
                   if (myInvite case final String invite)
                     TextButton.icon(
-                      onPressed: () =>
-                          copyContact(invite, 'Приглашение скопировано'),
+                      onPressed: () => copyContact(
+                        invite,
+                        ui('Приглашение скопировано', 'Invitation copied'),
+                      ),
                       icon: const Icon(Icons.share_outlined),
-                      label: const Text('Скопировать приглашение'),
+                      label: Text(
+                        ui('Скопировать приглашение', 'Copy invitation'),
+                      ),
                     ),
                 ],
                 if (signedIn && tab == 0 && canPublish)
@@ -1588,9 +1859,17 @@ class _ConnectionState extends State<Connection> {
                     margin: const EdgeInsets.only(bottom: 20),
                     child: ListTile(
                       leading: const Icon(Icons.vpn_key_outlined),
-                      title: const Text('Подготовить личность к переписке'),
-                      subtitle: const Text(
-                        'Опубликуйте открытые ключи, затем отправьте собеседнику приглашение.',
+                      title: Text(
+                        ui(
+                          'Подготовить личность к переписке',
+                          'Prepare identity for messaging',
+                        ),
+                      ),
+                      subtitle: Text(
+                        ui(
+                          'Опубликуйте открытые ключи, затем отправьте собеседнику приглашение.',
+                          'Publish your public keys, then send your contact an invitation.',
+                        ),
                       ),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () => selectTab(2),
@@ -1599,34 +1878,48 @@ class _ConnectionState extends State<Connection> {
                 if (canPublish && tab == 2) ...[
                   const SizedBox(height: 16),
                   Text(
-                    'Чтобы вам могли написать',
+                    ui('Чтобы вам могли написать', 'To receive messages'),
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   Text(
                     linked
-                        ? 'Будет опубликован открытый ключ шифрования браузера. Список устройств обновляется на основном устройстве.'
-                        : 'Будут опубликованы постоянный ID, список устройств и открытые ключи. Другие узлы смогут получить и сохранить эти данные.',
+                        ? ui(
+                            'Будет опубликован открытый ключ шифрования браузера. Список устройств обновляется на основном устройстве.',
+                            'The browser’s public encryption key will be published. The device list is updated on your main device.',
+                          )
+                        : ui(
+                            'Будут опубликованы постоянный ID, список устройств и открытые ключи. Другие узлы смогут получить и сохранить эти данные.',
+                            'Your permanent ID, device list and public keys will be published. Other nodes can retrieve and store them.',
+                          ),
                   ),
-                  const Text(
-                    'До выхода браузер повторит публикацию при смене ключей и после переподключения.',
+                  Text(
+                    ui(
+                      'До выхода браузер повторит публикацию при смене ключей и после переподключения.',
+                      'Until you sign out, the browser will publish again when keys change or the connection is restored.',
+                    ),
                   ),
                   OutlinedButton(
                     onPressed: () {
                       setState(() {
                         canPublish = false;
-                        status = 'Проверяем публикацию…';
+                        status = UiMessage(
+                          'Проверяем публикацию…',
+                          'Checking publication…',
+                        );
                       });
                       publishVeil();
                     },
-                    child: const Text('Опубликовать открытые ключи'),
+                    child: Text(
+                      ui('Опубликовать открытые ключи', 'Publish public keys'),
+                    ),
                   ),
                 ],
                 if (signedIn && tab == 2) ...[
-                  const BrowserLimits(),
+                  BrowserLimits(),
                   OutlinedButton.icon(
                     onPressed: toggle,
                     icon: const Icon(Icons.logout),
-                    label: const Text('Выйти из сеанса'),
+                    label: Text(ui('Выйти из сеанса', 'End session')),
                   ),
                 ],
                 if (signedIn)
@@ -1637,12 +1930,20 @@ class _ConnectionState extends State<Connection> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         if (!linked)
-                          const Card(
+                          Card(
                             child: ListTile(
                               leading: Icon(Icons.devices),
-                              title: Text('Облако доступно после привязки'),
+                              title: Text(
+                                ui(
+                                  'Облако доступно после привязки',
+                                  'Link a device to use the cloud',
+                                ),
+                              ),
                               subtitle: Text(
-                                'Откройте веб-версию в отдельном профиле браузера и выберите «Привязать устройство». Понадобится тестовая личность в приложении.',
+                                ui(
+                                  'Откройте веб-версию в отдельном профиле браузера и выберите «Привязать устройство». Понадобится тестовая личность в приложении.',
+                                  'Open the Web preview in a separate browser profile and choose “Link device”. You need a test identity in the app.',
+                                ),
                               ),
                             ),
                           )
@@ -1650,23 +1951,35 @@ class _ConnectionState extends State<Connection> {
                             cloudDraft == null &&
                             !cloudReady &&
                             cloud.isEmpty)
-                          const Text(
-                            'Откройте приложение на основном устройстве и отправьте данные привязки для синхронизации облака.',
+                          Text(
+                            ui(
+                              'Откройте приложение на основном устройстве и отправьте данные привязки для синхронизации облака.',
+                              'Open the app on your main device and send the linking data to sync your cloud.',
+                            ),
                           ),
                         if (linked && queuedMirrors > 0)
                           ListTile(
                             leading: const Icon(Icons.sync),
-                            title: const Text(
-                              'Синхронизация с основным устройством',
+                            title: Text(
+                              ui(
+                                'Синхронизация с основным устройством',
+                                'Syncing with your main device',
+                              ),
                             ),
                             subtitle: Text(
-                              'Ожидают подтверждения: $queuedMirrors. '
-                              'Браузер повторит отправку автоматически.',
+                              ui(
+                                'Ожидают подтверждения: $queuedMirrors. '
+                                    'Браузер повторит отправку автоматически.',
+                                'Awaiting confirmation: $queuedMirrors. The browser will retry automatically.',
+                              ),
                             ),
                           ),
                         if (linked && loadingNote)
-                          const LinearProgressIndicator(
-                            semanticsLabel: 'Открываем заметку',
+                          LinearProgressIndicator(
+                            semanticsLabel: ui(
+                              'Открываем заметку',
+                              'Opening note',
+                            ),
                           )
                         else if (linked && cloudDraft != null)
                           CloudNoteEditor(
@@ -1737,24 +2050,36 @@ class _ConnectionState extends State<Connection> {
                 if (signedIn && tab == 0) ...[
                   if (myInvite case final String invite when !canPublish)
                     TextButton.icon(
-                      onPressed: () =>
-                          copyContact(invite, 'Приглашение скопировано'),
+                      onPressed: () => copyContact(
+                        invite,
+                        ui('Приглашение скопировано', 'Invitation copied'),
+                      ),
                       icon: const Icon(Icons.share_outlined),
-                      label: const Text('Скопировать приглашение'),
+                      label: Text(
+                        ui('Скопировать приглашение', 'Copy invitation'),
+                      ),
                     ),
 
                   if (pending.isNotEmpty) ...[
-                    const Text(
-                      'Входящие пакеты · отправители ещё не проверены',
+                    Text(
+                      ui(
+                        'Входящие пакеты · отправители ещё не проверены',
+                        'Incoming packets · Senders not verified yet',
+                      ),
                     ),
-                    const Text(
-                      'Узел увидит запрос ключей. На проверку есть до 30 секунд, затем попросите отправить ещё раз.',
+                    Text(
+                      ui(
+                        'Узел увидит запрос ключей. На проверку есть до 30 секунд, затем попросите отправить ещё раз.',
+                        'The node will see the key request. You have up to 30 seconds to verify. After that, ask the sender to resend.',
+                      ),
                     ),
                     for (final id in pending)
                       ListTile(
                         leading: const Icon(Icons.mark_email_unread_outlined),
                         title: Text(id),
-                        subtitle: const Text('Проверить отправителя'),
+                        subtitle: Text(
+                          ui('Проверить отправителя', 'Verify sender'),
+                        ),
                         enabled: !searching,
                         onTap: () {
                           contact.text = id;
@@ -1767,7 +2092,9 @@ class _ConnectionState extends State<Connection> {
                     ListTile(
                       leading: const Icon(Icons.mark_chat_unread_outlined),
                       title: Text('${id.substring(0, 12)}…${id.substring(56)}'),
-                      subtitle: const Text('Новая активность в диалоге'),
+                      subtitle: Text(
+                        ui('Новая активность в диалоге', 'New chat activity'),
+                      ),
                       enabled: !searching,
                       onTap: () {
                         contact.text = id;
@@ -1777,8 +2104,13 @@ class _ConnectionState extends State<Connection> {
                   if (linked && mirrors.isNotEmpty)
                     ExpansionTile(
                       leading: const Icon(Icons.devices),
-                      title: const Text('История с других устройств'),
-                      subtitle: const Text('Только для чтения'),
+                      title: Text(
+                        ui(
+                          'История с других устройств',
+                          'History from other devices',
+                        ),
+                      ),
+                      subtitle: Text(ui('Только для чтения', 'Read only')),
                       children: [
                         for (final entry in mirrors.entries)
                           ExpansionTile(
@@ -1796,21 +2128,28 @@ class _ConnectionState extends State<Connection> {
                                     ].join('\n'),
                                   ),
                                   subtitle: Text(
-                                    row['mine'] == true ? 'Вы' : 'Собеседник',
+                                    row['mine'] == true
+                                        ? ui('Вы', 'You')
+                                        : ui('Собеседник', 'Contact'),
                                   ),
                                   trailing: row['cid'] == null
                                       ? null
                                       : mirrorDownload == row['cid']
-                                      ? const SizedBox.square(
+                                      ? SizedBox.square(
                                           dimension: 24,
                                           child: CircularProgressIndicator(
                                             strokeWidth: 2,
-                                            semanticsLabel: 'Скачивание файла',
+                                            semanticsLabel: ui(
+                                              'Скачивание файла',
+                                              'Downloading file',
+                                            ),
                                           ),
                                         )
                                       : IconButton(
-                                          tooltip:
-                                              'Скачать с другого устройства',
+                                          tooltip: ui(
+                                            'Скачать с другого устройства',
+                                            'Download from another device',
+                                          ),
                                           icon: const Icon(Icons.download),
                                           onPressed: mirrorDownload != null
                                               ? null
@@ -1834,9 +2173,14 @@ class _ConnectionState extends State<Connection> {
                     ),
                   if (peers.any((id) => !unread.contains(id)))
                     ExpansionTile(
-                      title: const Text('Сохранённые диалоги'),
-                      subtitle: const Text(
-                        'Нажмите на ID, чтобы проверить ключи и открыть переписку.',
+                      title: Text(
+                        ui('Сохранённые диалоги', 'Saved conversations'),
+                      ),
+                      subtitle: Text(
+                        ui(
+                          'Нажмите на ID, чтобы проверить ключи и открыть переписку.',
+                          'Select an ID to check the keys and open the conversation.',
+                        ),
                       ),
                       children: [
                         for (final id in peers.where(
@@ -1853,7 +2197,7 @@ class _ConnectionState extends State<Connection> {
                       ],
                     ),
                   Text(
-                    'Новый чат',
+                    ui('Новый чат', 'New chat'),
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   const SizedBox(height: 10),
@@ -1864,27 +2208,44 @@ class _ConnectionState extends State<Connection> {
                     enableSuggestions: false,
                     onSubmitted: (_) => findContact(),
                     onChanged: (_) => setState(() {
-                      selected = contactResult = null;
+                      selected = null;
+                      contactResult = null;
                       clearVeilSelection();
                       resetChat();
                     }),
-                    decoration: const InputDecoration(
-                      labelText: 'Приглашение или ID собеседника',
+                    decoration: InputDecoration(
+                      labelText: ui(
+                        'Приглашение или ID собеседника',
+                        'Contact invitation or ID',
+                      ),
                     ),
                   ),
-                  const Text(
-                    'Выбранный узел увидит, чей документ вы запрашиваете.',
+                  Text(
+                    ui(
+                      'Выбранный узел увидит, чей документ вы запрашиваете.',
+                      'The selected node will see whose document you request.',
+                    ),
                   ),
                   FilledButton.tonal(
                     onPressed: searching ? null : findContact,
                     child: Text(
-                      searching ? 'Ищем…' : 'Проверить ключ собеседника',
+                      searching
+                          ? ui('Ищем…', 'Searching…')
+                          : ui(
+                              'Проверить ключ собеседника',
+                              'Check contact key',
+                            ),
                     ),
                   ),
                   if (communityOwner case final String owner)
                     TextButton.icon(
                       icon: const Icon(Icons.arrow_back),
-                      label: const Text('Вернуться к владельцу сообщества'),
+                      label: Text(
+                        ui(
+                          'Вернуться к владельцу сообщества',
+                          'Return to community owner',
+                        ),
+                      ),
                       onPressed: searching
                           ? null
                           : () {
@@ -1895,12 +2256,15 @@ class _ConnectionState extends State<Connection> {
                   if (contactResult != null)
                     Semantics(
                       liveRegion: true,
-                      child: SelectableText(contactResult!),
+                      child: SelectableText(contactResult!.text),
                     ),
                   if (chat != null) ...[
                     const SizedBox(height: 12),
-                    const Text(
-                      'В этом браузере сохраняются последние 100 сообщений. Для продолжения переписки снова проверьте ID собеседника.',
+                    Text(
+                      ui(
+                        'В этом браузере сохраняются последние 100 сообщений. Для продолжения переписки снова проверьте ID собеседника.',
+                        'This browser saves the last 100 messages. Check your contact’s ID again to resume the conversation.',
+                      ),
                     ),
                     if (chat == 'ready') ...[
                       Wrap(
@@ -1914,14 +2278,16 @@ class _ConnectionState extends State<Connection> {
                               }
                             },
                             icon: const Icon(Icons.perm_media_outlined),
-                            label: const Text('Медиа чата'),
+                            label: Text(ui('Медиа чата', 'Chat media')),
                           ),
                           if (linked)
                             OutlinedButton.icon(
                               onPressed: importing ? null : importHistory,
                               icon: const Icon(Icons.archive_outlined),
                               label: Text(
-                                importing ? 'Чтение архива…' : 'Из архива',
+                                importing
+                                    ? ui('Чтение архива…', 'Reading archive…')
+                                    : ui('Из архива', 'From archive'),
                               ),
                             ),
                           for (final video in [false, true])
@@ -1936,17 +2302,27 @@ class _ConnectionState extends State<Connection> {
                                     ? Icons.videocam_outlined
                                     : Icons.call_outlined,
                               ),
-                              label: Text(video ? 'Видео' : 'Позвонить'),
+                              label: Text(
+                                video
+                                    ? ui('Видео', 'Video')
+                                    : ui('Позвонить', 'Call'),
+                              ),
                             ),
                         ],
                       ),
                       if (linked && archiveDamaged)
                         ListTile(
-                          title: const Text(
-                            'Не удалось прочитать архивную копию. Откройте исходный файл ещё раз.',
+                          title: Text(
+                            ui(
+                              'Не удалось прочитать архивную копию. Откройте исходный файл ещё раз.',
+                              'Could not read the archived copy. Open the original file again.',
+                            ),
                           ),
                           trailing: IconButton(
-                            tooltip: 'Убрать архивную копию из чата',
+                            tooltip: ui(
+                              'Убрать архивную копию из чата',
+                              'Remove archived copy from chat',
+                            ),
                             icon: const Icon(Icons.delete_outline),
                             onPressed: () => sendVeil(
                               selected!.toJS,
@@ -1971,35 +2347,50 @@ class _ConnectionState extends State<Connection> {
                         ExpansionTile(
                           key: ValueKey(selected),
                           leading: const Icon(Icons.cloud_outlined),
-                          title: const Text('Общие документы'),
+                          title: Text(
+                            ui('Общие документы', 'Shared documents'),
+                          ),
 
                           children: [
                             if (!linked && documents.length < 8)
                               PopupMenuButton<String>(
-                                tooltip: 'Создать общий документ',
+                                tooltip: ui(
+                                  'Создать общий документ',
+                                  'Create shared document',
+                                ),
                                 onSelected: (kind) =>
                                     createDocument(kind, switch (kind) {
-                                      'note' => 'Заметка',
-                                      'taskList' => 'Список задач',
-                                      _ => 'Календарь',
+                                      'note' => ui('Заметка', 'Note'),
+                                      'taskList' => ui(
+                                        'Список задач',
+                                        'Task list',
+                                      ),
+                                      _ => ui('Календарь', 'Calendar'),
                                     }),
-                                itemBuilder: (_) => const [
+                                itemBuilder: (_) => [
                                   PopupMenuItem(
                                     value: 'note',
-                                    child: Text('Заметка'),
+                                    child: Text(ui('Заметка', 'Note')),
                                   ),
                                   PopupMenuItem(
                                     value: 'taskList',
-                                    child: Text('Список задач'),
+                                    child: Text(
+                                      ui('Список задач', 'Task list'),
+                                    ),
                                   ),
                                   PopupMenuItem(
                                     value: 'calendar',
-                                    child: Text('Календарь'),
+                                    child: Text(ui('Календарь', 'Calendar')),
                                   ),
                                 ],
-                                child: const ListTile(
+                                child: ListTile(
                                   leading: Icon(Icons.add),
-                                  title: Text('Создать общий документ'),
+                                  title: Text(
+                                    ui(
+                                      'Создать общий документ',
+                                      'Create shared document',
+                                    ),
+                                  ),
                                 ),
                               ),
                             for (final doc in documents) ...[
@@ -2019,14 +2410,24 @@ class _ConnectionState extends State<Connection> {
                                           : Icons.manage_accounts_outlined,
                                     ),
                                     label: Text(switch (doc['access']) {
-                                      'viewer' =>
+                                      'viewer' => ui(
                                         'Собеседник может просматривать',
-                                      'editor' =>
+                                        'Contact can view',
+                                      ),
+                                      'editor' => ui(
                                         'Собеседник может редактировать',
+                                        'Contact can edit',
+                                      ),
                                       _ =>
                                         doc['waiting'] == true
-                                            ? 'Отзыв отправлен · Ждём подтверждения'
-                                            : 'Доступ отозван · Пригласить снова',
+                                            ? ui(
+                                                'Отзыв отправлен · Ждём подтверждения',
+                                                'Revocation sent · Awaiting confirmation',
+                                              )
+                                            : ui(
+                                                'Доступ отозван · Пригласить снова',
+                                                'Access revoked · Invite again',
+                                              ),
                                     }),
                                   ),
                                 ),
@@ -2057,18 +2458,24 @@ class _ConnectionState extends State<Connection> {
                                   key: ValueKey(doc['id']),
                                   title: SelectableText(
                                     doc['text'] == ''
-                                        ? 'Пустая заметка'
+                                        ? ui('Пустая заметка', 'Empty note')
                                         : doc['text'] as String,
                                   ),
                                   subtitle: doc['conflict'] == true
-                                      ? const Text(
-                                          'Два устройства изменили одну версию. Здесь сохранён ваш вариант. Скопируйте текст и сверьте его с владельцем заметки.',
+                                      ? Text(
+                                          ui(
+                                            'Два устройства изменили одну версию. Здесь сохранён ваш вариант. Скопируйте текст и сверьте его с владельцем заметки.',
+                                            'Two devices edited the same version. Your copy is saved here. Copy the text and compare it with the note owner’s version.',
+                                          ),
                                         )
                                       : doc['waiting'] == true
                                       ? TextButton.icon(
                                           icon: const Icon(Icons.refresh),
-                                          label: const Text(
-                                            'Нет подтверждения · Повторить',
+                                          label: Text(
+                                            ui(
+                                              'Нет подтверждения · Повторить',
+                                              'No confirmation · Retry',
+                                            ),
                                           ),
                                           onPressed: () {
                                             final peer = selected;
@@ -2089,7 +2496,9 @@ class _ConnectionState extends State<Connection> {
                                       ? TextButton.icon(
                                           onPressed: () => composeShared(doc),
                                           icon: const Icon(Icons.add),
-                                          label: const Text('Добавить строку'),
+                                          label: Text(
+                                            ui('Добавить строку', 'Add line'),
+                                          ),
                                         )
                                       : null,
                                 ),
@@ -2182,31 +2591,40 @@ class _ConnectionState extends State<Connection> {
                         maxLength: 800,
                         onSubmitted: (_) => send('message'),
                         decoration: InputDecoration(
-                          labelText: 'Сообщение',
+                          labelText: ui('Сообщение', 'Message'),
                           suffixIcon: IconButton(
                             onPressed: attach,
-                            tooltip: 'Прикрепить файл до 16 МиБ',
+                            tooltip: ui(
+                              'Прикрепить файл до 16 МиБ',
+                              'Attach a file up to 16 MiB',
+                            ),
                             icon: const Icon(Icons.attach_file),
                           ),
                         ),
                       ),
                       FilledButton(
                         onPressed: () => send('message'),
-                        child: const Text('Отправить'),
+                        child: Text(ui('Отправить', 'Send')),
                       ),
                     ] else
                       FilledButton(
                         onPressed: () =>
                             send(chat == 'invite' ? 'accept' : 'request'),
                         child: Text(switch (chat) {
-                          'invite' => 'Принять запрос на переписку',
-                          'waiting' => 'Повторить запрос',
-                          _ => 'Запросить переписку',
+                          'invite' => ui(
+                            'Принять запрос на переписку',
+                            'Accept chat request',
+                          ),
+                          'waiting' => ui('Повторить запрос', 'Retry request'),
+                          _ => ui('Запросить переписку', 'Request chat'),
                         }),
                       ),
                     if (failed)
-                      const Text(
-                        'Отправить не удалось. Проверьте ключи и подключение.',
+                      Text(
+                        ui(
+                          'Отправить не удалось. Проверьте ключи и подключение.',
+                          'Sending failed. Check your keys and connection.',
+                        ),
                       ),
                   ],
                 ],
@@ -2254,35 +2672,58 @@ class _Bubble extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             if (line['size'] case final int size) ...[
-              Text('${line['b']} · ${(size / 1024).ceil()} КиБ'),
+              Text(
+                ui(
+                  '${line['b']} · ${(size / 1024).ceil()} КиБ',
+                  '${line['b']} · ${(size / 1024).ceil()} KiB',
+                ),
+              ),
               if (line['available'] == true)
                 TextButton.icon(
                   onPressed: () => onAction('save', line['i']),
                   icon: const Icon(Icons.download),
-                  label: const Text('Сохранить файл'),
+                  label: Text(ui('Сохранить файл', 'Save file')),
                 )
               else if (!mine && line['percent'] != null)
                 TextButton(
                   onPressed: () => onAction('cancel', line['i']),
-                  child: Text('Загрузка ${line['percent']}% · Отменить'),
+                  child: Text(
+                    ui(
+                      'Загрузка ${line['percent']}% · Отменить',
+                      'Downloading ${line['percent']}% · Cancel',
+                    ),
+                  ),
                 )
               else if (!mine)
                 TextButton(
                   onPressed: () => onAction('fetch', line['i']),
-                  child: const Text('Загрузить'),
+                  child: Text(ui('Загрузить', 'Download')),
                 )
               else
-                const Text('Файл больше не хранится в браузере'),
-              if (mine && delivered) const Text('Предложение доставлено'),
+                Text(
+                  ui(
+                    'Файл больше не хранится в браузере',
+                    'File no longer stored in this browser',
+                  ),
+                ),
+              if (mine && delivered)
+                Text(ui('Предложение доставлено', 'File offer delivered')),
             ] else if (line['data'] case final String data)
               TextButton.icon(
                 onPressed: () =>
                     saveVeilFile((line['b'] as String).toJS, data.toJS),
                 icon: const Icon(Icons.download),
-                label: Text('Скачать ${line['b']}'),
+                label: Text(
+                  ui('Скачать ${line['b']}', 'Download ${line['b']}'),
+                ),
               )
             else if (line['expired'] == true)
-              Text('${line['b']} · файл больше не хранится в браузере')
+              Text(
+                ui(
+                  '${line['b']} · файл больше не хранится в браузере',
+                  '${line['b']} · File no longer stored in this browser',
+                ),
+              )
             else
               SelectableText(
                 line['b'] as String,
@@ -2294,17 +2735,17 @@ class _Bubble extends StatelessWidget {
               children: [
                 if ((line['peerEmoji'] ?? '') != '')
                   Tooltip(
-                    message: 'Собеседник',
+                    message: ui('Собеседник', 'Contact'),
                     child: Text(line['peerEmoji'], style: emojiStyle),
                   ),
                 if ((line['ownEmoji'] ?? '') != '')
                   Tooltip(
-                    message: 'Вы',
+                    message: ui('Вы', 'You'),
                     child: Text(line['ownEmoji'], style: emojiStyle),
                   ),
                 IconButton(
                   iconSize: 18,
-                  tooltip: 'Реакция',
+                  tooltip: ui('Реакция', 'Reaction'),
                   onPressed: () => reactions(context),
                   icon: const Icon(Icons.add_reaction_outlined),
                 ),
@@ -2321,7 +2762,10 @@ class _Bubble extends StatelessWidget {
                 ),
                 if (mine && !delivered && line['canRetry'] == true)
                   IconButton(
-                    tooltip: 'Нет подтверждения доставки. Повторить отправку',
+                    tooltip: ui(
+                      'Нет подтверждения доставки. Повторить отправку',
+                      'No delivery confirmation. Send again',
+                    ),
                     icon: const Icon(Icons.refresh, size: 18),
                     onPressed: () => onAction('resendText', line['i']),
                   )
@@ -2331,8 +2775,8 @@ class _Bubble extends StatelessWidget {
                     delivered ? Icons.done_all : Icons.done,
                     size: 16,
                     semanticLabel: delivered
-                        ? 'Доставлено'
-                        : 'Без подтверждения',
+                        ? ui('Доставлено', 'Delivered')
+                        : ui('Без подтверждения', 'Unconfirmed'),
                   ),
                 ],
               ],

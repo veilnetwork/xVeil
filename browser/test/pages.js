@@ -97,7 +97,7 @@ try {
   // A bundle that defines them only in the worker would leave the buttons throwing, and
   // grepping the bundle would not show which global scope they landed in.
   const interop = await page.evaluate(() => {
-    const names = ["saveVeilFile", "fetchVeilReference", "startVeil", "checkVeil", "connectVeil", "loginVeil", "publishVeil"];
+    const names = ["xveilLanguage", "saveVeilFile", "fetchVeilReference", "startVeil", "checkVeil", "connectVeil", "loginVeil", "publishVeil"];
     return Object.fromEntries(names.map((n) => [n, typeof globalThis[n]]));
   });
   for (const [name, kind] of Object.entries(interop)) {
@@ -138,6 +138,31 @@ try {
   });
   await page.locator("flt-semantics-placeholder").evaluate((e) => e.click());
   const choose = name => page.getByRole("button", {name}).evaluate(e => e.click());
+  const language = async (label, option, code) => {
+    // Flutter may append the active tooltip to the accessible button name.
+    await choose(new RegExp("^" + label + "( |$)"));
+    await page.getByRole("menuitem", {name:option, exact:true}).click();
+    await page.waitForFunction(lang => document.documentElement.lang === lang, code);
+    assert.equal(await page.evaluate(()=>localStorage.getItem("xveil.site.language")), code);
+  };
+  await language("Язык RU", "English", "en");
+  await choose(/^Create identity/);
+  await click("Create and sign in");
+  await page.getByText(/Enter the same password/).first().waitFor({state:"attached"});
+  await language("Language EN", "Русский", "ru");
+  await page.getByText(/Введите одинаковый пароль/).first().waitFor({state:"attached"});
+  await click("Назад");
+  await language("Язык RU", "English", "en");
+  await page.reload();
+  await page.locator("flt-semantics-placeholder").evaluate(e=>e.click());
+  await page.getByRole("button",{name:/^Link device/}).waitFor();
+  await click("Network settings");
+  await click("Check connection");
+  await page.getByText(/No available node found/).first().waitFor();
+  await language("Language EN", "Русский", "ru");
+  await page.getByText(/Не удалось найти доступный узел/).first().waitFor();
+  await click("К выбору личности");
+  console.log("Language selection, validation, network errors and persistence passed");
   const home = await page.locator("body").innerText();
   assert.doesNotMatch(home, /testnet|wss:|ID узла|Адреса WSS|Имя сети/);
   assert.equal(await page.getByRole("textbox").count(), 0);

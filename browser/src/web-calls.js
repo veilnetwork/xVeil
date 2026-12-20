@@ -1,12 +1,14 @@
 import { assemble, splitSdp } from "./rtc-wire.js";
 
-const notice="Для звонка откройте чат на обоих устройствах. Прямое соединение может раскрыть ваш IP устройствам собеседника. Без реле доступно не во всех сетях.";
+// Also embedded by the native app, where the page language defaults to Russian.
+const ui = (ru, en) => globalThis.document?.documentElement?.lang === "en" ? en : ru;
+const notice=()=>ui("Для звонка откройте чат на обоих устройствах. Прямое соединение может раскрыть ваш IP устройствам собеседника. Без реле доступно не во всех сетях.", "Open the chat on both devices to call. A direct connection can reveal your IP address to your contact’s devices. Calls without relays may not work on every network.");
 const stopTracks = stream => stream?.getTracks().forEach(track=>track.stop());
 
 function panel(call,end) {
   const box=document.createElement("dialog");
   box.className="xv-call";
-  box.setAttribute("aria-label","Звонок xVeil");
+  box.setAttribute("aria-label",ui("Звонок xVeil", "xVeil call"));
   const add=(parent,tag,text)=>{
     const el=document.createElement(tag);
     if(text) el.textContent=text;
@@ -22,7 +24,7 @@ function panel(call,end) {
   const status=add(box,"h2");
   status.setAttribute("aria-live","polite");
   add(box,"code",call.peer);
-  const info=add(box,"p",notice);
+  const info=add(box,"p",notice());
   // An audio call still negotiates a video transceiver for screen sharing.
   // Its empty track can hold a combined video element at currentTime=0.
   const audio=add(box,"audio");
@@ -41,7 +43,7 @@ function panel(call,end) {
   box.oncancel=e=>{e.preventDefault();end();};
   document.body.append(box);
   box.showModal();
-  function show(title,choices,exit="Завершить") {
+  function show(title,choices,exit=ui("Завершить", "End call")) {
     status.textContent=title;
     actions.replaceChildren();
     for(const [label,fn] of choices) button(label,fn);
@@ -78,7 +80,7 @@ export function webCalls(send) {
       const idle=active={peer:c.peer,phase:"prompt"};
       idle.ui=panel(idle,reset);
       idle.ui.info.hidden=true;
-      idle.ui.show(reason,[],"Закрыть");
+      idle.ui.show(reason,[],ui("Закрыть", "Close"));
       idle.timer=setTimeout(()=>{if(active===idle)reset();},10000);
     }
   }
@@ -88,38 +90,38 @@ export function webCalls(send) {
   function phase(c,name,ms) {
     clearTimeout(c.timer);
     c.phase=name;
-    if(ms) c.timer=setTimeout(()=>finish(c,"Нет ответа"),ms);
+    if(ms) c.timer=setTimeout(()=>finish(c,ui("Нет ответа", "No answer")),ms);
   }
   function prompt(c) {
     c.ui=panel(c,()=>finish(c));
-    const action=c.out?"Позвонить":"Принять";
-    c.ui.show((c.out?"Исходящий ":"Входящий ")+(c.video?"видеозвонок":"аудиозвонок"),
-      [[action,()=>start(c,c.video)],...(!c.out && c.video?[["Только звук",()=>start(c,false)]]:[])],
-      c.out?"Отмена":"Отклонить");
+    const action=c.out?ui("Позвонить", "Call"):ui("Принять", "Accept");
+    c.ui.show((c.out?ui("Исходящий ", "Outgoing "):ui("Входящий ", "Incoming "))+(c.video?ui("видеозвонок", "video call"):ui("аудиозвонок", "audio call")),
+      [[action,()=>start(c,c.video)],...(!c.out && c.video?[[ui("Только звук", "Audio only"),()=>start(c,false)]]:[])],
+      c.out?ui("Отмена", "Cancel"):ui("Отклонить", "Decline"));
   }
   async function start(c,video) {
     if(active!==c) return;
     phase(c,"permission",45000);
-    c.ui.show("Разрешите доступ в браузере",[]);
+    c.ui.show(ui("Разрешите доступ в браузере", "Allow access in your browser"),[]);
     try {
       const stream=await navigator.mediaDevices.getUserMedia({audio:true,video});
       if(active!==c) return stopTracks(stream);
       c.stream=stream;
       c.camera=stream.getVideoTracks()[0];
       c.mic=stream.getAudioTracks()[0];
-      c.mic.onended=()=>finish(c,"Микрофон отключён");
+      c.mic.onended=()=>finish(c,ui("Микрофон отключён", "Microphone disconnected"));
       if(c.camera) preview(c,c.camera);
       c.ui.info.hidden=true;
       if(c.out){
         phase(c,"dialing",60000);
-        c.ui.show("Ждём ответа",[]);
+        c.ui.show(ui("Ждём ответа", "Waiting for an answer"),[]);
         tx(c,"ring",{video});
       } else {
         phase(c,"answering",30000);
-        c.ui.show("Соединяемся…",[]);
+        c.ui.show(ui("Соединяемся…", "Connecting…"),[]);
         tx(c,"accept",{token:c.token});
       }
-    } catch { finish(c,"Проверьте доступ к микрофону и камере"); }
+    } catch { finish(c,ui("Проверьте доступ к микрофону и камере", "Check microphone and camera permissions")); }
   }
   function preview(c,track) {
     c.ui.local.srcObject=track?new MediaStream([track]):null;
@@ -138,7 +140,7 @@ export function webCalls(send) {
         }
         await c.videoSender.replaceTrack(c.camera??null);
         preview(c,c.camera);
-        b.textContent="Показать экран";
+        b.textContent=ui("Показать экран", "Share screen");
       } else {
         const stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:false});
         if(active!==c) return stopTracks(stream);
@@ -153,12 +155,12 @@ export function webCalls(send) {
         track.onended=()=>{if(c.share===track)void share(c,b);};
         preview(c,track);
         c.ui.info.hidden=true;
-        b.textContent="Остановить показ";
+        b.textContent=ui("Остановить показ", "Stop sharing");
       }
     } catch {
       if(c.share){c.share.stop();c.share=null;}
       c.ui.info.hidden=false;
-      c.ui.info.textContent="Показ экрана недоступен или отменён.";
+      c.ui.info.textContent=ui("Показ экрана недоступен или отменён.", "Screen sharing is unavailable or cancelled.");
     } finally {
       b.disabled=false;
       if(c.share?.readyState==="ended" && active===c) void share(c,b);
@@ -166,10 +168,10 @@ export function webCalls(send) {
   }
   function connected(c) {
     phase(c,"connected");
-    c.ui.show("В звонке · напрямую",[]);
+    c.ui.show(ui("В звонке · напрямую", "In call · Direct"),[]);
     c.ui.audio.play().catch(()=>{
       if(active!==c) return;
-      const resume=c.ui.button("Включить звук",()=>{
+      const resume=c.ui.button(ui("Включить звук", "Enable sound"),()=>{
         c.ui.audio.play().then(()=>resume.remove()).catch(()=>{});
       });
     });
@@ -180,16 +182,16 @@ export function webCalls(send) {
       });
       return b;
     };
-    toggle(c.mic,"Включить микрофон","Выключить микрофон");
-    if(c.camera) c.cameraButton=toggle(c.camera,"Включить камеру","Выключить камеру");
+    toggle(c.mic,ui("Включить микрофон", "Unmute microphone"),ui("Выключить микрофон", "Mute microphone"));
+    if(c.camera) c.cameraButton=toggle(c.camera,ui("Включить камеру", "Turn camera on"),ui("Выключить камеру", "Turn camera off"));
     if(navigator.mediaDevices.getDisplayMedia){
-      const b=c.ui.button("Показать экран",()=>share(c,b));
+      const b=c.ui.button(ui("Показать экран", "Share screen"),()=>share(c,b));
     }
   }
   async function negotiate(c,sdp) {
     if(active!==c) return;
     phase(c,"connecting",30000);
-    c.ui.show("Соединяемся…",[]);
+    c.ui.show(ui("Соединяемся…", "Connecting…"),[]);
     const pc=c.pc=new RTCPeerConnection({iceServers:[],bundlePolicy:"max-bundle"});
     pc.ontrack=({track})=>{
       if(active!==c) return;
@@ -205,8 +207,8 @@ export function webCalls(send) {
       if(active!==c) return;
       clearTimeout(c.lost);
       if(pc.connectionState==="connected" && c.phase!=="connected") connected(c);
-      if(pc.connectionState==="failed") finish(c,"Прямое соединение недоступно");
-      if(pc.connectionState==="disconnected") c.lost=setTimeout(()=>finish(c,"Соединение прервано"),10000);
+      if(pc.connectionState==="failed") finish(c,ui("Прямое соединение недоступно", "Direct connection unavailable"));
+      if(pc.connectionState==="disconnected") c.lost=setTimeout(()=>finish(c,ui("Соединение прервано", "Connection lost")),10000);
     };
     if(c.out){
       pc.addTransceiver(c.mic,{direction:"sendrecv"});
@@ -244,7 +246,7 @@ export function webCalls(send) {
     }
     const c=active;
     if(!c || c.id!==m.id || c.peer!==peer) return;
-    const failed=()=>finish(c,"Не удалось установить прямое соединение");
+    const failed=()=>finish(c,ui("Не удалось установить прямое соединение", "Could not establish a direct connection"));
     if(m.k==="end"){
       if(!m.token || m.token===c.token || (c.phase==="dialing" && c.tokens.has(m.token)))
         finish(c,null,false);

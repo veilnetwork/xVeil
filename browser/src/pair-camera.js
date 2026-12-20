@@ -1,3 +1,4 @@
+import { ui } from "./language.js";
 import { linkFrames } from "./link-frames.js";
 import jsQR from "jsqr";
 import { contactId, linkGrant } from "./invite.js";
@@ -17,17 +18,17 @@ export function scanPairCode(expected) {
     const dialog = document.createElement("dialog");
     dialog.style.cssText = "background:#172128;color:white;border:0;border-radius:20px;max-width:min(90vw,540px);box-sizing:border-box;font:16px sans-serif";
     const title = document.createElement("strong");
-    title.textContent = expected ? "Покажите QR-код ответа" : "Покажите QR-код своей личности";
+    title.textContent = expected ? ui("Покажите QR-код ответа", "Show the response QR code") : ui("Покажите QR-код своей личности", "Show your identity QR code");
     dialog.setAttribute("aria-label", title.textContent);
     const video = document.createElement("video");
     video.playsInline = video.muted = true;
     video.style.cssText = "display:block;width:100%;max-height:55vh;margin:12px auto";
     const hint = document.createElement("p");
     hint.setAttribute("role", "status");
-    hint.textContent = "Кадры обрабатываются на этом устройстве.";
+    hint.textContent = ui("Кадры обрабатываются на этом устройстве.", "Frames are processed on this device.");
     const cancel = document.createElement("button");
     cancel.style.cssText = "font:inherit;border:0;border-radius:20px;padding:12px 24px;background:#90ddcd;color:#00382f";
-    cancel.textContent = "Закрыть камеру";
+    cancel.textContent = ui("Закрыть камеру", "Close camera");
     dialog.append(title, video, hint, cancel);
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d", {willReadFrequently:true});
@@ -75,15 +76,15 @@ export function scanPairCode(expected) {
                 clearTimeout(deadline);
                 deadline = setTimeout(() => finish("timeout"), 120000);
               }
-              const progress = "Получено частей: " + result.received + " из " + result.count +
-                ". Держите камеру перед экраном.";
+              const progress = ui("Получено частей: ", "Parts received: ") + result.received + ui(" из ", " of ") + result.count +
+                ui(". Держите камеру перед экраном.", ". Keep the camera pointed at the screen.");
               if (hint.textContent !== progress) hint.textContent = progress;
               timer = setTimeout(readFrame, 220);
               return;
             }
             const message = expected
-              ? "Нужен действующий ответ для выбранной личности. Проверьте код или вставьте его вручную."
-              : "Нужен QR-код контакта вашей личности из профиля xVeil.";
+              ? ui("Нужен действующий ответ для выбранной личности. Проверьте код или вставьте его вручную.", "A valid response for the selected identity is required. Check the code or paste it manually.")
+              : ui("Нужен QR-код контакта вашей личности из профиля xVeil.", "Use the contact QR code for your identity from your xVeil profile.");
             if (hint.textContent !== message) hint.textContent = message;
           }
         }

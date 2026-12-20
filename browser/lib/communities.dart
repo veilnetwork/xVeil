@@ -1,3 +1,4 @@
+import 'language.dart';
 import 'channel_settings.dart';
 import 'dart:js_interop';
 
@@ -122,11 +123,11 @@ class Communities extends StatelessWidget {
         for (final Map post in space['posts'] ?? const []) (space, post),
     ]..sort((a, b) => (b.$2['ts'] as int).compareTo(a.$2['ts']));
     return ExpansionTile(
-      title: const Text('Сообщества собеседника'),
+      title: Text(ui('Сообщества собеседника', 'Contact’s communities')),
       children: [
         if (feed.isNotEmpty)
           ExpansionTile(
-            title: const Text('Лента'),
+            title: Text(ui('Лента', 'Feed')),
             children: [
               for (final (space, post) in feed)
                 ListTile(
@@ -136,7 +137,7 @@ class Communities extends StatelessWidget {
                           space['removePost'] == true &&
                           onDelete != null
                       ? PopupMenuButton<String>(
-                          tooltip: 'Действия с публикацией',
+                          tooltip: ui('Действия с публикацией', 'Post actions'),
                           onSelected: (action) {
                             if (action == 'edit') {
                               onEdit!(space, post);
@@ -146,13 +147,13 @@ class Communities extends StatelessWidget {
                           },
                           itemBuilder: (_) => [
                             if (space['publish'] == true && onEdit != null)
-                              const PopupMenuItem(
+                              PopupMenuItem(
                                 value: 'edit',
-                                child: Text('Изменить'),
+                                child: Text(ui('Изменить', 'Edit')),
                               ),
-                            const PopupMenuItem(
+                            PopupMenuItem(
                               value: 'delete',
-                              child: Text('Удалить'),
+                              child: Text(ui('Удалить', 'Delete')),
                             ),
                           ],
                         )
@@ -161,10 +162,10 @@ class Communities extends StatelessWidget {
                     [
                       space['name'],
                       if (post['revision'] is int)
-                        'Вы'
+                        ui('Вы', 'You')
                       else if (post['owner'] == false)
                         authorLabel(authors, post['author']),
-                      if (post['edited'] == true) 'изменено',
+                      if (post['edited'] == true) ui('изменено', 'edited'),
                     ].join(' · '),
                   ),
                   subtitle: Column(
@@ -183,7 +184,10 @@ class Communities extends StatelessWidget {
                         ExpansionTile(
                           tilePadding: EdgeInsets.zero,
                           title: Text(
-                            "Комментарии · ${post['comments'].length}",
+                            ui(
+                              "Комментарии · ${post['comments'].length}",
+                              'Comments · ${post['comments'].length}',
+                            ),
                           ),
                           children: [
                             for (final item in post['comments'])
@@ -193,7 +197,10 @@ class Communities extends StatelessWidget {
                                     space['comment'] == true &&
                                         onCommentAction != null
                                     ? PopupMenuButton<String>(
-                                        tooltip: 'Действия с комментарием',
+                                        tooltip: ui(
+                                          'Действия с комментарием',
+                                          'Comment actions',
+                                        ),
                                         onSelected: (action) =>
                                             onCommentAction!(
                                               space,
@@ -202,18 +209,24 @@ class Communities extends StatelessWidget {
                                               action,
                                             ),
                                         itemBuilder: (_) => [
-                                          const PopupMenuItem(
+                                          PopupMenuItem(
                                             value: 'reply',
-                                            child: Text('Ответить'),
+                                            child: Text(
+                                              ui('Ответить', 'Reply'),
+                                            ),
                                           ),
                                           if (item['revision'] is int) ...[
-                                            const PopupMenuItem(
+                                            PopupMenuItem(
                                               value: 'edit',
-                                              child: Text('Изменить'),
+                                              child: Text(
+                                                ui('Изменить', 'Edit'),
+                                              ),
                                             ),
-                                            const PopupMenuItem(
+                                            PopupMenuItem(
                                               value: 'delete',
-                                              child: Text('Удалить'),
+                                              child: Text(
+                                                ui('Удалить', 'Delete'),
+                                              ),
                                             ),
                                           ],
                                         ],
@@ -222,10 +235,12 @@ class Communities extends StatelessWidget {
                                 title: Text(
                                   [
                                     item['mine'] == true
-                                        ? 'Вы'
+                                        ? ui('Вы', 'You')
                                         : authorLabel(authors, item['author']),
-                                    if (item['public'] == true) 'публично',
-                                    if (item['edited'] == true) 'изменено',
+                                    if (item['public'] == true)
+                                      ui('публично', 'public'),
+                                    if (item['edited'] == true)
+                                      ui('изменено', 'edited'),
                                   ].join(' · '),
                                 ),
                                 subtitle: Column(
@@ -259,7 +274,7 @@ class Communities extends StatelessWidget {
                       if (space['comment'] == true && onComment != null)
                         TextButton.icon(
                           icon: const Icon(Icons.chat_bubble_outline),
-                          label: const Text('Комментировать'),
+                          label: Text(ui('Комментировать', 'Comment')),
                           onPressed: () => onComment!(space, post),
                         ),
                     ],
@@ -276,7 +291,7 @@ class Communities extends StatelessWidget {
                 TextButton.icon(
                   onPressed: () => onPublish!(space),
                   icon: const Icon(Icons.edit_note),
-                  label: const Text('Написать публикацию'),
+                  label: Text(ui('Написать публикацию', 'Write a post')),
                 ),
               if (space['manageChannels'] is List && onManageChannel != null)
                 ChannelSettings(
@@ -286,34 +301,52 @@ class Communities extends StatelessWidget {
                 ),
               ..._channels(space, authors),
               if (space['tooLarge'] == true)
-                const ListTile(
+                ListTile(
                   leading: Icon(Icons.info_outline),
                   title: Text(
-                    'В браузере можно писать в группы до 64 участников.',
+                    ui(
+                      'В браузере можно писать в группы до 64 участников.',
+                      'You can post to groups of up to 64 members in the browser.',
+                    ),
                   ),
                   subtitle: Text(
-                    'Чтобы ответить здесь, откройте приложение xVeil.',
+                    ui(
+                      'Чтобы ответить здесь, откройте приложение xVeil.',
+                      'Open the xVeil app to reply here.',
+                    ),
                   ),
                 )
               else if ((space['missing'] as List?)?.isNotEmpty == true)
                 ExpansionTile(
                   title: Text(
-                    'Нужно проверить чаты · ${space['missing'].length}',
+                    ui(
+                      'Нужно проверить чаты · ${space['missing'].length}',
+                      'Chats to check · ${space['missing'].length}',
+                    ),
                   ),
-                  subtitle: const Text(
-                    'Для отправки всей группе откройте чаты участников и вернитесь к владельцу.',
+                  subtitle: Text(
+                    ui(
+                      'Для отправки всей группе откройте чаты участников и вернитесь к владельцу.',
+                      'To reach the whole group, open the members’ chats and return to the owner.',
+                    ),
                   ),
                   children: [
-                    const ListTile(
+                    ListTile(
                       title: Text(
-                        'Узел увидит, чей ключ вы проверяете. Запрос на знакомство автоматически не отправляется.',
+                        ui(
+                          'Узел увидит, чей ключ вы проверяете. Запрос на знакомство автоматически не отправляется.',
+                          'The node will see whose key you check. A contact request won’t be sent automatically.',
+                        ),
                       ),
                     ),
                     for (final String id in space['missing'])
                       ListTile(
                         title: SelectableText(id),
                         trailing: IconButton(
-                          tooltip: 'Проверить ключ и открыть чат',
+                          tooltip: ui(
+                            'Проверить ключ и открыть чат',
+                            'Check key and open chat',
+                          ),
                           icon: const Icon(Icons.person_search_outlined),
                           onPressed: onOpenMember == null
                               ? null
@@ -323,7 +356,7 @@ class Communities extends StatelessWidget {
                   ],
                 ),
               ExpansionTile(
-                title: const Text('Сведения о сообществе'),
+                title: Text(ui('Сведения о сообществе', 'Community details')),
                 children: [
                   ListTile(
                     title: SelectableText(
@@ -363,15 +396,18 @@ class Communities extends StatelessWidget {
           Chip(
             visualDensity: VisualDensity.compact,
             avatar: reaction['mine'] == true
-                ? const Icon(
+                ? Icon(
                     Icons.check,
                     size: 16,
-                    semanticLabel: 'Ваша реакция',
+                    semanticLabel: ui('Ваша реакция', 'Your reaction'),
                   )
                 : null,
             label: Text(
-              "${reaction['emoji']} · ${reaction['count']}"
-              "${reaction['publicCount'] == null ? '' : ' · публично ${reaction["publicCount"]}'}",
+              ui(
+                "${reaction['emoji']} · ${reaction['count']}"
+                    "${reaction['publicCount'] == null ? '' : ' · публично ${reaction["publicCount"]}'}",
+                '${reaction['emoji']} · ${reaction['count']}${reaction['publicCount'] == null ? '' : ' · public ${reaction["publicCount"]}'}',
+              ),
               style: const TextStyle(fontFamilyFallback: ['NotoEmoji']),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -379,13 +415,16 @@ class Communities extends StatelessWidget {
           ),
         if (public != null)
           Text(
-            'Ваша публичная реакция · $public',
+            ui(
+              'Ваша публичная реакция · $public',
+              'Your public reaction · $public',
+            ),
             style: const TextStyle(fontFamilyFallback: ['NotoEmoji']),
           ),
         if (enabled)
           Builder(
             builder: (context) => IconButton(
-              tooltip: 'Реакция',
+              tooltip: ui('Реакция', 'Reaction'),
               icon: const Icon(Icons.add_reaction_outlined, size: 20),
               onPressed: () async {
                 var publish = public != null;
@@ -436,27 +475,42 @@ class Communities extends StatelessWidget {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                sent ? 'Запрошено: $name' : 'Не удалось запросить: $name',
+                sent
+                    ? ui('Запрошено: $name', 'Requested: $name')
+                    : ui(
+                        'Не удалось запросить: $name',
+                        'Could not request: $name',
+                      ),
               ),
             ),
           );
         },
         icon: const Icon(Icons.cloud_download),
-        label: Text('Запросить $name'),
+        label: Text(ui('Запросить $name', 'Request $name')),
       );
     }
     final size = att['size'] as int;
     return TextButton.icon(
       onPressed: () => _saveVeilFile(name.toJS, (att['data'] as String).toJS),
       icon: const Icon(Icons.download),
-      label: Text('Скачать $name · ${(size / 1024).ceil()} КиБ'),
+      label: Text(
+        ui(
+          'Скачать $name · ${(size / 1024).ceil()} КиБ',
+          'Download $name · ${(size / 1024).ceil()} KiB',
+        ),
+      ),
     );
   }
 
   String _quote(List comments, String ref) {
     final parent = comments.where((c) => c['id'] == ref).firstOrNull;
-    if (parent == null) return 'Ответ на удалённый комментарий';
-    return "↪ ${parent['body'] == '' ? 'Вложение' : parent['body']}";
+    if (parent == null) {
+      return ui('Ответ на удалённый комментарий', 'Reply to a deleted comment');
+    }
+    return ui(
+      "↪ ${parent['body'] == '' ? 'Вложение' : parent['body']}",
+      '↪ ${parent['body'] == '' ? 'Attachment' : parent['body']}',
+    );
   }
 
   Iterable<Widget> _channels(
@@ -506,14 +560,16 @@ class Communities extends StatelessWidget {
       title: Text(label),
       children: [
         if (messages.isEmpty)
-          const ListTile(title: Text('Нет доступных сообщений')),
+          ListTile(
+            title: Text(ui('Нет доступных сообщений', 'No messages available')),
+          ),
         for (final msg in messages)
           ListTile(
             title: Text(
               msg['mine'] == true
-                  ? 'Вы'
+                  ? ui('Вы', 'You')
                   : msg['owner'] == true
-                  ? 'Владелец'
+                  ? ui('Владелец', 'Owner')
                   : authorLabel(authors, msg['author']),
             ),
             subtitle: Column(
@@ -541,7 +597,7 @@ class Communities extends StatelessWidget {
           TextButton.icon(
             onPressed: () => onReply(space, channel),
             icon: const Icon(Icons.reply),
-            label: Text('Ответить в $label'),
+            label: Text(ui('Ответить в $label', 'Reply in $label')),
           ),
       ],
     );

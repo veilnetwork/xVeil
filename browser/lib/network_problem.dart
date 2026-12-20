@@ -1,26 +1,56 @@
+import 'language.dart';
 import 'package:flutter/material.dart';
 
-String? networkReason(String code, {required bool pinned}) => switch (code) {
+String? networkReason(String code, {required bool pinned}) =>
+    networkMessage(code, pinned: pinned)?.text;
+UiMessage? networkMessage(
+  String code, {
+  required bool pinned,
+}) => switch (code) {
   'empty' =>
     pinned
-        ? 'По указанным ID не найдено действующих адресов узлов. Проверьте имя сети и ключ или введите адрес WSS вручную.'
-        : 'В этой сети не найдено действующих адресов узлов. Проверьте имя сети и ключ или введите адрес WSS вручную.',
-  'relays' =>
+        ? UiMessage(
+            'По указанным ID не найдено действующих адресов узлов. Проверьте имя сети и ключ или введите адрес WSS вручную.',
+            'No active node addresses found for these IDs. Check the network name and key or enter a WSS address manually.',
+          )
+        : UiMessage(
+            'В этой сети не найдено действующих адресов узлов. Проверьте имя сети и ключ или введите адрес WSS вручную.',
+            'No active node addresses found on this network. Check the network name and key or enter a WSS address manually.',
+          ),
+  'relays' => UiMessage(
     'Реле Nostr не завершили поиск узлов. Проверьте доступ к интернету или введите адрес WSS вручную.',
-  'disconnected' =>
+    'Nostr relays did not finish searching for nodes. Check your internet connection or enter a WSS address manually.',
+  ),
+  'disconnected' => UiMessage(
     'Браузер сообщает, что устройство не в сети. Проверьте Wi-Fi, кабель или мобильный интернет.',
-  'offline' =>
+    'Your browser reports that you’re offline. Check Wi-Fi, Ethernet or mobile data.',
+  ),
+  'offline' => UiMessage(
     'Браузер не смог открыть соединение WSS. Проверьте доступ к интернету, попробуйте другой адрес узла или другую сеть.',
-  'silent' =>
+    'Could not open a WSS connection. Check your internet connection or try a different node address or network.',
+  ),
+  'silent' => UiMessage(
     'Соединение WSS открылось, но узел не ответил. Попробуйте другой адрес WSS или другую сеть.',
-  'interrupted' =>
+    'WSS connected but the node did not respond. Try another WSS address or network.',
+  ),
+  'interrupted' => UiMessage(
     'Обмен по WSS начался, затем ответы перестали приходить. Попробуйте другую сеть или другой адрес узла.',
+    'WSS traffic started, then replies stopped. Try another network or node address.',
+  ),
   'unverified' || 'rejected' =>
     pinned
-        ? 'Не удалось подтвердить подлинность узла. Сверьте его ID и адрес с владельцем узла.'
-        : 'Ответ по WSS не прошёл проверку протокола Veil. Проверьте адрес узла.',
-  'retrying' =>
+        ? UiMessage(
+            'Не удалось подтвердить подлинность узла. Сверьте его ID и адрес с владельцем узла.',
+            'Could not verify the node’s identity. Confirm the ID and address with the node owner.',
+          )
+        : UiMessage(
+            'Ответ по WSS не прошёл проверку протокола Veil. Проверьте адрес узла.',
+            'The WSS response failed the Veil protocol check. Check the node address.',
+          ),
+  'retrying' => UiMessage(
     'Соединение с узлом прервалось. Если подключение не восстановится, попробуйте другую сеть или другой адрес WSS.',
+    'Connection to the node lost. If it does not reconnect, try another network or WSS address.',
+  ),
   _ => null,
 };
 
@@ -53,9 +83,12 @@ class NetworkProblem extends StatelessWidget {
                       color: theme.colorScheme.error,
                     ),
                     const SizedBox(width: 10),
-                    const Expanded(
+                    Expanded(
                       child: Text(
-                        'Нет подключения к сети Veil',
+                        ui(
+                          'Нет подключения к сети Veil',
+                          'No connection to the Veil network',
+                        ),
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
                     ),
@@ -65,13 +98,23 @@ class NetworkProblem extends StatelessWidget {
                 Text(reason),
                 if (stop != null) ...[
                   const SizedBox(height: 8),
-                  const Text('xVeil попробует подключиться снова.'),
+                  Text(
+                    ui(
+                      'xVeil попробует подключиться снова.',
+                      'xVeil will try to reconnect.',
+                    ),
+                  ),
                   TextButton(
                     style: TextButton.styleFrom(
                       foregroundColor: theme.colorScheme.primary,
                     ),
                     onPressed: stop,
-                    child: const Text('Остановить и изменить настройки'),
+                    child: Text(
+                      ui(
+                        'Остановить и изменить настройки',
+                        'Stop and change settings',
+                      ),
+                    ),
                   ),
                 ],
               ],

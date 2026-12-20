@@ -1,3 +1,4 @@
+import 'language.dart';
 import 'package:flutter/material.dart';
 import 'reaction_value.dart';
 
@@ -26,21 +27,30 @@ Future<String?> pickReaction(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (alreadyPublic)
-              const ListTile(
+              ListTile(
                 leading: Icon(Icons.public),
-                title: Text('Публичная реакция'),
+                title: Text(ui('Публичная реакция', 'Public reaction')),
                 subtitle: Text(
-                  'Изменение увидят все. Чтобы выбрать закрытую реакцию, сначала уберите публичную.',
+                  ui(
+                    'Изменение увидят все. Чтобы выбрать закрытую реакцию, сначала уберите публичную.',
+                    'Everyone will see the change. Remove your public reaction before choosing a private one.',
+                  ),
                 ),
               )
             else if (onPublic != null)
               StatefulBuilder(
                 builder: (context, update) => SwitchListTile(
-                  title: const Text('Публичная реакция'),
+                  title: Text(ui('Публичная реакция', 'Public reaction')),
                   subtitle: Text(
                     publish
-                        ? 'Эмодзи и ваш ID будут видны за пределами сообщества.'
-                        : 'Только для участников сообщества.',
+                        ? ui(
+                            'Эмодзи и ваш ID будут видны за пределами сообщества.',
+                            'Your emoji and ID will be visible outside the community.',
+                          )
+                        : ui(
+                            'Только для участников сообщества.',
+                            'Community members only.',
+                          ),
                   ),
                   value: publish,
                   onChanged: (v) {
@@ -72,15 +82,18 @@ Future<String?> pickReaction(
             TextFormField(
               style: const TextStyle(fontFamilyFallback: ['NotoEmoji']),
               maxLength: 1,
-              decoration: const InputDecoration(
-                labelText: 'Другой эмодзи',
-                hintText: 'Введите эмодзи и нажмите Enter',
+              decoration: InputDecoration(
+                labelText: ui('Другой эмодзи', 'Other emoji'),
+                hintText: ui(
+                  'Введите эмодзи и нажмите Enter',
+                  'Enter an emoji and press Enter',
+                ),
               ),
               autovalidateMode: AutovalidateMode.onUserInteraction,
               validator: (value) =>
                   value == null || value.isEmpty || validReactionEmoji(value)
                   ? null
-                  : 'Введите один эмодзи',
+                  : ui('Введите один эмодзи', 'Enter one emoji'),
               onFieldSubmitted: (value) {
                 if (validReactionEmoji(value)) {
                   Navigator.pop(context, current == value ? '' : value);
@@ -90,7 +103,7 @@ Future<String?> pickReaction(
             if (current.isNotEmpty)
               TextButton(
                 onPressed: () => Navigator.pop(context, ''),
-                child: const Text('Убрать реакцию'),
+                child: Text(ui('Убрать реакцию', 'Remove reaction')),
               ),
           ],
         ),

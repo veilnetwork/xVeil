@@ -1,3 +1,4 @@
+import 'language.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -62,22 +63,22 @@ class _PersonalCloudState extends State<PersonalCloud> {
         builder: (context, redraw) => AlertDialog(
           title: Text(
             row == null
-                ? 'Новая папка'
+                ? ui('Новая папка', 'New folder')
                 : row['type'] == 'file'
-                ? 'Переименовать файл'
-                : 'Переименовать папку',
+                ? ui('Переименовать файл', 'Rename file')
+                : ui('Переименовать папку', 'Rename folder'),
           ),
           content: TextFormField(
             initialValue: row?['name'],
             autofocus: true,
             maxLength: 180,
-            decoration: const InputDecoration(labelText: 'Название'),
+            decoration: InputDecoration(labelText: ui('Название', 'Name')),
             onChanged: (value) => redraw(() => name = value.trim()),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Отмена'),
+              child: Text(ui('Отмена', 'Cancel')),
             ),
             FilledButton(
               onPressed:
@@ -86,7 +87,9 @@ class _PersonalCloudState extends State<PersonalCloud> {
                       RegExp(r'[/\\:]').hasMatch(name)
                   ? null
                   : () => Navigator.pop(ctx, name),
-              child: Text(row == null ? 'Создать' : 'Сохранить'),
+              child: Text(
+                row == null ? ui('Создать', 'Create') : ui('Сохранить', 'Save'),
+              ),
             ),
           ],
         ),
@@ -121,7 +124,9 @@ class _PersonalCloudState extends State<PersonalCloud> {
       for (final f in widget.rows)
         if (f['type'] == 'folder') f['id'] as String: f,
     };
-    final paths = <String, String>{if (folder != null) '': 'Личное облако'};
+    final paths = <String, String>{
+      if (folder != null) '': ui('Личное облако', 'Personal cloud'),
+    };
     for (final id in folders.keys) {
       if (id == folder) continue;
       final seen = <String>{if (row['type'] == 'folder') row['id']};
@@ -151,7 +156,9 @@ class _PersonalCloudState extends State<PersonalCloud> {
       final destination = await showDialog<String>(
         context: context,
         builder: (ctx) => SimpleDialog(
-          title: Text('Куда переместить «$name»?'),
+          title: Text(
+            ui('Куда переместить «$name»?', 'Where should “$name” go?'),
+          ),
           children: [
             for (final entry in paths.entries)
               SimpleDialogOption(
@@ -176,19 +183,28 @@ class _PersonalCloudState extends State<PersonalCloud> {
     }
     final prompt = switch (action) {
       'trash' => (
-        'Переместить «$name» в корзину?',
-        'Файл исчезнет из облака на всех устройствах. Браузер сохранит зашифрованную копию для восстановления. Если потребуется, он сначала скачает файл.',
-        'В корзину',
+        ui('Переместить «$name» в корзину?', 'Move “$name” to trash?'),
+        ui(
+          'Файл исчезнет из облака на всех устройствах. Браузер сохранит зашифрованную копию для восстановления. Если потребуется, он сначала скачает файл.',
+          'This file will disappear from the cloud on all devices. This browser will keep an encrypted copy for recovery and download it first if needed.',
+        ),
+        ui('В корзину', 'Move to trash'),
       ),
       'purge' => (
-        'Удалить «$name» из корзины?',
-        'Восстановить эту копию из браузера больше не получится.',
-        'Удалить навсегда',
+        ui('Удалить «$name» из корзины?', 'Delete “$name” from trash?'),
+        ui(
+          'Восстановить эту копию из браузера больше не получится.',
+          'You will no longer be able to restore this copy from the browser.',
+        ),
+        ui('Удалить навсегда', 'Delete permanently'),
       ),
       'delete' => (
-        'Удалить папку «$name»?',
-        'Папка исчезнет на всех связанных устройствах. Её содержимое переместится на уровень выше.',
-        'Удалить',
+        ui('Удалить папку «$name»?', 'Delete folder “$name”?'),
+        ui(
+          'Папка исчезнет на всех связанных устройствах. Её содержимое переместится на уровень выше.',
+          'This folder will disappear on all linked devices. Its contents will move up one level.',
+        ),
+        ui('Удалить', 'Delete'),
       ),
       _ => null,
     };
@@ -201,7 +217,7 @@ class _PersonalCloudState extends State<PersonalCloud> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Отмена'),
+            child: Text(ui('Отмена', 'Cancel')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
@@ -234,18 +250,23 @@ class _PersonalCloudState extends State<PersonalCloud> {
           });
     return ExpansionTile(
       leading: const Icon(Icons.cloud_outlined),
-      title: const Text('Личное облако'),
-      subtitle: const Text(
-        'До 16 МиБ на файл. Для передачи держите оба устройства в сети.',
+      title: Text(ui('Личное облако', 'Personal cloud')),
+      subtitle: Text(
+        ui(
+          'До 16 МиБ на файл. Для передачи держите оба устройства в сети.',
+          'Up to 16 MiB per file. Keep both devices online during transfers.',
+        ),
       ),
       children: [
         if (widget.saving)
-          const LinearProgressIndicator(semanticsLabel: 'Сохранение изменений'),
+          LinearProgressIndicator(
+            semanticsLabel: ui('Сохранение изменений', 'Saving changes'),
+          ),
         if (parent != null)
           ListTile(
             leading: const Icon(Icons.arrow_upward),
             title: Text(parent['name']),
-            subtitle: const Text('На уровень выше'),
+            subtitle: Text(ui('На уровень выше', 'Up one level')),
             onTap: () => open(parent['parent']),
           ),
         Wrap(
@@ -253,25 +274,25 @@ class _PersonalCloudState extends State<PersonalCloud> {
             if (widget.createNote != null)
               TextButton.icon(
                 icon: const Icon(Icons.note_add_outlined),
-                label: const Text('Новая заметка'),
+                label: Text(ui('Новая заметка', 'New note')),
                 onPressed: () => widget.createNote!(folder),
               ),
             if (widget.openMedia != null)
               TextButton.icon(
                 icon: const Icon(Icons.perm_media_outlined),
-                label: const Text('Медиа облака'),
+                label: Text(ui('Медиа облака', 'Cloud media')),
                 onPressed: widget.openMedia,
               ),
             if (widget.upload != null)
               TextButton.icon(
                 icon: const Icon(Icons.upload_file),
-                label: const Text('Загрузить файл'),
+                label: Text(ui('Загрузить файл', 'Upload file')),
                 onPressed: () => widget.upload!(folder, null),
               ),
             if (widget.createFolder != null)
               TextButton.icon(
                 icon: const Icon(Icons.create_new_folder_outlined),
-                label: const Text('Новая папка'),
+                label: Text(ui('Новая папка', 'New folder')),
                 onPressed: chooseName,
               ),
           ],
@@ -279,8 +300,12 @@ class _PersonalCloudState extends State<PersonalCloud> {
         if (folder == null && trash.isNotEmpty)
           ExpansionTile(
             leading: const Icon(Icons.delete_outline),
-            title: Text('Корзина · ${trash.length}'),
-            subtitle: const Text('Только в этом браузере'),
+            title: Text(
+              ui('Корзина · ${trash.length}', 'Trash · ${trash.length}'),
+            ),
+            subtitle: Text(
+              ui('Только в этом браузере', 'Only in this browser'),
+            ),
             children: [
               for (final row in trash)
                 ListTile(
@@ -289,13 +314,19 @@ class _PersonalCloudState extends State<PersonalCloud> {
                       ? null
                       : Text(
                           row['deferred'] == true
-                              ? 'Проверьте время на устройствах. Часть изменений ожидает синхронизации.'
-                              : 'В облаке уже есть более новая версия',
+                              ? ui(
+                                  'Проверьте время на устройствах. Часть изменений ожидает синхронизации.',
+                                  'Check the clocks on your devices. Some changes are waiting to sync.',
+                                )
+                              : ui(
+                                  'В облаке уже есть более новая версия',
+                                  'The cloud already has a newer version',
+                                ),
                         ),
                   trailing: widget.editEntry == null
                       ? null
                       : PopupMenuButton<String>(
-                          tooltip: 'Действия в корзине',
+                          tooltip: ui('Действия в корзине', 'Trash actions'),
                           onSelected: (action) {
                             if (action == 'download') {
                               widget.saveTrash?.call(row);
@@ -308,23 +339,28 @@ class _PersonalCloudState extends State<PersonalCloud> {
                               PopupMenuItem(
                                 enabled: widget.downloading == null,
                                 value: 'download',
-                                child: const Text('Скачать копию'),
+                                child: Text(
+                                  ui('Скачать копию', 'Download a copy'),
+                                ),
                               ),
                             if (row['restorable'] == true)
-                              const PopupMenuItem(
+                              PopupMenuItem(
                                 value: 'restore',
-                                child: Text('Восстановить'),
+                                child: Text(ui('Восстановить', 'Restore')),
                               ),
-                            const PopupMenuItem(
+                            PopupMenuItem(
                               value: 'purge',
-                              child: Text('Удалить навсегда'),
+                              child: Text(
+                                ui('Удалить навсегда', 'Delete permanently'),
+                              ),
                             ),
                           ],
                         ),
                 ),
             ],
           ),
-        if (children.isEmpty) const ListTile(title: Text('Папка пуста')),
+        if (children.isEmpty)
+          ListTile(title: Text(ui('Папка пуста', 'Empty folder'))),
         for (final row in children.take(limit))
           if (row['type'] == 'folder')
             ListTile(
@@ -340,7 +376,7 @@ class _PersonalCloudState extends State<PersonalCloud> {
         if (children.length > limit)
           TextButton(
             onPressed: () => setState(() => limit += 30),
-            child: const Text('Показать ещё'),
+            child: Text(ui('Показать ещё', 'Show more')),
           ),
       ],
     );
@@ -349,21 +385,35 @@ class _PersonalCloudState extends State<PersonalCloud> {
   Widget menu(Map<String, dynamic> row) {
     final directory = row['type'] == 'folder';
     return PopupMenuButton<String>(
-      tooltip: directory ? 'Действия с папкой' : 'Действия с файлом',
+      tooltip: directory
+          ? ui('Действия с папкой', 'Folder actions')
+          : ui('Действия с файлом', 'File actions'),
       onSelected: (action) => changeEntry(row, action),
       itemBuilder: (_) => [
-        const PopupMenuItem(value: 'rename', child: Text('Переименовать')),
+        PopupMenuItem(
+          value: 'rename',
+          child: Text(ui('Переименовать', 'Rename')),
+        ),
         if (destinations(row).isNotEmpty)
-          const PopupMenuItem(value: 'move', child: Text('Переместить')),
+          PopupMenuItem(value: 'move', child: Text(ui('Переместить', 'Move'))),
         if (!directory && widget.upload != null)
-          const PopupMenuItem(value: 'replace', child: Text('Заменить файл')),
+          PopupMenuItem(
+            value: 'replace',
+            child: Text(ui('Заменить файл', 'Replace file')),
+          ),
         if (!directory &&
             row['source'] != null &&
             row['size'] > 0 &&
             row['size'] <= 16 * 1024 * 1024)
-          const PopupMenuItem(value: 'trash', child: Text('В корзину')),
+          PopupMenuItem(
+            value: 'trash',
+            child: Text(ui('В корзину', 'Move to trash')),
+          ),
         if (directory)
-          const PopupMenuItem(value: 'delete', child: Text('Удалить папку')),
+          PopupMenuItem(
+            value: 'delete',
+            child: Text(ui('Удалить папку', 'Delete folder')),
+          ),
       ],
     );
   }
@@ -372,11 +422,14 @@ class _PersonalCloudState extends State<PersonalCloud> {
     final int size = row['size'];
     final String cid = row['cid'];
     final reason = size > 16 * 1024 * 1024
-        ? 'Для файлов больше 16 МиБ нужен установленный xVeil'
+        ? ui(
+            'Для файлов больше 16 МиБ нужен установленный xVeil',
+            'Use the installed xVeil app for files over 16 MiB',
+          )
         : size == 0
-        ? 'Пустой файл'
+        ? ui('Пустой файл', 'Empty file')
         : row['source'] == null
-        ? 'Нет подтверждённого источника'
+        ? ui('Нет подтверждённого источника', 'No verified source')
         : null;
     return ListTile(
       onTap: row['type'] == 'note' && reason == null && widget.readNote != null
@@ -397,11 +450,19 @@ class _PersonalCloudState extends State<PersonalCloud> {
               if (row['type'] == 'note' &&
                   reason == null &&
                   widget.readNote != null)
-                'Открыть заметку',
+                ui('Открыть заметку', 'Open note'),
               if (row['conflict'] == true)
-                'Параллельная версия №${row['revision']} · ${cid.substring(0, 8)}',
+                ui(
+                  'Параллельная версия №${row['revision']} · ${cid.substring(0, 8)}',
+                  'Concurrent version #${row['revision']} · ${cid.substring(0, 8)}',
+                ),
               if (size > 0)
-                size < 1024 ? '$size Б' : '${(size / 1024).ceil()} КиБ',
+                size < 1024
+                    ? ui('$size Б', '$size B')
+                    : ui(
+                        '${(size / 1024).ceil()} КиБ',
+                        '${(size / 1024).ceil()} KiB',
+                      ),
               ?reason,
             ].join(' · '),
           ),
@@ -412,7 +473,7 @@ class _PersonalCloudState extends State<PersonalCloud> {
               alignment: Alignment.centerLeft,
               child: TextButton(
                 onPressed: () => widget.upload!(folder, row),
-                child: const Text('Заменить файл'),
+                child: Text(ui('Заменить файл', 'Replace file')),
               ),
             ),
         ],
@@ -422,14 +483,17 @@ class _PersonalCloudState extends State<PersonalCloud> {
         children: [
           if (reason == null)
             widget.downloading == cid
-                ? const SizedBox.square(
+                ? SizedBox.square(
                     dimension: 24,
                     child: CircularProgressIndicator(
-                      semanticsLabel: 'Скачивание файла',
+                      semanticsLabel: ui(
+                        'Скачивание файла',
+                        'Downloading file',
+                      ),
                     ),
                   )
                 : IconButton(
-                    tooltip: 'Скачать файл',
+                    tooltip: ui('Скачать файл', 'Download file'),
                     icon: const Icon(Icons.download),
                     onPressed: widget.downloading == null
                         ? () => widget.download(row['id'], cid)
@@ -481,13 +545,20 @@ class _CloudNoteEditorState extends State<CloudNoteEditor> {
           r'[\x00-\x1f\x7f/\\:\u202a-\u202e\u2066-\u2069]|^\.+$',
         ).hasMatch(name)) {
       setState(
-        () => error =
-            'Введите название до 180 символов без двоеточия и косых черт.',
+        () => error = ui(
+          'Введите название до 180 символов без двоеточия и косых черт.',
+          'Enter up to 180 characters without colons, slashes or backslashes.',
+        ),
       );
       return;
     }
     if (body.text.isEmpty || utf8.encode(body.text).length > 1024 * 1024) {
-      setState(() => error = 'Введите текст объёмом до 1 МиБ.');
+      setState(
+        () => error = ui(
+          'Введите текст объёмом до 1 МиБ.',
+          'Enter up to 1 MiB of text.',
+        ),
+      );
       return;
     }
     setState(() => error = null);
@@ -511,19 +582,22 @@ class _CloudNoteEditorState extends State<CloudNoteEditor> {
       children: [
         Text(
           texts.length > 1
-              ? 'Объединить версии заметки'
+              ? ui('Объединить версии заметки', 'Merge note versions')
               : texts.isEmpty
-              ? 'Новая заметка'
-              : 'Заметка',
+              ? ui('Новая заметка', 'New note')
+              : ui('Заметка', 'Note'),
           style: Theme.of(context).textTheme.titleMedium,
         ),
         if (texts.length > 1) ...[
-          const Text(
-            'В редакторе собраны все версии. Проверьте текст перед объединением.',
+          Text(
+            ui(
+              'В редакторе собраны все версии. Проверьте текст перед объединением.',
+              'All versions are in the editor. Review the text before merging.',
+            ),
           ),
           for (final (index, text) in texts.indexed)
             ExpansionTile(
-              title: Text('Версия ${index + 1}'),
+              title: Text(ui('Версия ${index + 1}', 'Version ${index + 1}')),
               children: [SelectableText(text)],
             ),
         ],
@@ -531,7 +605,9 @@ class _CloudNoteEditorState extends State<CloudNoteEditor> {
           onChanged: (_) => setState(() {}),
           controller: title,
           enabled: !widget.saving,
-          decoration: const InputDecoration(labelText: 'Название заметки'),
+          decoration: InputDecoration(
+            labelText: ui('Название заметки', 'Note title'),
+          ),
         ),
         TextField(
           onChanged: (_) => setState(() {}),
@@ -539,7 +615,9 @@ class _CloudNoteEditorState extends State<CloudNoteEditor> {
           enabled: !widget.saving,
           minLines: 4,
           maxLines: 12,
-          decoration: const InputDecoration(labelText: 'Текст заметки'),
+          decoration: InputDecoration(
+            labelText: ui('Текст заметки', 'Note text'),
+          ),
         ),
         if (error != null)
           Text(
@@ -552,7 +630,7 @@ class _CloudNoteEditorState extends State<CloudNoteEditor> {
           children: [
             TextButton(
               onPressed: widget.saving ? null : widget.close,
-              child: const Text('Отмена'),
+              child: Text(ui('Отмена', 'Cancel')),
             ),
             FilledButton(
               onPressed:
@@ -563,7 +641,9 @@ class _CloudNoteEditorState extends State<CloudNoteEditor> {
                   ? null
                   : save,
               child: Text(
-                texts.length > 1 ? 'Объединить и сохранить' : 'Сохранить',
+                texts.length > 1
+                    ? ui('Объединить и сохранить', 'Merge and save')
+                    : ui('Сохранить', 'Save'),
               ),
             ),
           ],
