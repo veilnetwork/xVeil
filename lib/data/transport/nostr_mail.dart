@@ -7,6 +7,8 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 
 import '../../core/ids.dart';
+import '../../crypto/blake3.dart';
+import '../node/volunteer_offer.dart';
 import '../node/veil_library.dart';
 import 'veil_addressing.dart';
 import 'veil_mailbox.dart';
@@ -29,7 +31,8 @@ typedef _Mail = Pointer<Utf8> Function(Pointer<Uint8>, Pointer<Uint8>, int);
 /// a contact. No xVeil identity key is passed to the Nostr signer.
 class NostrMailEvents {
   NostrMailEvents._(DynamicLibrary lib)
-    : _sign = lib.lookupFunction<_MailNative, _Mail>('veil_nostr_mail_event'),
+    : _lib = lib,
+      _sign = lib.lookupFunction<_MailNative, _Mail>('veil_nostr_mail_event'),
       _check = lib.lookupFunction<_MailNative, _Mail>('veil_nostr_mail_verify'),
       _free = lib
           .lookupFunction<
@@ -46,6 +49,7 @@ class NostrMailEvents {
     return NostrMailEvents._(lib);
   }
 
+  final DynamicLibrary _lib;
   final _Mail _sign;
   final _Mail _check;
   final void Function(Pointer<Utf8>) _free;
@@ -99,8 +103,9 @@ class NostrMailRelay {
 
   Future<void> _exchange(
     List<Object> request,
-    bool Function(List<dynamic>) receive,
-  ) async {
+    bool Function(List<dynamic>) receive, {
+    Future<bool> Function()? allowed,
+  }) async {
     final client = HttpClient()..connectionTimeout = _timeout;
     WebSocket? socket;
     var finished = false;
@@ -115,6 +120,7 @@ class NostrMailRelay {
         return;
       }
       socket = ws;
+      if (allowed != null && (!await allowed() || finished)) return;
       ws.add(jsonEncode(request));
       var budget = 1024 * 1024;
       await for (final frame in ws.take(128)) {
@@ -140,7 +146,10 @@ class NostrMailRelay {
   }
 
   /// A true result means only that this relay accepted the exact event.
-  Future<bool> publish(Map<String, dynamic> event) async {
+  Future<bool> publish(
+    Map<String, dynamic> event, {
+    Future<bool> Function()? allowed,
+  }) async {
     var accepted = false;
     await _exchange(['EVENT', event], (msg) {
       if (msg.length < 3 || msg[0] != 'OK' || msg[1] != event['id']) {
@@ -148,7 +157,7 @@ class NostrMailRelay {
       }
       accepted = msg[2] == true;
       return true;
-    });
+    }, allowed: allowed);
     return accepted;
   }
 
@@ -161,12 +170,13 @@ class NostrMailRelay {
   Future<Map<String, Uint8List>> fetch(
     Uint8List label, {
     required Future<bool> Function() allowed,
+    bool latestOffers = false,
   }) async {
     if (label.length != 32) throw ArgumentError('Expected 32-byte label');
     final hex = label.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     final rows = <String, Uint8List>{};
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final since = now - 86400;
+    final since = now - (latestOffers ? 900 : 86400);
 
     Future<_Page> page(
       int limit, {
@@ -235,10 +245,15 @@ class NostrMailRelay {
           }
           return result.ids.length >= limit;
         },
+        allowed: latestOffers ? allowed : null,
       );
       return result;
     }
 
+    if (latestOffers) {
+      await page(8);
+      return rows;
+    }
     final head = await page(32);
     if (_history?.label != hex || (_history?.until ?? 0) < since) {
       _history = null;
@@ -451,18 +466,95 @@ class NostrChatRoute {
 
   Future<int> _publish(Uint8List wire) async {
     if (!_chat(wire) || !await _active()) return 0;
+    return _send(wire, _outgoing, chatAppIdFor(peer), _active);
+  }
+
+  static Uint8List _offerLabel(Uint8List label) =>
+      blake3DeriveKey('xveil.volunteer.label.v1', label);
+  static Uint8List _offerApp(NodeId id) =>
+      deriveAppId(id, 'xveil', 'volunteer.v1');
+
+  Future<int> shareOffer(VolunteerOffer offer, bool Function() consent) async {
+    Future<bool> permitted() async =>
+        consent() &&
+        offer.current &&
+        await _active() &&
+        consent() &&
+        offer.current;
+    if (!await permitted()) return 0;
+    return _send(
+      utf8.encode(offer.wire),
+      _offerLabel(_outgoing),
+      _offerApp(peer),
+      permitted,
+      guardSocket: true,
+    );
+  }
+
+  Future<VolunteerOffer?> findOffer(bool Function() consent) async {
+    Future<bool> permitted() async => consent() && await _active() && consent();
+    if (!await permitted()) return null;
+    final batches = await Future.wait(
+      _relays.map((relay) async {
+        try {
+          return await relay.fetch(
+            _offerLabel(_incoming),
+            allowed: permitted,
+            latestOffers: true,
+          );
+        } catch (_) {
+          return <String, Uint8List>{};
+        }
+      }),
+    );
+    VolunteerOffer? best;
+    final rows = {for (final batch in batches) ...batch};
+    for (final blob in rows.values) {
+      if (_closed || !consent()) return null;
+      try {
+        final opened = await crypto.open(blob: blob, ourCertVersion: 0);
+        if (opened.verifiedSender != peer ||
+            opened.endpointId != veilChatEndpointId ||
+            !_sameBytes(opened.appId, _offerApp(me)) ||
+            opened.data.length > 2048) {
+          continue;
+        }
+        final offer = VolunteerOffer.verify(
+          utf8.decode(opened.data),
+          lib: _relays.first.events._lib,
+        );
+        if (offer != null && (best == null || offer.issued > best.issued)) {
+          best = offer;
+        }
+      } catch (_) {
+        continue;
+      }
+    }
+    return await permitted() && best?.current == true ? best : null;
+  }
+
+  Future<int> _send(
+    Uint8List wire,
+    Uint8List label,
+    Uint8List app,
+    Future<bool> Function() permitted, {
+    bool guardSocket = false,
+  }) async {
     final sealed = await crypto.seal(
       recipient: peer,
-      appId: chatAppIdFor(peer),
+      appId: app,
       endpointId: veilChatEndpointId,
       data: wire,
     );
-    final event = _relays.first.events.signSealed(_outgoing, sealed);
-    if (event == null || !await _active()) return 0;
+    final event = _relays.first.events.signSealed(label, sealed);
+    if (event == null || !await permitted()) return 0;
     final results = await Future.wait(
       _relays.map((relay) async {
         try {
-          return await relay.publish(event);
+          return await relay.publish(
+            event,
+            allowed: guardSocket ? permitted : null,
+          );
         } catch (_) {
           return false;
         }

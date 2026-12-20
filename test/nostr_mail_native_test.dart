@@ -5,6 +5,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/veil_library.dart';
+import 'package:xveil/data/node/volunteer_offer.dart';
+import 'package:xveil/data/node/volunteer_relay.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_addressing.dart';
@@ -764,6 +766,69 @@ void main() {
       expect(recovered.hasCheckpoint(bob), isTrue);
       expect((await a.client.mailboxPeers()).any((p) => p.isActive), isFalse);
       expect(await seal(left.service.nostrRouteFor!(bob)!), isNotEmpty);
+      // Share a separate ephemeral node through the restored chat route.
+      final reservation = await ServerSocket.bind(
+        InternetAddress.loopbackIPv6,
+        0,
+      );
+      final port = reservation.port;
+      await reservation.close();
+      final volunteer = await VolunteerRelay.startFixture(
+        parent: temp,
+        port: port,
+        seconds: 120,
+        identity: await File(
+          'test/native/fixtures/public_discovery_identity_0.toml',
+        ).readAsString(),
+        permitted: () => true,
+        lib: lib,
+      );
+      addTearDown(volunteer.stop);
+      expect(await volunteer.reachableOffer(), isNull);
+      await a.client.joinInvite(volunteer.invite.toUri());
+      await until(
+        'missing inbound session',
+        () async => await volunteer.reachableOffer() != null,
+      );
+      final offer = (await volunteer.reachableOffer())!;
+      expect(offer.validAt(offer.expires), isFalse);
+      expect(offer.validAt(offer.issued - 1), isFalse);
+      final fields = jsonDecode(offer.wire) as List;
+      for (final i in [0, 1, 2, 3, 4, 5]) {
+        final changed = [...fields];
+        changed[i] = switch (i) {
+          2 => offer.issued - 1,
+          3 => offer.expires - 1,
+          4 => offer.uri.replaceFirst('::1', '::2'),
+          5 => base64.encode(Uint8List(64)),
+          _ => 'wrong',
+        };
+        expect(
+          VolunteerOffer.verify(jsonEncode(changed), lib: lib),
+          isNull,
+          reason: 'field $i',
+        );
+      }
+      final restoredRoute = left.service.nostrRouteFor!(bob)!;
+      expect(await restoredRoute.shareOffer(offer, () => false), 0);
+      expect(await inbound.findOffer(() => true), isNull);
+      expect(await restoredRoute.shareOffer(offer, () => true), greaterThan(0));
+      expect(jsonEncode(stored), isNot(contains(offer.uri)));
+      expect(await inbound.findOffer(() => false), isNull);
+      final found = await inbound.findOffer(() => true);
+      expect(found?.wire, offer.wire);
+      Future<bool> joined() async => (await b.client.mailboxPeers()).any(
+        (p) =>
+            p.nodeId == volunteer.invite.nodeId &&
+            p.isActive &&
+            p.relayCapable == true,
+      );
+      expect(await joined(), isFalse);
+      // The stand alone permits a loopback address.
+      await b.client.joinInvite(found!.uri);
+      await until('discovered relay did not authenticate', joined);
+      await volunteer.stop();
+      expect(await volunteer.reachableOffer(), isNull);
       expect(await recovered.save(bob, null), isTrue);
       expect(left.service.nostrRouteFor, isNull);
       expect(await left.store.hasFile(file), isFalse);

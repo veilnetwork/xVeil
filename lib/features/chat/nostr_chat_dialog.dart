@@ -9,6 +9,9 @@ import '../../core/ids.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/identity_guard.dart';
 import '../../state/nostr_chat.dart';
+import '../../state/volunteer_session.dart';
+import '../../data/node/volunteer_offer.dart';
+import '../../data/transport/bootstrap_invite.dart';
 
 Future<void> showNostrChatDialog(
   BuildContext context,
@@ -25,15 +28,21 @@ Future<void> showNostrChatDialog(
     ).showSnackBar(SnackBar(content: Text(AppL10n.of(context).nostrChatError)));
     return;
   }
+  final session = ref.read(volunteerSessionProvider);
   await showDialog<void>(
     context: context,
-    builder: (_) =>
-        _Dialog(chats, peer, () => context.mounted && ref.holdsIdentity(lease)),
+    builder: (_) => _Dialog(
+      chats,
+      peer,
+      session,
+      () => context.mounted && ref.holdsIdentity(lease),
+    ),
   );
 }
 
 class _Dialog extends StatefulWidget {
-  const _Dialog(this.chats, this.peer, this.current);
+  const _Dialog(this.chats, this.peer, this.session, this.current);
+  final VolunteerSession? session;
   final NostrChats chats;
   final NodeId peer;
   final bool Function() current;
@@ -48,9 +57,83 @@ class _DialogState extends State<_Dialog> {
   late bool alongsideRelays = existing?.alongsideRelays ?? false;
   bool saving = false;
   String? notice;
+  ({VolunteerOffer offer, BootstrapInvite target})? found;
+  Timer? expiry;
+  late final route = widget.chats.volunteerRoute(widget.peer);
+  bool current() =>
+      mounted &&
+      (ModalRoute.of(context)?.isCurrent ?? false) &&
+      widget.current() &&
+      route != null &&
+      widget.chats.volunteerRoute(widget.peer) == route &&
+      existing != null &&
+      code.text == existing!.code &&
+      urls.text == existing!.urls &&
+      alongsideRelays == existing!.alongsideRelays;
+
+  Future<void> runOffer(
+    Future<String> Function(VolunteerSession, AppL10n) action,
+  ) async {
+    if (saving || !current()) return;
+    final l = AppL10n.of(context);
+    expiry?.cancel();
+    setState(() {
+      saving = true;
+      notice = null;
+      found = null;
+    });
+    String result;
+    try {
+      result = await action(widget.session!, l);
+    } catch (_) {
+      result = l.volFailed;
+    }
+    if (mounted) {
+      setState(() {
+        saving = false;
+        notice = current() ? result : l.volFailed;
+      });
+    }
+  }
+
+  Future<String> find(VolunteerSession session, AppL10n l) async {
+    final offer = await route!.findOffer(current);
+    if (!current() || offer == null) return l.volNone;
+    final target = parseVolunteer(offer.uri);
+    if (target == null || !offer.current) return l.volNone;
+    found = (offer: offer, target: target);
+    expiry = Timer(
+      DateTime.fromMillisecondsSinceEpoch(
+        offer.expires * 1000,
+      ).difference(DateTime.now()),
+      () {
+        if (mounted) {
+          setState(() {
+            found = null;
+            notice = l.volNone;
+          });
+        }
+      },
+    );
+    return l.volCheck;
+  }
+
+  Future<String> share(VolunteerSession session, AppL10n l) async {
+    final original = session.invite;
+    final offer = await session.reachableOffer();
+    if (offer == null || original != session.invite || !current()) {
+      return l.volUnreachable;
+    }
+    final count = await route!.shareOffer(
+      offer,
+      () => current() && session.canShare(offer),
+    );
+    return count > 0 ? l.volSent : l.volFailed;
+  }
 
   @override
   void dispose() {
+    expiry?.cancel();
     code.dispose();
     urls.dispose();
     super.dispose();
@@ -105,6 +188,8 @@ class _DialogState extends State<_Dialog> {
             Text(l.nostrChatNoCache),
           TextField(
             controller: code,
+            enabled: !saving,
+            onChanged: (_) => setState(() {}),
             autocorrect: false,
             enableSuggestions: false,
             decoration: InputDecoration(
@@ -148,6 +233,8 @@ class _DialogState extends State<_Dialog> {
           ),
           TextField(
             controller: urls,
+            enabled: !saving,
+            onChanged: (_) => setState(() {}),
             minLines: 2,
             maxLines: 4,
             autocorrect: false,
@@ -163,7 +250,46 @@ class _DialogState extends State<_Dialog> {
                 ? null
                 : (value) => setState(() => alongsideRelays = value == true),
           ),
-          if (notice != null) Text(notice!),
+          if (widget.session != null && current()) ...[
+            const Divider(),
+            Text(l.volTitle, style: Theme.of(context).textTheme.titleMedium),
+            OutlinedButton(
+              onPressed: saving ? null : () => runOffer(find),
+              child: Text(l.volFind),
+            ),
+            if (widget.session!.invite case final invite?) ...[
+              Text(l.volDisclosure),
+              SelectableText(invite.transport!),
+              OutlinedButton(
+                onPressed: saving
+                    ? null
+                    : () => widget.session!.invite == invite
+                          ? runOffer(share)
+                          : setState(() {
+                              notice = l.volUnreachable;
+                            }),
+                child: Text(l.volSend),
+              ),
+            ],
+            if (found case (:final offer, :final target)) ...[
+              SelectableText('${target.transport}\n${target.nodeId.hex}'),
+              Text(l.volCheck),
+              FilledButton(
+                onPressed: saving
+                    ? null
+                    : () => runOffer(
+                        (session, l) async => !offer.current
+                            ? l.volNone
+                            : await session.joinOffer(offer)
+                            ? l.volConnected
+                            : l.volPending,
+                      ),
+                child: Text(l.volJoin),
+              ),
+            ],
+            if (saving) const LinearProgressIndicator(),
+          ],
+          if (notice != null && found == null) Text(notice!),
         ],
       ),
       actions: [

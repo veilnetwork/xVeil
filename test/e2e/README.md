@@ -404,6 +404,24 @@ profile setting. Removing a route deletes its stored certificate snapshot.
 A first contact or renewal without a source of valid records, public relay
 policies and sustained high-volume delivery are outside this test.
 
+To test a private temporary relay invitation, start a volunteer and have
+one client connect using its direct invitation. In the saved Nostr chat
+settings, choose **Send my relay address to this contact**. On the other
+device choose **Find this contact’s relay**, check the IP and node ID, then
+connect separately. These actions follow the same network policy as chat.
+An active inbound session is required before sharing. Only an authenticated
+active session with the advertised relay ID and relay capability confirms
+the connection on the recipient. The node can retry until restart.
+
+The stand uses a loopback-only test node, a separate mailbox app ID and
+a separate directional Nostr label. Each lookup reads up to eight recent
+offers per relay without advancing chat history. Check that changing any
+signed field invalidates the offer, that refused consent prevents exchange
+and that lookup alone opens no session. The node signature expires within
+15 minutes. Early shutdown can leave a stale invitation until expiry.
+The encrypted outer event follows the 24-hour mail policy. This requires
+an existing shared route and does not provide public discovery.
+
 ### Запасная связь через Nostr
 
 С указанными выше библиотеками, совместимыми Dart-привязками, поддержкой
@@ -507,6 +525,24 @@ Veil может доставить сообщение. При прямой св�
 маршрута удаляет сохранённые для него сертификаты. Стенд не проверяет
 первый контакт и обновление без источника действующих сертификатов, совместимость
 с публичными реле и длительную работу под нагрузкой.
+
+Для проверки приглашения запустите временное реле и подключите к нему
+одного клиента по прямому приглашению. В сохранённых настройках Nostr
+чата нажмите **Передать адрес моего реле собеседнику**. На втором устройстве
+нажмите **Найти реле собеседника**, сверьте IP и ID, затем подтвердите
+подключение. Действуют те же ограничения сети, что и для чата. Для отправки
+нужно активное входящее соединение. Получатель подтверждает подключение
+по активной сессии с указанным ID и признаком реле. Узел может повторять
+подключение до перезапуска.
+
+Стенд использует локальный узел, отдельный ID приложения и отдельную
+метку направления Nostr. Поиск запрашивает до восьми свежих объявлений
+на каждом реле и не меняет позицию чтения чата. Проверьте отказ при
+изменении любого подписанного поля, запрете обмена и отсутствие
+автоподключения при поиске. Подпись узла действует до 15 минут. Если реле
+остановили раньше, приглашение может оставаться видимым до истечения срока.
+Для внешнего зашифрованного события действует срок почты в 24 часа.
+Нужен заранее настроенный общий канал. Публичного поиска нет.
 
 ### Temporary volunteer relay
 

@@ -4290,6 +4290,39 @@ class AppL10nEn extends AppL10n {
   String get volRegistered => 'Address added. Check the connection in chat.';
 
   @override
+  String get volFind => 'Find this contact’s relay';
+
+  @override
+  String get volSend => 'Send my relay address to this contact';
+
+  @override
+  String get volDisclosure =>
+      'This contact will see your IP and temporary node ID. The invitation expires when the lease ends (up to 15 minutes). Nostr relays may retain the encrypted copy longer.';
+
+  @override
+  String get volSent =>
+      'Nostr accepted the encrypted invitation. Ask your contact to search here.';
+
+  @override
+  String get volNone =>
+      'No valid invitation found. Check your Nostr settings or try again.';
+
+  @override
+  String get volCheck =>
+      'Check the IP and ID before connecting. The relay will see your IP. Your node may retry until restarted.';
+
+  @override
+  String get volUnreachable =>
+      'First share a direct invitation in Settings and wait for an incoming connection.';
+
+  @override
+  String get volConnected => 'Connected to the verified temporary relay.';
+
+  @override
+  String get volPending =>
+      'Connection unconfirmed. The node may retry until restarted.';
+
+  @override
   String get nostrChatHelp =>
       'While Veil is available, create a code and share it with your contact in a secure chat. Save the same code and at least one common relay on both devices. Valid contact certificates are required.';
 

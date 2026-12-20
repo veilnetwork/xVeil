@@ -7484,6 +7484,60 @@ abstract class AppL10n {
   /// **'Address added. Check the connection in chat.'**
   String get volRegistered;
 
+  /// No description provided for @volFind.
+  ///
+  /// In en, this message translates to:
+  /// **'Find this contact’s relay'**
+  String get volFind;
+
+  /// No description provided for @volSend.
+  ///
+  /// In en, this message translates to:
+  /// **'Send my relay address to this contact'**
+  String get volSend;
+
+  /// No description provided for @volDisclosure.
+  ///
+  /// In en, this message translates to:
+  /// **'This contact will see your IP and temporary node ID. The invitation expires when the lease ends (up to 15 minutes). Nostr relays may retain the encrypted copy longer.'**
+  String get volDisclosure;
+
+  /// No description provided for @volSent.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr accepted the encrypted invitation. Ask your contact to search here.'**
+  String get volSent;
+
+  /// No description provided for @volNone.
+  ///
+  /// In en, this message translates to:
+  /// **'No valid invitation found. Check your Nostr settings or try again.'**
+  String get volNone;
+
+  /// No description provided for @volCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the IP and ID before connecting. The relay will see your IP. Your node may retry until restarted.'**
+  String get volCheck;
+
+  /// No description provided for @volUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'First share a direct invitation in Settings and wait for an incoming connection.'**
+  String get volUnreachable;
+
+  /// No description provided for @volConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to the verified temporary relay.'**
+  String get volConnected;
+
+  /// No description provided for @volPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection unconfirmed. The node may retry until restarted.'**
+  String get volPending;
+
   /// No description provided for @nostrChatHelp.
   ///
   /// In en, this message translates to:

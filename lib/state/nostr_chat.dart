@@ -251,6 +251,7 @@ class NostrChats {
     }
   }
 
+  NostrChatRoute? volunteerRoute(NodeId peer) => _lookup(peer);
   NostrChatRoute? _lookup(NodeId peer) => _closed ? null : _routes[peer.hex];
 
   Future<bool> save(NodeId peer, NostrChatSettings? config) async {

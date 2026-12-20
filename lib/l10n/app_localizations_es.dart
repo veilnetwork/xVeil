@@ -4329,6 +4329,39 @@ class AppL10nEs extends AppL10n {
       'Dirección añadida. Comprueba la conexión en el chat.';
 
   @override
+  String get volFind => 'Buscar el relé del contacto';
+
+  @override
+  String get volSend => 'Enviar la dirección de mi relé al contacto';
+
+  @override
+  String get volDisclosure =>
+      'El contacto verá tu IP y el ID del nodo temporal. La invitación caduca al final de la sesión, en 15 minutos como máximo. Los relés Nostr pueden conservar la copia cifrada más tiempo.';
+
+  @override
+  String get volSent =>
+      'Nostr aceptó la invitación cifrada. Pide al contacto que busque el relé aquí.';
+
+  @override
+  String get volNone =>
+      'No se encontró una invitación válida. Revisa los ajustes de Nostr o vuelve a buscar.';
+
+  @override
+  String get volCheck =>
+      'Verifica la IP y el ID antes de conectar. El relé verá tu IP. Tu nodo puede reintentar hasta que se reinicie.';
+
+  @override
+  String get volUnreachable =>
+      'Primero comparte la invitación directa desde los ajustes del relé temporal y espera una conexión entrante.';
+
+  @override
+  String get volConnected => 'Conectado al relé temporal verificado.';
+
+  @override
+  String get volPending =>
+      'Conexión sin confirmar. El nodo puede reintentar hasta que se reinicie.';
+
+  @override
   String get nostrChatHelp =>
       'Mientras Veil esté disponible, crea un código y compártelo con tu contacto en un chat seguro. Guarda el mismo código y al menos un relé común en ambos dispositivos. Se necesitan certificados de contacto vigentes.';
 

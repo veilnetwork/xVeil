@@ -12,6 +12,7 @@ import '../native_libs.dart' show openEnvLib;
 import '../transport/bootstrap_invite.dart';
 import 'embedded_node.dart';
 import 'veil_library.dart';
+import 'volunteer_offer.dart';
 
 String _freshIdentity() => EmbeddedNode.mineVolunteerConfig(
   lib: verifiedVeilLibrary(lib: openEnvLib('VEIL_FFI_DYLIB')),
@@ -40,6 +41,27 @@ final class VolunteerRelay implements RelayLease {
   final Directory _dir;
   @override
   final BootstrapInvite invite;
+  VolunteerOffer? _offer;
+  Future<VolunteerOffer?> reachableOffer() async {
+    bool valid() => !stopping && _allowed() && _offer?.current == true;
+    if (!valid()) return null;
+    final client = await VeilClient.connect(_ipc);
+    try {
+      final peers = await client.peers();
+      if (valid() &&
+          peers.any(
+            (p) =>
+                p.state == VeilPeerState.active &&
+                p.direction == VeilPeerDirection.inbound,
+          )) {
+        return _offer;
+      }
+      return null;
+    } finally {
+      await client.close();
+    }
+  }
+
   Future<void>? _closing;
   @override
   bool get stopping => _closing != null;
@@ -206,6 +228,16 @@ max_outbound_bandwidth_kbps = 1024
           transport: transport,
         ),
       );
+      // Sign once while the ephemeral identity is in scope. Manual joins
+      // must remain available even if this optional capability is absent.
+      try {
+        relay._offer = VolunteerOffer.issue(
+          identity,
+          relay.invite,
+          remaining,
+          dl,
+        );
+      } catch (_) {}
       // Keep errors on the memoized stop future for the owner's teardown.
       relay._timer = Timer(remaining, () => relay.stop().ignore());
       relay._guard = Timer.periodic(const Duration(seconds: 1), (_) {

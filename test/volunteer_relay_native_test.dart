@@ -9,6 +9,7 @@ import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/state/volunteer_session.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/volunteer_relay.dart';
+import 'package:xveil/data/node/volunteer_offer.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/domain/chat.dart';
@@ -45,6 +46,56 @@ void main() {
       transport: 'tcp://[::1]:${int.parse(port)}',
     );
   }
+
+  test('signed offers require a usable address and a live session', () async {
+    final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(path!));
+    final identity = await File(
+      'test/native/fixtures/ratchet_state_identity_2.toml',
+    ).readAsString();
+    final key = EmbeddedNode.signMessage(
+      identity,
+      utf8.encode('fixture'),
+      lib: lib,
+    ).publicKey;
+    VolunteerOffer offer(String host) => VolunteerOffer.issue(
+      identity,
+      BootstrapInvite(
+        publicKey: key,
+        nonce: utf8.encode('test'),
+        transport: 'tcp://$host:4578',
+      ),
+      const Duration(seconds: 60),
+      lib,
+    );
+    final safe = offer('192.0.2.1');
+    expect(safe.validAt(safe.issued), isTrue);
+    expect(safe.validAt(safe.expires - 1), isTrue);
+    expect(safe.validAt(safe.expires), isFalse);
+    expect(VolunteerOffer.verify(' ${safe.wire}', lib: lib), isNull);
+    var joined = 0;
+    var checked = 0;
+    final session = VolunteerSession(
+      power: () async => true,
+      regular: () async => null,
+      boot: (_, _) => throw StateError('unexpected boot'),
+      delay: Duration.zero,
+      join: (target) async {
+        expect(target.toUri(), safe.uri);
+        joined++;
+      },
+      confirmed: (target) async {
+        expect(target.toUri(), safe.uri);
+        return ++checked == 2;
+      },
+    );
+    await expectLater(session.joinOffer(offer('127.0.0.1')), throwsStateError);
+    expect(joined, 0);
+    expect(await session.joinOffer(safe), isTrue);
+    expect(checked, 2);
+    session.dispose();
+    await expectLater(session.joinOffer(safe), throwsStateError);
+    expect(joined, 1);
+  }, skip: path == null);
 
   test('no relay without consent or with unsafe bounds', () async {
     Future<VolunteerRelay> attempt({
@@ -152,6 +203,7 @@ void main() {
       // The NAT stand assigns a separate outbound link to each client.
       // Yggdrasil mode bridges A only. Neither client gets a direct invite.
       final invite = relay.invite;
+      expect(await relay.reachableOffer(), isNull);
       final remote = viaBridge(invite);
       final second = viaBridge(invite, second: true);
       for (final (node, target) in [(a, remote), (b, second)]) {
@@ -166,6 +218,7 @@ void main() {
           ),
         );
       }
+      expect((await relay.reachableOffer())?.uri, invite.toUri());
       await left.service.reconcileOnConnect();
       await until(
         'message not delivered',

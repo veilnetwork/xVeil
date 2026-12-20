@@ -10,6 +10,7 @@ import '../data/veil_stack.dart';
 import '../data/node/embedded_node.dart' show BootstrapPeerCfg;
 import '../data/node/veil_library.dart';
 import '../data/node/volunteer_relay.dart';
+import '../data/node/volunteer_offer.dart';
 import '../data/transport/bootstrap_invite.dart';
 import '../data/transport/veil_flutter_transport.dart';
 import 'battery_power.dart';
@@ -42,6 +43,7 @@ class VolunteerSession extends ChangeNotifier {
     required this.regular,
     required this.boot,
     required this._join,
+    this.confirmed,
     required this.delay,
     Duration Function()? elapsed,
   }) : _now = elapsed ?? _clock();
@@ -56,6 +58,45 @@ class VolunteerSession extends ChangeNotifier {
   final Future<BootstrapPeerCfg?> Function() regular;
   bool _handover = false;
   final Future<void> Function(BootstrapInvite) _join;
+  final Future<bool> Function(BootstrapInvite)? confirmed;
+
+  bool canShare(VolunteerOffer offer) =>
+      !_disposed &&
+      _permitted(_epoch) &&
+      offer.current &&
+      invite?.toUri() == offer.uri;
+
+  Future<VolunteerOffer?> reachableOffer() async {
+    final relay = _lease;
+    if (relay is! VolunteerRelay || invite == null || !_permitted(_epoch)) {
+      return null;
+    }
+    final offer = await relay.reachableOffer();
+    return offer != null && canShare(offer) ? offer : null;
+  }
+
+  Future<bool> joinOffer(VolunteerOffer offer) async {
+    final target = parseVolunteer(offer.uri);
+    if (target == null || !offer.current) {
+      throw StateError('Expired or invalid offer');
+    }
+    await join(target);
+    final check = confirmed;
+    if (check == null) return false;
+    final elapsed = Stopwatch()..start();
+    while (!_disposed &&
+        offer.current &&
+        elapsed.elapsed < const Duration(seconds: 8)) {
+      if (await check(
+        target,
+      ).timeout(const Duration(seconds: 2), onTimeout: () => false)) {
+        return !_disposed && offer.current;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    return false;
+  }
+
   Future<void> join(BootstrapInvite peer) async {
     if (_disposed || parseVolunteer(peer.toUri()) == null) {
       throw StateError('Volunteer route unavailable');
@@ -286,6 +327,12 @@ VolunteerSession? _session(Ref ref, RealVeilStack stack) {
     power: hasVolunteerPower,
     regular: stack.onlineRegularRelay,
     join: stack.joinVolunteer,
+    confirmed: (target) async => (await stack.transport.peers()).any(
+      (peer) =>
+          peer.isActive &&
+          peer.relayCapable == true &&
+          peer.nodeId == target.nodeId,
+    ),
     delay: Duration(seconds: 1 + Random.secure().nextInt(5)),
     boot: (address, permitted) async {
       final reservation = await ServerSocket.bind(address, 0);
