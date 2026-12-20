@@ -7,11 +7,15 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/volunteer_relay.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/data/transport/bootstrap_invite.dart';
+import 'package:xveil/data/transport/nostr_mail.dart';
+import 'package:xveil/state/nostr_chat.dart';
+import 'support/android_nostr.dart';
 import 'support/isolated_chat.dart';
 
 Future<void> until(String reason, Future<bool> Function() ready) async {
   final watch = Stopwatch()..start();
-  while (watch.elapsed < const Duration(seconds: 65)) {
+  while (watch.elapsed < const Duration(seconds: 125)) {
     if (await ready()) return;
     await Future<void>.delayed(const Duration(milliseconds: 350));
   }
@@ -23,8 +27,11 @@ void main() {
   final package = env['XV_ANDROID_QA'];
   final lan = env['XV_MAC_LAN'];
   final path = env['VEIL_FFI_DYLIB'];
+  final nostr = env['XV_ANDROID_NOSTR'] == '1';
   test(
-    'Android restarts offline then exchanges queued chat via one Mac volunteer',
+    nostr
+        ? 'Android and Mac restart and exchange queued chat via Nostr alone'
+        : 'Android restarts offline then exchanges queued chat via one Mac volunteer',
     () async {
       expect(
         package!,
@@ -78,6 +85,133 @@ void main() {
       final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
       final mac = await stand.start(1);
       final command = {'peer': mac.invite.nodeId.hex};
+      if (nostr) {
+        final relay = await AndroidNostrStand.start(address);
+        final port = await relay.prepareDirect(mac.port);
+        final invite = BootstrapInvite(
+          publicKey: mac.invite.publicKey,
+          nonce: mac.invite.nonce,
+          algo: mac.invite.algo,
+          transport: 'tcp://${address.address}:$port',
+        );
+        final setup = {
+          ...command,
+          'wss': relay.url.toString(),
+          'pem': relay.pem,
+        };
+        await start({...setup, 'direct': invite.toUri(), 'interrupt': '1'});
+        final prepared = await status('prepared');
+        final phone = NodeId.fromHex(prepared['id'] as String);
+        final chat = await stand.chatWithId(mac.client, mac.path, phone);
+        final events = NostrMailEvents.load(library: lib)!;
+        final contacts = NostrChats(
+          mac.invite.nodeId,
+          chat.store,
+          mac.client,
+          chat.service,
+          events,
+          mac.handle,
+        );
+        addTearDown(contacts.close);
+        expect(
+          await contacts.save(phone, (
+            code: prepared['code'] as String,
+            urls: relay.localUrl.toString(),
+            alongsideRelays: false,
+          )),
+          isTrue,
+        );
+        expect(contacts.hasCheckpoint(phone), isTrue);
+        debugPrint('Both checkpoints prepared. Closing the direct path.');
+        await relay.cut();
+        final queued = await status('open');
+        final id = queued['message'] as String;
+        await until('no rejected Nostr deposit', () async => relay.refused > 0);
+        expect(await chat.store.loadMessages(phone.hex), isEmpty);
+        await stop();
+        contacts.close();
+        await chat.close();
+        await mac.stop();
+
+        final fresh = await stand.start(1);
+        expect(fresh.invite.nodeId, mac.invite.nodeId);
+        final resumed = await stand.chatWithId(
+          fresh.client,
+          mac.path,
+          phone,
+          reopen: true,
+        );
+        final routes = NostrChats(
+          fresh.invite.nodeId,
+          resumed.store,
+          fresh.client,
+          resumed.service,
+          events,
+          fresh.handle,
+        );
+        addTearDown(routes.close);
+        expect(await routes.ready, isTrue);
+        expect(routes.hasCheckpoint(phone), isTrue);
+        expect((await fresh.client.peers()).where((p) => p.isActive), isEmpty);
+        expect(relay.accepted, isEmpty);
+        relay.online = true;
+        await start({...setup, 'message': id});
+        debugPrint(
+          'Both nodes restarted without peers. Waiting for Nostr delivery.',
+        );
+        await until('queued message missing on Mac', () async {
+          final data = await shell(
+            'run-as $package cat files/result',
+            optional: true,
+          );
+          if (data.startsWith('{') && jsonDecode(data)['phase'] == 'failed') {
+            fail(data);
+          }
+          return (await resumed.store.loadMessageById(phone.hex, id))?.body ==
+              'Android offline';
+        });
+        await resumed.service.sendText(phone, 'Mac reply');
+        final reply = (await resumed.store.loadMessages(
+          phone.hex,
+        )).singleWhere((m) => m.body == 'Mac reply');
+        final received = await status('received');
+        expect(received['reply'], reply.id);
+        expect(received['before'], 'absent');
+        expect(received['after'], 'nostr');
+        await until(
+          'Nostr receipt missing',
+          () async =>
+              (await resumed.store.loadMessageById(
+                phone.hex,
+                reply.id,
+              ))?.status ==
+              MessageStatus.delivered,
+        );
+        expect((await fresh.client.peers()).where((p) => p.isActive), isEmpty);
+        relay.checkTraffic();
+        routes.close();
+        await shell('run-as $package touch files/finish');
+        final last = await status('passed');
+        expect(last['id'], phone.hex);
+        expect(last['message'], id);
+        expect(last['reply'], reply.id);
+        await resumed.close();
+        final history = await stand.chatWithId(
+          fresh.client,
+          mac.path,
+          phone,
+          reopen: true,
+        );
+        expect(
+          (await history.store.loadMessages(phone.hex)).map((m) => m.id),
+          unorderedEquals([id, reply.id]),
+        );
+        await history.close();
+        debugPrint(
+          'Nostr only: both receipts and two unique IDs in each reopened store.',
+        );
+        return;
+      }
       final interrupt = env['XV_ANDROID_INTERRUPT'] == '1';
       await start({...command, if (interrupt) 'interrupt': '1'});
       final first = await status(interrupt ? 'open' : 'queued');

@@ -12,6 +12,9 @@ import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
+import 'package:xveil/data/transport/nostr_mail.dart';
+import 'package:xveil/state/nostr_chat.dart';
+import 'stand_tls.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
@@ -58,7 +61,14 @@ Future<void> main() async {
     await report({'phase': 'starting'});
     final input = jsonDecode(await File('$dir/command').readAsString()) as Map;
     final peer = NodeId.fromHex(input['peer'] as String);
-    final resume = input['relay'] != null;
+    final nostr = input['wss'] != null;
+    final resume = input['message'] != null;
+    if (nostr) {
+      HttpOverrides.global = StandTrust(
+        input['pem'] as String,
+        Uri.parse(input['wss'] as String),
+      );
+    }
     final lib = verifiedVeilLibrary();
     final work = await Directory(dir).createTemp('ipc');
     final plan = localEndpointPlanFor('android', runtimeDir: work.path);
@@ -79,6 +89,7 @@ Future<void> main() async {
     VeilFlutterTransport? transport;
     FfiRatchetStateHandle? handle;
     MessagingService? service;
+    NostrChats? routes;
     final result = <String, Object>{'externalPower': await hasVolunteerPower()};
     try {
       await node.applyConfigAsync(settings);
@@ -132,6 +143,47 @@ Future<void> main() async {
       require(before.relay == RelayLink.absent, 'unexpected relay');
       result['internet'] = before.internet.name;
       result['before'] = before.relay.name;
+      Future<void> waitFor(String reason, Future<bool> Function() ready) async {
+        final elapsed = Stopwatch()..start();
+        while (elapsed.elapsed < const Duration(seconds: 120)) {
+          if (await ready()) return;
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
+        throw StateError(reason);
+      }
+
+      Future<bool> isolated() async =>
+          !(await client.peers()).any((p) => p.isActive);
+      if (nostr && !resume) {
+        await client.joinP2PEndpoint(input['direct'] as String);
+        await waitFor(
+          'direct preparation',
+          () => client.mailboxPeerAdmitted(peer),
+        );
+        final config = NostrChats(
+          self.nodeId,
+          store,
+          client,
+          chat,
+          NostrMailEvents.load(library: lib)!,
+          handle,
+        );
+        routes = config;
+        final code = NostrChatCode.create(self.nodeId, peer);
+        require(
+          await config.save(peer, (
+            code: code,
+            urls: input['wss'] as String,
+            alongsideRelays: false,
+          )),
+          'route save',
+        );
+        require(config.hasCheckpoint(peer), 'phone checkpoint');
+        await report({...result, 'phase': 'prepared', 'code': code});
+        await waitFor('cut direct path', isolated);
+        // Keep the configured route alive. The stand refuses writes until
+        // after the process has been stopped and the Mac has restarted.
+      }
       if (!resume) await chat.sendText(peer, 'Android offline');
       final pending = (await store.loadMessages(peer.hex)).single;
       require(
@@ -149,32 +201,42 @@ Future<void> main() async {
       }
       if (resume) {
         require(pending.id == input['message'], 'message changed');
-        final relay = parseVolunteer(input['relay'] as String)!;
-        await client.joinInvite(relay.toUri());
-        Future<void> waitFor(
-          String reason,
-          Future<bool> Function() ready,
-        ) async {
-          final elapsed = Stopwatch()..start();
-          while (elapsed.elapsed < const Duration(seconds: 60)) {
-            if (await ready()) return;
-            await Future<void>.delayed(const Duration(milliseconds: 250));
-          }
-          throw StateError(reason);
+        final Future<bool> Function() validRoute;
+        if (nostr) {
+          final config = NostrChats(
+            self.nodeId,
+            store,
+            client,
+            chat,
+            NostrMailEvents.load(library: lib)!,
+            handle,
+          );
+          routes = config;
+          require(
+            await config.ready && config.hasCheckpoint(peer),
+            'restore phone checkpoint',
+          );
+          require(
+            config.settings(peer)?.urls == input['wss'],
+            'restore WSS route',
+          );
+          validRoute = isolated;
+          result['after'] = 'nostr';
+        } else {
+          final relay = parseVolunteer(input['relay'] as String)!;
+          await client.joinInvite(relay.toUri());
+          validRoute = () async {
+            final peers = (await client.peers()).where((p) => p.isActive);
+            return peers.length == 1 &&
+                peers.single.nodeId == relay.nodeId &&
+                peers.single.relayCapable == true;
+          };
+          await waitFor('relay unavailable', validRoute);
+          final after = await observe();
+          require(after.relay == RelayLink.connected, 'relay state missing');
+          result['after'] = after.relay.name;
+          await chat.reconcileOnConnect();
         }
-
-        Future<bool> onlyRelay() async {
-          final peers = (await client.peers()).where((p) => p.isActive);
-          return peers.length == 1 &&
-              peers.single.nodeId == relay.nodeId &&
-              peers.single.relayCapable == true;
-        }
-
-        await waitFor('relay unavailable', onlyRelay);
-        final after = await observe();
-        require(after.relay == RelayLink.connected, 'relay state missing');
-        result['after'] = after.relay.name;
-        await chat.reconcileOnConnect();
         await waitFor('receipt or reply missing', () async {
           final rows = await store.loadMessages(peer.hex);
           return rows.length == 2 &&
@@ -184,8 +246,8 @@ Future<void> main() async {
               ) &&
               rows.any((m) => m.body == 'Mac reply');
         });
-        await chat.reconcileOnConnect();
-        require(await onlyRelay(), 'route changed');
+        if (!nostr) await chat.reconcileOnConnect();
+        require(await validRoute(), 'route changed');
         final rows = await store.loadMessages(peer.hex);
         result['reply'] = rows.singleWhere((m) => m.body == 'Mac reply').id;
         await report({...result, 'phase': 'received'});
@@ -195,6 +257,7 @@ Future<void> main() async {
         );
       }
     } finally {
+      routes?.close();
       await service?.dispose();
       await store.close();
       handle?.close();

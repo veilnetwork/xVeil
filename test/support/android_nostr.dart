@@ -1,0 +1,177 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter_test/flutter_test.dart';
+import '../../tool/stand_tls.dart';
+
+/// Test-only TLS front end for a disposable nostr-rs-relay on loopback.
+class AndroidNostrStand {
+  AndroidNostrStand._(
+    this.url,
+    this.localUrl,
+    this.pem,
+    this._phone,
+    this._port,
+  );
+  final Uri url;
+  final Uri localUrl;
+  final String pem;
+  final String _phone;
+  final int _port;
+  bool online = false;
+  int refused = 0;
+  final accepted = <String, Set<String>>{};
+
+  static Future<AndroidNostrStand> start(InternetAddress address) async {
+    final env = Platform.environment;
+    final dir = await Directory.systemTemp.createTemp('xv-android-wss-');
+    addTearDown(() => dir.delete(recursive: true));
+    final key = '${dir.path}/stand.key';
+    final cert = '${dir.path}/stand.pem';
+    final made = await Process.run('openssl', [
+      'req',
+      '-x509',
+      '-newkey',
+      'rsa:2048',
+      '-nodes',
+      '-days',
+      '1',
+      '-subj',
+      '/CN=localhost',
+      '-addext',
+      'subjectAltName=IP:${address.address},IP:127.0.0.1',
+      '-keyout',
+      key,
+      '-out',
+      cert,
+    ]);
+    expect(made.exitCode, 0, reason: made.stderr.toString());
+    final context = SecurityContext()
+      ..useCertificateChain(cert)
+      ..usePrivateKey(key);
+    final server = await HttpServer.bindSecure(address, 0, context);
+    addTearDown(() => server.close(force: true));
+    final local = await HttpServer.bindSecure(
+      InternetAddress.loopbackIPv4,
+      0,
+      context,
+    );
+    addTearDown(() => local.close(force: true));
+    final stand = AndroidNostrStand._(
+      Uri.parse('wss://${address.address}:${server.port}'),
+      Uri.parse('wss://127.0.0.1:${local.port}'),
+      await File(cert).readAsString(),
+      env['XV_ANDROID_IP']!,
+      int.parse(env['XV_ANDROID_NOSTR_PORT']!),
+    );
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = StandTrust(stand.pem, stand.localUrl);
+    addTearDown(() => HttpOverrides.global = previous);
+    server.listen(stand._serve);
+    local.listen(stand._serve);
+    // Fail before launching the phone if the Mac cannot reach its own
+    // pinned loopback endpoint (e.g. a proxy or firewall intercepts WSS).
+    final probe = await WebSocket.connect(
+      stand.localUrl.toString(),
+      customClient: HttpClient(),
+    ).timeout(const Duration(seconds: 8));
+    try {
+      probe.add(
+        jsonEncode([
+          'REQ',
+          'probe',
+          {'limit': 1},
+        ]),
+      );
+      expect(
+        jsonDecode(
+          await probe.first.timeout(const Duration(seconds: 8)) as String,
+        ),
+        ['EOSE', 'probe'],
+      );
+    } finally {
+      await probe.close();
+    }
+    return stand;
+  }
+
+  Future<void> _serve(HttpRequest request) async {
+    final source = request.connectionInfo?.remoteAddress.address;
+    if ((source != _phone && source != localUrl.host) ||
+        !WebSocketTransformer.isUpgradeRequest(request)) {
+      request.response.statusCode = HttpStatus.forbidden;
+      await request.response.close();
+      return;
+    }
+    final socket = await WebSocketTransformer.upgrade(request);
+    WebSocket? relay;
+    try {
+      final frame =
+          await socket.first.timeout(const Duration(seconds: 8)) as String;
+      final msg = jsonDecode(frame) as List;
+      if (!online) {
+        if (msg.first == 'EVENT') {
+          refused++;
+          socket.add(jsonEncode(['OK', msg[1]['id'], false, 'error: offline']));
+        } else {
+          socket.add(jsonEncode(['EOSE', msg[1]]));
+        }
+        return;
+      }
+      relay = await WebSocket.connect('ws://127.0.0.1:$_port/');
+      relay.add(frame);
+      await for (final reply in relay.timeout(const Duration(seconds: 8))) {
+        final packet = jsonDecode(reply as String) as List;
+        if (packet.first == 'OK' && packet[2] == true) {
+          expect(packet[1], msg[1]['id']);
+          accepted.putIfAbsent(source!, () => {}).add(packet[1] as String);
+        }
+        socket.add(reply);
+        if (packet.first != 'EVENT') break;
+      }
+    } finally {
+      await relay?.close();
+      await socket.close();
+    }
+  }
+
+  void checkTraffic() {
+    for (final ip in [_phone, localUrl.host]) {
+      expect(accepted[ip]?.length ?? 0, greaterThanOrEqualTo(2));
+    }
+  }
+
+  Future<int> prepareDirect(int port) async {
+    final proxy = await ServerSocket.bind(url.host, 0);
+    final sockets = <Socket>[];
+    Future<void> close() async {
+      await proxy.close();
+      for (final socket in sockets) {
+        socket.destroy();
+      }
+    }
+
+    addTearDown(close);
+    cut = close;
+    proxy.listen((source) async {
+      if (source.remoteAddress.address != _phone) {
+        source.destroy();
+        return;
+      }
+      final target = await Socket.connect(InternetAddress.loopbackIPv6, port);
+      sockets.addAll([source, target]);
+      source.listen(
+        target.add,
+        onError: (Object _) => target.destroy(),
+        onDone: target.destroy,
+      );
+      target.listen(
+        source.add,
+        onError: (Object _) => source.destroy(),
+        onDone: source.destroy,
+      );
+    });
+    return proxy.port;
+  }
+
+  late final Future<void> Function() cut;
+}

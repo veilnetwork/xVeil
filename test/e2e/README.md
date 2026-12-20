@@ -847,6 +847,39 @@ launch and fresh identity generation in a debug build. It is not a delivery
 latency measurement. The normal onboarding UI, battery transitions and
 cellular data need separate testing.
 
+#### Android and Mac via Nostr only
+
+Use the Android prerequisites above plus Docker and OpenSSL. Run from
+the repository root on a trusted LAN.
+
+```sh
+XV_ANDROID_NOSTR=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+The stand starts one disposable nostr-rs-relay on loopback. The phone
+connects via WSS over Wi-Fi and the Mac uses a second WSS listener on
+127.0.0.1. Both listeners forward to that same relay and accept only the
+phone and loopback addresses. The test clients connect directly and pin
+the temporary certificate to their respective host and port. The stand
+passes the test contact code and setup parameters over ADB. Only the initial exchange of peer certificates uses direct
+Veil connectivity. The test removes that path before queuing the text.
+The TLS endpoint rejects the initial deposit. Android is force-stopped
+with its encrypted store open and the Mac node restarts. Both clients
+must restore their contact data offline and exchange a message, reply
+and both receipts over WSS using normal Nostr polling. Both reopened
+histories must contain the same two IDs exactly once. No public mailbox
+or Veil relay participates.
+
+On 2026-12-20 the BV6600Pro and Mac passed this test in 1 min 39 s
+with xVeil e56335240 plus the stand changes, Veil 8ab94038 and
+hidden-volume 580232b. The first attempt with both clients using the
+Wi-Fi IP timed out on the Mac. The successful run used the separate
+loopback listener for the Mac. This covers cached certificates, Wi-Fi
+and foreground operation. Certificate rotation and cellular service
+remain untested on the phone.
+
+#### Manual volunteer setup
+
 In native builds with both volunteer symbols, open the peer details in
 privacy settings under a non-anonymous profile. Expand **Temporary relay**,
 choose an address both peers can reach and start on external power.
@@ -1113,6 +1146,40 @@ Mac проверяет, что одного собственного соеди�
 личности в отладочной сборке. Время доставки отдельно не измерялось.
 Штатный интерфейс регистрации, смена режима питания и мобильная сеть
 требуют отдельного испытания.
+
+#### Android и Mac только через Nostr
+
+В дополнение к условиям выше нужны Docker и OpenSSL. Запускайте из корня
+репозитория в доверенной локальной сети.
+
+```sh
+XV_ANDROID_NOSTR=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+Стенд запускает одно временное реле nostr-rs-relay. Телефон подключается
+через WSS по Wi-Fi, Mac использует второй вход WSS на 127.0.0.1.
+Оба входа ведут к одному реле и принимают подключения только с адреса
+телефона и локального интерфейса. Каждый тестовый клиент подключается
+напрямую с проверкой временного сертификата для своего адреса и порта.
+Через ADB передаются код контакта и параметры
+стенда. Прямое соединение Veil нужно для подготовки сертификатов.
+Стенд закрывает его до постановки сообщения в очередь. Сервер TLS отклоняет
+первую публикацию. Стенд принудительно останавливает тестовое приложение
+Android с открытым хранилищем и перезапускает узел Mac. Оба клиента должны
+восстановить данные контакта без сети Veil и передать сообщение, ответ
+и оба подтверждения через WSS при штатном опросе Nostr. После повторного
+открытия в обеих историях должны быть два одинаковых ID без дублей.
+Публичные почтовые ящики и реле Veil в проверке не участвуют.
+
+20.12.2026 проверка на BV6600Pro и Mac прошла за 1 мин 39 с.
+Использовались xVeil e56335240 с изменениями стенда, Veil 8ab94038
+и hidden-volume 580232b. При общем адресе Wi-Fi запрос Mac завершился
+по тайм-ауту. Успешный прогон использовал отдельный вход для Mac на
+локальном интерфейсе. Проверены сохранённые сертификаты и работа
+по Wi-Fi при открытом приложении. Смена сертификатов и сотовая сеть
+на телефоне пока не проверены.
+
+#### Ручная настройка временного реле
 
 В нативной сборке с обеими функциями добровольного реле откройте
 сведения об узлах в настройках приватности обычного профиля. Разверните

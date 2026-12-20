@@ -95,7 +95,8 @@ def build(work, veil, package):
     archive(HV, h, "experimental/flutter_plugin/hidden_volume")
     for path in ["android/gradlew", "android/gradle/wrapper/gradle-wrapper.jar"]:
         shutil.copy2(ROOT / path, work / path)
-    shutil.copyfile(ROOT / "tool/android_chat.dart", work / "lib/android_chat.dart")
+    for source in ("android_chat.dart", "stand_tls.dart"):
+        shutil.copyfile(ROOT / "tool" / source, work / "lib" / source)
     shutil.copyfile(
         ROOT / "test/native/fixtures/ratchet_state_identity_0.toml",
         work / "assets/phone.toml",
@@ -200,6 +201,27 @@ def host_packages(veil):
         yield handle.name
 
 
+@contextlib.contextmanager
+def local_relay():
+    if os.environ.get("XV_ANDROID_NOSTR") != "1":
+        yield
+        return
+    image = "scsibug/nostr-rs-relay@sha256:48d54c2d2781577cf3ed2951112f0953dc2c5e7c9d2ea20c64e8c0fa37d16e4d"
+    container = output(
+        "docker", "run", "--platform", "linux/amd64", "--detach", "--rm",
+        "--read-only", "--tmpfs", "/usr/src/app/db:rw,uid=1000,gid=1000,size=64m",
+        "-p", "127.0.0.1::8080", image,
+    )
+    try:
+        endpoint = output("docker", "port", container, "8080/tcp")
+        if not endpoint.startswith("127.0.0.1:"):
+            raise RuntimeError("Unexpected Nostr relay endpoint")
+        os.environ["XV_ANDROID_NOSTR_PORT"] = str(int(endpoint.split(":")[1]))
+        yield
+    finally:
+        subprocess.run(["docker", "rm", "-f", container], check=True)
+
+
 def run():
     if len(sys.argv) < 3:
         raise SystemExit(
@@ -221,6 +243,10 @@ def run():
     route = output("adb", "shell", "ip", "-4", "route", "get", str(host))
     if "dev wlan" not in route or " via " in route:
         raise SystemExit("Connect Android and the Mac to the same Wi-Fi LAN")
+    if os.environ.get("XV_ANDROID_NOSTR") == "1":
+        os.environ["XV_ANDROID_IP"] = str(
+            ipaddress.IPv4Address(route.split(" src ", 1)[1].split()[0])
+        )
     for key in ["HIDDEN_VOLUME_FFI_DYLIB", "VEIL_FFI_DYLIB"]:
         if not Path(os.environ[key]).is_file():
             raise SystemExit(f"Set {key}")
@@ -230,7 +256,7 @@ def run():
         apk = build(Path(tmp), veil, package)
         subprocess.run(["adb", "install", "-R", "--no-incremental", apk], check=True)
         try:
-            with host_packages(veil) as selected:
+            with host_packages(veil) as selected, local_relay():
                 subprocess.run(
                     [
                         "flutter",
