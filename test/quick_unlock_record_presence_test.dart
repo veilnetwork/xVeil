@@ -57,6 +57,27 @@ void main() {
     debugDefaultTargetPlatformOverride = null;
   });
 
+  for (final biometric in [false, true]) {
+    test('macOS removes only the local entry, biometric $biometric', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      final account = biometric ? key : key.split('.bio.').first;
+      messenger.setMockMethodCallHandler(native, (call) async {
+        calls.add(call);
+        return removal;
+      });
+      const store = QuickUnlockSecretStore();
+      await store.delete(account, biometric: biometric);
+      expect(calls.single.method, 'remove');
+      expect(calls.single.arguments, {'key': account, 'biometric': biometric});
+      removal = false;
+      await expectLater(
+        store.delete(account, biometric: biometric),
+        throwsStateError,
+      );
+      expect(cipherOperations, 0);
+    });
+  }
+
   for (final exists in [false, true]) {
     test(
       'raw record presence $exists needs no cipher initialization',

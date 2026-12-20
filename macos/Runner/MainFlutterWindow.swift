@@ -1,4 +1,5 @@
 import Cocoa
+import Security
 import Darwin
 import IOKit.ps
 import FlutterMacOS
@@ -14,6 +15,23 @@ func prepareNodeFileLimit() {
   guard limit.rlim_cur < target else { return }
   limit.rlim_cur = target
   _ = setrlimit(RLIMIT_NOFILE, &limit)
+}
+
+// Quick unlock stores only local classic Keychain items. Never search
+// synchronized records or accept an arbitrary service from the caller.
+func removeLocalQuickUnlock(_ key: String, biometric: Bool) -> OSStatus {
+  let slot = biometric ? #"[.]bio[.][A-Za-z0-9+/=_-]{1,64}"# : ""
+  let pattern = #"^xveil[.]quick[.]v1[.][a-f0-9]{64}"# + slot + #"\z"#
+  guard key.utf8.count <= 160,
+        key.range(of: pattern, options: .regularExpression) != nil
+  else { return errSecParam }
+  let query: [CFString: Any] = [
+    kSecClass: kSecClassGenericPassword,
+    kSecAttrService: biometric ? "xveil.quick.bio.v1" : "xveil.quick.pattern.v1",
+    kSecAttrAccount: key,
+    kSecAttrSynchronizable: false
+  ]
+  return SecItemDelete(query as CFDictionary)
 }
 
 class MainFlutterWindow: NSWindow {
@@ -57,6 +75,27 @@ class MainFlutterWindow: NSWindow {
         result(source as String == kIOPSACPowerValue)
       } else {
         result(source as String == kIOPSBatteryPowerValue)
+      }
+    }
+
+    let quickUnlock = FlutterMethodChannel(
+      name: "xveil/quick_unlock",
+      binaryMessenger: flutterViewController.engine.binaryMessenger)
+    quickUnlock.setMethodCallHandler { call, result in
+      guard call.method == "remove",
+            let args = call.arguments as? [String: Any],
+            let key = args["key"] as? String,
+            let biometric = args["biometric"] as? Bool
+      else { result(FlutterMethodNotImplemented); return }
+      DispatchQueue.global(qos: .userInitiated).async {
+        let status = removeLocalQuickUnlock(key, biometric: biometric)
+        DispatchQueue.main.async {
+          if status == errSecSuccess || status == errSecItemNotFound {
+            result(true)
+          } else {
+            result(FlutterError(code: "local_keychain_delete", message: nil, details: Int(status)))
+          }
+        }
       }
     }
 

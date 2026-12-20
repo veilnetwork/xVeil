@@ -250,7 +250,11 @@ class QuickUnlockSecretStore {
   }
 
   Future<void> delete(String key, {bool biometric = false}) async {
-    if (defaultTargetPlatform == TargetPlatform.android) {
+    // Only the local classic Keychain is used on macOS. The generic
+    // plugin also tries a synchronizable delete, which requires a separate
+    // entitlement even when the local item was already absent.
+    if (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.macOS) {
       final removed = await const MethodChannel(
         'xveil/quick_unlock',
       ).invokeMethod<bool>('remove', {'key': key, 'biometric': biometric});
