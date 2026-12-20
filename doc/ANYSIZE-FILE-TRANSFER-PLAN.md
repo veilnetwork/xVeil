@@ -1,5 +1,17 @@
 # Any-size file transfer + separate encrypted blob store — implementation plan
 
+[Русский](ANYSIZE-FILE-TRANSFER-PLAN-RU.md)
+
+**Implementation check · 2026-12-20**
+
+This is an abandoned plan. The [wire definition](../lib/data/transport/wire_envelope.dart)
+reserves `fileStream` and uses `contentManifest` for receiver-driven pulls.
+See the [content design](CONTENT-LAYER-DESIGN.md), [pull logic](../lib/state/messaging_content_pull.dart)
+and [piece store](../lib/data/storage/on_disk_blob_store.dart) for the current design.
+Do not use the historical limits or platform pins as build instructions.
+
+---
+
 Status: SUPERSEDED after the on-device NAT probe. This file preserves the
 discarded push-stream exploration; the shipped design is
 `doc/CONTENT-LAYER-DESIGN.md` plus the current content-manifest/pull-stream code.

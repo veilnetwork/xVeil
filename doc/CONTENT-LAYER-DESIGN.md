@@ -1,5 +1,20 @@
 # Decentralized content layer — design
 
+[Русский](CONTENT-LAYER-DESIGN-RU.md)
+
+**Implementation check · 2026-12-20**
+
+The roadmap labels below record the original milestones.
+[Content pull](../lib/state/messaging_content_pull.dart) implements source
+selection, verified range and swarm reads, resume and fallback.
+[Manifests](../lib/domain/content_manifest.dart) support adaptive piece sizes.
+[Disk storage](../lib/data/storage/on_disk_blob_store.dart) seals each piece
+separately. [Endpoint credit](../lib/data/transport/content_stream_credit.dart)
+uses a 256 KiB ordinary window and 64 KiB acknowledgements, with a 2 MiB cap
+for flow-controlled streams. See the [earlier direct-stream plan](ANYSIZE-FILE-TRANSFER-PLAN.md).
+
+---
+
 Started 2026-06-27. User vision: transfer files of ANY size + SHARE some files
 publicly (a PeerTube analog), decentralized, BitTorrent-style. Replaces the
 abandoned direct app-stream push approach (proven NOT to traverse NAT
