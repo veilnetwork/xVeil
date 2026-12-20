@@ -3,7 +3,14 @@ part of 'managed_directory_catalog.dart';
 /// A single explicit application's request, retained before its first await.
 /// This random ID is an operation selector, never a grant to erase or reopen.
 final class ManagedProfileErasureRequest {
-  ManagedProfileErasureRequest() : _operation = _RootErasePlan._newOperation();
+  ManagedProfileErasureRequest()
+    : _operation = _RootErasePlan._newOperation(),
+      _requiredReview = null;
+  ManagedProfileErasureRequest._review(this._operation, this._requiredReview);
+  final String? _requiredReview;
+
+  ManagedProfileErasureRequest forReview(ManagedErasureContentsReview review) =>
+      ManagedProfileErasureRequest._review(_operation, review.fingerprint);
   final String _operation;
 }
 
@@ -223,6 +230,9 @@ final class ManagedRootErasure {
     try {
       void requireHeld() => owner.requireHeld(exclusive: true);
       requireHeld();
+      if (applicationRequest?._requiredReview != null) {
+        throw const ManagedFsFailure(ManagedFsFailureKind.changed);
+      }
       _ErasureCompletion.requireRootAbsent(owner);
       final plan = _RootErasePlan(
         owner._profileWitness.identity,
@@ -919,39 +929,7 @@ final class _RootErasePlan {
     }
 
     await visit(owner.directory, ['identities']);
-    if (unknown.isNotEmpty) {
-      unknown.sort((a, b) => a.path.compareTo(b.path));
-      final reviewEntries = <String, _RootEraseEntry>{};
-      for (final item in unknown) {
-        for (var length = 1; length <= item.parts.length; length++) {
-          final path = item.parts.take(length).join('/');
-          reviewEntries[path] = entries[path]!;
-        }
-      }
-      final fingerprint = sha256
-          .convert(
-            utf8.encode(
-              jsonEncode([
-                'whole-profile-extra-entries-v1',
-                applicationRequest?._operation,
-                owner._rootWitness.identity,
-                owner._rootWitness.accessPolicy,
-                for (final entry in reviewEntries.values) entry.encode(),
-              ]),
-            ),
-          )
-          .toString();
-      if (!hasStorageAclApproval(fingerprint)) {
-        throw ManagedFsFailure(
-          ManagedFsFailureKind.unsafe,
-          erasureReview: ManagedErasureContentsReview(
-            fingerprint,
-            unknown.map((entry) => entry.path),
-          ),
-        );
-      }
-    }
-    return _RootErasePlan(
+    final plan = _RootErasePlan(
       owner._profileWitness.identity,
       owner._coordinator._directoryWitness.identity,
       catalog,
@@ -963,9 +941,30 @@ final class _RootErasePlan {
           ? null
           : await _AuxiliaryErasurePlan.capture(owner._coordinator, auxiliary),
     );
+    // A reviewed retry may publish only the inventory behind that prompt,
+    // including the legacy container and model files. Never convert a
+    // vanished extra entry into permission for a fresh, unreviewed wipe.
+    final required = applicationRequest?._requiredReview;
+    if (unknown.isNotEmpty || required != null) {
+      final fingerprint = sha256.convert(plan.encode(forReview: true)).toString();
+      if (required != null && (unknown.isEmpty || fingerprint != required)) {
+        throw const ManagedFsFailure(ManagedFsFailureKind.changed);
+      }
+      if (!hasStorageAclApproval(fingerprint)) {
+        unknown.sort((a, b) => a.path.compareTo(b.path));
+        throw ManagedFsFailure(
+          ManagedFsFailureKind.unsafe,
+          erasureReview: ManagedErasureContentsReview(
+            fingerprint,
+            unknown.map((entry) => entry.path),
+          ),
+        );
+      }
+    }
+    return plan;
   }
 
-  Uint8List encode() {
+  Uint8List encode({bool forReview = false}) {
     final result = Uint8List.fromList(
       utf8.encode(
         jsonEncode({
@@ -973,7 +972,8 @@ final class _RootErasePlan {
               ? 6
               : 7,
           'applicationProfile': applicationProfile,
-          'operation': operation,
+          // Inventory-only calls have no retained request across attempts.
+          'operation': forReview && !applicationProfile ? null : operation,
           'profile': profile,
           'coordinator': coordinator,
           'catalog': catalog.encode(),

@@ -993,6 +993,12 @@ abstract class AppL10n {
   /// **'Everything else was destroyed. Try again — if it keeps failing, something else on this computer is holding on to it, such as a backup tool or a read-only disk.'**
   String get lockWipeLeftRest;
 
+  /// No description provided for @lockWipeMissingPlan.
+  ///
+  /// In en, this message translates to:
+  /// **'xVeil could not find the deletion plan and cannot resume this attempt. Some data may remain on this device. Quit xVeil completely and reopen it. If the profile is available, check it and confirm deletion again.'**
+  String get lockWipeMissingPlan;
+
   /// No description provided for @lockWipeStopped.
   ///
   /// In en, this message translates to:

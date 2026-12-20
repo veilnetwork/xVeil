@@ -548,6 +548,10 @@ class AppL10nEn extends AppL10n {
       'Everything else was destroyed. Try again — if it keeps failing, something else on this computer is holding on to it, such as a backup tool or a read-only disk.';
 
   @override
+  String get lockWipeMissingPlan =>
+      'xVeil could not find the deletion plan and cannot resume this attempt. Some data may remain on this device. Quit xVeil completely and reopen it. If the profile is available, check it and confirm deletion again.';
+
+  @override
   String get lockWipeStopped =>
       'The deletion stopped partway through, so some of your data may still be on this device. Try again.';
 

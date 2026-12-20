@@ -149,6 +149,7 @@
   "lockWipeLeftNetwork": "La parte de red no confirmó su parada: el túnel o el nodo podrían seguir activos hasta que se cierre la aplicación.",
   "lockWipeLeftTranslations": "No se han podido borrar los idiomas de traducción descargados, y sus nombres siguen en este dispositivo.",
   "lockWipeLeftRest": "Todo lo demás se ha destruido. Vuelve a intentarlo; si sigue sin conseguirlo, es que algo más de este equipo lo está reteniendo, como una herramienta de copias de seguridad o un disco de solo lectura.",
+  "lockWipeMissingPlan": "xVeil no encontró el plan de eliminación y no puede reanudar este intento. Puede que queden datos en el dispositivo. Cierra xVeil por completo y vuelve a abrirlo. Si el perfil está disponible, revísalo y confirma de nuevo la eliminación.",
   "lockWipeStopped": "El borrado se ha interrumpido a medias, así que parte de tus datos puede seguir en este dispositivo. Vuelve a intentarlo.",
   "lockWipeRetry": "Volver a intentarlo",
   "navChats": "Chats",

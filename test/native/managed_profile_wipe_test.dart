@@ -34,6 +34,8 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/data/storage/managed_directory_catalog.dart';
 import 'package:xveil/data/storage/managed_profile_wipe.dart';
+import 'package:xveil/data/storage/managed_fs_contract.dart';
+import 'package:xveil/data/storage/storage_acl_approval.dart';
 import 'package:xveil/data/storage/profile_preferences.dart';
 import 'package:xveil/data/storage/profile_preferences_bootstrap.dart';
 import 'package:xveil/data/storage/profile_prefs_store.dart';
@@ -532,6 +534,92 @@ void main() {
       expect(vault.values, isEmpty);
     },
   );
+
+  test('missing recovery plan never hides the original preparation failure', () async {
+    final job = makeJob((request, retry) async {
+      if (retry) {
+        return ManagedErasureWorker.recoverApplicationRequest(profile, request);
+      }
+      throw const ManagedWorkerFailure(
+        ManagedWorkerFailureKind.invalid,
+        filesystemFailure: ManagedFsFailure(
+          ManagedFsFailureKind.unsafe,
+          path: 'original',
+        ),
+      );
+    });
+    addTearDown(() async {
+      try {
+        await job.close();
+      } catch (_) {}
+    });
+    final before = Map.of(vault.values);
+    for (final retry in [false, true, true]) {
+      await expectLater(
+        job.resume(),
+        throwsA(isA<ManagedProfileWipeFailure>()
+            .having((e) => e.filesystemFailure?.path, 'cause', 'original')
+            .having((e) => e.missingPlan, 'missing plan', retry)),
+      );
+    }
+    expect(vault.values, before);
+    expect(StorageProfileCoordinator.hasErasureIntent(profile), isFalse);
+  }, skip: Platform.isWindows);
+
+  for (final change in ['none', 'removed', 'new data']) {
+    test('extra file review retries only the confirmed inventory ($change)', () async {
+      final extra = File('$profile/identities/unrecognized.data')
+        ..writeAsStringSync('synthetic unowned content');
+      final job = ManagedProfileWipe(
+        router: owner,
+        preferences: oldPreferences,
+        source: oldPreferences.legacyPreferences!,
+        secretStore: vault,
+        authentication: RetirementAuthentication(),
+        retireBackground: app.read(backgroundServiceProvider).retireForErasure,
+        quiesce: () async {},
+        verifyOtherDataAbsent: () async {},
+      );
+      addTearDown(() async {
+        try {
+          await job.close();
+        } catch (_) {}
+      });
+      Future<String> prompt() async {
+        try {
+          await job.resume();
+        } on ManagedProfileWipeFailure catch (failure) {
+          final review = failure.filesystemFailure?.erasureReview;
+          expect(review?.paths, ['identities/unrecognized.data']);
+          return review!.fingerprint;
+        }
+        fail('expected review');
+      }
+
+      final before = Map.of(vault.values);
+      final fingerprint = await prompt();
+      expect(await prompt(), fingerprint);
+      expect(StorageProfileCoordinator.hasErasureIntent(profile), isFalse);
+      expect(vault.values, before);
+      approveStorageAcl(fingerprint);
+      if (change == 'none') {
+        await job.resume();
+        expect(extra.existsSync(), isFalse);
+        expect(vault.values, isEmpty);
+        return;
+      }
+      if (change == 'removed') extra.deleteSync();
+      if (change == 'new data') File(legacy).writeAsStringSync('fresh data');
+      await expectLater(job.resume(), throwsA(isA<ManagedProfileWipeFailure>()));
+      expect(vault.values, before);
+      expect(StorageProfileCoordinator.hasErasureIntent(profile), isFalse);
+      expect(File(legacy).existsSync(), isTrue);
+      if (change == 'new data') {
+        expect(File(legacy).readAsStringSync(), 'fresh data');
+        expect(extra.existsSync(), isTrue);
+      }
+    });
+  }
 
   test(
     'ambiguous prepare failure cannot start a new wipe over fresh payloads',

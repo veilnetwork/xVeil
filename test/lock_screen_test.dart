@@ -37,13 +37,15 @@ Widget _appAround(Widget home) => MaterialApp(
 );
 
 class _RewriteWipeReport extends WipeReportController {
-  _RewriteWipeReport(this.code, {this.failure});
+  _RewriteWipeReport(this.code, {this.failure, this.missingPlan = false});
+  final bool missingPlan;
   final String code;
   final ManagedFsFailure? failure;
   @override
   WipeReport? build() => WipeReport(
     remaining: [code],
-    stopped: false,
+    stopped: missingPlan,
+    missingPlan: missingPlan,
     storageAccessFailure: failure,
   );
 }
@@ -254,6 +256,25 @@ void main() {
       );
     });
   }
+
+  testWidgets('missing deletion plan explains why retry cannot continue', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          wipeReportProvider.overrideWith(
+            () => _RewriteWipeReport('files', missingPlan: true),
+          ),
+        ],
+        child: _appAround(const Scaffold()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(WipeReportHost)));
+    expect(find.text(l.lockWipeMissingPlan), findsOneWidget);
+    expect(find.text(l.lockWipeRetry), findsNothing);
+    expect(find.text(l.lockWipeStopped), findsNothing);
+    expect(find.text(l.actionDone), findsOneWidget);
+  });
 
   for (final unknown in [false, true]) {
     testWidgets('wipe names temporary-copy status (unknown=$unknown)', (

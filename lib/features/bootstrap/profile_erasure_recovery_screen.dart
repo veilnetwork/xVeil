@@ -11,6 +11,9 @@ class ProfileErasureRecoveryScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final busy = ref.watch(appControllerProvider.select((s) => s.erasureBusy));
+    final missing = ref.watch(
+      appControllerProvider.select((s) => s.erasurePlanMissing),
+    );
     final l = AppL10n.of(context);
     return Scaffold(
       body: SafeArea(
@@ -34,11 +37,15 @@ class ProfileErasureRecoveryScreen extends ConsumerWidget {
                     style: Theme.of(context).textTheme.headlineSmall,
                   ),
                   const SizedBox(height: 16),
-                  Text(l.profileErasurePendingBody),
+                  Text(
+                    missing
+                        ? l.lockWipeMissingPlan
+                        : l.profileErasurePendingBody,
+                  ),
                   const SizedBox(height: 24),
                   if (busy)
                     const CircularProgressIndicator()
-                  else
+                  else if (!missing)
                     FilledButton.icon(
                       onPressed: () =>
                           ref.read(wipeReportProvider.notifier).runWipe(),

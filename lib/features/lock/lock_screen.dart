@@ -765,6 +765,7 @@ class WipeReportHost extends ConsumerWidget {
               key: ObjectKey(report),
               remaining: report.remaining,
               stopped: report.stopped,
+              missingPlan: report.missingPlan,
               storageAccessFailure: report.storageAccessFailure,
               onApprove: switch (report.storageAccessFailure) {
                 ManagedFsFailure(:final erasureReview?) => (_) async {
@@ -819,6 +820,7 @@ class _WipeLeftoverDialog extends StatefulWidget {
     super.key,
     required this.remaining,
     required this.stopped,
+    required this.missingPlan,
     this.storageAccessFailure,
     this.onApprove,
     required this.onDone,
@@ -841,6 +843,7 @@ class _WipeLeftoverDialog extends StatefulWidget {
   /// The wipe threw instead of returning. Nothing was verified, so this cannot
   /// claim the rest was destroyed — it says only what is honestly known.
   final bool stopped;
+  final bool missingPlan;
   final ManagedFsFailure? storageAccessFailure;
 
   @override
@@ -916,7 +919,9 @@ class _WipeLeftoverDialogState extends State<_WipeLeftoverDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (nothingKnown)
+            if (widget.missingPlan)
+              Text(l.lockWipeMissingPlan)
+            else if (nothingKnown && widget.storageAccessFailure?.erasureReview == null)
               Text(l.lockWipeStopped)
             else
               for (final line in lines)
@@ -925,12 +930,13 @@ class _WipeLeftoverDialogState extends State<_WipeLeftoverDialog> {
                   child: Text(line),
                 ),
             if (widget.storageAccessFailure case final failure?) ...[
-              if (preferencesFailureText(
-                    l,
-                    managedStorageFailureReason(failure),
-                  )
-                  case final reason?)
-                Text(reason),
+              if (failure.erasureReview == null)
+                if (preferencesFailureText(
+                      l,
+                      managedStorageFailureReason(failure),
+                    )
+                    case final reason?)
+                  Text(reason),
               if (failure.aclWarnings.isEmpty && failure.path != null)
                 SelectableText(failure.path!),
               for (final warning in failure.aclWarnings)
@@ -989,10 +995,11 @@ class _WipeLeftoverDialogState extends State<_WipeLeftoverDialog> {
               child: Text(l.profileAclRememberChoice),
             ),
         ],
-        FilledButton(
-          onPressed: _saving ? null : widget.onRetry,
-          child: Text(l.lockWipeRetry),
-        ),
+        if (!widget.missingPlan && widget.storageAccessFailure?.erasureReview == null)
+          FilledButton(
+            onPressed: _saving ? null : widget.onRetry,
+            child: Text(l.lockWipeRetry),
+          ),
       ],
     );
   }

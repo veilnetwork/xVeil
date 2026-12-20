@@ -182,12 +182,14 @@ class AppState {
     this.activeIdentity,
     this.preparingReason = PreparingReason.node,
     this.erasureBusy = false,
+    this.erasurePlanMissing = false,
     this.openSetupChoices = false,
   });
 
   final AppPhase phase;
   final bool openSetupChoices;
   final bool erasureBusy;
+  final bool erasurePlanMissing;
   final Identity? identity;
   final UnlockFailure? unlockFailure;
   final IdentitySelectionFailure? identitySelectionFailure;
@@ -227,6 +229,7 @@ class AppState {
     identitySelectionFailure: identitySelectionFailure,
     preparingReason: preparingReason ?? PreparingReason.node,
     erasureBusy: erasureBusy ?? this.erasureBusy,
+    erasurePlanMissing: erasurePlanMissing,
   );
 }
 
@@ -8208,9 +8211,12 @@ class AppController extends Notifier<AppState> {
       _managedModelDrain = null;
       state = const AppState(AppPhase.onboarding);
       return const [];
-    } catch (_) {
+    } catch (error) {
       if (_managedWipeSealed && ref.mounted) {
-        state = const AppState(AppPhase.profileErasureRecovery);
+        state = AppState(
+          AppPhase.profileErasureRecovery,
+          erasurePlanMissing: error is ManagedProfileWipeFailure && error.missingPlan,
+        );
       }
       rethrow;
     }
@@ -8812,8 +8818,10 @@ class WipeReport {
     required this.remaining,
     required this.stopped,
     this.storageAccessFailure,
+    this.missingPlan = false,
   });
 
+  final bool missingPlan;
   final ManagedFsFailure? storageAccessFailure;
 
   /// The codes [AppController.wipeContainers] returns for what it re-stat'd and
@@ -8885,6 +8893,7 @@ class WipeReportController extends Notifier<WipeReport?> {
       state = WipeReport(
         remaining: const [],
         stopped: true,
+        missingPlan: error is ManagedProfileWipeFailure && error.missingPlan,
         storageAccessFailure: appStorageFailure(error),
       );
     } finally {

@@ -550,6 +550,10 @@ class AppL10nEs extends AppL10n {
       'Todo lo demás se ha destruido. Vuelve a intentarlo; si sigue sin conseguirlo, es que algo más de este equipo lo está reteniendo, como una herramienta de copias de seguridad o un disco de solo lectura.';
 
   @override
+  String get lockWipeMissingPlan =>
+      'xVeil no encontró el plan de eliminación y no puede reanudar este intento. Puede que queden datos en el dispositivo. Cierra xVeil por completo y vuelve a abrirlo. Si el perfil está disponible, revísalo y confirma de nuevo la eliminación.';
+
+  @override
   String get lockWipeStopped =>
       'El borrado se ha interrumpido a medias, así que parte de tus datos puede seguir en este dispositivo. Vuelve a intentarlo.';
 

@@ -20,10 +20,15 @@ import 'profile_preferences.dart';
 import 'profile_prefs_store.dart';
 import 'profile_storage_router_owner.dart';
 import 'storage.dart';
+import 'storage_acl_approval.dart';
 
 /// Safe for UI/error reports: backend messages, names and paths stay private.
 final class ManagedProfileWipeFailure implements Exception {
-  const ManagedProfileWipeFailure([this.filesystemFailure]);
+  const ManagedProfileWipeFailure([
+    this.filesystemFailure,
+    this.missingPlan = false,
+  ]);
+  final bool missingPlan;
 
   final ManagedFsFailure? filesystemFailure;
   @override
@@ -108,7 +113,8 @@ final class ManagedProfileWipe {
     bool retry,
   )?
   _openForTesting;
-  final _request = ManagedProfileErasureRequest();
+  var _request = ManagedProfileErasureRequest();
+  ManagedFsFailure? _preparationFailure;
   bool _preparationAttempted = false;
   final ProfileStorageRouterOwner _router;
   final ProfilePreferencesLifetime _preferences;
@@ -153,7 +159,12 @@ final class ManagedProfileWipe {
             filesystemFailure,
           _ => null,
         };
-        done.completeError(ManagedProfileWipeFailure(filesystem), stack);
+        done.completeError(
+          error is ManagedProfileWipeFailure
+              ? error
+              : ManagedProfileWipeFailure(filesystem),
+          stack,
+        );
       } finally {
         _pending = null;
       }
@@ -255,21 +266,45 @@ final class ManagedProfileWipe {
     }
     await _resumeExitedWorker();
     if (_worker == null) {
-      final retry = _preparationAttempted;
+      // Only a review raised before publication can authorize rechecking
+      // the same inventory. Unknown outcomes always use request recovery.
+      final previous = _preparationFailure;
+      final review = previous?.erasureReview;
+      if (review != null) {
+        if (!hasStorageAclApproval(review.fingerprint)) {
+          throw ManagedProfileWipeFailure(previous);
+        }
+        _request = _request.forReview(review);
+      }
+      final retry = _preparationAttempted && review == null;
       _preparationAttempted = true;
-      _worker =
-          await (_openForTesting?.call(_request, retry) ??
-              (retry
-                  ? ManagedErasureWorker.recoverApplicationRequest(
-                      _profileDirectory,
-                      _request,
-                    )
-                  : ManagedErasureWorker.beginApplicationProfile(
-                      profileDirectory: _profileDirectory,
-                      profileNamespace: _source.profile,
-                      legacyPath: _source.legacyPath,
-                      request: _request,
-                    )));
+      _preparationFailure = null;
+      try {
+        _worker =
+            await (_openForTesting?.call(_request, retry) ??
+                (retry
+                    ? ManagedErasureWorker.recoverApplicationRequest(
+                        _profileDirectory,
+                        _request,
+                      )
+                    : ManagedErasureWorker.beginApplicationProfile(
+                        profileDirectory: _profileDirectory,
+                        profileNamespace: _source.profile,
+                        legacyPath: _source.legacyPath,
+                        request: _request,
+                      )));
+      } on ManagedWorkerFailure catch (failure) {
+        _preparationFailure = retry ? previous : failure.filesystemFailure;
+        if (retry &&
+            failure.filesystemFailure?.posixError == 2 &&
+            failure.filesystemFailure?.path?.endsWith(
+                  '/${StorageProfileCoordinator.directoryName}/${ManagedRootErasure.pendingName}',
+                ) ==
+                true) {
+          throw ManagedProfileWipeFailure(previous, true);
+        }
+        rethrow;
+      }
     }
     final worker = _worker!;
     if (_receipt == null) {
