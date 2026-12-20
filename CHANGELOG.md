@@ -15,10 +15,11 @@ bumps may change behaviour a user notices.
 - [Browser preview](https://veilnetwork.github.io/xVeil/app/) for **test identities only**. GitHub Pages shares browser storage access across projects on the same origin. Keep your everyday identity and recovery certificate off the preview.
 - Create a test identity in the browser or pair a browser with a native device using a QR code. Search synchronized chat history, download attachments and manage personal cloud folders.
 - Exchange comments, shared documents, calendar entries and tasks. Browser calls with supported native clients require consent.
-- Select public Veil entry points with pinned node identities. Veil 0.12.12 supports signed announcements for direct WSS connections to public IPv4 addresses.
+- Select public Veil entry points with pinned node identities. Veil 0.12.13 supports signed announcements for direct WSS connections to public IPv4 addresses.
 
 ### Fixed
 
+- Recheck device authorization before sending messages over existing sessions and reject unverified history updates after revocation.
 - Explain unavailable browser routes and retry interrupted connections. Keep the last complete offline client available during updates.
 - Reject older device documents after a newer verified grant and remember revocations across browser restarts.
 - Improve delivery retries for messages and attachments and recovery after a failed identity startup in a multi-identity workspace.

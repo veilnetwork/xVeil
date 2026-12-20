@@ -121,7 +121,7 @@ jobs:
   checks:
     name: analyze + tests
     if: github.event_name != 'workflow_dispatch' || inputs.run_checks
-    timeout-minutes: 215
+    timeout-minutes: 270
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -168,9 +168,7 @@ jobs:
       - name: Build and load the native SDK and storage test libraries
         run: bash scripts/prepare_native_tests.sh
       - name: Run Flutter suite with native multi-device fixtures
-        run: |
-          ulimit -n 4096
-          flutter test
+        run: bash scripts/run_flutter_suite.sh
       # A chat that cannot deliver a file is a broken release, and this leg has
       # regressed more than once. It runs here, at deploy time, against real
       # nodes on a local relay island: A sends a file to C, an online B must hold

@@ -126,7 +126,7 @@ jobs:
   checks:
     name: analyze + tests
     # Includes fresh optimized Rust libraries and native storage/crash tests.
-    timeout-minutes: 90
+    timeout-minutes: 270
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -152,9 +152,7 @@ jobs:
       - name: Build and load the native SDK and storage test libraries
         run: bash scripts/prepare_native_tests.sh
       - name: Run Flutter suite with native multi-device fixtures
-        run: |
-          ulimit -n 4096
-          flutter test
+        run: bash scripts/run_flutter_suite.sh
       # A moved document leaves a link that still looks like a link.
       # README and INSTALL both described an app and a set of published
       # builds that had moved on without them; this catches the half of

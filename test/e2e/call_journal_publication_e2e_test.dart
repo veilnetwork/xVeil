@@ -31,7 +31,7 @@ Future<void> writeThenKill(
       'test/e2e/call_journal_crash_writer_test.dart',
     ],
     environment: {
-      'TMPDIR': '/private/tmp/',
+      'TMPDIR': Platform.isMacOS ? '/private/tmp/' : Directory.systemTemp.path,
       'XVEIL_CALL_CRASH_DIR': target.dir.path,
       'XVEIL_CALL_CRASH_ENTRY': jsonEncode(entry),
     },

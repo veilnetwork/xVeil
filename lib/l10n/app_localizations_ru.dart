@@ -6632,6 +6632,10 @@ class AppL10nRu extends AppL10n {
   String get groupCallStartVideo => 'Начать групповой видеозвонок';
 
   @override
+  String get callRequireP2P =>
+      'Разрешите P2P для этого контакта в настройках чата.';
+
+  @override
   String get callLocalBusy => 'Уже активен другой звонок';
 
   @override

@@ -2,9 +2,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../l10n/app_localizations.dart';
+import '../../routing/back_affordance.dart';
 import '../../state/app_controller.dart';
 import '../onboarding/certificate_restore_input.dart';
 
@@ -57,14 +57,17 @@ class _IdentityRestoreScreenState extends ConsumerState<IdentityRestoreScreen> {
       _busy = false;
       _error = ok ? null : AppL10n.of(context).identityRestoreFailed;
     });
-    if (ok) context.pop();
+    if (ok) goBackOrHome(context);
   }
 
   @override
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text(l.identityRestoreTitle)),
+      appBar: AppBar(
+        leading: const RootedBackButton(),
+        title: Text(l.identityRestoreTitle),
+      ),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [

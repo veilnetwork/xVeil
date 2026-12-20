@@ -378,9 +378,13 @@ void main() {
         contains('notificationOwnersProvider).clear()'),
         reason: 'the owner map outlives every session in the process',
       );
+      // A retry can replace a failed stack for the SAME identity without
+      // changing the active view. Check the switch itself, not unrelated writes.
+      final activation = source.split('Future<void> _activateOnline(').last
+          .split('Future<void> pickIdentity(').first;
       expectBefore(
-        source,
-        '_dropPostedNotifications();',
+        activation,
+        'await _dropPostedNotifications();',
         'realStackProvider.notifier).state = stack',
       );
     });

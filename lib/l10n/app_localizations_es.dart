@@ -6658,6 +6658,10 @@ class AppL10nEs extends AppL10n {
   String get groupCallStartVideo => 'Iniciar una videollamada de grupo';
 
   @override
+  String get callRequireP2P =>
+      'Permite P2P para este contacto en los ajustes del chat.';
+
+  @override
   String get callLocalBusy => 'Ya hay otra llamada activa';
 
   @override
