@@ -67,6 +67,7 @@ Future<void> main() async {
         InternetAddress(input['host'] as String),
         int.parse(input['seconds'] as String),
         input['background'] == '1',
+        input['freeze'] == '1',
         report,
       );
       return;
@@ -372,6 +373,7 @@ Future<void> hostRelay(
   InternetAddress address,
   int seconds,
   bool background,
+  bool freeze,
   Future<void> Function(Map<String, Object>) report,
 ) async {
   RangeError.checkValueInInterval(seconds, 30, 480);
@@ -385,6 +387,8 @@ Future<void> hostRelay(
   var monitoring = false;
   var leftBackground = false;
   var simulateUnplug = false;
+  final sinceSample = Stopwatch()..start();
+  var longestGapMs = 0;
   bool paused() =>
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
   final lifecycle = AppLifecycleListener(
@@ -400,7 +404,12 @@ Future<void> hostRelay(
       if (simulateUnplug) return false;
       if (external) {
         checks++;
-        if (monitoring && paused()) pausedChecks++;
+        if (monitoring && paused()) {
+          pausedChecks++;
+          final gap = sinceSample.elapsedMilliseconds;
+          if (gap > longestGapMs) longestGapMs = gap;
+        }
+        sinceSample.reset();
       }
       return external;
     },
@@ -443,12 +452,18 @@ Future<void> hostRelay(
       }
       await Future<void>.delayed(const Duration(milliseconds: 300));
     }
-    require(session.phase == VolunteerPhase.running, 'lease interrupted');
+    // The guard can reject a stale sample before the next power callback.
+    if (freeze && sinceSample.elapsedMilliseconds > longestGapMs) {
+      longestGapMs = sinceSample.elapsedMilliseconds;
+    }
+    if (!freeze) {
+      require(session.phase == VolunteerPhase.running, 'lease interrupted');
+    }
     if (background) {
       require(monitoring && pausedChecks > 1, 'no background power checks');
-      // Test only the session's loss-of-power response. Never override the
-      // Android battery service or unplug the USB transport under ADB.
-      simulateUnplug = true;
+      // During a process freeze use real readings throughout. Neither mode
+      // changes Android battery state or disconnects the ADB transport.
+      if (!freeze) simulateUnplug = true;
       final elapsed = Stopwatch()..start();
       while ((session.active || session.phase == VolunteerPhase.stopping) &&
           elapsed.elapsed < const Duration(seconds: 25)) {
@@ -456,6 +471,10 @@ Future<void> hostRelay(
       }
       require(session.phase == VolunteerPhase.power, 'power shutdown failed');
       require(paused() && !leftBackground, 'app did not remain paused');
+      if (freeze) {
+        require(longestGapMs >= 15000, 'missing suspension gap');
+        require(await hasVolunteerPower(), 'external power lost');
+      }
     } else {
       await session.stop();
       require(session.phase == VolunteerPhase.idle, 'shutdown failed');
@@ -470,6 +489,7 @@ Future<void> hostRelay(
       'phase': 'passed',
       'checks': checks,
       'pausedChecks': pausedChecks,
+      'longestGapMs': longestGapMs,
       'stop': session.phase.name,
     });
   } finally {

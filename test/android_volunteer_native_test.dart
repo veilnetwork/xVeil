@@ -102,7 +102,9 @@ void main() {
         expect(nostr, isFalse);
         final phone = env['XV_ANDROID_IP']!;
         final background = env['XV_ANDROID_RELAY_BACKGROUND'] == '1';
+        final freeze = env['XV_ANDROID_RELAY_FREEZE'] == '1';
         await start({
+          if (freeze) 'freeze': '1',
           'host': phone,
           'seconds': '$seconds',
           if (background) 'background': '1',
@@ -120,9 +122,44 @@ void main() {
           debugPrint('Android volunteer paused. Starting background traffic.');
         }
 
-        await exercisePhoneRelay(stand, phone, seconds, status, () async {
-          await shell('run-as $package touch files/finish');
-        }, background ? pause : null);
+        await exercisePhoneRelay(
+          stand,
+          phone,
+          seconds,
+          status,
+          () async {
+            if (!freeze) {
+              await shell('run-as $package touch files/finish');
+              return;
+            }
+            // Signal only the disposable QA application from its own UID.
+            final pid = await shell('pidof $package');
+            expect(pid, matches(RegExp(r'^[1-9][0-9]*$')));
+            try {
+              await shell('run-as $package kill -STOP $pid');
+              Future<void> checkStopped() async {
+                expect(await shell('pidof $package'), pid);
+                final state = await shell(
+                  'run-as $package cat /proc/$pid/status',
+                );
+                expect(
+                  state,
+                  matches(RegExp(r'^State:\s+T\b', multiLine: true)),
+                );
+              }
+
+              await checkStopped();
+              await Future<void>.delayed(const Duration(seconds: 18));
+              await checkStopped();
+            } finally {
+              if (await shell('pidof $package', optional: true) == pid) {
+                await shell('run-as $package kill -CONT $pid');
+              }
+            }
+          },
+          background ? pause : null,
+          freeze,
+        );
         return;
       }
       final live = nostr && env['XV_ANDROID_RENEW'] == 'live';
@@ -420,6 +457,7 @@ Future<void> exercisePhoneRelay(
   Future<Map> Function(String) status,
   Future<void> Function() finish,
   Future<void> Function()? pause,
+  bool freeze,
 ) async {
   final watch = Stopwatch()..start();
   final a = await stand.start(0);
@@ -512,8 +550,11 @@ Future<void> exercisePhoneRelay(
   if (pause != null) {
     expect(stopped['stop'], 'power');
     expect(stopped['pausedChecks'], greaterThan(1));
+    if (freeze) expect(stopped['longestGapMs'], greaterThanOrEqualTo(15000));
     debugPrint(
-      'Android paused power checks: ${stopped['pausedChecks']}, simulated unplug stopped relay',
+      'Android paused power checks: ${stopped['pausedChecks']}, '
+      'longest gap ${stopped['longestGapMs']}ms, '
+      '${freeze ? "process suspension" : "simulated unplug"} stopped relay',
     );
   }
   await until('Android sessions survived shutdown', () async {

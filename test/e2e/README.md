@@ -969,7 +969,7 @@ Veil может доставить сообщение. При прямой св�
 Use matching embedded Veil bindings with `veil_node_start_volunteer`, the
 native libraries above and `TMPDIR=/private/tmp/` on macOS. Run
 `flutter test --no-pub test/volunteer_relay_native_test.dart`. Check that
-all seven tests ran. The default uses public test identities on loopback.
+all eight tests ran. The default uses public test identities on loopback.
 Set `XVEIL_VOLUNTEER_FRESH=1` to provision a new identity for the chat
 case. Canonical proof of work runs on at most two workers and can take
 minutes in a debug build. The lease starts at native node boot.
@@ -1067,7 +1067,7 @@ locally to the same relay. This is a single-host lab. The invite is passed
 by the harness. Public reachability, CGNAT, discovery, mobile power policy,
 load shedding and multi-host recovery still need separate tests.
 
-The fourth test starts two clients and a pinned relay, stops the relay,
+The handover test starts two clients and a pinned relay, stops the relay,
 and queues a reply with no active peers. The temporary node takes over.
 A fresh process-local relay instance boots with the original identity
 and port. With explicit permission, the temporary node connects to this
@@ -1078,7 +1078,7 @@ The test uses the real 30-second recovery interval and simulated power.
 In Yggdrasil mode only the first client's connection to the volunteer
 crosses ygg0. The links to the regular relay use loopback.
 
-The fifth test starts two disconnected groups, each with a client and
+The partition test starts two disconnected groups, each with a client and
 a volunteer. Each client queues a message. The test reopens both encrypted
 stores, connects the volunteers and waits for delivery and receipts in
 both directions. It then cuts the TCP link for at least five seconds,
@@ -1264,6 +1264,31 @@ each. Android recorded 37 successful power checks while paused and 241
 overall. The simulated power loss stopped the relay and freed the port.
 The full test took 20 min 22 s, excluding build and installation.
 
+##### Pause the whole QA relay process
+
+```sh
+XV_ANDROID_RELAY_FREEZE=1 XV_ANDROID_RELAY_BACKGROUND=1 XV_ANDROID_RELAY_SECONDS=30 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+After all receipts arrive in the background, the host uses `run-as` for
+the unique QA package to send `SIGSTOP` to its process. Verify the same
+PID is stopped at both ends of an 18-second interval. The host sends
+`SIGCONT` in cleanup after checking the PID again. External power remains
+connected throughout. A sample at least 15 seconds old must stop the
+relay when execution resumes, even if the lease guard runs first. Verify
+the sample gap, the current power reading, both disconnected clients,
+port release, directory cleanup and matching histories. This isolates a
+scheduler pause. Android Doze and a physical unplug need separate checks.
+
+On 2026-12-21 the BV6600Pro with the session logic from 575607716,
+Veil 8ab94038 and hidden-volume 580232b confirmed 59 messages over Wi-Fi.
+The app recorded 350 successful power checks, six while paused. After
+the 18-second process stop, the measured gap reached 23,207 ms. The
+session stopped on stale power evidence and the port was released.
+The host saw the first invitation after 1,692 seconds including one-time
+key preparation. The run took 29 min 45 s excluding build and install.
+It did not use the subsequent reusable identity feature.
+
 #### Android and Mac via Nostr only
 
 Use the Android prerequisites above plus Docker and OpenSSL. Run from
@@ -1342,6 +1367,30 @@ a new connection. The separate macOS test in
 
 #### Manual volunteer setup
 
+One-time identities are the default. For faster later starts, enable
+**Reusable relay identity** and confirm **Create and use**. Connect
+external power for initial generation. The app saves a separate relay
+key and the selected mode in the encrypted profile under the local
+transport device ID. It does not use a chat key or publish the address.
+Each run still requires explicit permission and ends within 15 minutes.
+Other peers can correlate sessions and IPs by the stable relay ID.
+
+Turn the switch off for one-time identities. The saved key remains
+available when you switch back. To rotate it, stop the relay, enable the
+saved mode and confirm **Replace relay identity**. The previous key stays
+active in storage until the new key and mode commit together. Send fresh
+invitations after rotation. Replacing the active key does not erase older
+backups or prevent others from retaining earlier addresses.
+
+Run the native test with `--plain-name 'separate relay identity'` and
+`XVEIL_VOLUNTEER_FRESH=1` for two real key generations. Use three ports,
+reopen the encrypted profile before each start, disable and re-enable
+reuse and check that another device ID and another profile see no key.
+The first two IDs must match and the third must differ. All three queued
+texts must arrive once with receipts. In one macOS loopback run the starts
+took 361, 338 and 346 ms including key loading and excluding generation
+and connecting peers. The three-run test took 97 seconds overall.
+
 With external power connected, try **Prepare in advance** in **Temporary
 relay** while a regular relay is available. Verify that no listener,
 invitation or relay directory appears. Starting still requires a separate
@@ -1355,7 +1404,7 @@ privacy settings under a non-anonymous profile. Expand **Temporary relay**,
 choose an address both peers can reach and start on external power.
 Optionally enable **Link relays when service returns** before starting.
 This is off by default and applies to one run. One returning pinned relay
-can learn the volunteer's IP and temporary ID. Without that link, messages
+can learn the volunteer's IP and relay ID. Without that link, messages
 may wait until the volunteer stops if the relays cannot reach each other.
 Copy the invitation and send it privately to both peers. Each recipient must
 check the address and node ID before connecting. After registration the
@@ -1386,7 +1435,7 @@ and regular peers. Device power behavior still requires physical tests.
 Нужны совместимые привязки Veil с функцией `veil_node_start_volunteer`,
 указанные выше нативные библиотеки и `TMPDIR=/private/tmp/` на macOS.
 Запустите `flutter test --no-pub test/volunteer_relay_native_test.dart`.
-Убедитесь, что выполнились все семь тестов. По умолчанию стенд использует
+Убедитесь, что выполнились все восемь тестов. По умолчанию стенд использует
 публичную тестовую личность на локальном интерфейсе. При
 `XVEIL_VOLUNTEER_FRESH=1` для чата создаётся новая личность. Подбор
 nonce при штатной сложности использует до двух потоков и в отладочной
@@ -1702,6 +1751,31 @@ Android выполнил 37 успешных проверок питания в 
 При имитации потери питания реле остановилось и освободило порт. Весь
 тест занял 20 мин 22 с без сборки и установки.
 
+##### Приостановка всего процесса тестового реле
+
+```sh
+XV_ANDROID_RELAY_FREEZE=1 XV_ANDROID_RELAY_BACKGROUND=1 XV_ANDROID_RELAY_SECONDS=30 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+Получив все подтверждения в фоне, стенд через `run-as` одноразового
+тестового пакета посылает его процессу `SIGSTOP`. В начале и конце паузы
+в 18 секунд проверяется остановка процесса с тем же PID. В блоке очистки
+стенд повторно сверяет PID и посылает `SIGCONT`. Внешнее питание остаётся
+подключённым. Если последней проверке питания уже 15 секунд, после
+возобновления процесса реле должно остановиться независимо от порядка
+срабатывания таймеров. Проверяются длительность паузы, текущее питание,
+отключение обоих клиентов, освобождение порта, очистка каталога и совпадение
+историй. Режим Doze и физическое отключение кабеля проверяются отдельно.
+
+21.12.2026 на BV6600Pro с контроллером из 575607716, Veil 8ab94038
+и hidden-volume 580232b подтверждены 59 сообщений по Wi-Fi. Из 350
+успешных проверок питания шесть прошли в фоне. После остановки процесса
+на 18 секунд интервал с последней проверки достиг 23 207 мс. Сессия
+остановилась из-за устаревшей проверки питания, порт освободился.
+Приглашение получено через 1 692 секунды с учётом подготовки одноразовой
+личности. Прогон занял 29 мин 45 с без сборки и установки. Многоразовая
+личность добавлена позже и в этом прогоне не использовалась.
+
 #### Android и Mac только через Nostr
 
 В дополнение к условиям выше нужны Docker и OpenSSL. Запускайте из корня
@@ -1783,6 +1857,30 @@ Nostr. На исходной сборке вторая прямая сессия
 
 #### Ручная настройка временного реле
 
+По умолчанию каждый запуск использует одноразовую личность. Для ускорения
+следующих запусков включите **Многоразовая личность реле** и нажмите
+**Создать и использовать**. Для создания подключите питание. Приложение
+сохранит отдельный ключ реле и выбранный режим в зашифрованном профиле
+с привязкой к ID транспортного узла этого устройства. Ключи переписки
+отдельны. Публикации адреса нет. Каждый запуск требует согласия и длится
+до 15 минут. По постоянному ID другие узлы могут связать сеансы и IP-адреса.
+
+Выключите переключатель для одноразовых запусков. При повторном включении
+можно использовать сохранённый ключ. Для смены ID остановите реле,
+включите многоразовый режим и подтвердите **Заменить личность реле**.
+Прежний ключ остаётся выбранным до совместной записи нового ключа и режима.
+Затем передайте новые приглашения. Старые резервные копии и уже известные
+другим участникам адреса при замене сохраняются.
+
+Запустите нативный тест с `--plain-name 'separate relay identity'` и
+`XVEIL_VOLUNTEER_FRESH=1` для двух настоящих генераций ключей. На трёх
+разных портах каждый раз заново открывается профиль, проверяется выключение
+и включение режима, изоляция другого профиля и другого ID устройства.
+Первые два ID реле совпадают, третий отличается. Три сообщения из очереди
+получены по одному разу с подтверждениями. На macOS через loopback запуск
+с чтением ключа занимал 361, 338 и 346 мс без генерации и подключения
+клиентов. Тест с генерацией занял 97 секунд.
+
 Подключите питание и нажмите **Подготовить заранее** в разделе
 **Временное реле**, пока штатное реле доступно. Проверьте, что порт
 закрыт, приглашения и рабочей папки реле нет. Запуск требует отдельного
@@ -1797,7 +1895,7 @@ Nostr. На исходной сборке вторая прямая сессия
 **Временное реле**, выберите доступный обоим собеседникам адрес и
 подключите внешнее питание. Перед запуском можно включить **Связать реле
 при восстановлении сети**. По умолчанию опция выключена и действует только
-на один запуск. Одно вернувшееся штатное реле увидит IP и временный ID
+на один запуск. Одно вернувшееся штатное реле увидит IP и ID
 добровольца. Если у реле нет связи друг с другом, сообщения могут ждать
 остановки добровольца. Запустите реле, скопируйте приглашение и передайте
 обоим по доверенному каналу. Каждый получатель сверяет адрес и ID узла,
@@ -1811,7 +1909,7 @@ Nostr. На исходной сборке вторая прямая сессия
 приглашение своего реле второму по доверенному каналу. Второй при работающем
 реле вставляет приглашение, сверяет IP и ID и нажимает **Связать два
 временных реле**. До остановки реле может повторять попытки подключения
-к одному выбранному адресу. Соседнее реле увидит IP и временный ID узла.
+к одному выбранному адресу. Соседнее реле увидит IP и ID узла.
 После регистрации адреса проверьте доставку между группами. Разрешение
 на подключение к вернувшемуся штатному реле задаётся отдельно.
 
