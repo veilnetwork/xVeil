@@ -13,9 +13,13 @@ import 'package:xveil/state/volunteer_session.dart';
 
 import 'support/isolated_chat.dart';
 
-Future<void> waitFor(String reason, Future<bool> Function() ready) async {
+Future<void> waitFor(
+  String reason,
+  Future<bool> Function() ready, {
+  int timeout = 35,
+}) async {
   final watch = Stopwatch()..start();
-  while (watch.elapsed < const Duration(seconds: 35)) {
+  while (watch.elapsed < Duration(seconds: timeout)) {
     if (await ready()) return;
     await Future<void>.delayed(const Duration(milliseconds: 150));
   }
@@ -63,9 +67,17 @@ Future<Map<String, dynamic>> bandwidth(String path) async {
 }
 
 void main() {
+  final burst = Platform.environment['XV_VOLUNTEER_SATURATE'] ?? '0';
+  if (!['0', '1', 'restart'].contains(burst)) {
+    throw ArgumentError('Use 0, 1 or restart for XV_VOLUNTEER_SATURATE');
+  }
+  final saturate = burst != '0';
   final seconds = int.parse(
     Platform.environment['XV_VOLUNTEER_LOAD_SECONDS'] ?? '0',
   );
+  if (saturate && seconds != 0) {
+    throw ArgumentError('Choose either a burst or a sustained load');
+  }
   if (seconds != 0) RangeError.checkValueInInterval(seconds, 30, 480);
   final library = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
@@ -159,8 +171,8 @@ void main() {
       final occupied = ids.take(8).toSet();
       expect(await live(), occupied);
       final alice = clients.first, bob = clients[1], waiting = clients.last;
-      final left = await stand.chat(alice.client, alice.path, bob.invite);
-      final right = await stand.chat(bob.client, bob.path, alice.invite);
+      var left = await stand.chat(alice.client, alice.path, bob.invite);
+      var right = await stand.chat(bob.client, bob.path, alice.invite);
       final pending = await stand.chat(
         waiting.client,
         waiting.path,
@@ -229,7 +241,7 @@ void main() {
       await checkRoute(0);
       await checkRoute(clients.length - 1);
       expect(await live(), occupied);
-      if (seconds > 0) {
+      if (seconds > 0 || saturate) {
         expect(
           plan.loopbackTcp,
           isFalse,
@@ -238,7 +250,31 @@ void main() {
         final watch = Stopwatch()..start();
         final before = await bandwidth(plan.adminSocket(home));
         final sent = <String>{first.body};
-        while (watch.elapsed.inSeconds < seconds) {
+        int checkCounters(Map<String, dynamic> sample, {bool report = false}) {
+          final budget = 256000 + watch.elapsedMicroseconds * 128000 ~/ 1000000;
+          var dropped = 0;
+          for (final side in ['inbound', 'outbound']) {
+            int delta(String key) =>
+                (sample['${side}_$key'] as int) -
+                (before['${side}_$key'] as int);
+            final accepted = delta('total_bytes');
+            final rejected = delta('dropped_bytes');
+            expect(accepted, inInclusiveRange(0, budget));
+            expect(rejected, greaterThanOrEqualTo(0));
+            dropped += rejected;
+            if (report) {
+              expect(accepted, greaterThan(0));
+              stdout.writeln(
+                '$side ${watch.elapsedMilliseconds} ms, ${sent.length - 1} messages, $accepted accepted bytes, $rejected dropped',
+              );
+            }
+          }
+          return dropped;
+        }
+
+        var drops = 0;
+        var pairs = 0;
+        while (saturate ? pairs < 120 : watch.elapsed.inSeconds < seconds) {
           final payload = '${sent.length} ${'x' * 4000}';
           sent.add('A $payload');
           sent.add('B $payload');
@@ -246,9 +282,111 @@ void main() {
             left.service.sendText(ids[1], 'A $payload'),
             right.service.sendText(ids.first, 'B $payload'),
           ]);
-          await Future<void>.delayed(const Duration(milliseconds: 500));
+          pairs++;
+          if (saturate) {
+            if (pairs % 4 != 0) continue;
+            final current = await bandwidth(plan.adminSocket(home));
+            drops = checkCounters(current);
+            if (drops > 0) break;
+          } else {
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+          }
           expect(await live(), occupied);
         }
+        // Ordinary chat retries are persisted as sent rows in the conversation.
+        // pendingOutboxFrames() covers separate control traffic.
+        Future<Set<String>> unacknowledged() async {
+          final pendingIds = <String>{};
+          for (final (store, peer) in [
+            (left.store, ids[1]),
+            (right.store, ids.first),
+          ]) {
+            final rows = await store.loadMessages(peer.hex);
+            for (final m in rows) {
+              if (m.direction == MessageDirection.outgoing &&
+                  m.status == MessageStatus.sent) {
+                pendingIds.add(m.id);
+              }
+            }
+          }
+          return pendingIds;
+        }
+
+        if (saturate) {
+          final waitingIds = await unacknowledged();
+          stdout.writeln(
+            'Burst: $pairs pairs in ${watch.elapsedMilliseconds} ms, $drops bytes dropped, ${waitingIds.length} messages awaiting receipts',
+          );
+          expect(
+            drops,
+            greaterThan(0),
+            reason: 'Burst did not reach the relay limit',
+          );
+          expect(waitingIds, isNotEmpty, reason: 'No queued retries observed');
+          expect(await live(), occupied);
+          if (burst == 'restart') {
+            await Future.wait([left.close(), right.close()]);
+            await Future.wait([alice.stop(), bob.stop()]);
+            await waitFor('Old sessions still active', () async {
+              final active = await live();
+              return !active.contains(ids[0]) && !active.contains(ids[1]);
+            });
+            for (var i = 0; i < 2; i++) {
+              clients[i] = await stand.start(
+                i,
+                identityFixture: 'test/${fixtures[i]}.toml',
+              );
+              expect(clients[i].invite.nodeId, ids[i]);
+              expect(await clients[i].client.peers(), isEmpty);
+            }
+            left = await stand.chat(
+              clients[0].client,
+              alice.path,
+              bob.invite,
+              reopen: true,
+            );
+            right = await stand.chat(
+              clients[1].client,
+              bob.path,
+              alice.invite,
+              reopen: true,
+            );
+            final recovered = await unacknowledged();
+            stdout.writeln(
+              'After restart offline: ${recovered.length} messages awaiting receipts',
+            );
+            expect(recovered, isNotEmpty);
+            expect(waitingIds, containsAll(recovered));
+            // An ACK can arrive while closing. It must never retire a row
+            // whose counterpart has not been committed on the receiving side.
+            final a = await left.store.loadMessages(ids[1].hex);
+            final b = await right.store.loadMessages(ids[0].hex);
+            final outgoing = <String>[];
+            for (final (source, destination) in [(a, b), (b, a)]) {
+              final received = {
+                for (final m in destination)
+                  if (m.direction == MessageDirection.incoming) m.id: m.body,
+              };
+              for (final m in source) {
+                if (m.direction != MessageDirection.outgoing) continue;
+                outgoing.add(m.body);
+                if (!recovered.contains(m.id)) {
+                  expect(m.status, MessageStatus.delivered);
+                  expect(received[m.id], m.body);
+                }
+              }
+            }
+            expect(outgoing, unorderedEquals(sent));
+            for (final n in clients.take(2)) {
+              await n.client.joinInvite(relay.invite.toUri());
+            }
+            await waitFor(
+              'Restarted peers could not rejoin',
+              () async => (await live()).length == 8,
+            );
+          }
+        }
+        // No explicit reconciliation or resend after the burst.
         await waitFor('Incomplete bidirectional chat under load', () async {
           for (final messages in [
             await left.store.loadMessages(ids[1].hex),
@@ -265,21 +403,47 @@ void main() {
             }
           }
           return true;
-        });
+        }, timeout: saturate ? 110 : 35);
         final after = await bandwidth(plan.adminSocket(home));
         watch.stop();
-        for (final side in ['inbound', 'outbound']) {
-          int delta(String key) =>
-              (after['${side}_$key'] as int) - (before['${side}_$key'] as int);
-          final accepted = delta('total_bytes');
-          final budget = 256000 + watch.elapsedMicroseconds * 128000 ~/ 1000000;
-          stdout.writeln(
-            '$side ${watch.elapsedMilliseconds} ms, ${sent.length - 1} messages, $accepted accepted bytes, ${delta('dropped_bytes')} dropped',
-          );
-          expect(accepted, inInclusiveRange(1, budget));
-        }
+        checkCounters(after, report: true);
+        expect(await live(), occupied);
         await checkRoute(0);
         await checkRoute(1);
+        if (saturate) {
+          final history = await left.store.loadMessages(ids[1].hex);
+          final expected = {for (final m in history) m.id: m.body};
+          expect(expected, hasLength(sent.length));
+          await left.close();
+          await right.close();
+          for (final (node, path, peer) in [
+            (clients[0], alice.path, bob.invite),
+            (clients[1], bob.path, alice.invite),
+          ]) {
+            final chat = await stand.chat(
+              node.client,
+              path,
+              peer,
+              reopen: true,
+            );
+            final rows = await chat.store.loadMessages(peer.nodeId.hex);
+            expect(rows, hasLength(expected.length));
+            expect({for (final m in rows) m.id: m.body}, expected);
+            expect(
+              rows
+                  .where((m) => m.direction == MessageDirection.outgoing)
+                  .map((m) => m.status),
+              everyElement(MessageStatus.delivered),
+            );
+            expect(
+              (await chat.store.pendingOutboxFrames()).where(
+                (f) => f.peerHex == peer.nodeId.hex,
+              ),
+              isEmpty,
+            );
+            await chat.close();
+          }
+        }
       }
       plugged = false;
       await waitFor(

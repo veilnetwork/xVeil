@@ -649,13 +649,32 @@ The test reads live dispatcher counters. Each direction allows 128,000
 bytes/s plus a 256,000-byte burst reserve. The legacy `*_kbps` fields
 use KiB/s, so 125 corresponds to 1024 kbit/s. These counters exclude
 some protocol overhead. This checks sustained delivery under moderate
-load. Channel saturation, physical battery drain and CGNAT reachability
-require separate tests.
+load. Physical battery drain and CGNAT reachability require separate tests.
+
+For a separate burst run, unset `XV_VOLUNTEER_LOAD_SECONDS` and set
+`XV_VOLUNTEER_SATURATE=1` for the same command. Two clients send up to
+120 pairs of messages and stop as soon as a sample shows a drop. The test
+requires both a nonzero drop count and outgoing chat rows still awaiting
+receipts. A machine too slow to reach the limit fails this check.
+Use `XV_VOLUNTEER_SATURATE=restart` to stop both clients at this point,
+restart their native nodes with the same test identities and reopen their
+encrypted stores offline. At least one sent message must still need a
+receipt before rejoining the volunteer. Neither mode explicitly flushes the
+queue after the burst. Both check receipts and compare message IDs and
+bodies in both stores after reopening them again.
 
 On macOS loopback with Veil `8ab94038`, the 60.155 s sample delivered
 222 messages with receipts and no duplicates. The dispatcher counted
 2,227,207 inbound and 2,285,054 outbound bytes with zero drops in both
 directions. The simulated power loss released the port and working directory.
+
+In a separate restart run, six outgoing messages awaited receipts when the
+relay hit its limit. Five of those IDs remained pending offline after both
+clients restarted. Every message marked delivered already had a matching
+copy on the other side. All 64 burst messages were acknowledged within
+9.027 s of the first send. Neither history contained duplicates. The test
+restarts both messaging services and embedded client nodes gracefully.
+The volunteer stays up. This does not simulate a crash or a power cut.
 
 With the Yggdrasil image above, run
 `python3 tool/yggdrasil_stand.py --volunteer` to carry the sender's link
@@ -880,13 +899,34 @@ nonce при штатной сложности использует до дву�
 в каждом направлении. Старые поля `*_kbps` принимают КиБ/с, поэтому
 125 соответствует 1024 кбит/с. Часть служебного трафика в счётчики
 не входит. Это проверка доставки при умеренной постоянной нагрузке.
-Насыщение канала, расход батареи и доступность за CGNAT требуют
-отдельных проверок.
+Расход батареи и доступность за CGNAT требуют отдельных проверок.
+
+Для отдельной проверки насыщения канала уберите `XV_VOLUNTEER_LOAD_SECONDS`
+и задайте `XV_VOLUNTEER_SATURATE=1` для той же команды. Два клиента
+отправляют до 120 пар сообщений и останавливают отправку, как только
+счётчики показывают потери. Тест требует, чтобы реле отбросило часть
+трафика и в истории остались исходящие сообщения без подтверждений.
+Если стенд слишком медленный для насыщения канала, тест завершится ошибкой.
+В режиме `XV_VOLUNTEER_SATURATE=restart` тест в этот момент останавливает
+обоих клиентов и заново запускает нативные узлы с прежними тестовыми
+личностями. После открытия зашифрованных хранилищ до подключения к реле
+хотя бы одно сообщение должно ждать подтверждения. В обоих режимах
+тест ждёт автоматической доставки, проверяет подтверждения и сверяет
+ID и тексты в обоих хранилищах после повторного открытия.
 
 На локальном интерфейсе macOS с Veil `8ab94038` за 60,155 с доставлены
 222 сообщения с подтверждениями без дублей. Диспетчер пропустил
 2 227 207 байт на вход и 2 285 054 на выход без отбрасывания. После
 имитации потери питания реле освободило порт и удалило рабочий каталог.
+
+В отдельном прогоне при насыщении канала шесть исходящих сообщений
+ждали подтверждения. После перезапуска обоих клиентов без сети в очереди
+остались пять из этих ID. Для каждого сообщения со статусом «доставлено»
+у получателя уже была соответствующая копия. За 9,027 с от начала
+отправки подтверждены все 64 сообщения, дублей в обеих историях нет.
+Тест штатно перезапускает обе службы сообщений и встроенные клиентские
+узлы. Реле продолжает работать. Аварийное завершение процессов и
+физическое отключение питания в этом прогоне не проверялись.
 
 Для проверки с образом Yggdrasil из раздела выше выполните
 `python3 tool/yggdrasil_stand.py --volunteer`. Соединение отправителя
