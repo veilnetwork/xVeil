@@ -1,5 +1,20 @@
 # Nicknames over veil — design (v1)
 
+[Русский](NICKNAMES-DESIGN-RU.md)
+
+**Implementation check · 2026-12-20**
+
+The v1 proposal below is historical. [Veil](../third_party/veil/crates/veil-crypto/src/nickname.rs)
+accepts v2 records signed by the identity master, including hybrid keys.
+The value starts with `NK`. The DHT key is
+`blake3("veil.nickname_dht.v1:NM" || blake3(normalize(name)))`.
+Normalization trims whitespace, lowercases ASCII and permits 3–32 characters
+from `[a-z0-9_]`. A same-owner refresh needs equal weight and a newer timestamp.
+A lower weight always loses. The [client](../lib/state/nickname_controller.dart)
+handles mining, publication and ownership changes.
+
+---
+
 Status: design agreed 2026-07-09 (ROADMAP «Никнеймы»); this doc pins the
 record format and flows before the native slice lands.
 
