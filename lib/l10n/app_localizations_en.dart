@@ -4111,7 +4111,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get inviteYggConnectHint =>
-      'The recipient will see your Yggdrasil address. Only continue with an invitation you trust.';
+      'The recipient will see your Yggdrasil address. Only continue with an invitation you trust. For a pending greeting, xVeil can retry this address for up to seven days.';
 
   @override
   String get inviteYggUnavailable =>

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/domain/chat.dart';
 import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
@@ -209,6 +210,12 @@ class _Harness {
   )..start();
 }
 
+class _RequestStore extends FakeSettingStorage {
+  Contact? contact;
+  @override
+  Future<Contact?> getContact(NodeId peer) async => contact;
+}
+
 void main() {
   Future<YggdrasilListener?> listener() => YggdrasilListener.discover(
     anonymous: false,
@@ -218,6 +225,41 @@ void main() {
     addresses: () async => ['0201::1'],
     available: (_, _) async => true,
   );
+
+  test('an imported address is scoped to one pending request and opt-in', () async {
+    final store = _RequestStore();
+    final cache = YggdrasilContacts(store);
+    final peer = _peer(1);
+    final uri = _inviteUri(1, host: '[201::2]');
+    final invite = BootstrapInvite.parse(uri);
+    final now = DateTime.utc(2026, 7, 18, 12);
+    final pending = Contact(nodeId: peer, status: ContactStatus.pendingOutgoing, outgoingRequestId: 'original');
+    store.contact = pending;
+    await cache.rememberRequest(invite, 'original', now);
+    expect(await cache.pendingRequest(peer, now), isNull);
+    await store.putSetting(yggdrasilSetting, '1');
+    expect((await cache.pendingRequest(peer, now))?.toUri(), uri);
+    expect(await cache.lookup(peer, now), isNull);
+    expect(await cache.pendingRequest(peer, now.subtract(const Duration(seconds: 1))), isNull);
+    expect(await cache.pendingRequest(peer, now.add(YggdrasilContacts.lifetime)), isNull);
+    for (final contact in [
+      null, Contact(nodeId: peer, status: ContactStatus.blocked),
+      Contact(nodeId: peer), pending.copyWith(outgoingRequestId: 'replacement'),
+    ]) {
+      store.contact = contact;
+      expect(await cache.pendingRequest(peer, now), isNull);
+    }
+    store.contact = pending;
+    final h = _Harness(ygg: await listener(), cache: cache, admitOnJoin: true);
+    addTearDown(h.svc.dispose);
+    await h.svc.ensureReady(peer, budget: Duration.zero);
+    await h.svc.warmForMessaging(peer);
+    expect(h.joined, isEmpty);
+    h.now = h.now.add(const Duration(minutes: 5));
+    h.messagingAllows = true;
+    await h.svc.warmForMessaging(peer);
+    expect(h.joined, [uri]);
+  });
 
   test(
     'messaging redials only a verified Yggdrasil contact after restart',

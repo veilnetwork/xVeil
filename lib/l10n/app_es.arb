@@ -1639,7 +1639,7 @@
   "inviteYggShare": "Incluir mi dirección de Yggdrasil",
   "inviteYggShareHint": "Quien tenga el código QR o el enlace verá tu dirección y podrá intentar conectarse directamente.",
   "inviteYggConnect": "¿Conectar por Yggdrasil?",
-  "inviteYggConnectHint": "El contacto verá tu dirección de Yggdrasil. Continúa solo si confías en el origen de la invitación.",
+  "inviteYggConnectHint": "El contacto verá tu dirección de Yggdrasil. Continúa solo si confías en el origen de la invitación. Mientras la solicitud siga pendiente, xVeil podrá volver a usar esta dirección durante siete días.",
   "inviteYggUnavailable": "Comprueba la invitación, Yggdrasil en el sistema y los permisos P2P para este contacto.",
   "yggdrasilHint": "Requiere Yggdrasil en el sistema y permiso P2P. Los contactos con permiso P2P verán tu dirección de Yggdrasil. Reinicia xVeil tras cambiar esta opción.",
   "yggdrasilError": "No se pudo leer o guardar la configuración de Yggdrasil.",

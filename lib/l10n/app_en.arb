@@ -1743,7 +1743,7 @@
   "inviteYggShare": "Include my Yggdrasil address",
   "inviteYggShareHint": "Anyone with this QR code or link can see your address and try to connect directly.",
   "inviteYggConnect": "Connect via Yggdrasil?",
-  "inviteYggConnectHint": "The recipient will see your Yggdrasil address. Only continue with an invitation you trust.",
+  "inviteYggConnectHint": "The recipient will see your Yggdrasil address. Only continue with an invitation you trust. For a pending greeting, xVeil can retry this address for up to seven days.",
   "inviteYggUnavailable": "Check the invitation, system Yggdrasil and P2P permissions for this contact.",
   "yggdrasilHint": "Requires system Yggdrasil and P2P permission. Peers allowed to use P2P will see your Yggdrasil address. Restart xVeil after changing this setting.",
   "yggdrasilError": "Could not read or save the Yggdrasil setting.",

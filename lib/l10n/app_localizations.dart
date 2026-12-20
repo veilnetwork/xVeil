@@ -7157,7 +7157,7 @@ abstract class AppL10n {
   /// No description provided for @inviteYggConnectHint.
   ///
   /// In en, this message translates to:
-  /// **'The recipient will see your Yggdrasil address. Only continue with an invitation you trust.'**
+  /// **'The recipient will see your Yggdrasil address. Only continue with an invitation you trust. For a pending greeting, xVeil can retry this address for up to seven days.'**
   String get inviteYggConnectHint;
 
   /// No description provided for @inviteYggUnavailable.

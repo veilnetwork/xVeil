@@ -20,6 +20,8 @@ import '../core/error_journal.dart';
 import '../crypto/blake3.dart';
 import '../data/node/embedded_node.dart' show BootstrapPeerCfg, EmbeddedNode;
 import '../data/node/device_delegation_health.dart';
+import '../data/node/yggdrasil_contacts.dart';
+import '../data/transport/bootstrap_invite.dart';
 import '../data/storage/file_store.dart'
     show
         StoredContentManifestReads,
@@ -3260,6 +3262,41 @@ class MessagingService {
         _ => true,
       };
 
+  // Hold only the most recent explicit import until a greeting is queued.
+  ({BootstrapInvite invite, Object epoch, DateTime at})? _requestRoute;
+
+  Future<bool> stageYggdrasilRequest(BootstrapInvite invite) async {
+    if (_disposed) return false;
+    final peer = invite.nodeId;
+    final epoch = _realtimeControl._consentEpoch(peer);
+    final contact = await _storage.getContact(peer);
+    if (!_realtimeControl._consentCurrent(peer, epoch) ||
+        contact?.status == ContactStatus.blocked) {
+      return false;
+    }
+    _requestRoute = null;
+    if (contact?.status == ContactStatus.accepted) return true;
+    _requestRoute = (invite: invite, epoch: epoch, at: _now());
+    final id = contact?.outgoingRequestId;
+    if (id != null) await _bindRequestRoute(peer, id);
+    return _realtimeControl._consentCurrent(peer, epoch);
+  }
+
+  Future<void> _bindRequestRoute(NodeId peer, String requestId) async {
+    final hint = _requestRoute;
+    if (hint == null || hint.invite.nodeId != peer) return;
+    _requestRoute = null;
+    final age = _now().difference(hint.at);
+    if (!_realtimeControl._consentCurrent(peer, hint.epoch) ||
+        age.isNegative ||
+        age >= const Duration(minutes: 15)) {
+      return;
+    }
+    await YggdrasilContacts(
+      _storage,
+    ).rememberRequest(hint.invite, requestId, hint.at);
+  }
+
   /// Report local admission separately from relay acceptance. A queued result
   /// follows durable Outbox publication; failure to publish still throws.
   /// Existing sendRequest callers retain their relay-deposit boolean contract.
@@ -5735,6 +5772,7 @@ class MessagingService {
 
   Future<void> _dispose() async {
     _fileActivity.dispose();
+    _requestRoute = null;
     _disposed = true; // stops transfer retry/serve work
     _devicePairingOverlay?.close();
     _lastSeen.clear();

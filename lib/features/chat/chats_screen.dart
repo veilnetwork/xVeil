@@ -512,6 +512,15 @@ Future<void> showAddContactSheet(BuildContext context, WidgetRef ref) async {
             }
           }
           if (!sheetCtx.mounted || abandonedIfSwitched()) return;
+          if (ygg) {
+            try {
+              if (!await messaging.stageYggdrasilRequest(invite)) return;
+            } catch (_) {
+              // An unavailable profile must not authorize a new direct dial.
+              return;
+            }
+            if (!sheetCtx.mounted || abandonedIfSwitched()) return;
+          }
           // A failed dial must still allow queuing the greeting.
           try {
             await stack?.addContact(invite);

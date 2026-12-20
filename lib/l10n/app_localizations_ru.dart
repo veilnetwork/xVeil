@@ -4146,7 +4146,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get inviteYggConnectHint =>
-      'Собеседник увидит ваш адрес Yggdrasil. Продолжайте, только если доверяете источнику приглашения.';
+      'Собеседник увидит ваш адрес Yggdrasil. Продолжайте, только если доверяете источнику приглашения. Пока запрос не принят, xVeil может повторять подключение по этому адресу до семи дней.';
 
   @override
   String get inviteYggUnavailable =>

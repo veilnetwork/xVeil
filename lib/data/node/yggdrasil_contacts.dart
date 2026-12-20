@@ -28,6 +28,55 @@ class YggdrasilContacts {
     }
   }
 
+  // An imported address is a hint for one outgoing request. Never promote
+  // it to an authenticated contact announcement or a discovery seed.
+  String _requestKey(NodeId contact) => 'ygg.req.1.${contact.hex}';
+
+  Future<void> rememberRequest(
+    BootstrapInvite invite,
+    String requestId,
+    DateTime now,
+  ) async {
+    try {
+      final uri = invite.toUri();
+      if (requestId.isEmpty ||
+          invite.nonce.isEmpty ||
+          _parse(uri)?.nodeId != invite.nodeId) {
+        return;
+      }
+      final value = jsonEncode([now.millisecondsSinceEpoch, uri, requestId]);
+      if (utf8.encode(value).length <= 2048) {
+        await _store.putSetting(_requestKey(invite.nodeId), value);
+      }
+    } catch (_) {
+      // A failed hint write must never roll back a queued greeting.
+    }
+  }
+
+  Future<BootstrapInvite?> pendingRequest(NodeId peer, DateTime now) async {
+    try {
+      final raw = await _store.getSetting(_requestKey(peer));
+      if (raw == null || raw.isEmpty) return null;
+      final row = jsonDecode(raw);
+      if (row is! List || row.length != 3 || row[2] is! String || row[2] == '') {
+        return null;
+      }
+      final age = Duration(
+        milliseconds: now.millisecondsSinceEpoch - (row[0] as int),
+      );
+      if (age.isNegative || age >= lifetime) return null;
+      final invite = _parse(row[1] as String);
+      if (invite == null || invite.nodeId != peer || invite.nonce.isEmpty) {
+        return null;
+      }
+      if (await _store.getSetting(yggdrasilSetting) != '1') return null;
+      final contact = await _store.getContact(peer);
+      return contact?.outgoingRequestId == row[2] ? invite : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> remember(
     NodeId contact,
     NodeId owner,

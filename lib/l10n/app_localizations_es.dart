@@ -4145,7 +4145,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get inviteYggConnectHint =>
-      'El contacto verá tu dirección de Yggdrasil. Continúa solo si confías en el origen de la invitación.';
+      'El contacto verá tu dirección de Yggdrasil. Continúa solo si confías en el origen de la invitación. Mientras la solicitud siga pendiente, xVeil podrá volver a usar esta dirección durante siete días.';
 
   @override
   String get inviteYggUnavailable =>

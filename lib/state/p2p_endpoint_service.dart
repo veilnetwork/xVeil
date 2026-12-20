@@ -827,7 +827,13 @@ class P2PEndpointService {
           .lookup(peer, _now())
           .timeout(_endpointReadDeadline, onTimeout: () => null);
       if (_disposed) return false;
-      if (saved != null) {
+      final request = automatic && saved == null
+          ? await yggdrasilContacts!
+                .pendingRequest(peer, _now())
+                .timeout(_endpointReadDeadline, onTimeout: () => null)
+          : null;
+      if (_disposed) return false;
+      if (saved != null || request != null) {
         if (!await _localAllowsP2P(
               peer,
             ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
@@ -841,18 +847,33 @@ class P2PEndpointService {
                 _disposed)) {
           return false;
         }
-        final owner = saved.nodeId;
-        // A live offer wins over an in-flight read. Device ownership must
-        // still be verifiable after restart, even for an encrypted record.
-        if (!_peerEndpoints.containsKey(peer.hex) &&
-            (owner == peer ||
-                (_messaging.identityOfDevice(owner) == peer &&
-                    !_peerEndpoints.containsKey(owner.hex)))) {
-          _rememberPeerEndpoints(peer.hex, [saved.toUri()]);
-          if (owner != peer) {
-            _contactEndpointOwner[peer.hex] = owner;
-            (_contactDevices[peer.hex] ??= {})[owner.hex] = owner;
-            _rememberPeerEndpoints(owner.hex, [saved.toUri()]);
+        if (saved == null) {
+          // Recheck the pending request after policy I/O. Never promote this
+          // one-request hint into the general endpoint lists or use it for calls.
+          final current = await yggdrasilContacts!
+              .pendingRequest(peer, _now())
+              .timeout(_endpointReadDeadline, onTimeout: () => null);
+          if (_disposed) return false;
+          if (current != null &&
+              current.toUri() == request?.toUri() &&
+              !_peerEndpoints.containsKey(peer.hex) &&
+              _lanListenEnabled()) {
+            unawaited(_joinEndpoint(current.toUri()).catchError((Object _) {}));
+          }
+        } else {
+          final owner = saved.nodeId;
+          // A live offer wins over an in-flight read. Device ownership must
+          // still be verifiable after restart, even for an encrypted record.
+          if (!_peerEndpoints.containsKey(peer.hex) &&
+              (owner == peer ||
+                  (_messaging.identityOfDevice(owner) == peer &&
+                      !_peerEndpoints.containsKey(owner.hex)))) {
+            _rememberPeerEndpoints(peer.hex, [saved.toUri()]);
+            if (owner != peer) {
+              _contactEndpointOwner[peer.hex] = owner;
+              (_contactDevices[peer.hex] ??= {})[owner.hex] = owner;
+              _rememberPeerEndpoints(owner.hex, [saved.toUri()]);
+            }
           }
         }
       }

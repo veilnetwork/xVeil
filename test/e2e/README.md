@@ -250,13 +250,21 @@ connect the macOS runners to the container sockets. The runner checks traffic
 in both directions on both ygg0 interfaces after the initial ping and removes
 the containers and network on exit.
 
-The first case starts two empty profiles with no relay or preaccepted
+The first two cases start two empty profiles with no relay or preaccepted
 contact. One peer imports a single Yggdrasil invitation from the other.
 Check the pending request, explicit acceptance, greeting, reply and both
 receipts. Both histories must contain the same two IDs exactly once.
-To isolate this case, append `--plain-name 'first contact'` to the Python
+To isolate these cases, append `--plain-name 'first contact'` to the Python
 command. The adapters substitute only the TCP destination. The stand uses
 the invitation builder and native join, without a camera or clipboard.
+
+In the `offline restart=true` case, the recipient stops before the
+sender queues the greeting. Both nodes restart and reopen their original
+encrypted profiles. The recipient uses the same address and port. The
+ordinary authenticated route cache must be empty. Only the invitation
+bound to this pending request may supply the destination. No manual
+reconciliation or second import should be necessary. The test substitutes
+the P2P policy callbacks and does not simulate a crash mid-write.
 
 For a manual check use two trusted test profiles with system Yggdrasil
 enabled, restart xVeil and check that P2P allows the other peer. For
@@ -268,7 +276,15 @@ node ID to match the contact identity. On the other device scan or paste,
 confirm the direct connection and send a greeting. Accept and reply.
 Anyone holding the link can see the address. Verify the source separately.
 
-The second case preloads a contact route in a temporary encrypted profile, stops
+Send the greeting within 15 minutes of the most recent import. Once queued,
+the encrypted profile can supply the address to that request for up to
+seven days from import while Yggdrasil and direct messaging are permitted.
+Acceptance, cancellation, blocking or a different request ID makes that
+record ineligible. This does not guarantee erasure of the stored bytes.
+The outbox and optional route use separate writes. If only the greeting
+survives, import a fresh invitation to update the pending request.
+
+The third case preloads a contact route in a temporary encrypted profile, stops
 the recipient, queues a text and restarts both embedded nodes without seeds
 or meeting points. The sender must redial the stored route automatically.
 Both directions require a delivery receipt and a single notification per
@@ -302,13 +318,20 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 начального ping стенд проверяет встречный трафик на обоих интерфейсах ygg0.
 При выходе он удаляет контейнеры и сеть.
 
-В первом сценарии два пустых профиля, без реле и принятых контактов.
+В первых двух сценариях два пустых профиля, без реле и принятых контактов.
 Один участник получает приглашение Yggdrasil от другого. Проверяются
 входящий запрос, явное принятие, приветствие, ответ и оба подтверждения.
 В обеих историях должны быть ровно два одинаковых ID без повторов.
 Для отдельного запуска добавьте к команде Python `--plain-name 'first contact'`.
 Переходники заменяют только адрес TCP. Стенд формирует приглашение и
 подключает узел через нативный API без камеры и буфера обмена.
+
+В варианте `offline restart=true` получатель выключается до постановки
+приветствия в очередь. Оба узла перезапускаются и открывают прежние
+зашифрованные профили. Адрес и порт получателя прежние. Кеш подтверждённых
+маршрутов пуст. Адрес берётся из приглашения для этого запроса. Ручная
+синхронизация и повторный импорт не требуются. Стенд подставляет разрешения
+P2P и не имитирует аварийную остановку посреди записи.
 
 Для ручной проверки включите системный Yggdrasil и поддержку Yggdrasil
 в двух тестовых профилях, перезапустите xVeil и проверьте разрешения P2P.
@@ -321,7 +344,15 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 отсканируйте код или вставьте ссылку, подтвердите подключение и отправьте
 приветствие. Примите запрос и ответьте.
 
-Второй сценарий заранее записывает адрес контакта во временный зашифрованный профиль,
+Отправьте приветствие в течение 15 минут после последнего импорта.
+Зашифрованный профиль позволяет повторить доставку по адресу из приглашения
+до семи дней с момента импорта, пока разрешены Yggdrasil и прямой обмен.
+После принятия, отмены, блокировки или смены ID запроса этот адрес для
+повтора больше не используется. Это не гарантирует стирание байтов.
+Очередь и адрес записываются отдельно. Если сохранилось только приветствие,
+повторно импортируйте приглашение, чтобы обновить адрес ожидающего запроса.
+
+Третий сценарий заранее записывает адрес контакта во временный зашифрованный профиль,
 останавливает получателя, ставит текст в очередь и перезапускает оба узла
 без начальных серверов и точек встречи. Отправитель должен автоматически
 подключиться по сохранённому адресу. Для сообщения и ответа проверяются

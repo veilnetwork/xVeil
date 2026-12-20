@@ -582,6 +582,10 @@ class _MessagingContacts {
     // Admission may complete just before a newer decision. Its queued result
     // remains truthful, but no new network attempt belongs to the old lifetime.
     if (!isCurrent()) return ContactRequestSubmission.queued;
+    if (_owner._requestRoute != null) {
+      await _owner._bindRequestRoute(dst, requestId);
+      if (!isCurrent()) return ContactRequestSubmission.queued;
+    }
     // Expect the acceptance back as mailbox mail.
     _owner._mailboxDelivery.noteActivity();
     // Deposit the request at the recipient's mailbox relay so a NAT'd /
