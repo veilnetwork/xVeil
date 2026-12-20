@@ -145,6 +145,7 @@ void main() {
       var bucketRequests = 0;
       var secondaryRequests = 0;
       var rejectBuckets = false;
+      var rejectSecondary = false;
       var cap = 0;
       String? withheldLabel;
       server.listen((request) async {
@@ -157,7 +158,13 @@ void main() {
           }
           if (msg.first == 'REQ' && msg[2]['until'] != null) historyRequests++;
           if (msg.first == 'REQ' && cap > 0) {
-            if (msg[2]['#c'] != null) secondaryRequests++;
+            if (msg[2]['#c'] != null) {
+              secondaryRequests++;
+              if (rejectSecondary) {
+                ws.add(jsonEncode(['CLOSED', msg[1], 'unsupported filter']));
+                continue;
+              }
+            }
             if (msg[2]['#b'] != null) {
               bucketRequests++;
               if (rejectBuckets) {
@@ -452,6 +459,108 @@ void main() {
         expect(secondaryRequests, greaterThan(previousCount));
         expect(observed, unorderedEquals(selected.map((row) => row['id'])));
       }
+      // A transient refusal of both indexes must not strand the rest of
+      // the second behind the five-minute idle-history rescan.
+      cap = 1;
+      final interrupted = NostrMailRelay(Uri.parse(settings.urls), events);
+      rejectBuckets = rejectSecondary = true;
+      final prior = (bucketRequests, secondaryRequests);
+      final partial = await interrupted.fetch(
+        isolated,
+        allowed: () async => true,
+      );
+      expect(partial, hasLength(1));
+      expect((bucketRequests, secondaryRequests), (prior.$1 + 1, prior.$2 + 1));
+      rejectBuckets = rejectSecondary = false;
+      final resumed = partial.keys.toSet();
+      for (var i = 0; i < 24 && resumed.length < 3; i++) {
+        resumed.addAll(
+          (await interrupted.fetch(isolated, allowed: () async => true)).keys,
+        );
+      }
+      expect(
+        resumed,
+        unorderedEquals(selected.map((row) => row['id'])),
+        reason: 'filter recovery',
+      );
+      // Persistent refusal gets one retry, then older history must progress.
+      final denied = NostrMailRelay(Uri.parse(settings.urls), events);
+      rejectBuckets = rejectSecondary = true;
+      final counts = (bucketRequests, secondaryRequests);
+      for (var i = 0; i < 4; i++) {
+        await denied.fetch(isolated, allowed: () async => true);
+      }
+      expect(
+        (bucketRequests, secondaryRequests),
+        (counts.$1 + 2, counts.$2 + 2),
+      );
+      rejectBuckets = rejectSecondary = false;
+      // With both index values identical, a one-row relay can conceal
+      // the other event. Repost that message in a later second with its
+      // original chat ID, as the durable sender does on a missing receipt.
+      final crowded = NostrChatCode.parse(
+        NostrChatCode.create(alice, bob),
+        alice,
+        bob,
+      );
+      final samples = <String, (int, Map<String, dynamic>)>{};
+      final pair = <int, Map<String, dynamic>>{};
+      for (var i = 0; i < 4096 && pair.isEmpty; i++) {
+        final index = i % burst.length;
+        final row = events.signSealed(crowded.outgoing, burst[index])!;
+        final tags = row['tags'] as List;
+        final key = "${row['created_at']}:${tags[2][1]}:${tags[3][1]}";
+        final prior = samples.putIfAbsent(key, () => (index, row));
+        if (prior.$1 != index) {
+          pair[prior.$1] = prior.$2;
+          pair[index] = row;
+        }
+      }
+      expect(pair, hasLength(2));
+      for (final event in pair.values) {
+        expect(await relay.publish(event), isTrue);
+      }
+      final narrow = NostrMailRelay(Uri.parse(settings.urls), events);
+      final visible = <String>{};
+      Future<void> readCrowded() async {
+        final page = await narrow.fetch(
+          crowded.outgoing,
+          allowed: () async => true,
+        );
+        for (final blob in page.values) {
+          final opened = await reader.crypto.open(
+            blob: blob,
+            ourCertVersion: 0,
+          );
+          expect(opened.verifiedSender, alice);
+          visible.add(WireEnvelope.decode(opened.data).id!);
+        }
+      }
+
+      final desired = pair.keys.map((i) => 'burst-$i').toSet();
+      final beforeCrowding = secondaryRequests;
+      for (var i = 0; i < 6; i++) {
+        await readCrowded();
+      }
+      expect(secondaryRequests, greaterThan(beforeCrowding));
+      expect(visible, hasLength(1));
+      final missing = desired.difference(visible).single;
+      await Future<void>.delayed(const Duration(seconds: 1));
+      final retry = await writer.crypto.seal(
+        recipient: bob,
+        appId: chatAppIdFor(bob),
+        endpointId: veilChatEndpointId,
+        data: WireEnvelope(WireKind.message, 'burst', id: missing).encode(),
+      );
+      expect(
+        await relay.publish(events.signSealed(crowded.outgoing, retry)!),
+        isTrue,
+      );
+      await until('fresh deposit did not recover the hidden message', () async {
+        await readCrowded();
+        return visible.contains(missing);
+      });
+      expect(visible, unorderedEquals(desired));
       cap = 0;
       expect(historyRequests, greaterThan(0));
       expect(received, unorderedEquals(ids));
@@ -520,7 +629,23 @@ void main() {
         'successful deposit not observed',
         () async => outbound.recentlyResponded,
       );
-      // The recipient is still stopped when the relay accepts the retry.
+      // Keep Bob stopped after the relay accepts the first event. Only
+      // the normal sender timer can create a fresh copy in a later second.
+      final original = stored.first;
+      await until('no automatic deposit after an unacknowledged OK', () async {
+        return stored
+            .skip(1)
+            .any(
+              (row) =>
+                  row['id'] != original['id'] &&
+                  row['created_at'] > original['created_at'] &&
+                  events.verify(ab, row) != null,
+            );
+      });
+      expect(
+        (await left.store.loadMessages(bob.hex)).single.status,
+        MessageStatus.sent,
+      );
       b = await stand.start(1);
       expect(b.invite.nodeId, bob);
       expect(await direct(), isFalse);

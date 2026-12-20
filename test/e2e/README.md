@@ -369,8 +369,10 @@ peer, a corrupted registry signature and malformed snapshots are rejected.
 The test cuts the TCP link and the local WSS relay rejects the first
 deposit. Both embedded nodes stop and both profiles close. Only the sender
 restarts. The relay accepts a retry from the existing queue while the
-recipient is still offline. The recipient then starts, receives the text
-and sends a reply. Only authenticated receipts settle messages.
+recipient is still offline. The sender must automatically post another
+signed event in a later second while the original message stays unconfirmed.
+The recipient then starts, receives a single copy and sends a reply.
+Only authenticated receipts settle messages.
 
 Next, only the recipient connects to an isolated Veil relay. With the
 original settings, the recipient stops polling Nostr even though the
@@ -405,7 +407,7 @@ libraries, Docker (linux/amd64), curl and OpenSSL. The script starts a pinned
 nostr-rs-relay container with a temporary in-memory database on a random
 loopback port, then removes it on exit. The test handles TLS and injects the
 initial rejection locally. The TLS endpoint also withholds the fourth
-receipt subscription and simulates rejection of the primary tag filter.
+receipt subscription and simulates rejection of one or both tag filters.
 The independent relay handles successful deposits and the remaining
 subscriptions. Only the built-in test relay injects corrupt frames and
 duplicates.
@@ -421,6 +423,19 @@ repeats the check while the TLS endpoint rejects every `#b` query with
 with the same `b` and distinct `c` values. At response limits of two and
 one, the reader must recover all three event IDs using `#c`. These checks
 skip the chat database and accelerate polling.
+
+With a one-event limit, the TLS endpoint then closes both filtered
+subscriptions. After the filters recover, the same reader must find all
+three events. A separate reader facing persistent rejection must make
+only two attempts at that second before moving on. Each poll keeps its
+usual request budget.
+
+Another case uses two different encrypted messages signed in the same
+second with identical values for both tags. With a one-event limit, the
+reader sees only one. The harness explicitly sends the missing message
+again in a later second with its original chat ID in a fresh envelope.
+The reader must recover both chat IDs. The original hidden event remains
+unavailable.
 
 Use Veil `c93fc0f4` or a compatible build on both sides. New events include
 `b` and `c` tags with the first and second bytes of the disposable author's
@@ -489,8 +504,10 @@ an existing shared route and does not provide public discovery.
 После разрыва TCP локальное WSS-реле отклоняет первую отправку. Стенд
 останавливает оба узла и закрывает оба профиля. Сначала запускается только
 отправитель. Реле принимает повторную отправку из очереди, пока получатель
-выключен. Затем получатель запускается, читает текст и отвечает. Доставку
-подтверждает только собеседник.
+выключен. Отправитель должен автоматически опубликовать новое подписанное
+событие в другую секунду, пока исходное сообщение ждёт подтверждения.
+Затем получатель запускается, видит одну копию текста и отвечает.
+Доставку подтверждает только собеседник.
 
 Затем только получатель подключается к изолированному реле Veil.
 При исходных настройках получатель прекращает опрос Nostr, хотя отправитель
@@ -527,8 +544,8 @@ EVENT, OK, REQ и EOSE. Временный сертификат закреплё
 с теми же библиотеками, Docker (linux/amd64), curl и OpenSSL. Скрипт
 запускает закреплённый по хешу образ nostr-rs-relay с временной базой
 в памяти на случайном локальном порту и удаляет контейнер при выходе.
-Стенд обслуживает TLS, имитирует отказ первой отправки и фильтра по
-первой метке, задерживает подписку на четвёртое подтверждение.
+Стенд обслуживает TLS, имитирует отказ первой отправки и одного или
+обоих фильтров по меткам, задерживает подписку на четвёртое подтверждение.
 Успешные публикации и остальные подписки обрабатывает независимое реле.
 Повторы и повреждённые события добавляет только встроенное тестовое реле.
 
@@ -555,6 +572,19 @@ TLS-сервер отвечает `CLOSED` на каждый запрос с `#b
 клиент повторяет выборку за ту же секунду по второй метке. Стендовое реле
 возвращало пустой ответ на короткие префиксы ID событий и ключей авторов,
 поэтому для поиска используются точные значения меток.
+
+При лимите в одно событие сервер TLS закрывает обе подписки с фильтрами.
+После восстановления фильтров тот же клиент должен найти все три события.
+При постоянном отказе отдельный клиент делает только две попытки чтения
+этой секунды и переходит к более старой истории. Лимит запросов за один
+опрос сохраняется.
+
+Ещё одна проверка использует два разных зашифрованных сообщения,
+подписанных в одну секунду с одинаковыми значениями обеих меток.
+При лимите выдачи в одно событие клиент видит только одно сообщение.
+Стенд явно отправляет пропущенное сообщение в другую секунду в новом
+конверте с исходным ID чата. Клиент должен получить оба ID. Исходное
+скрытое событие при этом остаётся недоступным.
 
 Если реле игнорирует оба фильтра, переполнены обе группы или пришло много
 старых событий без нужных меток, часть событий может остаться непрочитанной.
@@ -667,6 +697,11 @@ On macOS loopback with Veil `8ab94038`, the 60.155 s sample delivered
 222 messages with receipts and no duplicates. The dispatcher counted
 2,227,207 inbound and 2,285,054 outbound bytes with zero drops in both
 directions. The simulated power loss released the port and working directory.
+With xVeil `5268b054d` and the same Veil build, the 480.208 s run delivered
+1,758 messages and receipts with eight active sessions. Both stores had
+one copy per message. The dispatcher counted 18,472,647 inbound and
+19,025,463 outbound bytes with zero drops. This is moderate sustained
+traffic on loopback. The burst test exercises the bandwidth limit.
 
 In a separate restart run, six outgoing messages awaited receipts when the
 relay hit its limit. Five of those IDs remained pending offline after both
@@ -918,6 +953,12 @@ ID и тексты в обоих хранилищах после повторн�
 222 сообщения с подтверждениями без дублей. Диспетчер пропустил
 2 227 207 байт на вход и 2 285 054 на выход без отбрасывания. После
 имитации потери питания реле освободило порт и удалило рабочий каталог.
+На xVeil `5268b054d` с той же сборкой Veil за 480,208 с при восьми
+активных сессиях доставлены 1 758 сообщений с подтверждениями.
+В обеих историях по одной копии каждого сообщения. Диспетчер пропустил
+18 472 647 байт на вход и 19 025 463 на выход без отбрасывания. Это
+умеренная постоянная нагрузка на локальном интерфейсе. Достижение
+лимита проверяется отдельно короткими сериями.
 
 В отдельном прогоне при насыщении канала шесть исходящих сообщений
 ждали подтверждения. После перезапуска обоих клиентов без сети в очереди

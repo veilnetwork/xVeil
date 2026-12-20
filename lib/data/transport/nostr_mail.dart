@@ -335,6 +335,13 @@ class NostrMailRelay {
           history.useSecondary();
         } else if (unsupported) {
           history.pending.clear();
+          // A temporary refusal must not bury the boundary behind the
+          // idle rescan. Re-read it on the next poll, once per second of
+          // history, so a permanently incompatible relay cannot stall us.
+          if (history.retriedUntil != history.until) {
+            history.retriedUntil = history.until;
+            break;
+          }
         } else if (full) {
           history.split(range, batch);
         }
@@ -368,6 +375,7 @@ class _History {
   final String label;
   final String head;
   int until;
+  int? retriedUntil;
   int capacity;
   final pending = <_Range>[];
 
