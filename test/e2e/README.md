@@ -736,6 +736,29 @@ one Mac. Camera, microphone, UI and physical network changes are outside
 this test. Veil logged drops on full send queues during some runs. The
 short decoding checks do not measure sustained call quality.
 
+On macOS arm64 with a local WebRTC build, exercise the native group
+engine in three Flutter processes. The launcher checks the media library
+against its build record and this checkout, then enables a synthetic tone
+and moving video without using the microphone, speakers or camera.
+
+```bash
+export TMPDIR=/private/tmp/
+media_dir=$(mktemp -d /private/tmp/xveil-room.XXXXXXXX)
+VEIL_MEDIA_TEST_HOOKS=1 \
+  bash third_party/veil/flutter/veil_media/macos/build_veil_media_dylib.sh "$media_dir"
+export VEIL_MEDIA_DYLIB="$media_dir/libveil_media.dylib"
+bash tool/nostr_stand.sh --ng --auto --three --webrtc --room-outage
+python3 -B tool/yggdrasil_stand.py --triangle-video --webrtc --room-outage -r expanded
+```
+
+Omit `--room-outage` for a normal call. Each receiver checks both peers
+twice at least five seconds apart. Audio packet and playout counters,
+decoded and delivered frame counts and the application's frame time
+must advance. During C's outage A and B repeat the checks with each other.
+After reconnection all six directions must recover in the original call
+and media epoch. A and B check again after C leaves. These short runs
+can still log `LIMIT tx_queue` and do not establish sustained quality.
+
 To disconnect participant C during the same video call, run either command.
 
 ```sh
@@ -1902,6 +1925,30 @@ Nostr. Затем Nostr отключается. Без реле Veil прове�
 интерфейс и смена физической сети в проверку не входят. В отдельных
 прогонах Veil сообщал о потере кадров при заполнении очередей отправки.
 Короткие проверки декодирования не измеряют качество длительного звонка.
+
+На macOS arm64 с локальной сборкой WebRTC можно проверить штатный
+движок группового звонка в трёх процессах Flutter. Стенд сверяет библиотеку
+с записью о сборке и исходниками, затем включает синтетический тон и
+движущееся изображение. Микрофон, динамики и камера не используются.
+
+```bash
+export TMPDIR=/private/tmp/
+media_dir=$(mktemp -d /private/tmp/xveil-room.XXXXXXXX)
+VEIL_MEDIA_TEST_HOOKS=1 \
+  bash third_party/veil/flutter/veil_media/macos/build_veil_media_dylib.sh "$media_dir"
+export VEIL_MEDIA_DYLIB="$media_dir/libveil_media.dylib"
+bash tool/nostr_stand.sh --ng --auto --three --webrtc --room-outage
+python3 -B tool/yggdrasil_stand.py --triangle-video --webrtc --room-outage -r expanded
+```
+
+Для обычного звонка уберите `--room-outage`. Каждый участник дважды
+с интервалом от пяти секунд проверяет обоих собеседников. Должны расти
+счётчики приёма аудио, воспроизведения, декодирования и доставки видео,
+обновляться время кадра в приложении. Пока C отключён, A и B повторяют
+проверки друг с другом. После восстановления связи проверяются все шесть
+направлений с прежними ID звонка и эпохой медиа. После выхода C пара A–B
+снова проверяет звук и видео. В коротких прогонах встречается
+`LIMIT tx_queue`. Качество длительного разговора требует отдельной проверки.
 
 Для отключения участника C в том же видеозвонке выполните одну из команд.
 

@@ -3,6 +3,7 @@
 from collections import Counter
 import concurrent.futures
 import contextlib
+import hashlib
 import ipaddress
 import json
 import os
@@ -169,15 +170,41 @@ def three_participants(command, env, directory, *, third_command=None):
             job.result()
 
 
+def webrtc_room(args, required):
+    os.environ.pop("XV_WEBRTC_ROOM", None)
+    if "--webrtc" not in args:
+        return
+    args.remove("--webrtc")
+    if not required.issubset(args) or {"--codecs", "--sustain"}.intersection(args):
+        raise SystemExit("--webrtc requires a standalone three-profile video room")
+    lib = Path(os.environ.get("VEIL_MEDIA_DYLIB", ""))
+    if sys.platform != "darwin" or not lib.is_absolute() or not lib.is_file():
+        raise SystemExit("--webrtc requires an absolute VEIL_MEDIA_DYLIB on macOS")
+    data = lib.read_bytes()
+    media = Path(__file__).resolve().parents[1] / "third_party/veil/flutter/veil_media"
+    source = subprocess.check_output(
+        [sys.executable, media / "source_provenance.py", "--source", media / "src"],
+        text=True).strip()
+    record = Path(str(lib) + ".provenance")
+    if not record.is_file() or record.read_text().splitlines() != [
+        "sha256: " + hashlib.sha256(data).hexdigest(), "media-source-sha256: " + source
+    ] or not all(key in data for key in (b"XVEIL_E2E_SYNTHETIC_MEDIA", b"VEIL_MEDIA_TEST_VIDEO")):
+        raise SystemExit("Rebuild VEIL_MEDIA_DYLIB from this checkout with VEIL_MEDIA_TEST_HOOKS=1")
+    os.environ.pop("VEIL_MEDIA_USE_PLATFORM_ADM", None)
+    os.environ.update(XV_WEBRTC_ROOM="1", XVEIL_E2E_SYNTHETIC_MEDIA="1",
+                      VEIL_MEDIA_TEST_VIDEO="1")
+
+
 def run():
     args = sys.argv[1:]
+    webrtc_room(args, {"--triangle-video"})
     direct = (os.environ.get("XV_NOSTR_COLD_CALL") == "1" and
               "Nostr negotiates a direct Yggdrasil session" in args)
     outage = "--room-outage" in args
     if outage:
         args.remove("--room-outage")
-        if not {"--triangle-video", "--codecs"}.issubset(args):
-            raise SystemExit("--room-outage requires --triangle-video --codecs")
+        if "--triangle-video" not in args or ("--codecs" not in args and "XV_WEBRTC_ROOM" not in os.environ):
+            raise SystemExit("--room-outage requires --triangle-video with --codecs or --webrtc")
     sustained_calls(args, direct or "--triangle-video" in args)
     scenarios = {
         "--triangle": "room",

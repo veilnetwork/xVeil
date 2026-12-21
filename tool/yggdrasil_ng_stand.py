@@ -18,7 +18,7 @@ import tempfile
 import time
 
 from stand_build import guarded_build
-from yggdrasil_stand import address, codec_probe, counters, docker, sustained_calls, three_participants
+from yggdrasil_stand import address, codec_probe, counters, docker, sustained_calls, three_participants, webrtc_room
 
 
 def build(*, test_policy=False):
@@ -37,6 +37,7 @@ def build(*, test_policy=False):
 
 
 def main(args):
+    webrtc_room(args, {"--auto", "--three"})
     os.environ.update(TMPDIR="/private/tmp/", CARGO_PROFILE_DEV_DEBUG="0",
                       CARGO_PROFILE_DEV_INCREMENTAL="false")
     if args == ["--test-policy"]:
@@ -64,8 +65,8 @@ def main(args):
         outage = "--room-outage" in args
         if outage:
             args.remove("--room-outage")
-            if not {"--three", "--codecs"}.issubset(args):
-                raise ValueError("--room-outage requires --auto --three --codecs")
+            if "--three" not in args or ("--codecs" not in args and "XV_WEBRTC_ROOM" not in os.environ):
+                raise ValueError("--room-outage requires --auto --three with --codecs or --webrtc")
         codec_probe(args, scratch)
         room = "--three" in args
         if room:

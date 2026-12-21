@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -16,6 +17,7 @@ import 'package:xveil/state/group_call_service.dart';
 import 'package:xveil/state/group_service.dart' show GroupService;
 import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
+import 'package:xveil/state/veil_group_call_media.dart';
 
 import 'isolated_chat.dart';
 import 'mesh_call_media.dart';
@@ -539,15 +541,41 @@ Future<void> exerciseMeshParticipant({
   final peers = ids.toSet()..remove(ids[index]);
   final engines = <MeshRoomEngine>[];
   var allowed = true;
-  final calls = _roomCalls(
-    stand,
-    group,
-    client,
-    engines,
-    (peer) async =>
-        peers.contains(peer) && (allowed || index == 2 || peer == ids.last),
-  );
-  final engine = engines.single;
+  VeilGroupCallMediaController? native;
+  final GroupCallService calls;
+  if (Platform.environment['XV_WEBRTC_ROOM'] == '1') {
+    expect(video, isTrue);
+    expect(Platform.environment['XVEIL_E2E_SYNTHETIC_MEDIA'], '1');
+    expect(Platform.environment['VEIL_MEDIA_TEST_VIDEO'], '1');
+    // Keep direct flutter test invocations hardware-free too.
+    expect(Platform.isMacOS, isTrue);
+    expect(Platform.environment['VEIL_MEDIA_USE_PLATFORM_ADM'], isNull);
+    final library = File(Platform.environment['VEIL_MEDIA_DYLIB']!);
+    expect(library.isAbsolute, isTrue);
+    final binary = latin1.decode(await library.readAsBytes());
+    for (final hook in ['XVEIL_E2E_SYNTHETIC_MEDIA', 'VEIL_MEDIA_TEST_VIDEO']) {
+      expect(binary.contains(hook), isTrue, reason: 'Missing test hook $hook');
+    }
+    native = roomController(
+      group,
+      VeilGroupMediaChannelTransport(
+        client,
+        allowDirect: (peer) async => peers.contains(peer),
+      ),
+      NativeGroupAudioEngine.createWithSyntheticCamera,
+    );
+    calls = GroupCallService(group, media: native)..start();
+    addTearDown(calls.dispose);
+  } else {
+    calls = _roomCalls(
+      stand,
+      group,
+      client,
+      engines,
+      (peer) async =>
+          peers.contains(peer) && (allowed || index == 2 || peer == ids.last),
+    );
+  }
   await barrier('calls');
   if (index == 0) {
     expect(
@@ -562,6 +590,157 @@ Future<void> exerciseMeshParticipant({
     expect(await calls.join(), isTrue);
   }
   final roomId = calls.current!.callId;
+  Future<void> isolateThird(bool offline) async {
+    await setThirdPathOffline!(offline);
+    if (index == 2) {
+      await client.networkChanged(
+        offline ? NetworkAttachment.offline : NetworkAttachment.wifi,
+      );
+    }
+    await barrier(offline ? 'cut' : 'resume');
+    await waitFor(offline ? 'C isolated' : 'C readmitted', () async {
+      for (var i = 0; i < ids.length; i++) {
+        if (i == index) continue;
+        try {
+          final connected = await client.mailboxPeerAdmitted(ids[i]);
+          if (connected != (!offline || (i != 2 && index != 2))) return false;
+        } on VeilException catch (error) {
+          if (!error.message.contains('pnet_status timed out')) rethrow;
+          return false;
+        }
+      }
+      return true;
+    });
+    await barrier(offline ? 'isolated' : 'readmitted');
+  }
+
+  if (native != null) {
+    final media = native;
+    int? epoch;
+    Future<void> check(
+      String stage,
+      Set<NodeId> expected, {
+      bool allowExtra = false,
+    }) async {
+      final baseline =
+          <
+            NodeId,
+            ({
+              int packets,
+              int samples,
+              int decoded,
+              int delivered,
+              DateTime frame,
+            })
+          >{};
+      final watch = Stopwatch()..start();
+      var logAt = 5000;
+      await waitFor(stage, () async {
+        final stats = media.debugNativeStats;
+        final direct = media.directPeers.value;
+        final log = watch.elapsedMilliseconds >= logAt;
+        if (log) logAt += 5000;
+        var ready =
+            calls.current?.status == GroupCallStatus.active &&
+            (allowExtra || direct.length == expected.length) &&
+            direct.containsAll(expected) &&
+            stats['camera_capturing'] == -1;
+        for (final peer in expected) {
+          final audio = (stats['audio_receivers'] as Map?)?[peer.hex] as Map?;
+          final video = (stats['video_receivers'] as Map?)?[peer.hex] as Map?;
+          final packets = audio?['audio_rx_pkts'] as int? ?? 0;
+          final samples = audio?['audio_output_emitted_samples'] as int? ?? 0;
+          final age = audio?['audio_rx_native_age_ms'] as int? ?? -1;
+          final decoded = video?['decoded'] as int? ?? 0;
+          final delivered = video?['delivered'] as int? ?? 0;
+          final frame = media.lastVideoRxAt(peer);
+          if (log) {
+            stdout.writeln(
+              'WebRTC $stage $index from ${ids.indexOf(peer)} direct=${direct.length} camera=${stats['camera_capturing']} audio=$packets/$samples age=$age video=$decoded/$delivered frame=$frame',
+            );
+          }
+          if (frame == null ||
+              media.videoFrameFor(peer).value == null ||
+              packets <= 0 ||
+              samples <= 0 ||
+              decoded <= 0 ||
+              delivered <= 0 ||
+              age < 0 ||
+              age >= 1000) {
+            ready = false;
+            continue;
+          }
+          final before = baseline.putIfAbsent(
+            peer,
+            () => (
+              packets: packets,
+              samples: samples,
+              decoded: decoded,
+              delivered: delivered,
+              frame: frame,
+            ),
+          );
+          if (packets <= before.packets + 5 ||
+              samples <= before.samples ||
+              decoded <= before.decoded ||
+              delivered <= before.delivered ||
+              !frame.isAfter(before.frame)) {
+            ready = false;
+          }
+        }
+        return ready;
+      });
+      expect(calls.current?.callId, roomId);
+      expect(media.debugMediaEpoch, isNotNull);
+      epoch ??= media.debugMediaEpoch;
+      expect(media.debugMediaEpoch, epoch);
+      stdout.writeln(
+        'WebRTC $stage $index received audio and video from ${expected.length} peers in ${watch.elapsedMilliseconds}ms',
+      );
+    }
+
+    await check('triangle', peers);
+    await barrier('triangle-live');
+    await Future<void>.delayed(const Duration(seconds: 5));
+    await check('steady', peers);
+    await barrier('steady-live');
+    if (setThirdPathOffline != null) {
+      final outage = Stopwatch()..start();
+      await isolateThird(true);
+      if (index != 2) {
+        // C can remain in the controller while its transport is down.
+        await check('isolated-pair', {ids[1 - index]}, allowExtra: true);
+      }
+      await barrier('pair-live');
+      await isolateThird(false);
+      await check('rejoined', peers);
+      await barrier('recovered');
+      stdout.writeln(
+        'WebRTC recovered $index in ${outage.elapsedMilliseconds}ms including isolation',
+      );
+    }
+    if (index == 2) {
+      await calls.leave();
+    } else {
+      await waitFor(
+        'third member left',
+        () async => !media.directPeers.value.contains(ids.last),
+      );
+      await check('pair', {ids[1 - index]});
+    }
+    await barrier('departure');
+    if (index == 1) await calls.leave();
+    if (index == 0) {
+      await waitFor(
+        'second member left',
+        () async => media.directPeers.value.isEmpty,
+      );
+      await calls.leave();
+    }
+    await barrier('finished');
+    return;
+  }
+  final engine = engines.single;
   final unaffected = <NodeId, MeshCallMedia>{};
   Future<void> packets(String stage, int size) async {
     final expected = allowed || index == 2 ? peers : {ids.last};
@@ -663,30 +842,6 @@ Future<void> exerciseMeshParticipant({
   allowed = true;
   await packets('restored', 108);
   if (setThirdPathOffline != null) {
-    Future<void> isolateThird(bool offline) async {
-      await setThirdPathOffline(offline);
-      if (index == 2) {
-        await client.networkChanged(
-          offline ? NetworkAttachment.offline : NetworkAttachment.wifi,
-        );
-      }
-      await barrier(offline ? 'cut' : 'resume');
-      await waitFor(offline ? 'C isolated' : 'C readmitted', () async {
-        for (var i = 0; i < ids.length; i++) {
-          if (i == index) continue;
-          try {
-            final connected = await client.mailboxPeerAdmitted(ids[i]);
-            if (connected != (!offline || (i != 2 && index != 2))) return false;
-          } on VeilException catch (error) {
-            if (!error.message.contains('pnet_status timed out')) rethrow;
-            return false;
-          }
-        }
-        return true;
-      });
-      await barrier(offline ? 'isolated' : 'readmitted');
-    }
-
     // A and B keep sending while C loses its only neighbour. C's channels
     // may be repaired, but neither end of A–B should have to reopen.
     unaffected.clear();

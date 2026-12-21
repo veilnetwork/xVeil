@@ -113,23 +113,29 @@ class MeshRoomEngine implements GroupAudioEngine {
     allowDirect: allowDirect,
   );
   final engine = MeshRoomEngine(client, lib, routes);
-  final media = VeilGroupCallMediaController(
-    routes,
-    engineFactory: (_) => engine,
-    requestMicrophone: () async => true,
-    requestCamera: () async => true,
-    networkActivity: CallNetworkActivity(setActive: (_) async => false),
-    roomMediaSecret: (call) => groups.groupCallMediaSecret(
-      groupId: call.groupId,
-      channelId: call.channelId,
-      channelEpoch: call.channelEpoch,
-      membershipEpoch: call.membershipEpoch,
-      callId: call.callId,
-    ),
-  );
+  final media = roomController(groups, routes, (_) => engine);
   final service = GroupCallService(groups, media: media)..start();
   return (service, engine);
 }
+
+VeilGroupCallMediaController roomController(
+  GroupService groups,
+  VeilGroupMediaChannelTransport routes,
+  GroupAudioEngineFactory factory,
+) => VeilGroupCallMediaController(
+  routes,
+  engineFactory: factory,
+  requestMicrophone: () async => true,
+  requestCamera: () async => true,
+  networkActivity: CallNetworkActivity(setActive: (_) async => false),
+  roomMediaSecret: (call) => groups.groupCallMediaSecret(
+    groupId: call.groupId,
+    channelId: call.channelId,
+    channelEpoch: call.channelEpoch,
+    membershipEpoch: call.membershipEpoch,
+    callId: call.callId,
+  ),
+);
 
 Future<void> paceMeshMedia(
   Stopwatch watch,
