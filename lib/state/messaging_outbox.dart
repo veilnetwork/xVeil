@@ -634,7 +634,16 @@ class _MessagingOutbox {
     for (final id in _liveBackoff.keys.toList()) {
       final backoff = _liveBackoff[id]!;
       if (!matches(id, backoff.peer)) continue;
-      final grace = afterOutage ? _nudgeGrace : _nudgeGraceFor(backoff.count);
+      // During a room split a live member can keep sending heartbeats
+      // while missing a post. Give single-frame group updates two earlier
+      // chances on that peer's activity, then keep the original exponent.
+      // Fragment trains (grpc:) and global route changes keep their pacing.
+      final smallGroupUpdate = id.startsWith('grp:', backoff.peer.length + 1);
+      final grace = afterOutage
+          ? _nudgeGrace
+          : smallGroupUpdate && backoff.count <= 2
+          ? Duration(seconds: 3 * backoff.count)
+          : _nudgeGraceFor(backoff.count);
       final afterGrace = backoff.lastSentAt.add(grace);
       final nextAt = afterGrace.isAfter(now) ? afterGrace : now;
       if (backoff.nextAt.isAfter(nextAt)) {

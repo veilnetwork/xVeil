@@ -1055,6 +1055,39 @@ three histories contained the same 32 posts exactly once. There were
 17 `LIMIT tx_queue` warnings. These report dropped frames at increasing
 thresholds, so the warning count is not a frame count.
 
+Add `--room-backlog` to a WebRTC run with `--room-outage` on either
+launcher. A and C post while separated. Both must persist new outgoing
+group frames across the split. B must receive A's post and neither side
+may see the other side's post yet. Before any relay returns, every member
+must have the exact expected history, an empty group update queue and
+working audio and video in the original call. The test checks the history
+again after everyone leaves. The recovery log separates the interval
+before the stand restores C's path (`isolatedMs`), time to mutual admission
+(`readmitMs`) and time until all media checks finish (`mediaMs`). These
+times include synchronization between the three processes.
+
+On 22 December one run with local Veil 1a1097af delivered A's post to B
+on the third attempt after 33 seconds. For a single-frame group update,
+activity from the destination can now bring the first two retry deadlines
+forward to 3 and 6 seconds after the last attempt. The regular flush still
+checks eligibility and acknowledgement. Subsequent attempts retain their
+original backoff. Fragmented snapshots keep their previous deadlines.
+
+The 22 December system run used `--triangle-video --webrtc --soak --room-outage`
+on Veil 0.12.14 before this retry change. All 30 posts reached each profile
+and all 180 media windows passed. In minute 23 WebRTC reported interruptions
+of 168 and 164 ms on the two incoming audio streams at C. The longest
+video gap was 1,023 ms. Recovery took up to 1,962 ms including isolation.
+Sparse session warnings showed at least 64 dropped submissions. The Mac
+also ran other tests during this run.
+
+After the retry change the short backlog checks passed with system and
+mixed routes on Veil 0.12.14. In three mixed runs with local Veil 1a1097af,
+B observed A's post 215–313 ms after the split barrier. No session queue
+warnings appeared, but 49 direct submissions timed out across these runs.
+The timing test in `message_retry_route_up_test.dart` withholds receipts
+to verify both early retries and the subsequent return to normal pacing.
+
 On 2026-12-21 the receiver began waiting for a local channel and one
 heartbeat (5 s) before requesting audio or video repair. Both sustained
 runs on one Mac delivered all 36,000 frames and all nine chat observations
@@ -2448,6 +2481,40 @@ WebRTC не зарегистрировал прерываний звука. Ис
 Во всех трёх историях одинаковые 32 сообщения без повторов. Осталось
 17 предупреждений `LIMIT tx_queue`. Они выводятся по мере достижения
 порогов, поэтому число предупреждений не равно числу отброшенных кадров.
+
+Добавьте `--room-backlog` к `--room-outage` в любом из двух стендов
+WebRTC. Пока C изолирован, A и C пишут в группу. Стенд проверяет запись
+новых кадров для недоступных участников в очередь. B должен получить
+сообщение A, пока C его не видит. Сообщение C пока видно только ему.
+До возврата реле у каждого участника проверяются точный состав истории,
+пустая очередь обновлений группы, звук и видео в том же звонке. После
+выхода всех участников история проверяется снова. В журнале раздельно
+показаны время до восстановления пути C стендом (`isolatedMs`), ожидание
+взаимного допуска (`readmitMs`) и ожидание всех медиапотоков (`mediaMs`).
+Время включает синхронизацию трёх процессов.
+
+22 декабря в одном прогоне с локальной сборкой Veil 1a1097af сообщение A
+дошло до B с третьей попытки через 33 секунды. Теперь для обновления
+группы в одном кадре активность получателя может приблизить первые два
+повтора до 3 и 6 секунд после предыдущей попытки. Перед отправкой очередь
+проверяет допуск и подтверждение. Последующие интервалы и сроки повторов
+для фрагментированных снимков сохранены.
+
+22 декабря до изменения повторов на Veil 0.12.14 прошёл системный прогон
+`--triangle-video --webrtc --soak --room-outage`. Все 30 сообщений дошли
+до каждого профиля. Прошли 180 проверок медиа. На 23-й минуте WebRTC
+зарегистрировал прерывания 168 и 164 мс на двух входящих аудиопотоках C.
+Максимальная пауза видео 1 023 мс. Восстановление с учётом изоляции
+заняло до 1 962 мс. По пороговым предупреждениям очередь отбросила
+не менее 64 отправок. На том же Mac параллельно шли другие проверки.
+
+После изменения повторов на Veil 0.12.14 прошли короткие проверки очереди
+на системном и смешанном маршрутах. В трёх смешанных прогонах с локальной
+сборкой Veil 1a1097af участник B увидел сообщение A через 215–313 мс после
+подтверждения разрыва. Предупреждений о переполнении не было, но истёк
+срок 49 прямых отправок. Тест в `message_retry_route_up_test.dart`
+удерживает подтверждения и проверяет два ранних повтора с последующим
+возвратом к штатным интервалам.
 
 21.12.2026 перед запросом восстановления аудио или видео получатель
 стал ждать открытия локального канала и ещё 5 секунд. На одном Mac

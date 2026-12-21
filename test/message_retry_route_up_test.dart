@@ -619,6 +619,52 @@ void main() {
   }
 
   test(
+    'small group updates get two early retries only from the active recipient',
+    () => _withFixture((f) {
+      final peer = _id(2);
+      final other = _id(3);
+      final start = f.clock;
+      f.finish(f.service.sendGroupSnapshot(peer, _id(4).hex, '{}'));
+      final id = f.finish(f.storage.pendingOutboxFrames()).single.frameId;
+      expect(id, startsWith('grp:'));
+      final control = f.queueControl(peer);
+      void check(int seconds, NodeId source, int copies) {
+        f.clock = start.add(Duration(seconds: seconds));
+        f.hear(source);
+        f.finish(f.service.flushOutbox());
+        expect(f.frameCopies(id), copies, reason: 'at ${seconds}s');
+      }
+
+      check(3, other, 1);
+      check(4, peer, 2);
+      check(8, peer, 2);
+      expect(f.frameCopies(control), 1);
+      check(10, peer, 3);
+      check(21, peer, 3);
+      check(49, peer, 3);
+      check(50, peer, 4);
+    }),
+  );
+
+  test(
+    'early room retries leave fragmented snapshots on the normal ladder',
+    () => _withFixture((f) {
+      final peer = _id(2);
+      f.hear(peer);
+      f.finish(f.service.sendGroupSnapshot(peer, _id(4).hex, 'a' * 8192));
+      final frames = f.finish(f.storage.pendingOutboxFrames());
+      expect(frames.length, greaterThan(1));
+      f.clock = f.clock.add(const Duration(seconds: 6));
+      f.hear(peer);
+      f.finish(f.service.flushOutbox());
+      for (final frame in frames) {
+        expect(frame.frameId, startsWith('grpc:'));
+        expect(f.frameCopies(frame.frameId), 1);
+      }
+    }),
+  );
+
+  test(
     'early reachability keeps the control retry due at the end of grace',
     () => _withFixture((f) {
       final peer = _id(2);

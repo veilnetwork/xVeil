@@ -50,6 +50,15 @@ class SustainedTest(unittest.TestCase):
         self.assertNotIn("XV_SUSTAIN_CALLS", os.environ)
 
     @patch.dict(os.environ, {})
+    def test_offline_posts_require_deliberate_webrtc_outage(self):
+        for args in (["--webrtc"], ["--room-outage"]):
+            with self.assertRaisesRegex(SystemExit, "room-backlog"):
+                webrtc_room([*args, "--room-backlog"], set())
+        os.environ["XV_ROOM_BACKLOG"] = "1"
+        webrtc_room([], set())
+        self.assertNotIn("XV_ROOM_BACKLOG", os.environ)
+
+    @patch.dict(os.environ, {})
     def test_native_and_fixture_codecs_are_exclusive(self):
         with self.assertRaises(SystemExit):
             webrtc_room(["--three", "--auto", "--webrtc", "--codecs", "--sustain"],

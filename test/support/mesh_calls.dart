@@ -696,8 +696,23 @@ Future<void> exerciseMeshParticipant({
     await barrier(offline ? 'isolated' : 'readmitted');
   }
 
-  Future<void> verifyRoomPosts() async {
-    if (!sustainCalls && setRoomRelay == null) return;
+  final backlog = Platform.environment['XV_ROOM_BACKLOG'] == '1';
+  final isolatedPosts = {
+    ids.first: 'A during split',
+    ids.last: 'C during split',
+  };
+  Future<Set<String>> pendingPosts({bool acrossSplit = false}) async {
+    final frames = await group.storage.pendingOutboxFrames();
+    return {
+      for (final frame in frames)
+        if (frame.frameId.startsWith('grp:${gid.hex}:') &&
+            (!acrossSplit || index == 2 || frame.peerHex == ids.last.hex))
+          frame.frameId,
+    };
+  }
+
+  Future<void> verifyRoomPosts({bool beforeRelay = false}) async {
+    if (!sustainCalls && setRoomRelay == null && !backlog) return;
     final rows = await group.messagesOf(gid);
     expect(
       rows.map((row) => (row.author, row.body)),
@@ -705,7 +720,9 @@ Future<void> exerciseMeshParticipant({
         if (sustainCalls)
           for (final entry in _roomWriters.entries)
             (ids[entry.value], 'During room ${entry.key}'),
-        if (setRoomRelay != null) ...[
+        if (backlog)
+          for (final entry in isolatedPosts.entries) (entry.key, entry.value),
+        if (!beforeRelay && setRoomRelay != null) ...[
           (ids[0], 'During room with-relay'),
           (ids[2], 'During room relay-gone'),
         ],
@@ -840,18 +857,72 @@ Future<void> exerciseMeshParticipant({
       final outage = Stopwatch()..start();
       stdout.writeln('WebRTC phase isolating');
       await isolateThird(true);
+      if (backlog) {
+        void progress(String step) => stdout.writeln(
+          'WebRTC split $index $step at ${outage.elapsedMilliseconds}ms',
+        );
+        progress('disconnected');
+        final before = await pendingPosts(acrossSplit: true);
+        final body = isolatedPosts[ids[index]];
+        if (body != null) {
+          expect(await group.postMessage(gid, body), isTrue);
+          progress('stored');
+          await waitFor(
+            'post queued across split',
+            () async => (await pendingPosts(
+              acrossSplit: true,
+            )).difference(before).isNotEmpty,
+          );
+        }
+        progress('ready');
+        await barrier('split-posted');
+        await waitFor('local post during split', () async {
+          final rows = await group.messagesOf(gid);
+          final local = index == 2 ? ids.last : ids.first;
+          return rows.any(
+            (m) => m.author == local && m.body == isolatedPosts[local],
+          );
+        });
+        final remote = index == 2 ? ids.first : ids.last;
+        expect(
+          (await group.messagesOf(
+            gid,
+          )).where((m) => m.body == isolatedPosts[remote]),
+          isEmpty,
+        );
+        progress('local-history');
+        await barrier('split-verified');
+      }
       if (index != 2) {
         // C can remain in the controller while its transport is down.
         await check('isolated-pair', {ids[1 - index]}, allowExtra: true);
       }
       await barrier('pair-live');
+      final isolatedMs = outage.elapsedMilliseconds;
       stdout.writeln('WebRTC phase reconnecting');
       await isolateThird(false);
+      final readmittedMs = outage.elapsedMilliseconds;
       await check('rejoined', peers);
       await barrier('recovered');
       stdout.writeln(
-        'WebRTC recovered $index in ${outage.elapsedMilliseconds}ms including isolation',
+        'WebRTC recovered $index in ${outage.elapsedMilliseconds}ms including isolation '
+        'isolatedMs=$isolatedMs readmitMs=${readmittedMs - isolatedMs} '
+        'mediaMs=${outage.elapsedMilliseconds - readmittedMs}',
       );
+    }
+    if (backlog) {
+      await waitFor('both posts delivered without a relay', () async {
+        final rows = await group.messagesOf(gid);
+        return isolatedPosts.entries.every(
+              (entry) => rows.any(
+                (m) => m.author == entry.key && m.body == entry.value,
+              ),
+            ) &&
+            (await pendingPosts()).isEmpty;
+      });
+      await verifyRoomPosts(beforeRelay: true);
+      await check('backlog-drained', peers);
+      await barrier('backlog-drained');
     }
     if (setRoomRelay != null) {
       stdout.writeln('WebRTC phase relay');
