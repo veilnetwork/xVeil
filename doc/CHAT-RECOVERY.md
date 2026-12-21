@@ -26,14 +26,19 @@ receives the removal decision.
 
 ## Prepare a direct connection over Yggdrasil
 
-This build uses system Yggdrasil. The embedded node is still under test.
-Review the [IPv6 firewall rules](https://yggdrasil-network.github.io/faq.html)
-for the system interface and disable any unnecessary forwarding to the LAN.
-xVeil P2P permissions apply only to the app. They do not protect other
-services on the device.
-
-1. Start system Yggdrasil on both devices. In a non-anonymous identity,
-   open **Settings → Privacy → Direct connections and signatures**.
+1. On each device, open **Settings → Privacy → Direct connections and
+   signatures** in a non-anonymous identity. Check the Yggdrasil mode.
+   - **Built-in** is selected for new profiles. Leave **Use system Yggdrasil**
+     off. On macOS and Android builds with the worker and a configured
+     neighbour, xVeil starts the node with the profile once you enable it
+     and allow P2P. No separate app is needed. The neighbour sees your IP
+     address. A connection to it does not guarantee your contact is online.
+   - **System** is an explicit choice if the built-in node is unavailable
+     or you already run Yggdrasil. Start the system node and select
+     **Use system Yggdrasil**. Older profiles may already use this mode.
+     Review the [IPv6 firewall rules](https://yggdrasil-network.github.io/faq.html)
+     for the system interface and disable unnecessary LAN forwarding.
+     xVeil P2P permissions apply only to the app.
 2. Enable **Yggdrasil**, allow direct connections with the contact and
    restart xVeil. Check **P2P connection** in the chat menu.
 3. While Veil is available, open the chat on both devices to exchange

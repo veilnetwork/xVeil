@@ -690,6 +690,14 @@ The test compares message IDs, checks for duplicate rows, requests the file
 if needed and compares every byte. Neither profile restarts during this
 second outage. The final contact veto must still terminate the session.
 
+The file sender receives simulated Wi-Fi, offline and metered cellular
+observations through the app’s `networkReconnectProvider`. The stand waits
+for the cellular IPC acknowledgement before restoring the neighbour.
+Both workers and the TCP outage are real. The queued attachment must retain
+its message and content IDs, receive a delivery receipt and leave both
+outboxes empty after download. This exercises the response to network
+events on macOS. Physical radio changes and mobile NAT remain untested here.
+
 Run `bash tool/nostr_stand.sh --ng --auto --handover` for a group and a
 community text channel shared by two profiles. After the same signed address
 exchange, both profiles post to both conversations at each stage.
@@ -2114,6 +2122,14 @@ Nostr и отзыв разрешения у контакта. Сосед не п
 подтверждения и идентификаторы сообщений, отсутствие дублей в истории.
 При необходимости стенд запрашивает загрузку файла и сверяет все байты.
 В конце проверяется разрыв связи при отзыве разрешения контакта.
+
+На стороне отправителя файла стенд имитирует события Wi-Fi, потери сети и
+перехода на тарифицируемую мобильную сеть через `networkReconnectProvider`.
+Стенд возвращает соседа после подтверждения от узла через IPC. Оба процесса
+Yggdrasil и обрыв TCP реальные. Проверяются исходные идентификаторы сообщения
+и содержимого, квитанция отправителя и пустые очереди обоих профилей после
+загрузки. Сценарий на macOS проверяет реакцию приложения на события сети.
+Физическая смена сети и NAT оператора в него не входят.
 
 Для сквозной проверки группы и текстового канала сообщества запустите
 `bash tool/nostr_stand.sh --ng --auto --handover`. После обмена подписанными

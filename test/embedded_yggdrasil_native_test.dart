@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/state/providers.dart';
+import 'package:xveil/state/network_observation.dart';
+import 'package:xveil/state/network_reconnect.dart';
 import 'package:xveil/state/group_service_providers.dart'
     show groupServiceProvider;
 import 'package:xveil/state/p2p_policy_controller.dart';
@@ -51,6 +53,19 @@ import 'support/fake_setting_storage.dart';
 
 final worker = Platform.environment['XV_YGG_WORKER_TEST'];
 final veil = Platform.environment['VEIL_FFI_DYLIB'];
+
+// Only the platform observation is synthetic. The app provider, IPC and
+// both embedded workers use their normal network-change paths.
+class _StandNetwork extends Fake implements NetworkObservationSource {
+  final events = StreamController<NetworkObservation>.broadcast();
+
+  @override
+  Stream<NetworkObservation> get changes => events.stream;
+
+  @override
+  Future<NetworkObservation> current() async =>
+      const NetworkObservation(NetworkAttachment.wifi, validated: true);
+}
 
 void main() {
   test(
@@ -555,9 +570,26 @@ done
           expect(snapshot.discovery, discovery);
         }
 
+        final network = _StandNetwork();
+        addTearDown(network.events.close);
         ProviderContainer? secondary;
         for (final i in [0, 1]) {
           final stack = await boot(i, fresh: false);
+          if (i == 1 && !devices && !handover && !coldFile) {
+            final container = ProviderContainer(
+              overrides: [
+                realStackProvider.overrideWith((_) => stack),
+                sessionProvider.overrideWith((_) => null),
+                networkObservationSourceProvider.overrideWithValue(network),
+              ],
+            );
+            addTearDown(container.dispose);
+            container.read(networkReconnectProvider);
+            await wait(
+              'initial Wi-Fi observation dispatched',
+              () async => client(i).networkChangeGeneration >= 2,
+            );
+          }
           var mail = await start(i);
           final invite = BootstrapInvite.parse(await client(i).createInvite());
           expect(invite.nodeId, ids[i]);
@@ -923,7 +955,21 @@ done
           expect(got.id, sent.id);
           return true;
         });
+        Future<void> changeNetwork(NetworkAttachment kind) async {
+          final receipt = client(1).networkAttachments.first;
+          network.events.add(
+            NetworkObservation(
+              kind,
+              metered: kind == NetworkAttachment.cellular,
+              validated: kind != NetworkAttachment.offline,
+            ),
+          );
+          expect(await receipt.timeout(const Duration(seconds: 25)), kind);
+          stdout.writeln('Embedded stand observed sender network ${kind.name}');
+        }
+
         await disconnect('lost both links');
+        await changeNetwork(NetworkAttachment.offline);
         const queued = 'while the mesh is offline';
         for (final i in [0, 1]) {
           expect(stacks[i]!.embeddedYggdrasil!.running, isTrue);
@@ -939,12 +985,18 @@ done
         }
         const fileName = 'queued-mesh.bin';
         await chats[1]!.sendFile(ids[0], file, fileName);
+        Future<Message> sentFile() async => (await stores[1]!.loadMessages(
+          ids[0].hex,
+        )).where((m) => m.fileName == fileName).single;
+        final queuedFile = await sentFile();
+        expect(queuedFile.status, isNot(MessageStatus.delivered));
         expect(
           (await stores[0]!.loadMessages(
             ids[1].hex,
           )).where((m) => m.fileName == fileName),
           isEmpty,
         );
+        await changeNetwork(NetworkAttachment.cellular);
         await pause.delete();
         await wait(
           'routing neighbour returned',
@@ -987,7 +1039,9 @@ done
             ids[1].hex,
           )).where((m) => m.fileName == fileName);
           if (received.isEmpty) return false;
-          cid = received.single.fileContentId;
+          expect(received.single.id, queuedFile.id);
+          cid = received.single.fileContentId ?? received.single.fileId;
+          expect(cid, queuedFile.fileId);
           return cid != null;
         });
         if (!await stores[0]!.hasFile(cid!)) {
@@ -1004,6 +1058,15 @@ done
           )).where((m) => m.fileName == fileName),
           hasLength(1),
         );
+        await wait('queued file receipt and empty outboxes', () async {
+          final sent = await sentFile();
+          expect(sent.id, queuedFile.id);
+          if (sent.status != MessageStatus.delivered) return false;
+          for (final store in stores.values) {
+            if ((await store.pendingOutboxFrames()).isNotEmpty) return false;
+          }
+          return true;
+        });
         // Negotiation has already finished. Neither Nostr nor Veil relays
         // are available during calls, group membership and channel sync.
         expect(relay.online, isFalse);
