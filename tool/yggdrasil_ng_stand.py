@@ -17,7 +17,7 @@ import tempfile
 import time
 
 from stand_build import guarded_build
-from yggdrasil_stand import address, codec_probe, counters, docker, three_participants
+from yggdrasil_stand import address, codec_probe, counters, docker, sustained_calls, three_participants
 
 
 def build(*, test_policy=False):
@@ -41,6 +41,8 @@ def main(args):
     if args == ["--test-policy"]:
         return build(test_policy=True)
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
+        sustained_calls(args, "--auto" in args and
+                        not {"--three", "--devices", "--linked"}.intersection(args))
         codec_probe(args, scratch)
         room = "--three" in args
         if room:

@@ -335,6 +335,9 @@ impl Peer {
         let mut stream = None;
         let buffer = || tcp::SocketBuffer::new(vec![0; 256 * 1024]);
         let mut tcp = tcp::Socket::new(buffer(), buffer());
+        // Veil multiplexes small call packets on this stream. Match the
+        // loopback socket so a pending ACK cannot hold the next audio frame.
+        tcp.set_nagle_enabled(false);
         tcp.set_timeout(Some(smoltcp::time::Duration::from_secs(30)));
         tcp.set_keep_alive(Some(smoltcp::time::Duration::from_secs(8)));
         if let Some(remote) = peer {

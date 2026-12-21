@@ -125,5 +125,8 @@ void fixture_receive(void *context, const uint8_t *packet, size_t len) {
         if (packet[1] == 0xe0 && len > 13 && packet[12] == 0x10)
             result = decode_video(packet + 13, len - 13);
     }
-    ((Report)context)((void *)(uintptr_t)result, NULL, len);
+    // Copy the sequence number into the scalar callback argument. Dart
+    // receives this asynchronously after the native packet has expired.
+    size_t value = result ? ((size_t)packet[2] << 8) | packet[3] : len;
+    ((Report)context)((void *)(uintptr_t)result, NULL, value);
 }

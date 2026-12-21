@@ -31,13 +31,14 @@ final _codecProbe = switch (Platform.environment['XV_RTP_PROBE']) {
 };
 
 // Exercise the native encrypted channel without opening a camera or mic.
-// The packet pointer expires on the native thread. Only use the copied length.
+// The packet pointer expires on the native thread. Use only copied scalars.
 class MeshCallMedia extends CallMediaController {
   MeshCallMedia(this.client, this.lib);
   final VeilFlutterTransport client;
   final DynamicLibrary lib;
   final received = <int>[];
   final decoded = <int>[];
+  void Function(int kind, int sequence)? _track;
   NativeCallable<_Receive>? _receiver;
   int? channel;
 
@@ -95,6 +96,7 @@ class MeshCallMedia extends CallMediaController {
     ) {
       if (report != nullptr) {
         decoded.add(report.address);
+        _track?.call(report.address, length);
       } else {
         received.add(length);
       }
@@ -316,6 +318,121 @@ Future<void> _verifyEncodedPair(
   );
 }
 
+final sustainCalls = Platform.environment['XV_SUSTAIN_CALLS'] == '1';
+
+class _Delivery {
+  _Delivery(this.label, this.start);
+  final String label;
+  final int start;
+  final sent = <int>[];
+  final received = <int>{};
+  int duplicates = 0;
+  int unexpected = 0;
+  final delays = <int>[];
+
+  void record(int seq, int now) {
+    final index = seq - start - 1;
+    if (index < 0 || index >= sent.length) {
+      unexpected++;
+    } else if (!received.add(seq)) {
+      duplicates++;
+    } else {
+      delays.add(now - sent[index]);
+    }
+  }
+
+  String get summary {
+    final sorted = delays.toList()..sort();
+    final p95 = sorted.isEmpty
+        ? '-'
+        : sorted[(sorted.length * 0.95).ceil() - 1];
+    return '$label=${received.length}/${sent.length} dup=$duplicates '
+        'unexpected=$unexpected p95=${p95}ms max=${sorted.lastOrNull ?? "-"}ms';
+  }
+}
+
+// One synthetic frame per RTP packet. Compare sequence numbers only after
+// validating the decoded tone or image, including its direction of travel.
+Future<void> _sustain(
+  List<MeshCallMedia> pair,
+  bool video,
+  List<CallService> calls,
+) async {
+  expect(_codecProbe, isNotNull);
+  final seconds = video ? 60 : 30;
+  final watch = Stopwatch()..start();
+  final streams = <int, _Delivery>{};
+  var wrongSource = 0;
+  for (final (side, sender) in pair.indexed) {
+    streams[1 + side] = _Delivery('opus-$side', sender._audioSequence);
+    if (video) {
+      streams[4 + side] = _Delivery('vp8-$side', sender._videoSequence);
+    }
+    pair[1 - side]._track = (kind, seq) {
+      if (kind != 1 + side && !(video && kind == 4 + side)) {
+        wrongSource++;
+        return;
+      }
+      streams[kind]!.record(seq, watch.elapsedMilliseconds);
+    };
+  }
+  void report() {
+    stdout.writeln(
+      'Sustained media t=${watch.elapsedMilliseconds}ms '
+      '${streams.values.map((s) => s.summary).join(" ")} wrongSource=$wrongSource',
+    );
+  }
+
+  try {
+    var next = 0;
+    for (var tick = 0; tick < seconds * 50; tick++) {
+      // Preserve the media cadence. Never dump a backlog of late packets
+      // into the transport when the test isolate resumes after a pause.
+      final remaining = next - watch.elapsedMilliseconds;
+      if (remaining > 0) {
+        await Future<void>.delayed(Duration(milliseconds: remaining));
+      }
+      final now = watch.elapsedMilliseconds;
+      next = (now > next + 10 ? now : next) + 20;
+      for (final (side, sender) in pair.indexed) {
+        streams[1 + side]!.sent.add(watch.elapsedMilliseconds);
+        sender.sendEncoded(side, video: false);
+        if (video && tick.isEven) {
+          streams[4 + side]!.sent.add(watch.elapsedMilliseconds);
+          sender.sendEncoded(side, video: true);
+        }
+      }
+      if ((tick + 1) % 500 == 0) {
+        report();
+        for (final service in calls) {
+          expect(service.current?.status, CallStatus.active);
+          expect(service.current?.transport, CallTransportKind.p2p);
+        }
+      }
+    }
+    final deadline = watch.elapsedMilliseconds + 5000;
+    while (watch.elapsedMilliseconds < deadline &&
+        streams.values.any((s) => s.received.length < s.sent.length)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    report();
+    expect(wrongSource, 0);
+    for (final stream in streams.values) {
+      expect(stream.unexpected, 0, reason: stream.summary);
+      expect(stream.duplicates, 0, reason: stream.summary);
+      expect(
+        stream.received.length,
+        stream.sent.length,
+        reason: stream.summary,
+      );
+    }
+  } finally {
+    for (final media in pair) {
+      media._track = null;
+    }
+  }
+}
+
 Future<void> exerciseDirectCalls(
   MeshCallMedia ma,
   MeshCallMedia mb,
@@ -388,6 +505,9 @@ Future<void> exerciseDirectCalls(
       ),
     );
     await _verifyEncodedPair([ma, mb], video, waitFor);
+    if (sustainCalls) {
+      await _sustain([ma, mb], video, [caller, callee]);
+    }
     await from.hangup();
     await waitFor(
       'remote $kind hangup',

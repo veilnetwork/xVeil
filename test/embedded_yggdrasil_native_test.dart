@@ -1217,6 +1217,6 @@ echo INVALID
       await stop(1);
     },
     skip: worker == null || veil == null,
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: Timeout(Duration(minutes: sustainCalls ? 6 : 3)),
   );
 }

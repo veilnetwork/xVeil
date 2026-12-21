@@ -432,6 +432,29 @@ one Mac. Camera, microphone, UI and physical network changes are outside
 this test. Veil logged drops on full send queues during some runs. The
 short decoding checks do not measure sustained call quality.
 
+For longer two-way calls, set `VEIL_FFI_DYLIB` and `HIDDEN_VOLUME_FFI_DYLIB`
+as above and run either command.
+
+```sh
+bash tool/nostr_stand.sh --ng --auto --codecs --sustain
+bash tool/nostr_stand.sh --call --codecs --sustain -r expanded
+```
+
+The embedded and system scenarios each send 60 seconds of video with
+audio followed by a 30-second voice call in the opposite direction.
+Each side sends 50 Opus frames and, during video, 25 small VP8 frames
+per second. The test checks the direct route every ten seconds and
+allows five seconds for outstanding frames. Read the last summary for
+each call. Each of the 12,000 frames must decode at the correct peer
+with a unique sequence number in its stream. Timing includes encoding,
+transport, decoding and callback scheduling on the same host.
+
+On 2026-12-21 the embedded debug worker delivered all 12,000 frames
+both before and after disabling Nagle. Across streams, p95 went from
+48–87 ms to 44–45 ms in this pair of runs. Veil still reported
+`LIMIT tx_queue` during call transitions. The media counts do not
+measure loss of control messages.
+
 In a two-profile `--codecs` run on 2026-12-21, both session drop counters
 reached at least 16 (capacity 4096). The first warning occurred between
 ringing and admission of the return voice call. These are cumulative session
@@ -1076,6 +1099,29 @@ Nostr. Затем Nostr отключается. Без реле Veil прове�
 интерфейс и смена физической сети в проверку не входят. В отдельных
 прогонах Veil сообщал о потере кадров при заполнении очередей отправки.
 Короткие проверки декодирования не измеряют качество длительного звонка.
+
+Для более длительной проверки укажите `VEIL_FFI_DYLIB` и
+`HIDDEN_VOLUME_FFI_DYLIB`, как описано выше, и выполните одну из команд.
+
+```sh
+bash tool/nostr_stand.sh --ng --auto --codecs --sustain
+bash tool/nostr_stand.sh --call --codecs --sustain -r expanded
+```
+
+Во встроенном и системном режимах после 60 секунд видео со звуком
+следует обратный голосовой звонок на 30 секунд. Каждая сторона отправляет
+50 кадров Opus в секунду, а во время видеозвонка ещё и 25 небольших
+кадров VP8 в секунду. Стенд каждые десять секунд проверяет прямой маршрут
+и даёт пять секунд на доставку оставшихся кадров. Смотрите последнюю
+сводку каждого звонка. Все 12 000 кадров должны декодироваться у нужного
+получателя с уникальными номерами внутри каждого потока. Задержка включает
+кодирование, передачу, декодирование и вызов обработчика на одном компьютере.
+
+21.12.2026 встроенный узел в режиме Debug доставил все 12 000 кадров
+в каждом из двух прогонов. До отключения алгоритма Нейгла 95-й процентиль
+задержки по потокам составлял 48–87 мс, после отключения — 44–45 мс.
+При смене звонков остались предупреждения Veil `LIMIT tx_queue`.
+Подсчёт медиакадров не отражает потери управляющих сообщений.
 
 В прогоне `--codecs` с двумя профилями 21.12.2026 оба счётчика потерь
 достигли как минимум 16 при ёмкости очереди 4096. Первое предупреждение

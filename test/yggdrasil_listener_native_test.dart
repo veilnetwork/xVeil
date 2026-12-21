@@ -1045,7 +1045,7 @@ void main() {
     'partitioned group and channel converge after both Yggdrasil peers restart',
     partitionCase(viaRelay: false),
     skip: dylib == null || hv == null,
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: Timeout(Duration(minutes: sustainCalls ? 6 : 3)),
   );
   test(
     'group recovery through a returning Veil relay after Yggdrasil loss',
