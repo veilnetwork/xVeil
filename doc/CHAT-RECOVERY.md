@@ -1,0 +1,83 @@
+# Keep chatting during a Veil outage
+
+In development for the native xVeil app. These settings are unavailable in
+0.14.12 and the browser preview. This guide covers one-to-one text messages
+and delivery receipts. Calls, groups and files need separate testing.
+
+## If a message is already queued
+
+Open the chat menu → **Chat connections**. Check for a direct connection,
+a Veil relay or Nostr. Keep the same profile and conversation. xVeil retries
+automatically when a route returns. Typing the text again creates a second
+message. Only the recipient can confirm delivery. A relay acknowledgment
+means the relay accepted the data.
+
+- If both devices already run Yggdrasil, check P2P permissions.
+- If you set up Nostr earlier, check that you still share a relay.
+- If you have a temporary relay invitation, verify it with the sender.
+- If you have no shared network or reachable relays, leave the message
+  queued. A Mainline DHT address alone cannot deliver it.
+
+## Prepare a direct connection over Yggdrasil
+
+1. Start system Yggdrasil on both devices. In a non-anonymous identity,
+   open **Settings → Privacy → Direct connections and signatures**.
+2. Enable **Yggdrasil**, allow direct connections with the contact and
+   restart xVeil. Check **P2P connection** in the chat menu.
+3. While Veil is available, open the chat on both devices to exchange
+   addresses. For first contact, select **Include my Yggdrasil address**
+   when creating an invitation. Anyone with the link or QR code can see it.
+
+Direct delivery requires both devices to be online at the same time.
+A change of address or port may require a new invitation.
+
+## Prepare Nostr fallback
+
+1. While directly connected to the contact, open the chat menu →
+   **Nostr fallback**. If the app reports missing or expired certificates,
+   restore the direct connection to refresh them.
+2. One participant selects **Create code** and sends the code to the other
+   in a secure chat. It contains both participants’ IDs. Save the same code
+   and at least one shared Nostr relay address on both devices. Enter up to
+   four `wss://` addresses, one per line. Ask the relay operator for the URL.
+3. If Veil relays are available but messages are stuck, both participants
+   can enable **Use Nostr even when Veil relays are available**. xVeil pauses
+   this route when you have a direct connection to the contact.
+
+Nostr relays see your IP, timing, message size and conversation label.
+They can retain encrypted data or discard it before the recipient comes online.
+
+## Connect to a temporary relay
+
+Open **Settings → Privacy → Direct connections and signatures →
+Temporary relay**. Paste an invitation from a trusted source.
+If the contact sent an address through a configured Nostr chat, open
+**Nostr fallback → Find this contact’s relay** in that chat.
+Check the IP and ID, then select **Connect to this relay**.
+The relay sees your IP. Searching alone does not open a connection.
+
+To help others, plug in your device, turn off power saving and choose an
+address participants can reach. Under **Temporary relay**, select
+**Prepare in advance**. Creating a key can take over 15 minutes.
+Start the relay during an outage and share the invitation. It supports
+up to eight connections for up to 15 minutes. A home router may limit
+access to devices on the same local network.
+
+Each run uses a new ID by default. **Reusable relay identity** speeds up
+startup by saving the key in the encrypted profile on this device.
+Other nodes can use a stable ID to link sessions and IP addresses.
+To change the ID, stop the relay and select **Replace relay identity**.
+Send a new invitation after replacing it.
+
+## If Mainline DHT bootstrap servers are unreachable
+
+Mainline helps find nodes. With discovery enabled, xVeil reuses addresses
+of responding nodes after a restart. For a first start without reachable
+bootstrap servers, ask an operator or someone with a working Mainline client
+for public IP addresses and UDP ports of DHT nodes.
+
+In the overlay settings of a non-anonymous identity, enable **BitTorrent's
+public index**, open **Mainline DHT addresses** and save up to three
+addresses as `IPv4:port` or `[IPv6]:port`, one per line.
+Restart xVeil. Leave the field empty for automatic discovery.
+Nodes see your IP. If UDP is blocked, choose another route.

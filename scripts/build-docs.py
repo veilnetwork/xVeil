@@ -35,6 +35,7 @@ PAGES = {
     "node": english_source("NODE-SETUP"),
     "nginx": english_source("NODE-DEBIAN-NGINX"),
     "security": english_source("SECURITY-NOTES"),
+    "chat-recovery": english_source("CHAT-RECOVERY"),
     "storage": english_source("STORAGE-MODES"),
     "architecture": english_source("ARCHITECTURE"),
     "profiles": english_source("REAL-MODE"),

@@ -52,6 +52,8 @@ separate backup of your messages and files. See [Security notes](doc/SECURITY-NO
 for recovery limits and [Architecture](doc/ARCHITECTURE.md) for the network
 and storage design.
 
+[Keep chatting during a Veil outage](doc/CHAT-RECOVERY.md) covers fallback routes in the native development build.
+
 ## Develop
 
 Clone both native dependencies, [Veil](third_party/veil) and

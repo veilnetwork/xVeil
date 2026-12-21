@@ -3,6 +3,7 @@
 ## Getting started
 
 - [Download and install xVeil](../INSTALL.md#english) — choose a package for Android, Windows or Linux. Build locally for macOS and iOS.
+- [Keep chatting during a Veil outage](CHAT-RECOVERY.md) — prepare Yggdrasil, Nostr or a temporary relay in the native development build.
 - [Try the browser preview](../browser/README-EN.md) — create a test identity, exchange invitations and send a message. The browser finds a public node automatically.
 
 ## Identity and data
