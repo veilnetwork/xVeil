@@ -406,6 +406,31 @@ minimal signed host using the release sandbox entitlements launched the
 release worker, opened a loopback peering connection and exited on EOF.
 See BUILDING.md for the two build paths and the sandbox command.
 
+Append `--codecs` to the bundle command to decode media. After file
+recovery the two profiles make a video call and a return voice call,
+exchange group and channel messages and join a video room. During another
+outage the owner removes the member from the group and private community.
+After reconnection the test checks acknowledgements, denied replies and
+the absence of each later post in the former member's stored journal.
+
+Append `--codecs --three` for a separate three-process room. The scratch
+directory carries initial QUIC invitations, disposable chat codes, a group
+ID and progress markers. After restarting, each profile must learn both
+signed mesh addresses over Nostr. With Nostr offline and no Veil relay,
+the test checks six media directions, four when one pair withdraws media
+permission, then six again in the same room. The codec probe requires ten
+Opus frames and five VP8 frames per video direction at each stage.
+These are synthetic tones and pictures over native encrypted channels on
+one Mac. Camera, microphone, UI and physical network changes are outside
+this test. Veil logged drops on full send queues during some runs. The
+short decoding checks do not measure sustained call quality.
+
+On 2026-12-21 the arm64 Debug bundle passed the two-profile run and
+two consecutive three-process runs. The shared room test also passed
+on three isolated system nodes. One earlier run timed out at the test
+Nostr proxy. The room now sends paced RTP until all participants confirm
+receipt, since a channel can change during reconnection.
+
 The same runner supports `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Use `--call` or `--room` instead of `--p2p` to test lookup before the first
 scheduled poll, or `--yggdrasil` for offline chat and relay recovery. In
@@ -968,6 +993,34 @@ Nostr и отзыв разрешения у контакта. Сосед не п
 приложение с правами релизной песочницы запустило релизный процесс,
 проверило локальное соединение с соседом и завершение по закрытию stdin.
 Инструкции по сборке и проверке песочницы приведены в BUILDING.md.
+
+Добавьте `--codecs` к команде проверки сборки для декодирования медиа.
+После получения файла два профиля проверяют видеозвонок и ответный
+голосовой вызов, обмен сообщениями в группе и канале, видеокомнату.
+Во время следующего обрыва владелец исключает участника из группы
+и закрытого сообщества. После восстановления связи стенд проверяет
+подтверждения, запрет ответа и отсутствие последующих публикаций
+в сохранённых журналах исключённого участника.
+
+С параметрами `--codecs --three` запускается отдельная видеокомната
+в трёх процессах. Через временный каталог передаются начальные приглашения
+QUIC, одноразовые коды чатов, идентификатор группы и отметки о ходе теста.
+После перезапуска каждый профиль получает два подписанных адреса через
+Nostr. Затем Nostr отключается. Без реле Veil проверяются шесть направлений
+связи, четыре при запрете медиа для одной пары и снова шесть в той же
+комнате. На каждом этапе для каждого направления видеосвязи требуется
+декодировать десять кадров Opus и пять кадров VP8. Стенд передаёт тестовые
+тоны и изображения по шифрованным каналам на одном Mac. Камера, микрофон,
+интерфейс и смена физической сети в проверку не входят. В отдельных
+прогонах Veil сообщал о потере кадров при заполнении очередей отправки.
+Короткие проверки декодирования не измеряют качество длительного звонка.
+
+21.12.2026 сборка Debug для macOS arm64 прошла проверку двух профилей
+и два последовательных прогона с тремя процессами. Та же проверка
+видеокомнаты прошла на трёх изолированных системных узлах. В одном
+из ранних прогонов истекло время ожидания ответа тестового прокси Nostr.
+При восстановлении соединения канал может смениться, поэтому стенд
+теперь подаёт RTP с заданным интервалом до подтверждения всех участников.
 
 Для согласования P2P запустите `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Вместо `--p2p` используйте `--call` или `--room` для поиска до первого

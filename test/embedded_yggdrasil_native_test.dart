@@ -27,6 +27,8 @@ import 'package:xveil/state/p2p_endpoint_service.dart';
 import 'package:xveil/state/yggdrasil_binding.dart';
 import 'support/android_nostr.dart';
 import 'support/isolated_chat.dart';
+import 'support/mesh_calls.dart';
+import 'support/embedded_room.dart';
 import 'support/fake_setting_storage.dart';
 
 final worker = Platform.environment['XV_YGG_WORKER_TEST'];
@@ -128,8 +130,11 @@ echo INVALID
   );
 
   final auto = Platform.environment['XV_YGG_AUTO'] == '1';
+  final triangle = Platform.environment['XV_NG_ROOM'];
   test(
-    auto
+    triangle != null
+        ? 'three independent embedded profiles in a video room'
+        : auto
         ? 'signed Nostr offers connect isolated workers after restart'
         : 'three profile workers retain concurrent sessions across peer loss and restore addresses on unlock',
     () async {
@@ -225,6 +230,19 @@ echo INVALID
           isNot(contains(stack.yggdrasilListener!.transport)),
         );
         return stack;
+      }
+
+      if (triangle != null) {
+        final index = 'ABC'.indexOf(Platform.environment['XV_YGG_ROLE']!);
+        await exerciseEmbeddedRoom(
+          stand: stand,
+          directory: triangle,
+          index: index,
+          boot: (fresh) async =>
+              (await boot(index, fresh: fresh), stores[index]!),
+          stop: () => stop(index),
+        );
+        return;
       }
 
       final a = await boot(0);
@@ -411,15 +429,19 @@ echo INVALID
           expect(got.id, sent.id);
           return true;
         });
-        await pause.create();
-        await wait(
-          'lost both links',
-          () async =>
-              !advertised(0) &&
-              !advertised(1) &&
-              !(await client(0).mailboxPeers()).any((p) => p.isActive) &&
-              !(await client(1).mailboxPeers()).any((p) => p.isActive),
-        );
+        Future<void> disconnect(String stage) async {
+          await pause.create();
+          await wait(
+            stage,
+            () async =>
+                !advertised(0) &&
+                !advertised(1) &&
+                !(await client(0).mailboxPeers()).any((p) => p.isActive) &&
+                !(await client(1).mailboxPeers()).any((p) => p.isActive),
+          );
+        }
+
+        await disconnect('lost both links');
         const queued = 'while the mesh is offline';
         for (final i in [0, 1]) {
           expect(stacks[i]!.embeddedYggdrasil!.running, isTrue);
@@ -500,6 +522,138 @@ echo INVALID
           )).where((m) => m.fileName == fileName),
           hasLength(1),
         );
+        // Negotiation has already finished. Neither Nostr nor Veil relays
+        // are available during calls, group membership and channel sync.
+        expect(relay.online, isFalse);
+        await exerciseDirectCalls(
+          MeshCallMedia(client(0), lib),
+          MeshCallMedia(client(1), lib),
+          chats[0]!,
+          chats[1]!,
+          ids[0],
+          ids[1],
+          services[0],
+          services[1],
+          () => allowed[0],
+          () => allowed[1],
+          wait,
+        );
+        for (final i in [0, 1]) {
+          groups[i] = await stand.groups(
+            i,
+            ids[i],
+            client(i),
+            stores[i]!,
+            chats[i]!,
+          );
+        }
+        final owner = groups[0]!, member = groups[1]!;
+        final gid = await exerciseGroupChat(owner, member, ids[1], wait);
+        await exerciseMeshRoom(
+          stand,
+          gid,
+          owner,
+          member,
+          client(0),
+          client(1),
+          wait,
+          video: true,
+        );
+        final room = await stand.exerciseChannel(owner, member, ids[1], wait);
+        final streams = {gid: null, room.space: room.channel};
+        Future<bool> drained() async {
+          for (final store in stores.values) {
+            final pending = await store.pendingOutboxFrames();
+            if (pending.any(
+              (row) => streams.keys.any(
+                (id) => row.frameId.startsWith('grp:${id.hex}:'),
+              ),
+            )) {
+              return false;
+            }
+          }
+          return true;
+        }
+
+        await wait('group and channel receipts', drained);
+        await disconnect('offline before removing member');
+        for (final entry in streams.entries) {
+          expect(
+            await owner.addControlOp(
+              entry.key,
+              ControlOp.removeMember,
+              target: ids[1],
+            ),
+            isTrue,
+          );
+          expect(
+            await owner.postMessage(
+              entry.key,
+              'after removal',
+              channelId: entry.value,
+            ),
+            isTrue,
+          );
+          expect((await member.stateOf(entry.key))!.isMember(ids[1]), isTrue);
+        }
+        await wait('both removals queued', () async {
+          final pending = await stores[0]!.pendingOutboxFrames();
+          return streams.keys.every(
+            (id) => pending.any(
+              (row) =>
+                  row.peerHex == ids[1].hex &&
+                  row.frameId.startsWith('grp:${id.hex}:'),
+            ),
+          );
+        });
+        await pause.delete();
+        await wait('reconnected for membership changes', direct);
+        await wait('removals acknowledged', () async {
+          for (final id in streams.keys) {
+            if ((await member.stateOf(id))?.isMember(ids[1]) != false) {
+              return false;
+            }
+          }
+          return drained();
+        });
+        for (final entry in streams.entries) {
+          expect(
+            await member.postMessage(
+              entry.key,
+              'revoked reply',
+              channelId: entry.value,
+            ),
+            isFalse,
+          );
+          final posts = await member.messagesOf(
+            entry.key,
+            channelId: entry.value,
+          );
+          // The current ACL hides posts by removed authors. A former
+          // member also loses the entire community channel view.
+          expect(
+            posts.map((m) => m.body),
+            entry.value == null ? orderedEquals(['owner post']) : isEmpty,
+          );
+          final later = (await owner.messagesOf(
+            entry.key,
+            channelId: entry.value,
+          )).singleWhere((m) => m.body == 'after removal');
+          // Check the persisted journal independently of view filtering.
+          final journal = (await member.load(entry.key))!;
+          expect(
+            journal.messages.map((m) => m.ref),
+            isNot(contains(later.ref)),
+          );
+        }
+        expect(relay.online, isFalse);
+        for (final i in [0, 1]) {
+          final peer = (await client(
+            i,
+          ).mailboxPeers()).where((p) => p.isActive).single;
+          expect(peer.transport, stacks[1 - i]!.yggdrasilListener!.transport);
+          expect(peer.relayCapable, isNot(true));
+        }
         allowed[0] = false;
         await chats[0]!.setContactP2POverride(ids[1], ContactP2POverride.deny);
         expect(stacks[0]!.embeddedYggdrasil!.running, isTrue);

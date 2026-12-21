@@ -59,6 +59,31 @@ def codec_probe(args, directory):
     os.environ["XV_RTP_PROBE"] = str(probe)
 
 
+def three_participants(command, env, directory):
+    def participant(role):
+        settings = dict(env, XV_YGG_ROLE=role)
+        subprocess.run(command, env=settings, check=True)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        # Flutter assembles native assets in a shared build
+        # directory. Start the next compiler only once the
+        # preceding runner has loaded them and opened its node.
+        jobs = []
+        for role in "ABC":
+            job = pool.submit(participant, role)
+            jobs.append(job)
+            deadline = time.monotonic() + 60
+            while not (Path(directory) / f"invite-{role}").exists():
+                if job.done():
+                    job.result()
+                    raise RuntimeError(f"No invite from runner {role}")
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"Runner {role} did not start")
+                time.sleep(0.1)
+        for job in jobs:
+            job.result()
+
+
 def run():
     args = sys.argv[1:]
     scenarios = {
@@ -253,28 +278,8 @@ def run():
             # Native receive callbacks are indexed by sender per process.
             # Two recipients of the same sender need separate processes.
             with tempfile.TemporaryDirectory(dir="/private/tmp/") as directory:
-                def participant(role):
-                    settings = dict(env, XV_YGG_TRIANGLE=directory, XV_YGG_ROLE=role)
-                    subprocess.run(command, env=settings, check=True)
-
-                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-                    # Flutter assembles native assets in a shared build
-                    # directory. Start the next compiler only once the
-                    # preceding runner has loaded them and opened its node.
-                    jobs = []
-                    for role in "ABC":
-                        job = pool.submit(participant, role)
-                        jobs.append(job)
-                        deadline = time.monotonic() + 40
-                        while not (Path(directory) / f"invite-{role}").exists():
-                            if job.done():
-                                job.result()
-                                raise RuntimeError(f"No invite from runner {role}")
-                            if time.monotonic() > deadline:
-                                raise TimeoutError(f"Runner {role} did not start")
-                            time.sleep(0.1)
-                    for job in jobs:
-                        job.result()
+                env["XV_YGG_TRIANGLE"] = directory
+                three_participants(command, env, directory)
         else:
             subprocess.run(command, env=env, check=True)
         for index, (node, _) in enumerate(nodes):

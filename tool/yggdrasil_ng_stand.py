@@ -1,4 +1,4 @@
-"""Run a two-node xVeil test through embedded Yggdrasil-ng on macOS."""
+"""Run xVeil profile tests through embedded Yggdrasil-ng on macOS."""
 import contextlib
 import filecmp
 import hashlib
@@ -17,7 +17,7 @@ import tempfile
 import time
 
 from stand_build import guarded_build
-from yggdrasil_stand import address, codec_probe, counters, docker
+from yggdrasil_stand import address, codec_probe, counters, docker, three_participants
 
 
 def build(*, test_policy=False):
@@ -42,8 +42,13 @@ def main(args):
         return build(test_policy=True)
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
         codec_probe(args, scratch)
+        room = "--three" in args
+        if room:
+            args.remove("--three")
         bundle = len(args) == 3 and args[:2] == ["--auto", "--bundle"]
         auto = bundle or args == ["--auto"]
+        if room and not auto:
+            raise ValueError("--three requires --auto with optional --bundle PATH")
         profiles = auto or args == ["--profiles"]
         if bundle:
             app = Path(args[2]).resolve(strict=True)
@@ -82,8 +87,12 @@ def main(args):
                     neighbour = stack.enter_context(router(pause))
                     command.append("--dart-define=XVEIL_YGG_UPLINK=" + neighbour)
                     env["XV_YGG_AUTO"] = "1"
-                subprocess.run([*command, "test/embedded_yggdrasil_native_test.dart"],
-                               env=env, check=True)
+                command.append("test/embedded_yggdrasil_native_test.dart")
+                if room:
+                    env["XV_NG_ROOM"] = scratch
+                    three_participants(command, env, scratch)
+                else:
+                    subprocess.run(command, env=env, check=True)
         else:
             run(binary, args)
 

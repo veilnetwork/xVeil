@@ -4,7 +4,6 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/embedded_node.dart'
@@ -24,10 +23,6 @@ import 'package:xveil/state/cloud_service.dart';
 import 'package:xveil/state/messaging.dart';
 import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/core/ids.dart';
-import 'package:xveil/domain/group_call.dart';
-import 'package:xveil/state/group_call_service.dart';
-import 'package:xveil/state/veil_group_call_media.dart';
-import 'package:xveil/state/call_network_activity.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/volunteer_relay.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
@@ -39,11 +34,6 @@ import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/data/veil_stack.dart' show registerRuntimeBootstrapPeers;
-import 'package:xveil/domain/call.dart';
-import 'package:xveil/domain/call_signal.dart';
-import 'package:xveil/state/call_service.dart';
-import 'package:xveil/state/veil_call_media.dart'
-    show openSealedCallMediaChannel, callMediaRoutePeer;
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/domain/media_object.dart';
@@ -52,6 +42,7 @@ import 'package:xveil/state/p2p_endpoint_service.dart';
 
 import 'support/android_nostr.dart';
 import 'support/isolated_chat.dart';
+import 'support/mesh_calls.dart';
 import 'support/stand_gate.dart';
 
 Future<YggdrasilBinding> _binding(
@@ -70,494 +61,6 @@ Future<YggdrasilBinding> _binding(
   ),
 );
 
-typedef _Receive = Void Function(Pointer<Void>, Pointer<Uint8>, Size);
-
-final _codecProbe = switch (Platform.environment['XV_RTP_PROBE']) {
-  final String path => DynamicLibrary.open(path),
-  null => null,
-};
-
-// Exercise the native encrypted channel without opening a camera or mic.
-// The packet pointer expires on the native thread. Only use the copied length.
-class _DirectMedia extends CallMediaController {
-  _DirectMedia(this.client, this.lib);
-  final VeilFlutterTransport client;
-  final DynamicLibrary lib;
-  final received = <int>[];
-  final decoded = <int>[];
-  NativeCallable<_Receive>? _receiver;
-  int? channel;
-
-  @override
-  int get signalProtocolVersion => kCallSignalProtocolVersion;
-  @override
-  CallTransportKind? get activeTransport =>
-      channel == null ? null : CallTransportKind.p2p;
-  @override
-  Future<bool> isDirectPeerAdmitted(Call call) async =>
-      (await client.peerPnetStatus(call.peer.bytes)).admitted;
-  @override
-  Future<bool?> currentDirectPeerAdmission(Call call) =>
-      isDirectPeerAdmitted(call);
-
-  @override
-  Future<bool> start(Call call) async {
-    if (call.transport != CallTransportKind.p2p || channel != null) {
-      return false;
-    }
-    final admitted = (await client.peerPnetStatus(
-      (call.peerDevice ?? call.peer).bytes,
-    )).admitted;
-    final opened = await openSealedCallMediaChannel(
-      call: call.copyWith(
-        mediaRoutePeer: callMediaRoutePeer(call, sessionAdmitted: admitted),
-      ),
-      opener: client,
-      localNodeId: (await client.peerFacingNodeId()).bytes,
-    );
-    if (opened == null) return false;
-    channel = opened.channel;
-    if (opened.transport == CallTransportKind.p2p && attach(opened.channel)) {
-      return true;
-    }
-    await stop();
-    return false;
-  }
-
-  bool attach(int id) {
-    channel = id;
-    final register = lib
-        .lookupFunction<
-          Int32 Function(
-            Uint64,
-            Pointer<NativeFunction<_Receive>>,
-            Pointer<Void>,
-          ),
-          int Function(int, Pointer<NativeFunction<_Receive>>, Pointer<Void>)
-        >('veil_media_set_recv_callback');
-    final receiver = _receiver = NativeCallable<_Receive>.listener((
-      Pointer<Void> report,
-      Pointer<Uint8> _,
-      int length,
-    ) {
-      if (report != nullptr) {
-        decoded.add(report.address);
-      } else {
-        received.add(length);
-      }
-    });
-    final probe = _codecProbe;
-    if (probe != null) {
-      final callback = probe.lookup<NativeFunction<_Receive>>(
-        'fixture_receive',
-      );
-      return register(id, callback, receiver.nativeFunction.cast()) == 0;
-    }
-    return register(id, receiver.nativeFunction, nullptr) == 0;
-  }
-
-  int _sequence = 0;
-  void send({required bool video, int audioSize = 92, int videoSize = 940}) {
-    final packet = Uint8List(video ? videoSize : audioSize);
-    packet.setAll(0, [
-      0x80,
-      video ? 0xe0 : 111,
-      0,
-      1,
-      0,
-      0,
-      0,
-      1,
-      0,
-      0,
-      0,
-      video ? 2 : 1,
-    ]);
-    final header = ByteData.sublistView(packet);
-    header.setUint16(2, ++_sequence);
-    header.setUint32(4, _sequence * (video ? 3000 : 960));
-    expect(client.sendMediaDatagram(channel!, packet), 0);
-  }
-
-  int _audioSequence = 0;
-  int _videoSequence = 0;
-
-  bool decodedFrom(int side, bool video) =>
-      decoded.where((v) => v == 1 + side).length >= 10 &&
-      (!video || decoded.where((v) => v == 4 + side).length >= 5);
-
-  Future<void> sendBurst(int side, bool video) async {
-    for (var i = 0; i < 10; i++) {
-      sendEncoded(side, video: false);
-      if (video && i.isEven) sendEncoded(side, video: true);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-  }
-
-  void sendEncoded(int side, {required bool video}) {
-    final encode = _codecProbe!
-        .lookupFunction<
-          Int32 Function(Pointer<Uint8>, Int32, Int32),
-          int Function(Pointer<Uint8>, int, int)
-        >('fixture_payload');
-    final raw = calloc<Uint8>(1013);
-    try {
-      final size = encode(raw + 12, video ? 1 : 0, side);
-      expect(size, inInclusiveRange(1, 1001));
-      final packet = raw.asTypedList(12 + size);
-      final header = ByteData.sublistView(packet);
-      header.setUint8(0, 0x80);
-      header.setUint8(1, video ? 0xe0 : 111);
-      final seq = video ? ++_videoSequence : ++_audioSequence;
-      header.setUint16(2, seq);
-      header.setUint32(4, seq * (video ? 3600 : 960));
-      header.setUint32(8, 0x58000000 + 2 * side + (video ? 1 : 0));
-      expect(client.sendMediaDatagram(channel!, packet), 0);
-    } finally {
-      calloc.free(raw);
-    }
-  }
-
-  @override
-  Future<void> stop() async {
-    if (channel != null) client.closeMediaChannel(channel!);
-    channel = null;
-    _receiver?.close();
-    _receiver = null;
-  }
-}
-
-// The room controller owns the channels. Keep callbacks alive until it has
-// closed every native handle, including one retired by a repeated JOIN.
-class _RoomEngine extends Fake implements GroupAudioEngine {
-  _RoomEngine(this.client, this.lib, this.routes);
-  final VeilFlutterTransport client;
-  final DynamicLibrary lib;
-  final VeilGroupMediaChannelTransport routes;
-  final peers = <NodeId, _DirectMedia>{};
-  final retired = <_DirectMedia>[];
-  @override
-  bool addPeer({required int channel, required NodeId peer}) {
-    final media = _DirectMedia(client, lib);
-    if (!routes.isDirect(channel) || !media.attach(channel)) {
-      retired.add(media);
-      return false;
-    }
-    peers[peer] = media;
-    return true;
-  }
-
-  @override
-  bool removePeer(NodeId peer) {
-    final old = peers.remove(peer);
-    if (old != null) retired.add(old);
-    return old != null;
-  }
-
-  @override
-  void dispose() {}
-  void releaseCallbacks() {
-    for (final media in [...retired, ...peers.values]) {
-      media._receiver?.close();
-    }
-  }
-
-  @override
-  bool startAudio() => true;
-  @override
-  bool stopAudio() => true;
-  // The stand injects synthetic RTP directly into the native channels.
-  bool videoRunning = false;
-  @override
-  bool startVideo() => videoRunning = true;
-  @override
-  bool stopVideo() {
-    videoRunning = false;
-    return true;
-  }
-
-  @override
-  bool startCamera() => videoRunning;
-  @override
-  bool stopCamera() => true;
-  @override
-  bool setVideoBitrate({required int maxBitrateKbps, required num maxFps}) =>
-      true;
-  @override
-  void setMicMuted(bool muted) {}
-  @override
-  bool get supportsNoiseSuppression => false;
-  @override
-  bool get supportsAudioBudget => false;
-  @override
-  bool get supportsVideoSendPause => false;
-  @override
-  bool get supportsLowRateVideo => false;
-  @override
-  int peerRxPackets(NodeId peer) => peers[peer]?.received.length ?? 0;
-  @override
-  Map<String, dynamic> getStats() => {};
-  @override
-  bool setAudioSourcePressure(
-    bool? pressured, {
-    DateTime? sampledAt,
-    DateTime? growthHoldStartedAt,
-  }) => false;
-}
-
-GroupCallService _roomCalls(
-  IsolatedChatStand stand,
-  GroupService groups,
-  VeilFlutterTransport client,
-  List<_RoomEngine> engines,
-  Future<bool> Function(NodeId) allowDirect,
-) {
-  final routes = VeilGroupMediaChannelTransport(
-    client,
-    allowDirect: allowDirect,
-  );
-  final engine = _RoomEngine(client, stand.lib, routes);
-  engines.add(engine);
-  final media = VeilGroupCallMediaController(
-    routes,
-    engineFactory: (_) => engine,
-    requestMicrophone: () async => true,
-    requestCamera: () async => true,
-    networkActivity: CallNetworkActivity(setActive: (_) async => false),
-    roomMediaSecret: (call) => groups.groupCallMediaSecret(
-      groupId: call.groupId,
-      channelId: call.channelId,
-      channelEpoch: call.channelEpoch,
-      membershipEpoch: call.membershipEpoch,
-      callId: call.callId,
-    ),
-  );
-  final service = GroupCallService(groups, media: media)..start();
-  addTearDown(() async {
-    await service.dispose();
-    engine.releaseCallbacks();
-  });
-  return service;
-}
-
-// The native probe returns 1–3 for the Opus tones and 4–6 for
-// the VP8 patterns. A local echo cannot satisfy the opposite side.
-Future<void> _verifyEncodedPair(
-  List<_DirectMedia> pair,
-  bool video,
-  Future<void> Function(String, Future<bool> Function()) waitFor,
-) async {
-  if (_codecProbe == null) return;
-  expect(pair, hasLength(2));
-  for (final m in pair) {
-    m.decoded.clear();
-  }
-  await Future.wait([
-    for (final (side, m) in pair.indexed) m.sendBurst(side, video),
-  ]);
-  await waitFor(
-    video ? 'decoded Opus and VP8' : 'decoded Opus',
-    () async => pair.indexed.every(
-      (entry) => entry.$2.decodedFrom(1 - entry.$1, video),
-    ),
-  );
-}
-
-Future<void> _exerciseDirectCalls(
-  _DirectMedia ma,
-  _DirectMedia mb,
-  MessagingService left,
-  MessagingService right,
-  NodeId alice,
-  NodeId bob,
-  P2PEndpointService receiver,
-  P2PEndpointService sender,
-  bool Function() permitAlice,
-  bool Function() permitBob,
-  Future<void> Function(String, Future<bool> Function()) waitFor,
-) async {
-  final caller = CallService(
-    left,
-    media: ma,
-    localAllowsP2P: (p) async => permitAlice() && p == bob,
-    peerReachableForP2P: receiver.ensureReady,
-  )..start();
-  final callee = CallService(
-    right,
-    media: mb,
-    localAllowsP2P: (p) async => permitBob() && p == alice,
-    peerReachableForP2P: sender.ensureReady,
-  )..start();
-  addTearDown(() async {
-    caller.dispose();
-    callee.dispose();
-    await ma.stop();
-    await mb.stop();
-  });
-  for (final (from, to, destination, video) in [
-    (caller, callee, bob, true),
-    (callee, caller, alice, false),
-  ]) {
-    final kind = video ? 'video' : 'voice';
-    final streams = CallMedia(audio: true, video: video);
-    for (final media in [ma, mb]) {
-      media.received.clear();
-    }
-    expect(
-      await from.placeCall(destination, streams),
-      CallSetupResult.submitted,
-    );
-    await waitFor(
-      '$kind ringing',
-      () async => to.current?.status == CallStatus.ringing,
-    );
-    expect(await to.accept(), CallSetupResult.submitted);
-    await waitFor(
-      'direct $kind call',
-      () async =>
-          from.current?.status == CallStatus.active &&
-          to.current?.status == CallStatus.active,
-    );
-    for (final side in [from, to]) {
-      expect(side.current!.media.audio, isTrue);
-      expect(side.current!.media.video, video);
-      expect(side.current!.transport, CallTransportKind.p2p);
-    }
-    for (final media in [ma, mb]) {
-      expect(media.activeTransport, CallTransportKind.p2p);
-      media.send(video: false);
-      if (video) media.send(video: true);
-    }
-    await waitFor(
-      'authenticated packets for $kind',
-      () async => [ma, mb].every(
-        (m) => m.received.contains(92) && (!video || m.received.contains(940)),
-      ),
-    );
-    await _verifyEncodedPair([ma, mb], video, waitFor);
-    await from.hangup();
-    await waitFor(
-      'remote $kind hangup',
-      () async =>
-          from.current == null &&
-          to.current == null &&
-          ma.channel == null &&
-          mb.channel == null,
-    );
-  }
-}
-
-Future<void> _exerciseRoom(
-  IsolatedChatStand stand,
-  NodeId gid,
-  GroupService owner,
-  GroupService member,
-  VeilFlutterTransport a,
-  VeilFlutterTransport b,
-  Future<void> Function(String, Future<bool> Function()) waitFor, {
-  bool video = false,
-}) async {
-  final engines = <_RoomEngine>[];
-  var allowed = true;
-  final x = _roomCalls(
-    stand,
-    owner,
-    a,
-    engines,
-    (peer) async => allowed && peer == member.selfId,
-  );
-  final y = _roomCalls(
-    stand,
-    member,
-    b,
-    engines,
-    (peer) async => allowed && peer == owner.selfId,
-  );
-  expect(await x.startCall(gid, CallMedia(audio: true, video: video)), isTrue);
-  await waitFor(
-    'room ringing',
-    () async => y.current?.status == GroupCallStatus.ringing,
-  );
-  expect(y.current!.media.video, video);
-  expect(await y.join(), isTrue);
-  await waitFor('room direct channels', () async {
-    expect(x.current, isNotNull);
-    expect(y.current, isNotNull);
-    return engines.every((e) => e.peers.length == 1);
-  });
-  final roomId = x.current!.callId;
-  Future<void> packets(String stage, int size, {bool sendVideo = false}) async {
-    // A repair JOIN may replace the channel during the first audio frame.
-    // Exercise continuous RTP and require delivery on both current handles.
-    final timer = Timer.periodic(const Duration(milliseconds: 20), (_) {
-      for (final engine in engines) {
-        if (sendVideo && !engine.videoRunning) continue;
-        engine.peers.values.singleOrNull?.send(
-          video: sendVideo,
-          audioSize: size,
-          videoSize: size,
-        );
-      }
-    });
-    try {
-      await waitFor(
-        stage,
-        () async => engines.every(
-          (e) =>
-              (e.peers.values.singleOrNull?.received
-                      .where((n) => n == size)
-                      .length ??
-                  0) >=
-              3,
-        ),
-      );
-    } finally {
-      timer.cancel();
-    }
-  }
-
-  await packets('room authenticated audio', 92);
-  if (video) await packets('room authenticated video', 940, sendVideo: true);
-  await _verifyEncodedPair(
-    [for (final e in engines) e.peers.values.single],
-    video,
-    waitFor,
-  );
-  // Keep the signaling session up but withdraw direct media on both ends.
-  // This fixture accepts only direct handles and has no onion relay.
-  allowed = false;
-  await waitFor(
-    'room direct permission revoked',
-    () async => engines.every((e) => e.peers.isEmpty),
-  );
-  expect(x.current?.callId, roomId);
-  expect(y.current?.callId, roomId);
-  allowed = true;
-  await waitFor(
-    'room direct channels restored',
-    () async => engines.every((e) => e.peers.length == 1),
-  );
-  await packets('room authenticated audio restored', 96);
-  if (video) {
-    await packets('room authenticated video restored', 948, sendVideo: true);
-  }
-  await _verifyEncodedPair(
-    [for (final e in engines) e.peers.values.single],
-    video,
-    waitFor,
-  );
-  expect(x.current?.callId, roomId);
-  expect(y.current?.callId, roomId);
-  await y.leave();
-  await waitFor(
-    'room participant left',
-    () async => engines.first.peers.isEmpty,
-  );
-  await x.leave();
-  await x.dispose();
-  await y.dispose();
-}
-
 Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
   // Model a five-hour outage with a failed probe one minute ago.
   // A normal offline retry would wait another 29 minutes.
@@ -572,44 +75,6 @@ Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
     '$since,'
         '${now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch}',
   );
-}
-
-Future<NodeId> _exerciseGroupChat(
-  GroupService owner,
-  GroupService member,
-  NodeId bob,
-  Future<void> Function(String, Future<bool> Function()) waitFor,
-) async {
-  final gid = await owner.createGroup('Direct group');
-  expect(
-    await owner.addControlOp(
-      gid,
-      ControlOp.addMember,
-      target: bob,
-      role: GroupRole.member,
-    ),
-    isTrue,
-  );
-  await waitFor('group membership', () async => await member.load(gid) != null);
-  expect(await owner.postMessage(gid, 'owner post'), isTrue);
-  await waitFor(
-    'group post',
-    () async =>
-        (await member.messagesOf(gid)).any((m) => m.body == 'owner post'),
-  );
-  expect(await member.postMessage(gid, 'member reply'), isTrue);
-  await waitFor(
-    'group reply',
-    () async =>
-        (await owner.messagesOf(gid)).any((m) => m.body == 'member reply'),
-  );
-  for (final service in [owner, member]) {
-    expect(
-      (await service.messagesOf(gid)).map((m) => m.body),
-      unorderedEquals(['owner post', 'member reply']),
-    );
-  }
-  return gid;
 }
 
 enum _AttachmentRelay { regular, volunteer, pair, roundTrip }
@@ -899,9 +364,9 @@ void main() {
       }
       await until('hybrid attachment complete', () => left.store.hasFile(cid!));
       expect(await left.store.loadFile(cid!), payload);
-      await _exerciseDirectCalls(
-        _DirectMedia(a.client, lib),
-        _DirectMedia(b.client, lib),
+      await exerciseDirectCalls(
+        MeshCallMedia(a.client, lib),
+        MeshCallMedia(b.client, lib),
         left.service,
         right.service,
         alice,
@@ -926,8 +391,8 @@ void main() {
         right.store,
         right.service,
       );
-      final gid = await _exerciseGroupChat(owner, member, bob, until);
-      await _exerciseRoom(stand, gid, owner, member, a.client, b.client, until);
+      final gid = await exerciseGroupChat(owner, member, bob, until);
+      await exerciseMeshRoom(stand, gid, owner, member, a.client, b.client, until);
       await stand.exerciseChannel(owner, member, bob, until);
       expect(await left.store.loadMessages(b.invite.nodeId.hex), isEmpty);
       expect(await right.store.loadMessages(a.invite.nodeId.hex), isEmpty);
@@ -1059,7 +524,7 @@ void main() {
       }
 
       await connect();
-      final gid = await _exerciseGroupChat(owner, member, bob, waitFor);
+      final gid = await exerciseGroupChat(owner, member, bob, waitFor);
       if (attachment) {
         final roundTrip = attachmentRelay == _AttachmentRelay.roundTrip;
         final pair = roundTrip || attachmentRelay == _AttachmentRelay.pair;
@@ -2789,123 +2254,17 @@ void main() {
         }
         return;
       }
-      final engines = <_RoomEngine>[];
-      var allowed = true;
-      final calls = _roomCalls(
-        stand,
-        group,
-        node.client,
-        engines,
-        (peer) async =>
-            peers.contains(peer) && (allowed || index == 2 || peer == ids.last),
+      await exerciseMeshParticipant(
+        stand: stand,
+        group: group,
+        client: node.client,
+        index: index,
+        ids: ids,
+        gid: gid,
+        video: env['XV_YGG_ROOM_VIDEO'] == '1',
+        barrier: barrier,
+        waitFor: waitFor,
       );
-      final engine = engines.single;
-      final video = env['XV_YGG_ROOM_VIDEO'] == '1';
-      await barrier('calls');
-      if (index == 0) {
-        expect(
-          await calls.startCall(gid, CallMedia(audio: true, video: video)),
-          isTrue,
-        );
-      } else {
-        await waitFor(
-          'ringing',
-          () async => calls.current?.status == GroupCallStatus.ringing,
-        );
-        expect(await calls.join(), isTrue);
-      }
-      final roomId = calls.current!.callId;
-      final unaffected = <NodeId, _DirectMedia>{};
-      Future<void> packets(String stage, int size) async {
-        final expected = allowed || index == 2 ? peers : {ids.last};
-        await waitFor(
-          '$stage channels',
-          () async =>
-              engine.peers.length == expected.length &&
-              expected.containsAll(engine.peers.keys),
-        );
-        expect(calls.current?.callId, roomId);
-        expect(calls.current?.media.video, video);
-        if (video) expect(engine.videoRunning, isTrue);
-        for (final peer in expected) {
-          if (index == 2 || peer == ids.last) {
-            expect(
-              engine.peers[peer],
-              same(unaffected.putIfAbsent(peer, () => engine.peers[peer]!)),
-            );
-          }
-        }
-        await barrier('$stage-ready');
-        for (final media in engine.peers.values) {
-          media.send(video: false, audioSize: size + index);
-          if (video) media.send(video: true, videoSize: 800 + size + index);
-        }
-        await waitFor(
-          '$stage audio',
-          () async => expected.every(
-            (peer) =>
-                engine.peers[peer]?.received.contains(
-                  size + ids.indexOf(peer),
-                ) ==
-                true,
-          ),
-        );
-        if (video) {
-          await waitFor(
-            '$stage video',
-            () async => expected.every(
-              (peer) =>
-                  engine.peers[peer]?.received.contains(
-                    800 + size + ids.indexOf(peer),
-                  ) ==
-                  true,
-            ),
-          );
-        }
-        if (_codecProbe != null) {
-          for (final m in engine.peers.values) {
-            m.decoded.clear();
-          }
-          await barrier('$stage-codecs');
-          await Future.wait([
-            for (final m in engine.peers.values) m.sendBurst(index, video),
-          ]);
-          await waitFor(
-            '$stage decoded media',
-            () async => expected.every(
-              (peer) =>
-                  engine.peers[peer]?.decodedFrom(ids.indexOf(peer), video) ==
-                  true,
-            ),
-          );
-          stdout.writeln(
-            'Triangle $index $stage decoded ${expected.length} peers',
-          );
-        }
-        await barrier('$stage-done');
-      }
-
-      await packets('full', 92);
-      allowed = false;
-      await packets('partial', 100);
-      allowed = true;
-      await packets('restored', 108);
-      if (index == 2) {
-        await calls.leave();
-      } else {
-        await waitFor(
-          'third member left',
-          () async => !engine.peers.containsKey(ids.last),
-        );
-        expect(engine.peers.keys, contains(ids[1 - index]));
-      }
-      await barrier('departure');
-      if (index == 1) await calls.leave();
-      if (index == 0) {
-        await waitFor('second member left', () async => engine.peers.isEmpty);
-        await calls.leave();
-      }
-      await barrier('finished');
     };
   }
 
@@ -3145,9 +2504,9 @@ void main() {
       expect(await direct(), isFalse);
       Future<void> calls(
         Future<void> Function(String, Future<bool> Function()) wait,
-      ) => _exerciseDirectCalls(
-        _DirectMedia(a.client, lib),
-        _DirectMedia(b.client, lib),
+      ) => exerciseDirectCalls(
+        MeshCallMedia(a.client, lib),
+        MeshCallMedia(b.client, lib),
         left.service,
         right.service,
         alice,
@@ -3229,7 +2588,7 @@ void main() {
         expect((await b.client.peers()).where((p) => p.isActive), isEmpty);
         permitAlice = true;
         final started = Stopwatch()..start();
-        await _exerciseRoom(stand, gid, owner, member, a.client, b.client, (
+        await exerciseMeshRoom(stand, gid, owner, member, a.client, b.client, (
           stage,
           ready,
         ) async {
@@ -3577,8 +2936,8 @@ void main() {
             right.store,
             right.service,
           );
-          final gid = await _exerciseGroupChat(owner, member, bob, waitFor);
-          await _exerciseRoom(
+          final gid = await exerciseGroupChat(owner, member, bob, waitFor);
+          await exerciseMeshRoom(
             stand,
             gid,
             owner,
