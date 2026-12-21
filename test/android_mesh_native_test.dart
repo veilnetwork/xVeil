@@ -354,7 +354,11 @@ void main() {
                 ? () => Future<void>.delayed(const Duration(seconds: 6))
                 : null,
           );
-          await status('rejoined');
+          if (live) await put('wifi-ready', '1');
+          final rejoined = await status('rejoined');
+          stdout.writeln(
+            'Wi-Fi uplink ${rejoined['uplinkMs']}ms, admitted ${rejoined['admittedMs']}ms',
+          );
           await waitFor(
             'Wi-Fi peer',
             () async =>

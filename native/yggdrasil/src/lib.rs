@@ -183,6 +183,16 @@ impl Node {
         Ok(())
     }
 
+    /// Wake the existing pinned neighbour's reconnect loop after a local
+    /// network change. Do not add a peer or disturb an established link.
+    pub async fn retry_uplink(&self) -> io::Result<()> {
+        if self.uplink.is_none() {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        self.core.retry_peers_now().await;
+        Ok(())
+    }
+
     pub async fn uplink_connected(&self) -> bool {
         let Some(key) = self.uplink else {
             return false;

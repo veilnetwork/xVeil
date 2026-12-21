@@ -21,6 +21,9 @@ class MeshPeerCalls {
       chat,
       media: media,
       elapsedNow: media.elapsedNow,
+      overlaySessionAdmissions: media.client.overlaySessionAdmissions,
+      networkAttachments: media.client.networkAttachments,
+      readNetworkChangeGeneration: () => media.client.networkChangeGeneration,
       localAllowsP2P: (id) async => id == peer,
       peerReachableForP2P: endpoints.ensureReady,
     )..start();

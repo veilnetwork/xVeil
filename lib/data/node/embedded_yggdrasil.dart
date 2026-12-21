@@ -13,6 +13,7 @@ import '../../core/secret_wipe.dart';
 import '../../domain/p2p_policy.dart';
 import '../storage/storage.dart';
 import '../transport/bootstrap_invite.dart';
+import '../transport/veil_transport.dart' show NetworkAttachment;
 import 'yggdrasil.dart';
 
 const yggdrasilSystemOnlySetting = 'p2p.yggdrasil.systemOnly.v1';
@@ -36,6 +37,39 @@ final class EmbeddedYggdrasil {
     if (_connectivity.isClosed || _connected == connected) return;
     _connected = connected;
     _connectivity.add(connected);
+  }
+
+  StreamSubscription<NetworkAttachment>? _network;
+  int _networkRevision = 0;
+
+  /// Wake only the configured neighbour after Veil dispatches a network
+  /// change. A newer outage supersedes a wake queued behind provisioning.
+  void watchNetwork(Stream<NetworkAttachment> changes) {
+    if (_uplink.isEmpty || !running || _network != null) return;
+    _network = changes.listen((attachment) {
+      final revision = ++_networkRevision;
+      if (attachment == NetworkAttachment.offline) return;
+      _tail = _tail.then((_) async {
+        if (revision != _networkRevision ||
+            !await _enabled() ||
+            revision != _networkRevision) {
+          return;
+        }
+        try {
+          _child.stdin.add(Uint8List(35)..[32] = 4);
+          await _child.stdin.flush();
+          if (!await _lines.moveNext().timeout(const Duration(seconds: 10))) {
+            throw StateError('Worker stopped');
+          }
+          // Older workers reject the hint and retain their normal backoff.
+          if (_lines.current != 'RETRY 0' && _lines.current != 'REJECT 0') {
+            throw StateError('Unexpected network reply');
+          }
+        } catch (_) {
+          await close();
+        }
+      });
+    });
   }
 
   Future<void>? _closing;
@@ -509,6 +543,8 @@ final class EmbeddedYggdrasil {
   Future<void> close() => _closing ??= _stop();
 
   Future<void> _stop() async {
+    _networkRevision++;
+    unawaited(_network?.cancel());
     unawaited(_child.stdin.close().catchError((Object _) {}));
     try {
       await _child.exitCode.timeout(const Duration(seconds: 3));

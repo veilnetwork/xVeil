@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
@@ -14,6 +15,8 @@ import 'package:xveil/data/node/embedded_node.dart' show EmbeddedNode;
 import 'package:xveil/state/group_crypto.dart'
     show setIdentityDocumentLookup, debugClearVerdicts;
 import 'package:xveil/data/transport/wire_envelope.dart';
+import 'package:xveil/data/transport/veil_transport.dart'
+    show NetworkAttachment;
 import 'package:xveil/data/node/embedded_yggdrasil.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
@@ -142,6 +145,64 @@ echo INVALID
         unorderedEquals([yggdrasilSetting, yggdrasilSystemOnlySetting]),
       );
     },
+  );
+
+  test(
+    'network return only wakes the configured uplink while policy allows it',
+    () async {
+      final root = await Directory.systemTemp.createTemp('xv-worker-retry-');
+      addTearDown(() => root.delete(recursive: true));
+      final script = File('${root.path}/helper');
+      await script.writeAsString(r'''#!/bin/sh
+/bin/dd bs=1 count=34 of=/dev/null 2>/dev/null
+printf "XVEIL4 %064d 201::1\n" 1
+for reply in REJECT RETRY; do
+  /bin/dd bs=1 count=35 2>/dev/null >> "$0.commands"
+  echo "$reply 0"
+done
+/bin/cat >> "$0.commands"
+''');
+      expect(
+        (await Process.run('/bin/chmod', ['700', script.path])).exitCode,
+        0,
+      );
+      final profile = FakeSettingStorage();
+      await profile.putSetting(yggdrasilSetting, '1');
+      final mesh = (await EmbeddedYggdrasil.start(
+        profile: profile,
+        anonymous: false,
+        lanListen: true,
+        executable: script.path,
+      ))!;
+      addTearDown(mesh.close);
+      final network = StreamController<NetworkAttachment>.broadcast(sync: true);
+      addTearDown(network.close);
+      mesh.watchNetwork(network.stream);
+      // A newer outage invalidates a queued wake. The next valid command
+      // gets the response from an older worker that lacks this operation.
+      network.add(NetworkAttachment.wifi);
+      network.add(NetworkAttachment.offline);
+      await mesh.recheck((_) async => true);
+      for (final attachment in [
+        NetworkAttachment.wifi,
+        NetworkAttachment.cellular,
+      ]) {
+        network.add(attachment);
+        await mesh.recheck((_) async => true);
+        expect(mesh.running, isTrue);
+      }
+      await profile.putSetting(yggdrasilSystemOnlySetting, '1');
+      network.add(NetworkAttachment.ethernet);
+      await mesh.recheck((_) async => true);
+      expect(mesh.running, isFalse);
+      expect(network.hasListener, isFalse);
+      final wake = Uint8List(35)..[32] = 4;
+      expect(await File('${script.path}.commands').readAsBytes(), [
+        ...wake,
+        ...wake,
+      ]);
+    },
+    skip: !EmbeddedYggdrasil.configured || !Platform.isMacOS,
   );
 
   final auto = Platform.environment['XV_YGG_AUTO'] == '1';

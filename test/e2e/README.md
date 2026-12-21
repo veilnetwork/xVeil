@@ -429,7 +429,10 @@ the uplink. The test allows loss during the interruption and requires a
 complete five-second block in both directions before and after the switch.
 The return voice call runs on Wi-Fi. The stand runs CallService and the
 native sealed datagram API with a test media controller. It does not
-exercise WebRTC, the production engine rebuild or Android network events.
+exercise WebRTC or the production engine rebuild. The fixture injects
+offline and Wi-Fi events through the transport's networkChanged method.
+Android OS event detection is outside this test. Both call services observe
+the transport's network and session admission streams.
 
 On 2026-12-21, before active path refresh, the BV6600Pro and Mac recovered
 video after about 17 seconds but lost the return voice call to a second
@@ -441,6 +444,29 @@ packets in the video call and 250 in the return voice call. A local
 admission query timeout is inconclusive. The stand waits for a successful
 observation within its deadline and never counts a timeout as a disconnect.
 These observations do not establish an upper bound on recovery time.
+
+After a network change, the embedded worker wakes the reconnect loop of
+the configured, pinned neighbour. The wake record contains no destination.
+A subsequent offline event cancels a queued wake. Older workers reject the
+record and retain their normal reconnect schedule. Run
+`python3 -B tool/yggdrasil_ng_stand.py --retry-uplink` to refuse three
+attempts, reject nonempty address and port fields, then verify the worker
+reconnects within three seconds of the wake.
+
+On 2026-12-21 two runs with network notifications preserved the original
+call and channel. Times are in milliseconds. Uplink and session admission
+are measured from the Wi-Fi event on Android. Packet gaps include the
+six-second outage imposed by the stand.
+
+| TCP dialer | Uplink | Admission | Max gap on Mac | Max gap on Android |
+|---|---:|---:|---:|---:|
+| Mac | 649 | 4233 | 11617 | 11440 |
+| Android | 1053 | 4346 | 11396 | 11469 |
+
+Each device verified 750 video and 250 return voice packets per run.
+An intervening attempt failed before the call during Nostr discovery.
+The Android fixture repeated startup and the WSS connection reset.
+The cause remains unknown.
 
 Run the same stand with `--cloud --wifi MAC_LAN_IPV4` for personal cloud
 sync between physical devices. The fixture supplies the invitations and
@@ -1494,8 +1520,10 @@ Android перезванивает голосом. На обоих устрой�
 До и после переключения проверяется полная доставка пятисекундной серии
 в обе стороны. Обратный голосовой вызов идёт по Wi-Fi. Стенд запускает
 CallService и нативный зашифрованный канал с тестовым контроллером медиа.
-Проверка не охватывает WebRTC, перезапуск штатного медиадвижка и системные
-уведомления Android о смене сети.
+Стенд передаёт события потери сети и появления Wi-Fi через networkChanged.
+Службы звонков на обеих сторонах получают события сети и допуска сессий
+от транспорта. Проверка не охватывает WebRTC, перезапуск штатного
+медиадвижка и получение уведомлений от ОС Android.
 
 21.12.2026 до изменения поиска пути BV6600Pro и Mac восстановили видео
 примерно через 17 секунд. Во время обратного звонка связь снова пропала,
@@ -1507,6 +1535,30 @@ CallService и нативный зашифрованный канал с тес�
 вызова. При тайм-ауте локального запроса состояния стенд ждёт успешного
 ответа в пределах общего срока проверки. Сам тайм-аут не подтверждает
 разрыв связи. Верхняя граница времени восстановления пока неизвестна.
+
+При смене сети встроенный узел возобновляет попытки подключения к
+настроенному соседу с закреплённым ключом. Команда не содержит адреса.
+Повторная потеря сети отменяет команду в очереди. Старые версии процесса
+отклоняют команду и сохраняют обычный график подключения. Команда
+`python3 -B tool/yggdrasil_ng_stand.py --retry-uplink` проверяет три отказа
+подряд, отклонение команд с заполненными полями адреса и порта и
+подключение в течение трёх секунд после корректной команды.
+
+21.12.2026 в двух прогонах с уведомлениями о смене сети сохранились
+исходный звонок и медиаканал. Время указано в миллисекундах. Подключение
+к соседу и допуск сессии отсчитываются от события Wi-Fi на Android.
+Паузы между пакетами включают шесть секунд принудительного отключения.
+
+| Кто открыл TCP | Подключение к соседу | Допуск сессии | Макс. пауза на Mac | Макс. пауза на Android |
+|---|---:|---:|---:|---:|
+| Mac | 649 | 4233 | 11617 | 11440 |
+| Android | 1053 | 4346 | 11396 | 11469 |
+
+В каждом прогоне оба устройства проверили по 750 пакетов видеозвонка
+и 250 пакетов обратного голосового вызова. Между этими прогонами одна
+попытка прервалась до звонка при обнаружении через Nostr. Тестовое
+приложение Android повторило запуск, соединение WSS сбросилось.
+Причина не установлена.
 
 Для личного облака на двух физических устройствах запустите тот же стенд
 с `--cloud --wifi MAC_LAN_IPV4`. По adb передаются приглашения и идентификатор

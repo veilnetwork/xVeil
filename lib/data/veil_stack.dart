@@ -4301,6 +4301,7 @@ class RealVeilStack {
     // way out, so a failure here cannot leave a live node behind the way the
     // readiness check used to.
     try {
+      mesh?.watchNetwork(transport.networkAttachments);
       transport.embeddedMeshDial = mesh?.forDial;
       transport.embeddedMeshTransport = mesh?.describeTransport;
       return await _finishDeniableBoot(

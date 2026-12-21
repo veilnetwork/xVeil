@@ -76,7 +76,8 @@ def main(args):
         if (room or devices) and not auto:
             raise ValueError("--three, --devices and --linked require --auto with optional --bundle PATH")
         restart = args == ["--restart-dialer"]
-        profiles = auto or restart or args == ["--profiles"]
+        retry = args == ["--retry-uplink"]
+        profiles = auto or restart or retry or args == ["--profiles"]
         if bundle:
             app = Path(args[2]).resolve(strict=True)
             if app.name != "xveil.app":
@@ -100,6 +101,9 @@ def main(args):
             shutil.copy(built, binary)
             if not filecmp.cmp(built, binary, shallow=False):
                 raise RuntimeError("Stand executable changed during staging")
+        if retry:
+            retry_uplink(binary, Path(scratch) / "disconnect")
+            return
         if restart:
             with router(Path(scratch) / "pause") as neighbour:
                 restart_dialer(binary, neighbour)
@@ -143,6 +147,40 @@ def receive(bridge, expected):
     if not line or line[0] != expected:
         raise RuntimeError(f"Expected {expected} from embedded mesh")
     return line[1:]
+
+
+def retry_uplink(binary, pause):
+    """Observe three refused attempts before waking the sleeping worker."""
+    refused = threading.Semaphore(0)
+    pause.touch()
+    with router(pause, on_refused=refused.release) as neighbour, subprocess.Popen(
+        [binary, neighbour], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, bufsize=0,
+    ) as child, contextlib.closing(child.stdin):
+        child.stdin.write(secrets.token_bytes(32) + (9000).to_bytes(2, "big"))
+        receive(child, b"XVEIL4")
+        for _ in range(3):
+            if not refused.acquire(timeout=12):
+                raise RuntimeError("Missing neighbour retry")
+        # Give the failed handshake time to return to its reconnect loop.
+        time.sleep(0.25)
+        hint = bytes(32) + bytes([4, 0, 0])
+        for bad in [bytes([1]) + hint[1:], hint[:-1] + bytes([1])]:
+            child.stdin.write(bad)
+            if receive(child, b"REJECT") != [b"0"]:
+                raise RuntimeError("Unexpected retry payload accepted")
+        pause.unlink()
+        started = time.monotonic()
+        child.stdin.write(hint)
+        if receive(child, b"RETRY") != [b"0"]:
+            raise RuntimeError("Missing retry acknowledgement")
+        if (not select.select([child.stderr], [], [], 3)[0]
+                or child.stderr.readline() != b"UPLINK 1\n"):
+            raise RuntimeError("Pinned neighbour still unavailable after wake")
+        elapsed = time.monotonic() - started
+        if elapsed >= 3:
+            raise RuntimeError("Missed the network-change wake")
+        print(f"Uplink after three refusals: {elapsed:.2f}s", flush=True)
 
 
 def restart_dialer(binary, neighbour):
@@ -220,7 +258,7 @@ def forward(container, sock, target):
 
 
 @contextlib.contextmanager
-def router(pause, *, wifi=None):
+def router(pause, *, wifi=None, on_refused=None):
     # No host routes or Docker-published ports. The optional second socket
     # accepts just the selected test phone on the Mac's private LAN interface.
     cfg = json.dumps({"IfName": "none", "MulticastInterfaces": [],
@@ -248,6 +286,8 @@ def router(pause, *, wifi=None):
                 if not self.server.stable:
                     with lock:
                         if pause.exists():
+                            if on_refused is not None:
+                                on_refused()
                             return
                         links.add(self.request)
                 try:

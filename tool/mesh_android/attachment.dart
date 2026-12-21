@@ -15,6 +15,8 @@ import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
+import 'package:xveil/data/transport/veil_transport.dart'
+    show NetworkAttachment;
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/state/messaging.dart';
@@ -136,6 +138,7 @@ Future<void> main() async {
       // This fixture starts a standalone node without an identity document.
       client.identityAddress = null;
       handle = FfiRatchetStateHandle.connect(socket, lib: lib);
+      mesh.watchNetwork(client.networkAttachments);
       client.embeddedMeshDial = mesh.forDial;
       client.embeddedMeshTransport = mesh.describeTransport;
       final self = BootstrapInvite.parse(await client.createInvite());
@@ -312,12 +315,19 @@ Future<void> main() async {
               ? !await admitted()
               : await discovery!.admissionIs(false),
         );
+        if (live) await client.networkChanged(NetworkAttachment.offline);
         await disconnected?.call();
         await report('offline', {'frames': await queued()});
         await until('switch', File('$dir/switch').exists);
         bridge = await wifiBridge();
         await report('bridged');
+        if (live) {
+          await until('Wi-Fi ready', File('$dir/wifi-ready').exists);
+        }
+        final reconnect = Stopwatch()..start();
+        if (live) await client.networkChanged(NetworkAttachment.wifi);
         await until('wifi', () async => mesh.listener.canAdvertise);
+        final uplinkMs = reconnect.elapsedMilliseconds;
         await report('restored');
         if (calls == null) {
           await until('rejoin', admitted);
@@ -328,7 +338,10 @@ Future<void> main() async {
                 (await discovery!.connected())?.transport == remote.transport,
           );
         }
-        await report('rejoined');
+        await report('rejoined', {
+          'uplinkMs': uplinkMs,
+          'admittedMs': reconnect.elapsedMilliseconds,
+        });
       }
 
       if (calls != null) {

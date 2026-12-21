@@ -117,6 +117,10 @@ async fn attach(
     const MESH_PORT: u16 = 9000;
     let host = Ipv6Addr::LOCALHOST;
     let (remote, dial) = match (routed, record[32]) {
+        (true, 4) if port == 0 && peer == [0; 32] => {
+            node.retry_uplink().await?;
+            return reply("RETRY 0");
+        }
         (true, 3) if port == 0 && record[16..32] == [0; 16] => {
             let addr = Ipv6Addr::from(<[u8; 16]>::try_from(&record[..16]).unwrap());
             let task = workers.remove(&addr).ok_or(io::ErrorKind::NotFound)?;
