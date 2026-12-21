@@ -177,8 +177,13 @@ connection in each private chat. Start a call in the group. **Direct (P2P)**
 appears on the participant's tile when a direct media channel is attached.
 It indicates the route and cannot confirm that audio is audible.
 
-Each pair needs a working route. Joining a room alone does not initiate
-address exchange. Anonymous identities do not use P2P. After a permission
+Each pair needs a working route. To find a fresh address when starting or
+joining a room, both contacts can enable **Groups and communities over Nostr**
+and **Arrange P2P over Nostr** in their private chat. xVeil checks recent
+encrypted addresses for that contact. The relay can see the timing of the
+request. Ringing, audio and video still require a live connection.
+
+Anonymous identities do not use P2P. After a permission
 change or disconnection xVeil reassesses the route on the next check,
 normally every five seconds. Without a direct link or Veil relays, a
 participant may be inaudible even when text chat works. Native group

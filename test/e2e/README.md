@@ -462,6 +462,10 @@ isolated ygg0 interfaces. The runners exchange public invitations, group
 ID, control log length and synchronization markers in a temporary directory.
 The contacts are preaccepted. Signaling and media travel over the network.
 
+Run `python3 tool/yggdrasil_stand.py --triangle-video -r expanded` to
+negotiate a video room and check both audio and video packets on the same
+links. Each sender and phase uses distinct lengths for both packet types.
+
 Check all six directions using a different RTP packet length per sender
 and phase. Withdraw direct media permission at both ends of A–B using the
 test policy callbacks. Confirm that A–B closes while the four channels
@@ -625,6 +629,15 @@ address and direct session. Disable Nostr before answering. Check synthetic
 RTP and hangup in both directions, including a return voice call.
 This scenario requires a fresh, reachable address in the mailbox.
 
+Run `bash tool/nostr_stand.sh --room -r expanded` for two group members.
+Deliver membership through Nostr while the caller still denies endpoint
+exchange. With no active peers or cached endpoints, enable consent and
+start a video room. Require ringing within 12 seconds. Turn off Nostr
+before joining, then verify synthetic audio and video RTP in both directions
+over Yggdrasil. Withdraw direct media permission, verify both channels close,
+restore permission and check fresh packets in the same room. This test
+uses simulated capture and does not check encoding or playback.
+
 #### Veil → Yggdrasil → Nostr → Veil
 
 After building the Yggdrasil image above, run the combined case from
@@ -774,6 +787,16 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 После подключения через ygg0 по сохранённому приглашению получатель должен
 снова обработать те же данные. В истории остаётся одна запись, очередь
 отправителя пустеет. Затем повторяются проверка историй без сети и исключение.
+
+Для группового аудиозвонка запустите
+`python3 tool/yggdrasil_stand.py --triangle -r expanded`, для видео со звуком
+вместо `--triangle` укажите `--triangle-video`. Три процесса на одном Mac
+обмениваются тестовыми RTP через три интерфейса ygg0 без реле Veil. Проверяются
+все шесть направлений. При запрете прямых медиа между A и B четыре канала
+с C должны сохранить соединения и принять новые пакеты. После возврата
+разрешения проверяются все шесть направлений в том же звонке. Размер
+пакета зависит от отправителя, этапа и типа медиа. Для проверки кодеков,
+камеры, микрофона и воспроизведения нужны отдельные испытания.
 
 Запустите `python3 tool/yggdrasil_stand.py --directory -r expanded` для
 проверки публичного поиска на трёх изолированных настольных узлах с DHT
@@ -951,6 +974,16 @@ P2PEndpointService.ensureReady. Стенд проверяет входящий �
 прямое соединение и отключает Nostr до ответа. Проверяются тестовые пакеты
 RTP и отбой в обе стороны, включая обратный голосовой вызов. Для сценария
 нужен свежий доступный адрес в почте.
+
+Для двух участников группы выполните
+`bash tool/nostr_stand.sh --room -r expanded`. Состав группы приходит
+через Nostr при запрете обмена адресами у звонящего. В начале нет
+активных соединений и сохранённых адресов. После разрешения обмена
+начинается видеозвонок. Стенд ждёт входящий вызов до 12 секунд и отключает
+Nostr до присоединения второго участника. Проверяются тестовые пакеты
+аудио и видео в обе стороны через Yggdrasil, закрытие обоих каналов при
+отзыве разрешения и приём новых пакетов в той же комнате после его возврата.
+Захват имитируется, кодирование и воспроизведение не проверяются.
 
 #### Veil → Yggdrasil → Nostr → Veil на двух профилях
 

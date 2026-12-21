@@ -31,6 +31,8 @@ class _CallRoute extends Fake implements NostrChatRoute {
   @override
   final NodeId peer;
   @override
+  bool groups = false;
+  @override
   Future<bool> Function()? allowEndpoints = () async => true;
 
   final pending = <bool Function()>[];
@@ -1450,6 +1452,68 @@ void main() {
       );
     },
   );
+
+  for (final mode in [
+    'announce',
+    'join',
+    'heartbeat',
+    'leave',
+    'no groups',
+    'no endpoints',
+    'anonymous',
+    'retired',
+    'replay',
+    'wrong contact',
+    'route unavailable',
+  ]) {
+    test('room endpoint lookup follows current setup and consent: $mode', () async {
+      final service = MessagingService(
+        transport,
+        storage,
+        anonymous: mode == 'anonymous',
+      );
+      addTearDown(service.dispose);
+      final route = _CallRoute(mode == 'wrong contact' ? _id(3) : peer)
+        ..groups = mode != 'no groups';
+      if (mode == 'no endpoints') route.allowEndpoints = null;
+      service.nostrRouteFor = (_) {
+        if (mode == 'route unavailable') throw StateError('offline');
+        return route;
+      };
+      var current = mode != 'retired';
+      final signal = GroupCallSignal(
+        groupId: _id(9),
+        callId: 'live-room',
+        author: me,
+        membershipEpoch: 1,
+        type: switch (mode) {
+          'join' => GroupCallSignalType.join,
+          'heartbeat' => GroupCallSignalType.heartbeat,
+          'leave' => GroupCallSignalType.leave,
+          _ => GroupCallSignalType.announce,
+        },
+        media: const CallMedia(audio: true),
+        sentAtMs: DateTime.now().millisecondsSinceEpoch,
+        nonce: '000000000000000000000001',
+        signature: Uint8List(64),
+        authorPubKey: Uint8List(32),
+      );
+      await service.sendGroupCallSignal(
+        peer, signal, 'opaque epoch-encrypted signal',
+        canPublish: mode == 'replay' ? null : () => current,
+      );
+      if (mode == 'route unavailable') {
+        expect((await storage.pendingOutboxFrames()).single.frameId, startsWith('gcall:'));
+      }
+      if (mode == 'announce' || mode == 'join') {
+        expect(route.pending.single(), isTrue);
+        current = false;
+        expect(route.pending.single(), isFalse);
+      } else {
+        expect(route.pending, isEmpty);
+      }
+    });
+  }
 
   test('group announce reaches contact while realtime cannot finish', () async {
     transport.blockRealtime = true;

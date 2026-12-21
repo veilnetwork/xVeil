@@ -10,6 +10,8 @@ bumps may change behaviour a user notices.
 
 ### Added
 
+- Look up recent addresses when starting or joining a group call for contacts
+  who enabled both group updates and P2P address sharing over Nostr.
 - Look up recent encrypted endpoint offers when placing a direct call
   with P2P and Nostr address sharing enabled. The first responding relay
   can supply an address while other requests are still pending.

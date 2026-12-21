@@ -821,6 +821,31 @@ class _MessagingRealtimeControl {
       ),
   ];
 
+  // Look up only addresses already shared with this contact. Membership
+  // alone grants neither a mailbox nor permission to use a direct route.
+  Future<void> _lookupCallEndpoints(
+    NodeId peer,
+    bool Function() current, {
+    required bool group,
+  }) async {
+    try {
+      if (_owner._anonymous || !current()) return;
+      final route = _owner.nostrRouteFor?.call(peer);
+      if (route == null ||
+          route.peer != peer ||
+          route.allowEndpoints == null ||
+          (group && !route.groups)) {
+        return;
+      }
+      await route.lookupCallEndpoints(
+        (msg) => _owner.deliverInbound(msg, waitForReceipts: false),
+        callPending: current,
+      );
+    } catch (_) {
+      // A failed address lookup must leave the live call and outbox intact.
+    }
+  }
+
   /// Send one already-signed and epoch-encrypted group-call signal. Lifecycle
   /// transitions are durable; heartbeats stay best-effort because the next one
   /// supersedes stale liveness work.
@@ -868,6 +893,11 @@ class _MessagingRealtimeControl {
     if (canPublish != null) outbox._groupSetupPublications[key] = canPublish;
     var enqueued = false;
     try {
+      if (canPublish != null &&
+          (signal.type == GroupCallSignalType.announce ||
+              signal.type == GroupCallSignalType.join)) {
+        unawaited(_lookupCallEndpoints(peer, current, group: true));
+      }
       await outbox.send(
         peer,
         frameId,
@@ -1149,18 +1179,9 @@ class _MessagingRealtimeControl {
         : null;
     if (canPublish != null &&
         contactIdentity &&
-        !_owner._anonymous &&
         stamped.posture == CallPosture.direct &&
         stamped.transport?.kind == CallTransportKind.p2p) {
-      final route = _owner.nostrRouteFor?.call(peer);
-      if (route != null && route.peer == peer && route.allowEndpoints != null) {
-        unawaited(
-          route.lookupCallEndpoints(
-            (msg) => _owner.deliverInbound(msg, waitForReceipts: false),
-            callPending: canPublish,
-          ),
-        );
-      }
+      unawaited(_lookupCallEndpoints(peer, canPublish, group: false));
     }
     await outbox.send(
       peer,

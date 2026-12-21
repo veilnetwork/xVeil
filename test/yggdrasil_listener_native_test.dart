@@ -138,8 +138,8 @@ class _DirectMedia extends CallMediaController {
   }
 
   int _sequence = 0;
-  void send({required bool video, int audioSize = 92}) {
-    final packet = Uint8List(video ? 940 : audioSize);
+  void send({required bool video, int audioSize = 92, int videoSize = 940}) {
+    final packet = Uint8List(video ? videoSize : audioSize);
     packet.setAll(0, [
       0x80,
       video ? 0xe0 : 111,
@@ -208,6 +208,23 @@ class _RoomEngine extends Fake implements GroupAudioEngine {
   bool startAudio() => true;
   @override
   bool stopAudio() => true;
+  // The stand injects synthetic RTP directly into the native channels.
+  bool videoRunning = false;
+  @override
+  bool startVideo() => videoRunning = true;
+  @override
+  bool stopVideo() {
+    videoRunning = false;
+    return true;
+  }
+
+  @override
+  bool startCamera() => videoRunning;
+  @override
+  bool stopCamera() => true;
+  @override
+  bool setVideoBitrate({required int maxBitrateKbps, required num maxFps}) =>
+      true;
   @override
   void setMicMuted(bool muted) {}
   @override
@@ -247,6 +264,7 @@ GroupCallService _roomCalls(
     routes,
     engineFactory: (_) => engine,
     requestMicrophone: () async => true,
+    requestCamera: () async => true,
     networkActivity: CallNetworkActivity(setActive: (_) async => false),
     roomMediaSecret: (call) => groups.groupCallMediaSecret(
       groupId: call.groupId,
@@ -354,8 +372,9 @@ Future<void> _exerciseRoom(
   GroupService member,
   VeilFlutterTransport a,
   VeilFlutterTransport b,
-  Future<void> Function(String, Future<bool> Function()) waitFor,
-) async {
+  Future<void> Function(String, Future<bool> Function()) waitFor, {
+  bool video = false,
+}) async {
   final engines = <_RoomEngine>[];
   var allowed = true;
   final x = _roomCalls(
@@ -372,11 +391,12 @@ Future<void> _exerciseRoom(
     engines,
     (peer) async => allowed && peer == owner.selfId,
   );
-  expect(await x.startCall(gid, const CallMedia(audio: true)), isTrue);
+  expect(await x.startCall(gid, CallMedia(audio: true, video: video)), isTrue);
   await waitFor(
     'room ringing',
     () async => y.current?.status == GroupCallStatus.ringing,
   );
+  expect(y.current!.media.video, video);
   expect(await y.join(), isTrue);
   await waitFor('room direct channels', () async {
     expect(x.current, isNotNull);
@@ -384,12 +404,17 @@ Future<void> _exerciseRoom(
     return engines.every((e) => e.peers.length == 1);
   });
   final roomId = x.current!.callId;
-  Future<void> audio(String stage, int size) async {
+  Future<void> packets(String stage, int size, {bool sendVideo = false}) async {
     // A repair JOIN may replace the channel during the first audio frame.
     // Exercise continuous RTP and require delivery on both current handles.
     final timer = Timer.periodic(const Duration(milliseconds: 20), (_) {
       for (final engine in engines) {
-        engine.peers.values.singleOrNull?.send(video: false, audioSize: size);
+        if (sendVideo && !engine.videoRunning) continue;
+        engine.peers.values.singleOrNull?.send(
+          video: sendVideo,
+          audioSize: size,
+          videoSize: size,
+        );
       }
     });
     try {
@@ -409,7 +434,8 @@ Future<void> _exerciseRoom(
     }
   }
 
-  await audio('room authenticated audio', 92);
+  await packets('room authenticated audio', 92);
+  if (video) await packets('room authenticated video', 940, sendVideo: true);
   // Keep the signaling session up but withdraw direct media on both ends.
   // This fixture accepts only direct handles and has no onion relay.
   allowed = false;
@@ -424,7 +450,10 @@ Future<void> _exerciseRoom(
     'room direct channels restored',
     () async => engines.every((e) => e.peers.length == 1),
   );
-  await audio('room authenticated audio restored', 96);
+  await packets('room authenticated audio restored', 96);
+  if (video) {
+    await packets('room authenticated video restored', 948, sendVideo: true);
+  }
   expect(x.current?.callId, roomId);
   expect(y.current?.callId, roomId);
   await y.leave();
@@ -2123,10 +2152,11 @@ void main() {
             peers.contains(peer) && (allowed || index == 2 || peer == ids.last),
       );
       final engine = engines.single;
+      final video = env['XV_YGG_ROOM_VIDEO'] == '1';
       await barrier('calls');
       if (index == 0) {
         expect(
-          await calls.startCall(gid, const CallMedia(audio: true)),
+          await calls.startCall(gid, CallMedia(audio: true, video: video)),
           isTrue,
         );
       } else {
@@ -2138,7 +2168,7 @@ void main() {
       }
       final roomId = calls.current!.callId;
       final unaffected = <NodeId, _DirectMedia>{};
-      Future<void> audio(String stage, int size) async {
+      Future<void> packets(String stage, int size) async {
         final expected = allowed || index == 2 ? peers : {ids.last};
         await waitFor(
           '$stage channels',
@@ -2147,6 +2177,8 @@ void main() {
               expected.containsAll(engine.peers.keys),
         );
         expect(calls.current?.callId, roomId);
+        expect(calls.current?.media.video, video);
+        if (video) expect(engine.videoRunning, isTrue);
         for (final peer in expected) {
           if (index == 2 || peer == ids.last) {
             expect(
@@ -2158,6 +2190,7 @@ void main() {
         await barrier('$stage-ready');
         for (final media in engine.peers.values) {
           media.send(video: false, audioSize: size + index);
+          if (video) media.send(video: true, videoSize: 800 + size + index);
         }
         await waitFor(
           '$stage audio',
@@ -2169,14 +2202,26 @@ void main() {
                 true,
           ),
         );
+        if (video) {
+          await waitFor(
+            '$stage video',
+            () async => expected.every(
+              (peer) =>
+                  engine.peers[peer]?.received.contains(
+                    800 + size + ids.indexOf(peer),
+                  ) ==
+                  true,
+            ),
+          );
+        }
         await barrier('$stage-done');
       }
 
-      await audio('full', 92);
+      await packets('full', 92);
       allowed = false;
-      await audio('partial', 100);
+      await packets('partial', 100);
       allowed = true;
-      await audio('restored', 108);
+      await packets('restored', 108);
       if (index == 2) {
         await calls.leave();
       } else {
@@ -2219,6 +2264,7 @@ void main() {
     () async {
       final env = Platform.environment;
       final coldCall = env['XV_NOSTR_COLD_CALL'] == '1';
+      final coldRoom = env['XV_NOSTR_COLD_ROOM'] == '1';
       final relay = await AndroidNostrStand.start(
         InternetAddress.loopbackIPv4,
         loopbackPort: int.parse(env['XVEIL_NOSTR_STAND_PORT']!),
@@ -2232,7 +2278,9 @@ void main() {
       ]);
       Future<void> waitFor(String stage, Future<bool> Function() ready) async {
         final watch = Stopwatch()..start();
-        final timeout = coldCall && stage == 'video ringing'
+        final timeout =
+            (coldCall && stage == 'video ringing') ||
+                (coldRoom && stage == 'room ringing')
             ? const Duration(seconds: 12)
             : const Duration(seconds: 45);
         while (watch.elapsed < timeout) {
@@ -2506,6 +2554,30 @@ void main() {
         'Nostr membership',
         () async => await member.load(gid) != null,
       );
+      if (coldRoom) {
+        expect(receiver.knownEndpoints(bob), isEmpty);
+        expect(sender.knownEndpoints(alice), isEmpty);
+        expect((await a.client.peers()).where((p) => p.isActive), isEmpty);
+        expect((await b.client.peers()).where((p) => p.isActive), isEmpty);
+        permitAlice = true;
+        final started = Stopwatch()..start();
+        await _exerciseRoom(stand, gid, owner, member, a.client, b.client, (
+          stage,
+          ready,
+        ) async {
+          await waitFor(stage, ready);
+          if (stage != 'room ringing') return;
+          expect(started.elapsed, lessThan(const Duration(seconds: 12)));
+          expect(receiver.knownEndpoints(bob), contains(offer.toUri()));
+          expect(await direct(), isTrue);
+          relay.online = false;
+          stdout.writeln(
+            'Cold Nostr room ring in ${started.elapsedMilliseconds} ms',
+          );
+        }, video: true);
+        expect(await direct(), isTrue);
+        return;
+      }
       const groupName = 'nostr-ygg.bin';
       final groupData = Uint8List.fromList(
         List.generate(1024 * 1024 + 17, (i) => (i ^ (i >> 8)) & 255),
