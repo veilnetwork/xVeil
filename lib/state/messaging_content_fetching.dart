@@ -134,6 +134,16 @@ class _MessagingContentFetching {
     return true;
   }
 
+  // Committed pieces are never buffered again. Bound the outstanding
+  // payload, including when a large stream has only a small tail left.
+  bool fitsDatagrams(ContentManifest manifest, int verifiedPrefix) =>
+      verifiedPrefix == 0
+      ? manifest.size <= kMaxIncomingFileBytes
+      : verifiedPrefix > 0 &&
+            verifiedPrefix < manifest.pieceCount &&
+            manifest.size - verifiedPrefix * manifest.pieceSize <=
+                kMaxIncomingFileBytes;
+
   /// Returns null if the datagram route returned a verified piece first.
   Future<T?> raceStreamStart<T extends Object>(
     NodeId peer,
@@ -141,10 +151,12 @@ class _MessagingContentFetching {
     bool Function() isCurrent,
     Future<T> streamStart, {
     required void Function() onProbeSent,
+    int verifiedPrefix = 0,
+    bool groupRetry = false,
   }) async {
     final cid = manifest.contentId;
     if (manifest.size <= 0 ||
-        manifest.size > kMaxIncomingFileBytes ||
+        !fitsDatagrams(manifest, verifiedPrefix) ||
         _probes.containsKey(cid) ||
         contains(cid)) {
       return streamStart;
@@ -153,6 +165,7 @@ class _MessagingContentFetching {
     bool canProbe() =>
         identical(_probes[cid], probe) &&
         !contains(cid) &&
+        (!groupRetry || _owner._groupPullSourceAllowed(peer, cid)) &&
         isCurrent() &&
         !_owner._contentAvailability.isGoneSource(cid, peer.hex);
     probe = _ContentDatagramProbe(peer, ContentTransfer(manifest), canProbe);
@@ -160,6 +173,9 @@ class _MessagingContentFetching {
 
     Future<void> request() async {
       if (!canProbe() ||
+          (groupRetry &&
+              (await _owner._storage.getContact(peer))?.status !=
+                  ContactStatus.accepted) ||
           !await _owner._eligiblePullSource(peer, cid) ||
           !canProbe()) {
         return;

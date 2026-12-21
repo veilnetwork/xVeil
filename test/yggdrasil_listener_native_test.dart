@@ -28,6 +28,7 @@ import 'package:xveil/state/group_call_service.dart';
 import 'package:xveil/state/veil_group_call_media.dart';
 import 'package:xveil/state/call_network_activity.dart';
 import 'package:xveil/data/node/veil_library.dart';
+import 'package:xveil/data/node/volunteer_relay.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
@@ -520,6 +521,8 @@ Future<NodeId> _exerciseGroupChat(
   return gid;
 }
 
+enum _AttachmentRelay { regular, volunteer }
+
 enum _Triangle { room, directory, attachment }
 
 enum _CloudCase { offlineEdit, concurrentEdits, interrupted, restartReceiver }
@@ -835,8 +838,12 @@ void main() {
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 2)),
   );
-  Future<void> Function() partitionCase({required bool viaRelay}) {
+  Future<void> Function() partitionCase({
+    required bool viaRelay,
+    _AttachmentRelay? attachmentRelay,
+  }) {
     return () async {
+      final attachment = attachmentRelay != null;
       final env = Platform.environment;
       final stand = IsolatedChatStand(
         verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
@@ -886,8 +893,18 @@ void main() {
         );
       }
 
-      var left = await stand.chatWithId(a.client, paths.first, bob);
-      var right = await stand.chatWithId(b.client, paths.last, alice);
+      var left = await stand.chatWithId(
+        a.client,
+        paths.first,
+        bob,
+        p2pStreamAllowed: attachment ? (peer) async => peer == bob : null,
+      );
+      var right = await stand.chatWithId(
+        b.client,
+        paths.last,
+        alice,
+        p2pStreamAllowed: attachment ? (peer) async => peer == alice : null,
+      );
       var owner = await stand.groups(
         0,
         alice,
@@ -946,6 +963,163 @@ void main() {
 
       await connect();
       final gid = await _exerciseGroupChat(owner, member, bob, waitFor);
+      if (attachment) {
+        const size = 4 * 1024 * 1024 + 17;
+        const cutAt = 2 * 1024 * 1024;
+        final bytes = Uint8List(size);
+        for (var i = 0; i < size; i++) {
+          bytes[i] = (i * 31 + (i >> 16)) & 255;
+        }
+        final reads = <(int, int)>[];
+        final cid = await left.service.registerGroupContentStreaming(
+          'handover.bin',
+          size,
+          (offset, length) async {
+            reads.add((offset, length));
+            return Uint8List.sublistView(bytes, offset, offset + length);
+          },
+          close: () async {},
+        );
+        expect(
+          await owner.postMessage(
+            gid,
+            'relay handover',
+            attachment: MediaObject(
+              kind: 'file',
+              dataB64: 'QQ==',
+              w: size,
+              h: 1,
+              cid: cid,
+              name: 'handover.bin',
+            ),
+          ),
+          isTrue,
+        );
+        await waitFor(
+          'file reference',
+          () async => (await member.messagesOf(
+            gid,
+          )).any((m) => m.attachment?.contentId == cid),
+        );
+        late final BootstrapInvite pin;
+        late final int relayPort;
+        late final Future<void> Function() stopRelay;
+        if (attachmentRelay == _AttachmentRelay.volunteer) {
+          final parent = await Directory.systemTemp.createTemp(
+            'xv-file-relay-',
+          );
+          addTearDown(() => parent.delete(recursive: true));
+          final reservation = await ServerSocket.bind(
+            InternetAddress.loopbackIPv6,
+            0,
+          );
+          relayPort = reservation.port;
+          await reservation.close();
+          final volunteer = await VolunteerRelay.startFixture(
+            parent: parent,
+            port: relayPort,
+            seconds: 180,
+            identity: await File(
+              'test/native/fixtures/ratchet_state_identity_2.toml',
+            ).readAsString(),
+            permitted: () => true,
+            lib: stand.lib,
+          );
+          addTearDown(volunteer.stop);
+          pin = volunteer.invite;
+          stopRelay = volunteer.stop;
+        } else {
+          final relay = await stand.start(2, regularRelay: true);
+          relayPort = relay.port;
+          pin = relay.invite;
+          stopRelay = relay.stop;
+        }
+        final pathsToRelay = <StandGate>[];
+        for (final client in [a.client, b.client]) {
+          final path = await StandGate.open(relayPort);
+          pathsToRelay.add(path);
+          path.cut();
+          await _registerRelay(pin, client, path);
+        }
+        await waitFor(
+          'relay unavailable',
+          () async => pathsToRelay.every((path) => path.refused > 0),
+        );
+        final cut = Completer<void>();
+        final sub = right.service.contentProgress.listen((event) {
+          if (event.contentId != cid || event.done < cutAt || cut.isCompleted) {
+            return;
+          }
+          gate.cut();
+          mark('direct cut at ${event.done}/${event.total}');
+          cut.complete();
+        });
+        addTearDown(sub.cancel);
+        final verified = <NodeId>{};
+        right.service.onGroupContentVerifiedSources = (id, peers) async {
+          await member.handleVerifiedContentSources(id, peers);
+          if (id == cid) verified.addAll(peers);
+        };
+        final download = member.fetchGroupContent(gid, cid, alice);
+        await cut.future.timeout(const Duration(seconds: 35));
+        expect(await right.store.hasFile(cid), isFalse);
+        expect(
+          await right.store.readFileRange(cid, 0, cutAt),
+          Uint8List.sublistView(bytes, 0, cutAt),
+        );
+        await waitFor(
+          'direct path gone',
+          () async =>
+              !(await a.client.peerPnetStatus(bob.bytes)).admitted &&
+              !(await b.client.peerPnetStatus(alice.bytes)).admitted,
+        );
+        reads.clear();
+        for (final path in pathsToRelay) {
+          path.resume();
+        }
+        await _onlyRelay([a.client, b.client], pin);
+        mark('only ${attachmentRelay.name} relay available');
+        expect(await download.timeout(const Duration(seconds: 80)), isTrue);
+        await waitFor(
+          'attachment complete',
+          () async =>
+              verified.contains(alice) && await right.store.hasFile(cid),
+        );
+        expect(verified, {alice});
+        await waitFor(
+          'attachment queues empty',
+          () async =>
+              (await left.store.pendingOutboxFrames()).isEmpty &&
+              (await right.store.pendingOutboxFrames()).isEmpty,
+        );
+        expect(await right.store.loadFile(cid), bytes);
+        final forwarded = pathsToRelay.first.forwardedBytes;
+        mark('sender forwarded $forwarded bytes to relay');
+        expect(forwarded, greaterThan(256 * 1024));
+        // Relay framing and retransmissions can cost more than the file.
+        // Measure the actual file offsets separately from socket traffic.
+        expect(reads, isNotEmpty);
+        final first = reads.map((r) => r.$1).reduce((a, b) => a < b ? a : b);
+        final payload = reads.fold<int>(0, (total, r) => total + r.$2);
+        mark('source read $payload bytes after recovery, first offset $first');
+        expect(first, greaterThanOrEqualTo(cutAt));
+        expect(payload, lessThan(size));
+        expect(reads.any((r) => r.$1 + r.$2 == size), isTrue);
+        expect(await right.store.loadMessages(alice.hex), isEmpty);
+        await _onlyRelay([a.client, b.client], pin);
+        for (final service in [owner, member]) {
+          expect(
+            (await service.messagesOf(
+              gid,
+            )).where((m) => m.attachment?.contentId == cid),
+            hasLength(1),
+          );
+        }
+        await sub.cancel();
+        await close();
+        await stopRelay();
+        return;
+      }
       final room = await stand.exerciseChannel(owner, member, bob, waitFor);
       Future<bool> drained() async =>
           (await left.store.pendingOutboxFrames()).isEmpty &&
@@ -1217,6 +1391,19 @@ void main() {
   test(
     'group recovery through a returning Veil relay after Yggdrasil loss',
     partitionCase(viaRelay: true),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
+
+  test(
+    'group attachment resumes through a returning Veil relay after Yggdrasil loss',
+    partitionCase(viaRelay: true, attachmentRelay: _AttachmentRelay.regular),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
+  test(
+    'group attachment resumes through a volunteer relay after Yggdrasil loss',
+    partitionCase(viaRelay: true, attachmentRelay: _AttachmentRelay.volunteer),
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 4)),
   );

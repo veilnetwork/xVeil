@@ -6649,6 +6649,72 @@ void main() {
     }
   }
 
+  for (final scenario in ['datagrams', 'oversized tail', 'unaccepted']) {
+    test('a single group holder resumes a broken stream ($scenario)', () async {
+      final fallback = scenario == 'datagrams';
+      if (scenario == 'unaccepted') {
+        await sB.upsertContact(
+          Contact(nodeId: a, status: ContactStatus.pendingIncoming),
+        );
+      }
+      const piece = ContentManifest.defaultPieceSize;
+      final bytes = _rnd(
+        (scenario == 'oversized tail' ? 16 : 3) * piece + 17,
+        77,
+      );
+      final cid = await mA.registerGroupContentStreaming(
+        'relay.bin',
+        bytes.length,
+        (offset, length) async =>
+            Uint8List.sublistView(bytes, offset, offset + length),
+        close: () async {},
+      );
+      mA.grantGroupContentServe(b, cid);
+      // Manifest probe, interrupted payload and then a stalled reconnect.
+      tA.acceptStreamWrappers.add((stream) => stream);
+      tA.acceptStreamWrappers.add(
+        (stream) => _BlackholeWriteStream(
+          stream,
+          passBytes: piece + 8192,
+          closeOnCut: true,
+        ),
+      );
+      tB.openStreamWrappers.addAll([
+        (stream) => stream,
+        (stream) => stream,
+        (stream) => _ConnectionGateStream(
+          stream,
+          fallback ? null : const Duration(seconds: 3),
+        ),
+      ]);
+      final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+      expect(
+        await mB
+            .downloadGroupContentFromAny([a], cid)
+            .timeout(const Duration(seconds: 9)),
+        ContentDownloadResult.started,
+      );
+      await received.timeout(const Duration(seconds: 5));
+      final requests = tB.sentPayloads
+          .map(WireEnvelope.decode)
+          .where((frame) => frame.kind == WireKind.pieceRequest)
+          .map((frame) => parsePieceRequest(frame.body))
+          .toList();
+      if (fallback) {
+        expect(requests.first.indices, [3]);
+        expect(requests.expand((r) => r.indices ?? r.bitmaps!.keys).toSet(), {
+          1,
+          2,
+          3,
+        });
+      } else {
+        expect(requests, isEmpty);
+      }
+      expect(await sB.loadFile(cid), bytes);
+      expect(await sB.loadMessages(a.hex), isEmpty);
+    });
+  }
+
   test('a group pull changes holder at the last verified piece', () async {
     final c = _id(3);
     final tC = _StreamLink(c);

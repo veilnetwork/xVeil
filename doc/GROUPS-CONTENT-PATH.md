@@ -106,6 +106,19 @@ CID, and requests the first missing piece. The replacement manifest must
 match the original CID, size and piece layout. Only sources that contributed
 verified pieces qualify for completion receipts.
 
+With a single source that is also an accepted contact, a stalled sequential
+retry can switch to datagrams. The client must have a current group pull
+permission and a verified prefix. It requests the last piece as a probe.
+Only a verified reply wins the race against reopening the stream. The
+remaining payload must fit the inbound datagram limit (3,800,000 bytes).
+The receiver skips the saved prefix. A larger remainder needs a stream.
+
+When a group grant is active and the only live peer is a relay other than
+the recipient, the sender paces multi-chunk responses at up to 44 KiB/s of
+file data. This leaves room for framing and other traffic on a volunteer
+relay limited to 125 KiB/s. The peer list reports no capacity, so this also
+applies to a lone regular relay. The sender checks again on the next request.
+
 ### 4. Wire
 
 * `WireKind.groupContentRequest` carries a signed request. The scope is

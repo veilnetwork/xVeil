@@ -272,6 +272,23 @@ extension _MessagingContentServer on MessagingService {
     ];
   }
 
+  // A single relay can be a volunteer with a 125 KiB/s forwarding limit.
+  // The handshake reports its role but not its bandwidth. Allow room for
+  // framing (about 2.2 wire bytes per payload byte on the relay stand),
+  // acknowledgements and chat traffic. Re-evaluate on every piece request.
+  Future<bool> _singleRelayGroupServe(NodeId peer, String cid) async {
+    if (!_groupServeGranted(peer, cid)) return false;
+    try {
+      final peers = await _transport.peers().timeout(const Duration(seconds: 1));
+      final live = peers.where((p) => p.isActive);
+      return live.length == 1 &&
+          live.single.nodeId != peer &&
+          live.single.relayCapable == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Serve [gaps] (pieceIndex → chunk indices, null ⇒ all chunks of the piece)
   /// of content [m] to [peer]. Each chunk's bytes are read either from [source]
   /// (the sender's original file, for a large serve-from-source send) or — when
@@ -302,6 +319,8 @@ extension _MessagingContentServer on MessagingService {
     // reading the bytes and putting them on the wire is what says whether a
     // slow transfer is this machine's disk or the network — the difference
     // between tuning the batch and chasing the node.
+    final paceRelay = coords.length > 1 &&
+        await _singleRelayGroupServe(peer, m.contentId);
     final sw = Stopwatch()..start();
     var readMicros = 0, sendMicros = 0;
     for (var i = 0; i < coords.length; i += _contentServeBatch) {
@@ -390,9 +409,16 @@ extension _MessagingContentServer on MessagingService {
           ),
       ]);
       sendMicros += sw.elapsedMicroseconds - sendAt;
-      await Future<void>.delayed(
-        _contentPacing,
-      ); // anti-burst pace between batches
+      var delay = _contentPacing;
+      if (paceRelay) {
+        const payloadPerSecond = 44 * 1024;
+        final bytes = batch.fold<int>(0, (n, chunk) => n + chunk.data.length);
+        final spacing = Duration(
+          microseconds: bytes * Duration.microsecondsPerSecond ~/ payloadPerSecond,
+        );
+        if (spacing > delay) delay = spacing;
+      }
+      await Future<void>.delayed(delay);
     }
     // The chunks deferred their ratchet writes; discharge them once, here,
     // before this serve counts as finished.

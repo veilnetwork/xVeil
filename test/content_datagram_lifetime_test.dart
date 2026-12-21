@@ -67,7 +67,8 @@ class _Transport implements VeilTransport {
   @override
   Stream<int> sessionCount() => Stream.value(1);
   @override
-  Future<List<PeerInfo>> peers() async => const [];
+  Future<List<PeerInfo>> peers() async => live;
+  final live = <PeerInfo>[];
   @override
   Future<void> dispose() async => inbound.close();
 }
@@ -194,6 +195,35 @@ void main() {
     },
     skip: !diagnosticJournal.enabled,
   );
+
+  test('group datagrams pace a lone relay and recheck the next request', () {
+    return run((stand, time) {
+      final transport = stand.transport;
+      PeerInfo active(NodeId id) => PeerInfo(
+        nodeId: id,
+        state: PeerState.active,
+        direction: PeerDirection.outbound,
+        relayCapable: true,
+        transport: 'tcp://[::1]:1000',
+      );
+      transport.live.add(active(NodeId(Uint8List(32)..fillRange(0, 32, 3))));
+      transport.request(stand.cid);
+      time.elapse(const Duration(milliseconds: 100));
+      expect(transport.sent, hasLength(2));
+      time.elapse(const Duration(seconds: 1));
+      expect(transport.sent, hasLength(8));
+
+      // The requester may itself advertise a relay role. A direct session
+      // to that peer should retain the ordinary sender settings.
+      transport.live
+        ..clear()
+        ..add(active(transport.requester));
+      transport.sent.clear();
+      transport.request(stand.cid);
+      time.elapse(Duration.zero);
+      expect(transport.sent, hasLength(8));
+    });
+  });
 
   test('removal during a source read stops datagrams to a contact', () {
     return run((stand, time) {

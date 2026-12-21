@@ -1204,7 +1204,10 @@ extension _MessagingContentPull on MessagingService {
   }) async {
     // All-piece requests put work on both clients. Keep this recovery path
     // within the regular inbound attachment size bound.
-    if (manifest.size > kMaxIncomingFileBytes || !isCurrent()) return false;
+    if (!_contentFetching.fitsDatagrams(manifest, verifiedPrefix) ||
+        !isCurrent()) {
+      return false;
+    }
     final cid = manifest.contentId;
     for (final peer in _downloadResume.orderDatagramSources(cid, peers)) {
       final offers = _offered[cid];
@@ -2621,10 +2624,15 @@ extension _MessagingContentPull on MessagingService {
               ? 0
               : (resumePiece * resumeFrom.pieceSize).clamp(0, resumeFrom.size);
           final advertised = _offered[cid]?[attemptPeer] ?? resumeFrom;
-          // A retry can probe again once the stream has saved more pieces.
-          // Leave zero-progress reoffers to the existing device-proof path.
+          // A single group holder can remain reachable via a relay that
+          // delivers messages but cannot establish a reliable stream.
+          // Preserve the multi-holder handoff and require a verified prefix.
+          final groupRetry =
+              resumePiece > 0 &&
+              groupAlternatives.length == 1 &&
+              _groupPullSourceAllowed(attemptPeer, cid);
           final offer =
-              probeDatagrams &&
+              (probeDatagrams || groupRetry) &&
                   (attemptStream != null || resumePiece > 0) &&
                   datagramProbeAtPiece != resumePiece &&
                   advertised != null &&
@@ -2746,6 +2754,8 @@ extension _MessagingContentPull on MessagingService {
                     canNegotiate,
                     readPrefix(),
                     onProbeSent: () => datagramProbeAtPiece = resumePiece,
+                    verifiedPrefix: resumePiece,
+                    groupRetry: groupRetry,
                   );
             start = completion == null
                 ? await opening
@@ -3074,7 +3084,7 @@ extension _MessagingContentPull on MessagingService {
       _pullEnded(cid);
     }
     if (writeFailure case final failure? when !emitFailure) throw failure;
-    return ok;
+    return ok || handedOff;
   }
 
   Future<bool> _directPullAllowed(

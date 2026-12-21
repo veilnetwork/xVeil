@@ -435,6 +435,22 @@ over ygg0 using the saved invitation. The receiver must process the same
 serialized update again, retain one copy and drain the sender's queue.
 Reopen offline to verify both histories and repeat the removal checks.
 
+Run `python3 tool/yggdrasil_stand.py --plain-name 'group attachment resumes through' -r expanded`
+for both a regular relay and a temporary volunteer relay. Two accepted
+contacts start one 4 MiB + 17 byte group download over ygg0 with the relay
+unreachable. Cut the direct path at 2 MiB, verify the prefix and restore
+only the local relay. Check the verified source, empty queues, one group
+attachment, no private copy and identical bytes. Inspect source offsets
+after recovery separately from TCP traffic, which includes relay overhead.
+The relay identity is provided by the stand. This does not test discovery
+or switching physical networks.
+
+On 2026-12-21 the regular and volunteer runs took 84 and 85 seconds.
+In both cases the sender read 2,097,186 bytes starting at offset 2,097,152
+(including the 17-byte probe). The TCP path to each relay carried about
+4.68 MB. Only the test clients and relay ran on the Mac. The two Yggdrasil
+interfaces ran in isolated containers.
+
 Run `python3 tool/yggdrasil_stand.py --directory -r expanded` for public
 search on three isolated desktop nodes using the Veil DHT over ygg0
 without Veil relays. A publishes only the listed community. B gets its
@@ -802,6 +818,22 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 После подключения через ygg0 по сохранённому приглашению получатель должен
 снова обработать те же данные. В истории остаётся одна запись, очередь
 отправителя пустеет. Затем повторяются проверка историй без сети и исключение.
+
+Команда `python3 tool/yggdrasil_stand.py --plain-name 'group attachment resumes through' -r expanded`
+проверяет штатное и временное реле по отдельности. Два принятых контакта
+начинают одну загрузку группового файла размером 4 МиБ + 17 байт через ygg0
+при недоступном реле. После 2 МиБ стенд обрывает прямой путь, проверяет
+начало файла и возвращает только локальное реле. Проверяются источник,
+опустевшие очереди, одно вложение в группе, отсутствие личной копии и все
+байты файла. Смещения чтения у источника проверяются отдельно от объёма TCP
+с учётом служебного трафика. Стенд заранее передаёт адрес и ключ реле.
+Поиск реле и смена физической сети в сценарий не входят.
+
+21.12.2026 прогоны со штатным и временным реле заняли 84 и 85 секунд.
+В обоих случаях отправитель прочитал 2 097 186 байт начиная со смещения
+2 097 152, включая пробный запрос 17 байт. По TCP к каждому реле прошло
+около 4,68 МБ. Клиенты и реле работали на одном Mac, а два интерфейса
+Yggdrasil находились в изолированных контейнерах.
 
 Для группового аудиозвонка запустите
 `python3 tool/yggdrasil_stand.py --triangle -r expanded`, для видео со звуком
