@@ -8,11 +8,33 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import android_chat_stand as chat
 import android_mesh_stand as stand
 import yggdrasil_ng_stand as ng
 
 
 class WifiStandTest(unittest.TestCase):
+    def test_attachment_build_rejects_wrong_checkout_and_target(self):
+        with tempfile.TemporaryDirectory() as work, patch.object(
+            chat.subprocess, "run"
+        ) as build, patch.object(chat, "output", return_value="") as git:
+            base = Path(work).resolve()
+            for repo, target in (
+                (base / "other", base),
+                (chat.HV, chat.ROOT / "target"),
+                (chat.HV, chat.DISK / "target"),
+            ):
+                with self.assertRaises(ValueError):
+                    chat.native(repo, "hidden-volume-ffi", stand_target=target)
+            git.side_effect = ["", "different", "pinned"]
+            with self.assertRaisesRegex(RuntimeError, "checkout pin"):
+                chat.native(chat.HV, "hidden-volume-ffi", stand_target=base)
+            git.side_effect = ["", "pinned", "pinned"]
+            (base / "hidden-volume-pinned").symlink_to(chat.ROOT)
+            with self.assertRaisesRegex(ValueError, "redirect"):
+                chat.native(chat.HV, "hidden-volume-ffi", stand_target=base)
+            build.assert_not_called()
+
     def test_only_direct_wifi(self):
         with patch.object(stand, "output") as output:
             for local in ("0.0.0.0", "127.0.0.1", "224.0.0.1", "203.0.113.1", "::1"):

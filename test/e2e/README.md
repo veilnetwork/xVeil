@@ -379,6 +379,18 @@ its key and address in a new process without restoring the session.
 The stand controls the offset and the path change. This does not test the
 messenger's transfer queue or automatic selection by the Android OS.
 
+Add `--attachment` to `--wifi MAC_LAN_IPV4` to exercise the messenger queue.
+Set `XV_ANDROID_NATIVE_ROOT` to a separate off-tree build directory for this
+checkout and point `VEIL_FFI_DYLIB` and `XVEIL_HV_DYLIB` at verified Mac
+libraries from the pinned revisions. The stand builds locked Android
+libraries and checks the APK copies byte for byte. Two embedded Veil nodes
+use no seeds or Veil relays. The Android fixture requests 8 MiB + 17 bytes
+once. After 2 MiB of progress it must retain a partial file and resume intent
+through a phone-only outage. The test checks source offsets after reconnection,
+the receipt, empty queues and the file after reopening encrypted storage.
+The fixture exchanges invitations via adb and switches the physical link.
+It does not exercise Nostr signatures, the full UI or OS network selection.
+
 On macOS, run `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`
 with Docker and a signed app containing the helper. The Flutter widget test
 opens a temporary hidden volume and a real node with an isolated neighbour.
@@ -1233,6 +1245,19 @@ Mac сохраняет связь с соседом. Тестовый адапт
 в памяти должен сохранить ключ и адрес в новом процессе, без восстановления
 прежней сессии. Путь и смещение задаёт стенд. Очередь мессенджера и
 автоматический выбор сети ОС Android эта проверка не охватывает.
+
+Для проверки очереди мессенджера добавьте `--attachment` к `--wifi MAC_LAN_IPV4`.
+Укажите в `XV_ANDROID_NATIVE_ROOT` отдельный каталог сборки вне дерева
+проекта для этой рабочей копии. В `VEIL_FFI_DYLIB` и `XVEIL_HV_DYLIB`
+укажите проверенные библиотеки Mac закреплённых ревизий. Стенд собирает
+библиотеки Android и побайтно сверяет их с копиями в APK. Два встроенных
+узла Veil работают без стартовых узлов и реле Veil. Android один раз
+запрашивает 8 МиБ + 17 байт. При обрыве связи на телефоне после 2 МиБ
+проверяются сохранённая часть файла и запрос на докачку. После восстановления
+проверяются смещения чтения на Mac, квитанция, пустые очереди и содержимое
+файла после повторного открытия зашифрованного хранилища. Стенд передаёт
+приглашения по adb и переключает путь. Подписи Nostr, полный интерфейс
+приложения и выбор сети средствами ОС в эту проверку не входят.
 
 На macOS выполните `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`.
 Нужны Docker и подписанная сборка со встроенным узлом. Тест виджета Flutter

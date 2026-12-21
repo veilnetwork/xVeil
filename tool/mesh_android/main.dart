@@ -13,6 +13,7 @@ import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/domain/p2p_policy.dart';
 import '../../test/support/fake_setting_storage.dart';
+import 'wifi.dart';
 
 void check(bool value, String stage) {
   if (!value) throw StateError(stage);
@@ -186,27 +187,7 @@ Future<void> main() async {
     ServerSocket? bridge;
     if (wifi.isNotEmpty) {
       await waitFor('switch');
-      const uplink = String.fromEnvironment('XVEIL_YGG_UPLINK');
-      final usb = Uri.parse('tcp://$uplink');
-      check(usb.host == '127.0.0.1', 'usb');
-      final target = Uri.parse('tcp://$wifi');
-      bridge = await ServerSocket.bind(InternetAddress.loopbackIPv4, usb.port);
-      bridge.listen((local) async {
-        Socket? remote;
-        try {
-          final link = remote = await Socket.connect(
-            InternetAddress(target.host),
-            target.port,
-            timeout: const Duration(seconds: 5),
-          );
-          await Future.any([local.addStream(link), link.addStream(local)]);
-        } catch (_) {
-          // A retry can arrive while the isolated neighbour is still paused.
-        } finally {
-          remote?.destroy();
-          local.destroy();
-        }
-      });
+      bridge = await wifiBridge();
       await report('bridged');
     }
     await up.timeout(const Duration(seconds: 40));

@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import zipfile
 
 from yggdrasil_ng_stand import router, receive
 
@@ -56,6 +57,31 @@ def wifi_route(local):
     return WifiRoute(str(address), str(ipaddress.IPv4Address(match[1])))
 
 
+def attachment_inputs(app, fixtures):
+    from android_chat_stand import archive, native, HV
+    veil = ROOT / "third_party/veil"
+    base = Path(os.environ["XV_ANDROID_NATIVE_ROOT"])
+    archive(veil, app / "third_party/veil", "flutter/veil_flutter", "flutter/veil_media")
+    archive(HV, app / "third_party/hidden-volume", "experimental/flutter_plugin/hidden_volume")
+    archive(ROOT, app, "third_party/video_player_win", "pubspec.lock")
+    spec = (ROOT / "pubspec.yaml").read_text().split("\nflutter:\n")[0]
+    (app / "pubspec.yaml").write_text(spec + "\nflutter:\n  assets:\n    - phone.toml\n")
+    shutil.copy(ROOT / "test/native/fixtures/ratchet_state_identity_0.toml", app / "phone.toml")
+    shutil.copy(fixtures / "attachment.dart", app / "lib/main.dart")
+    inputs = []
+    for plugin, lib in [
+        ("veil/flutter/veil_flutter",
+         native(veil, "veilclient-ffi", "--no-default-features", "--features",
+                "node-embedded", stand_target=base)),
+        ("hidden-volume/experimental/flutter_plugin/hidden_volume",
+         native(HV, "hidden-volume-ffi", "--release", stand_target=base)),
+    ]:
+        dest = app / "third_party" / plugin / "android/src/main/jniLibs" / ABI
+        dest.mkdir(parents=True, exist_ok=True)
+        inputs.append(shutil.copy2(lib, dest / lib.name))
+    return inputs
+
+
 def build(work, package, neighbour, host, wifi_target):
     app = work / "app"
     run("flutter", "create", "--no-pub", "--platforms", "android",
@@ -78,6 +104,8 @@ dependencies:
     main = (fixtures / "main.dart").read_text()
     (app / "lib/main.dart").write_text(main.replace("../../test/support/", ""))
     shutil.copy(ROOT / "test/support/fake_setting_storage.dart", app / "lib")
+    shutil.copy(fixtures / "wifi.dart", app / "lib")
+    inputs = attachment_inputs(app, fixtures) if host is None else []
     module = app / "android/app"
     src = module / "src/main/kotlin/network/veil"
     shutil.copy(fixtures / "MainActivity.kt", src / "qa/meshprobe")
@@ -96,10 +124,26 @@ dependencies:
     os.environ["XVEIL_YGG_UPLINK"] = neighbour
     os.environ["XVEIL_ANDROID_MESH_DIR"] = str(module / "mesh")
     mesh.stage(module / "mesh", [ABI], "release")
+    if inputs:
+        for name in ("build.gradle.kts", "settings.gradle.kts", "gradle.properties"):
+            shutil.copy(ROOT / "android" / name, app / "android")
+        os.environ["VEIL_SKIP_CARGO"] = "true"
+        gradle.write_text(gradle.read_text().replace(
+            'compileOptions {', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true'
+        ).replace(
+            '    packaging.jniLibs.useLegacyPackaging = true',
+            '    packaging.jniLibs.useLegacyPackaging = true\n' +
+            ''.join(f'    packaging.jniLibs.keepDebugSymbols += "**/{lib.name}"\n'
+                    for lib in inputs)) + """
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+}
+""")
+
     run("flutter", "pub", "get", "--offline", cwd=app)
     run("flutter", "build", "apk", "--debug", "--target-platform", "android-arm64",
         "--no-pub", "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
-        f"--dart-define=PROBE_PEER=tcp://[{host}]:9000",
+        *([f"--dart-define=PROBE_PEER=tcp://[{host}]:9000"] if host else []),
         f"--dart-define=PROBE_WIFI={wifi_target}", cwd=app)
     apk = app / "build/app/outputs/flutter-apk/app-debug.apk"
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0"
@@ -107,6 +151,11 @@ dependencies:
         raise RuntimeError("Unexpected package")
     run(tools / "apksigner", "verify", apk)
     mesh.verify(apk, module / "mesh", [ABI])
+    with zipfile.ZipFile(apk) as bundle:
+        for lib in inputs:
+            name = f"lib/{ABI}/{lib.name}"
+            if bundle.namelist().count(name) != 1 or bundle.read(name) != lib.read_bytes():
+                raise RuntimeError(f"Wrong native input for {name}")
     return apk
 
 
@@ -256,7 +305,10 @@ def main():
         raise RuntimeError("Select one Android ARM64 test phone")
     parser = argparse.ArgumentParser()
     parser.add_argument("--wifi", help="Mac private IPv4 address for USB to Wi-Fi handover")
+    parser.add_argument("--attachment", action="store_true", help="Run the Veil attachment queue")
     args = parser.parse_args()
+    if args.attachment and not args.wifi:
+        parser.error("--attachment requires --wifi")
     wifi = wifi_route(args.wifi) if args.wifi else None
     package = "network.veil.qa.meshprobe" + str(secrets.randbits(64))
     binary, _ = compile_worker("arm64", "debug")
@@ -268,7 +320,22 @@ def main():
             port = wifi.usb_port
         remote = int(output("adb", "reverse", "tcp:0", f"tcp:{port}"))
         usb = resources.enter_context(contextlib.ExitStack())
-        usb.callback(run, "adb", "reverse", "--remove", f"tcp:{remote}")
+        def remove_reverse():
+            if any(row.split()[-2:] == [f"tcp:{remote}", f"tcp:{port}"]
+                   for row in output("adb", "reverse", "--list").splitlines()):
+                run("adb", "reverse", "--remove", f"tcp:{remote}")
+        usb.callback(remove_reverse)
+        if args.attachment:
+            apk = build(work, package, f"127.0.0.1:{remote}#{pin}", None, f"{wifi.local}:{port}")
+            with phone(package, apk):
+                run("flutter", "test", "--no-pub", "-r", "expanded",
+                    "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
+                    "test/android_mesh_native_test.dart", cwd=ROOT,
+                    env=dict(os.environ, XV_MESH_QA=package, XV_MESH_WORKER=str(binary),
+                             XV_MESH_USB=str(remote), XV_MESH_PAUSE=str(work / "pause")))
+                if not wifi.observed.is_set():
+                    raise RuntimeError("Missing connection from selected phone over Wi-Fi")
+            return
         server = resources.enter_context(socket.socket(socket.AF_INET6))
         server.bind(("::1", 0))
         server.listen()

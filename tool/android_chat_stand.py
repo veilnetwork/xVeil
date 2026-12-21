@@ -36,36 +36,48 @@ def archive(repo, dest, *paths):
             raise RuntimeError(f"Cannot stage {repo}")
 
 
-def native(repo, crate, *flags):
+def native(repo, crate, *flags, stand_target=None):
     if output("git", "-C", repo, "status", "--porcelain", "--untracked-files=no"):
         raise RuntimeError(f"Commit changes in {repo} before staging bindings")
-    if not DISK.is_mount() or DISK.stat().st_dev == Path("/").stat().st_dev:
-        raise RuntimeError("Mount the external target volume")
-    key = hashlib.sha256(os.fsencode(repo)).hexdigest()[:12]
-    target = DISK / "target" / f"xveil-android-stand-{key}"
-    target.mkdir(parents=True, exist_ok=True)
-    guarded_build(
-        repo,
-        target,
-        [
-            "cargo",
-            "ndk",
-            "--target",
-            "arm64-v8a",
-            "--platform",
-            "24",
-            "--",
-            # Android packages only the shared library. Avoid constructing
-            # unused static archives on the external build volume.
-            "rustc",
-            "--lib",
-            "--crate-type=cdylib",
-            "--locked",
-            "-p",
-            crate,
-            *flags,
-        ],
-    )
+    command = [
+        "cargo",
+        "ndk",
+        "--target",
+        "arm64-v8a",
+        "--platform",
+        "24",
+        "--",
+        # Android packages only the shared library. Avoid constructing
+        # unused static archives on the external build volume.
+        "rustc",
+        "--lib",
+        "--crate-type=cdylib",
+        "--locked",
+        "-p",
+        crate,
+        *flags,
+    ]
+    if stand_target is None:
+        if not DISK.is_mount() or DISK.stat().st_dev == Path("/").stat().st_dev:
+            raise RuntimeError("Mount the external target volume")
+        key = hashlib.sha256(os.fsencode(repo)).hexdigest()[:12]
+        target = DISK / "target" / f"xveil-android-stand-{key}"
+        target.mkdir(parents=True, exist_ok=True)
+        guarded_build(repo, target, command)
+    else:
+        # Only the current checkout's locked submodules, never an override.
+        base = stand_target.resolve()
+        if (repo not in (ROOT / "third_party/veil", HV) or
+                base == ROOT or ROOT in base.parents or DISK == base or DISK in base.parents):
+            raise ValueError("Use a dedicated off-tree target for the Android fixture")
+        head = output("git", "-C", repo, "rev-parse", "HEAD")
+        if head != output("git", "-C", ROOT, "rev-parse", "HEAD:" + str(repo.relative_to(ROOT))):
+            raise RuntimeError("Android dependency differs from the checkout pin")
+        target = base / f"{repo.name}-{head}"
+        if target.resolve() != target:
+            raise ValueError("Unexpected target redirect")
+        subprocess.run(command, cwd=repo, check=True,
+                       env=dict(os.environ, CARGO_TARGET_DIR=str(target)))
     profile = "release" if "--release" in flags else "debug"
     lib = (
         target / "aarch64-linux-android" / profile / f"lib{crate.replace('-', '_')}.so"
