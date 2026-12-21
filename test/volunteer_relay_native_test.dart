@@ -3,6 +3,9 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/domain/group.dart';
+import 'package:xveil/state/group_service.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/data/veil_stack.dart';
@@ -743,9 +746,125 @@ void main() {
       await restore(initial: true);
       await only(original.invite);
       await exchange('before outage');
+      final groups = env['XV_VOLUNTEER_GROUPS'] == '1';
+      final conversations = <NodeId, NodeId?>{};
+      final expected = <NodeId, Set<(String, String)>>{};
+      late GroupService owner, member;
+      Future<bool> matches(GroupService service) async {
+        for (final entry in conversations.entries) {
+          final rows = await service.messagesOf(
+            entry.key,
+            channelId: entry.value,
+          );
+          final records = expected[entry.key]!;
+          if (rows.length < records.length) return false;
+          expect(rows.map((m) => (m.ref, m.body)), unorderedEquals(records));
+        }
+        return true;
+      }
+
+      Future<bool> groupsDrained() async {
+        for (final store in [left.store, right.store]) {
+          final rows = await store.pendingOutboxFrames();
+          if (rows.any(
+            (row) =>
+                row.frameId.startsWith('grp:') ||
+                row.frameId.startsWith('grpc:'),
+          )) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      Future<void> checkGroups(String stage) async {
+        if (!groups) return;
+        await until(
+          'group delivery $stage',
+          () async =>
+              await matches(owner) &&
+              await matches(member) &&
+              await groupsDrained(),
+        );
+        stdout.writeln('Group and channel verified $stage');
+      }
+
+      Future<void> postGroups(String stage, {bool offline = false}) async {
+        if (!groups) return;
+        for (final entry in conversations.entries) {
+          final sender = entry.value == null ? owner : member;
+          final body = '${entry.value == null ? "group" : "channel"} $stage';
+          expect(
+            await sender.postMessage(entry.key, body, channelId: entry.value),
+            isTrue,
+          );
+          final row = (await sender.messagesOf(
+            entry.key,
+            channelId: entry.value,
+          )).singleWhere((m) => m.body == body);
+          expect(expected[entry.key]!.add((row.ref, body)), isTrue);
+          if (offline) {
+            final store = entry.value == null ? left.store : right.store;
+            await until(
+              '$body queued',
+              () async => (await store.pendingOutboxFrames()).any(
+                (r) => r.frameId.startsWith('grp:${entry.key.hex}:'),
+              ),
+            );
+          }
+        }
+        if (offline) {
+          expect(await matches(owner), isFalse);
+          expect(await matches(member), isFalse);
+        } else {
+          await checkGroups(stage);
+        }
+      }
+
+      if (groups) {
+        owner = await stand.groups(
+          0,
+          alice,
+          a.client,
+          left.store,
+          left.service,
+        );
+        member = await stand.groups(
+          1,
+          bob,
+          b.client,
+          right.store,
+          right.service,
+        );
+        final gid = await owner.createGroup('Relay handover');
+        expect(
+          await owner.addControlOp(
+            gid,
+            ControlOp.addMember,
+            target: bob,
+            role: GroupRole.member,
+          ),
+          isTrue,
+        );
+        await until(
+          'group membership',
+          () async => (await member.stateOf(gid))?.isMember(bob) == true,
+        );
+        final room = await stand.exerciseChannel(owner, member, bob, until);
+        conversations[gid] = null;
+        conversations[room.space] = room.channel;
+        for (final entry in conversations.entries) {
+          expected[entry.key] = (await owner.messagesOf(
+            entry.key,
+            channelId: entry.value,
+          )).map((m) => (m.ref, m.body)).toSet();
+        }
+        await checkGroups('before outage');
+      }
       bobPath?.cut();
       await original.stop();
       await only(null);
+      await postGroups('during outage', offline: true);
 
       final parent = await Directory.systemTemp.createTemp('xv-transition-');
       addTearDown(() => parent.delete(recursive: true));
@@ -800,6 +919,8 @@ void main() {
         },
       );
 
+      await checkGroups('through volunteer alone');
+      if (groups) await only(host.invite!);
       final volunteerId = host.invite!.nodeId;
       final recoveryClock = Stopwatch()..start();
       final restored = await stand.start(
@@ -840,6 +961,8 @@ void main() {
         }
 
         await until('clients still have a common relay', divided);
+        await postGroups('across the handover link');
+        if (groups) expect(await divided(), isTrue);
         await exchange('across the handover link');
         await exchange('back across the handover link', reply: true);
         expect(await divided(), isTrue);
@@ -876,6 +999,7 @@ void main() {
           () async => !(await b.client.peers()).any((p) => p.isActive),
         );
         expect(await stacks.first.onlineRegularRelay(), pin);
+        await postGroups('after volunteer shutdown', offline: true);
         await exchange(
           'queued after volunteer shutdown',
           reply: true,
@@ -886,10 +1010,16 @@ void main() {
         );
       }
       await only(restored.invite);
+      await checkGroups('after regular relay recovery');
       await exchange('after recovery', reply: true);
       await left.service.reconcileOnConnect();
       await right.service.reconcileOnConnect();
       await exchange('after reconcile');
+      if (groups) {
+        await postGroups('after reconcile');
+        await stand.closeGroups(left.service, owner);
+        await stand.closeGroups(right.service, member);
+      }
       await left.close();
       await right.close();
       expect(
@@ -910,6 +1040,25 @@ void main() {
           reopen: true,
         );
         final history = await reopened.store.loadMessages(peer.nodeId.hex);
+        if (groups) {
+          final service = await stand.groups(
+            node == a ? 0 : 1,
+            node.invite.nodeId,
+            node.client,
+            reopened.store,
+            reopened.service,
+          );
+          expect(await matches(service), isTrue);
+          expect(
+            (await reopened.store.pendingOutboxFrames()).where(
+              (row) =>
+                  row.frameId.startsWith('grp:') ||
+                  row.frameId.startsWith('grpc:'),
+            ),
+            isEmpty,
+          );
+          await stand.closeGroups(reopened.service, service);
+        }
         expect(history.map((m) => m.id), unorderedEquals(texts.keys));
         for (final row in history) {
           final (body, reply) = texts[row.id]!;

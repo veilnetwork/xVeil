@@ -96,6 +96,17 @@ Start the relay during an outage and share the invitation. It supports
 up to eight connections for up to 15 minutes. A home router may limit
 access to devices on the same local network.
 
+If some participants may regain access to a regular relay before others,
+select **Link relays when service returns** before starting the temporary
+relay. This setting applies to one session. Your temporary relay will try
+to connect to one returning regular relay, which will see your IP and
+relay ID. While the link is active, participants on different relays can
+exchange personal, group and channel messages.
+
+The temporary relay stops after it sees a stable regular connection for
+30 seconds, even if some participants are still offline. Leave pending
+messages in the queue. They can be delivered when a shared route returns.
+
 Each run uses a new ID by default. To avoid generating a key each time,
 stop the relay, turn on **Reusable relay identity** and confirm with
 **Create and use**. xVeil saves the key in the encrypted profile on this

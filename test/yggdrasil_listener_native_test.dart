@@ -495,6 +495,45 @@ enum _Triangle { room, directory, attachment }
 
 enum _CloudCase { offlineEdit, concurrentEdits, interrupted, restartReceiver }
 
+Future<void> _onlyRelay(
+  List<VeilFlutterTransport> clients,
+  BootstrapInvite pin, {
+  Duration timeout = const Duration(seconds: 15),
+}) async {
+  final clock = Stopwatch()..start();
+  for (final client in clients) {
+    while (true) {
+      final live = (await client.peers()).where((p) => p.isActive);
+      if (live.length == 1 &&
+          live.single.nodeId == pin.nodeId &&
+          live.single.relayCapable == true) {
+        break;
+      }
+      if (clock.elapsed >= timeout) {
+        fail('Expected only the pinned Veil relay');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+}
+
+Future<void> _registerRelay(
+  BootstrapInvite initialPin,
+  VeilFlutterTransport client,
+  StandGate path,
+) async {
+  final seed = BootstrapPeerCfg(
+    publicKey: base64.encode(initialPin.publicKey),
+    nonce: base64.encode(initialPin.nonce),
+    algo: initialPin.algo,
+    transport: 'tcp://[::1]:${path.port}',
+  );
+  expect(
+    await registerRuntimeBootstrapPeers([seed], client.joinP2PEndpoint),
+    1,
+  );
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
@@ -767,19 +806,18 @@ void main() {
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 2)),
   );
-  test(
-    'partitioned group and channel converge after both Yggdrasil peers restart',
-    () async {
+  Future<void> Function() partitionCase({required bool viaRelay}) {
+    return () async {
       final env = Platform.environment;
       final stand = IsolatedChatStand(
         verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
-        [env['XV_YGG_A'] ?? '201::1', env['XV_YGG_B'] ?? '201::2'],
+        [env['XV_YGG_A'] ?? '201::1', env['XV_YGG_B'] ?? '201::2', '201::3'],
       );
       final clock = Stopwatch()..start();
       void mark(String stage) =>
           stdout.writeln('Partition $stage at ${clock.elapsedMilliseconds} ms');
       Future<void> waitFor(String stage, Future<bool> Function() ready) async {
-        final deadline = clock.elapsed + const Duration(seconds: 25);
+        final deadline = clock.elapsed + Duration(seconds: viaRelay ? 60 : 25);
         while (clock.elapsed < deadline) {
           if (await ready()) {
             mark(stage);
@@ -950,8 +988,38 @@ void main() {
           );
         }
       }
-      gate.resume();
-      await reconnect();
+      final relay = viaRelay ? await stand.start(2, regularRelay: true) : null;
+      final relayPaths = <StandGate>[];
+      Future<void> verifyRelay() async {
+        if (relay == null) return;
+        await _onlyRelay([a.client, b.client], relay.invite);
+        expect((await a.client.peerPnetStatus(bob.bytes)).admitted, isFalse);
+        expect((await b.client.peerPnetStatus(alice.bytes)).admitted, isFalse);
+      }
+
+      if (relay != null) {
+        for (final client in [a.client, b.client]) {
+          final path = await StandGate.open(relay.port);
+          relayPaths.add(path);
+          path.cut();
+          await _registerRelay(relay.invite, client, path);
+        }
+        await waitFor(
+          'both relay dials failed',
+          () async => relayPaths.every((p) => p.refused > 0),
+        );
+        expect(await queued(), isTrue);
+        for (final path in relayPaths) {
+          path.resume();
+        }
+        // Only native seed retries can reach the relay. Do not send a
+        // direct-session notification or manually flush either client.
+        await verifyRelay();
+        mark('both clients recovered via Veil alone');
+      } else {
+        gate.resume();
+        await reconnect();
+      }
 
       Future<bool> converged() async {
         for (final entry in streams.entries) {
@@ -960,7 +1028,7 @@ void main() {
               entry.key,
               channelId: entry.value,
             );
-            if (rows.length < 4) return false;
+            if (rows.length < expected[entry.key]!.length) return false;
             expect(
               rows.map((m) => (m.ref, m.body)),
               unorderedEquals(expected[entry.key]!),
@@ -971,10 +1039,84 @@ void main() {
       }
 
       await waitFor('histories match and queues empty', converged);
+      if (relay != null) {
+        await verifyRelay();
+        // Cut the receiver's sole link after the real group handler has
+        // committed the post, before ingestGroupFrame can send its ACK.
+        const body = 'channel post before relay loss';
+        final ingest = right.service.onGroupEntry!;
+        String? committed;
+        right.service.onGroupEntry = (peer, json) async {
+          final applied = await ingest(peer, json);
+          if (applied &&
+              committed == null &&
+              peer == alice &&
+              (await member.messagesOf(
+                room.space,
+                channelId: room.channel,
+              )).any((m) => m.body == body)) {
+            relayPaths.last.cut();
+            committed = json;
+          }
+          return applied;
+        };
+        expect(
+          await owner.postMessage(room.space, body, channelId: room.channel),
+          isTrue,
+        );
+        await waitFor(
+          'post saved before relay ACK',
+          () async => committed != null,
+        );
+        final sent = (await owner.messagesOf(
+          room.space,
+          channelId: room.channel,
+        )).singleWhere((m) => m.body == body);
+        expect(expected[room.space]!.add((sent.ref, sent.body)), isTrue);
+        Future<Set<String>> pending() async => {
+          for (final row in await left.store.pendingOutboxFrames())
+            if (row.peerHex == bob.hex &&
+                row.frameId.startsWith('grp:${room.space.hex}:'))
+              row.frameId,
+        };
+        final originalIds = await pending();
+        expect(originalIds, isNotEmpty);
+        await relay.stop();
+        await waitFor(
+          'relay gone',
+          () async =>
+              !(await a.client.peers()).any((p) => p.isActive) &&
+              !(await b.client.peers()).any((p) => p.isActive),
+        );
+        await close();
+        await reopen();
+        expect(await pending(), originalIds);
+        final stored = (await member.messagesOf(
+          room.space,
+          channelId: room.channel,
+        )).singleWhere((m) => m.body == body);
+        expect(stored.ref, sent.ref);
+        final replay = right.service.onGroupEntry!;
+        var receivedAgain = false;
+        right.service.onGroupEntry = (peer, json) async {
+          final applied = await replay(peer, json);
+          if (peer == alice && json == committed && applied) {
+            receivedAgain = true;
+          }
+          return applied;
+        };
+        gate.resume();
+        await reconnect();
+        await waitFor(
+          'same post replayed via Yggdrasil',
+          () async => receivedAgain,
+        );
+        await waitFor('no duplicates on direct return', converged);
+      }
       await close();
       await reopen();
       expect(await converged(), isTrue);
-      mark('verified offline after second restart');
+      mark('verified offline after recovery restart');
       // Revoke while disconnected. Only the decision may reach the former
       // member on the next session, including after both processes exit.
       for (final entry in streams.entries) {
@@ -1034,9 +1176,20 @@ void main() {
       expect(await drained(), isTrue);
       mark('removals persisted and posting denied');
       await close();
-    },
+    };
+  }
+
+  test(
+    'partitioned group and channel converge after both Yggdrasil peers restart',
+    partitionCase(viaRelay: false),
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 3)),
+  );
+  test(
+    'group recovery through a returning Veil relay after Yggdrasil loss',
+    partitionCase(viaRelay: true),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 4)),
   );
 
   Future<void> Function() cloudCase(_CloudCase scenario) {
@@ -2600,28 +2753,6 @@ void main() {
         algo: initialRecipient.invite.algo,
         transport: initialRecipient.listener.transport,
       );
-      Future<void> onlyRelay(
-        List<VeilFlutterTransport> clients,
-        BootstrapInvite pin, {
-        Duration timeout = const Duration(seconds: 15),
-      }) async {
-        final clock = Stopwatch()..start();
-        for (final client in clients) {
-          while (true) {
-            final live = (await client.peers()).where((p) => p.isActive);
-            if (live.length == 1 &&
-                live.single.nodeId == pin.nodeId &&
-                live.single.relayCapable == true) {
-              break;
-            }
-            if (clock.elapsed >= timeout) {
-              fail('Expected only the pinned Veil relay');
-            }
-            await Future<void>.delayed(const Duration(milliseconds: 100));
-          }
-        }
-      }
-
       Future<void> receipt(
         HiddenVolumeStorage sender,
         HiddenVolumeStorage recipient,
@@ -2653,23 +2784,10 @@ void main() {
       final initialPin = preparation.invite;
       final alicePath = await StandGate.open(preparation.port);
       final bobPath = await StandGate.open(preparation.port);
-      Future<void> register(VeilFlutterTransport client, StandGate path) async {
-        final seed = BootstrapPeerCfg(
-          publicKey: base64.encode(initialPin.publicKey),
-          nonce: base64.encode(initialPin.nonce),
-          algo: initialPin.algo,
-          transport: 'tcp://[::1]:${path.port}',
-        );
-        expect(
-          await registerRuntimeBootstrapPeers([seed], client.joinP2PEndpoint),
-          1,
-        );
-      }
-
       final clients = [original.client, initialRecipient.client];
-      await register(original.client, alicePath);
-      await register(initialRecipient.client, bobPath);
-      await onlyRelay(clients, initialPin);
+      await _registerRelay(initialPin, original.client, alicePath);
+      await _registerRelay(initialPin, initialRecipient.client, bobPath);
+      await _onlyRelay(clients, initialPin);
       // Exchange real endpoint frames over Veil before removing the relay.
       // No direct socket is available until the recovery phase.
       final publishers = [
@@ -2729,7 +2847,7 @@ void main() {
         previous.id,
         baseline,
       );
-      await onlyRelay(clients, initialPin);
+      await _onlyRelay(clients, initialPin);
       for (final publisher in publishers) {
         publisher.dispose();
       }
@@ -2752,7 +2870,7 @@ void main() {
       final a = await start(0);
       expect(a.invite.nodeId, alice);
       final aliceRefusals = alicePath.refused;
-      await register(a.client, alicePath);
+      await _registerRelay(initialPin, a.client, alicePath);
       final left = await chat(
         a.client,
         original.path,
@@ -2761,7 +2879,7 @@ void main() {
       );
       final b = await start(1, listenPort: initialRecipient.port);
       expect(b.invite.nodeId, bob);
-      await register(b.client, bobPath);
+      await _registerRelay(initialPin, b.client, bobPath);
       final right = await chat(
         b.client,
         initialRecipient.path,
@@ -2934,7 +3052,7 @@ void main() {
       expect(pending.status, isNot(MessageStatus.delivered));
       final bobRefusals = bobPath.refused;
       final resumed = await start(1);
-      await register(resumed.client, bobPath);
+      await _registerRelay(initialPin, resumed.client, bobPath);
       expect(resumed.invite.nodeId, bob);
       final reopened = await chat(
         resumed.client,
@@ -3085,7 +3203,7 @@ void main() {
       stage('Veil paths restored, waiting for automatic seed retries');
       // One shared deadline covers the 60 s retry cap, 20% jitter and
       // loopback handshakes. Low battery scaling is inactive on this host.
-      await onlyRelay(
+      await _onlyRelay(
         [a.client, resumed.client],
         initialPin,
         timeout: const Duration(seconds: 85),
@@ -3115,7 +3233,7 @@ void main() {
       await left.service.reconcileOnConnect();
       await reopened.service.reconcileOnConnect();
       await Future<void>.delayed(const Duration(seconds: 1));
-      await onlyRelay([a.client, resumed.client], initialPin);
+      await _onlyRelay([a.client, resumed.client], initialPin);
       expect((await a.client.peerPnetStatus(bob.bytes)).admitted, isFalse);
       expect(events.where((id) => id == pending.id), hasLength(1));
       if (mailbox != null) {

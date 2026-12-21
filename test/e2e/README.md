@@ -423,6 +423,18 @@ owner should see the new posts. The former member cannot post. This tests
 stored membership and visible history on two desktop clients. It does
 not simulate automatic endpoint discovery or a physical five-hour wait.
 
+Run `python3 tool/yggdrasil_stand.py --plain-name 'group recovery through a returning' -r expanded`
+to repeat the partition with the direct route still closed after restart.
+Each client registers one pinned test relay on loopback. Reject the first
+dials and then open both paths. Native retries must connect both clients
+to that relay alone and drain both conversations without a manual flush.
+Cut the recipient's link after it commits another channel post but before
+it acknowledges the frame. Stop the relay and reopen both profiles. Check
+the original pending frame IDs and the recipient's stored post. Reconnect
+over ygg0 using the saved invitation. The receiver must process the same
+serialized update again, retain one copy and drain the sender's queue.
+Reopen offline to verify both histories and repeat the removal checks.
+
 Run `python3 tool/yggdrasil_stand.py --directory -r expanded` for public
 search on three isolated desktop nodes using the Veil DHT over ygg0
 without Veil relays. A publishes only the listed community. B gets its
@@ -732,6 +744,18 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 сети. Новые сообщения видит только владелец. Исключённый участник не может
 писать. Проверяются сохранённые права и видимая история двух настольных
 клиентов. Автопоиск адреса и реальное ожидание пяти часов в тест не входят.
+
+Команда `python3 tool/yggdrasil_stand.py --plain-name 'group recovery through a returning' -r expanded`
+повторяет разрыв, оставляя прямой путь закрытым после перезапуска.
+Каждый клиент регистрирует одно локальное тестовое реле с известным ID.
+Стенд отклоняет первые подключения и открывает оба пути. Клиенты должны
+сами подключиться только к этому реле и доставить обе очереди. После
+сохранения следующего сообщения канала, до отправки подтверждения,
+стенд отключает получателя, останавливает реле и открывает оба профиля
+заново. Проверяются исходные ID в очереди и сохранённая запись у получателя.
+После подключения через ygg0 по сохранённому приглашению получатель должен
+снова обработать те же данные. В истории остаётся одна запись, очередь
+отправителя пустеет. Затем повторяются проверка историй без сети и исключение.
 
 Запустите `python3 tool/yggdrasil_stand.py --directory -r expanded` для
 проверки публичного поиска на трёх изолированных настольных узлах с DHT
@@ -1600,6 +1624,16 @@ bodies, directions and outgoing receipts. This covers a temporary split
 within the 30-second recovery window. A longer partition can outlast the
 volunteer, whose shutdown still depends on its own view of the network.
 
+Add group and channel traffic to the long split with
+`XV_VOLUNTEER_GROUPS=1 XV_VOLUNTEER_SPLIT=late python3 tool/yggdrasil_stand.py --volunteer --plain-name 'live pinned relay' -r expanded`.
+Alice posts to the group and Bob posts to the private community channel.
+Both queue updates during the outage and receive them through the volunteer.
+Repeat the exchange while the clients have different relays. Queue another
+pair when the volunteer shuts down. Check delivery on the regular relay
+before manual reconciliation. After reconciliation, post again and compare
+author/sequence references, bodies and empty group queues in both reopened
+profiles. Only Bob's path to the volunteer uses ygg0.
+
 Set `XV_VOLUNTEER_SPLIT=late` instead to keep Bob's path down until
 the volunteer has stopped and Bob has no active peers. Queue another
 text from Bob, then restore his path. The sender must receive the receipt
@@ -2201,6 +2235,17 @@ XV_VOLUNTEER_SPLIT=1 python3 tool/yggdrasil_stand.py --volunteer --plain-name 'l
 В этом сценарии связь восстанавливается за 30 секунд. При более долгом
 разделении доброволец может остановиться раньше, поскольку учитывает
 доступность сети только со своей стороны.
+
+Для проверки группы и канала при долгом разделении запустите
+`XV_VOLUNTEER_GROUPS=1 XV_VOLUNTEER_SPLIT=late python3 tool/yggdrasil_stand.py --volunteer --plain-name 'live pinned relay' -r expanded`.
+Первый клиент пишет в группу, второй — в канал приватного сообщества.
+Во время сбоя оба ставят сообщения в очередь и получают их через временное
+реле. Обмен повторяется, когда у клиентов разные реле. После остановки
+временного реле в очередь попадает ещё одна пара сообщений. Доставка через
+штатное реле проверяется до ручной сверки. После сверки клиенты пишут снова.
+При повторном открытии профилей проверяются авторы, номера сообщений,
+тексты и пустые очереди групп. Через ygg0 проходит только соединение
+второго клиента с временным реле.
 
 При `XV_VOLUNTEER_SPLIT=late` второй клиент теряет последнего активного
 пира после остановки добровольца. Он ставит в очередь ещё одно сообщение.
