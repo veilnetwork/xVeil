@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
@@ -9,10 +10,13 @@ import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
+import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 
+import 'support/android_nostr.dart';
 import 'support/isolated_chat.dart';
 
 Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
@@ -258,6 +262,19 @@ void main() {
       final stand = IsolatedChatStand(lib, [...hosts, '201::3']);
       final start = stand.start;
       final chat = stand.chat;
+      final viaNostr = env['XV_YGG_NOSTR'] == '1';
+      final mailbox = viaNostr
+          ? await AndroidNostrStand.start(
+              InternetAddress.loopbackIPv4,
+              loopbackPort: int.parse(env['XVEIL_NOSTR_STAND_PORT']!),
+            )
+          : null;
+      if (viaNostr) expect(bridge, isNotNull);
+      final elapsed = Stopwatch()..start();
+      void stage(String message) {
+        if (viaNostr) debugPrint('${elapsed.elapsed.inSeconds}s $message');
+      }
+
       final original = await start(0);
       final initialRecipient = await start(1, listenPort: recipientPort);
       final alice = original.invite.nodeId;
@@ -301,7 +318,7 @@ void main() {
         String id,
         String text,
       ) async {
-        for (var i = 0; i < 300; i++) {
+        for (var i = 0; i < (viaNostr ? 1200 : 300); i++) {
           final sent = await sender.loadMessageById(to, id);
           if (sent?.status == MessageStatus.delivered) {
             final received = await recipient.loadMessageById(from, id);
@@ -526,12 +543,53 @@ void main() {
       await bobEvents.cancel();
       expect(receivedAtAlice.where((id) => id == answer.id), hasLength(1));
       expect(receivedAtBob.where((id) => id == queued.id), hasLength(1));
+      NostrChats? sender;
+      NostrChats? receiver;
+      if (mailbox != null) {
+        final crypto = NostrMailEvents.load(library: lib)!;
+        final settings = (
+          code: NostrChatCode.create(alice, bob),
+          urls: mailbox.localUrl.toString(),
+          alongsideRelays: false,
+        );
+        sender = NostrChats(
+          alice,
+          left.store,
+          a.client,
+          left.service,
+          crypto,
+          a.handle,
+        );
+        addTearDown(sender.close);
+        final recipient = NostrChats(
+          bob,
+          right.store,
+          b.client,
+          right.service,
+          crypto,
+          b.handle,
+        );
+        addTearDown(recipient.close);
+        expect(await sender.save(bob, settings), isTrue);
+        expect(await recipient.save(alice, settings), isTrue);
+        expect(sender.hasCheckpoint(bob), isTrue);
+        expect(recipient.hasCheckpoint(alice), isTrue);
+        expect(await left.service.nostrRouteFor!(bob)!.allowed(), isFalse);
+        expect(mailbox.accepted, isEmpty);
+        stage('Yggdrasil receipts and Nostr checkpoints ready');
+        recipient.close();
+      }
       // Keep Alice's process, endpoint state and outbox live. Bob goes
       // offline and comes back on a new port without a direct dial.
       await right.close();
       await b.stop();
+      // Pnet admission can disappear before the transport reports the
+      // socket closed. Wait for both before testing fallback eligibility.
       for (var n = 0; ; n++) {
-        if (!(await a.client.peerPnetStatus(bob.bytes)).admitted) break;
+        if (!(await a.client.peerPnetStatus(bob.bytes)).admitted &&
+            !(await a.client.peers()).any((p) => p.isActive)) {
+          break;
+        }
         if (n >= 100) {
           fail('Direct session did not retire');
         }
@@ -560,6 +618,114 @@ void main() {
         (n) => events.add(n.messageId),
       );
       addTearDown(subscription.cancel);
+      final additional = <String, String>{};
+      String? unconfirmed;
+      var waitingId = pending.id;
+      var waitingText = duringSwitch;
+      if (mailbox != null) {
+        Future<void> isolated() async {
+          for (final client in [a.client, resumed.client]) {
+            expect((await client.peers()).where((p) => p.isActive), isEmpty);
+          }
+        }
+
+        Future<void> rejected(int previous) async {
+          for (var n = 0; mailbox.refused <= previous; n++) {
+            if (n >= 600) fail('No rejected deposit during outage');
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
+        }
+
+        await isolated();
+        await rejected(0);
+        expect(mailbox.accepted, isEmpty);
+        expect(
+          await reopened.store.loadMessageById(alice.hex, pending.id),
+          isNull,
+        );
+        receiver = NostrChats(
+          bob,
+          reopened.store,
+          resumed.client,
+          reopened.service,
+          NostrMailEvents.load(library: lib)!,
+          resumed.handle,
+        );
+        addTearDown(receiver.close);
+        expect(await receiver.ready, isTrue);
+        expect(receiver.hasCheckpoint(alice), isTrue);
+        stage('Nostr deposit refused, original ID still queued');
+        mailbox.online = true;
+        await receipt(
+          left.store,
+          reopened.store,
+          alice.hex,
+          bob.hex,
+          pending.id,
+          duringSwitch,
+        );
+        const reverse = 'Reply via Nostr after IPv6 loss';
+        await reopened.service.sendText(alice, reverse);
+        final response = (await reopened.store.loadMessages(
+          alice.hex,
+        )).singleWhere((m) => m.body == reverse);
+        await receipt(
+          reopened.store,
+          left.store,
+          bob.hex,
+          alice.hex,
+          response.id,
+          reverse,
+        );
+        additional[response.id] = reverse;
+        await isolated();
+        expect(
+          mailbox.accepted[mailbox.localUrl.host]!.length,
+          greaterThanOrEqualTo(4),
+        );
+        stage('Nostr delivered both directions without Veil peers');
+        // Withhold only Alice's fetches. Bob receives the text over Nostr,
+        // but the sender must retry the same ID through the returning relay.
+        mailbox.withheldLabel = NostrChatCode.parse(
+          sender!.settings(bob)!.code,
+          alice,
+          bob,
+        ).incoming.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+        const inFlight = 'Nostr received before relay recovery';
+        await left.service.sendText(bob, inFlight);
+        final sent = (await left.store.loadMessages(
+          bob.hex,
+        )).singleWhere((m) => m.body == inFlight);
+        unconfirmed = sent.id;
+        additional[sent.id] = inFlight;
+        for (var n = 0; ; n++) {
+          final copy = await reopened.store.loadMessageById(alice.hex, sent.id);
+          if (copy?.body == inFlight && mailbox.withheldReads > 0) break;
+          if (n >= 900) fail('Did not isolate the in-flight receipt');
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        expect(
+          (await left.store.loadMessageById(bob.hex, sent.id))!.status,
+          isNot(MessageStatus.delivered),
+        );
+        stage('Nostr recipient has the original ID, receipt withheld');
+        mailbox.online = false;
+        final failures = mailbox.refused;
+        waitingText = 'Queued after Nostr loss';
+        await left.service.sendText(bob, waitingText);
+        final stalled = (await left.store.loadMessages(
+          bob.hex,
+        )).singleWhere((m) => m.body == waitingText);
+        waitingId = stalled.id;
+        additional[waitingId] = waitingText;
+        await rejected(failures);
+        expect(stalled.status, isNot(MessageStatus.delivered));
+        expect(
+          await reopened.store.loadMessageById(alice.hex, waitingId),
+          isNull,
+        );
+        await isolated();
+      }
       final relay = await start(2, regularRelay: true);
       final pin = BootstrapInvite(
         publicKey: relay.invite.publicKey,
@@ -578,15 +744,34 @@ void main() {
         reopened.store,
         alice.hex,
         bob.hex,
-        pending.id,
-        duringSwitch,
+        waitingId,
+        waitingText,
       );
+      if (unconfirmed != null) {
+        await receipt(
+          left.store,
+          reopened.store,
+          alice.hex,
+          bob.hex,
+          unconfirmed,
+          additional[unconfirmed]!,
+        );
+      }
       await left.service.reconcileOnConnect();
       await reopened.service.reconcileOnConnect();
       await Future<void>.delayed(const Duration(seconds: 1));
       await onlyRelay([a.client, resumed.client], pin);
       expect((await a.client.peerPnetStatus(bob.bytes)).admitted, isFalse);
       expect(events.where((id) => id == pending.id), hasLength(1));
+      if (mailbox != null) {
+        expect(events.where((id) => id == waitingId), hasLength(1));
+        expect(await left.service.nostrRouteFor!(bob)!.allowed(), isFalse);
+        expect(additional, hasLength(3));
+        expect(events.where((id) => id == unconfirmed), hasLength(1));
+        stage('Veil delivered the last queued ID and suspended Nostr');
+        sender!.close();
+        receiver!.close();
+      }
       await subscription.cancel();
       left.service.prepareDirectRoute = null;
       endpoints.dispose();
@@ -608,7 +793,13 @@ void main() {
           final messages = await store.loadMessages(peer.hex);
           expect(
             messages.map((m) => m.id),
-            unorderedEquals([previous.id, queued.id, answer.id, pending.id]),
+            unorderedEquals([
+              previous.id,
+              queued.id,
+              answer.id,
+              pending.id,
+              ...additional.keys,
+            ]),
           );
           expect(
             {for (final m in messages) m.id: m.body},
@@ -617,12 +808,18 @@ void main() {
               queued.id: offline,
               answer.id: reply,
               pending.id: duringSwitch,
+              ...additional,
             },
           );
           expect(
             (await store.getContact(peer))?.status,
             ContactStatus.accepted,
           );
+          for (final m in messages.where(
+            (m) => m.direction == MessageDirection.outgoing,
+          )) {
+            expect(m.status, MessageStatus.delivered);
+          }
           if (peer == bob) {
             expect(
               messages.singleWhere((m) => m.id == previous.id).status,
@@ -643,6 +840,6 @@ void main() {
       }
     },
     skip: dylib == null || hv == null,
-    timeout: const Timeout(Duration(minutes: 3)),
+    timeout: const Timeout(Duration(minutes: 8)),
   );
 }

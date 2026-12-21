@@ -19,9 +19,15 @@ class AndroidNostrStand {
   final int _port;
   bool online = false;
   int refused = 0;
+  String? withheldLabel;
+  int withheldReads = 0;
   final accepted = <String, Set<String>>{};
 
-  static Future<AndroidNostrStand> start(InternetAddress address) async {
+  static Future<AndroidNostrStand> start(
+    InternetAddress address, {
+    int? loopbackPort,
+  }) async {
+    if (loopbackPort != null) expect(address, InternetAddress.loopbackIPv4);
     final env = Platform.environment;
     final dir = await Directory.systemTemp.createTemp('xv-android-wss-');
     addTearDown(() => dir.delete(recursive: true));
@@ -48,25 +54,27 @@ class AndroidNostrStand {
     final context = SecurityContext()
       ..useCertificateChain(cert)
       ..usePrivateKey(key);
-    final server = await HttpServer.bindSecure(address, 0, context);
-    addTearDown(() => server.close(force: true));
     final local = await HttpServer.bindSecure(
       InternetAddress.loopbackIPv4,
       0,
       context,
     );
     addTearDown(() => local.close(force: true));
+    final server = loopbackPort == null
+        ? await HttpServer.bindSecure(address, 0, context)
+        : local;
+    if (server != local) addTearDown(() => server.close(force: true));
     final stand = AndroidNostrStand._(
       Uri.parse('wss://${address.address}:${server.port}'),
       Uri.parse('wss://127.0.0.1:${local.port}'),
       await File(cert).readAsString(),
-      env['XV_ANDROID_IP']!,
-      int.parse(env['XV_ANDROID_NOSTR_PORT']!),
+      loopbackPort == null ? env['XV_ANDROID_IP']! : local.address.address,
+      loopbackPort ?? int.parse(env['XV_ANDROID_NOSTR_PORT']!),
     );
     final previous = HttpOverrides.current;
     HttpOverrides.global = StandTrust(stand.pem, stand.localUrl);
     addTearDown(() => HttpOverrides.global = previous);
-    server.listen(stand._serve);
+    if (server != local) server.listen(stand._serve);
     local.listen(stand._serve);
     // Fail before launching the phone if the Mac cannot reach its own
     // pinned loopback endpoint (e.g. a proxy or firewall intercepts WSS).
@@ -108,6 +116,13 @@ class AndroidNostrStand {
       final frame =
           await socket.first.timeout(const Duration(seconds: 8)) as String;
       final msg = jsonDecode(frame) as List;
+      if (withheldLabel != null &&
+          msg.first == 'REQ' &&
+          msg[2]['#d'][0] == withheldLabel) {
+        withheldReads++;
+        socket.add(jsonEncode(['EOSE', msg[1]]));
+        return;
+      }
       if (!online) {
         if (msg.first == 'EVENT') {
           refused++;

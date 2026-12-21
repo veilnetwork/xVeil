@@ -383,6 +383,38 @@ direct dialing during preparation. It never writes the routes itself.
 Use `--plain-name 'offline chat'` to isolate this case. Host interface
 detection, VPN coexistence and physical device scans need separate checks.
 
+#### Veil → Yggdrasil → Nostr → Veil
+
+After building the Yggdrasil image above, run the combined case from
+the repository root with the same library variables and Dart bindings.
+
+```sh
+bash tool/nostr_stand.sh --yggdrasil -r expanded
+```
+
+This variant starts a disposable nostr-rs-relay behind a loopback WSS
+endpoint. It uses the same two encrypted profiles as the fourth case.
+While Yggdrasil is active, the harness configures the shared Nostr code
+and checks both saved certificates. Stop the recipient and wait for both
+direct admission and the active session to disappear. The WSS fixture
+rejects the first deposit. Reopen the recipient and enable deposits.
+The original queued text, a reply and both receipts must arrive with
+no active Veil peers, using normal 30-second polling.
+
+Withhold the sender's Nostr reads before the next send. Verify that only
+the recipient has the incoming text while the sender still awaits a receipt.
+Then reject deposits and queue one more text. Reconnect both clients to
+the original Veil relay. Both outstanding IDs must settle before explicit
+reconciliation. Check one notification per switched message at the recipient
+and seven unique IDs with matching bodies and outgoing receipts in each
+reopened history. The harness configures permissions and rejoins the relay.
+It does not simulate physical network changes or public relay retention.
+
+On 2026-12-21 with Veil `124a1cb5`, the combined test took 139 seconds.
+Both Nostr directions had receipts by 101 s. At 130 s the next text had arrived
+but its sender still lacked a receipt. By 137 s both outstanding IDs
+were confirmed and Nostr fallback had stopped. These times include polling.
+
 Run `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
 for interface selection, consent, endpoint exchange and restart with a simulated
 profile. The optional profile switch takes effect after restarting xVeil.
@@ -496,6 +528,34 @@ P2P. Общий поиск не запускается, расписание п�
 Для отдельного запуска добавьте `--plain-name 'offline chat'`. Отдельной проверки
 требуют обнаружение интерфейса на устройстве, работа с VPN и сканирование
 QR-кода между физическими устройствами.
+
+#### Veil → Yggdrasil → Nostr → Veil на двух профилях
+
+После сборки образа Yggdrasil выполните из корня проекта
+`bash tool/nostr_stand.sh --yggdrasil -r expanded` с теми же библиотеками.
+Стенд запускает временный nostr-rs-relay за локальным WSS и использует
+те же два зашифрованных профиля, что и в четвёртом сценарии. Пока работает
+Yggdrasil, стенд настраивает общий код Nostr и проверяет сохранённые
+сертификаты. После остановки получателя он ждёт отзыва допуска и закрытия
+прямой сессии. Первый запрос публикации отклоняется. Получатель открывает
+профиль заново, стенд разрешает публикацию. Сообщение из очереди, ответ
+и оба подтверждения должны пройти без активных пиров Veil со штатным
+опросом Nostr раз в 30 секунд.
+
+Затем стенд скрывает от отправителя ответы Nostr. Следующий текст уже есть
+у получателя, а отправитель ещё ждёт подтверждения. Стенд запрещает
+публикацию, в очередь попадает ещё один текст. Оба клиента подключаются
+к исходному реле Veil. Оба подтверждения должны прийти до явной сверки
+истории. Проверяются уведомления без повторов и семь уникальных ID
+в каждой заново открытой истории, тексты и подтверждения исходящих.
+Разрешения и возврат реле задаёт стенд. Смена физической сети и срок
+хранения на публичных реле здесь не проверяются.
+
+21.12.2026 с Veil `124a1cb5` общий прогон занял 139 секунд. К 101-й
+секунде получены подтверждения по Nostr в обе стороны. На 130-й секунде
+следующий текст уже был у получателя, а отправитель ждал подтверждения.
+К 137-й секунде подтверждены оба оставшихся ID и приостановлена доставка
+через Nostr. Время включает ожидание опроса.
 
 Команда `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
 проверяет выбор интерфейса, разрешения, обмен адресами и перезапуск с имитацией
