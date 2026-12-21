@@ -1047,6 +1047,14 @@ and a new chat post on both transitions. Add `--soak` for 30 one-minute
 windows with rotating writers before the outage. The final history check
 includes every author and rejects duplicates.
 
+On 22 December 2026 the full mixed run with Veil 0.12.14 passed on a
+single Mac with synthetic media. All 180 one-minute direction checks
+passed with zero reported audio interruptions and a maximum video gap
+of 957 ms. Recovery took at most 15.669 s including isolation. Each of
+three histories contained the same 32 posts exactly once. There were
+17 `LIMIT tx_queue` warnings. These report dropped frames at increasing
+thresholds, so the warning count is not a frame count.
+
 On 2026-12-21 the receiver began waiting for a local channel and one
 heartbeat (5 s) before requesting audio or video repair. Both sustained
 runs on one Mac delivered all 36,000 frames and all nine chat observations
@@ -2432,6 +2440,14 @@ WebRTC не зарегистрировал прерываний звука. Ис
 звонка и новое сообщение. Ключ `--soak` добавляет до обрыва 30 минутных
 интервалов со сменой автора. Итоговая проверка истории сверяет авторов
 и исключает дубли.
+
+22 декабря 2026 года полный смешанный прогон на одном Mac с Veil 0.12.14
+и синтетическими звуком и видео прошёл все 180 минутных проверок по
+направлениям. Прерываний звука не зарегистрировано. Максимальная пауза
+видео 957 мс. Восстановление с учётом изоляции заняло до 15,669 с.
+Во всех трёх историях одинаковые 32 сообщения без повторов. Осталось
+17 предупреждений `LIMIT tx_queue`. Они выводятся по мере достижения
+порогов, поэтому число предупреждений не равно числу отброшенных кадров.
 
 21.12.2026 перед запросом восстановления аудио или видео получатель
 стал ждать открытия локального канала и ещё 5 секунд. На одном Mac
