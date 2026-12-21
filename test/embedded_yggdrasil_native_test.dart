@@ -144,12 +144,15 @@ echo INVALID
   final auto = Platform.environment['XV_YGG_AUTO'] == '1';
   final linked = Platform.environment['XV_NG_DEVICES'] == 'linked';
   final devices = linked || Platform.environment['XV_NG_DEVICES'] == '1';
+  final coldFile = Platform.environment['XV_NG_FILE'] == '1';
   final triangle = Platform.environment['XV_NG_ROOM'];
   test(
     triangle != null
         ? 'three independent embedded profiles in a video room'
         : devices
         ? "linked devices restore cloud sync over signed embedded routes"
+        : coldFile
+        ? 'a group download connects two embedded workers before the next poll'
         : auto
         ? 'signed Nostr offers connect isolated workers after restart'
         : 'three profile workers retain concurrent sessions across peer loss and restore addresses on unlock',
@@ -575,6 +578,72 @@ echo INVALID
         }
         expect(services[0].knownEndpoints(ids[1]), isEmpty);
         expect(await direct(), isFalse);
+        if (coldFile) {
+          final owner = await openGroup(0);
+          final member = await openGroup(1);
+          final gid = await owner.createGroup('Embedded file after restart');
+          Future<void> groupWait(String stage, Future<bool> Function() ready) =>
+              wait(stage, () async {
+                await poll(1);
+                await poll(0);
+                return ready();
+              });
+          expect(
+            await owner.addControlOp(
+              gid,
+              ControlOp.addMember,
+              target: ids[1],
+              role: GroupRole.member,
+            ),
+            isTrue,
+          );
+          await groupWait(
+            'Nostr membership',
+            () async => await member.load(gid) != null,
+          );
+          final (cid, bytes) = await postStandAttachment(
+            gid,
+            chats[1]!,
+            member,
+            owner,
+            groupWait,
+          );
+          expect(services[1].knownEndpoints(ids[0]), isEmpty);
+          final replies = relay.liveReplies;
+          relay.endpointReadsOnly = true;
+          await fetchColdAttachment(
+            gid: gid,
+            groupCid: cid,
+            groupData: bytes,
+            owner: owner,
+            holderId: ids[1],
+            store: stores[0]!,
+            addresses: () => services[0].knownEndpoints(ids[1]),
+            permit: () => allowed[0] = true,
+            direct: direct,
+            verifyRoute: (addresses) {
+              expect(relay.liveReplies, greaterThan(replies));
+              for (final i in [0, 1]) {
+                final saved = services[i].knownEndpoints(ids[1 - i]).single;
+                expect(
+                  BootstrapInvite.parse(saved).transport,
+                  stacks[1 - i]!.yggdrasilListener!.transport,
+                );
+              }
+            },
+            disconnectRelay: () => relay.online = false,
+            waitFor: wait,
+          );
+          for (final i in [0, 1]) {
+            expect(stacks[i]!.embeddedYggdrasil!.running, isTrue);
+            final peer = (await client(
+              i,
+            ).mailboxPeers()).where((p) => p.isActive).single;
+            expect(peer.transport, stacks[1 - i]!.yggdrasilListener!.transport);
+            expect(peer.relayCapable, isNot(true));
+          }
+          return;
+        }
         allowed[0] = true;
         await services[0].announceLocalEndpoints();
         await services[1].maybeShare(ids[0], force: true);

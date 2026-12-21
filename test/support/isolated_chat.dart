@@ -14,6 +14,7 @@ import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
+import 'package:xveil/domain/media_object.dart';
 import 'package:xveil/domain/space_channel.dart';
 import 'package:xveil/state/group_epoch_service.dart';
 import 'package:xveil/state/group_service.dart';
@@ -400,4 +401,93 @@ class IsolatedChatStand {
     )..start();
     return (service: service, store: store, close: close);
   }
+}
+
+typedef AttachmentStandWait =
+    Future<void> Function(String, Future<bool> Function());
+
+Future<(String, Uint8List)> postStandAttachment(
+  NodeId gid,
+  MessagingService holder,
+  GroupService author,
+  GroupService reader,
+  AttachmentStandWait groupWait,
+) async {
+  const groupName = 'nostr-ygg.bin';
+  final groupData = Uint8List.fromList(
+    List.generate(1024 * 1024 + 17, (i) => (i ^ (i >> 8)) & 255),
+  );
+  final groupCid = await holder.registerGroupContent(
+    groupData,
+    name: groupName,
+  );
+  expect(
+    await author.postMessage(
+      gid,
+      'shared file',
+      attachment: MediaObject(
+        kind: 'file',
+        cid: groupCid,
+        name: groupName,
+        dataB64: 'QQ==',
+        w: groupData.length,
+        h: 1,
+      ),
+    ),
+    isTrue,
+  );
+  await groupWait(
+    'Nostr attachment reference',
+    () async => (await reader.messagesOf(
+      gid,
+    )).any((m) => m.attachment?.contentId == groupCid),
+  );
+
+  return (groupCid, groupData);
+}
+
+/// After granting consent, only the user's fetch may initiate discovery.
+/// No manual mailbox polling or endpoint announcements in this interval.
+Future<void> fetchColdAttachment({
+  required NodeId gid,
+  required String groupCid,
+  required Uint8List groupData,
+  required GroupService owner,
+  required NodeId holderId,
+  required HiddenVolumeStorage store,
+  required Iterable<String> Function() addresses,
+  required void Function() permit,
+  required Future<bool> Function() direct,
+  required void Function(Iterable<String>) verifyRoute,
+  required void Function() disconnectRelay,
+  required AttachmentStandWait waitFor,
+}) async {
+  expect(addresses(), isEmpty);
+  expect(await direct(), isFalse);
+  expect(await store.hasFile(groupCid), isFalse);
+  permit();
+  final started = Stopwatch()..start();
+  final download = owner.fetchGroupContent(gid, groupCid, holderId);
+  await waitFor('cold attachment route', () async {
+    expect(started.elapsed, lessThan(const Duration(seconds: 12)));
+    return direct();
+  });
+  expect(started.elapsed, lessThan(const Duration(seconds: 12)));
+  verifyRoute(addresses());
+  disconnectRelay();
+  stdout.writeln('Cold Nostr attachment route in ${started.elapsed}');
+  expect(await download, isTrue);
+  await waitFor('verified group attachment', () => store.hasFile(groupCid));
+  expect(await store.loadFile(groupCid), groupData);
+  expect((await owner.messagesOf(gid)).single.attachment?.contentId, groupCid);
+  expect(
+    (await store.loadMessages(holderId.hex)).where((m) => m.isFile),
+    isEmpty,
+  );
+  await waitFor(
+    'attachment receipt',
+    () async => !(await store.pendingOutboxFrames()).any(
+      (row) => row.frameId.startsWith('gcr:'),
+    ),
+  );
 }

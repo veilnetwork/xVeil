@@ -45,6 +45,23 @@ class _Relay extends Fake implements NostrMailRelay {
   @override
   final events = _Events();
   bool acceptWrites = true;
+  int watches = 0;
+  bool stopped = false;
+  Future<void> Function(String, Uint8List)? push;
+
+  @override
+  Future<void> watchReplies(
+    Uint8List label, {
+    required Future<bool> Function() allowed,
+    required Future<void> stop,
+    required Future<void> Function(String, Uint8List) receive,
+  }) async {
+    if (!await allowed()) return;
+    watches++;
+    push = receive;
+    await stop;
+    stopped = true;
+  }
 
   @override
   Future<bool> publish(
@@ -96,6 +113,7 @@ void main() {
   NostrChatRoute create({
     bool enabled = true,
     bool groups = false,
+    Future<void> Function(InboundMessage)? replies,
     _Relay? second,
   }) {
     final route = NostrChatRoute(
@@ -103,6 +121,7 @@ void main() {
       peer: _peer,
       crypto: _Crypto(),
       groups: groups,
+      onEndpointReply: replies,
       allowed: () async => active,
       accepted: () async => true,
       allowEndpoints: enabled ? () async => consent : null,
@@ -117,6 +136,99 @@ void main() {
   Future<void> receive(InboundMessage m) async {
     delivered.add(WireEnvelope.decode(m.payload).kind);
   }
+
+  Uint8List endpoint(
+    int time, {
+    bool request = true,
+    bool mesh = true,
+    NodeId? target,
+  }) => WireEnvelope.p2pEndpoints(
+    jsonEncode({
+      'v': 1,
+      'ts': time,
+      'e': ['test'],
+      if (request) 'r': 1,
+      if (mesh)
+        'y': {
+          'owner': _me.hex,
+          'to': (target ?? _peer).hex,
+          'key': base64Encode(Uint8List(32)),
+          'sig': base64Encode(Uint8List(64)),
+        },
+    }),
+  ).withFrameId('p2p:ep:$time').encode();
+
+  test(
+    'only an accepted reciprocal mesh request starts a bounded watch',
+    () async {
+      final route = create(replies: receive);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      expect(await route.deposit(endpoint(now, request: false)), 1);
+      expect(await route.deposit(endpoint(now + 1, mesh: false)), 1);
+      expect(await route.deposit(endpoint(now + 2, target: _me)), 1);
+      relay.acceptWrites = false;
+      expect(await route.deposit(endpoint(now + 3)), 0);
+      await pumpEventQueue();
+      expect(relay.watches, 0);
+      relay.acceptWrites = true;
+      expect(await route.deposit(endpoint(now + 4)), 1);
+      expect(await route.deposit(endpoint(now + 5)), 1);
+      await pumpEventQueue();
+      expect(relay.watches, 1);
+      await relay.push!(
+        'chat',
+        const WireEnvelope.message('later', id: 'm').encode(),
+      );
+      await relay.push!('expired', endpoint(now - 180000));
+      expect(delivered, isEmpty);
+      expect(relay.stopped, isFalse);
+      await relay.push!('endpoint', endpoint(now, mesh: false, request: false));
+      await pumpEventQueue();
+      expect(relay.stopped, isTrue);
+      expect(delivered, [WireKind.p2pEndpoints]);
+      expect(await route.deposit(endpoint(now + 6)), 1);
+      await pumpEventQueue();
+      expect(relay.watches, 1);
+      relay.release.complete();
+      await route.drain(receive);
+      expect(delivered, [WireKind.p2pEndpoints, WireKind.message]);
+    },
+  );
+
+  for (final mode in ['close', 'inactive', 'revoked', 'policy change']) {
+    test('live mesh response ignored after $mode on all relays', () async {
+      final second = _Relay();
+      final route = create(replies: receive, second: second);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      expect(await route.deposit(endpoint(now)), 2);
+      await pumpEventQueue();
+      if (mode == 'close') route.close();
+      if (mode == 'policy change') route.stopEndpointReplies();
+      if (mode == 'inactive') active = false;
+      if (mode == 'revoked') consent = false;
+      await relay.push!('endpoint', endpoint(now));
+      await pumpEventQueue();
+      expect(relay.stopped && second.stopped, isTrue);
+      consent = active = true;
+      await second.push!('endpoint', endpoint(now));
+      expect(delivered, isEmpty);
+    });
+  }
+
+  testWidgets('a silent relay is released after one polling interval', (
+    tester,
+  ) async {
+    final route = create(replies: receive);
+    expect(
+      await route.deposit(endpoint(DateTime.now().millisecondsSinceEpoch)),
+      1,
+    );
+    await tester.pump();
+    expect(relay.watches, 1);
+    await tester.pump(const Duration(seconds: 30));
+    expect(relay.stopped, isTrue);
+    expect(delivered, isEmpty);
+  });
 
   WireEnvelope request() {
     final r = GroupContentRequest(

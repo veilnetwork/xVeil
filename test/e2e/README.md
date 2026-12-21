@@ -534,6 +534,23 @@ on three isolated system nodes. One earlier run timed out at the test
 Nostr proxy. The room now sends paced RTP until all participants confirm
 receipt, since a channel can change during reconnection.
 
+Run `bash tool/nostr_stand.sh --ng --auto --bundle /path/to/xveil.app --file`
+to fetch a group attachment after both embedded profiles restart. Each
+worker needs the other device's signed address. After publishing a request
+for a return address, a contact route can keep its Nostr subscription open
+for up to 30 seconds. Only an endpoint can enter the normal verifier through
+this subscription. If the relay closes it, regular polling still applies.
+
+The requester initially denies address exchange. After membership and the
+file reference arrive, the proxy blocks regular mailbox reads. Grant consent
+and start a single download. Require a live event after the stored batch,
+both empty address caches to fill with the correct transports, and a direct
+session within 12 seconds. Turn off Nostr, compare 1 MiB + 17 bytes, check
+the request receipt and verify the active peers use the embedded listeners.
+On 2026-12-21 two runs on one arm64 Mac connected in 1.83 and 1.62 seconds.
+The signed Debug worker predates the TCP_NODELAY change. This test uses
+the current Dart code and a local routing neighbour.
+
 Run `bash tool/nostr_stand.sh --ng --auto --bundle /path/to/xveil.app --devices`
 for linked devices. Two accepted profiles exchange a Nostr code with
 endpoint sharing enabled during local QUIC setup. The stand creates a
@@ -1288,6 +1305,23 @@ bash tool/nostr_stand.sh --call --codecs --sustain -r expanded
 из ранних прогонов истекло время ожидания ответа тестового прокси Nostr.
 При восстановлении соединения канал может смениться, поэтому стенд
 теперь подаёт RTP с заданным интервалом до подтверждения всех участников.
+
+Для загрузки группового вложения после перезапуска двух профилей выполните
+`bash tool/nostr_stand.sh --ng --auto --bundle /путь/к/xveil.app --file`.
+Каждому встроенному узлу нужен подписанный адрес второго устройства.
+После публикации запроса обратного адреса клиент может оставить подписку
+Nostr открытой до 30 секунд. Через неё на штатную проверку поступают только
+предложения адресов. Если реле закроет подписку, остаётся плановый опрос.
+
+Сначала получатель запрещает обмен адресами. После доставки состава группы
+и ссылки на файл прокси блокирует обычное чтение почты. Получатель разрешает
+обмен и один раз запрашивает файл. Стенд ждёт новое событие после выдачи
+истории, сверяет адреса в обоих изначально пустых кешах и даёт на соединение
+12 секунд. После отключения Nostr сверяются 1 МиБ + 17 байт, подтверждение
+запроса и активные соединения через встроенные узлы. 21.12.2026 в двух
+прогонах на одном Mac arm64 соединение заняло 1,83 и 1,62 с. Стенд использует
+текущий код Dart, локального соседа и процесс из подписанной сборки Debug
+до изменения TCP_NODELAY.
 
 Для проверки связанных устройств выполните
 `bash tool/nostr_stand.sh --ng --auto --bundle /путь/к/xveil.app --devices`.

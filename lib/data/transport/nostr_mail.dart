@@ -114,8 +114,9 @@ class NostrMailRelay {
 
   Future<void> _exchange(
     List<Object> request,
-    bool Function(List<dynamic>) receive, {
+    FutureOr<bool> Function(List<dynamic>) receive, {
     Future<bool> Function()? allowed,
+    Future<void>? stop,
   }) async {
     final client = HttpClient()..connectionTimeout = _timeout;
     WebSocket? socket;
@@ -140,7 +141,7 @@ class NostrMailRelay {
         if (budget < 0) break;
         try {
           final msg = jsonDecode(frame);
-          if (msg is List && receive(msg)) break;
+          if (msg is List && await receive(msg)) break;
         } on FormatException {
           continue;
         }
@@ -148,12 +149,32 @@ class NostrMailRelay {
     }
 
     try {
-      await run().timeout(_timeout);
+      if (stop == null) {
+        await run().timeout(_timeout);
+      } else {
+        await Future.any([run(), stop]);
+      }
     } finally {
       finished = true;
       socket?.close().ignore();
       client.close(force: true);
     }
+  }
+
+  /// Keep one reply subscription open past EOSE. A reciprocal signed
+  /// address can arrive after this relay returns the stored head page.
+  Future<void> watchReplies(
+    Uint8List label, {
+    required Future<bool> Function() allowed,
+    required Future<void> stop,
+    required Future<void> Function(String, Uint8List) receive,
+  }) async {
+    await _read(
+      label,
+      allowed: allowed,
+      latestOffers: true,
+      live: (stop: stop, receive: receive),
+    );
   }
 
   /// A true result means only that this relay accepted the exact event.
@@ -183,6 +204,14 @@ class NostrMailRelay {
     Uint8List label, {
     required Future<bool> Function() allowed,
     bool latestOffers = false,
+  }) => _read(label, allowed: allowed, latestOffers: latestOffers);
+
+  Future<Map<String, Uint8List>> _read(
+    Uint8List label, {
+    required Future<bool> Function() allowed,
+    required bool latestOffers,
+    ({Future<void> stop, Future<void> Function(String, Uint8List) receive})?
+    live,
   }) async {
     if (label.length != 32) throw ArgumentError('Expected 32-byte label');
     final hex = label.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
@@ -219,12 +248,12 @@ class NostrMailRelay {
             'limit': limit,
           },
         ],
-        (msg) {
+        (msg) async {
           if (msg.length < 2 || msg[1] != sub) return false;
           if (msg[0] == 'EOSE') {
             _responded();
             result.ended = true;
-            return true;
+            return live == null;
           }
           if (msg[0] == 'CLOSED') {
             result.closed = true;
@@ -240,6 +269,12 @@ class NostrMailRelay {
           final blob = events.verify(label, event);
           if (blob == null) return false;
           _responded();
+          if (live != null) {
+            // Same filter as the ordinary head page. Only the lifetime
+            // changes. The socket frame and byte limits still apply.
+            await live.receive(event['id'] as String, blob);
+            return false;
+          }
           // Native verification binds each index to the disposable author.
           final tags = event['tags'] as List;
           final first = tags.length >= 3 ? tags[2][1] as String : null;
@@ -260,6 +295,7 @@ class NostrMailRelay {
           return result.ids.length >= limit;
         },
         allowed: latestOffers ? allowed : null,
+        stop: live?.stop,
       );
       return result;
     }
@@ -434,6 +470,7 @@ class NostrChatRoute {
     required this.accepted,
     this.groups = false,
     this.allowEndpoints,
+    this.onEndpointReply,
     this.deviceRoute,
     this.deviceCode,
     required List<NostrMailRelay> relays,
@@ -464,6 +501,7 @@ class NostrChatRoute {
   final Future<bool> Function() allowed;
   final Future<bool> Function() accepted;
   final bool groups;
+  final Future<void> Function(InboundMessage)? onEndpointReply;
   late final _requested = NostrGroupRequests(me, peer);
   late final _received = NostrGroupRequests(peer, me);
   // Null for a mailbox without explicit address-sharing consent.
@@ -484,6 +522,7 @@ class NostrChatRoute {
   final _consumed = <String>{};
   void close() {
     _closed = true;
+    stopEndpointReplies();
     for (final waiter in _waitingChunks.values) {
       waiter.complete(false);
     }
@@ -669,6 +708,17 @@ class NostrChatRoute {
   final _elapsed = Stopwatch()..start();
   final _published = <String, Duration>{};
 
+  // Check routing fields on our outbound frame. The receiving endpoint
+  // service verifies the actual device signature and identity binding.
+  bool _targetsPeer(Object? proof, NodeId owner) =>
+      proof is Map &&
+      proof['owner'] == owner.hex &&
+      proof['to'] == peer.hex &&
+      proof['key'] is String &&
+      (proof['key'] as String).length == 44 &&
+      proof['sig'] is String &&
+      (proof['sig'] as String).length == 88;
+
   Future<int> deposit(Uint8List wire) async {
     if (_closed || wire.length > 16384) return 0;
     var envelope = WireEnvelope.decode(wire);
@@ -680,16 +730,7 @@ class NostrChatRoute {
       try {
         final body = jsonDecode(envelope.body);
         if (body is! Map || body['d'] != me.hex) return 0;
-        final proof = body['y'];
-        if (proof is! Map ||
-            proof['owner'] != device.identity.hex ||
-            proof['to'] != peer.hex ||
-            proof['key'] is! String ||
-            (proof['key'] as String).length != 44 ||
-            proof['sig'] is! String ||
-            (proof['sig'] as String).length != 88) {
-          return 0;
-        }
+        if (!_targetsPeer(body['y'], device.identity)) return 0;
       } on FormatException {
         return 0;
       }
@@ -739,6 +780,9 @@ class NostrChatRoute {
                   : 30,
             );
         if (_published.length > 256) _published.remove(_published.keys.first);
+      }
+      if (accepted > 0 && envelope.kind == WireKind.p2pEndpoints) {
+        _watchReplies(envelope);
       }
       return accepted;
     } finally {
@@ -877,6 +921,74 @@ class NostrChatRoute {
     return results.where((ok) => ok).length;
   }
 
+  Completer<void>? _replies;
+  Duration _nextWatch = Duration.zero;
+
+  /// Cancel an outstanding exchange on contact or profile policy changes.
+  void stopEndpointReplies() {
+    final active = _replies;
+    if (active != null && !active.isCompleted) active.complete();
+  }
+
+  // Both embedded workers must authorize the other device before either
+  // can connect. Only the publisher asking for a reciprocal mesh address
+  // needs this short window. Retries never extend it or stack subscriptions.
+  void _watchReplies(WireEnvelope request) {
+    final deliver = onEndpointReply;
+    if (_closed ||
+        deviceRoute != null ||
+        deliver == null ||
+        _replies != null ||
+        _elapsed.elapsed < _nextWatch ||
+        !_freshEndpoint(request)) {
+      return;
+    }
+    final body = jsonDecode(request.body) as Map;
+    if (body['r'] != 1 || !_targetsPeer(body['y'], me)) return;
+    final done = _replies = Completer<void>();
+    const window = Duration(seconds: 30);
+    _nextWatch = _elapsed.elapsed + window;
+    final deadline = Timer(window, stopEndpointReplies);
+    bool pending() => !_closed && !done.isCompleted && _freshEndpoint(request);
+    Future<bool> permitted() async =>
+        pending() &&
+        await _active() &&
+        await _endpointPermitted(request) &&
+        pending();
+    Future<void> watch(NostrMailRelay relay) async {
+      try {
+        await relay.watchReplies(
+          _incoming,
+          allowed: permitted,
+          stop: done.future,
+          receive: (id, blob) async {
+            if (!pending() || _consumed.contains(id)) return;
+            await _deliverRows(
+              {id: blob},
+              deliver,
+              lookupPending: pending,
+              allowDelivery: () async {
+                if (await permitted()) return true;
+                if (!done.isCompleted) done.complete();
+                return false;
+              },
+            );
+          },
+        );
+      } catch (_) {
+        // Regular polling and other relays remain independent.
+      }
+    }
+
+    unawaited(
+      Future.wait(_relays.map(watch)).whenComplete(() {
+        deadline.cancel();
+        stopEndpointReplies();
+        _replies = null;
+      }),
+    );
+  }
+
   final _delivering = <String>{};
   // A slow file lookup cannot consume the next call's setup window.
   final _callLookup = _EndpointLookup();
@@ -899,7 +1011,9 @@ class NostrChatRoute {
     deliver,
     pending: () =>
         groups &&
-        _published.containsKey('${WireKind.groupContentRequest.name}:$frameId') &&
+        _published.containsKey(
+          '${WireKind.groupContentRequest.name}:$frameId',
+        ) &&
         _requested.active(frameId) &&
         pending(),
     allowStream: allowStream,
@@ -948,7 +1062,7 @@ class NostrChatRoute {
               rows,
               deliver,
               lookupPending: pending,
-              allowStream: allowStream,
+              allowDelivery: allowStream,
             );
           } catch (_) {
             // Other relays and the normal mailbox poll remain independent.
@@ -999,7 +1113,7 @@ class NostrChatRoute {
     Map<String, Uint8List> rows,
     Future<void> Function(InboundMessage) deliver, {
     bool Function()? lookupPending,
-    Future<bool> Function()? allowStream,
+    Future<bool> Function()? allowDelivery,
   }) async {
     for (final MapEntry(key: eventId, value: blob) in rows.entries) {
       if (_consumed.contains(eventId)) continue;
@@ -1025,12 +1139,12 @@ class NostrChatRoute {
                 WireEnvelope.decode(data).kind != WireKind.p2pEndpoints)) {
           continue;
         }
-        // The network policy was checked for every subscription. Check
-        // local consent again for each delivery, without another peers
-        // query. Any outbound receipt goes through its own send gate.
+        // Check local consent again for each delivery. A live subscription
+        // also renews the route decision before handing off an endpoint.
+        // Outbound receipts go through their own send gate.
         if (_closed || !await accepted() || _closed) return;
-        if (allowStream != null &&
-            !await allowStream().timeout(const Duration(seconds: 2))) {
+        if (allowDelivery != null &&
+            !await allowDelivery().timeout(const Duration(seconds: 2))) {
           return;
         }
         if (!await _accepts(data) || _closed) continue;
@@ -1053,6 +1167,10 @@ class NostrChatRoute {
             if (declined) continue;
           }
           _consumed.add(eventId);
+          if (_replies != null &&
+              WireEnvelope.decode(data).kind == WireKind.p2pEndpoints) {
+            stopEndpointReplies();
+          }
           if (_consumed.length > 1024) _consumed.remove(_consumed.first);
         } finally {
           _delivering.remove(eventId);

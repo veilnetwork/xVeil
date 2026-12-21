@@ -41,6 +41,13 @@ def main(args):
     if args == ["--test-policy"]:
         return build(test_policy=True)
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
+        cold_file = "--file" in args
+        if cold_file:
+            args.remove("--file")
+            if "--auto" not in args or {
+                "--three", "--devices", "--linked", "--sustain", "--codecs"
+            }.intersection(args):
+                raise ValueError("--file requires two automatic contact profiles")
         sustained_calls(args, "--auto" in args and
                         not {"--devices", "--linked"}.intersection(args))
         codec_probe(args, scratch)
@@ -85,6 +92,7 @@ def main(args):
             if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
                 raise RuntimeError("Profile stand requires VEIL_FFI_DYLIB and XVEIL_HV_DYLIB")
             env = dict(os.environ, XV_YGG_WORKER_TEST=str(binary))
+            env["XV_NG_FILE"] = "1" if cold_file else "0"
             if bundle:
                 env["XV_YGG_BUNDLE_HOST"] = str(app / "Contents/MacOS/xveil")
             with contextlib.ExitStack() as stack:

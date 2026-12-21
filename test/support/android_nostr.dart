@@ -17,7 +17,20 @@ class AndroidNostrStand {
   final String pem;
   final String _phone;
   final int _port;
-  bool online = false;
+  bool _online = false;
+  bool get online => _online;
+  final _watchers = <WebSocket>{};
+  int liveReplies = 0;
+  bool endpointReadsOnly = false;
+  set online(bool value) {
+    _online = value;
+    if (!value) {
+      for (final relay in _watchers.toList()) {
+        relay.close().ignore();
+      }
+    }
+  }
+
   int refused = 0;
   int upgrades = 0;
   String? withheldLabel;
@@ -124,6 +137,10 @@ class AndroidNostrStand {
       if (frames.isEmpty) return;
       final frame = frames.single as String;
       final msg = jsonDecode(frame) as List;
+      if (endpointReadsOnly && msg.first == 'REQ' && msg[2]['limit'] != 8) {
+        socket.add(jsonEncode(['EOSE', msg[1]]));
+        return;
+      }
       if (withheldLabel != null &&
           msg.first == 'REQ' &&
           msg[2]['#d'][0] == withheldLabel) {
@@ -142,6 +159,29 @@ class AndroidNostrStand {
       }
       relay = await WebSocket.connect('ws://127.0.0.1:$_port/');
       relay.add(frame);
+      if (msg.first == 'REQ' && msg[2]['limit'] == 8) {
+        // Keep forwarding fresh events after the stored batch ends.
+        final upstream = relay;
+        var live = false;
+        _watchers.add(upstream);
+        socket.done.whenComplete(() => upstream.close()).ignore();
+        try {
+          await for (final reply in upstream.timeout(
+            const Duration(seconds: 32),
+            onTimeout: (sink) => sink.close(),
+          )) {
+            if (!online || socket.readyState != WebSocket.open) break;
+            final packet = jsonDecode(reply as String) as List;
+            if (packet.first == 'EOSE') live = true;
+            if (live && packet.first == 'EVENT') liveReplies++;
+            socket.add(reply);
+            if (packet.first == 'CLOSED') break;
+          }
+        } finally {
+          _watchers.remove(upstream);
+        }
+        return;
+      }
       await for (final reply in relay.timeout(const Duration(seconds: 8))) {
         final packet = jsonDecode(reply as String) as List;
         if (packet.first == 'OK' && packet[2] == true) {

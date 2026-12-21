@@ -2285,7 +2285,6 @@ void main() {
         final watch = Stopwatch()..start();
         final timeout =
             (coldCall && stage == 'video ringing') ||
-                (coldFile && stage == 'cold attachment route') ||
                 (coldRoom && stage == 'room ringing')
             ? const Duration(seconds: 12)
             : const Duration(seconds: 45);
@@ -2584,69 +2583,28 @@ void main() {
         expect(await direct(), isTrue);
         return;
       }
-      const groupName = 'nostr-ygg.bin';
-      final groupData = Uint8List.fromList(
-        List.generate(1024 * 1024 + 17, (i) => (i ^ (i >> 8)) & 255),
-      );
-      final holder = coldFile ? right : left;
-      final author = coldFile ? member : owner;
-      final reader = coldFile ? owner : member;
-      final groupCid = await holder.service.registerGroupContent(
-        groupData,
-        name: groupName,
-      );
-      expect(
-        await author.postMessage(
-          gid,
-          'shared file',
-          attachment: MediaObject(
-            kind: 'file',
-            cid: groupCid,
-            name: groupName,
-            dataB64: 'QQ==',
-            w: groupData.length,
-            h: 1,
-          ),
-        ),
-        isTrue,
-      );
-      await groupWait(
-        'Nostr attachment reference',
-        () async => (await reader.messagesOf(
-          gid,
-        )).any((m) => m.attachment?.contentId == groupCid),
+      final (groupCid, groupData) = await postStandAttachment(
+        gid,
+        coldFile ? right.service : left.service,
+        coldFile ? member : owner,
+        coldFile ? owner : member,
+        groupWait,
       );
       if (coldFile) {
-        expect(receiver.knownEndpoints(bob), isEmpty);
-        expect(await direct(), isFalse);
-        expect(await left.store.hasFile(groupCid), isFalse);
-        permitAlice = true;
-        final started = Stopwatch()..start();
-        final download = owner.fetchGroupContent(gid, groupCid, bob);
-        await waitFor('cold attachment route', direct);
-        expect(started.elapsed, lessThan(const Duration(seconds: 12)));
-        expect(receiver.knownEndpoints(bob), contains(offer.toUri()));
-        relay.online = false;
-        stdout.writeln('Cold Nostr attachment route in ${started.elapsed}');
-        expect(await download, isTrue);
-        await waitFor(
-          'verified group attachment',
-          () => left.store.hasFile(groupCid),
-        );
-        expect(await left.store.loadFile(groupCid), groupData);
-        expect(
-          (await owner.messagesOf(gid)).single.attachment?.contentId,
-          groupCid,
-        );
-        expect(
-          (await left.store.loadMessages(bob.hex)).where((m) => m.isFile),
-          isEmpty,
-        );
-        await waitFor(
-          'attachment receipt',
-          () async => !(await left.store.pendingOutboxFrames()).any(
-            (row) => row.frameId.startsWith('gcr:'),
-          ),
+        relay.endpointReadsOnly = true;
+        await fetchColdAttachment(
+          gid: gid,
+          groupCid: groupCid,
+          groupData: groupData,
+          owner: owner,
+          holderId: bob,
+          store: left.store,
+          addresses: () => receiver.knownEndpoints(bob),
+          permit: () => permitAlice = true,
+          direct: direct,
+          verifyRoute: (addresses) => expect(addresses, contains(offer.toUri())),
+          disconnectRelay: () => relay.online = false,
+          waitFor: waitFor,
         );
         await stand.closeGroups(left.service, owner);
         await stand.closeGroups(right.service, member);

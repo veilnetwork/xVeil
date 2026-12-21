@@ -211,6 +211,9 @@ class NostrChats {
     return NostrChatRoute(
       accepted: accepted,
       groups: !paired && config.groups,
+      onEndpointReply: paired || !config.endpoints || endpointPolicy == null
+          ? null
+          : (msg) => _service.deliverInbound(msg, waitForReceipts: false),
       deviceCode: deviceCode,
       deviceRoute: paired
           ? (
@@ -543,6 +546,11 @@ final nostrChatsProvider = Provider<NostrChats?>((ref) {
       embedded: stack.embeddedYggdrasil != null,
     ),
   );
+  ref.listen(p2pPolicyProvider, (_, _) {
+    for (final route in chats._routes.values) {
+      route.stopEndpointReplies();
+    }
+  });
   ref.onDispose(chats.close);
   unawaited(chats.ready);
   return chats;
