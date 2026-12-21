@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import secrets
 import select
 import shutil
 import socket
@@ -69,7 +70,8 @@ def main(args):
         auto = bundle or args == ["--auto"]
         if (room or devices) and not auto:
             raise ValueError("--three, --devices and --linked require --auto with optional --bundle PATH")
-        profiles = auto or args == ["--profiles"]
+        restart = args == ["--restart-dialer"]
+        profiles = auto or restart or args == ["--profiles"]
         if bundle:
             app = Path(args[2]).resolve(strict=True)
             if app.name != "xveil.app":
@@ -93,6 +95,10 @@ def main(args):
             shutil.copy(built, binary)
             if not filecmp.cmp(built, binary, shallow=False):
                 raise RuntimeError("Stand executable changed during staging")
+        if restart:
+            with router(Path(scratch) / "pause") as neighbour:
+                restart_dialer(binary, neighbour)
+            return
         if profiles:
             if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
                 raise RuntimeError("Profile stand requires VEIL_FFI_DYLIB and XVEIL_HV_DYLIB")
@@ -128,6 +134,73 @@ def receive(bridge, expected):
     if not line or line[0] != expected:
         raise RuntimeError(f"Expected {expected} from embedded mesh")
     return line[1:]
+
+
+def restart_dialer(binary, neighbour):
+    """Leave the passive worker online while the dialer loses its process."""
+    with contextlib.ExitStack() as stack:
+        server = stack.enter_context(socket.socket(socket.AF_INET6))
+        server.bind(("::1", 0))
+        server.listen()
+        service = server.getsockname()[1].to_bytes(2, "big")
+
+        def start(seed):
+            child = stack.enter_context(subprocess.Popen(
+                [binary, neighbour], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, bufsize=0))
+            stack.callback(child.stdin.close)
+            child.stdin.write(seed + service)
+            _, addr = receive(child, b"XVEIL4")
+            if (not select.select([child.stderr], [], [], 20)[0]
+                    or child.stderr.readline() != b"UPLINK 1\n"):
+                raise RuntimeError("Worker did not join the isolated neighbour")
+            return ipaddress.IPv6Address(addr.decode()), child, seed
+
+        def attach(child, remote, expected):
+            child.stdin.write(remote.packed + bytes(16) + bytes([2]) + (9000).to_bytes(2, "big"))
+            port, = receive(child, expected)
+            return int(port)
+
+        # Select the actual dial side, without changing production address ordering.
+        dial, listen = sorted((start(secrets.token_bytes(32)) for _ in range(2)),
+                              key=lambda row: row[0])
+        addr, child, seed = dial
+        other, stable, _ = listen
+        attach(stable, addr, b"LISTEN")
+        for iteration in range(3):
+            port = attach(child, other, b"DIAL")
+            # Match Veil's 10 s handshake window. A late connection must
+            # never deliver bytes belonging to an expired local caller.
+            started = time.monotonic()
+            for attempt in range(1, 10):
+                token = bytes([iteration, attempt]) + b"hello"
+                with socket.create_connection(("::1", port), timeout=10) as client:
+                    client.sendall(token)
+                    if not select.select([server], [], [], 10)[0]:
+                        print(f"Dial {iteration + 1} attempt {attempt} timed out", flush=True)
+                        continue
+                    with server.accept()[0] as incoming:
+                        incoming.settimeout(10)
+                        if incoming.recv(len(token), socket.MSG_WAITALL) != token:
+                            raise RuntimeError("Missing or stale client data")
+                        incoming.sendall(b"world")
+                        if client.recv(5, socket.MSG_WAITALL) != b"world":
+                            raise RuntimeError("Unexpected listener reply")
+                        elapsed = time.monotonic() - started
+                        print(f"Dial {iteration + 1} round trip: {elapsed:.2f}s", flush=True)
+                        if iteration == 2:
+                            return
+                        child.kill()
+                        child.wait(timeout=5)
+                        # Simulate the surviving host detecting keepalive failure.
+                        time.sleep(15)
+                        break
+            else:
+                raise RuntimeError("Mesh did not recover within nine attempts")
+            time.sleep(7)
+            restored, child, _ = start(seed)
+            if restored != addr or stable.poll() is not None:
+                raise RuntimeError("Worker identity or stable process changed")
 
 
 def forward(container, sock, target):

@@ -212,6 +212,7 @@ Future<void> main() async {
       Future<bool> admitted() async =>
           (await client.peerPnetStatus(peer.bytes)).admitted;
       chat.start();
+      int? rejoinMs;
       Future<void> connect() async {
         await mesh.acceptSignedEndpoint(
           remote,
@@ -225,9 +226,11 @@ Future<void> main() async {
         } on StateError {
           phoneDials = false;
         }
+        final admission = Stopwatch()..start();
         await report('configured', {'dial': phoneDials});
         if (phoneDials) await client.joinP2PEndpoint(uri);
         await until('admission', admitted);
+        if (restarting) rejoinMs = admission.elapsedMilliseconds;
       }
 
       if (!restarting) await connect();
@@ -451,7 +454,10 @@ Future<void> main() async {
             final issue = await MeshHistory.mismatch(store, 3, updated: true);
             check(issue == null, 'phone update: $issue');
           }
-          await report('replicated', {'edit': edit.contentId!});
+          await report('replicated', {
+            'edit': edit.contentId!,
+            if (restarting) 'rejoinMs': rejoinMs!,
+          });
           if (devices) {
             // Request a known reference during the interval between the
             // identity tombstone and the group-control removal.

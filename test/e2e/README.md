@@ -468,7 +468,30 @@ does not exercise screen gestures or media capture.
 The extended run on BV6600Pro and macOS took 2:35 on 2026-12-21.
 Android initiated the new connection. Four Veil handshakes timed out
 before automatic recovery about one minute after the first attempt.
-The delay remains unexplained. No manual resend or Veil relay was used.
+No manual resend or Veil relay was used. The stand now reports the time
+from announcing a configured endpoint on the restored link to Android
+observing Veil admission. This excludes app startup and Wi-Fi setup.
+
+Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer` on macOS with
+Docker to isolate the transport. Two embedded workers share an isolated
+neighbour. The stand kills the dialing process twice, keeps the listener
+running and restores the same identity after 22 seconds each time. Each
+attempt sends a distinct token. The stand allows nine 10-second attempts
+per connection and fails on stale data or a missing reply. This checks
+TCP recovery separately from Veil admission and application retries.
+
+After an established inbound connection ends, the listener checks for a
+missing return path to that authorized peer at most 12 times, three seconds
+apart. Recovery stops when the path is known or the peer is revoked.
+A known route alone does not guarantee a working Yggdrasil session.
+
+On 2026-12-21 five of six restarts across three isolated runs recovered
+in 1.45–3.16 seconds. One took 73.19 seconds and seven timeouts. Only the
+current attempt's token arrived. The BV6600Pro history run with macOS
+dialing passed in 1 min 41 s. Two attempts timed out before Android
+reported its endpoint configured. Admission then took 5.86 seconds.
+Cloud sync passed both between embedded nodes and with system Yggdrasil
+0.5.15 in the isolated container.
 
 On macOS, run `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`
 with Docker and a signed app containing the helper. The Flutter widget test
@@ -1419,7 +1442,32 @@ Android проверяет, что непрочитанным осталось �
 После перезапуска соединение инициировал Android. Четыре попытки
 установить сессию Veil завершились по тайм-ауту. Примерно через минуту
 после первой попытки связь восстановилась автоматически, без повторной
-отправки вручную и без реле Veil. Причина задержки пока не установлена.
+отправки вручную и без реле Veil. Теперь стенд замеряет время от сообщения
+о готовности адреса после восстановления связи до подтверждения допуска
+в сессию Veil на Android. Запуск приложения и подключение Wi-Fi в замер
+не входят.
+
+Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer` на macOS
+с Docker проверяет транспорт отдельно от сессии Veil. Два встроенных узла
+подключены к изолированному соседу. Стенд дважды завершает процесс
+инициатора и через 22 секунды запускает его с той же идентичностью.
+Принимающий узел продолжает работать. На каждое подключение отводится
+до девяти попыток по десять секунд. У каждой попытки своя метка. Получение
+устаревших данных или отсутствие ответа означает ошибку.
+
+После разрыва установленного входящего соединения узел проверяет обратный
+маршрут к разрешённому собеседнику до 12 раз с интервалом в три секунды.
+Проверки прекращаются при появлении маршрута или отзыве доступа.
+При наличии маршрута сессия Yggdrasil всё ещё может задержаться.
+
+21.12.2026 в трёх изолированных прогонах пять из шести перезапусков
+заняли 1,45–3,16 секунды. Один занял 73,19 секунды после семи тайм-аутов.
+Дошла только метка актуальной попытки. Проверка истории на BV6600Pro
+с подключением со стороны macOS прошла за 1 минуту 41 секунду. До
+сообщения Android о готовности адреса две попытки завершились по
+тайм-ауту. После сообщения допуск занял 5,86 секунды. Облако прошло
+проверку между двумя встроенными узлами и в паре с системным Yggdrasil
+0.5.15 в изолированном контейнере.
 
 На macOS выполните `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`.
 Нужны Docker и подписанная сборка со встроенным узлом. Тест виджета Flutter

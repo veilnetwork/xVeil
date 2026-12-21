@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import filecmp
 from dataclasses import dataclass, field
 import ipaddress
 import json
@@ -333,6 +334,11 @@ def main():
     binary, _ = compile_worker("arm64", "debug")
     with tempfile.TemporaryDirectory(dir="/private/tmp/") as scratch, contextlib.ExitStack() as resources:
         work = Path(scratch)
+        staged = work / binary.name
+        shutil.copy(binary, staged)
+        if not filecmp.cmp(binary, staged, shallow=False):
+            raise RuntimeError("Stand executable changed during staging")
+        binary = staged
         neighbour = resources.enter_context(router(work / "pause", wifi=wifi))
         port, pin = neighbour.split(":")[1].split("#")
         if wifi:

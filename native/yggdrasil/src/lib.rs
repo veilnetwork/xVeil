@@ -5,7 +5,7 @@ use ed25519_dalek::SigningKey;
 use policy::{Session, isolated_config};
 
 use smoltcp::{
-    iface::{Config, Interface, SocketSet},
+    iface::{Config, Interface, PollIngressSingleResult, SocketSet},
     phy::{self, Device, DeviceCapabilities, Medium},
     socket::tcp,
     time::Instant,
@@ -90,6 +90,8 @@ pub struct Peer {
     packets: Packets,
     interface: Interface,
     sent: usize,
+    // Set only after a routed, inbound TCP session reaches the local service.
+    recover_listener: bool,
 }
 
 impl Node {
@@ -233,6 +235,7 @@ impl Node {
             packets,
             interface,
             sent: 0,
+            recover_listener: false,
         })
     }
 
@@ -309,8 +312,38 @@ impl Peer {
         self.core.add_peer(&self.local_uri(port)).await
     }
 
-    /// The caller provides the local stream. The future is polled only
-    /// after the authorized mesh TCP handshake completes.
+    // A restarted dialer can rediscover us while our return path is still
+    // broken. A passive TCP listener has no retransmit timer to refresh it.
+    // Retry only for the previous authorized peer, inside the pump so that
+    // revoking the peer also cancels recovery. Never open a host socket here.
+    async fn wait_for_packet(&mut self, attempts: &mut u8) -> Option<Vec<u8>> {
+        while *attempts > 0 {
+            tokio::select! {
+                packet = self.packets.incoming.recv() => return packet,
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+            }
+            *attempts -= 1;
+            if !self.linked().await {
+                continue;
+            }
+            if self
+                .core
+                .get_paths()
+                .await
+                .iter()
+                .any(|path| Node::address_for(&path.key) == self.peer)
+            {
+                break;
+            }
+            let target = yggdrasil::address::Address(self.peer.octets()).get_key();
+            self.core.force_lookup(target).await;
+        }
+        *attempts = 0;
+        self.packets.incoming.recv().await
+    }
+
+    /// Dialers supply an already accepted local socket. For listeners the
+    /// host connection is deferred until the authorized mesh TCP handshake.
     pub async fn pump(
         &mut self,
         stream: impl Future<Output = io::Result<TcpStream>>,
@@ -333,6 +366,7 @@ impl Peer {
         self.packets.session = Some(session);
         let mut pending = Some(stream);
         let mut stream = None;
+        let mut preface = Vec::new();
         let buffer = || tcp::SocketBuffer::new(vec![0; 256 * 1024]);
         let mut tcp = tcp::Socket::new(buffer(), buffer());
         // Veil multiplexes small call packets on this stream. Match the
@@ -343,17 +377,26 @@ impl Peer {
         if let Some(remote) = peer {
             tcp.connect(self.interface.context(), (remote, port), local_port)
                 .map_err(io::Error::other)?;
+            let client = pending.take().unwrap().await?;
+            client.set_nodelay(true)?;
+            stream = Some(client);
+            preface.reserve_exact(16 * 1024);
         } else {
             tcp.listen(port).map_err(io::Error::other)?;
         }
         let mut sockets = SocketSet::new(vec![]);
         let handle = sockets.add(tcp);
+        let mut attempts = if std::mem::take(&mut self.recover_listener) && peer.is_none() {
+            12
+        } else {
+            0
+        };
         let mut next_check = tokio::time::Instant::now() + Duration::from_secs(1);
         loop {
             // A passive listener has no retransmission timers. Sleep until
             // this particular peer has data instead of polling every peer.
             if sockets.get::<tcp::Socket>(handle).state() == tcp::State::Listen {
-                self.packets.ready = self.packets.incoming.recv().await;
+                self.packets.ready = self.wait_for_packet(&mut attempts).await;
                 if self.packets.ready.is_none() {
                     return Ok(());
                 }
@@ -366,8 +409,36 @@ impl Peer {
                 }
                 next_check = tokio::time::Instant::now() + Duration::from_secs(1);
             }
+            // A local Veil handshake can expire before the mesh connects.
+            // Read just the initial bytes so EOF retires that attempt without
+            // ever sending its stale hello or blocking the next local client.
+            if let Some(client) = &stream
+                && peer.is_some()
+                && sockets.get::<tcp::Socket>(handle).state() == tcp::State::SynSent
+            {
+                while preface.len() < preface.capacity() {
+                    match client.try_read_buf(&mut preface) {
+                        Ok(0) => return Ok(()),
+                        Ok(_) => {}
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            // Leave a SYN queued behind a reset for the next listener.
+            // Draining both with the closed socket would reject the retry.
+            let now = Instant::now();
+            while sockets.get::<tcp::Socket>(handle).is_open() {
+                if self
+                    .interface
+                    .poll_ingress_single(now, &mut self.packets, &mut sockets)
+                    == PollIngressSingleResult::None
+                {
+                    break;
+                }
+            }
             self.interface
-                .poll(Instant::now(), &mut self.packets, &mut sockets);
+                .poll_egress(now, &mut self.packets, &mut sockets);
             for bytes in self.packets.outgoing.drain(..) {
                 if !session.permits(&bytes, false) {
                     continue;
@@ -385,6 +456,8 @@ impl Peer {
                 match pending.take().ok_or(io::ErrorKind::NotConnected)?.await {
                     Ok(local) => {
                         local.set_nodelay(true)?;
+                        self.recover_listener =
+                            peer.is_none() && Node::address_for(&self.link_key) != self.peer;
                         stream = Some(local);
                     }
                     Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
@@ -397,7 +470,11 @@ impl Peer {
             if tcp.state() == tcp::State::CloseWait && !tcp.may_recv() {
                 tcp.abort();
             }
-            if tcp.can_send() {
+            if tcp.can_send() && !preface.is_empty() {
+                let n = tcp.send_slice(&preface).map_err(io::Error::other)?;
+                preface.drain(..n);
+            }
+            if tcp.can_send() && preface.is_empty() {
                 let stream = stream.as_ref().ok_or(io::ErrorKind::NotConnected)?;
                 let result = tcp
                     .send(|dst| {
@@ -548,6 +625,35 @@ mod tests {
         .unwrap();
         assert!(first.linked().await);
         tokio::try_join!(one.close(), two.close(), local.close()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn expired_dial_releases_the_next_client_even_with_a_buffered_hello() {
+        use tokio::io::AsyncWriteExt;
+        let node = Node::new(SigningKey::generate(&mut OsRng)).await;
+        let remote = SigningKey::generate(&mut OsRng).verifying_key().to_bytes();
+        let mut peer = node.authorize(remote).unwrap();
+        let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
+        for _ in 0..2 {
+            let mut caller = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (client, _) = listener.accept().await.unwrap();
+            caller.write_all(b"hello").await.unwrap();
+            let sent = peer.sent();
+            {
+                let pump = peer.pump(async { Ok(client) }, Some(Node::address_for(&remote)), 9000);
+                tokio::pin!(pump);
+                assert!(timeout(Duration::from_millis(40), &mut pump).await.is_err());
+                caller.shutdown().await.unwrap();
+                timeout(Duration::from_millis(500), pump)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+            assert!(peer.sent() > sent);
+        }
+        node.close().await.unwrap();
     }
 
     #[tokio::test]

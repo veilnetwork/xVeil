@@ -136,6 +136,9 @@ void main() {
 
       await put('peer', self);
       final configured = await status('configured');
+      expect(configured['dial'], isA<bool>());
+      final dialer = configured['dial'] == true ? 'Android' : 'macOS';
+      stdout.writeln('Dial side: $dialer');
       if (configured['dial'] == false) {
         await mac.client.joinP2PEndpoint(remote.toUri());
       }
@@ -406,7 +409,14 @@ void main() {
         );
         cid = file.contentId!;
         fileId = file.id;
-        expect((await status('replicated'))['edit'], edit.contentId);
+        final replicated = await status('replicated');
+        expect(replicated['edit'], edit.contentId);
+        if (restart) {
+          expect(replicated['rejoinMs'], isNonNegative);
+          stdout.writeln(
+            'Admission after restart ($dialer dial): ${replicated['rejoinMs']} ms',
+          );
+        }
         if (history) {
           String? lastIssue;
           await waitFor('read, rename and call from Android', () async {
