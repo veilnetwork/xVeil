@@ -1,0 +1,12 @@
+[package]
+name = "xveil-yggdrasil"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+yggdrasil = { git = "https://github.com/Revertron/Yggdrasil-ng.git", rev = "c3a3aa65e2eb14687f087adae9e0a35a7d7ce915", default-features = false }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+tokio = { version = "1", features = ["full"] }
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv6", "socket-tcp"] }

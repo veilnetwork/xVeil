@@ -26,6 +26,12 @@ receives the removal decision.
 
 ## Prepare a direct connection over Yggdrasil
 
+This build uses system Yggdrasil. The embedded node is still under test.
+Review the [IPv6 firewall rules](https://yggdrasil-network.github.io/faq.html)
+for the system interface and disable any unnecessary forwarding to the LAN.
+xVeil P2P permissions apply only to the app. They do not protect other
+services on the device.
+
 1. Start system Yggdrasil on both devices. In a non-anonymous identity,
    open **Settings → Privacy → Direct connections and signatures**.
 2. Enable **Yggdrasil**, allow direct connections with the contact and

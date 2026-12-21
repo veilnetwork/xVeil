@@ -19,7 +19,7 @@ from stand_build import guarded_build
 from yggdrasil_stand import address, codec_probe, counters, docker
 
 
-def build():
+def build(*, test_policy=False):
     work = Path(__file__).resolve().parent / "yggdrasil_ng"
     disk = Path("/Volumes/cfb")
     if not disk.is_mount() or disk.stat().st_dev == Path("/").stat().st_dev:
@@ -27,6 +27,9 @@ def build():
     checkout = hashlib.sha256(os.fsencode(work)).hexdigest()[:16]
     target = disk / "target" / ("xveil-ng-" + checkout)
     target.mkdir(exist_ok=True)
+    if test_policy:
+        guarded_build(work, target, ["cargo", "test", "--locked", "-p", "xveil-yggdrasil"])
+        return
     guarded_build(work, target, ["cargo", "build", "--locked"])
     return target / "debug" / "xveil-yggdrasil-stand"
 
@@ -34,6 +37,8 @@ def build():
 def main(args):
     os.environ.update(TMPDIR="/private/tmp/", CARGO_PROFILE_DEV_DEBUG="0",
                       CARGO_PROFILE_DEV_INCREMENTAL="false")
+    if args == ["--test-policy"]:
+        return build(test_policy=True)
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
         codec_probe(args, scratch)
         built = build()

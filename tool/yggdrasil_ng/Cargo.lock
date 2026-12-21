@@ -1947,7 +1947,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "xveil-yggdrasil-stand"
+name = "xveil-yggdrasil"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
@@ -1955,6 +1955,16 @@ dependencies = [
  "smoltcp",
  "tokio",
  "yggdrasil",
+]
+
+[[package]]
+name = "xveil-yggdrasil-stand"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "rand",
+ "tokio",
+ "xveil-yggdrasil",
 ]
 
 [[package]]

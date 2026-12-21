@@ -334,6 +334,16 @@ This helper handles one TCP session at a time. Both mesh nodes live in
 the helper across Flutter profile restarts. It does not install a transport
 in the app or test mobile background execution.
 
+Run `python3 -B tool/yggdrasil_ng_stand.py --test-policy` for the packet
+filter and shutdown tests. The runner uses the Rust library in `native/yggdrasil`. Its default
+configuration has no host network interface, automatic listeners, admin
+socket, DNS settings or multicast discovery. The locked build excludes CKR.
+After the stand connects the mesh peers locally, only plain IPv6/TCP for
+the configured pair and service port passes the application filter in
+either direction. The fixture supplies the Flutter stream. Neither the
+address nor the port of a host service comes from an incoming packet.
+The system node in the mixed test has its own networking policy.
+
 The same runner supports `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Use `--call` or `--room` instead of `--p2p` to test lookup before the first
 scheduled poll, or `--yggdrasil` for offline chat and relay recovery. In
@@ -823,6 +833,16 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 Вспомогательный процесс обслуживает одно TCP-соединение за раз и сохраняет
 узлы при перезапуске профилей Flutter. Встраивание в приложение и фоновая
 работа на телефоне требуют отдельной проверки.
+
+Команда `python3 -B tool/yggdrasil_ng_stand.py --test-policy` проверяет
+фильтр пакетов и остановку узла. Стенд использует библиотеку Rust из `native/yggdrasil`. При запуске она
+не создаёт сетевой интерфейс ОС, управляющий сокет или слушающие порты,
+не настраивает DNS и не ищет соседей через multicast. CKR отключён при
+сборке. После локального соединения узлов фильтр в обоих направлениях
+пропускает только IPv6/TCP между заданными адресами для порта приложения.
+Локальный поток Flutter предоставляет стенд. Входящий пакет не задаёт
+адрес или порт службы на компьютере. Сетевые правила системного узла
+в смешанном тесте настраиваются отдельно.
 
 Для согласования P2P запустите `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Вместо `--p2p` используйте `--call` или `--room` для поиска до первого
