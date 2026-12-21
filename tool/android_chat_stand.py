@@ -1,11 +1,13 @@
 """Run isolated xVeil chat with Android as a client or a Wi-Fi volunteer."""
 
 import contextlib
+import ctypes
 import filecmp
 import hashlib
 import ipaddress
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -230,7 +232,7 @@ def host_packages(veil):
 
 @contextlib.contextmanager
 def local_relay():
-    if os.environ.get("XV_ANDROID_NOSTR") != "1":
+    if os.environ.get("XV_ANDROID_NOSTR") != "1" or os.environ.get("XV_CELLULAR_WSS"):
         yield
         return
     image = "scsibug/nostr-rs-relay@sha256:48d54c2d2781577cf3ed2951112f0953dc2c5e7c9d2ea20c64e8c0fa37d16e4d"
@@ -249,10 +251,39 @@ def local_relay():
         subprocess.run(["docker", "rm", "-f", container], check=True)
 
 
+def cellular_endpoint(value):
+    if not re.fullmatch(r"wss://[a-z0-9.-]+[.][a-z]+/?", value):
+        raise ValueError("Use a single wss://hostname")
+    return value.rstrip("/")
+
+
+def check_cellular():
+    route = output("adb", "shell", "ip", "-4", "route", "get", "1.1.1.1")
+    if (" dev rmnet" not in route or
+            output("adb", "shell", "settings", "get", "global", "wifi_on") != "0"):
+        raise RuntimeError("Expected mobile data with Wi-Fi off")
+
+
+def fresh_identity():
+    lib = ctypes.CDLL(os.environ["VEIL_FFI_DYLIB"])
+    lib.veil_config_init.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_char_p)]
+    lib.veil_config_init.restype = ctypes.c_void_p
+    lib.veil_free_string.argtypes = [ctypes.c_void_p]
+    lib.veil_free_string.restype = None
+    error = ctypes.c_char_p()
+    ptr = lib.veil_config_init(0, ctypes.byref(error))
+    if not ptr:
+        raise RuntimeError("Cannot create disposable identity")
+    try:
+        return ctypes.string_at(ptr)
+    finally:
+        lib.veil_free_string(ptr)
+
+
 def run():
     if len(sys.argv) < 3:
         raise SystemExit(
-            "Usage: android_chat_stand.py MAC_LAN_IP VEIL_DIR [flutter test flags]"
+            "Usage: android_chat_stand.py MAC_LAN_IP|wss://hostname VEIL_DIR [flutter test flags]"
         )
     os.chdir(ROOT)
     os.environ.update(
@@ -260,16 +291,27 @@ def run():
         CARGO_PROFILE_DEV_DEBUG="0",
         CARGO_PROFILE_DEV_INCREMENTAL="false",
     )
-    host = ipaddress.IPv4Address(sys.argv[1])
-    if not any(
-        host in ipaddress.ip_network(n)
-        for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
-    ):
-        raise SystemExit("Pass the Mac private LAN address")
     os.environ["ANDROID_SERIAL"] = output("adb", "get-serialno")
-    route = output("adb", "shell", "ip", "-4", "route", "get", str(host))
-    if "dev wlan" not in route or " via " in route:
-        raise SystemExit("Connect Android and the Mac to the same Wi-Fi LAN")
+    cellular = sys.argv[1].startswith("wss://")
+    os.environ.pop("XV_CELLULAR_WSS", None)
+    if cellular:
+        endpoint = cellular_endpoint(sys.argv[1])
+        if any(os.environ.get(key) for key in
+               ("XV_ANDROID_RENEW", "XV_ANDROID_RELAY_SECONDS", "XV_ANDROID_HANDOVER")):
+            raise ValueError("Cellular mode supports Nostr chat only")
+        os.environ.update(XV_CELLULAR_WSS=endpoint, XV_ANDROID_NOSTR="1")
+        host = ipaddress.IPv4Address("127.0.0.1")
+        check_cellular()
+    else:
+        host = ipaddress.IPv4Address(sys.argv[1])
+        if not any(
+            host in ipaddress.ip_network(n)
+            for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+        ):
+            raise SystemExit("Pass the Mac private LAN address")
+        route = output("adb", "shell", "ip", "-4", "route", "get", str(host))
+        if "dev wlan" not in route or " via " in route:
+            raise SystemExit("Connect Android and the Mac to the same Wi-Fi LAN")
     duration = os.environ.get("XV_ANDROID_RELAY_SECONDS")
     nostr = os.environ.get("XV_ANDROID_NOSTR") == "1"
     if os.environ.get("XV_ANDROID_RELAY_BACKGROUND") == "1" and not duration:
@@ -293,7 +335,7 @@ def run():
     handover = os.environ.get("XV_ANDROID_HANDOVER") == "1"
     if handover and (nostr or duration):
         raise SystemExit("Handover requires the Android sender without Nostr")
-    if nostr or duration or handover:
+    if not cellular and (nostr or duration or handover):
         phone = ipaddress.IPv4Address(route.split(" src ", 1)[1].split()[0])
         if duration and not any(
             phone in ipaddress.ip_network(net)
@@ -315,6 +357,14 @@ def run():
         apk = build(Path(tmp), veil, package)
         subprocess.run(["adb", "install", "-R", "--no-incremental", apk], check=True)
         try:
+            if cellular:
+                check_cellular()
+                mac = Path(tmp) / "mac.toml"
+                mac.write_bytes(fresh_identity())
+                os.environ["XV_CELLULAR_IDENTITY"] = str(mac)
+                subprocess.run(["adb", "shell", "run-as", package, "mkdir", "-p", "files"], check=True)
+                subprocess.run(["adb", "shell", "-T", "run-as", package, "tee", "files/identity"],
+                               input=fresh_identity(), stdout=subprocess.DEVNULL, check=True)
             with host_packages(veil) as selected, local_relay():
                 subprocess.run(
                     [
@@ -328,6 +378,8 @@ def run():
                     env=dict(os.environ, XV_ANDROID_QA=package, XV_MAC_LAN=str(host)),
                     check=True,
                 )
+            if cellular:
+                check_cellular()
             result = output("adb", "shell", "run-as", package, "cat", "files/result")
             if json.loads(result).get("phase") != "passed":
                 raise RuntimeError("Android did not complete the exchange")

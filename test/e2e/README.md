@@ -4083,6 +4083,22 @@ loss stopped the relay and released its port. The test lasted 14 min
 35 s including 771 s until the invitation. After cleanup Android reported
 `ACTIVE` with forced idle off and the QA package was absent.
 
+#### Android on mobile data and Mac via a public Nostr relay
+
+Use a test phone with USB debugging, mobile data on and Wi-Fi off.
+Set `RELAY_WSS` to an approved `wss://hostname`. The relay can observe
+IP addresses, message sizes and timing and can retain encrypted events.
+This opt-in test creates two disposable identities. ADB prepares the
+contact certificates on a loopback connection and reads test status.
+Before delivery the stand removes port forwarding and restarts both
+profiles without Veil peers. The phone uses normal TLS validation.
+The runner checks for a mobile route on rmnet and disabled Wi-Fi.
+This covers the Nostr path only. It does not establish inbound reachability.
+
+```sh
+XV_ANDROID_NOSTR_GROUPS=1 python3 tool/android_chat_stand.py "$RELAY_WSS" third_party/veil -r expanded
+```
+
 #### Android and Mac via Nostr only
 
 Use the Android prerequisites above plus Docker and OpenSSL. Run from
@@ -4719,6 +4735,22 @@ PID реле. Затем проверяет подтверждения и исх
 порт освободился. Прогон занял 14 мин 35 с, включая 771 с до получения
 приглашения. После очистки Android показал `ACTIVE`, принудительный режим
 отключён, тестовый пакет удалён.
+
+#### Android через сотовую сеть и Mac через публичное реле Nostr
+
+На тестовом телефоне включите отладку по USB и мобильные данные,
+отключите Wi-Fi. Укажите в `RELAY_WSS` согласованный адрес `wss://имя-узла`.
+Реле видит IP-адреса, размер и время отправки и может хранить зашифрованные
+события. Стенд создаёт две одноразовые личности. По USB через ADB идёт
+подготовка сертификатов по локальному соединению и чтение состояния теста.
+Перед доставкой стенд убирает проброс порта и перезапускает оба профиля
+без узлов Veil. Телефон использует обычную проверку TLS. Проверяется
+маршрут через rmnet при отключённом Wi-Fi. Этот сценарий проверяет Nostr.
+Доступность входящих соединений проверяется отдельно.
+
+```sh
+XV_ANDROID_NOSTR_GROUPS=1 python3 tool/android_chat_stand.py "$RELAY_WSS" third_party/veil -r expanded
+```
 
 #### Android и Mac только через Nostr
 

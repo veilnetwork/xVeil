@@ -13,6 +13,23 @@ import android_mesh_stand as stand
 import yggdrasil_ng_stand as ng
 
 
+class CellularStandTest(unittest.TestCase):
+    def test_requires_mobile_route_and_wifi_off(self):
+        for route, wifi in [("dev wlan0", "0"), ("dev rmnet_data3", "1"), ("dev tun0", "0")]:
+            with patch.object(chat, "output", side_effect=["1.1.1.1 " + route, wifi]):
+                with self.assertRaises(RuntimeError):
+                    chat.check_cellular()
+        with patch.object(chat, "output", side_effect=["1.1.1.1 dev rmnet_data3", "0"]):
+            chat.check_cellular()
+
+    def test_explicit_relay_only(self):
+        self.assertEqual(chat.cellular_endpoint("wss://relay.example/"), "wss://relay.example")
+        for value in ("ws://relay.example", "wss://u:p@relay.example", "wss://relay.example/x",
+                      "wss://relay.example?token", "wss://127.0.0.1", "wss://relay.example#x"):
+            with self.assertRaises(ValueError):
+                chat.cellular_endpoint(value)
+
+
 class WifiStandTest(unittest.TestCase):
     def test_attachment_build_rejects_wrong_checkout_and_target(self):
         with tempfile.TemporaryDirectory() as work, patch.object(

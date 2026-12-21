@@ -31,6 +31,12 @@ void require(bool ok, String reason) {
   if (!ok) throw StateError(reason);
 }
 
+class _Offline extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) =>
+      throw const SocketException('Stand offline before restart');
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (!kDebugMode || !Platform.isAndroid) return;
@@ -81,7 +87,10 @@ Future<void> main() async {
     final groups = nostr && input['groups'] == '1';
     final resume = input['message'] != null;
     final renew = input['renew'] == '1';
-    if (nostr) {
+    final cellular = input['cellular'] == '1';
+    if (cellular) {
+      if (!resume) HttpOverrides.global = _Offline();
+    } else if (nostr) {
       HttpOverrides.global = StandTrust(
         input['pem'] as String,
         Uri.parse(input['wss'] as String),
@@ -90,8 +99,11 @@ Future<void> main() async {
     final lib = verifiedVeilLibrary();
     final work = await Directory(dir).createTemp('ipc');
     final plan = localEndpointPlanFor('android', runtimeDir: work.path);
+    final identity = cellular
+        ? await File('$dir/identity').readAsString()
+        : await rootBundle.loadString('assets/phone.toml');
     final settings = EmbeddedNode.composeConfig(
-      identityToml: await rootBundle.loadString('assets/phone.toml'),
+      identityToml: identity,
       listenTransport: 'quic://127.0.0.1:0',
       adminSocket: plan.adminEndpoint(work.path),
       ipcSocket: plan.ipcEndpoint(work.path),
@@ -332,7 +344,6 @@ Future<void> main() async {
         result['reply'] = rows.singleWhere((m) => m.body == 'Mac reply').id;
         if (groups) {
           require(routes!.settings(peer)?.groups == true, 'group opt-in lost');
-          final identity = await rootBundle.loadString('assets/phone.toml');
           final group = member = GroupService(
             store,
             NativeGroupSigner(

@@ -58,7 +58,9 @@ void main() {
         matches(RegExp(r'^network[.]veil[.]xveil[.]qa[.]p0[0-9]+$')),
       );
       final address = InternetAddress(lan!);
-      expect(address.isLoopback, isFalse);
+      final cellular = env['XV_CELLULAR_WSS'];
+      final identity = cellular == null ? null : env['XV_CELLULAR_IDENTITY']!;
+      expect(address.isLoopback, cellular != null);
       Future<String> shell(String command, {bool optional = false}) async {
         final result = await Process.run('adb', [
           'shell',
@@ -246,6 +248,7 @@ void main() {
       final renew = live || (nostr && env['XV_ANDROID_RENEW'] == '1');
       var mac = await stand.start(
         1,
+        identityFixture: identity,
         mailboxPeriodSeconds: renew ? 9 * 86400 : null,
       );
       final command = {
@@ -253,10 +256,12 @@ void main() {
         if (groups) 'groups': '1',
       };
       if (nostr) {
-        final relay = await AndroidNostrStand.start(address);
+        final relay = cellular == null
+            ? await AndroidNostrStand.start(address)
+            : null;
         Map? initial;
         String? phonePid;
-        if (renew) {
+        if (renew && relay != null) {
           final old = mac;
           final oldPort = await relay.prepareDirect(old.port);
           final previous = BootstrapInvite(
@@ -287,7 +292,37 @@ void main() {
             'Old certificate saved on Android. Reconnecting with the same Mac ID.',
           );
         }
-        final port = await relay.prepareDirect(mac.port);
+        final int port;
+        late Future<void> Function() cut;
+        if (relay != null) {
+          port = await relay.prepareDirect(mac.port);
+          cut = relay.cut;
+        } else {
+          final gate = await StandGate.open(
+            mac.port,
+            bind: InternetAddress.loopbackIPv4,
+          );
+          final mapping = await Process.run('adb', [
+            'reverse',
+            'tcp:0',
+            'tcp:${gate.port}',
+          ]);
+          expect(mapping.exitCode, 0);
+          port = int.parse((mapping.stdout as String).trim());
+          var removed = false;
+          cut = () async {
+            if (removed) return;
+            gate.cut();
+            final result = await Process.run('adb', [
+              'reverse',
+              '--remove',
+              'tcp:$port',
+            ]);
+            expect(result.exitCode, 0);
+            removed = true;
+          };
+          addTearDown(cut);
+        }
         final invite = BootstrapInvite(
           publicKey: mac.invite.publicKey,
           nonce: mac.invite.nonce,
@@ -296,8 +331,9 @@ void main() {
         );
         final setup = {
           ...command,
-          'wss': relay.url.toString(),
-          'pem': relay.pem,
+          'wss': cellular ?? relay!.url.toString(),
+          if (relay != null) 'pem': relay.pem,
+          if (cellular != null) 'cellular': '1',
         };
         if (live) {
           final uri = base64.encode(utf8.encode(invite.toUri()));
@@ -338,7 +374,7 @@ void main() {
         expect(
           await contacts.save(phone, (
             code: prepared['code'] as String,
-            urls: relay.localUrl.toString(),
+            urls: cellular ?? relay!.localUrl.toString(),
             alongsideRelays: false,
             groups: groups,
             endpoints: false,
@@ -347,17 +383,22 @@ void main() {
         );
         expect(contacts.hasCheckpoint(phone), isTrue);
         debugPrint('Both checkpoints prepared. Closing the direct path.');
-        await relay.cut();
+        await cut();
         final queued = await status('open');
         final id = queued['message'] as String;
-        await until('no rejected Nostr deposit', () async => relay.refused > 0);
+        if (relay != null) {
+          await until(
+            'no rejected Nostr deposit',
+            () async => relay.refused > 0,
+          );
+        }
         expect(await chat.store.loadMessages(phone.hex), isEmpty);
         await stop();
         contacts.close();
         await chat.close();
         await mac.stop();
 
-        final fresh = await stand.start(1);
+        final fresh = await stand.start(1, identityFixture: identity);
         expect(fresh.invite.nodeId, mac.invite.nodeId);
         final resumed = await stand.chatWithId(
           fresh.client,
@@ -377,8 +418,16 @@ void main() {
         expect(await routes.ready, isTrue);
         expect(routes.hasCheckpoint(phone), isTrue);
         expect((await fresh.client.peers()).where((p) => p.isActive), isEmpty);
-        expect(relay.accepted, isEmpty);
-        relay.online = true;
+        if (relay != null) {
+          expect(relay.accepted, isEmpty);
+          relay.online = true;
+        } else {
+          expect(
+            await shell('ip -4 route get 1.1.1.1'),
+            contains(' dev rmnet'),
+          );
+          expect(await shell('settings get global wifi_on'), '0');
+        }
         await start({...setup, 'message': id});
         debugPrint(
           'Both nodes restarted without peers. Waiting for Nostr delivery.',
@@ -420,6 +469,7 @@ void main() {
             fresh.client,
             resumed.store,
             resumed.service,
+            identityFixture: identity,
           );
           final gid = await owner.createGroup('Phone Nostr');
           expect(
@@ -457,7 +507,7 @@ void main() {
             'Nostr group histories match on Android and Mac, both queues empty.',
           );
         }
-        relay.checkTraffic();
+        relay?.checkTraffic();
         routes.close();
         await shell('run-as $package touch files/finish');
         final last = await status('passed');

@@ -41,9 +41,11 @@ class IsolatedChatStand {
     HiddenVolumeStorage store,
     MessagingService messaging, {
     bool discovery = false,
+    String? identityFixture,
   }) async {
     final identity = await File(
-      'test/native/fixtures/ratchet_state_identity_$index.toml',
+      identityFixture ??
+          'test/native/fixtures/ratchet_state_identity_$index.toml',
     ).readAsString();
     final service = standGroupService(
       lib,
