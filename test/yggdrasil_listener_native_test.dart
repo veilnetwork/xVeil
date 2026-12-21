@@ -4,6 +4,7 @@ import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/embedded_node.dart'
@@ -71,6 +72,11 @@ Future<YggdrasilBinding> _binding(
 
 typedef _Receive = Void Function(Pointer<Void>, Pointer<Uint8>, Size);
 
+final _codecProbe = switch (Platform.environment['XV_RTP_PROBE']) {
+  final String path => DynamicLibrary.open(path),
+  null => null,
+};
+
 // Exercise the native encrypted channel without opening a camera or mic.
 // The packet pointer expires on the native thread. Only use the copied length.
 class _DirectMedia extends CallMediaController {
@@ -78,6 +84,7 @@ class _DirectMedia extends CallMediaController {
   final VeilFlutterTransport client;
   final DynamicLibrary lib;
   final received = <int>[];
+  final decoded = <int>[];
   NativeCallable<_Receive>? _receiver;
   int? channel;
 
@@ -129,12 +136,23 @@ class _DirectMedia extends CallMediaController {
           int Function(int, Pointer<NativeFunction<_Receive>>, Pointer<Void>)
         >('veil_media_set_recv_callback');
     final receiver = _receiver = NativeCallable<_Receive>.listener((
-      Pointer<Void> _,
+      Pointer<Void> report,
       Pointer<Uint8> _,
       int length,
     ) {
-      received.add(length);
+      if (report != nullptr) {
+        decoded.add(report.address);
+      } else {
+        received.add(length);
+      }
     });
+    final probe = _codecProbe;
+    if (probe != null) {
+      final callback = probe.lookup<NativeFunction<_Receive>>(
+        'fixture_receive',
+      );
+      return register(id, callback, receiver.nativeFunction.cast()) == 0;
+    }
     return register(id, receiver.nativeFunction, nullptr) == 0;
   }
 
@@ -159,6 +177,45 @@ class _DirectMedia extends CallMediaController {
     header.setUint16(2, ++_sequence);
     header.setUint32(4, _sequence * (video ? 3000 : 960));
     expect(client.sendMediaDatagram(channel!, packet), 0);
+  }
+
+  int _audioSequence = 0;
+  int _videoSequence = 0;
+
+  bool decodedFrom(int side, bool video) =>
+      decoded.where((v) => v == 1 + side).length >= 10 &&
+      (!video || decoded.where((v) => v == 4 + side).length >= 5);
+
+  Future<void> sendBurst(int side, bool video) async {
+    for (var i = 0; i < 10; i++) {
+      sendEncoded(side, video: false);
+      if (video && i.isEven) sendEncoded(side, video: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  void sendEncoded(int side, {required bool video}) {
+    final encode = _codecProbe!
+        .lookupFunction<
+          Int32 Function(Pointer<Uint8>, Int32, Int32),
+          int Function(Pointer<Uint8>, int, int)
+        >('fixture_payload');
+    final raw = calloc<Uint8>(1013);
+    try {
+      final size = encode(raw + 12, video ? 1 : 0, side);
+      expect(size, inInclusiveRange(1, 1001));
+      final packet = raw.asTypedList(12 + size);
+      final header = ByteData.sublistView(packet);
+      header.setUint8(0, 0x80);
+      header.setUint8(1, video ? 0xe0 : 111);
+      final seq = video ? ++_videoSequence : ++_audioSequence;
+      header.setUint16(2, seq);
+      header.setUint32(4, seq * (video ? 3600 : 960));
+      header.setUint32(8, 0x58000000 + 2 * side + (video ? 1 : 0));
+      expect(client.sendMediaDatagram(channel!, packet), 0);
+    } finally {
+      calloc.free(raw);
+    }
   }
 
   @override
@@ -283,6 +340,29 @@ GroupCallService _roomCalls(
   return service;
 }
 
+// The native probe returns 1–3 for the Opus tones and 4–6 for
+// the VP8 patterns. A local echo cannot satisfy the opposite side.
+Future<void> _verifyEncodedPair(
+  List<_DirectMedia> pair,
+  bool video,
+  Future<void> Function(String, Future<bool> Function()) waitFor,
+) async {
+  if (_codecProbe == null) return;
+  expect(pair, hasLength(2));
+  for (final m in pair) {
+    m.decoded.clear();
+  }
+  await Future.wait([
+    for (final (side, m) in pair.indexed) m.sendBurst(side, video),
+  ]);
+  await waitFor(
+    video ? 'decoded Opus and VP8' : 'decoded Opus',
+    () async => pair.indexed.every(
+      (entry) => entry.$2.decodedFrom(1 - entry.$1, video),
+    ),
+  );
+}
+
 Future<void> _exerciseDirectCalls(
   _DirectMedia ma,
   _DirectMedia mb,
@@ -354,6 +434,7 @@ Future<void> _exerciseDirectCalls(
         (m) => m.received.contains(92) && (!video || m.received.contains(940)),
       ),
     );
+    await _verifyEncodedPair([ma, mb], video, waitFor);
     await from.hangup();
     await waitFor(
       'remote $kind hangup',
@@ -437,6 +518,11 @@ Future<void> _exerciseRoom(
 
   await packets('room authenticated audio', 92);
   if (video) await packets('room authenticated video', 940, sendVideo: true);
+  await _verifyEncodedPair(
+    [for (final e in engines) e.peers.values.single],
+    video,
+    waitFor,
+  );
   // Keep the signaling session up but withdraw direct media on both ends.
   // This fixture accepts only direct handles and has no onion relay.
   allowed = false;
@@ -455,6 +541,11 @@ Future<void> _exerciseRoom(
   if (video) {
     await packets('room authenticated video restored', 948, sendVideo: true);
   }
+  await _verifyEncodedPair(
+    [for (final e in engines) e.peers.values.single],
+    video,
+    waitFor,
+  );
   expect(x.current?.callId, roomId);
   expect(y.current?.callId, roomId);
   await y.leave();
@@ -2769,6 +2860,26 @@ void main() {
                   ) ==
                   true,
             ),
+          );
+        }
+        if (_codecProbe != null) {
+          for (final m in engine.peers.values) {
+            m.decoded.clear();
+          }
+          await barrier('$stage-codecs');
+          await Future.wait([
+            for (final m in engine.peers.values) m.sendBurst(index, video),
+          ]);
+          await waitFor(
+            '$stage decoded media',
+            () async => expected.every(
+              (peer) =>
+                  engine.peers[peer]?.decodedFrom(ids.indexOf(peer), video) ==
+                  true,
+            ),
+          );
+          stdout.writeln(
+            'Triangle $index $stage decoded ${expected.length} peers',
           );
         }
         await barrier('$stage-done');

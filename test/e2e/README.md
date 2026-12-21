@@ -341,6 +341,32 @@ the 2026-12-21 run the incoming video call rang in 814 ms and the two-person
 room in 826 ms. Both used synthetic RTP. The P2P case checked the group
 attachment after Nostr shutdown, reverse download, video and voice.
 
+For interoperability on macOS, use the existing Docker image
+`xveil-ygg-stand:local` and the following commands.
+
+```sh
+python3 -B tool/yggdrasil_ng_stand.py --mixed
+bash tool/nostr_stand.sh --ng --p2p --mixed --codecs -r expanded
+bash tool/nostr_stand.sh --ng --room --mixed --codecs -r expanded
+python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
+```
+
+With `--mixed`, system Yggdrasil 0.5.15 in an isolated container dials
+Yggdrasil-ng 0.3.2 over the mesh. The peering link uses a separate local
+socket. The runner checks the Go node's public key and ygg0 byte counters.
+Test cloud sync after restart, then Nostr negotiation, attachments in both
+directions, a video call, a return voice call and a two-person room. The
+last command uses three system nodes and three separate Flutter processes.
+
+On macOS `--codecs` requires clang and pkg-config packages `opus` and `vpx`.
+For each active direction the test sends ten 20 ms Opus frames and, for
+video, five independent 64×48 VP8 keyframes. The receiving callback decodes
+the authenticated RTP payload and checks the sender's tone and luma pattern
+before returning. Repeat after restoring permission. In the triangle verify
+six directions, four while A–B is disabled, then six again. This tests short
+encoded bursts on one Mac. Device capture, playback, sustained quality and
+the app's WebRTC pipeline require separate testing.
+
 Run `bash tool/nostr_stand.sh --cloud -r expanded` for the additional
 metadata case, or use `--ng --cloud` for the embedded pair. Both variants
 use a disposable Docker Nostr relay. While connected, enable group
@@ -805,6 +831,35 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 на двоих за 826 мс. Пакеты RTP тестовые. В сценарии P2P после отключения
 Nostr проверены загрузка группового вложения, передача файла в обратную
 сторону, видео и голос.
+
+Для проверки совместимости на macOS нужен образ Docker
+`xveil-ygg-stand:local`. Команды для запуска приведены ниже.
+
+```sh
+python3 -B tool/yggdrasil_ng_stand.py --mixed
+bash tool/nostr_stand.sh --ng --p2p --mixed --codecs -r expanded
+bash tool/nostr_stand.sh --ng --room --mixed --codecs -r expanded
+python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
+```
+
+С параметром `--mixed` системный Yggdrasil 0.5.15 в изолированном
+контейнере подключается к Yggdrasil-ng 0.3.2 через сеть Yggdrasil.
+Узлы устанавливают соседство через отдельный локальный сокет. Стенд
+проверяет открытый ключ системного узла и счётчики ygg0. Проверяются
+синхронизация облака после перезапуска, согласование через Nostr,
+вложения в обе стороны, видеовызов, обратный голосовой вызов и комната
+на двоих. Последняя команда запускает три системных узла и три отдельных
+процесса Flutter.
+
+Для `--codecs` на macOS нужны clang и доступные через pkg-config библиотеки
+`opus` и `vpx`. В каждом активном направлении передаются десять кадров Opus
+по 20 мс и для видео пять независимых ключевых кадров VP8 размером 64×48.
+При получении проверяются частота звука и рисунок яркости отправителя
+после декодирования полезной нагрузки RTP. После возврата разрешения
+проверка повторяется. Для трёх участников проверяются шесть направлений,
+четыре при отключении связи A–B и снова шесть. Стенд проверяет короткие
+серии на одном Mac. Захват и воспроизведение на устройствах, качество
+длительной связи и обработку в WebRTC приложения нужно проверять отдельно.
 
 Дополнительная проверка метаданных запускается командой
 `bash tool/nostr_stand.sh --cloud -r expanded` или с `--ng --cloud` для

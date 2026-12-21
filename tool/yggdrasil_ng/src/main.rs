@@ -1,5 +1,5 @@
-//! Test bridge for two isolated xVeil clients. No TUN, admin API, multicast,
-//! public peers or system routes. Each side owns an independent TCP stack.
+//! Local xVeil fixture. Either two userspace stacks or one userspace
+//! listener peered with an isolated system Yggdrasil node.
 use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
 use smoltcp::{
@@ -10,6 +10,7 @@ use smoltcp::{
     wire::{HardwareAddress, IpAddress, IpCidr},
 };
 use std::{io, net::Ipv6Addr, sync::Arc, time::Duration};
+use tokio::io::AsyncReadExt;
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::mpsc,
@@ -115,11 +116,13 @@ impl Node {
 
     async fn pump(
         &mut self,
-        stream: TcpStream,
+        mut stream: Option<TcpStream>,
         peer: Option<Ipv6Addr>,
         port: u16,
     ) -> io::Result<()> {
-        stream.set_nodelay(true)?;
+        if let Some(local) = &stream {
+            local.set_nodelay(true)?;
+        }
         let buffer = || tcp::SocketBuffer::new(vec![0; 256 * 1024]);
         let mut tcp = tcp::Socket::new(buffer(), buffer());
         if let Some(remote) = peer {
@@ -141,7 +144,26 @@ impl Node {
             if !tcp.is_open() {
                 return Ok(());
             }
+            // A system peer dials the advertised port over the mesh. Only
+            // open the host-side connection after that handshake completes.
+            if stream.is_none() && tcp.may_send() {
+                match TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await {
+                    Ok(local) => {
+                        local.set_nodelay(true)?;
+                        stream = Some(local);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                        tcp.abort();
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            if tcp.state() == tcp::State::CloseWait && !tcp.may_recv() {
+                tcp.abort();
+            }
             if tcp.can_send() {
+                let stream = stream.as_ref().unwrap();
                 let result = tcp
                     .send(|dst| {
                         let r = stream.try_read(dst);
@@ -149,12 +171,16 @@ impl Node {
                     })
                     .unwrap();
                 match result {
-                    Ok(0) => return Ok(()),
+                    Ok(0) => {
+                        tcp.abort();
+                        continue;
+                    }
                     Err(e) if e.kind() != io::ErrorKind::WouldBlock => return Err(e),
                     _ => {}
                 }
             }
             if tcp.can_recv() {
+                let stream = stream.as_ref().unwrap();
                 let result = tcp
                     .recv(|src| {
                         let r = stream.try_write(src);
@@ -176,6 +202,9 @@ impl Node {
 async fn main() {
     let host = Ipv6Addr::LOCALHOST;
     let destination: u16 = std::env::args().nth(1).unwrap().parse().unwrap();
+    if let Some(public) = std::env::args().nth(2) {
+        return system_peer(destination, &public).await;
+    }
     let left = SigningKey::generate(&mut OsRng);
     let right = SigningKey::generate(&mut OsRng);
     let left_public = left.verifying_key().to_bytes();
@@ -209,7 +238,7 @@ async fn main() {
     let mut port = 12000u16;
     let mut stop = tokio::io::stdin();
     let mut byte = [0];
-    use tokio::io::AsyncReadExt;
+
     loop {
         let (client, _) = tokio::select! {
             _ = stop.read(&mut byte) => break,
@@ -224,20 +253,53 @@ async fn main() {
         let remote = addr(&b);
         let result = tokio::select! {
             _ = stop.read(&mut byte) => break,
-            result = a.pump(client, Some(remote), port) => result,
-            result = b.pump(server, None, port) => result,
+            result = a.pump(Some(client), Some(remote), port) => result,
+            result = b.pump(Some(server), None, port) => result,
         };
-        if let Err(e) = result {
-            // The test can deliberately destroy the local connection.
-            assert!(
-                matches!(
-                    e.kind(),
-                    io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
-                ),
-                "Bridge failed: {e}"
-            );
-        }
+        check_connection(result);
     }
     println!("SENT {} {}", a.sent, b.sent);
     tokio::join!(a.close(), b.close());
+}
+
+async fn system_peer(port: u16, public: &str) {
+    assert_eq!(public.len(), 64);
+    let key = std::array::from_fn(|i| u8::from_str_radix(&public[i * 2..i * 2 + 2], 16).unwrap());
+    let mut node = Node::new(SigningKey::generate(&mut OsRng), key).await;
+    let link = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = link.local_addr().unwrap();
+    drop(link);
+    node.core.listen(&format!("tcp://{addr}")).await.unwrap();
+    println!("LINK {}", addr.port());
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while !node.core.get_peer_keys().await.contains(&key) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("system peer did not connect");
+    println!("READY {}", Ipv6Addr::from(node.core.address().0));
+    let mut stop = tokio::io::stdin();
+    let mut byte = [0];
+    loop {
+        tokio::select! {
+            _ = stop.read(&mut byte) => break,
+            result = node.pump(None, None, port) => check_connection(result),
+        }
+    }
+    println!("SENT {}", node.sent);
+    node.close().await;
+}
+
+fn check_connection(result: io::Result<()>) {
+    if let Err(e) = result {
+        // The test can deliberately destroy the local connection.
+        assert!(
+            matches!(
+                e.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+            ),
+            "Bridge failed: {e}"
+        );
+    }
 }

@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import socketserver
 import subprocess
@@ -44,6 +45,20 @@ def counters(container):
     return tuple(map(int, raw.split()))
 
 
+def codec_probe(args, directory):
+    if "--codecs" not in args:
+        return
+    args.remove("--codecs")
+    probe = Path(directory) / "yggdrasil_codec_probe.dylib"
+    flags = subprocess.check_output(
+        ["pkg-config", "--cflags", "--libs", "opus", "vpx"], text=True
+    )
+    subprocess.run(["clang", "-dynamiclib", "-Wall", "-Wextra", "-Werror",
+                    "test/native/yggdrasil_codec_probe.c", "-o", probe,
+                    *shlex.split(flags)], check=True)
+    os.environ["XV_RTP_PROBE"] = str(probe)
+
+
 def run():
     args = sys.argv[1:]
     scenarios = {
@@ -77,6 +92,8 @@ def run():
     image = "xveil-ygg-stand:local"
     name = "xv-ygg-" + uuid.uuid4().hex[:12]
     with contextlib.ExitStack() as stack:
+        if "--codecs" in args:
+            codec_probe(args, stack.enter_context(tempfile.TemporaryDirectory(dir="/private/tmp/")))
         docker("network", "create", "--internal", name)
         stack.callback(docker, "network", "rm", name)
 
