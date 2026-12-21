@@ -2261,7 +2261,7 @@ void main() {
         code: NostrChatCode.create(alice, bob),
         urls: relay.localUrl.toString(),
         alongsideRelays: false,
-        groups: false,
+        groups: true,
         endpoints: true,
       );
       final initialA = NostrChats(
@@ -2297,9 +2297,21 @@ void main() {
       await b.stop();
       a = await stand.start(0);
       b = await stand.start(1, listenPort: int.parse(env['XV_YGG_PORT']!));
-      left = await stand.chat(a.client, paths.$1, b.invite, reopen: true);
-      right = await stand.chat(b.client, paths.$2, a.invite, reopen: true);
       var permitAlice = false, permitBob = false;
+      left = await stand.chatWithId(
+        a.client,
+        paths.$1,
+        bob,
+        reopen: true,
+        p2pStreamAllowed: (peer) async => permitAlice && peer == bob,
+      );
+      right = await stand.chatWithId(
+        b.client,
+        paths.$2,
+        alice,
+        reopen: true,
+        p2pStreamAllowed: (peer) async => permitBob && peer == alice,
+      );
       var revokeOnCheck = 0;
       final ca = NostrChats(
         alice,
@@ -2371,6 +2383,14 @@ void main() {
         joinEndpoint: (_) async => throw StateError('no reverse adapter'),
       )..start();
       addTearDown(sender.dispose);
+      receiver.onDirectSessionUp = left.service.onDirectSessionUp;
+      sender.onDirectSessionUp = right.service.onDirectSessionUp;
+      left.service.routeFor = receiver.routeFor;
+      right.service.routeFor = sender.routeFor;
+      left.service.prepareDirectRoute = (peer) =>
+          unawaited(receiver.warmForMessaging(peer));
+      right.service.prepareDirectRoute = (peer) =>
+          unawaited(sender.warmForMessaging(peer));
       final route = right.service.nostrRouteFor!(alice)!;
       final inbound = left.service.nostrRouteFor!(bob)!;
       final offer = b.listener.invitationFor(b.invite, b.invite)!;
@@ -2403,11 +2423,111 @@ void main() {
       await poll();
       expect(receiver.knownEndpoints(bob), isEmpty);
       expect(await direct(), isFalse);
+      // While Alice still declines endpoint exchange, Nostr can carry a
+      // group post and a holder hint. Start exactly one user download.
+      final owner = await stand.groups(
+        0,
+        alice,
+        a.client,
+        left.store,
+        left.service,
+      );
+      final member = await stand.groups(
+        1,
+        bob,
+        b.client,
+        right.store,
+        right.service,
+      );
+      final gid = await owner.createGroup('Nostr to Yggdrasil');
+      Future<void> groupWait(String stage, Future<bool> Function() ready) =>
+          waitFor(stage, () async {
+            await route.drain(
+              (msg) =>
+                  right.service.deliverInbound(msg, waitForReceipts: false),
+            );
+            await poll();
+            return ready();
+          });
+      expect(
+        await owner.addControlOp(
+          gid,
+          ControlOp.addMember,
+          target: bob,
+          role: GroupRole.member,
+        ),
+        isTrue,
+      );
+      await groupWait(
+        'Nostr membership',
+        () async => await member.load(gid) != null,
+      );
+      const groupName = 'nostr-ygg.bin';
+      final groupData = Uint8List.fromList(
+        List.generate(1024 * 1024 + 17, (i) => (i ^ (i >> 8)) & 255),
+      );
+      final groupCid = await left.service.registerGroupContent(
+        groupData,
+        name: groupName,
+      );
+      expect(
+        await owner.postMessage(
+          gid,
+          'shared file',
+          attachment: MediaObject(
+            kind: 'file',
+            cid: groupCid,
+            name: groupName,
+            dataB64: 'QQ==',
+            w: groupData.length,
+            h: 1,
+          ),
+        ),
+        isTrue,
+      );
+      await groupWait(
+        'Nostr attachment reference',
+        () async => (await member.messagesOf(
+          gid,
+        )).any((m) => m.attachment?.contentId == groupCid),
+      );
+      var offered = false;
+      right.service.onGroupContentOffer = (peer, id) {
+        if (peer == alice && id == groupCid) offered = true;
+        member.noteContentOffer(peer, id);
+      };
+      final download = member.fetchGroupContent(gid, groupCid, alice);
+      await groupWait(
+        'Nostr holder reply and receipt before consent',
+        () async => offered &&
+            !(await right.store.pendingOutboxFrames()).any(
+              (row) => row.frameId.startsWith('gcr:'),
+            ),
+      );
+      expect(await direct(), isFalse);
+      expect(receiver.knownEndpoints(bob), isEmpty);
+      expect(await right.store.hasFile(groupCid), isFalse);
       permitAlice = true;
       // A regular mailbox tick must recover the offer after local consent.
       await waitFor('Yggdrasil through Nostr', direct);
       expect(receiver.knownEndpoints(bob), contains(offer.toUri()));
       relay.online = false;
+      expect(await download, isTrue);
+      await waitFor(
+        'group bytes after Nostr shutdown',
+        () => right.store.hasFile(groupCid),
+      );
+      expect(await right.store.loadFile(groupCid), groupData);
+      expect(
+        (await member.messagesOf(gid)).single.attachment?.contentId,
+        groupCid,
+      );
+      expect(
+        (await right.store.loadMessages(alice.hex)).where((m) => m.isFile),
+        isEmpty,
+      );
+      await stand.closeGroups(left.service, owner);
+      await stand.closeGroups(right.service, member);
       final data = Uint8List.fromList(List.generate(65536, (i) => i % 251));
       await left.service.sendFile(bob, data, 'p2p.bin');
       await waitFor('direct attachment without Nostr', () async {

@@ -39,6 +39,10 @@ bumps may change behaviour a user notices.
 
 ### Fixed
 
+- Retry a pending attachment manifest over a newly available direct session
+  when permitted. Leave connected streams alone.
+- Queue up to twelve additional group snapshot chunks behind four active
+  Nostr writes so a fifth chunk can follow without waiting for outbox retry.
 - Resume an interrupted group attachment from another authorized holder
   without downloading the verified prefix again.
 - Use a single audio and video call menu on Android, iOS and macOS.

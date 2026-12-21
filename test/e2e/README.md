@@ -594,6 +594,13 @@ Run `bash tool/nostr_stand.sh --p2p -r expanded` with the Yggdrasil image
 and native libraries above. Two contacts restart with saved certificates
 and no Veil relay. The test controls the permission callbacks, rejects
 stale and future offers and revokes permission just before publication.
+Enable groups on both contacts. While one side denies endpoint exchange,
+deliver membership, a group post, a signed attachment request and a holder
+reply through Nostr. Verify the side denying consent has no address for
+the peer and the requester has no file. Allow the same download to finish over
+Yggdrasil. Compare all 1 MiB + 17 bytes and check for a single group post
+and no direct-chat file. The stand starts the download once.
+
 After a regular Nostr poll establishes a direct session, the test disables
 Nostr and checks a 64 KiB file and a 2 MiB + 17 byte reply byte for byte.
 With Nostr still offline, the first contact places a video call and the
@@ -902,6 +909,14 @@ QR-кода между физическими устройствами.
 публикацией. После штатного опроса Nostr и установки прямого соединения
 стенд отключает Nostr и побайтно сверяет файл размером 64 КиБ и ответ
 размером 2 МиБ + 17 байт.
+
+При включённых группах и запрете обмена адресами у одного из участников
+стенд передаёт через Nostr состав группы, сообщение, подписанный запрос
+вложения и ответ о наличии копии. До согласия P2P проверяем отсутствие
+прямой связи, адреса у запретившей стороны и файла у получателя.
+После разрешения та же загрузка завершается через Yggdrasil. Стенд
+сверяет 1 МиБ + 17 байт, единственную запись в группе и отсутствие
+файла в личной переписке.
 
 При отключённом Nostr первый контакт начинает видеозвонок, второй
 перезванивает голосом. Оба клиента используют CallService и

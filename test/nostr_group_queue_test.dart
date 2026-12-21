@@ -1,0 +1,76 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/transport/nostr_mail.dart';
+import 'package:xveil/data/transport/veil_mailbox.dart';
+import 'package:xveil/data/transport/wire_envelope.dart';
+
+class _UnusedCrypto extends Fake implements VeilMailboxCrypto {}
+
+class _UnusedRelay extends Fake implements NostrMailRelay {}
+
+void main() {
+  final peer = NodeId.fromHex('ab' * 32);
+  final tid = 'grp:${'cd' * 32}:${'ef' * 32}:${peer.hex}';
+  Uint8List chunk(int i) => const WireEnvelope.groupEntryChunk(
+    '{}',
+  ).withFrameId('grpc:$tid:$i').encode();
+
+  late NostrChatRoute route;
+  late List<Completer<bool>> gates;
+  setUp(() {
+    gates = [];
+    route = NostrChatRoute(
+      me: NodeId.fromHex('12' * 32),
+      peer: peer,
+      crypto: _UnusedCrypto(),
+      groups: true,
+      allowed: () {
+        final gate = Completer<bool>();
+        gates.add(gate);
+        return gate.future;
+      },
+      accepted: () async => true,
+      outgoing: Uint8List(32),
+      incoming: Uint8List(32)..first = 1,
+      relays: [_UnusedRelay()],
+    );
+    addTearDown(route.close);
+  });
+
+  test('tail chunks wait for capacity and recheck consent in order', () async {
+    final writes = List.generate(16, (i) => route.deposit(chunk(i)));
+    expect(gates, hasLength(4));
+    expect(await route.deposit(chunk(16)), 0);
+    gates.first.complete(false);
+    expect(await writes.first, 0);
+    await Future<void>.delayed(Duration.zero);
+    expect(gates, hasLength(5));
+    // Both an active duplicate and a queued duplicate must return immediately.
+    expect(await route.deposit(chunk(4)), 0);
+    expect(await route.deposit(chunk(5)), 0);
+    for (var i = 1; i < writes.length; i++) {
+      gates[i].complete(false);
+      expect(await writes[i], 0);
+      await Future<void>.delayed(Duration.zero);
+      expect(gates.length, lessThanOrEqualTo(i + 5));
+    }
+    expect(gates, hasLength(16));
+  });
+
+  test(
+    'closing discards queued chunks before in-flight checks finish',
+    () async {
+      final writes = List.generate(6, (i) => route.deposit(chunk(i)));
+      route.close();
+      expect(await Future.wait(writes.skip(4)), [0, 0]);
+      for (final gate in gates) {
+        gate.complete(true);
+      }
+      expect(await Future.wait(writes.take(4)), [0, 0, 0, 0]);
+      expect(gates, hasLength(4));
+    },
+  );
+}

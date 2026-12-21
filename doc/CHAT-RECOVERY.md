@@ -82,6 +82,10 @@ A member with a stored copy can reply with the file ID, name and size.
 Nostr carries this exchange in encrypted form. The file itself needs a
 separate connection. If you restart xVeil, request the file again.
 
+If both contacts allow direct connections and address sharing over Nostr,
+xVeil can continue the pending download over Yggdrasil. You do not need to
+tap **Download** again while connecting. xVeil polls Nostr every 30 seconds.
+
 Nostr relays see your IP, timing, message size and conversation label.
 They can retain encrypted data or discard it before the recipient comes online.
 

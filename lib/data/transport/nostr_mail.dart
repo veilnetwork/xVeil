@@ -467,7 +467,13 @@ class NostrChatRoute {
   bool _closed = false;
   bool _reading = false;
   final _consumed = <String>{};
-  void close() => _closed = true;
+  void close() {
+    _closed = true;
+    for (final waiter in _waitingChunks.values) {
+      waiter.complete(false);
+    }
+    _waitingChunks.clear();
+  }
   Future<bool> _active() async => !_closed && await allowed() && !_closed;
 
   // Allow only the durable group frames belonging to this direction. A
@@ -627,12 +633,20 @@ class NostrChatRoute {
   }
 
   final _writing = <String>{};
+  // A membership snapshot can exceed four chunks. Let a bounded burst
+  // follow the active writers, otherwise the tail waits for outbox backoff.
+  final _waitingChunks = <String, Completer<bool>>{};
   final _elapsed = Stopwatch()..start();
   final _published = <String, Duration>{};
 
   Future<int> deposit(Uint8List wire) async {
-    if (_closed || _writing.length >= 4 || wire.length > 16384) return 0;
+    if (_closed || wire.length > 16384) return 0;
     var envelope = WireEnvelope.decode(wire);
+    if (_writing.length >= 4 &&
+        (envelope.kind != WireKind.groupEntryChunk ||
+            _waitingChunks.length >= 12)) {
+      return 0;
+    }
     final String? id;
     if (envelope.kind == WireKind.groupContentManifest) {
       if (!groups) return 0;
@@ -653,7 +667,14 @@ class NostrChatRoute {
     if (next != null && _elapsed.elapsed < next) {
       return 0;
     }
-    if (!_writing.add(key)) return 0;
+    if (_writing.contains(key) || _waitingChunks.containsKey(key)) return 0;
+    if (_writing.length < 4) {
+      _writing.add(key);
+    } else {
+      wire = Uint8List.fromList(wire);
+      final ready = _waitingChunks[key] = Completer<bool>();
+      if (!await ready.future) return 0;
+    }
     try {
       final accepted = await _publish(wire, envelope);
       if (accepted > 0 && id.length <= 340) {
@@ -670,6 +691,11 @@ class NostrChatRoute {
       return accepted;
     } finally {
       _writing.remove(key);
+      if (_waitingChunks.isNotEmpty) {
+        final next = _waitingChunks.keys.first;
+        _writing.add(next);
+        _waitingChunks.remove(next)!.complete(true);
+      }
     }
   }
 

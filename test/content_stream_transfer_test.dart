@@ -624,8 +624,9 @@ class _StreamLink
   Future<void> sendReply(int replyId, Uint8List payload) async {}
   @override
   Stream<int> sessionCount() => Stream.value(1);
+  List<PeerInfo> activePeers = const [];
   @override
-  Future<List<PeerInfo>> peers() async => const [];
+  Future<List<PeerInfo>> peers() async => activePeers;
   @override
   Future<void> dispose() async => _in.close();
 
@@ -2201,6 +2202,105 @@ void main() {
       hasLength(1),
     );
   });
+
+  for (final source in ['route', 'session', 'signed', 'denied']) {
+    test(
+      'pending reference follows a new session only with consent: $source',
+      () async {
+        final allowDirect = source != 'denied';
+        await mA.dispose();
+        await mB.dispose();
+        var permitted = false;
+        mA = MessagingService(
+          tA,
+          sA,
+          contentPacing: Duration.zero,
+          p2pStreamAllowed: (_) async => true,
+        )..start();
+        mB = MessagingService(
+          tB,
+          sB,
+          contentPacing: Duration.zero,
+          p2pStreamAllowed: (_) async => permitted,
+          streamRequestTimeout: const Duration(seconds: 10),
+        )..start();
+        final bytes = _rnd(100000, 419);
+        const name = 'pending-ref.bin';
+        tA.peer = null;
+        final cid = await advertiseFromA(bytes, name: name);
+        tA.peer = tB;
+        await mB.deliverInbound(
+          InboundMessage(
+            src: a,
+            payload: contentManifestEnvelope(
+              jsonEncode({
+                'ref': 1,
+                'id': cid,
+                'name': name,
+                'size': bytes.length,
+              }),
+            ).encode(),
+            provenance: SenderProvenance.sessionPeer,
+          ),
+        );
+        final opening = Completer<_ConnectionGateStream>();
+        tB.openStreamWrappers.add((stream) {
+          final gate = _ConnectionGateStream(
+            stream,
+            allowDirect ? null : const Duration(milliseconds: 600),
+          );
+          opening.complete(gate);
+          return gate;
+        });
+        final received = mB.contentReceived.firstWhere(
+          (e) => e.contentId == cid,
+        );
+        received.ignore();
+        final download = mB.downloadContent(a, cid);
+        final gate = await opening.future.timeout(const Duration(seconds: 3));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(gate.pending, isNotEmpty);
+        permitted = allowDirect;
+        void incoming(SenderProvenance provenance) {
+          tB._in.add(
+            InboundMessage(
+              src: a,
+              payload: const WireEnvelope.ack('pending-probe').encode(),
+              provenance: provenance,
+            ),
+          );
+        }
+
+        mB.onDirectSessionUp(b);
+        incoming(SenderProvenance.signed);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(gate.ended, isFalse);
+        if (source == 'signed') {
+          tB.activePeers = [
+            PeerInfo(
+              nodeId: a,
+              state: PeerState.active,
+              direction: PeerDirection.inbound,
+              transport: 'test',
+            ),
+          ];
+          incoming(SenderProvenance.signed);
+        } else if (source == 'session') {
+          incoming(SenderProvenance.sessionPeer);
+        } else {
+          mB.onDirectSessionUp(a);
+        }
+        expect(
+          await download.timeout(const Duration(seconds: 3)),
+          ContentDownloadResult.started,
+        );
+        await received.timeout(const Duration(seconds: 3));
+        expect(await sB.loadFile(cid), bytes);
+        expect(tB.p2pOpenedStreamCount, allowDirect ? 2 : 0);
+        expect(gate.ended, isTrue);
+      },
+    );
+  }
 
   for (final scenario in ['header', 'payload', 'range', 'compact offer']) {
     test(

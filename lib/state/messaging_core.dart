@@ -409,6 +409,33 @@ class MessagingService {
   late final _MessagingContentFetching _contentFetching =
       _MessagingContentFetching(this);
   final _MessagingContentStreamLifecycle _contentStreams;
+  final _pendingManifestRoutes = <NodeId, Set<Completer<void>>>{};
+  final _checkingManifestRoutes = <NodeId>{};
+
+  Future<void> _checkManifestRoute(NodeId peer) async {
+    if (!_checkingManifestRoutes.add(peer)) return;
+    final pending = _pendingManifestRoutes[peer];
+    try {
+      final peers = await _transport.peers().timeout(const Duration(seconds: 1));
+      if (!_disposed &&
+          identical(pending, _pendingManifestRoutes[peer]) &&
+          peers.any((p) => p.nodeId == peer && p.isActive)) {
+        _notifyManifestRoute(peer);
+      }
+    } catch (_) {
+      // A failed observation leaves the current handshake intact.
+    } finally {
+      _checkingManifestRoutes.remove(peer);
+    }
+  }
+
+  void _notifyManifestRoute(NodeId peer) {
+    final pending = _pendingManifestRoutes.remove(peer);
+    if (pending == null) return;
+    for (final waiter in pending) {
+      waiter.complete();
+    }
+  }
 
   /// Whether this identity routes over the onion rendezvous (sender-location
   /// hidden). Fixed per identity at boot from its roster `anonymous` flag — an
@@ -2220,6 +2247,7 @@ class MessagingService {
   /// sent moments ago are left alone by the nudge's own grace window so their
   /// ack can still land.
   void onDirectSessionUp(NodeId peer) {
+    _notifyManifestRoute(peer);
     _messageDelivery.nudge(peer.hex, force: true);
     _outbox.onDirectSessionUp(peer);
     _downloadResume.noteHolderReachable(

@@ -453,6 +453,18 @@ extension _MessagingInboundDispatch on MessagingService {
     // only accepted peers reach the durable handlers below.
     final fid = env.frameId;
     if (!_replication.acceptsFrameKind(env.kind, fid)) return;
+    // A peer may dial us first. Signed traffic can also have arrived
+    // through a relay, so check the session table before switching.
+    if (live &&
+        m.provenance.isAuthenticated &&
+        existing?.status == ContactStatus.accepted &&
+        _pendingManifestRoutes.containsKey(m.src)) {
+      if (m.provenance == SenderProvenance.sessionPeer) {
+        _notifyManifestRoute(m.src);
+      } else {
+        unawaited(_checkManifestRoute(m.src));
+      }
+    }
     // A live sync beacon can wake a paused download. Receipts, repeated
     // manifests and mailbox deliveries can predate the pause.
     if (live &&

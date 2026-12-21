@@ -835,6 +835,7 @@ extension _MessagingContentPull on MessagingService {
     Completer<void>? stop,
     bool legacy = false,
     bool anonymousOnly = false,
+    bool allowRouteRetry = true,
   }) async {
     final opened = await _openInitialPullStream(
       peer,
@@ -859,19 +860,68 @@ extension _MessagingContentPull on MessagingService {
     var gracefulClose = false;
     var retryLegacy = false;
     var retryAnonymously = false;
+    var retryDirect = false;
     try {
       // A ref gives us the EOF offset, so its probe only needs a manifest.
       // When the size is unknown, request one byte to avoid a whole-file serve.
       final req = ref == null
           ? _streamRequest(cid, peer: peer, length: 1, legacy: legacy)
           : _streamRequest(cid, peer: peer, offset: ref.size, legacy: legacy);
-      await _writeContentStreamRequest(
-        stream,
-        req,
-        cid,
-        canRequest: () =>
-            selectionFinished?.isCompleted != true && stop?.isCompleted != true,
-      );
+      // A reference can arrive over Nostr before the direct session.
+      // Only retire a pending handshake, never an established stream.
+      // The next open checks P2P consent again and may still fall back.
+      final watchRoute =
+          allowRouteRetry &&
+          ref != null &&
+          !opened.direct &&
+          !anonymousOnly &&
+          !_anonymous &&
+          _p2pStreamsEnabled &&
+          _transport is P2PStreamTransport;
+      final route = Completer<void>();
+      final finished = Completer<void>();
+      var permitted = false;
+      if (watchRoute) {
+        (_pendingManifestRoutes[peer] ??= {}).add(route);
+        unawaited(
+          route.future.then((_) async {
+            if (finished.isCompleted) return;
+            try {
+              permitted = await _directPullAllowed(
+                peer,
+                finished.future,
+                _streamRequestTimeout,
+              );
+            } catch (_) {
+              // Keep the existing path if the policy cannot be read.
+            }
+          }),
+        );
+      }
+      try {
+        await _writeContentStreamRequest(
+          stream,
+          req,
+          cid,
+          canRequest: () {
+            if (selectionFinished?.isCompleted == true ||
+                stop?.isCompleted == true) {
+              return false;
+            }
+            if (permitted && !opened.isConnected) {
+              retryDirect = true;
+              return false;
+            }
+            return true;
+          },
+        );
+      } finally {
+        finished.complete();
+        final pending = _pendingManifestRoutes[peer];
+        if (pending != null && pending.remove(route) && pending.isEmpty) {
+          _pendingManifestRoutes.remove(peer);
+        }
+      }
       // Bound a connected source's silence independently of route/handshake
       // setup. A timeout does not establish that the source refused service.
       final firstByteTimeout =
@@ -932,7 +982,9 @@ extension _MessagingContentPull on MessagingService {
     } catch (e) {
       retryLegacy = e is _LegacyContentStream && !legacy;
       retryAnonymously = opened.direct && e is TimeoutException;
-      if (!retryLegacy && selectionFinished?.isCompleted != true) {
+      if (!retryLegacy &&
+          !retryDirect &&
+          selectionFinished?.isCompleted != true) {
         devLog(
           () =>
               'xVeil[content]: manifest stream-probe failed '
@@ -949,7 +1001,7 @@ extension _MessagingContentPull on MessagingService {
         }
       } catch (_) {}
     }
-    if ((!retryLegacy && !retryAnonymously) ||
+    if ((!retryLegacy && !retryAnonymously && !retryDirect) ||
         stop?.isCompleted == true ||
         selectionFinished?.isCompleted == true) {
       return null;
@@ -962,6 +1014,7 @@ extension _MessagingContentPull on MessagingService {
       stop: stop,
       legacy: legacy || retryLegacy,
       anonymousOnly: anonymousOnly || retryAnonymously,
+      allowRouteRetry: allowRouteRetry && !retryDirect,
     );
   }
 
