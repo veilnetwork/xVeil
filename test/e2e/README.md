@@ -336,11 +336,30 @@ a private community. Verify no membership before explicit acceptance, two
 posts in a new text channel and entry to a separate public community via an
 out-of-band link. On 2026-12-21 the two isolated ygg0 peers completed the
 public join in 20.25 s from startup with Veil v0.12.14. This covers two
-online members. Offline group replay, a third member and the public
-directory require separate tests.
+online members. Offline group replay and the public directory require
+separate tests.
 To isolate these cases, append `--plain-name 'first contact'` to the Python
 command. The adapters substitute only the TCP destination. The stand uses
 the invitation builder and native join, without a camera or clipboard.
+
+Run `python3 tool/yggdrasil_stand.py --triangle -r expanded` for the
+three-way group call. Each Flutter process owns a separate node and
+profile because the native receive callback registry indexes senders
+per process. Three TCP adapters connect A–B, B–C and C–A through three
+isolated ygg0 interfaces. The runners exchange public invitations, group
+ID, control log length and synchronization markers in a temporary directory.
+The contacts are preaccepted. Signaling and media travel over the network.
+
+Check all six directions using a different RTP packet length per sender
+and phase. Withdraw direct media permission at both ends of A–B using the
+test policy callbacks. Confirm that A–B closes while the four channels
+involving C retain their handles and deliver fresh packets. Restore A–B
+in the same call, verify all six directions again, then leave in order
+C, B, A. On 2026-12-21 with Veil v0.12.14 and hidden-volume v2.8.0,
+A received both initial packets at 7.93 s, the packet from C during
+revocation at 12.84 s and both restored packets at 17.83 s. This test
+uses synthetic RTP on one Mac. Microphones, codecs, playback and physical
+device connectivity require separate checks.
 
 In the `offline restart=true` case, the recipient stops before the
 sender queues the greeting. Both nodes restart and reopen their original

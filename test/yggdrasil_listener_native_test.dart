@@ -118,8 +118,8 @@ class _DirectMedia extends CallMediaController {
     return register(id, receiver.nativeFunction, nullptr) == 0;
   }
 
-  void send({required bool video}) {
-    final packet = Uint8List(video ? 940 : 92);
+  void send({required bool video, int audioSize = 92}) {
+    final packet = Uint8List(video ? 940 : audioSize);
     packet.setAll(0, [
       0x80,
       video ? 0xe0 : 111,
@@ -207,6 +207,40 @@ class _RoomEngine extends Fake implements GroupAudioEngine {
   }) => false;
 }
 
+GroupCallService _roomCalls(
+  IsolatedChatStand stand,
+  GroupService groups,
+  VeilFlutterTransport client,
+  List<_RoomEngine> engines,
+  Future<bool> Function(NodeId) allowDirect,
+) {
+  final routes = VeilGroupMediaChannelTransport(
+    client,
+    allowDirect: allowDirect,
+  );
+  final engine = _RoomEngine(client, stand.lib, routes);
+  engines.add(engine);
+  final media = VeilGroupCallMediaController(
+    routes,
+    engineFactory: (_) => engine,
+    requestMicrophone: () async => true,
+    networkActivity: CallNetworkActivity(setActive: (_) async => false),
+    roomMediaSecret: (call) => groups.groupCallMediaSecret(
+      groupId: call.groupId,
+      channelId: call.channelId,
+      channelEpoch: call.channelEpoch,
+      membershipEpoch: call.membershipEpoch,
+      callId: call.callId,
+    ),
+  );
+  final service = GroupCallService(groups, media: media)..start();
+  addTearDown(() async {
+    await service.dispose();
+    engine.releaseCallbacks();
+  });
+  return service;
+}
+
 Future<void> _exerciseRoom(
   IsolatedChatStand stand,
   NodeId gid,
@@ -218,40 +252,20 @@ Future<void> _exerciseRoom(
 ) async {
   final engines = <_RoomEngine>[];
   var allowed = true;
-  GroupCallService calls(
-    GroupService groups,
-    VeilFlutterTransport client,
-    NodeId other,
-  ) {
-    final routes = VeilGroupMediaChannelTransport(
-      client,
-      allowDirect: (peer) async => allowed && peer == other,
-    );
-    final engine = _RoomEngine(client, stand.lib, routes);
-    engines.add(engine);
-    final media = VeilGroupCallMediaController(
-      routes,
-      engineFactory: (_) => engine,
-      requestMicrophone: () async => true,
-      networkActivity: CallNetworkActivity(setActive: (_) async => false),
-      roomMediaSecret: (call) => groups.groupCallMediaSecret(
-        groupId: call.groupId,
-        channelId: call.channelId,
-        channelEpoch: call.channelEpoch,
-        membershipEpoch: call.membershipEpoch,
-        callId: call.callId,
-      ),
-    );
-    final service = GroupCallService(groups, media: media)..start();
-    addTearDown(() async {
-      await service.dispose();
-      engine.releaseCallbacks();
-    });
-    return service;
-  }
-
-  final x = calls(owner, a, member.selfId);
-  final y = calls(member, b, owner.selfId);
+  final x = _roomCalls(
+    stand,
+    owner,
+    a,
+    engines,
+    (peer) async => allowed && peer == member.selfId,
+  );
+  final y = _roomCalls(
+    stand,
+    member,
+    b,
+    engines,
+    (peer) async => allowed && peer == owner.selfId,
+  );
   expect(await x.startCall(gid, const CallMedia(audio: true)), isTrue);
   await waitFor(
     'room ringing',
@@ -324,6 +338,203 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
+  test(
+    'three-way Yggdrasil room keeps unrelated pairs live without Veil relays',
+    () async {
+      final env = Platform.environment;
+      final role = env['XV_YGG_ROLE']!;
+      final dir = env['XV_YGG_TRIANGLE']!;
+      const keys = ['A', 'B', 'C'];
+      final index = keys.indexOf(role);
+      final clock = Stopwatch()..start();
+      Future<void> waitFor(String stage, Future<bool> Function() done) async {
+        final deadline = clock.elapsed + const Duration(seconds: 35);
+        while (clock.elapsed < deadline) {
+          if (await done()) {
+            stdout.writeln(
+              'Triangle $role $stage at ${clock.elapsedMilliseconds} ms',
+            );
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        fail('$role timed out at $stage');
+      }
+
+      // Only public invites, group ID, control log length and barriers pass
+      // through this private directory. All signaling and media use ygg0.
+      File marker(String stage, String who) => File('$dir/$stage-$who');
+      Future<void> publish(String stage, [String value = '']) async {
+        final temp = await marker('$stage.tmp', role).writeAsString(value);
+        await temp.rename(marker(stage, role).path);
+      }
+
+      Future<void> barrier(String stage, [String value = '']) async {
+        await publish(stage, value);
+        await waitFor(
+          stage,
+          () async => keys.every((key) => marker(stage, key).existsSync()),
+        );
+      }
+
+      final stand = IsolatedChatStand(
+        verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
+        [for (final key in keys) env['XV_YGG_$key']!],
+      );
+      final node = await stand.start(
+        index,
+        listenPort: int.parse(env['XV_YGG_PORT_$role']!),
+      );
+      expect(await node.client.peers(), isEmpty);
+      await barrier('invite', node.invite.toUri());
+      final invites = [
+        for (final key in keys)
+          BootstrapInvite.parse(await marker('invite', key).readAsString()),
+      ];
+      final ids = invites.map((inv) => inv.nodeId).toList();
+      expect(ids.toSet(), hasLength(3));
+      final peers = ids.toSet()..remove(ids[index]);
+      final chat = await stand.chatWithId(node.client, node.path, null);
+      for (final peer in peers) {
+        await chat.store.upsertContact(
+          Contact(nodeId: peer, status: ContactStatus.accepted),
+        );
+      }
+      final group = await stand.groups(
+        index,
+        ids[index],
+        node.client,
+        chat.store,
+        chat.service,
+      );
+      final next = (index + 1) % 3;
+      final invite = invites[next];
+      final port = env['XV_YGG_BRIDGE_${keys[next]}']!;
+      await node.client.joinP2PEndpoint(
+        BootstrapInvite(
+          publicKey: invite.publicKey,
+          nonce: invite.nonce,
+          algo: invite.algo,
+          transport: 'tcp://[::1]:$port',
+        ).toUri(),
+      );
+      await waitFor('both peers admitted', () async {
+        for (final peer in peers) {
+          if (!(await node.client.peerPnetStatus(peer.bytes)).admitted) {
+            return false;
+          }
+        }
+        return true;
+      });
+      final engines = <_RoomEngine>[];
+      var allowed = true;
+      final calls = _roomCalls(
+        stand,
+        group,
+        node.client,
+        engines,
+        (peer) async =>
+            peers.contains(peer) && (allowed || index == 2 || peer == ids.last),
+      );
+      final engine = engines.single;
+      await barrier('ready');
+      if (index == 0) {
+        final gid = await group.createGroup('Triangle');
+        for (final peer in ids.skip(1)) {
+          expect(
+            await group.addControlOp(
+              gid,
+              ControlOp.addMember,
+              target: peer,
+              role: GroupRole.member,
+            ),
+            isTrue,
+          );
+        }
+        await publish('group', gid.hex);
+        await publish('count', '${(await group.load(gid))!.control.length}');
+      }
+      await waitFor('group created', () async => marker('count', 'A').exists());
+      final gid = NodeId.fromHex(await marker('group', 'A').readAsString());
+      final count = int.parse(await marker('count', 'A').readAsString());
+      await waitFor(
+        'group received',
+        () async => (await group.load(gid))?.control.length == count,
+      );
+      await barrier('joined');
+      if (index == 0) {
+        expect(
+          await calls.startCall(gid, const CallMedia(audio: true)),
+          isTrue,
+        );
+      } else {
+        await waitFor(
+          'ringing',
+          () async => calls.current?.status == GroupCallStatus.ringing,
+        );
+        expect(await calls.join(), isTrue);
+      }
+      final roomId = calls.current!.callId;
+      final unaffected = <NodeId, _DirectMedia>{};
+      Future<void> audio(String stage, int size) async {
+        final expected = allowed || index == 2 ? peers : {ids.last};
+        await waitFor(
+          '$stage channels',
+          () async =>
+              engine.peers.length == expected.length &&
+              expected.containsAll(engine.peers.keys),
+        );
+        expect(calls.current?.callId, roomId);
+        for (final peer in expected) {
+          if (index == 2 || peer == ids.last) {
+            expect(
+              engine.peers[peer],
+              same(unaffected.putIfAbsent(peer, () => engine.peers[peer]!)),
+            );
+          }
+        }
+        await barrier('$stage-ready');
+        for (final media in engine.peers.values) {
+          media.send(video: false, audioSize: size + index);
+        }
+        await waitFor(
+          '$stage audio',
+          () async => expected.every(
+            (peer) =>
+                engine.peers[peer]?.received.contains(
+                  size + ids.indexOf(peer),
+                ) ==
+                true,
+          ),
+        );
+        await barrier('$stage-done');
+      }
+
+      await audio('full', 92);
+      allowed = false;
+      await audio('partial', 100);
+      allowed = true;
+      await audio('restored', 108);
+      if (index == 2) {
+        await calls.leave();
+      } else {
+        await waitFor(
+          'third member left',
+          () async => !engine.peers.containsKey(ids.last),
+        );
+        expect(engine.peers.keys, contains(ids[1 - index]));
+      }
+      await barrier('departure');
+      if (index == 1) await calls.leave();
+      if (index == 0) {
+        await waitFor('second member left', () async => engine.peers.isEmpty);
+        await calls.leave();
+      }
+      await barrier('finished');
+    },
+    skip: Platform.environment['XV_YGG_TRIANGLE'] == null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
   test(
     'Nostr negotiates a direct Yggdrasil session after both profiles restart',
     () async {

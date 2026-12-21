@@ -146,6 +146,11 @@ normally every five seconds. Without a direct link or Veil relays, a
 participant may be inaudible even when text chat works. Native group
 media is currently unavailable on Windows.
 
+If you can hear only one other person in a three-way call, check that
+you and the missing participant both allow direct connections to each
+other. The third participant does not forward audio between you. Once
+the connection is back, stay in the call and wait for the next check.
+
 ## If you cannot find a community
 
 In **Communities**, the magnifying glass searches your local list.

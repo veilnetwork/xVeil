@@ -1,13 +1,16 @@
-"""Run the native chat test over two isolated Yggdrasil nodes on Docker."""
+"""Run the native chat test over two or three isolated Yggdrasil nodes on Docker."""
 
+import concurrent.futures
 import contextlib
 import ipaddress
 import json
 import os
+from pathlib import Path
 import socket
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -43,7 +46,13 @@ def counters(container):
 
 def run():
     args = sys.argv[1:]
+    triangle = "--triangle" in args
+    if triangle:
+        args.remove("--triangle")
+        args.extend(["--plain-name", "three-way Yggdrasil room"])
     volunteer = "--volunteer" in args
+    if volunteer and triangle:
+        raise SystemExit("Choose a single scenario")
     if volunteer:
         args.remove("--volunteer")
     test = (
@@ -102,98 +111,143 @@ def run():
         docker("exec", a, "ping", "-6", "-I", "ygg0", "-c", "5", "-W", "2", remote)
         print("Isolated Yggdrasil peers reachable via ygg0", flush=True)
 
-        # The host runners bind only ::1. Each end has its own stdio link
-        # to docker exec. Only the two Yggdrasil interfaces connect the links.
-        with socket.socket(socket.AF_INET6) as reservation:
-            reservation.bind(("::1", 0))
-            port = reservation.getsockname()[1]
-        connected = threading.Event()
+        nodes = [(a, local), (b, remote)]
+        if triangle:
+            c, third = start("-c", [f"tcp://{ip}:9001"])
+            for destination in (remote, local):
+                for attempt in range(5):
+                    try:
+                        docker("exec", c, "ping", "-6", "-I", "ygg0", "-c", "2", "-W", "2", destination)
+                        break
+                    except subprocess.CalledProcessError:
+                        if attempt == 4:
+                            raise
+                        time.sleep(0.5)
+            nodes.append((c, third))
+        before = [counters(node) for node, _ in nodes]
         bridge_failed = threading.Event()
-        before = [counters(node) for node in (a, b)]
+        connections = []
 
-        class Bridge(socketserver.BaseRequestHandler):
-            def handle(self):
-                try:
-                    target = socket.create_connection(("::1", port), timeout=5)
-                except ConnectionRefusedError:
-                    # A retired volunteer or stopped direct recipient can
-                    # still get redials. Pass the refusal back to the caller.
-                    if not connected.is_set():
-                        raise
-                    print("Yggdrasil redial refused by stopped listener", flush=True)
-                    return
-                with target:
-                    target.settimeout(None)
+        # Host listeners bind only ::1. Each pair gets independent stdio
+        # links joined exclusively by its two Yggdrasil interfaces.
+        def bridge(source, destination, port):
+            a, local = source
+            b, remote = destination
+            connected = threading.Event()
+            connections.append(connected)
 
-                    def link(container, sock, *args):
-                        return subprocess.Popen(
-                            ["docker", "exec", "-i", container, "socat", *args],
-                            stdin=sock,
-                            stdout=sock,
-                        )
+            class Bridge(socketserver.BaseRequestHandler):
+                def handle(self):
+                    try:
+                        target = socket.create_connection(("::1", port), timeout=5)
+                    except ConnectionRefusedError:
+                        # A retired volunteer or stopped direct recipient can
+                        # still get redials. Pass the refusal back to the caller.
+                        if not connected.is_set():
+                            raise
+                        print("Yggdrasil redial refused by stopped listener", flush=True)
+                        return
+                    with target:
+                        target.settimeout(None)
 
-                    with link(
-                        b,
-                        target,
-                        f"TCP6-LISTEN:{port},bind=[{remote}],reuseaddr",
-                        "STDIO",
-                    ) as receiver:
-                        try:
-                            for _ in range(30):
-                                if docker(
-                                    "exec", b, "ss", "-Hln6t", "sport", "=", str(port)
-                                ):
-                                    break
-                                time.sleep(0.05)
-                            else:
-                                raise RuntimeError("Yggdrasil receiver did not bind")
-                            with link(
-                                a,
-                                self.request,
-                                "STDIO",
-                                f"TCP6:[{remote}]:{port},bind=[{local}]",
-                            ) as sender:
-                                connected.set()
-                                try:
-                                    sender.wait(timeout=180)
-                                finally:
-                                    if sender.poll() is None:
-                                        sender.terminate()
-                        finally:
-                            if receiver.poll() is None:
-                                receiver.terminate()
+                        def link(container, sock, *args):
+                            return subprocess.Popen(
+                                ["docker", "exec", "-i", container, "socat", *args],
+                                stdin=sock,
+                                stdout=sock,
+                            )
 
-        class Server(socketserver.ThreadingTCPServer):
-            address_family = socket.AF_INET6
-            daemon_threads = True
+                        with link(
+                            b,
+                            target,
+                            f"TCP6-LISTEN:{port},bind=[{remote}],reuseaddr",
+                            "STDIO",
+                        ) as receiver:
+                            try:
+                                for _ in range(30):
+                                    if docker(
+                                        "exec", b, "ss", "-Hln6t", "sport", "=", str(port)
+                                    ):
+                                        break
+                                    time.sleep(0.05)
+                                else:
+                                    raise RuntimeError("Yggdrasil receiver did not bind")
+                                with link(
+                                    a,
+                                    self.request,
+                                    "STDIO",
+                                    f"TCP6:[{remote}]:{port},bind=[{local}]",
+                                ) as sender:
+                                    connected.set()
+                                    try:
+                                        sender.wait(timeout=180)
+                                    finally:
+                                        if sender.poll() is None:
+                                            sender.terminate()
+                            finally:
+                                if receiver.poll() is None:
+                                    receiver.terminate()
 
-            def handle_error(self, request, client_address):
-                bridge_failed.set()
-                super().handle_error(request, client_address)
+            class Server(socketserver.ThreadingTCPServer):
+                address_family = socket.AF_INET6
+                daemon_threads = True
 
-        server = stack.enter_context(Server(("::1", 0), Bridge))
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        stack.callback(server.shutdown)
-        env = dict(
-            os.environ,
-            TMPDIR="/private/tmp/",
-            XV_YGG_A=local,
-            XV_YGG_B=remote,
-            XV_YGG_PORT=str(port),
-            XV_YGG_BRIDGE=str(server.server_address[1]),
-        )
-        subprocess.run(
-            [
-                "flutter",
-                "test",
-                "--no-pub",
-                *args,
-                test,
-            ],
-            env=env,
-            check=True,
-        )
-        for index, node in enumerate((a, b)):
+                def handle_error(self, request, client_address):
+                    bridge_failed.set()
+                    super().handle_error(request, client_address)
+
+            server = stack.enter_context(Server(("::1", 0), Bridge))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            stack.callback(server.shutdown)
+            return server.server_address[1]
+
+        env = dict(os.environ, TMPDIR="/private/tmp/")
+        for key in ("XV_YGG_C", "XV_YGG_TRIANGLE"):
+            env.pop(key, None)
+        for key, (_, addr) in zip("ABC", nodes):
+            env["XV_YGG_" + key] = addr
+        # Each runner listens for its predecessor. Reserve distinct host
+        # ports until all bridge servers are bound.
+        links = [(0, 1), (1, 2), (2, 0)] if triangle else [(0, 1)]
+        with contextlib.ExitStack() as reservations:
+            for src, dst in links:
+                sock = reservations.enter_context(socket.socket(socket.AF_INET6))
+                sock.bind(("::1", 0))
+                port = sock.getsockname()[1]
+                endpoint = bridge(nodes[src], nodes[dst], port)
+                suffix = "_" + "ABC"[dst] if triangle else ""
+                env["XV_YGG_PORT" + suffix] = str(port)
+                env["XV_YGG_BRIDGE" + suffix] = str(endpoint)
+        command = ["flutter", "test", "--no-pub", *args, test]
+        if triangle:
+            # Native receive callbacks are indexed by sender per process.
+            # Two recipients of the same sender need separate processes.
+            with tempfile.TemporaryDirectory(dir="/private/tmp/") as directory:
+                def participant(role):
+                    settings = dict(env, XV_YGG_TRIANGLE=directory, XV_YGG_ROLE=role)
+                    subprocess.run(command, env=settings, check=True)
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                    # Flutter assembles native assets in a shared build
+                    # directory. Start the next compiler only once the
+                    # preceding runner has loaded them and opened its node.
+                    jobs = []
+                    for role in "ABC":
+                        job = pool.submit(participant, role)
+                        jobs.append(job)
+                        deadline = time.monotonic() + 40
+                        while not (Path(directory) / f"invite-{role}").exists():
+                            if job.done():
+                                job.result()
+                                raise RuntimeError(f"No invite from runner {role}")
+                            if time.monotonic() > deadline:
+                                raise TimeoutError(f"Runner {role} did not start")
+                            time.sleep(0.1)
+                    for job in jobs:
+                        job.result()
+        else:
+            subprocess.run(command, env=env, check=True)
+        for index, (node, _) in enumerate(nodes):
             tx, rx = counters(node)
             tx -= before[index][0]
             rx -= before[index][1]
@@ -204,7 +258,7 @@ def run():
                 )
         if bridge_failed.is_set():
             raise RuntimeError("Yggdrasil bridge worker failed")
-        if not connected.is_set():
+        if not all(event.is_set() for event in connections):
             raise RuntimeError("Test did not use the Yggdrasil bridge")
 
 
