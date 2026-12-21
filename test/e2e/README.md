@@ -1178,6 +1178,36 @@ The test uses the real 30-second recovery interval and simulated power.
 In Yggdrasil mode only the first client's connection to the volunteer
 crosses ygg0. The links to the regular relay use loopback.
 
+To test a staggered return, use the same libraries and run either command.
+The second command requires the local Yggdrasil image built above.
+
+```sh
+XV_VOLUNTEER_SPLIT=1 flutter test --no-pub test/volunteer_relay_native_test.dart --plain-name 'live pinned relay'
+XV_VOLUNTEER_SPLIT=1 python3 tool/yggdrasil_stand.py --volunteer --plain-name 'live pinned relay' -r expanded
+```
+
+The clients register their regular relay at startup only. The harness
+keeps Bob's path to it closed when it returns. Once the volunteer has
+connected to the regular relay, the harness cuts Alice's path to the
+volunteer. Alice must have only the regular relay and Bob only the
+volunteer. Check these peer sets before and after sending a text and a
+reply with receipts across the link between relays. In the Docker variant
+Bob's connection to the volunteer crosses ygg0. Restore Bob's path and
+wait for automatic reconnection before the volunteer shuts down. Both
+reopened histories must contain the same seven unique IDs, matching
+bodies, directions and outgoing receipts. This covers a temporary split
+within the 30-second recovery window. A longer partition can outlast the
+volunteer, whose shutdown still depends on its own view of the network.
+
+Set `XV_VOLUNTEER_SPLIT=late` instead to keep Bob's path down until
+the volunteer has stopped and Bob has no active peers. Queue another
+text from Bob, then restore his path. The sender must receive the receipt
+for the original ID before explicit reconciliation. Check eight IDs in
+each reopened history. On 2026-12-21 with Veil `124a1cb5`, the short
+split took 49 s over loopback and 54 s with Yggdrasil. The longer split
+took 52 s and 58 s respectively. These are total test durations on one
+Mac. The harness controls the two TCP paths and supplies the invitations.
+
 The partition test starts two disconnected groups, each with a client and
 a volunteer. Each client queues a message. The test reopens both encrypted
 stores, connects the volunteers and waits for delivery and receipts in
@@ -1680,6 +1710,36 @@ CGNAT, поиск, расход батареи, ограничения под н
 имитируется, отсчёт 30 секунд идёт в реальном времени. В режиме Yggdrasil
 через ygg0 проходит связь первого клиента с добровольцем. Соединения
 со штатным реле идут через локальный интерфейс.
+
+Для проверки поэтапного возврата реле используйте одну из команд.
+Второй вариант требует локальный образ Yggdrasil из инструкции выше.
+
+```sh
+XV_VOLUNTEER_SPLIT=1 flutter test --no-pub test/volunteer_relay_native_test.dart --plain-name 'live pinned relay'
+XV_VOLUNTEER_SPLIT=1 python3 tool/yggdrasil_stand.py --volunteer --plain-name 'live pinned relay' -r expanded
+```
+
+Клиенты регистрируют штатное реле только при запуске. Когда оно возвращается,
+путь второго клиента к нему остаётся закрытым. После соединения реле друг
+с другом стенд разрывает связь первого клиента с добровольцем. У первого
+остаётся только штатное реле, у второго только доброволец. Состав подключений
+проверяется до и после обмена сообщением, ответом и подтверждениями через
+связь между реле. В Docker второй клиент подключён к добровольцу через ygg0.
+Затем стенд открывает путь к штатному реле и ждёт автоматического подключения
+второго клиента до остановки добровольца. В обеих историях после открытия
+проверяются семь уникальных ID, тексты, направления и подтверждения исходящих.
+В этом сценарии связь восстанавливается за 30 секунд. При более долгом
+разделении доброволец может остановиться раньше, поскольку учитывает
+доступность сети только со своей стороны.
+
+При `XV_VOLUNTEER_SPLIT=late` второй клиент теряет последнего активного
+пира после остановки добровольца. Он ставит в очередь ещё одно сообщение.
+Затем стенд восстанавливает путь. Подтверждение исходного ID должно прийти
+до явной сверки. В обеих историях проверяются восемь ID. 21.12.2026
+с Veil `124a1cb5` короткий сценарий занял 49 с на локальном TCP и 54 с
+через Yggdrasil, длинный — 52 и 58 с соответственно. Это длительность
+всего теста на одном Mac. Стенд управляет двумя TCP-соединениями
+и передаёт приглашения.
 
 Пятый тест запускает две изолированные группы. В каждой по клиенту
 и добровольцу. Каждый клиент ставит сообщение в очередь. Стенд заново

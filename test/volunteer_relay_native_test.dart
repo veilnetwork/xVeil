@@ -642,24 +642,44 @@ void main() {
         publicKey: base64.encode(original.invite.publicKey),
         nonce: base64.encode(original.invite.nonce),
       );
+      final late = env['XV_VOLUNTEER_SPLIT'] == 'late';
+      final split = late || env['XV_VOLUNTEER_SPLIT'] == '1';
+      final bobPath = split ? await _Gate.open(original.port) : null;
+      final secondPin = bobPath == null
+          ? pin
+          : BootstrapPeerCfg(
+              transport: 'tcp://[::1]:${bobPath.port}',
+              publicKey: pin.publicKey,
+              nonce: pin.nonce,
+            );
+      _Gate? alicePath;
       final stacks = [
-        for (final node in [a, b])
+        for (final (node, seed) in [(a, pin), (b, secondPin)])
           RealVeilStack.overParts(
             controller: StaticNodeController(
               const NodeStatus(phase: NodePhase.connected),
             ),
             transport: node.client,
             myInvite: node.invite,
-            registeredSeeds: [pin],
+            registeredSeeds: [seed],
             joinEndpoint: node.client.joinP2PEndpoint,
           ),
       ];
-      Future<void> restore() async {
-        for (final stack in stacks) {
-          expect(await stack.redialSeeds(), 1);
+      Future<void> restore({
+        bool initial = false,
+        bool aliceOnly = false,
+      }) async {
+        for (final (stack, seed) in [
+          (stacks.first, pin),
+          if (!aliceOnly) (stacks.last, secondPin),
+        ]) {
+          // In the asymmetric case, register once at boot. Neither client
+          // receives an explicit redial when its route recovers.
+          if (initial || !split) expect(await stack.redialSeeds(), 1);
           await until(
             'pinned relay unavailable',
-            () async => await stack.onlineRegularRelay() == pin,
+            () async => await stack.onlineRegularRelay() == seed,
+            timeout: Duration(seconds: late ? 105 : 35),
           );
         }
       }
@@ -682,7 +702,7 @@ void main() {
       final alice = a.invite.nodeId, bob = b.invite.nodeId;
       final left = await stand.chat(a.client, a.path, b.invite);
       final right = await stand.chat(b.client, b.path, a.invite);
-      final ids = <String>[];
+      final texts = <String, (String, bool)>{};
       Future<void> exchange(
         String body, {
         bool reply = false,
@@ -694,7 +714,8 @@ void main() {
         final msg = (await sender.store.loadMessages(
           to.hex,
         )).singleWhere((m) => m.body == body);
-        ids.add(msg.id);
+        expect(texts.containsKey(msg.id), isFalse);
+        texts[msg.id] = (body, reply);
         if (connect != null) {
           expect(msg.status, isNot(MessageStatus.delivered));
           expect(
@@ -702,7 +723,7 @@ void main() {
             isNull,
           );
           await connect();
-          await sender.service.reconcileOnConnect();
+          if (!split) await sender.service.reconcileOnConnect();
         }
         await until(
           'missing $body',
@@ -718,9 +739,10 @@ void main() {
         );
       }
 
-      await restore();
+      await restore(initial: true);
       await only(original.invite);
       await exchange('before outage');
+      bobPath?.cut();
       await original.stop();
       await only(null);
 
@@ -758,8 +780,20 @@ void main() {
           await host.start(InternetAddress.loopbackIPv6, handover: true);
           expect(host.phase, VolunteerPhase.running);
           final invite = host.invite!;
-          await stacks.first.joinVolunteer(viaBridge(invite));
-          await stacks.last.joinVolunteer(invite);
+          // In the split case keep the isolated client on the Yggdrasil
+          // path for the full exchange between the two relays.
+          var firstRoute = viaBridge(invite);
+          if (split) {
+            alicePath = await _Gate.open(Uri.parse(invite.transport!).port);
+            firstRoute = BootstrapInvite(
+              publicKey: invite.publicKey,
+              nonce: invite.nonce,
+              algo: invite.algo,
+              transport: 'tcp://[::1]:${alicePath!.port}',
+            );
+          }
+          await stacks.first.joinVolunteer(firstRoute);
+          await stacks.last.joinVolunteer(split ? viaBridge(invite) : invite);
           await only(invite);
           expect(await stacks.first.onlineRegularRelay(), isNull);
         },
@@ -773,7 +807,7 @@ void main() {
         listenPort: original.port,
       );
       expect(restored.invite.nodeId, original.invite.nodeId);
-      await restore();
+      await restore(aliceOnly: split);
       await until(
         'recovery not detected',
         () async => host.phase == VolunteerPhase.returning,
@@ -785,6 +819,35 @@ void main() {
           (peer) => peer.isActive && peer.nodeId == volunteerId,
         ),
       );
+      if (bobPath != null) {
+        alicePath!.cut();
+        Future<bool> divided() async {
+          for (final (stack, id) in [
+            (stacks.first, restored.invite.nodeId),
+            (stacks.last, volunteerId),
+          ]) {
+            final live = (await stack.transport.peers()).where(
+              (p) => p.isActive,
+            );
+            if (live.length != 1 ||
+                live.single.nodeId != id ||
+                live.single.relayCapable != true) {
+              return false;
+            }
+          }
+          return true;
+        }
+
+        await until('clients still have a common relay', divided);
+        await exchange('across the handover link');
+        await exchange('back across the handover link', reply: true);
+        expect(await divided(), isTrue);
+        expect(host.phase, VolunteerPhase.returning);
+        if (!late) {
+          bobPath.resume();
+          await restore();
+        }
+      }
       await exchange('during overlap');
       expect(host.phase, VolunteerPhase.returning);
       // A 30 s continuous return is sampled every 5 s. A tick just
@@ -806,6 +869,21 @@ void main() {
       );
       expect(host.phase, VolunteerPhase.restored);
       expect(await parent.list().isEmpty, isTrue);
+      if (late) {
+        await until(
+          'isolated client retained a route',
+          () async => !(await b.client.peers()).any((p) => p.isActive),
+        );
+        expect(await stacks.first.onlineRegularRelay(), pin);
+        await exchange(
+          'queued after volunteer shutdown',
+          reply: true,
+          connect: () async {
+            bobPath!.resume();
+            await restore();
+          },
+        );
+      }
       await only(restored.invite);
       await exchange('after recovery', reply: true);
       await left.service.reconcileOnConnect();
@@ -813,6 +891,16 @@ void main() {
       await exchange('after reconcile');
       await left.close();
       await right.close();
+      expect(
+        texts,
+        hasLength(
+          late
+              ? 8
+              : split
+              ? 7
+              : 5,
+        ),
+      );
       for (final (node, peer) in [(a, b.invite), (b, a.invite)]) {
         final reopened = await stand.chat(
           node.client,
@@ -820,10 +908,18 @@ void main() {
           peer,
           reopen: true,
         );
-        expect(
-          (await reopened.store.loadMessages(peer.nodeId.hex)).map((m) => m.id),
-          unorderedEquals(ids),
-        );
+        final history = await reopened.store.loadMessages(peer.nodeId.hex);
+        expect(history.map((m) => m.id), unorderedEquals(texts.keys));
+        for (final row in history) {
+          final (body, reply) = texts[row.id]!;
+          expect(row.body, body);
+          final outgoing = reply == (node == b);
+          expect(
+            row.direction,
+            outgoing ? MessageDirection.outgoing : MessageDirection.incoming,
+          );
+          if (outgoing) expect(row.status, MessageStatus.delivered);
+        }
         await reopened.close();
       }
     },
@@ -902,46 +998,7 @@ void main() {
 
       // Only the two volunteers learn how to bridge the partition.
       final other = viaBridge(east.invite);
-      final gateway = await ServerSocket.bind(InternetAddress.loopbackIPv6, 0);
-      var partitioned = false;
-      final links = <Socket>{};
-      void cut() {
-        partitioned = true;
-        for (final socket in links.toList()) {
-          socket.destroy();
-        }
-      }
-
-      addTearDown(() async {
-        cut();
-        await gateway.close();
-      });
-      gateway.listen((source) async {
-        if (partitioned) {
-          source.destroy();
-          return;
-        }
-        links.add(source);
-        final target = await Socket.connect(
-          InternetAddress.loopbackIPv6,
-          Uri.parse(other.transport!).port,
-        );
-        links.add(target);
-        Future<void> forward(Socket src, Socket dst) async {
-          try {
-            await dst.addStream(src);
-          } on SocketException {
-            // Expected when the link is cut.
-          } finally {
-            src.destroy();
-            dst.destroy();
-            links.remove(src);
-            links.remove(dst);
-          }
-        }
-
-        await Future.wait([forward(source, target), forward(target, source)]);
-      });
+      final gateway = await _Gate.open(Uri.parse(other.transport!).port);
       await west.handover(
         BootstrapPeerCfg(
           transport: 'tcp://[::1]:${gateway.port}',
@@ -972,9 +1029,9 @@ void main() {
       expect(await separated(), isTrue);
       await left.service.reconcileOnConnect();
       await right.service.reconcileOnConnect();
-      expect(links, isNotEmpty);
-      cut();
-      await until('link did not close', () async => links.isEmpty);
+      expect(gateway.links, isNotEmpty);
+      gateway.cut();
+      await until('link did not close', () async => gateway.links.isEmpty);
       await left.service.sendText(bob, 'during second partition');
       final pending = (await left.store.loadMessages(
         bob.hex,
@@ -986,8 +1043,11 @@ void main() {
         isNot(MessageStatus.delivered),
       );
       expect(await separated(), isTrue);
-      partitioned = false;
-      await until('no automatic relay redial', () async => links.length == 2);
+      gateway.resume();
+      await until(
+        'no automatic relay redial',
+        () async => gateway.links.length == 2,
+      );
       await check(pending.id, pending.body, true);
       await left.service.sendText(bob, 'after merge');
       final three = (await left.store.loadMessages(
@@ -1014,4 +1074,72 @@ void main() {
     skip: path == null || hv == null,
     timeout: const Timeout(Duration(minutes: 4)),
   );
+}
+
+// A loopback TCP path with independent failure and recovery controls.
+// Keep the registered endpoint stable while a route is unavailable.
+class _Gate {
+  _Gate(this.server, this.destination);
+
+  final ServerSocket server;
+  final int destination;
+  final links = <Socket>{};
+  bool _closed = false;
+  int get port => server.port;
+
+  static Future<_Gate> open(int destination) async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv6, 0);
+    final gate = _Gate(server, destination);
+    addTearDown(() async {
+      gate.cut();
+      await server.close();
+    });
+    server.listen(gate._connect);
+    return gate;
+  }
+
+  void cut() {
+    _closed = true;
+    for (final socket in links.toList()) {
+      socket.destroy();
+    }
+  }
+
+  void resume() => _closed = false;
+
+  Future<void> _connect(Socket source) async {
+    if (_closed) {
+      source.destroy();
+      return;
+    }
+    links.add(source);
+    try {
+      final target = await Socket.connect(
+        InternetAddress.loopbackIPv6,
+        destination,
+      );
+      links.add(target);
+      try {
+        if (_closed) return;
+        Future<void> forward(Socket src, Socket dst) async {
+          try {
+            await dst.addStream(src);
+          } finally {
+            src.destroy();
+            dst.destroy();
+          }
+        }
+
+        await Future.wait([forward(source, target), forward(target, source)]);
+      } finally {
+        target.destroy();
+        links.remove(target);
+      }
+    } on SocketException {
+      // The target may be stopped or a test may have cut a live socket.
+    } finally {
+      source.destroy();
+      links.remove(source);
+    }
+  }
 }
