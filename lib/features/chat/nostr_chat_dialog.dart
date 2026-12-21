@@ -1,14 +1,20 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
+import '../contacts/qr_scan_screen.dart';
+import '../../core/secure_screen.dart';
+import '../../data/transport/nostr_device_code.dart';
 import '../../core/clipboard_secret.dart';
 import '../../core/ids.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/identity_guard.dart';
 import '../../state/nostr_chat.dart';
+import '../../state/p2p_endpoint_service.dart';
 import '../../state/volunteer_session.dart';
 import '../../data/node/volunteer_offer.dart';
 import '../../data/transport/bootstrap_invite.dart';
@@ -17,8 +23,9 @@ Future<void> showNostrChatDialog(
   BuildContext context,
   WidgetRef ref,
   NodeId peer,
-  NostrChats chats,
-) async {
+  NostrChats chats, {
+  bool device = false,
+}) async {
   final lease = ref.leaseIdentity();
   final ready = await chats.ready;
   if (!context.mounted || !ref.holdsIdentity(lease)) return;
@@ -28,20 +35,40 @@ Future<void> showNostrChatDialog(
     ).showSnackBar(SnackBar(content: Text(AppL10n.of(context).nostrChatError)));
     return;
   }
-  final session = ref.read(volunteerSessionProvider);
-  await showDialog<void>(
-    context: context,
-    builder: (_) => _Dialog(
-      chats,
-      peer,
-      session,
-      () => context.mounted && ref.holdsIdentity(lease),
-    ),
+  final paired = chats.isDeviceRoute(peer);
+  if (device && !paired && chats.settings(peer) != null) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(AppL10n.of(context).nostrDeviceConflict)),
+    );
+    return;
+  }
+  final deviceMode = device || paired;
+  final dialog = _Dialog(
+    chats,
+    peer,
+    deviceMode ? null : ref.read(volunteerSessionProvider),
+    () => context.mounted && ref.holdsIdentity(lease),
+    deviceMode,
   );
+  final share = await showDialog<bool>(
+    context: context,
+    builder: (_) => deviceMode ? SecureScreenGuard(child: dialog) : dialog,
+  );
+  if (share == true &&
+      context.mounted &&
+      ref.holdsIdentity(lease) &&
+      ref.read(nostrChatsProvider) == chats) {
+    unawaited(
+      ref
+          .read(p2pEndpointServiceProvider)
+          ?.maybeShare(peer, force: true, requestReshare: true),
+    );
+  }
 }
 
 class _Dialog extends StatefulWidget {
-  const _Dialog(this.chats, this.peer, this.session, this.current);
+  const _Dialog(this.chats, this.peer, this.session, this.current, this.device);
+  final bool device;
   final VolunteerSession? session;
   final NostrChats chats;
   final NodeId peer;
@@ -52,7 +79,39 @@ class _Dialog extends StatefulWidget {
 
 class _DialogState extends State<_Dialog> {
   late final existing = widget.chats.settings(widget.peer);
-  late final code = TextEditingController(text: existing?.code);
+  late final code = TextEditingController(
+    text: widget.device && existing?.code.startsWith('xvd1.') != true
+        ? null
+        : existing?.code,
+  );
+  bool showQr = false;
+  bool get validDeviceCode {
+    try {
+      NostrDeviceCode.parse(
+        code.text.trim(),
+        widget.chats.me,
+        widget.chats.deviceId,
+        widget.peer,
+      );
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  Future<void> scan() async {
+    if (!widget.current()) return;
+    final value = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const QrScanScreen(nostrDevice: true)),
+    );
+    if (!mounted || !widget.current() || value == null) return;
+    setState(() {
+      code.text = value;
+      showQr = false;
+      notice = validDeviceCode ? null : AppL10n.of(context).nostrChatError;
+    });
+  }
+
   late final urls = TextEditingController(text: existing?.urls);
   late bool alongsideRelays = existing?.alongsideRelays ?? false;
   late bool groups = existing?.groups ?? false;
@@ -146,29 +205,28 @@ class _DialogState extends State<_Dialog> {
   Future<void> save({bool remove = false}) async {
     if (!widget.current()) return;
     setState(() => saving = true);
-    final result = await widget.chats.save(
-      widget.peer,
-      remove
-          ? null
-          : (
-              code: code.text.trim(),
-              urls: urls.text.trim(),
-              alongsideRelays: alongsideRelays,
-              groups: groups,
-              endpoints: endpoints,
-            ),
+    final config = (
+      code: code.text.trim(),
+      urls: urls.text.trim(),
+      alongsideRelays: alongsideRelays,
+      groups: !widget.device && groups,
+      endpoints: widget.device || endpoints,
     );
+    final result = widget.device && !remove
+        ? await widget.chats.saveDevice(widget.peer, config)
+        : await widget.chats.save(widget.peer, remove ? null : config);
     if (!mounted) return;
     if (result || !widget.current()) {
       if (result &&
           !remove &&
+          !widget.device &&
           widget.current() &&
           !widget.chats.hasCheckpoint(widget.peer)) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(AppL10n.of(context).nostrChatNoCache)),
         );
       }
-      Navigator.pop(context);
+      Navigator.pop(context, result && widget.device && !remove);
     } else {
       setState(() {
         saving = false;
@@ -181,25 +239,33 @@ class _DialogState extends State<_Dialog> {
   Widget build(BuildContext context) {
     final l = AppL10n.of(context);
     return AlertDialog(
-      title: Text(l.nostrChatTitle),
+      title: Text(
+        widget.device
+            ? '${l.nostrDeviceTitle} · ${widget.peer.short}'
+            : l.nostrChatTitle,
+      ),
       scrollable: true,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(l.nostrChatHelp),
+          Text(widget.device ? l.nostrDeviceHelp : l.nostrChatHelp),
           const SizedBox(height: 12),
-          Text(l.nostrChatPrivacy),
-          if (existing != null && !widget.chats.hasCheckpoint(widget.peer))
+          Text(widget.device ? l.nostrDevicePrivacy : l.nostrChatPrivacy),
+          if (!widget.device &&
+              existing != null &&
+              !widget.chats.hasCheckpoint(widget.peer))
             Text(l.nostrChatNoCache),
           TextField(
             controller: code,
+            obscureText: widget.device,
+            enableIMEPersonalizedLearning: !widget.device,
             enabled: !saving,
-            onChanged: (_) => setState(() {}),
+            onChanged: (_) => setState(() => showQr = false),
             autocorrect: false,
             enableSuggestions: false,
             decoration: InputDecoration(
-              labelText: l.nostrChatCode,
+              labelText: widget.device ? l.nostrDeviceCode : l.nostrChatCode,
               suffixIcon: IconButton(
                 icon: const Icon(Icons.copy),
                 tooltip: l.actionCopy,
@@ -229,14 +295,58 @@ class _DialogState extends State<_Dialog> {
                 ? null
                 : () {
                     if (widget.current()) {
-                      code.text = NostrChatCode.create(
-                        widget.chats.me,
-                        widget.peer,
-                      );
+                      setState(() {
+                        showQr = false;
+                        code.text = widget.device
+                            ? NostrDeviceCode.create(
+                                widget.chats.me,
+                                widget.chats.deviceId,
+                                widget.peer,
+                              )
+                            : NostrChatCode.create(
+                                widget.chats.me,
+                                widget.peer,
+                              );
+                      });
                     }
                   },
             child: Text(l.nostrChatCreate),
           ),
+          if (widget.device) ...[
+            Wrap(
+              children: [
+                if (validDeviceCode)
+                  IconButton(
+                    icon: const Icon(Icons.qr_code),
+                    tooltip: l.nostrDeviceCode,
+                    onPressed: saving
+                        ? null
+                        : () {
+                            if (widget.current()) {
+                              setState(() => showQr = !showQr);
+                            }
+                          },
+                  ),
+                if (defaultTargetPlatform == TargetPlatform.android ||
+                    defaultTargetPlatform == TargetPlatform.iOS)
+                  IconButton(
+                    icon: const Icon(Icons.qr_code_scanner),
+                    tooltip: l.inviteScanTooltip,
+                    onPressed: saving ? null : scan,
+                  ),
+              ],
+            ),
+            if (showQr && validDeviceCode && widget.current())
+              Center(
+                child: SizedBox.square(
+                  dimension: 252,
+                  child: QrImageView(
+                    data: code.text.trim(),
+                    backgroundColor: Colors.white,
+                  ),
+                ),
+              ),
+          ],
           TextField(
             controller: urls,
             enabled: !saving,
@@ -251,29 +361,31 @@ class _DialogState extends State<_Dialog> {
             contentPadding: EdgeInsets.zero,
             value: alongsideRelays,
             title: Text(l.nostrChatAlongside),
-            subtitle: Text(l.nostrChatAlongsideHelp),
+            subtitle: widget.device ? null : Text(l.nostrChatAlongsideHelp),
             onChanged: saving
                 ? null
                 : (value) => setState(() => alongsideRelays = value == true),
           ),
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: groups,
-            title: Text(l.nostrChatGroups),
-            subtitle: Text(l.nostrChatGroupsHelp),
-            onChanged: saving
-                ? null
-                : (value) => setState(() => groups = value == true),
-          ),
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            value: endpoints,
-            title: Text(l.nostrChatEndpoints),
-            subtitle: Text(l.nostrChatEndpointsHelp),
-            onChanged: saving
-                ? null
-                : (value) => setState(() => endpoints = value == true),
-          ),
+          if (!widget.device) ...[
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: groups,
+              title: Text(l.nostrChatGroups),
+              subtitle: Text(l.nostrChatGroupsHelp),
+              onChanged: saving
+                  ? null
+                  : (value) => setState(() => groups = value == true),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: endpoints,
+              title: Text(l.nostrChatEndpoints),
+              subtitle: Text(l.nostrChatEndpointsHelp),
+              onChanged: saving
+                  ? null
+                  : (value) => setState(() => endpoints = value == true),
+            ),
+          ],
           if (widget.session != null && current()) ...[
             const Divider(),
             Text(l.volTitle, style: Theme.of(context).textTheme.titleMedium),
@@ -327,8 +439,10 @@ class _DialogState extends State<_Dialog> {
           child: Text(l.actionCancel),
         ),
         FilledButton(
-          onPressed: saving ? null : () => save(),
-          child: Text(l.actionSave),
+          onPressed: saving || (widget.device && !validDeviceCode)
+              ? null
+              : () => save(),
+          child: Text(widget.device ? l.nostrDeviceAllow : l.actionSave),
         ),
       ],
     );

@@ -442,6 +442,22 @@ offers. The receiver checks the shared identity, live membership, device
 signature, destination and age, and keeps only the Yggdrasil address.
 This requires prior consent and a saved mailbox checkpoint on both sides.
 
+Use `--linked` in place of `--devices` to configure the route **after**
+linking. The stand uses local QUIC for the initial device group, removes
+the fixture contacts and checks that no direct session or cached mailbox
+certificate is needed to configure the pair. Both profiles save the same
+private `xvd1` code and restart again before exchanging addresses over WSS.
+
+In Devices, open the other device’s menu and choose Device addresses via
+Nostr. Create a code on one device, transfer it privately by QR or paste,
+enter at least one common WSS relay and approve the exchange on both.
+The code protects address offers, including any IPs and ports in them.
+A relay can observe connection IPs, event timing and sizes. The code alone
+cannot authorize a device. The recipient checks the current signed device
+document and group membership before using the Yggdrasil address. To rotate
+the code, replace it on both devices. Removing the setting stops this route.
+Revoke a lost device separately.
+
 With Nostr disabled and no Veil relay, the stand transfers a note, queues
 a 512 KiB plus 17 byte edit in the opposite direction during a mesh outage,
 and checks the recovered text and receipts. Selecting a 1 MiB plus 17 byte
@@ -1054,6 +1070,23 @@ Nostr. Затем Nostr отключается. Без реле Veil прове�
 адресами. Получатель проверяет общую личность, членство, подпись устройства,
 адресата и срок действия, затем сохраняет только адрес Yggdrasil. Обе стороны
 заранее разрешили обмен и сохранили данные для доступа к почте Nostr.
+
+Для настройки **после** привязки замените `--devices` на `--linked`.
+Стенд создаёт группу устройств через локальный QUIC, удаляет тестовые
+контакты и проверяет настройку без прямого соединения и без сохранённого
+сертификата почты. Оба профиля сохраняют один секретный код `xvd1`.
+Перед обменом адресами через WSS профили ещё раз перезапускаются.
+
+В разделе «Устройства» откройте меню второго устройства и выберите
+«Адреса устройств через Nostr». Создайте код на одном устройстве,
+передайте его через QR или вставьте по защищённому каналу на другом.
+Укажите хотя бы одно общее реле WSS и разрешите обмен на обоих устройствах.
+Код защищает данные об адресах, включая IP и порты. Реле видит IP
+подключения, время и размер событий. Одного кода для доступа недостаточно.
+Перед использованием адреса Yggdrasil получатель проверяет подпись
+по актуальному документу личности и членство в группе. Для смены кода
+замените его на обоих устройствах. Удаление настройки отключает этот
+маршрут. Потерянное устройство нужно отозвать отдельно.
 
 Без Nostr и реле Veil передаётся заметка. При обрыве связи второе устройство
 ставит в очередь правку размером 512 КиБ и 17 байт. После восстановления

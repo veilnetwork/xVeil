@@ -4362,6 +4362,27 @@ class AppL10nEn extends AppL10n {
       'Only the recipient confirms delivery. xVeil retries queued texts automatically.';
 
   @override
+  String get nostrDeviceTitle => 'Device addresses via Nostr';
+
+  @override
+  String get nostrDeviceHelp =>
+      'Enable P2P and Yggdrasil on both devices. Create a code on one and paste it on the other. Enter at least one shared wss:// relay. Nostr carries only encrypted, signed addresses. Files and notes travel directly.';
+
+  @override
+  String get nostrDevicePrivacy =>
+      'Share the code privately. Anyone with it can read the pair’s addresses, including IPs and ports. The relay sees your IP, event times and sizes.';
+
+  @override
+  String get nostrDeviceCode => 'Private device code';
+
+  @override
+  String get nostrDeviceAllow => 'Allow address exchange';
+
+  @override
+  String get nostrDeviceConflict =>
+      'A Nostr chat is configured for this device. Remove that setting in the chat first.';
+
+  @override
   String get nostrChatTitle => 'Nostr fallback';
 
   @override

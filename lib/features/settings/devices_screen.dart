@@ -11,6 +11,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:veil_flutter/veil_flutter.dart' show VeilException;
 
 import '../common/safe_modal_sheet.dart';
+import '../chat/nostr_chat_dialog.dart';
+import '../../state/nostr_chat.dart';
 import 'browser_link_qr.dart';
 import '../network/add_peer_sheet.dart';
 import '../common/help_label.dart';
@@ -726,6 +728,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     // the two genuinely coincide and the device invite has not loaded yet.
     final identityId = ref.watch(appControllerProvider).identity?.nodeId;
     final self = _myDevice?.nodeId ?? identityId;
+    final nostr = ref.watch(nostrChatsProvider);
     final ready =
         ref.watch(groupServiceProvider) != null &&
         ref.watch(realStackProvider) != null;
@@ -971,9 +974,18 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                     // adjacent taps — is how the wrong one gets pressed.
                     : PopupMenuButton<String>(
                         tooltip: l.devicesPullHistory,
-                        onSelected: (choice) => choice == 'pull'
-                            ? _pullHistory(device)
-                            : _revoke(device),
+                        onSelected: (choice) {
+                          if (choice == 'pull') {
+                            _pullHistory(device);
+                          } else if (choice == 'revoke') {
+                            _revoke(device);
+                          } else if (choice == 'nostr' && nostr != null &&
+                              ref.read(nostrChatsProvider) == nostr) {
+                            showNostrChatDialog(
+                              context, ref, device, nostr, device: true,
+                            );
+                          }
+                        },
                         itemBuilder: (_) => [
                           PopupMenuItem(
                             value: 'pull',
@@ -985,6 +997,18 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                               isThreeLine: true,
                             ),
                           ),
+                          if (nostr != null &&
+                              nostr.me != nostr.deviceId &&
+                              device != nostr.me &&
+                              device != nostr.deviceId)
+                            PopupMenuItem(
+                              value: 'nostr',
+                              child: ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                leading: const Icon(Icons.hub_outlined),
+                                title: Text(l.nostrDeviceTitle),
+                              ),
+                            ),
                           if (_revocable.contains(device.hex))
                             PopupMenuItem(
                               value: 'revoke',

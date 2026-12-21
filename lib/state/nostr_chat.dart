@@ -7,9 +7,11 @@ import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/ids.dart';
+import '../domain/chat.dart' show ContactStatus;
 import '../data/node/ratchet_ffi.dart';
 import '../data/storage/storage.dart';
 import '../data/transport/nostr_mail.dart';
+import '../data/transport/nostr_device_code.dart';
 import '../data/transport/veil_flutter_transport.dart';
 import '../data/transport/veil_addressing.dart';
 import '../data/transport/veil_transport.dart';
@@ -150,18 +152,40 @@ class NostrChats {
 
   NostrChatSettings? settings(NodeId peer) => _settings[peer.hex];
 
+  bool isDeviceRoute(NodeId peer) => _lookup(peer)?.deviceRoute != null;
+
+  Future<bool> _deviceAllowed(NodeId peer) async {
+    if (_closed ||
+        _service.isAnonymousIdentity ||
+        (await _store.getContact(peer))?.status == ContactStatus.blocked) {
+      return false;
+    }
+    return (await _service.isOwnDevice?.call(peer) ?? false) &&
+        (await _service.myOtherDevices?.call())?.contains(peer) == true &&
+        !_closed;
+  }
+
   NostrChatRoute _route(NodeId peer, NostrChatSettings config) {
     // A code exchanged by physical devices before linking still names
     // those keys after both start under one master. Limit it to address
     // exchange and require current membership on every use.
+    final explicitDevice = config.code.startsWith('xvd1.');
+    NostrDeviceCode? deviceCode;
     var local = me;
     ({Uint8List incoming, Uint8List outgoing}) labels;
-    try {
-      labels = NostrChatCode.parse(config.code, local, peer);
-    } on FormatException {
-      if (deviceId == me || peer == me) rethrow;
+    if (explicitDevice) {
+      if (config.groups || !config.endpoints) throw const FormatException();
       local = deviceId;
-      labels = NostrChatCode.parse(config.code, local, peer);
+      deviceCode = NostrDeviceCode.parse(config.code, me, local, peer);
+      labels = (incoming: deviceCode.incoming, outgoing: deviceCode.outgoing);
+    } else {
+      try {
+        labels = NostrChatCode.parse(config.code, local, peer);
+      } on FormatException {
+        if (deviceId == me || peer == me) rethrow;
+        local = deviceId;
+        labels = NostrChatCode.parse(config.code, local, peer);
+      }
     }
     final paired = local != me;
     final urls = const LineSplitter()
@@ -173,15 +197,17 @@ class NostrChats {
     Future<bool> accepted() async =>
         !_closed &&
         !_service.isAnonymousIdentity &&
-        (await _store.getContact(peer))?.canMessage == true &&
+        (explicitDevice ||
+            (await _store.getContact(peer))?.canMessage == true) &&
         (!paired ||
             (config.endpoints &&
                 endpointPolicy != null &&
-                (await _service.isOwnDevice?.call(peer) ?? false))) &&
+                await _deviceAllowed(peer))) &&
         !_closed;
     return NostrChatRoute(
       accepted: accepted,
       groups: !paired && config.groups,
+      deviceCode: deviceCode,
       deviceRoute: paired
           ? (
               identity: me,
@@ -233,6 +259,7 @@ class NostrChats {
     final route = _routes[peer.hex];
     bool active() => !_closed && _routes[peer.hex] == route;
     if (route == null ||
+        route.deviceCode != null ||
         (await _store.getContact(peer))?.canMessage != true ||
         !active()) {
       return;
@@ -319,7 +346,14 @@ class NostrChats {
                 (fields.length == 4 || fields.length == 5) && fields[3] == true,
             endpoints: fields.length == 5 && fields[4] == true,
           );
-          _routes[peer.hex] = _route(peer, record);
+          try {
+            _routes[peer.hex] = _route(peer, record);
+          } on FormatException {
+            // A device-specific secret copied in a restored profile cannot
+            // authorize the new physical key. Keep unrelated chats usable.
+            if (record.code.startsWith('xvd1.')) continue;
+            rethrow;
+          }
           _settings[peer.hex] = record;
           try {
             await _checkpoint(peer, restore: true);
@@ -341,13 +375,31 @@ class NostrChats {
   NostrChatRoute? volunteerRoute(NodeId peer) => _lookup(peer);
   NostrChatRoute? _lookup(NodeId peer) => _closed ? null : _routes[peer.hex];
 
+  Future<bool> saveDevice(NodeId peer, NostrChatSettings config) async {
+    if (!config.code.startsWith('xvd1.') ||
+        !await ready ||
+        (_routes.containsKey(peer.hex) && !isDeviceRoute(peer))) {
+      return false;
+    }
+    return _save(peer, config);
+  }
+
   Future<bool> save(NodeId peer, NostrChatSettings? config) async {
+    if (config != null &&
+        (config.code.startsWith('xvd1.') ||
+            !await ready ||
+            isDeviceRoute(peer))) {
+      return false;
+    }
+    return _save(peer, config);
+  }
+
+  Future<bool> _save(NodeId peer, NostrChatSettings? config) async {
     if (!await ready || _closed || _saving) return false;
     _saving = true;
     try {
       final route = config == null ? null : _route(peer, config);
-      if (route?.deviceRoute != null &&
-          !(await _service.isOwnDevice?.call(peer) ?? false)) {
+      if (route?.deviceRoute != null && !await _deviceAllowed(peer)) {
         route?.close();
         return false;
       }

@@ -11,6 +11,7 @@ import '../../crypto/blake3.dart';
 import '../node/volunteer_offer.dart';
 import '../node/veil_library.dart';
 import 'nostr_group_content.dart';
+import 'nostr_device_code.dart';
 import 'veil_addressing.dart';
 import 'veil_mailbox.dart';
 import 'veil_transport.dart';
@@ -434,13 +435,20 @@ class NostrChatRoute {
     this.groups = false,
     this.allowEndpoints,
     this.deviceRoute,
+    this.deviceCode,
     required List<NostrMailRelay> relays,
     required Uint8List incoming,
     required Uint8List outgoing,
   }) : _incoming = Uint8List.fromList(incoming),
        _outgoing = Uint8List.fromList(outgoing),
        _relays = List.unmodifiable(relays) {
-    if (me == peer ||
+    if ((deviceCode != null &&
+            (deviceRoute == null ||
+                groups ||
+                allowEndpoints == null ||
+                !_sameBytes(incoming, deviceCode!.incoming) ||
+                !_sameBytes(outgoing, deviceCode!.outgoing))) ||
+        me == peer ||
         incoming.length != 32 ||
         outgoing.length != 32 ||
         _sameBytes(incoming, outgoing) ||
@@ -465,6 +473,7 @@ class NostrChatRoute {
   /// identity. Never substitute that identity for a chat sender. Only the
   /// endpoint verifier can process an offer on this device-pair route.
   final ({NodeId identity, bool Function(String body) offer})? deviceRoute;
+  final NostrDeviceCode? deviceCode;
   final Uint8List _incoming;
   final Uint8List _outgoing;
   final List<NostrMailRelay> _relays;
@@ -674,7 +683,11 @@ class NostrChatRoute {
         final proof = body['y'];
         if (proof is! Map ||
             proof['owner'] != device.identity.hex ||
-            proof['to'] != peer.hex) {
+            proof['to'] != peer.hex ||
+            proof['key'] is! String ||
+            (proof['key'] as String).length != 44 ||
+            proof['sig'] is! String ||
+            (proof['sig'] as String).length != 88) {
           return 0;
         }
       } on FormatException {
@@ -838,12 +851,15 @@ class NostrChatRoute {
     Future<bool> Function() permitted, {
     bool guardSocket = false,
   }) async {
-    final sealed = await crypto.seal(
-      recipient: peer,
-      appId: app,
-      endpointId: veilChatEndpointId,
-      data: wire,
-    );
+    final code = deviceCode;
+    final sealed = code != null
+        ? await code.seal(wire)
+        : await crypto.seal(
+            recipient: peer,
+            appId: app,
+            endpointId: veilChatEndpointId,
+            data: wire,
+          );
     final event = _relays.first.events.signSealed(label, sealed);
     if (event == null || !await permitted()) return 0;
     final results = await Future.wait(
@@ -939,36 +955,43 @@ class NostrChatRoute {
       if (_consumed.contains(eventId)) continue;
       if (_closed || callPending?.call() == false) return;
       try {
-        final opened = await crypto.open(blob: blob, ourCertVersion: 0);
         final device = deviceRoute;
-        if (opened.verifiedSender != (device?.identity ?? peer) ||
-            opened.endpointId != veilChatEndpointId ||
-            !_sameBytes(opened.appId, chatAppIdFor(me))) {
-          continue;
+        final code = deviceCode;
+        final Uint8List data;
+        if (code != null) {
+          if (blob.length > 16384 + 28) continue;
+          data = await code.open(blob);
+        } else {
+          final opened = await crypto.open(blob: blob, ourCertVersion: 0);
+          if (opened.verifiedSender != (device?.identity ?? peer) ||
+              opened.endpointId != veilChatEndpointId ||
+              !_sameBytes(opened.appId, chatAppIdFor(me))) {
+            continue;
+          }
+          data = opened.data;
         }
         if ((callPending != null || device != null) &&
-            (opened.data.length > 16384 ||
-                WireEnvelope.decode(opened.data).kind !=
-                    WireKind.p2pEndpoints)) {
+            (data.length > 16384 ||
+                WireEnvelope.decode(data).kind != WireKind.p2pEndpoints)) {
           continue;
         }
         // The network policy was checked for every subscription. Check
         // local consent again for each delivery, without another peers
         // query. Any outbound receipt goes through its own send gate.
         if (_closed || !await accepted() || _closed) return;
-        if (!await _accepts(opened.data) || _closed) continue;
+        if (!await _accepts(data) || _closed) continue;
         if (callPending?.call() == false) return;
         // A normal poll and several relays can return the same endpoint.
         if (_consumed.contains(eventId) || !_delivering.add(eventId)) continue;
         try {
           if (device != null) {
-            if (!device.offer(WireEnvelope.decode(opened.data).body)) continue;
+            if (!device.offer(WireEnvelope.decode(data).body)) continue;
           } else {
             var declined = false;
             await deliver(
               InboundMessage(
                 src: peer,
-                payload: opened.data,
+                payload: data,
                 provenance: SenderProvenance.signed,
                 onDeclined: (_) => declined = true,
               ),

@@ -4401,6 +4401,27 @@ class AppL10nRu extends AppL10n {
       'Доставку подтверждает только получатель. xVeil повторит отправку сообщений из очереди автоматически.';
 
   @override
+  String get nostrDeviceTitle => 'Адреса устройств через Nostr';
+
+  @override
+  String get nostrDeviceHelp =>
+      'Включите P2P и Yggdrasil на обоих устройствах. Создайте код на одном и вставьте на другом. Укажите хотя бы одно общее реле wss://. Через Nostr передаются только зашифрованные подписанные адреса. Файлы и заметки идут напрямую.';
+
+  @override
+  String get nostrDevicePrivacy =>
+      'Передайте код по защищённому каналу. С ним можно прочитать адреса пары, включая IP и порты. Реле видит ваш IP, время и размер событий.';
+
+  @override
+  String get nostrDeviceCode => 'Секретный код пары';
+
+  @override
+  String get nostrDeviceAllow => 'Разрешить обмен адресами';
+
+  @override
+  String get nostrDeviceConflict =>
+      'Для этого устройства уже настроен чат Nostr. Сначала удалите его настройку в чате.';
+
+  @override
   String get nostrChatTitle => 'Запасная связь через Nostr';
 
   @override

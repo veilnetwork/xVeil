@@ -7592,6 +7592,42 @@ abstract class AppL10n {
   /// **'Only the recipient confirms delivery. xVeil retries queued texts automatically.'**
   String get chatRouteReceipt;
 
+  /// No description provided for @nostrDeviceTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Device addresses via Nostr'**
+  String get nostrDeviceTitle;
+
+  /// No description provided for @nostrDeviceHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable P2P and Yggdrasil on both devices. Create a code on one and paste it on the other. Enter at least one shared wss:// relay. Nostr carries only encrypted, signed addresses. Files and notes travel directly.'**
+  String get nostrDeviceHelp;
+
+  /// No description provided for @nostrDevicePrivacy.
+  ///
+  /// In en, this message translates to:
+  /// **'Share the code privately. Anyone with it can read the pair’s addresses, including IPs and ports. The relay sees your IP, event times and sizes.'**
+  String get nostrDevicePrivacy;
+
+  /// No description provided for @nostrDeviceCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Private device code'**
+  String get nostrDeviceCode;
+
+  /// No description provided for @nostrDeviceAllow.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow address exchange'**
+  String get nostrDeviceAllow;
+
+  /// No description provided for @nostrDeviceConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'A Nostr chat is configured for this device. Remove that setting in the chat first.'**
+  String get nostrDeviceConflict;
+
   /// No description provided for @nostrChatTitle.
   ///
   /// In en, this message translates to:

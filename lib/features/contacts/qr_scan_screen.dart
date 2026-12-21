@@ -13,7 +13,12 @@ import '../../l10n/app_localizations.dart';
 /// for an invite. The camera feed is never recorded or transmitted — frames are
 /// decoded on-device and discarded.
 class QrScanScreen extends StatefulWidget {
-  const QrScanScreen({super.key, this.nodeConnect = false});
+  const QrScanScreen({
+    super.key,
+    this.nodeConnect = false,
+    this.nostrDevice = false,
+  });
+  final bool nostrDevice;
   final bool nodeConnect;
 
   @override
@@ -26,12 +31,19 @@ class QrScanScreen extends StatefulWidget {
 ({String? invite, bool sawNonInvite}) classifyScannedInviteValues(
   Iterable<String?> rawValues, {
   bool nodeConnect = false,
+  bool nostrDevice = false,
 }) {
   var sawNonInvite = false;
   for (final raw in rawValues) {
     final value = raw?.trim() ?? '';
     if (value.isEmpty) continue;
-    if (value.startsWith(nodeConnect ? 'xveil:node?' : 'veil:')) {
+    if (value.startsWith(
+      nostrDevice
+          ? 'xvd1.'
+          : nodeConnect
+          ? 'xveil:node?'
+          : 'veil:',
+    )) {
       return (invite: value, sawNonInvite: sawNonInvite);
     }
     sawNonInvite = true;
@@ -103,6 +115,7 @@ class _QrScanScreenState extends State<QrScanScreen>
     final decision = classifyScannedInviteValues(
       capture.barcodes.map((code) => code.rawValue),
       nodeConnect: widget.nodeConnect,
+      nostrDevice: widget.nostrDevice,
     );
     if (decision.invite case final invite?) {
       _handled = true;
@@ -138,7 +151,7 @@ class _QrScanScreenState extends State<QrScanScreen>
     final l = AppL10n.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: Text(l.scanTitle),
+        title: Text(widget.nostrDevice ? l.nostrDeviceCode : l.scanTitle),
         actions: [
           ValueListenableBuilder(
             valueListenable: _controller,
@@ -235,7 +248,7 @@ class _QrScanScreenState extends State<QrScanScreen>
                     padding: const EdgeInsets.all(20),
                     color: Colors.black54,
                     child: Text(
-                      l.scanHint,
+                      widget.nostrDevice ? l.inviteScanTooltip : l.scanHint,
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: Colors.white),
                     ),

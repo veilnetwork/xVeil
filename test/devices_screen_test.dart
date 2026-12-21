@@ -6,6 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/features/settings/devices_screen.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/transport/nostr_device_code.dart';
+import 'package:xveil/state/nostr_chat.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/node/device_delegation_health.dart';
 import 'package:xveil/state/device_delegation_health.dart';
@@ -349,6 +352,70 @@ void _devicesRowActions() {
       );
     });
 
+    testWidgets('device menu shares only signed addresses via Nostr', (tester) async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final owner = _id(1);
+      final svc = GroupService(storage, _Signer(owner));
+      addTearDown(svc.dispose);
+      final bob = _id(3);
+      expect(
+        await svc.linkDevice(bob, sovereign: _Sovereign(_id(9))),
+        isTrue,
+        reason: 'the premise: a device was linked',
+      );
+
+      final chats = _DeviceChats();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            nostrChatsProvider.overrideWithValue(chats),
+            groupServiceProvider.overrideWithValue(svc),
+            storageProvider.overrideWithValue(storage as Storage),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: const DevicesScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l = AppL10n.of(tester.element(find.byType(DevicesScreen)));
+      await tester.tap(find.descendant(
+        of: find.widgetWithText(ListTile, bob.short),
+        matching: find.byType(PopupMenuButton<String>),
+      ).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(l.nostrDeviceTitle));
+      await tester.pumpAndSettle();
+      expect(find.text(l.nostrChatGroups), findsNothing);
+      expect(find.text(l.volTitle), findsNothing);
+      expect(find.text(l.nostrDevicePrivacy), findsOneWidget);
+      await tester.ensureVisible(find.text(l.nostrChatCreate));
+      await tester.tap(find.text(l.nostrChatCreate));
+      await tester.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(AlertDialog), matching: find.byType(TextField),
+      );
+      final secret = tester.widget<TextField>(fields.first);
+      expect(secret.obscureText, isTrue);
+      final code = secret.controller!.text;
+      NostrDeviceCode.parse(code, chats.me, bob, chats.deviceId);
+      expect(find.byType(QrImageView), findsNothing);
+      await tester.ensureVisible(find.byIcon(Icons.qr_code));
+      await tester.tap(find.byIcon(Icons.qr_code));
+      await tester.pumpAndSettle();
+      expect(find.byType(QrImageView), findsOneWidget);
+      await tester.enterText(fields.last, 'wss://relay.example');
+      await tester.tap(find.text(l.nostrDeviceAllow));
+      await tester.pumpAndSettle();
+      expect(chats.saved, (
+        code: code, urls: 'wss://relay.example', alongsideRelays: false,
+        endpoints: true, groups: false,
+      ));
+    });
+
     testWidgets('its row offers to fetch its data', (tester) async {
       final storage = FakeHvContainer().storage();
       await storage.open(password: 'pw', createIfMissing: true);
@@ -418,4 +485,24 @@ void _devicesRowActions() {
       );
     });
   });
+}
+
+class _DeviceChats extends Fake implements NostrChats {
+  @override
+  NodeId get me => _id(9);
+  @override
+  NodeId get deviceId => _id(1);
+  @override
+  Future<bool> get ready async => true;
+  @override
+  bool isDeviceRoute(NodeId peer) => false;
+  @override
+  NostrChatSettings? settings(NodeId peer) => null;
+  NostrChatSettings? saved;
+  @override
+  Future<bool> saveDevice(NodeId peer, NostrChatSettings config) async {
+    expect(peer, _id(3));
+    saved = config;
+    return true;
+  }
 }

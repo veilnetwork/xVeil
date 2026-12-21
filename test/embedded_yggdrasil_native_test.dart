@@ -26,6 +26,7 @@ import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/ratchet_persistence.dart';
 import 'package:xveil/data/node/ratchet_ffi.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
+import 'package:xveil/data/transport/nostr_device_code.dart';
 import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 import 'package:xveil/state/yggdrasil_binding.dart';
@@ -135,7 +136,8 @@ echo INVALID
   );
 
   final auto = Platform.environment['XV_YGG_AUTO'] == '1';
-  final devices = Platform.environment['XV_NG_DEVICES'] == '1';
+  final linked = Platform.environment['XV_NG_DEVICES'] == 'linked';
+  final devices = linked || Platform.environment['XV_NG_DEVICES'] == '1';
   final triangle = Platform.environment['XV_NG_ROOM'];
   test(
     triangle != null
@@ -301,12 +303,17 @@ echo INVALID
         Future<bool> direct() async =>
             (await client(0).peerPnetStatus(ids[1].bytes)).admitted &&
             (await client(1).peerPnetStatus(ids[0].bytes)).admitted;
+        NodeId? master;
         Future<NostrChats> start(int i) async {
           final store = stores[i]!;
           final peer = ids[1 - i];
-          await store.upsertContact(
-            Contact(nodeId: peer, status: ContactStatus.accepted),
-          );
+          if (!linked || master == null) {
+            await store.upsertContact(
+              Contact(nodeId: peer, status: ContactStatus.accepted),
+            );
+          } else {
+            expect(await store.getContact(peer), isNull);
+          }
           final service = chats[i] =
               MessagingService(
                   client(i),
@@ -330,7 +337,6 @@ echo INVALID
           return mail;
         }
 
-        NodeId? master;
         Future<GroupService> openGroup(int i) async => groups[i] = await stand
             .groups(i, master ?? ids[i], client(i), stores[i]!, chats[i]!);
         late String phrase;
@@ -346,8 +352,10 @@ echo INVALID
         await wait('checkpoint session', direct);
         for (final i in [0, 1]) {
           final mail = await start(i);
-          expect(await mail.save(ids[1 - i], settings), isTrue);
-          expect(mail.hasCheckpoint(ids[1 - i]), isTrue);
+          if (!linked) {
+            expect(await mail.save(ids[1 - i], settings), isTrue);
+            expect(mail.hasCheckpoint(ids[1 - i]), isTrue);
+          }
           mail.close();
         }
         if (devices) {
@@ -394,6 +402,59 @@ echo INVALID
         }
         await stop(0);
         await stop(1);
+        Future<GroupService> restoreGroup(
+          int i,
+          RealVeilStack stack,
+          NodeId other,
+        ) async {
+          final group = await openGroup(i);
+
+          group.myDeviceReader = client(i).nodeId;
+          expect(await group.resolveMyDevice(), ids[i]);
+          chats[i]!.selfIdentityHex = () async => group.selfId.hex;
+          // A linked sender authenticates as our shared identity. This
+          // address is not a contact, even with a paired Nostr route.
+          chats[i]!.onGroupEntryFromStranger = (peer, json) =>
+              group.receiveGroupFrame(peer, json, fromStranger: true);
+          chats[i]!.allowStrangerGroupSync = group.allowStrangerGroupSync;
+          chats[i]!.allowStrangerGroupReassembly =
+              group.allowStrangerGroupReassembly;
+          chats[i]!.isOwnDevice = group.isMyDeviceOrMaster;
+          chats[i]!.myOtherDevices = group.addressableOwnDevices;
+          expect(stack.myInvite.nodeId, master);
+          expect(await group.isMyDeviceOrMaster(other), isTrue);
+          expect(await group.addressableOwnDevices(), contains(other));
+          return group;
+        }
+
+        if (linked) {
+          final mail = <NostrChats>[];
+          for (final i in [0, 1]) {
+            final stack = await boot(i, fresh: false);
+            await stores[i]!.removeConversation(ids[1 - i]);
+            mail.add(await start(i));
+            await restoreGroup(i, stack, ids[1 - i]);
+          }
+          expect(await direct(), isFalse);
+          final code = NostrDeviceCode.create(master!, ids.first, ids.last);
+          for (final i in [0, 1]) {
+            final peer = ids[1 - i];
+            final config = (
+              code: code,
+              urls: settings.urls,
+              alongsideRelays: false,
+              groups: false,
+              endpoints: true,
+            );
+            expect(await mail[i].save(peer, config), isFalse);
+            expect(await mail[i].saveDevice(peer, config), isTrue);
+            expect(await mail[i].save(peer, settings), isFalse);
+            expect(mail[i].hasCheckpoint(peer), isFalse);
+            mail[i].close();
+          }
+          await stop(0);
+          await stop(1);
+        }
         final pause = File(Platform.environment['XV_YGG_DISCONNECT']!);
         await pause.create();
         final services = <P2PEndpointService>[];
@@ -404,23 +465,10 @@ echo INVALID
           final invite = BootstrapInvite.parse(await client(i).createInvite());
           expect(invite.nodeId, ids[i]);
           final other = ids[1 - i];
-          final group = devices ? await openGroup(i) : null;
-          if (group != null) {
-            group.myDeviceReader = client(i).nodeId;
-            expect(await group.resolveMyDevice(), ids[i]);
-            chats[i]!.selfIdentityHex = () async => group.selfId.hex;
-            // A linked sender authenticates as our shared identity. This
-            // address is not a contact, even with a paired Nostr route.
-            chats[i]!.onGroupEntryFromStranger = (peer, json) =>
-                group.receiveGroupFrame(peer, json, fromStranger: true);
-            chats[i]!.allowStrangerGroupSync = group.allowStrangerGroupSync;
-            chats[i]!.allowStrangerGroupReassembly =
-                group.allowStrangerGroupReassembly;
-            chats[i]!.isOwnDevice = group.isMyDeviceOrMaster;
-            chats[i]!.myOtherDevices = group.addressableOwnDevices;
-            expect(stack.myInvite.nodeId, master);
-            expect(await group.isMyDeviceOrMaster(other), isTrue);
-            expect(await group.addressableOwnDevices(), contains(other));
+          final group = devices ? await restoreGroup(i, stack, other) : null;
+          if (linked) {
+            expect(mail.hasCheckpoint(other), isFalse);
+            expect(mail.isDeviceRoute(other), isTrue);
           }
           final endpoints = P2PEndpointService(
             chats[i]!,
