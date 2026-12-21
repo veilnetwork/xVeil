@@ -333,8 +333,9 @@ def main():
     scenario.add_argument("--attachment", action="store_true", help="Run the Veil attachment queue")
     scenario.add_argument("--discover", action="store_true", help="Negotiate the attachment path over Nostr")
     scenario.add_argument("--calls", action="store_true", help="Discover via Nostr, video over USB and reverse voice over Wi-Fi")
+    scenario.add_argument("--live-call", action="store_true", help="Switch to Wi-Fi during the active video call")
     args = parser.parse_args()
-    discover = args.discover or args.calls
+    discover = args.discover or args.calls or args.live_call
     messenger = args.attachment or discover or args.cloud
     if messenger and not args.wifi:
         parser.error("Messenger test requires --wifi")
@@ -372,7 +373,7 @@ def main():
                     "test/android_mesh_native_test.dart", cwd=ROOT,
                     env=dict(os.environ, XV_MESH_QA=package, XV_MESH_WORKER=str(binary),
                              XV_MESH_CLOUD=args.cloud or "0",
-                             XV_MESH_CALLS="1" if args.calls else "0",
+                             XV_MESH_CALLS="live" if args.live_call else "1" if args.calls else "0",
                              XV_MESH_DISCOVERY=wifi.local if discover else "",
                              XV_MESH_USB=str(remote), XV_MESH_PAUSE=str(work / "pause")))
                 if not wifi.observed.is_set():

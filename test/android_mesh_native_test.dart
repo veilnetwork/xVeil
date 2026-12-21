@@ -33,7 +33,8 @@ void main() {
   final env = Platform.environment;
   final package = env['XV_MESH_QA'];
   final discoveryHost = env['XV_MESH_DISCOVERY'] ?? '';
-  final calls = env['XV_MESH_CALLS'] == '1';
+  final live = env['XV_MESH_CALLS'] == 'live';
+  final calls = live || env['XV_MESH_CALLS'] == '1';
   final history = env['XV_MESH_CLOUD'] == 'history';
   final devices = env['XV_MESH_CLOUD'] == 'devices';
   final pressure = env['XV_MESH_CLOUD'] == 'pressure';
@@ -51,6 +52,8 @@ void main() {
         ? 'Android restarts offline with queued linked device cloud edit'
         : cloudMode
         ? 'Android queues a linked device cloud edit during embedded mesh handover'
+        : live
+        ? 'Android keeps the active direct video call across USB to Wi-Fi handover'
         : calls
         ? 'Android receives video and calls back over Wi-Fi after Nostr discovery'
         : discoveryHost.isNotEmpty
@@ -161,6 +164,7 @@ void main() {
           jsonEncode({
             'code': code,
             'calls': calls,
+            'live': live,
             'url': relay.url.toString(),
             'pem': relay.pem,
           }),
@@ -343,15 +347,25 @@ void main() {
           probe.endpoints,
         );
         addTearDown(session.close);
+        Future<void> moveToWifi() async {
+          // Keep the worker offline across at least one five-second heartbeat.
+          await switchLink(
+            onPaused: live
+                ? () => Future<void>.delayed(const Duration(seconds: 6))
+                : null,
+          );
+          await status('rejoined');
+          await waitFor(
+            'Wi-Fi peer',
+            () async =>
+                (await probe.connected())?.transport == remote.transport,
+          );
+        }
+
         for (final video in [true, false]) {
           final kind = video ? 'video' : 'voice';
           if (!video) {
-            await switchLink();
-            await waitFor(
-              'Wi-Fi peer',
-              () async =>
-                  (await probe.connected())?.transport == remote.transport,
-            );
+            if (!live) await moveToWifi();
             await put('voice-ready', '1');
           }
           await session.connect(caller: video, video: video);
@@ -359,10 +373,27 @@ void main() {
           await put('$kind-start', '1');
           await session.exchange(video: video, phone: false);
           await status('$kind-received');
+          if (live && video) {
+            await put('handover', '1');
+            final gap = await session.handover(
+              phone: false,
+              switchLink: moveToWifi,
+              barrier: (stage) async {
+                await status(stage);
+                await put(stage, '1');
+              },
+            );
+            final phone = await status('wifi-received');
+            expect(gap, greaterThanOrEqualTo(6000));
+            expect(phone['gap'], greaterThanOrEqualTo(6000));
+            stdout.writeln(
+              'Same video call, longest packet gap Mac ${gap}ms, Android ${phone['gap']}ms',
+            );
+          }
           await put('$kind-end', '1');
           await session.finish(caller: video);
           stdout.writeln(
-            'Direct $kind finished, received ${session.media.received.length} packets',
+            'Direct $kind finished, verified ${session.verifiedPackets} packets',
           );
         }
         expect((await status('passed'))['pid'], worker);

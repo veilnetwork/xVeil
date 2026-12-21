@@ -418,6 +418,30 @@ codec output, audio devices or camera capture. On 2026-12-21 the BV6600Pro
 and Mac completed the test in 47 seconds. Both received all 375 packets
 in the video call and all 250 packets in the voice call without duplicates.
 
+Run `python3 -B tool/android_mesh_stand.py --live-call --wifi MAC_LAN_IPV4`
+to cut USB during the video call. The stand holds the new path closed for
+six more seconds. Both devices keep sending synthetic audio and video
+probes through the outage. Each uses new packet lengths only after rejoining
+at the signed address. Both must receive the new probes on the original
+channel in the same call. The longest observed gap measures the interval
+between probe callbacks on each device. It includes the fixture switching
+the uplink. The test allows loss during the interruption and requires a
+complete five-second block in both directions before and after the switch.
+The return voice call runs on Wi-Fi. The stand runs CallService and the
+native sealed datagram API with a test media controller. It does not
+exercise WebRTC, the production engine rebuild or Android network events.
+
+On 2026-12-21, before active path refresh, the BV6600Pro and Mac recovered
+video after about 17 seconds but lost the return voice call to a second
+outage. In the first run with refresh enabled, the video call survived a
+21.225 s gap on Mac and 21.223 s on Android. The repeat measured 19.731 s
+and 19.709 s respectively. The Mac dialed in both runs and one handshake
+timed out during each switch. In each run both devices verified 750
+packets in the video call and 250 in the return voice call. A local
+admission query timeout is inconclusive. The stand waits for a successful
+observation within its deadline and never counts a timeout as a disconnect.
+These observations do not establish an upper bound on recovery time.
+
 Run the same stand with `--cloud --wifi MAC_LAN_IPV4` for personal cloud
 sync between physical devices. The fixture supplies the invitations and
 device group ID over adb. The signed device snapshot goes over Veil.
@@ -510,6 +534,15 @@ After an established inbound connection ends, the listener checks for a
 missing return path to that authorized peer at most 12 times, three seconds
 apart. Recovery stops when the path is known or the peer is revoked.
 A known route alone does not guarantee a working Yggdrasil session.
+
+During a TCP handshake or while data awaits acknowledgement via the
+routing neighbour, the worker can request a fresh path even if one is
+cached. The first request follows two seconds without progress. Two more
+can follow at three-second intervals. A shrinking TCP send queue or a
+return to idle resets this budget. Only the previously approved mesh
+address is used. This does not open a new listener or change the allowed
+service. Run `python3 -B tool/yggdrasil_ng_stand.py --test-policy` to check
+the retry schedule and node isolation.
 
 On 2026-12-21 five of six restarts across three isolated runs recovered
 in 1.45–3.16 seconds. One took 73.19 seconds and seven timeouts. Only the
@@ -1450,6 +1483,31 @@ Android перезванивает голосом. На обоих устрой�
 21.12.2026 BV6600Pro и Mac прошли проверку за 47 секунд. Оба получили
 все 375 пакетов видеовызова и 250 пакетов голосового вызова без дублей.
 
+Команда `python3 -B tool/android_mesh_stand.py --live-call --wifi MAC_LAN_IPV4`
+обрывает USB во время видеозвонка. Стенд ещё шесть секунд удерживает
+новый путь закрытым. Оба устройства продолжают отправлять
+пробные аудио- и видеопакеты. После восстановления сессии по подписанному
+адресу каждое меняет длины пробных пакетов. Оба должны получить новые
+пакеты в том же звонке на исходном медиаканале. Измеряется максимальный
+интервал между уведомлениями о приёме пробных пакетов на каждом устройстве,
+включая время переключения пути стендом. Во время обрыва допустимы потери.
+До и после переключения проверяется полная доставка пятисекундной серии
+в обе стороны. Обратный голосовой вызов идёт по Wi-Fi. Стенд запускает
+CallService и нативный зашифрованный канал с тестовым контроллером медиа.
+Проверка не охватывает WebRTC, перезапуск штатного медиадвижка и системные
+уведомления Android о смене сети.
+
+21.12.2026 до изменения поиска пути BV6600Pro и Mac восстановили видео
+примерно через 17 секунд. Во время обратного звонка связь снова пропала,
+звонок завершился по тайм-ауту. В первом прогоне с повторным поиском пути
+пауза составила 21,225 с на Mac и 21,223 с на Android. При повторе
+получились 19,731 и 19,709 с соответственно. В обоих случаях соединение
+открывал Mac. При каждом переходе одна попытка завершилась по тайм-ауту.
+В каждом прогоне обе стороны проверили 750 пакетов видеозвонка и 250 пакетов обратного голосового
+вызова. При тайм-ауте локального запроса состояния стенд ждёт успешного
+ответа в пределах общего срока проверки. Сам тайм-аут не подтверждает
+разрыв связи. Верхняя граница времени восстановления пока неизвестна.
+
 Для личного облака на двух физических устройствах запустите тот же стенд
 с `--cloud --wifi MAC_LAN_IPV4`. По adb передаются приглашения и идентификатор
 группы устройств. Подписанный снимок группы передаётся по Veil. На обоих
@@ -1546,6 +1604,15 @@ Android проверяет, что непрочитанным осталось �
 маршрут к разрешённому собеседнику до 12 раз с интервалом в три секунды.
 Проверки прекращаются при появлении маршрута или отзыве доступа.
 При наличии маршрута сессия Yggdrasil всё ещё может задержаться.
+
+При установке TCP-соединения через соседа или ожидании подтверждения
+отправленных данных узел может заново запросить уже известный маршрут.
+Первый запрос отправляется после двух секунд без продвижения, ещё два
+возможны с интервалом в три секунды. При сокращении очереди TCP или
+переходе в режим ожидания счётчик сбрасывается. Запрос касается только
+ранее разрешённого адреса. Доступный порт и правила фильтрации остаются
+прежними. Расписание попыток и изоляцию узла проверяет команда
+`python3 -B tool/yggdrasil_ng_stand.py --test-policy`.
 
 21.12.2026 в трёх изолированных прогонах пять из шести перезапусков
 заняли 1,45–3,16 секунды. Один занял 73,19 секунды после семи тайм-аутов.

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:xveil/core/elapsed_clock.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/domain/call.dart';
 import 'package:xveil/domain/call_signal.dart';
@@ -32,6 +33,12 @@ class MeshCallMedia extends CallMediaController {
   void Function(int kind, int sequence)? track;
   NativeCallable<_Receive>? _receiver;
   int? channel;
+  final elapsedNow = startElapsedClock();
+  @override
+  DateTime? lastMediaRxAt;
+  @override
+  Future<DateTime?> readLatestMediaRxAt() async => lastMediaRxAt;
+  void Function(int)? onPacket;
 
   @override
   int get signalProtocolVersion => kCallSignalProtocolVersion;
@@ -91,7 +98,9 @@ class MeshCallMedia extends CallMediaController {
         if (report.address >= 4) freshVideo = true;
         track?.call(report.address, length);
       } else {
+        lastMediaRxAt = elapsedNow();
         received.add(length);
+        onPacket?.call(length);
       }
     });
     final probe = codecProbe;
@@ -106,7 +115,12 @@ class MeshCallMedia extends CallMediaController {
 
   int _sequence = 0;
   void send({required bool video, int audioSize = 92, int videoSize = 940}) {
-    final packet = Uint8List(video ? videoSize : audioSize);
+    final rc = trySend(video: video, size: video ? videoSize : audioSize);
+    if (rc != 0) throw StateError('media send failed: $rc');
+  }
+
+  int trySend({required bool video, required int size}) {
+    final packet = Uint8List(size);
     packet.setAll(0, [
       0x80,
       video ? 0xe0 : 111,
@@ -124,7 +138,7 @@ class MeshCallMedia extends CallMediaController {
     final header = ByteData.sublistView(packet);
     header.setUint16(2, ++_sequence);
     header.setUint32(4, _sequence * (video ? 3000 : 960));
-    _send(packet);
+    return client.sendMediaDatagram(channel!, packet);
   }
 
   void _send(Uint8List packet) {
@@ -175,6 +189,7 @@ class MeshCallMedia extends CallMediaController {
   Future<void> stop() async {
     if (channel != null) client.closeMediaChannel(channel!);
     channel = null;
+    lastMediaRxAt = null;
     releaseCallback();
   }
 

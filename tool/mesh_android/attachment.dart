@@ -108,6 +108,7 @@ Future<void> main() async {
     MessagingService? service;
     MeshDiscovery? discovery;
     MeshPeerCalls? calls;
+    var live = false;
     const discover = bool.fromEnvironment('PROBE_DISCOVERY');
     ServerSocket? bridge;
     late String fileId;
@@ -292,6 +293,7 @@ Future<void> main() async {
           return true;
         });
         if (config['calls'] == true) {
+          live = config['live'] == true;
           calls = MeshPeerCalls(
             MeshCallMedia(client, lib),
             chat,
@@ -304,7 +306,12 @@ Future<void> main() async {
         await connect();
       }
       Future<void> switchLink({Future<void> Function()? disconnected}) async {
-        await until('old session', () async => !await admitted());
+        await until(
+          'old session',
+          () async => calls == null
+              ? !await admitted()
+              : await discovery!.admissionIs(false),
+        );
         await disconnected?.call();
         await report('offline', {'frames': await queued()});
         await until('switch', File('$dir/switch').exists);
@@ -312,7 +319,15 @@ Future<void> main() async {
         await report('bridged');
         await until('wifi', () async => mesh.listener.canAdvertise);
         await report('restored');
-        await until('rejoin', admitted);
+        if (calls == null) {
+          await until('rejoin', admitted);
+        } else {
+          await until(
+            'Wi-Fi peer',
+            () async =>
+                (await discovery!.connected())?.transport == remote.transport,
+          );
+        }
         await report('rejoined');
       }
 
@@ -321,11 +336,7 @@ Future<void> main() async {
         for (final video in [true, false]) {
           final kind = video ? 'video' : 'voice';
           if (!video) {
-            await switchLink();
-            check(
-              (await discovery!.connected())?.transport == remote.transport,
-              'Wi-Fi peer',
-            );
+            if (!live) await switchLink();
             await until('voice ready', File('$dir/voice-ready').exists);
           }
           await session.connect(caller: !video, video: video);
@@ -333,6 +344,18 @@ Future<void> main() async {
           await until('$kind start', File('$dir/$kind-start').exists);
           await session.exchange(video: video, phone: true);
           await report('$kind-received');
+          if (live && video) {
+            await until('handover', File('$dir/handover').exists);
+            final gap = await session.handover(
+              phone: true,
+              switchLink: switchLink,
+              barrier: (stage) async {
+                await report(stage);
+                await until(stage, File('$dir/$stage').exists);
+              },
+            );
+            await report('wifi-received', {'gap': gap});
+          }
           await until('$kind end', File('$dir/$kind-end').exists);
           await session.finish(caller: !video);
           await report('$kind-ended');

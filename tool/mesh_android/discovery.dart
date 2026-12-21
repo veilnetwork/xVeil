@@ -1,6 +1,7 @@
 // Shared by the macOS and Android halves of the disposable attachment stand.
 import 'dart:ffi';
 
+import 'package:veil_flutter/veil_flutter.dart' show VeilException;
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/embedded_yggdrasil.dart';
 import 'package:xveil/data/node/ratchet_ffi.dart';
@@ -101,13 +102,24 @@ class MeshDiscovery {
     await endpoints.announceLocalEndpoints();
   }
 
+  // A busy local IPC lane is evidence of neither admission nor disconnect.
+  // Leave the enclosing bounded wait in charge of the next observation.
+  Future<bool> admissionIs(bool expected) async {
+    try {
+      return await client.mailboxPeerAdmitted(peer) == expected;
+    } on VeilException catch (error) {
+      if (!error.message.contains('pnet_status timed out')) rethrow;
+      return false;
+    }
+  }
+
   Future<BootstrapInvite?> connected() async {
     final offers = endpoints.knownEndpoints(peer);
-    if (offers.isEmpty || !await client.mailboxPeerAdmitted(peer)) return null;
+    if (offers.isEmpty) return null;
     final offer = BootstrapInvite.parse(offers.single);
     final target = offer.transport!;
     final active = (await client.mailboxPeers()).where((p) => p.isActive);
-    if (active.isEmpty) return null;
+    if (active.isEmpty || !await admissionIs(true)) return null;
     if (offer.nodeId != peer ||
         !isCanonicalYggdrasilEndpoint(target) ||
         Uri.parse(target).port != 9000 ||

@@ -287,6 +287,32 @@ impl Node {
     }
 }
 
+// A cached mesh path can survive a change of uplink. Refresh only while
+// a handshake or queued TCP data makes no progress, never for idle links.
+#[derive(Default)]
+struct PathRecovery {
+    retry_at: Option<tokio::time::Instant>,
+    attempts: u8,
+}
+
+impl PathRecovery {
+    fn due(&mut self, now: tokio::time::Instant, waiting: bool, advanced: bool) -> bool {
+        if !waiting || advanced {
+            *self = Self::default();
+        }
+        if !waiting || self.attempts >= 3 {
+            return false;
+        }
+        let deadline = self.retry_at.get_or_insert(now + Duration::from_secs(2));
+        if now < *deadline {
+            return false;
+        }
+        self.attempts += 1;
+        *deadline = now + Duration::from_secs(3);
+        true
+    }
+}
+
 impl Peer {
     pub fn sent(&self) -> usize {
         self.sent
@@ -391,6 +417,8 @@ impl Peer {
         } else {
             0
         };
+        let routed = Node::address_for(&self.link_key) != self.peer;
+        let mut recovery = PathRecovery::default();
         let mut next_check = tokio::time::Instant::now() + Duration::from_secs(1);
         loop {
             // A passive listener has no retransmission timers. Sleep until
@@ -427,6 +455,7 @@ impl Peer {
             }
             // Leave a SYN queued behind a reset for the next listener.
             // Draining both with the closed socket would reject the retry.
+            let queued = sockets.get::<tcp::Socket>(handle).send_queue();
             let now = Instant::now();
             while sockets.get::<tcp::Socket>(handle).is_open() {
                 if self
@@ -450,14 +479,24 @@ impl Peer {
             if !tcp.is_open() {
                 return Ok(());
             }
+            if routed {
+                let pending = tcp.send_queue();
+                let waiting = pending != 0
+                    || matches!(tcp.state(), tcp::State::SynSent | tcp::State::SynReceived);
+                if recovery.due(tokio::time::Instant::now(), waiting, pending < queued) {
+                    // The address comes from the approved peer record. Neither
+                    // the local service nor the packet filter changes here.
+                    let target = yggdrasil::address::Address(self.peer.octets()).get_key();
+                    self.core.force_lookup(target).await;
+                }
+            }
             // A system peer dials the advertised port over the mesh. Only
             // open the host-side connection after that handshake completes.
             if stream.is_none() && tcp.may_send() {
                 match pending.take().ok_or(io::ErrorKind::NotConnected)?.await {
                     Ok(local) => {
                         local.set_nodelay(true)?;
-                        self.recover_listener =
-                            peer.is_none() && Node::address_for(&self.link_key) != self.peer;
+                        self.recover_listener = peer.is_none() && routed;
                         stream = Some(local);
                     }
                     Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
@@ -625,6 +664,29 @@ mod tests {
         .unwrap();
         assert!(first.linked().await);
         tokio::try_join!(one.close(), two.close(), local.close()).unwrap();
+    }
+
+    #[test]
+    fn stalled_mesh_path_retries_are_bounded_and_reset_on_ack_or_idle() {
+        let start = tokio::time::Instant::now();
+        let mut recovery = PathRecovery::default();
+        let mut due = |seconds, waiting, advanced| {
+            recovery.due(start + Duration::from_secs(seconds), waiting, advanced)
+        };
+        assert!(!due(0, false, false));
+        assert!(!due(10, true, false));
+        assert!(!due(11, true, true));
+        assert!(!due(12, true, false));
+        assert!(due(13, true, false));
+        assert!(!due(15, true, false));
+        assert!(due(16, true, false));
+        assert!(due(19, true, false));
+        assert!(!due(30, true, false));
+        assert!(!due(31, true, true));
+        assert!(due(33, true, false));
+        assert!(!due(40, false, false));
+        assert!(!due(60, true, false));
+        assert!(due(62, true, false));
     }
 
     #[tokio::test]
