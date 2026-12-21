@@ -432,6 +432,21 @@ one Mac. Camera, microphone, UI and physical network changes are outside
 this test. Veil logged drops on full send queues during some runs. The
 short decoding checks do not measure sustained call quality.
 
+To hold each room configuration for 30 seconds, run either command.
+
+```sh
+bash tool/nostr_stand.sh --ng --auto --three --codecs --sustain
+python3 -B tool/yggdrasil_stand.py --triangle-video --codecs --sustain -r expanded
+```
+
+Each active direction must deliver 1,500 Opus frames and 750 VP8 frames
+per stage. The receivers check 36,000 frames in total, using distinct
+sequence ranges per stage and a separate tone and image per participant.
+After all senders finish, each receiver allows up to five seconds for
+delivery. The test fails on channel replacement during streaming, missing
+or repeated frames, or frames decoded from the wrong participant. The
+processes do not compare clocks.
+
 For longer two-way calls, set `VEIL_FFI_DYLIB` and `HIDDEN_VOLUME_FFI_DYLIB`
 as above and run either command.
 
@@ -1099,6 +1114,21 @@ Nostr. Затем Nostr отключается. Без реле Veil прове�
 интерфейс и смена физической сети в проверку не входят. В отдельных
 прогонах Veil сообщал о потере кадров при заполнении очередей отправки.
 Короткие проверки декодирования не измеряют качество длительного звонка.
+
+Чтобы проверить каждую конфигурацию комнаты в течение 30 секунд, выполните
+одну из команд.
+
+```sh
+bash tool/nostr_stand.sh --ng --auto --three --codecs --sustain
+python3 -B tool/yggdrasil_stand.py --triangle-video --codecs --sustain -r expanded
+```
+
+На каждом этапе по каждому активному направлению должны пройти 1 500 кадров
+Opus и 750 кадров VP8. Всего проверяется 36 000 кадров. У каждого этапа свой
+диапазон номеров, у каждого участника свой тон и изображение. После
+завершения отправки стенд ждёт доставку до пяти секунд. Замена канала во
+время передачи, пропуски, дубли или декодирование кадров от другого участника
+считаются ошибкой. Часы разных процессов не сравниваются.
 
 Для более длительной проверки укажите `VEIL_FFI_DYLIB` и
 `HIDDEN_VOLUME_FFI_DYLIB`, как описано выше, и выполните одну из команд.

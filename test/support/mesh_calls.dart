@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:veil_media/veil_media.dart' show VeilVideoFrame;
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/domain/call.dart';
@@ -38,6 +39,9 @@ class MeshCallMedia extends CallMediaController {
   final DynamicLibrary lib;
   final received = <int>[];
   final decoded = <int>[];
+  // Keep the controller's counter monotonic across per-stage list resets.
+  int _rxPackets = 0;
+  bool _freshVideo = false;
   void Function(int kind, int sequence)? _track;
   NativeCallable<_Receive>? _receiver;
   int? channel;
@@ -94,8 +98,10 @@ class MeshCallMedia extends CallMediaController {
       Pointer<Uint8> _,
       int length,
     ) {
+      _rxPackets++;
       if (report != nullptr) {
         decoded.add(report.address);
+        if (report.address >= 4) _freshVideo = true;
         _track?.call(report.address, length);
       } else {
         received.add(length);
@@ -249,7 +255,19 @@ class _RoomEngine extends Fake implements GroupAudioEngine {
   @override
   bool get supportsLowRateVideo => false;
   @override
-  int peerRxPackets(NodeId peer) => peers[peer]?.received.length ?? 0;
+  int peerRxPackets(NodeId peer) => peers[peer]?._rxPackets ?? 0;
+  @override
+  VeilVideoFrame? localVideoFrame() => null;
+  @override
+  VeilVideoFrame? peerVideoFrame(NodeId peer) {
+    final link = peers[peer];
+    if (link == null || !link._freshVideo) return null;
+    // The native probe validates the picture and discards the pixels.
+    // Notify the video watchdog only once per fresh decoded image.
+    link._freshVideo = false;
+    return VeilVideoFrame(rgba: Uint8List(16), width: 2, height: 2);
+  }
+
   @override
   Map<String, dynamic> getStats() => {};
   @override
@@ -351,6 +369,25 @@ class _Delivery {
   }
 }
 
+Future<void> _paceMedia(
+  Stopwatch watch,
+  int seconds,
+  void Function(int) send,
+) async {
+  var next = 0;
+  for (var tick = 0; tick < seconds * 50; tick++) {
+    // Preserve the media cadence. Never dump a backlog of late packets
+    // into the transport when the test isolate resumes after a pause.
+    final remaining = next - watch.elapsedMilliseconds;
+    if (remaining > 0) {
+      await Future<void>.delayed(Duration(milliseconds: remaining));
+    }
+    final now = watch.elapsedMilliseconds;
+    next = (now > next + 10 ? now : next) + 20;
+    send(tick);
+  }
+}
+
 // One synthetic frame per RTP packet. Compare sequence numbers only after
 // validating the decoded tone or image, including its direction of travel.
 Future<void> _sustain(
@@ -384,16 +421,7 @@ Future<void> _sustain(
   }
 
   try {
-    var next = 0;
-    for (var tick = 0; tick < seconds * 50; tick++) {
-      // Preserve the media cadence. Never dump a backlog of late packets
-      // into the transport when the test isolate resumes after a pause.
-      final remaining = next - watch.elapsedMilliseconds;
-      if (remaining > 0) {
-        await Future<void>.delayed(Duration(milliseconds: remaining));
-      }
-      final now = watch.elapsedMilliseconds;
-      next = (now > next + 10 ? now : next) + 20;
+    await _paceMedia(watch, seconds, (tick) {
       for (final (side, sender) in pair.indexed) {
         streams[1 + side]!.sent.add(watch.elapsedMilliseconds);
         sender.sendEncoded(side, video: false);
@@ -409,7 +437,7 @@ Future<void> _sustain(
           expect(service.current?.transport, CallTransportKind.p2p);
         }
       }
-    }
+    });
     final deadline = watch.elapsedMilliseconds + 5000;
     while (watch.elapsedMilliseconds < deadline &&
         streams.values.any((s) => s.received.length < s.sent.length)) {
@@ -669,6 +697,81 @@ Future<NodeId> exerciseGroupChat(
   return gid;
 }
 
+// Each process checks incoming sequence ranges independently. No clock
+// synchronization or media data is exchanged through the test barrier.
+Future<void> _sustainRoom({
+  required _RoomEngine engine,
+  required List<NodeId> ids,
+  required int index,
+  required String stage,
+  required Future<void> Function(String) barrier,
+}) async {
+  const seconds = 30;
+  const audioCount = seconds * 50;
+  const videoCount = seconds * 25;
+  final base = switch (stage) {
+    'full' => 10000,
+    'partial' => 20000,
+    'restored' => 30000,
+    _ => throw ArgumentError(stage),
+  };
+  final links = Map.of(engine.peers);
+  final received = <(int, int)>{};
+  var invalid = 0;
+  var duplicates = 0;
+  final total = links.length * (audioCount + videoCount);
+  for (final entry in links.entries) {
+    final peer = ids.indexOf(entry.key);
+    entry.value
+      .._audioSequence = base
+      .._videoSequence = base
+      .._track = (kind, seq) {
+        final count = kind == 1 + peer
+            ? audioCount
+            : kind == 4 + peer
+            ? videoCount
+            : 0;
+        if (seq <= base || seq > base + count) {
+          invalid++;
+        } else if (!received.add((kind, seq))) {
+          duplicates++;
+        }
+      };
+  }
+  try {
+    await barrier('$stage-stream');
+    await _paceMedia(Stopwatch()..start(), seconds, (tick) {
+      if (engine.peers.length != links.length) {
+        fail('Unexpected peer change at $stage');
+      }
+      for (final entry in links.entries) {
+        if (!identical(entry.value, engine.peers[entry.key])) {
+          fail('Channel replaced during $stage at tick $tick');
+        }
+        entry.value.sendEncoded(index, video: false);
+        if (tick.isEven) entry.value.sendEncoded(index, video: true);
+      }
+    });
+    await barrier('$stage-sent');
+    final drain = Stopwatch()..start();
+    while (received.length < total && drain.elapsedMilliseconds < 5000) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    await barrier('$stage-drained');
+    stdout.writeln(
+      'Room $index $stage received=${received.length}/$total '
+      'duplicates=$duplicates invalid=$invalid',
+    );
+    expect(invalid, 0);
+    expect(duplicates, 0);
+    expect(received.length, total);
+  } finally {
+    for (final link in links.values) {
+      link._track = null;
+    }
+  }
+}
+
 /// Each participant has its own controller, policy, channels and IDs.
 /// The barrier exchanges only progress between the three stand participants.
 Future<void> exerciseMeshParticipant({
@@ -781,6 +884,16 @@ Future<void> exerciseMeshParticipant({
               engine.peers[peer]?.decodedFrom(ids.indexOf(peer), video) == true,
         ),
       );
+      if (sustainCalls) {
+        expect(video, isTrue);
+        await _sustainRoom(
+          engine: engine,
+          ids: ids,
+          index: index,
+          stage: stage,
+          barrier: barrier,
+        );
+      }
       stdout.writeln('Triangle $index $stage decoded ${expected.length} peers');
     }
     expect(calls.current?.callId, roomId);

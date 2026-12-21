@@ -45,11 +45,11 @@ def counters(container):
     return tuple(map(int, raw.split()))
 
 
-def sustained_calls(args, direct):
+def sustained_calls(args, supported):
     os.environ.pop("XV_SUSTAIN_CALLS", None)
     if "--sustain" in args:
-        if not direct or "--codecs" not in args:
-            raise SystemExit("--sustain requires --codecs and --call or --ng --auto with two contacts")
+        if not supported or "--codecs" not in args:
+            raise SystemExit("--sustain requires --codecs with --call, --triangle-video or --ng --auto [--three]")
         args.remove("--sustain")
         os.environ["XV_SUSTAIN_CALLS"] = "1"
 
@@ -95,8 +95,9 @@ def three_participants(command, env, directory):
 
 def run():
     args = sys.argv[1:]
-    sustained_calls(args, os.environ.get("XV_NOSTR_COLD_CALL") == "1"
-                    and "Nostr negotiates a direct Yggdrasil session" in args)
+    direct = (os.environ.get("XV_NOSTR_COLD_CALL") == "1" and
+              "Nostr negotiates a direct Yggdrasil session" in args)
+    sustained_calls(args, direct or "--triangle-video" in args)
     scenarios = {
         "--triangle": "room",
         "--triangle-video": "room",

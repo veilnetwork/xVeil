@@ -42,7 +42,7 @@ def main(args):
         return build(test_policy=True)
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
         sustained_calls(args, "--auto" in args and
-                        not {"--three", "--devices", "--linked"}.intersection(args))
+                        not {"--devices", "--linked"}.intersection(args))
         codec_probe(args, scratch)
         room = "--three" in args
         if room:
