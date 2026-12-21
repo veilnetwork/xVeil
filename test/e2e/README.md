@@ -4209,6 +4209,26 @@ loss stopped the relay and released its port. The test lasted 14 min
 35 s including 771 s until the invitation. After cleanup Android reported
 `ACTIVE` with forced idle off and the QA package was absent.
 
+#### Public Nostr relay with two disposable profiles on macOS
+
+Use the native Veil and hidden-volume libraries above. Set `RELAY_WSS`
+to one approved `wss://hostname`. This sends real encrypted test events.
+The relay sees the source IP, timing and sizes and may retain events.
+The test skips by default. It generates two new identities, pairs over
+loopback and reopens the two stores without Veil peers. It checks private
+delivery and acknowledgement, group membership, two matching post IDs and
+empty outboxes. Both clients use the same host network.
+
+```sh
+TMPDIR=/private/tmp/ XV_PUBLIC_NOSTR_TEST_WSS="${RELAY_WSS:?}" \
+  flutter test --no-pub -r expanded test/public_nostr_native_test.dart
+```
+
+On 2026-12-22 the test passed with `wss://relay.primal.net` on macOS
+arm64 and Veil 0.12.14 in 3 min 38 s including identity generation.
+This confirms delivery during that run only. Mobile connectivity and
+direct endpoint exchange were outside this test.
+
 #### Android on mobile data and Mac via a public Nostr relay
 
 Use a test phone with USB debugging, mobile data on and Wi-Fi off.
@@ -4861,6 +4881,27 @@ PID реле. Затем проверяет подтверждения и исх
 порт освободился. Прогон занял 14 мин 35 с, включая 771 с до получения
 приглашения. После очистки Android показал `ACTIVE`, принудительный режим
 отключён, тестовый пакет удалён.
+
+#### Публичное реле Nostr и два одноразовых профиля на macOS
+
+Подключите указанные выше библиотеки Veil и hidden-volume. Задайте в
+`RELAY_WSS` один согласованный адрес `wss://имя-узла`. Стенд отправляет
+реальные зашифрованные события. Реле видит IP-адрес, время и размер
+сообщений и может хранить события. По умолчанию тест пропускается.
+Две новые личности знакомятся через локальное соединение и открывают
+хранилища заново без соседей Veil. Проверяются личное сообщение и квитанция,
+вступление в группу, совпадение идентификаторов двух записей и пустые
+очереди. Оба клиента используют сеть одного компьютера.
+
+```sh
+TMPDIR=/private/tmp/ XV_PUBLIC_NOSTR_TEST_WSS="${RELAY_WSS:?}" \
+  flutter test --no-pub -r expanded test/public_nostr_native_test.dart
+```
+
+22.12.2026 проверка через `wss://relay.primal.net` на macOS arm64 с
+Veil 0.12.14 прошла за 3 мин 38 с с учётом создания личностей. Результат
+относится к этому прогону. Сотовая сеть и обмен адресами для прямой связи
+здесь не проверялись.
 
 #### Android через сотовую сеть и Mac через публичное реле Nostr
 
