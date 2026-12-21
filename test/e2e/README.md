@@ -611,6 +611,13 @@ address is used. This does not open a new listener or change the allowed
 service. Run `python3 -B tool/yggdrasil_ng_stand.py --test-policy` to check
 the retry schedule and node isolation.
 
+On 2026-12-22 the same test recovered in 1.46 s and 73.19 s. An experiment
+continued requesting the return path for up to 36 s even with a cached route.
+In four isolated runs, four restarts took 1.46–2.16 s and four took
+60.00–60.15 s. Each delivered only the current token. The extra requests
+did not prevent long stalls and were removed. Allow for a delay of over a
+minute after a peer restart when interpreting the connection status.
+
 On 2026-12-21 five of six restarts across three isolated runs recovered
 in 1.45–3.16 seconds. One took 73.19 seconds and seven timeouts. Only the
 current attempt's token arrived. The BV6600Pro history run with macOS
@@ -2025,6 +2032,14 @@ Android проверяет, что непрочитанным осталось �
 ранее разрешённого адреса. Доступный порт и правила фильтрации остаются
 прежними. Расписание попыток и изоляцию узла проверяет команда
 `python3 -B tool/yggdrasil_ng_stand.py --test-policy`.
+
+22.12.2026 повторная проверка заняла 1,46 и 73,19 секунды. В эксперименте
+узел продолжал запрашивать обратный путь до 36 секунд даже при наличии
+маршрута в кеше. В четырёх изолированных прогонах четыре перезапуска
+заняли 1,46–2,16 секунды, ещё четыре — 60,00–60,15 секунды. Во всех случаях
+пришла только метка актуальной попытки. Дополнительные запросы убрали,
+поскольку они не устранили задержку. После перезапуска собеседника связь
+может восстанавливаться дольше минуты.
 
 21.12.2026 в трёх изолированных прогонах пять из шести перезапусков
 заняли 1,45–3,16 секунды. Один занял 73,19 секунды после семи тайм-аутов.
