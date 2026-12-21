@@ -47,6 +47,48 @@ class _Registration extends Fake implements MessagingService {
 }
 
 void main() {
+  testWidgets('a quiet zero count still reports an unreachable Veil network', (
+    tester,
+  ) async {
+    final counts = StreamController<int>();
+    addTearDown(counts.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appControllerProvider.overrideWith(() => _Application(AppPhase.ready)),
+          messagingServiceProvider.overrideWithValue(
+            _Registration()..canBeReachedFirst = true,
+          ),
+          bundledSeedsChoiceProvider.overrideWith((_) => true),
+          sessionCountProvider.overrideWith((_) => counts.stream),
+          nodeStatusProvider.overrideWith(
+            (_) => Stream.value(const NodeStatus(phase: NodePhase.connected)),
+          ),
+        ],
+        child: const MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: Scaffold(body: NetworkReachBanner()),
+        ),
+      ),
+    );
+    counts.add(0);
+    await tester.pumpAndSettle();
+    final warning = find.byIcon(Icons.wifi_tethering_off);
+    expect(warning, findsNothing);
+    await tester.pump(kNetworkFirstPeerGrace);
+    expect(warning, findsNothing);
+    await tester.pump(kNetworkReachSettle);
+    expect(warning, findsOneWidget);
+    counts.add(1);
+    await tester.pumpAndSettle();
+    expect(warning, findsNothing);
+    counts.add(0);
+    await tester.pumpAndSettle();
+    await tester.pump(kNetworkReachSettle);
+    expect(warning, findsOneWidget);
+  });
+
   testWidgets('registration clears the warning even with a stable peer count', (
     tester,
   ) async {

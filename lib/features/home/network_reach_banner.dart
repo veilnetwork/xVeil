@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -177,12 +178,20 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
   Timer? _mailboxCheck;
   Object? _displayedIdentity;
 
-  /// When the node last became connected, so the verdict can tell "up and
-  /// still looking" from "up and found nobody". Null while it is not.
+  // Neither status stream needs to emit again if the peer count stays at
+  // zero. Wake the banner once when the initial discovery window expires.
+  Timer? _firstPeerGrace;
   Stopwatch? _connectedAt;
+
+  void _resetGrace() {
+    _firstPeerGrace?.cancel();
+    _firstPeerGrace = null;
+    _connectedAt = null;
+  }
 
   @override
   void dispose() {
+    _resetGrace();
     _settle?.cancel();
     _mailboxCheck?.cancel();
     super.dispose();
@@ -250,13 +259,12 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
       _displayedIdentity = identity;
       _settle?.cancel();
       _pending = null;
-      _connectedAt = null;
+      _resetGrace();
       _shown = NetworkReach.reachable;
     }
     if (identity == null) {
       _settle?.cancel();
       _pending = null;
-      _connectedAt = null;
       _shown = NetworkReach.reachable;
       return const SizedBox.shrink();
     }
@@ -264,9 +272,12 @@ class _NetworkReachBannerState extends ConsumerState<NetworkReachBanner> {
         ref.watch(nodeStatusProvider).asData?.value.phase ?? NodePhase.starting;
     final peers = ref.watch(sessionCountProvider).asData?.value ?? 0;
     if (phase == NodePhase.connected) {
-      _connectedAt ??= Stopwatch()..start();
+      _connectedAt ??= clock.stopwatch()..start();
+      _firstPeerGrace ??= Timer(kNetworkFirstPeerGrace, () {
+        if (mounted) setState(() {});
+      });
     } else {
-      _connectedAt = null;
+      _resetGrace();
     }
     final reach = networkReach(
       phase: phase,
