@@ -2789,7 +2789,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         children: [
                           const Icon(Icons.call, size: 18),
                           const SizedBox(width: 12),
-                          Text(l.callAudio),
+                          Flexible(child: Text(l.callAudio)),
                         ],
                       ),
                     ),
@@ -2799,7 +2799,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         children: [
                           const Icon(Icons.videocam, size: 18),
                           const SizedBox(width: 12),
-                          Text(l.callVideo),
+                          Flexible(child: Text(l.callVideo)),
                         ],
                       ),
                     ),
@@ -2810,7 +2810,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           children: [
                             const Icon(Icons.screen_share, size: 18),
                             const SizedBox(width: 12),
-                            Text(l.callScreen),
+                            Flexible(child: Text(l.callScreen)),
                           ],
                         ),
                       ),

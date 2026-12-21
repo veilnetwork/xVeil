@@ -37,6 +37,7 @@ final _hex = NodeId(Uint8List.fromList(List.filled(32, 2))).hex;
 
 Widget _host(
   Contact? contact, {
+  Locale? locale,
   List<Message> messages = const [],
   Stream<List<Message>>? messagesStream,
   bool useStoredMessages = false,
@@ -68,6 +69,7 @@ Widget _host(
       ),
   ],
   child: MaterialApp(
+    locale: locale,
     localizationsDelegates: AppL10n.localizationsDelegates,
     supportedLocales: AppL10n.supportedLocales,
     home: pushedChat ? null : ChatScreen(peerHex: _hex),
@@ -540,15 +542,31 @@ void main() {
     );
   }
 
-  testWidgets('one audio and video choice per accepted chat', (tester) async {
-    await tester.pumpWidget(_host(_c(ContactStatus.accepted)));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Call'));
-    await tester.pumpAndSettle();
-    expect(find.text('Audio call'), findsOneWidget);
-    expect(find.text('Video call'), findsOneWidget);
-    expect(find.textContaining('Browser'), findsNothing);
-  });
+  for (final (language, call, audio, video) in [
+    ('en', 'Call', 'Audio call', 'Video call'),
+    ('es', 'Llamar', 'Llamada de voz', 'Videollamada'),
+    ('ru', 'Позвонить', 'Аудиозвонок', 'Видеозвонок'),
+  ]) {
+    testWidgets('one audio and video choice per accepted chat ($language)', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _host(_c(ContactStatus.accepted), locale: Locale(language)),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip(call));
+      await tester.pumpAndSettle();
+      expect(find.text(audio), findsOneWidget);
+      expect(find.text(video), findsOneWidget);
+      final platform = RegExp(
+        'browser|браузер|navegador|xveil web',
+        caseSensitive: false,
+      );
+      expect(find.textContaining(platform), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+    });
+  }
 
   testWidgets('without native media the unified call respects P2P denial', (
     tester,
