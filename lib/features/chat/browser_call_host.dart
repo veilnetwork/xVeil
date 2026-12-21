@@ -158,6 +158,7 @@ class BrowserCallHostState extends ConsumerState<BrowserCallHost>
   }
 
   void _receive(BrowserCallSignal m) {
+    if (m.probe) return;
     if (_session == null) {
       if (m.kind != 'ring' || ref.read(callSlotProvider).owner != null) return;
       final key = _session = Object();
@@ -222,11 +223,30 @@ class BrowserCallHostState extends ConsumerState<BrowserCallHost>
     });
   }
 
-  void dial(bool video) {
-    if (!_current || _session != null) return;
+  /// Returns false only when the caller should use the native call service.
+  Future<bool> tryDial(bool video, {required bool nativeAvailable}) async {
+    if (!_current || _session != null) return true;
+    if (ref.read(callSlotProvider).owner != null) return false;
     _video = video;
     final key = _session = Object();
+    if (nativeAvailable) {
+      final found = await widget.messaging.hasLiveBrowserCallPeer(
+        widget.peer,
+        video: video,
+        allows: () => _allowed(key),
+        isCurrent: () => _active(key),
+      );
+      if (!_active(key)) {
+        if (_session == key) _end();
+        return true;
+      }
+      if (!found) {
+        _end();
+        return false;
+      }
+    }
     unawaited(_open(key));
+    return true;
   }
 
   void _fail(String text) {
@@ -305,7 +325,7 @@ class BrowserCallHostState extends ConsumerState<BrowserCallHost>
       }
       setState(() {});
       await web.loadHtmlString(
-        browserCallPage(wire, calls),
+        browserCallPage(wire, calls, locale: l.localeName),
         baseUrl: 'https://xveil.invalid/',
       );
     } catch (_) {
@@ -468,7 +488,9 @@ class BrowserCallHostState extends ConsumerState<BrowserCallHost>
                   onPressed: _leave,
                   icon: const Icon(Icons.close),
                 ),
-                title: const Text('WebRTC'),
+                title: Text(_video
+                    ? AppL10n.of(context).callVideo
+                    : AppL10n.of(context).callAudio),
               ),
               body: SafeArea(child: WebViewWidget(controller: web)),
             ),

@@ -540,10 +540,21 @@ void main() {
     );
   }
 
-  testWidgets('browser calls respect chat P2P denial before opening media', (
+  testWidgets('one audio and video choice per accepted chat', (tester) async {
+    await tester.pumpWidget(_host(_c(ContactStatus.accepted)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Call'));
+    await tester.pumpAndSettle();
+    expect(find.text('Audio call'), findsOneWidget);
+    expect(find.text('Video call'), findsOneWidget);
+    expect(find.textContaining('Browser'), findsNothing);
+  });
+
+  testWidgets('without native media the unified call respects P2P denial', (
     tester,
   ) async {
     if (!BrowserCallHost.supported) return;
+    VeilMediaNative.debugForceAvailable = false;
     final peer = Contact(
       nodeId: NodeId.fromHex(_hex),
       status: ContactStatus.accepted,
@@ -562,7 +573,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Call'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Audio call · Browser'));
+      await tester.tap(find.text('Audio call'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Allow P2P'), findsOneWidget);
       expect(slot.owner, isNull);
@@ -579,13 +590,14 @@ void main() {
   // offered and broken. Typing still works, so the chat is not crippled —
   // only the parts that need the engine are gone.
   testWidgets(
-    'with no media engine an accepted chat offers no mic and no call',
+    'without native media only supported hosts offer calls',
     (tester) async {
       VeilMediaNative.debugForceAvailable = false;
       await tester.pumpWidget(_host(_c(ContactStatus.accepted)));
       await tester.pump();
       expect(find.byIcon(Icons.mic), findsNothing);
-      expect(find.byIcon(Icons.call), findsNothing);
+      expect(find.byIcon(Icons.call),
+          BrowserCallHost.supported ? findsOneWidget : findsNothing);
       expect(find.byKey(const ValueKey('composer-video-note')), findsNothing);
       // The composer is otherwise intact.
       await tester.enterText(find.byType(TextField), 'hi');

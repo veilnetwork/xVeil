@@ -478,6 +478,50 @@ class MessagingService {
   Stream<({NodeId peer, BrowserCallSignal signal})> get browserCalls =>
       _browserCalls.stream;
 
+  /// Detect an open WebRTC chat without ever confirming a visible ring.
+  /// A late challenge cannot switch an already selected native call.
+  Future<bool> hasLiveBrowserCallPeer(
+    NodeId peer, {
+    required bool video,
+    required Future<bool> Function() allows,
+    required bool Function() isCurrent,
+    Duration timeout = const Duration(milliseconds: 1500),
+  }) async {
+    final request = BrowserCallSignal.probe(const Uuid().v4(), video);
+    final reply = Completer<bool>();
+    var probing = true;
+    void finish(bool found) {
+      if (!reply.isCompleted) reply.complete(found);
+    }
+
+    final subscription = browserCalls.listen((event) {
+      if (event.peer != peer || event.signal.id != request.id) return;
+      if (event.signal.kind == 'check') finish(true);
+      if (event.signal.kind == 'end') finish(false);
+    }, onDone: () => finish(false));
+    try {
+      unawaited(sendBrowserCallSignal(
+        peer, request, allows: allows,
+        isCurrent: () => probing && isCurrent(),
+      ).then<void>((sent) {
+        if (!sent) finish(false);
+      }, onError: (Object _) => finish(false)));
+      final found = await reply.future.timeout(timeout, onTimeout: () => false);
+      probing = false;
+      if (!found || !isCurrent()) return false;
+      // Retire the silent challenge before opening the media permission UI.
+      // Only a new, user-confirmed call can send a matching live response.
+      return await sendBrowserCallSignal(
+        peer, request.end, allows: allows, isCurrent: isCurrent,
+      ).timeout(timeout, onTimeout: () => false);
+    } catch (_) {
+      return false;
+    } finally {
+      probing = false;
+      await subscription.cancel();
+    }
+  }
+
   /// Ephemeral signaling. No mailbox, persisted retry or direct route warming.
   Future<bool> sendBrowserCallSignal(
     NodeId peer,

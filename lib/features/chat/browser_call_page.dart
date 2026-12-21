@@ -1,11 +1,12 @@
 /// The two scripts are packaged Flutter assets. No remote markup, peer names,
 /// signaling payloads or credentials are interpolated into the document.
-String browserCallPage(String wire, String calls) {
+String browserCallPage(String wire, String calls, {String locale = 'ru'}) {
+  final language = locale.startsWith('en') ? 'en' : 'ru';
   const dependency = 'import { assemble, splitSdp } from "./rtc-wire.js";';
   if (!calls.startsWith(dependency)) throw StateError('WebRTC asset mismatch');
   return '''
 <!doctype html>
-<html lang="ru"><head>
+<html lang="$language"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-xveil'; style-src 'unsafe-inline'; media-src blob:;

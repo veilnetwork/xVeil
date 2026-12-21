@@ -35,6 +35,9 @@ bumps may change behaviour a user notices.
 
 ### Fixed
 
+- Use a single audio and video call menu on Android, iOS and macOS.
+  An open web conversation can answer a silent compatibility check.
+- Show the offline notice even when the peer count stays at zero after startup.
 - Resume interrupted cloud downloads from verified pieces when a linked
   device replies after a restart. Stop waiting on a stalled stream once
   the sole source advertises the file.

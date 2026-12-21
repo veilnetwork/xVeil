@@ -240,6 +240,17 @@ void main() {
             (await messaging.loadReactions(peer.hex))[messageId]?[peer.hex] ==
             '🔥',
       );
+      expect(
+        await messaging.hasLiveBrowserCallPeer(
+          peer,
+          video: true,
+          allows: () async => true,
+          isCurrent: () => true,
+        ),
+        isTrue,
+        reason: 'detect the open browser without confirming a visible ring',
+      );
+      stdout.writeln('PASS automatic browser call selection');
       final outgoing = const Uuid().v4();
       await signal(outgoing, 'ring');
       await until(

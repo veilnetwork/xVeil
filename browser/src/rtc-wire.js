@@ -8,7 +8,8 @@ export function parseRtc(text) {
   try { m=JSON.parse(text); } catch { return; }
   if(m?.v!==1 || typeof m.id!=="string" || !uuid.test(m.id)) return;
   const {id,k}=m;
-  if(k==="ring" && typeof m.video==="boolean") return {id,k,video:m.video};
+  if(k==="ring" && typeof m.video==="boolean")
+    return {id,k,video:m.video,...(m.probe===true?{probe:true}:{})};
   if(k==="end" && m.token===undefined) return {id,k};
   if(typeof m.token!=="string" || !uuid.test(m.token)) return;
   const {token}=m;

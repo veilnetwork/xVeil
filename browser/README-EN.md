@@ -62,8 +62,10 @@ channel. Public discovery requires no manual addresses.
 ## Calls
 
 Both participants open the chat. In the browser select **Call** or
-**Video**. In the Android, macOS or iOS app choose a call marked
-**Browser**. The system WebView must support WebRTC and the contact must have P2P
+**Video**. In the updated Android, macOS or iOS app tap the phone icon and
+choose **Audio call** or **Video call**. The app checks for an open web chat
+and starts a native call if the web client does not reply.
+The system WebView must support WebRTC and the contact must have P2P
 permission. To receive a call in the app, allow direct calls for that identity.
 
 Audio and video travel directly over WebRTC. Your contact may learn your network
@@ -878,7 +880,9 @@ additional disk copy.
 
 Both devices must open the accepted contact's chat. In the browser choose
 Call or Video and confirm. In the Android, macOS or iOS app tap the phone
-icon and select an audio or video call marked Browser. This requires WebRTC
+icon and select an audio or video call. The app chooses the route. If the
+web client missed the check, open the chat in the active tab and try again.
+Calls to a browser require WebRTC
 in the system WebView. Enable P2P for the contact and, when receiving calls
 in the app, allow direct calls for this identity. Anonymous routing disables
 this mode.

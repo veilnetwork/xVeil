@@ -12,6 +12,7 @@ final class BrowserCallSignal {
     this.id,
     this.kind, {
     this.video,
+    this.probe = false,
     this.token,
     this.part,
     this.total,
@@ -20,6 +21,7 @@ final class BrowserCallSignal {
   final String id;
   final String kind;
   final bool? video;
+  final bool probe;
   final String? token;
   final int? part, total;
   final String? data;
@@ -29,12 +31,20 @@ final class BrowserCallSignal {
     'id': id,
     'k': kind,
     if (video != null) 'video': video,
+    if (probe) 'probe': true,
     if (token != null) 'token': token,
     if (data != null) ...{'data': data, 'part': part, 'total': total},
   });
 
   Uint8List encode() =>
       utf8.encode(jsonEncode({'t': wireKind, 'v': 2, 'b': body}));
+
+  // Existing web clients answer a ring with a challenge and remain silent
+  // until they receive "live". Native clients leave probes to their call FSM.
+  factory BrowserCallSignal.probe(String id, bool video) =>
+      BrowserCallSignal._(id, 'ring', video: video, probe: true);
+
+  BrowserCallSignal get end => BrowserCallSignal._(id, 'end');
 
   static BrowserCallSignal? tryDecode(Uint8List bytes) {
     if (bytes.length > 4096) return null;
@@ -65,7 +75,7 @@ final class BrowserCallSignal {
     final id = m['id'], k = m['k'], token = m['token'], video = m['video'];
     if (id is! String || !_uuid.hasMatch(id) || k is! String) return null;
     if (k == 'ring' && video is bool) {
-      return BrowserCallSignal._(id, k, video: video);
+      return BrowserCallSignal._(id, k, video: video, probe: m['probe'] == true);
     }
     if (k == 'end' && !m.containsKey('token')) {
       return BrowserCallSignal._(id, k);

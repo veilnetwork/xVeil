@@ -275,6 +275,50 @@ void main() {
     addTearDown(storage.close);
   });
 
+  for (final response in ['check', 'wrong id', 'other peer', 'silent', 'denied']) {
+    test('automatic call routing with $response', () async {
+      final service = MessagingService(transport, storage, anonymous: false);
+      service.start();
+      addTearDown(service.dispose);
+      final signals = <BrowserCallSignal>[];
+      final other = _id(3);
+      await storage.upsertContact(
+        Contact(nodeId: other, status: ContactStatus.accepted),
+      );
+      transport.onNormalSend = (dst, bytes) {
+        expect(dst, peer);
+        final signal = BrowserCallSignal.tryDecode(bytes)!;
+        signals.add(signal);
+        if (signal.kind != 'ring' || response == 'silent') return;
+        expect(signal.probe, isTrue);
+        expect(signal.video, isTrue);
+        final answer = BrowserCallSignal.tryParse(jsonEncode({
+          'v': 1, 'k': 'check',
+          'id': response == 'wrong id' ? 'ffbbaacc-0101-4100-8000-010203040506' : signal.id,
+          'token': 'aaabbbcc-0101-4100-8000-010203040506',
+        }))!;
+        transport.inbound.add(InboundMessage(
+          src: response == 'other peer' ? other : peer,
+          payload: answer.encode(),
+          provenance: SenderProvenance.signed,
+        ));
+      };
+      final web = await service.hasLiveBrowserCallPeer(peer,
+        video: true, allows: () async => response != 'denied',
+        isCurrent: () => true,
+        timeout: Duration(milliseconds: response == 'check' ? 2000 : 100),
+      );
+      expect(web, response == 'check');
+      expect(signals.map((s) => s.kind), [
+        if (response != 'denied') 'ring',
+        if (web) 'end',
+      ]);
+      if (web) expect(signals.last.id, signals.first.id);
+      expect(await storage.loadMessages(peer.hex), isEmpty);
+      expect(await storage.pendingOutboxFrames(), isEmpty);
+    });
+  }
+
   test(
     'browser calls require live authenticated consent in both directions',
     () async {

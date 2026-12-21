@@ -4,8 +4,17 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/browser_call_signal.dart';
+import 'package:xveil/features/chat/browser_call_page.dart';
 
 void main() {
+  test('embedded call controls follow the app language', () {
+    const calls = 'import { assemble, splitSdp } from "./rtc-wire.js";';
+    for (final language in ['en', 'ru']) {
+      final page = browserCallPage('', calls, locale: language);
+      expect(page, contains('<html lang="$language">'));
+    }
+  });
+
   const ring = {
     'v': 1,
     'id': 'ffbbaacc-0101-4100-8000-010203040506',

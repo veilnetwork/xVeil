@@ -43,6 +43,21 @@ test("bounded WebRTC descriptions handle reordering and reject conflicts",()=>{
 
 import { webCalls } from "../src/web-calls.js";
 
+test("a route probe is silent and leaves the next real call free",()=>{
+  const output=[];
+  const calls=webCalls((_,m)=>output.push(m));
+  try {
+    const probe=parseRtc(JSON.stringify({...signal,probe:true}));
+    calls.receive("peer",probe);
+    assert.equal(output[0].k,"check");
+    calls.receive("peer",{id:probe.id,k:"live",token:output[0].token});
+    calls.receive("peer",{...signal,id:crypto.randomUUID()});
+    calls.receive("peer",probe);
+    assert.deepEqual(output.map(m=>m.k),["check","check"]);
+    assert.notEqual(output[0].id,output[1].id);
+  } finally {calls.reset();}
+});
+
 test("another answering device dismisses the pending challenge without a hangup",()=>{
   const output=[];
   const calls=webCalls((_,m)=>output.push(m));

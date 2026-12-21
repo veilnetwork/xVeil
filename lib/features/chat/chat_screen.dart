@@ -1601,6 +1601,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Future<void> _placeCall(CallMedia media) async {
     final calls = ref.read(callServiceProvider);
     final peer = _peer;
+    final host = _browserCall.currentState;
+    if (!media.screen && host != null) {
+      if (await host.tryDial(media.video, nativeAvailable: _mediaAvailable)) {
+        return;
+      }
+      if (!mounted || !_stillOurs() || _peer != peer ||
+          !identical(host, _browserCall.currentState) ||
+          !identical(calls, ref.read(callServiceProvider))) {
+        return;
+      }
+    }
     final result = await calls.placeCall(peer, media);
     if (!mounted ||
         !_stillOurs() ||
@@ -2768,31 +2779,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   status == ContactStatus.accepted &&
                   (_mediaAvailable || webCalls))
                 PopupMenuButton<CallMedia>(
-                  icon: Icon(_mediaAvailable ? Icons.call : Icons.language),
+                  icon: const Icon(Icons.call),
                   tooltip: l.callStartTooltip,
                   onSelected: _placeCall,
                   itemBuilder: (_) => [
-                    if (_mediaAvailable) ...[
-                      PopupMenuItem(
-                        value: const CallMedia(audio: true),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.call, size: 18),
-                            const SizedBox(width: 12),
-                            Text(l.callAudio),
-                          ],
-                        ),
+                    PopupMenuItem(
+                      value: const CallMedia(audio: true),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.call, size: 18),
+                          const SizedBox(width: 12),
+                          Text(l.callAudio),
+                        ],
                       ),
-                      PopupMenuItem(
-                        value: const CallMedia(audio: true, video: true),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.videocam, size: 18),
-                            const SizedBox(width: 12),
-                            Text(l.callVideo),
-                          ],
-                        ),
+                    ),
+                    PopupMenuItem(
+                      value: const CallMedia(audio: true, video: true),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.videocam, size: 18),
+                          const SizedBox(width: 12),
+                          Text(l.callVideo),
+                        ],
                       ),
+                    ),
+                    if (_mediaAvailable)
                       PopupMenuItem(
                         value: const CallMedia(audio: true, screen: true),
                         child: Row(
@@ -2803,23 +2814,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           ],
                         ),
                       ),
-                    ],
-                    if (webCalls)
-                      for (final video in [false, true])
-                        PopupMenuItem<CallMedia>(
-                          onTap: () => WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (mounted) _browserCall.currentState?.dial(video);
-                          }),
-                          child: Row(
-                            children: [
-                              const Icon(Icons.language, size: 18),
-                              const SizedBox(width: 12),
-                              Flexible(child: Text(
-                                '${video ? l.callVideo : l.callAudio} · ${l.localeName.startsWith('ru') ? 'Браузер' : 'Browser'}',
-                              )),
-                            ],
-                          ),
-                        ),
                   ],
                 ),
               // No rename/block/mute/delete-conversation on Saved Messages —

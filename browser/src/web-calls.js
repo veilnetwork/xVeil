@@ -20,7 +20,7 @@ function panel(call,end) {
     b.onclick=fn;
     return b;
   };
-  add(box,"small","xVeil · WebRTC");
+  add(box,"small","xVeil");
   const status=add(box,"h2");
   status.setAttribute("aria-live","polite");
   add(box,"code",call.peer);
@@ -102,7 +102,8 @@ export function webCalls(send) {
   async function start(c,video) {
     if(active!==c) return;
     phase(c,"permission",45000);
-    c.ui.show(ui("Разрешите доступ в браузере", "Allow access in your browser"),[]);
+    c.ui.show(video ? ui("Разрешите доступ к микрофону и камере", "Allow microphone and camera access")
+                    : ui("Разрешите доступ к микрофону", "Allow microphone access"),[]);
     try {
       const stream=await navigator.mediaDevices.getUserMedia({audio:true,video});
       if(active!==c) return stopTracks(stream);
@@ -238,6 +239,12 @@ export function webCalls(send) {
       tx(c,pc.localDescription.type,{token:c.token,...part});
   }
   function receive(peer,m) {
+    // A route check must never occupy the call slot, show a dialog or
+    // become a call when a delayed "live" arrives.
+    if(m.k==="ring" && m.probe===true){
+      if(!active) send(peer,{v:1,id:m.id,k:"check",token:crypto.randomUUID()});
+      return;
+    }
     if(!active && m.k==="ring"){
       const c=active={peer,id:m.id,video:m.video,token:crypto.randomUUID(),assemble:assemble()};
       phase(c,"checking",10000);
