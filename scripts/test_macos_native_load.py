@@ -7,7 +7,7 @@ import unittest
 
 from aot_build import artifact_directory, check_artifact, _publish_directory
 from check_hidden_volume_abi import CONTRACT_SYMBOL, read_contract
-from check_veil_abi import read_contract as read_veil_contract
+from check_veil_abi import RECOVERY_EXPORTS, read_contract as read_veil_contract
 
 
 @unittest.skipUnless(sys.platform == "darwin", "Requires the Darwin loader")
@@ -22,13 +22,15 @@ class MacosNativeLoadTest(unittest.TestCase):
         self.veil_fixture()
         self.storage_fixture()
 
-    def veil_fixture(self, *, omit=False, stale=False, null=False):
+    def veil_fixture(self, *, omit=False, stale=False, null=False, missing_relay=False):
         source = self.source / "veil-fixture.c"
         digest = ('0' * 64 if stale else read_veil_contract().decode("ascii"))
         function = ('int veil_load_fixture(void) { return 42; }' if omit else
                     'const char *veil_abi_contract_hash(void) { return '
                     + ('0' if null else f'"{digest}"') + '; }')
-        source.write_text(function + '\n')
+        exports = [f'void {name}(void) {{}}' for name in RECOVERY_EXPORTS
+                   if not (missing_relay and name == 'veil_node_start_volunteer')]
+        source.write_text('\n'.join([function, *exports]))
         subprocess.run(["xcrun", "clang", "-dynamiclib", str(source),
                         "-o", str(self.frameworks / "libveilclient_ffi.dylib")],
                        check=True, capture_output=True)
@@ -63,7 +65,7 @@ class MacosNativeLoadTest(unittest.TestCase):
         check_artifact(self.source, "macos")
 
     def test_loadable_wrong_or_missing_veil_contract_is_refused(self):
-        for failure in ('stale', 'omit', 'null'):
+        for failure in ('stale', 'omit', 'null', 'missing_relay'):
             with self.subTest(failure=failure):
                 self.veil_fixture(**{failure: True})
                 with self.assertRaises(subprocess.CalledProcessError):

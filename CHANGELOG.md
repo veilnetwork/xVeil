@@ -10,9 +10,18 @@ bumps may change behaviour a user notices.
 
 ### Added
 
+- [Native chat recovery](doc/CHAT-RECOVERY.md) with Veil 0.12.14. Reuse
+  responsive Mainline DHT contacts after restart, exchange direct messages
+  and receipts over Yggdrasil or Nostr, or join a temporary relay by invitation.
 - Temporary relays can reuse a device-specific identity saved in the encrypted
   profile. One-time IDs remain the default. Stop the relay to switch modes
   or replace its saved identity. A stable ID can link sessions across IP addresses.
+
+### Fixed
+
+- Allow a temporary relay to finish starting its local control socket.
+- Complete local device pairing after the node restarts, including when
+  the old overlay connection is no longer available.
 
 ## [0.14.12] - 2026-12-20
 

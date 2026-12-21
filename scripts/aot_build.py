@@ -76,7 +76,7 @@ def _check_desktop_veil_abi(artifact: Path, target: str) -> None:
     if not library.is_relative_to(artifact.resolve(strict=True)):
         raise ValueError("Veil native library points outside the bundle")
     subprocess.run([sys.executable, str(Path(__file__).with_name("check_veil_abi.py")),
-                    str(library)], check=True, timeout=30)
+                    "--recovery", str(library)], check=True, timeout=30)
 
 
 def _check_paths(artifact: Path) -> dict:

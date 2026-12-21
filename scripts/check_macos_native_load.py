@@ -7,7 +7,9 @@ from pathlib import Path
 import sys
 
 from check_hidden_volume_abi import read_contract, verify_loaded
-from check_veil_abi import read_contract as read_veil_contract, verify_loaded as verify_veil
+from check_veil_abi import (
+    HEADER, read_contract as read_veil_contract, verify_loaded as verify_veil, verify_recovery,
+)
 
 
 LIBRARIES = (
@@ -34,6 +36,7 @@ def check(app: Path) -> int:
         handles.append(ctypes.CDLL(str(resolved), mode=ctypes.RTLD_GLOBAL))
         if name == "libveilclient_ffi.dylib":
             verify_veil(handles[-1], read_veil_contract())
+            verify_recovery(handles[-1], HEADER)
         elif name == "libhidden_volume_ffi.dylib":
             verify_loaded(handles[-1], read_contract())
     return len(handles)

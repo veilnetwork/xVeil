@@ -114,6 +114,7 @@ class VeilAbiTest(unittest.TestCase):
                 library.touch()
                 with patch("aot_build.subprocess.run") as run:
                     _check_desktop_veil_abi(root, target)
+                    self.assertIn("--recovery", run.call_args.args[0])
                     self.assertEqual(run.call_args.args[0][-1], str(library.resolve()))
                     self.assertTrue(run.call_args.kwargs["check"])
 
@@ -142,11 +143,15 @@ class VeilAbiTest(unittest.TestCase):
             library.parent.mkdir(parents=True)
             source = root / "fixture.c"
 
-            def compile_hash(value):
-                source.write_text(f'const char *veil_abi_contract_hash(void) {{ return "{value}"; }}')
+            def compile_hash(value, exports=RECOVERY_EXPORTS):
+                source.write_text(f'const char *veil_abi_contract_hash(void) {{ return "{value}"; }}\n'
+                                  + '\n'.join(f'void {name}(void) {{}}' for name in exports))
                 subprocess.run(["cc", "-fPIC", "-shared", str(source), "-o", str(library)],
                                check=True, capture_output=True)
 
+            compile_hash(read_contract().decode(), exports=())
+            with self.assertRaises(subprocess.CalledProcessError):
+                _check_desktop_veil_abi(bundle, "linux")
             compile_hash(read_contract().decode())
             _check_desktop_veil_abi(bundle, "linux")
             previous = root / "previous"

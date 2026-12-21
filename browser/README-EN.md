@@ -976,7 +976,7 @@ older than 60 seconds. Earlier announcements remain on relays until expiry.
 
 ## Test seed
 
-The pinned Veil 0.12.13 submodule supports VEIL_WSS_ENDPOINT_FILE.
+The pinned Veil 0.12.14 submodule supports VEIL_WSS_ENDPOINT_FILE.
 On a dedicated test seed, enable global.bootstrap and include Nostr in
 global.meeting_points. Preserve other transports. Add a dedicated listener
 and configure rendezvous.
