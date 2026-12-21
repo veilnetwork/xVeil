@@ -607,6 +607,21 @@ A device-only poll must not open a connection while the neighbour is
 unreachable or consent is absent. After the cloud checks, denying P2P
 on the second profile must stop its worker and prevent another lookup.
 
+In Devices, open a linked device’s menu and choose **Sync connection**.
+The on-demand check reads local session and policy state. It matches the
+physical device key, so another online device under the same identity
+cannot stand in for the selected one. Refresh after changing a permission.
+The dialog shows direct connectivity, Veil relay availability and the
+state of Nostr address exchange. A relay response alone cannot confirm
+delivery of a note or file. The check neither publishes addresses nor
+opens a connection to a relay.
+
+On 2026-12-21 both `--devices` (44 s) and `--linked` (46 s) checked
+the snapshot with two profiles on one Mac using the earlier signed Debug
+worker. They covered an unavailable neighbour, denied permission, direct
+Yggdrasil, a mesh outage, recovery and key revocation. Flutter tests
+separately cover refresh, profile retirement and an unrelated active peer.
+
 In Devices, open the other device’s menu and choose Device addresses via
 Nostr. Create a code on one device, transfer it privately by QR or paste,
 enter at least one common WSS relay and approve the exchange on both.
@@ -1414,6 +1429,21 @@ Nostr открытой до 30 секунд. Через неё на штатну
 устройств без согласия или без связи с соседом не должен открывать
 соединение. После проверки облака запрет P2P на втором профиле должен
 остановить узел и исключить новый запрос к реле.
+
+В разделе «Устройства» выберите «Связь для синхронизации» в меню
+нужного устройства. Проверка читает локальные данные о соединениях
+и разрешениях. Сверяется физический ключ, поэтому подключение другого
+устройства той же личности не засчитывается. После смены разрешений
+нажмите «Проверить ещё раз». Окно показывает прямую связь, доступность
+реле Veil и состояние обмена адресами через Nostr. Ответ реле сам по себе
+не подтверждает доставку заметки или файла. Проверка не публикует адреса
+и не открывает соединений с реле.
+
+21.12.2026 оба сценария, `--devices` (44 с) и `--linked` (46 с), проверили
+эти данные на двух профилях одного Mac с ранее подписанным процессом Debug.
+Проверены отсутствие связи с соседом, запрет P2P, прямое соединение через
+Yggdrasil, обрыв, восстановление и отзыв ключа. Тесты Flutter отдельно
+проверяют обновление окна, закрытие профиля и связь с другим устройством.
 
 В разделе «Устройства» откройте меню второго устройства и выберите
 «Адреса устройств через Nostr». Создайте код на одном устройстве,

@@ -4406,6 +4406,45 @@ class AppL10nEs extends AppL10n {
       'Solo el destinatario confirma la entrega. xVeil reintentará enviar los mensajes pendientes.';
 
   @override
+  String get deviceRouteTitle => 'Conexión de sincronización';
+
+  @override
+  String get deviceRouteDirect =>
+      'Hay una conexión directa con este dispositivo.';
+
+  @override
+  String get deviceRouteAbsent =>
+      'No hay conexión directa con este dispositivo.';
+
+  @override
+  String get deviceRouteOff =>
+      'El intercambio de direcciones por Nostr está desactivado para este dispositivo.';
+
+  @override
+  String get deviceRouteUnverified =>
+      'No se pudo confirmar el permiso para intercambiar direcciones con este dispositivo.';
+
+  @override
+  String get deviceRouteDenied =>
+      'El intercambio de direcciones requiere permiso para P2P. Revisa los ajustes de privacidad.';
+
+  @override
+  String get deviceRouteMesh =>
+      'Yggdrasil no está disponible. Comprueba la red. Si cambiaste los ajustes del nodo, vuelve a abrir el perfil.';
+
+  @override
+  String get deviceRoutePaused =>
+      'El intercambio de direcciones por Nostr está en pausa porque una conexión existente tiene prioridad.';
+
+  @override
+  String get deviceRouteScope =>
+      'Esta pareja solo puede usar Nostr para intercambiar direcciones firmadas. El contenido de archivos y notas requiere una conexión directa o una ruta por Veil. La conexión por sí sola no confirma la sincronización.';
+
+  @override
+  String get deviceRouteWaiting =>
+      'No se detecta una ruta para el contenido de archivos y notas. Comprueba si el otro dispositivo está en línea.';
+
+  @override
   String get nostrDeviceTitle => 'Direcciones de dispositivos por Nostr';
 
   @override

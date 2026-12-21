@@ -7598,6 +7598,66 @@ abstract class AppL10n {
   /// **'Only the recipient confirms delivery. xVeil retries queued texts automatically.'**
   String get chatRouteReceipt;
 
+  /// No description provided for @deviceRouteTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync connection'**
+  String get deviceRouteTitle;
+
+  /// No description provided for @deviceRouteDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'There is a direct connection to this device.'**
+  String get deviceRouteDirect;
+
+  /// No description provided for @deviceRouteAbsent.
+  ///
+  /// In en, this message translates to:
+  /// **'No direct connection to this device.'**
+  String get deviceRouteAbsent;
+
+  /// No description provided for @deviceRouteOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr address exchange is off for this device.'**
+  String get deviceRouteOff;
+
+  /// No description provided for @deviceRouteUnverified.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to confirm permission to exchange addresses with this device.'**
+  String get deviceRouteUnverified;
+
+  /// No description provided for @deviceRouteDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'P2P permission is required for address exchange. Check your privacy settings.'**
+  String get deviceRouteDenied;
+
+  /// No description provided for @deviceRouteMesh.
+  ///
+  /// In en, this message translates to:
+  /// **'Yggdrasil is unavailable. Check the network and reopen the profile if you changed the node settings.'**
+  String get deviceRouteMesh;
+
+  /// No description provided for @deviceRoutePaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Address exchange via Nostr is paused while an existing connection takes priority.'**
+  String get deviceRoutePaused;
+
+  /// No description provided for @deviceRouteScope.
+  ///
+  /// In en, this message translates to:
+  /// **'For this pair, Nostr can only exchange signed addresses. File and note contents need a direct connection or a route through Veil. A connection alone does not confirm sync.'**
+  String get deviceRouteScope;
+
+  /// No description provided for @deviceRouteWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'No connection for file and note contents is visible. Check that the other device is online.'**
+  String get deviceRouteWaiting;
+
   /// No description provided for @nostrDeviceTitle.
   ///
   /// In en, this message translates to:

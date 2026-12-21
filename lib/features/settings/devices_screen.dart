@@ -14,6 +14,7 @@ import '../common/safe_modal_sheet.dart';
 import '../chat/nostr_chat_dialog.dart';
 import '../../state/nostr_chat.dart';
 import 'browser_link_qr.dart';
+import 'device_routes.dart';
 import '../network/add_peer_sheet.dart';
 import '../common/help_label.dart';
 import '../../core/log.dart';
@@ -241,6 +242,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
   /// device of an identity produces the same string. This is what tells this
   /// device from its siblings and what makes one of them addressable.
   BootstrapInvite? _myDevice;
+  NodeId? _rosterSelf;
 
   /// This device's identity document, carried in the link QR beside its key.
   Uint8List? _myDocument;
@@ -348,6 +350,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
         setState(() {
           _rosterReadFailed = ref.read(sessionWorkIdentityProvider) != null;
           _members = const [];
+          _rosterSelf = null;
           _revocable = const {};
           _unlinkOffers = const [];
           _lastSeen = const {};
@@ -416,6 +419,7 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
       _lastSeen = seen;
       _unlinkOffers = offer;
       _members = members;
+      _rosterSelf = self;
       _revocable = revocable;
       _hasSovereignBundle = hasBundle;
       _certificateSaved = certificateSaved;
@@ -727,7 +731,9 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     // 2026-08-18. The identity remains the fallback for the one device where
     // the two genuinely coincide and the device invite has not loaded yet.
     final identityId = ref.watch(appControllerProvider).identity?.nodeId;
-    final self = _myDevice?.nodeId ?? identityId;
+    // Use the physical key resolved for this roster even if the stored
+    // bootstrap invite is unavailable.
+    final self = _rosterSelf ?? identityId;
     final nostr = ref.watch(nostrChatsProvider);
     final ready =
         ref.watch(groupServiceProvider) != null &&
@@ -975,7 +981,11 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                     : PopupMenuButton<String>(
                         tooltip: l.devicesPullHistory,
                         onSelected: (choice) {
-                          if (choice == 'pull') {
+                          if (choice == 'routes') {
+                            if (mounted && _members.contains(device)) {
+                              showDeviceRoutes(context, ref, device);
+                            }
+                          } else if (choice == 'pull') {
                             _pullHistory(device);
                           } else if (choice == 'revoke') {
                             _revoke(device);
@@ -987,6 +997,14 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                           }
                         },
                         itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'routes',
+                            child: ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: const Icon(Icons.route_outlined),
+                              title: Text(l.deviceRouteTitle),
+                            ),
+                          ),
                           PopupMenuItem(
                             value: 'pull',
                             child: ListTile(

@@ -20,6 +20,32 @@ enum RelayLink { connected, absent, unknown }
 
 enum NostrLink { off, suspended, configured, responded, unknown }
 
+/// A device check matches a single physical key. A chat may also use
+/// authenticated devices belonging to the contact.
+(DirectLink, RelayLink) peerLinks(
+  List<PeerInfo>? peers,
+  bool Function(NodeId) matches,
+) {
+  final active = peers?.where((p) => p.isActive);
+  final direct = active?.where((p) => matches(p.nodeId));
+  return (
+    direct == null
+        ? DirectLink.unknown
+        : direct.any((p) => isYggdrasilTransport(p.transport))
+        ? DirectLink.yggdrasil
+        : direct.isNotEmpty
+        ? DirectLink.direct
+        : DirectLink.absent,
+    active == null
+        ? RelayLink.unknown
+        : active.any((p) => p.relayCapable == true)
+        ? RelayLink.connected
+        : active.any((p) => p.relayCapable == null)
+        ? RelayLink.unknown
+        : RelayLink.absent,
+  );
+}
+
 /// A snapshot contains no endpoint, peer identifier or chat content.
 class ChatRoutes {
   const ChatRoutes(
@@ -66,23 +92,11 @@ class ChatRoutes {
         if (p.nodeId == contact || verifiedDevice?.call(p.nodeId) == true)
           p.nodeId,
     };
-    final direct = active?.where((p) => devices.contains(p.nodeId));
+    final (direct, relay) = peerLinks(peers, devices.contains);
     return ChatRoutes(
       internet,
-      direct == null
-          ? DirectLink.unknown
-          : direct.any((p) => isYggdrasilTransport(p.transport))
-          ? DirectLink.yggdrasil
-          : direct.isNotEmpty
-          ? DirectLink.direct
-          : DirectLink.absent,
-      active == null
-          ? RelayLink.unknown
-          : active.any((p) => p.relayCapable == true)
-          ? RelayLink.connected
-          : active.any((p) => p.relayCapable == null)
-          ? RelayLink.unknown
-          : RelayLink.absent,
+      direct,
+      relay,
       !nostrLoaded
           ? NostrLink.unknown
           : alongside == null

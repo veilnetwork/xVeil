@@ -56,6 +56,17 @@ class NostrChatCode {
   }
 }
 
+enum DeviceDiscoveryStatus {
+  unknown,
+  off,
+  unverified,
+  denied,
+  meshUnavailable,
+  suspended,
+  configured,
+  responded,
+}
+
 typedef NostrChatSettings = ({
   String code,
   String urls,
@@ -158,6 +169,47 @@ class NostrChats {
 
   bool isDeviceRoute(NodeId peer) => _lookup(peer)?.deviceRoute != null;
 
+  /// Local observation only. Do not fetch offers or probe relays from the UI.
+  Future<DeviceDiscoveryStatus> deviceDiscoveryStatus(
+    NodeId peer,
+    List<PeerInfo>? peers,
+  ) async {
+    if (!await ready || _closed) return DeviceDiscoveryStatus.unknown;
+    final route = _lookup(peer);
+    if (route?.deviceRoute == null) return DeviceDiscoveryStatus.off;
+    final config = settings(peer)!;
+    final DeviceDiscoveryStatus status;
+    if (!await route!.accepted()) {
+      status = DeviceDiscoveryStatus.unverified;
+    } else if (await endpointPolicy?.call(peer) != true) {
+      status = DeviceDiscoveryStatus.denied;
+    } else if (await deviceDiscovery?.call() != true) {
+      status = DeviceDiscoveryStatus.meshUnavailable;
+    } else if (peers == null) {
+      status = DeviceDiscoveryStatus.unknown;
+    } else if (!_permitsFallback(peer, peers, config)) {
+      status = DeviceDiscoveryStatus.suspended;
+    } else {
+      status = route.recentlyResponded
+          ? DeviceDiscoveryStatus.responded
+          : DeviceDiscoveryStatus.configured;
+    }
+    return identical(_lookup(peer), route)
+        ? status
+        : DeviceDiscoveryStatus.unknown;
+  }
+
+  bool _permitsFallback(
+    NodeId peer,
+    List<PeerInfo> peers,
+    NostrChatSettings config,
+  ) => nostrChatPermitted(
+    peer,
+    peers,
+    alongsideRelays: config.alongsideRelays,
+    verifiedDevice: (device) => _service.deviceProofAllowed(peer, device),
+  );
+
   Future<bool> _deviceAllowed(NodeId peer) async {
     if (_closed ||
         _service.isAnonymousIdentity ||
@@ -251,14 +303,7 @@ class NostrChats {
           // A busy node is not evidence that the fallback is allowed.
           return false;
         }
-        return !_closed &&
-            nostrChatPermitted(
-              peer,
-              peers,
-              alongsideRelays: config.alongsideRelays,
-              verifiedDevice: (device) =>
-                  _service.deviceProofAllowed(peer, device),
-            );
+        return !_closed && _permitsFallback(peer, peers, config);
       },
     );
   }

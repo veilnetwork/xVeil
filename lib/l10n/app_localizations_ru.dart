@@ -4405,6 +4405,43 @@ class AppL10nRu extends AppL10n {
       'Доставку подтверждает только получатель. xVeil повторит отправку сообщений из очереди автоматически.';
 
   @override
+  String get deviceRouteTitle => 'Связь для синхронизации';
+
+  @override
+  String get deviceRouteDirect => 'Есть прямое соединение с этим устройством.';
+
+  @override
+  String get deviceRouteAbsent => 'Прямого соединения с этим устройством нет.';
+
+  @override
+  String get deviceRouteOff =>
+      'Обмен адресами через Nostr для этого устройства выключен.';
+
+  @override
+  String get deviceRouteUnverified =>
+      'Не удалось подтвердить разрешение на обмен адресами с этим устройством.';
+
+  @override
+  String get deviceRouteDenied =>
+      'Для обмена адресами нужно разрешить P2P. Проверьте настройки приватности.';
+
+  @override
+  String get deviceRouteMesh =>
+      'Yggdrasil недоступен. Проверьте сеть. Если меняли настройки узла, заново откройте профиль.';
+
+  @override
+  String get deviceRoutePaused =>
+      'Обмен адресами через Nostr приостановлен. Уже установленное соединение имеет приоритет.';
+
+  @override
+  String get deviceRouteScope =>
+      'Для этой пары Nostr служит только для обмена подписанными адресами. Для передачи содержимого файлов и заметок нужна прямая связь или маршрут через Veil. Наличие связи ещё не означает, что синхронизация завершена.';
+
+  @override
+  String get deviceRouteWaiting =>
+      'Сейчас не видно пути для передачи содержимого файлов и заметок. Проверьте, в сети ли второе устройство.';
+
+  @override
   String get nostrDeviceTitle => 'Адреса устройств через Nostr';
 
   @override

@@ -365,6 +365,9 @@ void _devicesRowActions() {
         reason: 'the premise: a device was linked',
       );
 
+      // No saved bootstrap invite. The physical key still comes from
+      // the running transport and must not offer actions against itself.
+      svc.myDeviceReader = () async => owner;
       final chats = _DeviceChats();
       await tester.pumpWidget(
         ProviderScope(
@@ -382,6 +385,8 @@ void _devicesRowActions() {
       );
       await tester.pumpAndSettle();
       final l = AppL10n.of(tester.element(find.byType(DevicesScreen)));
+      expect(find.text(l.devicesThisDevice), findsOneWidget);
+      expect(find.byType(PopupMenuButton<String>), findsOneWidget);
       await tester.tap(find.descendant(
         of: find.widgetWithText(ListTile, bob.short),
         matching: find.byType(PopupMenuButton<String>),
@@ -477,6 +482,7 @@ void _devicesRowActions() {
       // on the stand while the screen could still have offered no way in.
       await tester.tap(find.byType(PopupMenuButton<String>).first);
       await tester.pumpAndSettle();
+      expect(find.text(l.deviceRouteTitle), findsOneWidget);
       expect(
         find.text(l.devicesPullHistory),
         findsOneWidget,

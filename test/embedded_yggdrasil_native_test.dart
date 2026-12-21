@@ -34,6 +34,8 @@ import 'package:xveil/data/node/ratchet_ffi.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/nostr_device_code.dart';
 import 'package:xveil/state/nostr_chat.dart';
+import 'package:xveil/features/chat/chat_routes.dart';
+import 'package:xveil/features/settings/device_routes.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 import 'package:xveil/state/yggdrasil_binding.dart';
 import 'support/android_nostr.dart';
@@ -472,6 +474,22 @@ echo INVALID
         final pause = File(Platform.environment['XV_YGG_DISCONNECT']!);
         await pause.create();
         final services = <P2PEndpointService>[];
+        final restoredMail = <NostrChats>[];
+        Future<void> checkDeviceRoute(
+          int i,
+          DirectLink link,
+          DeviceDiscoveryStatus discovery,
+        ) async {
+          final snapshot = await DeviceRoutes.read(
+            ids[1 - i],
+            client(i),
+            restoredMail[i],
+          );
+          expect(snapshot.direct, link);
+          expect(snapshot.relay, isNot(RelayLink.connected));
+          expect(snapshot.discovery, discovery);
+        }
+
         ProviderContainer? secondary;
         for (final i in [0, 1]) {
           final stack = await boot(i, fresh: false);
@@ -498,6 +516,7 @@ echo INVALID
             policy = container.read(p2pPolicyProvider.notifier);
             mail = container.read(nostrChatsProvider)!;
           }
+          restoredMail.add(mail);
           expect(await mail.ready, isTrue);
           if (linked) {
             expect(mail.hasCheckpoint(other), isFalse);
@@ -542,6 +561,13 @@ echo INVALID
             stacks[index]!.yggdrasilListener!.canAdvertise;
         expect(advertised(0) || advertised(1), isFalse);
         final before = relay.upgrades;
+        if (devices) {
+          await checkDeviceRoute(
+            1,
+            DirectLink.absent,
+            DeviceDiscoveryStatus.meshUnavailable,
+          );
+        }
         await services[1].announceLocalEndpoints();
         if (devices) {
           await chats[1]!.nostrRouteFor!(ids[0])!.drain(
@@ -568,6 +594,13 @@ echo INVALID
           () async => relay.accepted.isNotEmpty,
         );
         final connected = relay.upgrades;
+        if (devices) {
+          await checkDeviceRoute(
+            0,
+            DirectLink.absent,
+            DeviceDiscoveryStatus.denied,
+          );
+        }
         await poll(0);
         if (devices) {
           expect(
@@ -674,6 +707,13 @@ echo INVALID
         }
 
         if (devices) {
+          for (final i in [0, 1]) {
+            await checkDeviceRoute(
+              i,
+              DirectLink.yggdrasil,
+              DeviceDiscoveryStatus.suspended,
+            );
+          }
           final saved = services[0].knownEndpoints(ids[1]).single;
           expect(
             BootstrapInvite.parse(saved).transport,
@@ -702,10 +742,22 @@ echo INVALID
               ))!;
               setIdentityDocumentLookup((id) => id == master ? latest : null);
             },
-            disconnect: () => disconnect('device link lost'),
+            disconnect: () async {
+              await disconnect('device link lost');
+              await checkDeviceRoute(
+                0,
+                DirectLink.absent,
+                DeviceDiscoveryStatus.meshUnavailable,
+              );
+            },
             reconnect: () async {
               await pause.delete();
               await wait('device link restored', direct);
+              await checkDeviceRoute(
+                0,
+                DirectLink.yggdrasil,
+                DeviceDiscoveryStatus.suspended,
+              );
             },
           );
           await wait(
@@ -716,6 +768,11 @@ echo INVALID
           expect(stacks[0]!.embeddedYggdrasil!.running, isTrue);
           expect(services[0].knownEndpoints(ids[1]), isEmpty);
           expect(await chats[0]!.nostrRouteFor!(ids[1])!.accepted(), isFalse);
+          await checkDeviceRoute(
+            0,
+            DirectLink.absent,
+            DeviceDiscoveryStatus.unverified,
+          );
           await expectLater(client(0).joinP2PEndpoint(saved), throwsStateError);
           expect(await direct(), isFalse);
           expect(relay.online, isFalse);

@@ -11,6 +11,8 @@ import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/features/chat/chat_routes.dart';
 import 'package:xveil/features/groups/group_routes.dart';
+import 'package:xveil/features/settings/device_routes.dart';
+import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/messaging.dart';
 import 'package:xveil/l10n/app_localizations.dart';
@@ -24,6 +26,8 @@ class _Groups extends Fake implements GroupService {
   final List<NodeId> members;
   @override
   bool get isDisposed => false;
+  @override
+  Future<List<NodeId>> addressableOwnDevices() async => members;
   @override
   Future<List<NodeId>?> channelMembersOf(NodeId group, NodeId channel) async =>
       members;
@@ -281,6 +285,115 @@ void main() {
           containsAll([l.chatRouteNostrUnknown, l.chatRouteRelayUnknown]),
         );
       }
+    },
+  );
+
+  test(
+    'device snapshots distinguish relay replies and file delivery',
+    () async {
+      for (final language in ['en', 'ru', 'es']) {
+        final l = await AppL10n.delegate.load(Locale(language));
+        final missing = const DeviceRoutes(
+          DirectLink.absent,
+          RelayLink.absent,
+          DeviceDiscoveryStatus.responded,
+        ).describe(l);
+        expect(
+          missing,
+          containsAll([
+            l.deviceRouteWaiting,
+            l.chatRouteNostrReply,
+            l.deviceRouteScope,
+          ]),
+        );
+        final unknown = const DeviceRoutes(
+          DirectLink.unknown,
+          RelayLink.unknown,
+          DeviceDiscoveryStatus.denied,
+        ).describe(l);
+        expect(
+          unknown,
+          containsAll([l.chatRoutePeersUnknown, l.deviceRouteDenied]),
+        );
+        expect(unknown, isNot(contains(l.deviceRouteWaiting)));
+        for (final status in DeviceDiscoveryStatus.values) {
+          final connected = DeviceRoutes(
+            DirectLink.direct,
+            RelayLink.connected,
+            status,
+          ).describe(l);
+          expect(
+            connected,
+            containsAll([l.deviceRouteDirect, l.chatRouteRelay]),
+          );
+          expect(connected, isNot(contains(l.deviceRouteWaiting)));
+        }
+      }
+    },
+  );
+
+  testWidgets(
+    'device check requires the exact linked key and current profile',
+    (tester) async {
+      final client = _Local()
+        ..active = [peer(other), peer(device, state: PeerState.closed)];
+      final groups = _Groups(self, [other, device]);
+      final stack = RealVeilStack.overParts(
+        controller: StaticNodeController(NodeStatus.stopped),
+        myInvite: BootstrapInvite(
+          publicKey: Uint8List(32),
+          nonce: Uint8List(4),
+        ),
+        transport: client,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          realStackProvider.overrideWith((ref) => stack),
+          groupServiceProvider.overrideWithValue(groups),
+          nostrChatsProvider.overrideWithValue(null),
+        ],
+      );
+      addTearDown(container.dispose);
+      final l = await AppL10n.delegate.load(const Locale('en'));
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: Scaffold(
+              body: Consumer(
+                builder: (context, ref, _) => TextButton(
+                  onPressed: () => showDeviceRoutes(context, ref, device),
+                  child: const Text('Inspect'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(client.reads, 0);
+      await tester.tap(find.text('Inspect'));
+      await tester.pumpAndSettle();
+      expect(find.text(l.deviceRouteAbsent), findsOneWidget);
+      expect(find.text(l.deviceRouteWaiting), findsOneWidget);
+      client.active = [peer(device)];
+      await tester.tap(find.text(l.chatRouteRefresh));
+      await tester.pumpAndSettle();
+      expect(client.reads, 2);
+      expect(find.text(l.chatRouteYgg), findsOneWidget);
+      expect(find.textContaining(device.hex), findsNothing);
+      expect(find.textContaining('201::1'), findsNothing);
+      groups.members.clear();
+      await tester.tap(find.text(l.chatRouteRefresh));
+      await tester.pumpAndSettle();
+      expect(find.text(l.chatRouteYgg), findsNothing);
+      expect(find.text(l.deviceRouteUnverified), findsOneWidget);
+      container.read(realStackProvider.notifier).state = null;
+      await tester.pumpAndSettle();
+      expect(find.text(l.chatRouteRefresh), findsNothing);
+      expect(find.text(l.cloudUnavailable), findsOneWidget);
     },
   );
 

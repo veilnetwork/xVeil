@@ -4366,6 +4366,43 @@ class AppL10nEn extends AppL10n {
       'Only the recipient confirms delivery. xVeil retries queued texts automatically.';
 
   @override
+  String get deviceRouteTitle => 'Sync connection';
+
+  @override
+  String get deviceRouteDirect =>
+      'There is a direct connection to this device.';
+
+  @override
+  String get deviceRouteAbsent => 'No direct connection to this device.';
+
+  @override
+  String get deviceRouteOff => 'Nostr address exchange is off for this device.';
+
+  @override
+  String get deviceRouteUnverified =>
+      'Unable to confirm permission to exchange addresses with this device.';
+
+  @override
+  String get deviceRouteDenied =>
+      'P2P permission is required for address exchange. Check your privacy settings.';
+
+  @override
+  String get deviceRouteMesh =>
+      'Yggdrasil is unavailable. Check the network and reopen the profile if you changed the node settings.';
+
+  @override
+  String get deviceRoutePaused =>
+      'Address exchange via Nostr is paused while an existing connection takes priority.';
+
+  @override
+  String get deviceRouteScope =>
+      'For this pair, Nostr can only exchange signed addresses. File and note contents need a direct connection or a route through Veil. A connection alone does not confirm sync.';
+
+  @override
+  String get deviceRouteWaiting =>
+      'No connection for file and note contents is visible. Check that the other device is online.';
+
+  @override
   String get nostrDeviceTitle => 'Device addresses via Nostr';
 
   @override
