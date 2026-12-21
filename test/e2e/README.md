@@ -363,6 +363,22 @@ startup, link loss and recovery, 1,048,593 bytes each way, revocation and exit.
 The peer is supplied by the fixture. This covers the Dart transport and Android
 launcher with in-memory settings. It does not exercise Veil, Nostr or mobile data.
 
+To test a one-sided USB to Wi-Fi handover, append `--wifi MAC_LAN_IPV4`.
+Use the Mac's private IPv4 address on a network directly reachable via
+the phone's WLAN. The stand binds a temporary listener on that interface
+and forwards only connections from the selected phone's Wi-Fi address to
+the isolated neighbour. After 256 KiB in each direction the stand cuts the
+phone's uplink and removes its adb reverse mapping. The Mac stays connected.
+A test-only loopback adapter on the phone carries the same pinned peering
+protocol over Wi-Fi. The stand waits for the old stream to close, opens a
+new stream and verifies the remaining bytes at their original offsets.
+Without the option both uplinks are interrupted and both reconnect via
+their original paths. The node must keep its address and process during
+recovery. Reopening the same in-memory profile after revocation must restore
+its key and address in a new process without restoring the session.
+The stand controls the offset and the path change. This does not test the
+messenger's transfer queue or automatic selection by the Android OS.
+
 On macOS, run `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`
 with Docker and a signed app containing the helper. The Flutter widget test
 opens a temporary hidden volume and a real node with an isolated neighbour.
@@ -1202,6 +1218,21 @@ reverse. После проверки удаляются пакет и перен
 связи, передачу 1 048 593 байтов в каждую сторону, отзыв доступа и завершение.
 Настройки хранятся в памяти, адрес собеседника задаёт стенд. Veil, Nostr
 и мобильная сеть в этой проверке не участвуют.
+
+Для перехода с USB на Wi-Fi добавьте `--wifi MAC_LAN_IPV4` с частным
+IPv4-адресом Mac, доступным напрямую по Wi-Fi с телефона. Стенд открывает
+временный порт на этом интерфейсе и пропускает к изолированному соседу
+только подключения с Wi-Fi-адреса выбранного телефона. После 256 КиБ в
+каждую сторону стенд обрывает связь телефона и удаляет перенаправление adb.
+Mac сохраняет связь с соседом. Тестовый адаптер на loopback телефона
+подключает узел по Wi-Fi к тому же соседу с проверкой его ключа. После
+закрытия старого потока стенд открывает новый и побайтно сверяет остаток
+с учётом смещения. Без параметра обрываются оба подключения и затем
+восстанавливаются по исходным путям. При смене пути сохраняются адрес
+и процесс узла. После отзыва доступа повторный запуск с тем же профилем
+в памяти должен сохранить ключ и адрес в новом процессе, без восстановления
+прежней сессии. Путь и смещение задаёт стенд. Очередь мессенджера и
+автоматический выбор сети ОС Android эта проверка не охватывает.
 
 На macOS выполните `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`.
 Нужны Docker и подписанная сборка со встроенным узлом. Тест виджета Flutter

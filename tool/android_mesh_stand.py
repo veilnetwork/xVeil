@@ -1,10 +1,13 @@
-"""Physical Android ARM64 and macOS workers via a pinned, isolated USB neighbour."""
+"""Physical Android ARM64 and macOS workers via a pinned, isolated neighbour over USB and optionally Wi-Fi."""
 
+import argparse
 import contextlib
+from dataclasses import dataclass, field
 import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import shutil
@@ -12,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from yggdrasil_ng_stand import router, receive
@@ -32,7 +36,27 @@ def output(*args):
     return subprocess.check_output(args, text=True, timeout=20).strip()
 
 
-def build(work, package, neighbour, host):
+@dataclass
+class WifiRoute:
+    local: str
+    phone: str
+    observed: threading.Event = field(default_factory=threading.Event)
+    usb_port: int = 0
+
+
+def wifi_route(local):
+    address = ipaddress.IPv4Address(local)
+    if not any(address in ipaddress.ip_network(net) for net in
+               ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")):
+        raise ValueError("Select the Mac's private LAN IPv4 address")
+    route = output("adb", "shell", "ip", "-4", "route", "get", str(address))
+    match = re.search(r"dev wlan[0-9]+ .*?src ([0-9.]+)", route)
+    if not match or " via " in route:
+        raise ValueError("A direct phone Wi-Fi route to the Mac is required")
+    return WifiRoute(str(address), str(ipaddress.IPv4Address(match[1])))
+
+
+def build(work, package, neighbour, host, wifi_target):
     app = work / "app"
     run("flutter", "create", "--no-pub", "--platforms", "android",
         "--project-name", "meshprobe", "--org", "network.veil.qa", app)
@@ -75,7 +99,8 @@ dependencies:
     run("flutter", "pub", "get", "--offline", cwd=app)
     run("flutter", "build", "apk", "--debug", "--target-platform", "android-arm64",
         "--no-pub", "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
-        f"--dart-define=PROBE_PEER=tcp://[{host}]:9000", cwd=app)
+        f"--dart-define=PROBE_PEER=tcp://[{host}]:9000",
+        f"--dart-define=PROBE_WIFI={wifi_target}", cwd=app)
     apk = app / "build/app/outputs/flutter-apk/app-debug.apk"
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0"
     if not output(tools / "aapt", "dump", "badging", apk).startswith(f"package: name='{package}'"):
@@ -102,7 +127,7 @@ def process_present(pid):
     return str(pid) in output("adb", "shell", "ps", "-A", "-o", "PID").split()
 
 
-def exchange(package, worker, server, host, pause):
+def exchange(package, worker, server, host, pause, usb, wifi):
     adb = ["adb", "shell", "run-as", package]
 
     previous = None
@@ -147,40 +172,80 @@ def exchange(package, worker, server, host, pause):
     ready = wait("ready")
     if ready["address"] == first["address"]:
         raise RuntimeError("Unexpected identity reuse across disposable profiles")
-    pause.touch()
-    wait("offline")
-    host_link(b"UPLINK 0")
-    pause.unlink()
-    host_link(b"UPLINK 1")
-    if wait("restored")["pid"] != ready["pid"]:
-        raise RuntimeError("Worker restarted during outage")
     peer = ipaddress.IPv6Address(ready["address"])
     if peer.packed[0] != 2 or peer == host or ready["dial"] != (peer < host):
         raise RuntimeError("Unexpected mesh address or dial side")
     worker.stdin.write(peer.packed + bytes(16) + bytes([2]) + (9000).to_bytes(2, "big"))
     worker.stdin.flush()
     port, = receive(worker, b"LISTEN" if peer < host else b"DIAL")
-    run(*adb, "touch", "files/go")
-    server.settimeout(30)
-    with (server.accept()[0] if peer < host else
-          socket.create_connection(("::1", int(port)), timeout=15)) as conn:
+    print("Dial side:", "Android" if peer < host else "macOS", flush=True)
+
+    def connect():
+        server.settimeout(30)
+        conn = (server.accept()[0] if peer < host else
+                socket.create_connection(("::1", int(port)), timeout=15))
         conn.settimeout(25)
-        count = 1024 * 1024 + 17
-        conn.sendall(bytes((i * 13 + (i >> 17)) & 255 for i in range(count)))
+        return conn
+
+    def transfer(conn, start, end):
+        conn.sendall(bytes((i * 13 + (i >> 17)) & 255 for i in range(start, end)))
         data = bytearray()
-        while len(data) < count:
+        while len(data) < end - start:
             chunk = conn.recv(65536)
             if not chunk:
                 break
             data.extend(chunk)
-        if data != bytes((i * 17 + 3) & 255 for i in range(count)):
+        if data != bytes((i * 17 + 3 + (i >> 16)) & 255 for i in range(start, end)):
             raise RuntimeError("Wrong response")
+
+    cut = 256 * 1024
+    count = 1024 * 1024 + 17
+    run(*adb, "touch", "files/go")
+    with connect() as conn:
+        transfer(conn, 0, cut)
+        wait("partial")
+        interrupted = time.monotonic()
+        pause.touch()
+        wait("offline")
+        if wifi:
+            usb.close()
+            if wifi.observed.is_set():
+                raise RuntimeError("Wi-Fi path active before cut")
+            run(*adb, "touch", "files/switch")
+            wait("bridged")
+        else:
+            host_link(b"UPLINK 0")
+        pause.unlink()
+        if not wifi:
+            host_link(b"UPLINK 1")
+        else:
+            # Leave the old socket open until the previously reachable
+            # peer is known offline by its own TCP stack.
+            conn.settimeout(40)
+        try:
+            if conn.recv(1):
+                raise RuntimeError("Retired stream still supplied data")
+        except ConnectionResetError:
+            pass
+    if wifi and select.select([worker.stderr], [], [], 0)[0]:
+        raise RuntimeError("The Mac lost its independent neighbour")
+    restored = wait("restored")
+    if restored["pid"] != ready["pid"] or restored["address"] != ready["address"]:
+        raise RuntimeError("Worker or address changed during outage")
+    if wifi and not wifi.observed.is_set():
+        raise RuntimeError("Missing connection from selected phone over Wi-Fi")
+    print(f"Stream retired and route restored in {time.monotonic() - interrupted:.1f}s", flush=True)
+    run(*adb, "touch", "files/resume")
+    with connect() as conn:
+        transfer(conn, cut, count)
         wait("sent")
         run(*adb, "touch", "files/close")
         done = wait("passed")
-        if done["pid"] != ready["pid"] or process_present(ready["pid"]):
+        if (done["pid"] != ready["pid"] or process_present(ready["pid"]) or
+                process_present(done["reopenedPid"])):
             raise RuntimeError("Worker shutdown not confirmed")
-    print(f"Verified {count} bytes each way and worker exit", flush=True)
+    print(f"Verified {count} bytes each way, cut at {cut}, resumed over "
+          f"{'Wi-Fi' if wifi else 'USB'} and verified worker exit", flush=True)
 
 
 def main():
@@ -189,14 +254,21 @@ def main():
                       CARGO_PROFILE_RELEASE_STRIP="symbols")
     if output("adb", "shell", "getprop", "ro.product.cpu.abi") != ABI:
         raise RuntimeError("Select one Android ARM64 test phone")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--wifi", help="Mac private IPv4 address for USB to Wi-Fi handover")
+    args = parser.parse_args()
+    wifi = wifi_route(args.wifi) if args.wifi else None
     package = "network.veil.qa.meshprobe" + str(secrets.randbits(64))
     binary, _ = compile_worker("arm64", "debug")
     with tempfile.TemporaryDirectory(dir="/private/tmp/") as scratch, contextlib.ExitStack() as resources:
         work = Path(scratch)
-        neighbour = resources.enter_context(router(work / "pause"))
+        neighbour = resources.enter_context(router(work / "pause", wifi=wifi))
         port, pin = neighbour.split(":")[1].split("#")
+        if wifi:
+            port = wifi.usb_port
         remote = int(output("adb", "reverse", "tcp:0", f"tcp:{port}"))
-        resources.callback(run, "adb", "reverse", "--remove", f"tcp:{remote}")
+        usb = resources.enter_context(contextlib.ExitStack())
+        usb.callback(run, "adb", "reverse", "--remove", f"tcp:{remote}")
         server = resources.enter_context(socket.socket(socket.AF_INET6))
         server.bind(("::1", 0))
         server.listen()
@@ -208,9 +280,10 @@ def main():
         worker.stdin.flush()
         _, address = receive(worker, b"XVEIL4")
         host = ipaddress.IPv6Address(address.decode())
-        apk = build(work, package, f"127.0.0.1:{remote}#{pin}", host)
+        apk = build(work, package, f"127.0.0.1:{remote}#{pin}", host,
+                    f"{wifi.local}:{port}" if wifi else "")
         with phone(package, apk):
-            exchange(package, worker, server, host, work / "pause")
+            exchange(package, worker, server, host, work / "pause", usb, wifi)
 
 
 if __name__ == "__main__":

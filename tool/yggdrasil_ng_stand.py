@@ -138,8 +138,9 @@ def forward(container, sock, target):
 
 
 @contextlib.contextmanager
-def router(pause):
-    # A single isolated routing neighbour. No host routes or published ports.
+def router(pause, *, wifi=None):
+    # No host routes or Docker-published ports. The optional second socket
+    # accepts just the selected test phone on the Mac's private LAN interface.
     cfg = json.dumps({"IfName": "none", "MulticastInterfaces": [],
                       "Listen": ["tcp://127.0.0.1:9001"]})
     container = docker("run", "-d", "--network", "none", "xveil-ygg-stand:local",
@@ -162,10 +163,11 @@ def router(pause):
 
         class Handler(socketserver.BaseRequestHandler):
             def handle(self):
-                with lock:
-                    if pause.exists():
-                        return
-                    links.add(self.request)
+                if not self.server.stable:
+                    with lock:
+                        if pause.exists():
+                            return
+                        links.add(self.request)
                 try:
                     with forward(container, self.request, "TCP4:127.0.0.1:9001") as peer:
                         peer.wait()
@@ -174,6 +176,8 @@ def router(pause):
                         links.discard(self.request)
 
         class Router(socketserver.ThreadingTCPServer):
+            stable = False
+
             def service_actions(self):
                 if pause.exists():
                     with lock:
@@ -181,15 +185,35 @@ def router(pause):
                             with contextlib.suppress(OSError):
                                 link.shutdown(socket.SHUT_RDWR)
 
-        with Router(("127.0.0.1", 0), Handler) as server:
-            server.daemon_threads = True
-            thread = threading.Thread(target=server.serve_forever)
-            thread.start()
-            try:
-                yield f"127.0.0.1:{server.server_address[1]}#{pin}"
-            finally:
-                server.shutdown()
-                thread.join()
+        with contextlib.ExitStack() as listeners:
+            def serve(address, cls=Router):
+                server = listeners.enter_context(cls(address, Handler))
+                server.daemon_threads = True
+                thread = threading.Thread(target=server.serve_forever)
+                thread.start()
+                listeners.callback(thread.join)
+                listeners.callback(server.shutdown)
+                return server.server_address[1]
+
+            port = serve(("127.0.0.1", 0))
+            if wifi:
+                # Give the Mac an independent uplink that stays connected
+                # while the stand withdraws only the phone's USB transport.
+                class Stable(Router):
+                    stable = True
+
+                wifi.usb_port = port
+
+                class PhoneOnly(Router):
+                    def verify_request(self, request, client_address):
+                        if client_address[0] != wifi.phone or pause.exists():
+                            return False
+                        wifi.observed.set()
+                        return True
+
+                serve((wifi.local, port), PhoneOnly)
+                port = serve(("127.0.0.1", 0), Stable)
+            yield f"127.0.0.1:{port}#{pin}"
     finally:
         docker("rm", "-f", container)
 
