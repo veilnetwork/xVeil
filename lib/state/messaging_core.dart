@@ -1615,6 +1615,9 @@ class MessagingService {
     return true;
   }
 
+  final _pendingRoomReceipts =
+      <({String peer, String dst, String id, Object epoch}), Future<void>>{};
+
   /// Send a delivery ACK for [id] back to the sender of inbound [m]. When [m]
   /// carried a one-time reply path ([InboundMessage.replyId] != 0, set because
   /// the sender used `wantReply`), route the ACK over it — no fresh resolve +
@@ -1641,15 +1644,35 @@ class MessagingService {
     final ack = WireEnvelope.ack(id).encode();
     // The endpoint exchange already tries to establish the direct route.
     // Its receipt should not start another exchange on the receiving device.
-    Future<void> sendAck(NodeId destination, {bool retryViaRelay = false}) =>
-        _send(
-          destination,
-          ack,
-          boundedReliable: groupCall && m.provenance.isAuthenticated,
-          warmDirectRoute: !id.startsWith(_kP2PEndpointFramePrefix),
-          retryViaRelay: retryViaRelay,
-          admitTransport: admitTransport,
-        );
+    Future<void> sendAck(NodeId destination, {bool retryViaRelay = false}) {
+      final bounded = groupCall && m.provenance.isAuthenticated;
+      Future<void> submit() => _send(
+        destination,
+        ack,
+        boundedReliable: bounded,
+        warmDirectRoute: !id.startsWith(_kP2PEndpointFramePrefix),
+        retryViaRelay: retryViaRelay,
+        admitTransport: admitTransport,
+      );
+      // Realtime and ordinary copies can arrive together. Share only the
+      // pending contact send to this device under the same consent decision.
+      // A later duplicate still repairs a lost or expired receipt.
+      if (!bounded || m.replyId != 0 || retryViaRelay || _anonymous) {
+        return submit();
+      }
+      final key = (
+        peer: m.src.hex,
+        dst: destination.hex,
+        id: id,
+        epoch: _realtimeControl._consentEpoch(m.src),
+      );
+      return _pendingRoomReceipts.putIfAbsent(key, () {
+        return submit().whenComplete(() {
+          _pendingRoomReceipts.remove(key);
+        });
+      });
+    }
+
     final viaReply = !direct && m.replyId != 0;
     // [timeline] which ACK path we took (reply = fast one-time circuit; direct =
     // durable resolve+circuit). id + path enum only — no body/keys. A repeat

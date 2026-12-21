@@ -904,6 +904,17 @@ that entered the local queue, independently of writer admission and
 delivery. Older libraries do not report this step, so zero matches alone
 cannot establish queue loss.
 
+The queue stand also sets `VEIL_DIAG_DIRECT_ADMISSION=1`. On supporting
+Veil builds, `direct_outcomes` separates direct DATA results before and
+after the first poll of the local sender. `direct_windows` groups them
+by the available wait budget. A shorter remaining lifetime can reduce it.
+`top_polled_timeout_bytes` shows the five most frequent budget and sealed
+frame size pairs for timeouts after polling. `accepted_after_250ms` counts
+accepted submissions with both a budget and elapsed time over 250 ms.
+Counts cover completed admission calls only. A missing session and a
+deadline are separate results.
+Older builds leave these maps empty. No peer IDs or payloads are needed.
+
 A diagnostic build of Veil 27166364 recorded the local lane, family,
 type and length at the full-queue return. In two short WebRTC calls
 all 8 system and 13 embedded refusals were sealed application frames
@@ -950,6 +961,33 @@ used local builds. The xVeil dependency pin is unchanged.
 With `--discover --wifi`, Android and Mac exchanged signed addresses via
 Nostr in 2.990 s. With Nostr offline, the 8 MiB + 17 byte attachment
 resumed at byte offset 3,407,872 after switching from USB to Wi-Fi.
+
+Local Veil 1a1097af gives explicitly age-bounded public DATA up to one
+second to enter a proven direct session, still within the original lifetime.
+Ordinary and private sends retain the 250 ms cap. Before coalescing room
+receipts, the same three-minute WebRTC stand recorded the following
+completed direct calls. The counts include retries and superseded updates.
+
+| Route | Accepted | Timed out | Missing | Writer matches / attempts |
+|---|---:|---:|---:|---:|
+| Embedded | 342 | 169 | 5 | 337 / 517 |
+| System | 316 | 157 | 8 | 309 / 482 |
+
+All timeouts occurred after polling. The system run measured 24 admissions
+after 250 ms. Both runs passed all nine chat checks and all 18 one-minute
+direction checks without reported audio interruptions. Recovery including
+isolation took 18.038 and 4.183 s. The counters measure local work only.
+
+xVeil now shares an outstanding authenticated room receipt across realtime
+and ordinary arrivals for the same peer, destination, frame and consent
+epoch. A retry after completion can still repair a lost receipt. The
+embedded rerun with both changes passed the nine chat and 18 media checks,
+with zero reported audio interruptions, maximum video gap 1,025 ms and
+recovery in 16.018 s including isolation. Of 508 direct calls, 334 entered
+the queue (23 after 250 ms), 169 timed out and five returned Missing.
+Writer matches were 329/509. Timeout count was unchanged. Of the 157
+one-second timeouts, 90 involved 2,728-byte frames. These local runs
+do not establish lossless delivery or change the pinned Veil release.
 
 On 2026-12-21 the receiver began waiting for a local channel and one
 heartbeat (5 s) before requesting audio or video repair. Both sustained
@@ -2178,6 +2216,18 @@ A и B пишет B, после восстановления пишет C. Ка�
 проверяют отдельно. Старые библиотеки не сообщают о приёме в очередь,
 поэтому нулевое значение само по себе не доказывает потерю.
 
+Стенд очередей включает `VEIL_DIAG_DIRECT_ADMISSION=1`. В сборках Veil
+с этой диагностикой `direct_outcomes` разделяет результаты до и после
+первого обращения к локальному отправителю. В `direct_windows` они
+сгруппированы по доступному времени ожидания с учётом срока сообщения.
+В `top_polled_timeout_bytes` показаны пять наиболее частых сочетаний
+времени ожидания и размера зашифрованного кадра при тайм-ауте после
+обращения. В `accepted_after_250ms` входят принятые кадры, у которых
+доступное и фактическое время превысили 250 мс. Учитываются только
+завершённые вызовы. Отсутствие сессии
+и истечение срока различаются. Старые сборки оставляют эти поля пустыми.
+Идентификаторы участников и содержимое сообщений для этого не нужны.
+
 Диагностическая сборка Veil 27166364 при отказе фиксировала локальную
 очередь, семейство, тип и размер кадра. В двух коротких звонках WebRTC
 все 8 отказов на системном и 13 на встроенном узле пришлись на зашифрованные
@@ -2226,6 +2276,36 @@ A и B пишет B, после восстановления пишет C. Ка�
 В режиме `--discover --wifi` Android и Mac обменялись подписанными адресами
 через Nostr за 2,990 с. После отключения Nostr и перехода с USB на Wi-Fi
 передача вложения 8 МиБ + 17 байт продолжилась с отметки 3 407 872 байта.
+
+В локальной версии Veil 1a1097af для DATA с явным ограничением срока
+в публичной сети ожидание места в подтверждённой прямой сессии увеличено
+до секунды в пределах исходного срока. Для обычных отправок и частных
+сетей осталось 250 мс. До объединения квитанций комнаты трёхминутные
+прогоны WebRTC дали следующие результаты с учётом повторов и обновлений,
+которые могли потерять актуальность.
+
+| Режим | Принято | Истёк срок | Missing | Передано на запись / попыток |
+|---|---:|---:|---:|---:|
+| Встроенный | 342 | 169 | 5 | 337 / 517 |
+| Системный | 316 | 157 | 8 | 309 / 482 |
+
+Все тайм-ауты произошли после обращения к очереди. В системном режиме
+24 кадра приняты спустя более 250 мс. В обоих прогонах прошли 9 проверок
+чата и 18 минутных проверок направлений без зарегистрированных прерываний
+звука. Восстановление с учётом изоляции заняло 18,038 и 4,183 с.
+Счётчики относятся только к локальной отправке.
+
+Для подтверждённых сигналов комнаты xVeil объединяет одновременные
+отправки квитанции по обычному каналу при совпадении участника, адресата,
+кадра и версии разрешения. После завершения отправки повтор возможен.
+Со всеми изменениями во встроенном режиме прошли 9 проверок чата и 18
+проверок медиапотоков. Прерывания звука не зарегистрированы, максимальный
+интервал между видеокадрами 1 025 мс, восстановление с изоляцией 16,018 с.
+Из 508 вызовов очередь приняла 334, из них 23 после 250 мс. Число
+тайм-аутов осталось прежним, 169. Ещё пять вернули Missing. На запись
+передано 329 из 509 попыток. Из 157 тайм-аутов при ожидании до секунды
+90 пришлись на кадры по 2 728 байт. Прогоны не доказывают доставку без
+потерь. Версия Veil в xVeil осталась прежней.
 
 21.12.2026 перед запросом восстановления аудио или видео получатель
 стал ждать открытия локального канала и ещё 5 секунд. На одном Mac

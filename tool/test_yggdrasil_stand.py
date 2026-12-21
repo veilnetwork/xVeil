@@ -44,6 +44,47 @@ class SustainedTest(unittest.TestCase):
 
 
 class QueueTest(unittest.TestCase):
+    def test_longer_wait_counts_only_late_successes_with_extra_budget(self):
+        stats = QueueDiagnostics()
+        for outcome, budget, elapsed in [
+            ("Accepted", 1000000, 250001), ("Accepted", 1000000, 250000),
+            ("Accepted", 250000, 250001), ("TimedOut", 1000000, 1000150),
+        ]:
+            stats.consume(f"[INFO veil::direct_admission] outcome={outcome} polled=true "
+                          f"bytes=3650 budget_us={budget} elapsed_us={elapsed}")
+        self.assertEqual(stats.summary()["accepted_after_250ms"], 1)
+
+    def test_direct_outcomes_are_separate_from_writer_observations(self):
+        stats = QueueDiagnostics(sustained=True)
+        prefix = "Shell: [INFO veil::direct_admission] "
+        for outcome, polled, budget in [
+            ("TimedOut", "false", 0), ("TimedOut", "true", 250000),
+            ("Accepted", "true", 250000), ("Rejected", "false", 250000),
+            ("TimedOut", "true", 3900), ("Missing", "true", 250000),
+            ("TimedOut", "true", 1000000),
+        ]:
+            self.assertTrue(stats.consume(
+                f"{prefix}outcome={outcome} polled={polled} bytes=2536 "
+                f"budget_us={budget} elapsed_us=250500"))
+        result = stats.summary()
+        self.assertEqual(result["direct_outcomes"], {
+            "TimedOut_before_poll": 1, "TimedOut_polled": 3, "Accepted_polled": 1,
+            "Rejected_before_poll": 1, "Missing_polled": 1,
+        })
+        self.assertEqual(result["direct_windows"], {
+            "250ms_Accepted": 1, "250ms_Missing": 1, "250ms_Rejected": 1,
+            "250ms_TimedOut": 1, "1s_TimedOut": 1, "other_TimedOut": 2,
+        })
+        self.assertEqual(result["top_polled_timeout_bytes"], {
+            "250ms_2536": 1, "other_2536": 1, "1s_2536": 1,
+        })
+        self.assertEqual(result["records"], 0)
+        self.assertEqual(result["4/7"]["matched"], 0)
+        stats.consume(prefix + "outcome=Accepted")
+        self.assertEqual(stats.invalid, 1)
+        stats.direct_outcomes["Accepted_polled"] = stats.RECORD_LIMIT
+        self.assertTrue(stats.summary()["limit_reached"])
+
     def test_match_once_per_destination_and_type_in_any_log_order(self):
         stats = QueueDiagnostics()
         for line in [

@@ -85,11 +85,32 @@ class QueueDiagnostics:
         self.admissions = Counter()
         self.source_waits = Counter()
         self.source_admissions = Counter()
+        self.direct_outcomes = Counter()
+        self.direct_windows = Counter()
+        self.late_admissions = 0
+        self.timeout_sizes = Counter()
         self.drops_floor = 0
         self.records = 0
         self.invalid = 0
 
     def consume(self, line):
+        if "veil::direct_admission" in line:
+            match = re.search(
+                r"outcome=(Accepted|TimedOut|Missing|Rejected) polled=(true|false) "
+                r"bytes=(\d{1,10}) budget_us=(\d{1,10}) elapsed_us=(\d{1,20})\b", line)
+            if not match:
+                self.invalid += 1
+                return True
+            outcome, polled, size, budget, elapsed = match.groups()
+            stage = "polled" if polled == "true" else "before_poll"
+            self.direct_outcomes[f"{outcome}_{stage}"] += 1
+            window = {250_000: "250ms", 1_000_000: "1s"}.get(int(budget), "other")
+            self.direct_windows[f"{window}_{outcome}"] += 1
+            if outcome == "Accepted" and int(budget) > 250_000 and int(elapsed) > 250_000:
+                self.late_admissions += 1
+            if outcome == "TimedOut" and stage == "polled":
+                self.timeout_sizes[f"{window}_{size}"] += 1
+            return True
         if "LIMIT tx_queue:" in line:
             match = re.search(r"LIMIT tx_queue: (\d+) frames dropped", line)
             if match:
@@ -124,7 +145,12 @@ class QueueDiagnostics:
         result = dict(drops_at_least=self.drops_floor, records=self.records,
                       source_wait_attempts=sum(self.source_waits.values()),
                       source_wait_matched=sum((self.source_waits & self.source_admissions).values()),
-                      invalid=self.invalid, limit_reached=self.records >= self.RECORD_LIMIT)
+                      direct_outcomes=dict(self.direct_outcomes),
+                      direct_windows=dict(self.direct_windows),
+                      accepted_after_250ms=self.late_admissions,
+                      top_polled_timeout_bytes=dict(self.timeout_sizes.most_common(5)),
+                      invalid=self.invalid, limit_reached=max(
+                          self.records, sum(self.direct_outcomes.values())) >= self.RECORD_LIMIT)
         for kind in self.kinds:
             result["4/" + kind] = {
                 name: sum(n for key, n in counts.items() if key[0] == kind)
@@ -136,6 +162,7 @@ class QueueDiagnostics:
 def trace_participant(command, settings, role):
     stats = QueueDiagnostics(settings.get("XV_SUSTAIN_CALLS") == "1")
     settings["VEIL_DIAG_FRAME_METADATA"] = ",".join("4/" + k for k in stats.kinds)
+    settings["VEIL_DIAG_DIRECT_ADMISSION"] = "1"
     with subprocess.Popen(command, env=settings, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace") as child:
         for line in child.stdout:

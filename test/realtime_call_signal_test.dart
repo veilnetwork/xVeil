@@ -171,11 +171,15 @@ class _BoundedFallbackProbe extends _RealtimeProbe
 
   final fallbackIds = <String?>[];
   final boundedReceipts = <String?>[];
+  Completer<void>? holdReceipt;
 
   @override
   Future<void> sendBoundedReliable(NodeId dst, Uint8List payload) async {
     final envelope = WireEnvelope.decode(payload);
-    if (envelope.kind == WireKind.ack) boundedReceipts.add(envelope.id);
+    if (envelope.kind == WireKind.ack) {
+      boundedReceipts.add(envelope.id);
+      if (holdReceipt != null) await holdReceipt!.future;
+    }
     fallbackIds.add(envelope.frameId);
     if (fallbackIds.length <= failures) throw StateError('local send expired');
   }
@@ -1608,6 +1612,63 @@ void main() {
     expect(probe.normalSends, 1);
     expect(probe.lastNormalDestination, peer);
     expect(await storage.pendingOutboxFrames(), isEmpty);
+  });
+
+  test(
+    'overlapping room copies share only the pending contact receipt',
+    () async {
+      final probe = _BoundedFallbackProbe(me, failures: 0);
+      final service = MessagingService(probe, storage)..start();
+      addTearDown(probe.dispose);
+      addTearDown(service.dispose);
+      service.onGroupCallSignal = (_, _) async => true;
+      final held = probe.holdReceipt = Completer<void>();
+      final signal = InboundMessage(
+        src: peer,
+        provenance: SenderProvenance.sessionPeer,
+        payload: const WireEnvelope.groupCallSignal(
+          'room',
+        ).withFrameId('gcall:room').encode(),
+      );
+      probe.realtimeInbound.add(signal);
+      await pumpEventQueue();
+      expect(probe.boundedReceipts, ['gcall:room']);
+      probe.inbound.add(signal);
+      await pumpEventQueue();
+      final pending = List.of(probe.boundedReceipts);
+      held.complete();
+      await pumpEventQueue();
+      expect(pending, ['gcall:room']);
+      // Once the first attempt settles, a retry may be repairing a lost ACK.
+      probe.inbound.add(signal);
+      await pumpEventQueue();
+      expect(probe.boundedReceipts, ['gcall:room', 'gcall:room']);
+    },
+  );
+
+  test('room receipts remain independent for linked devices', () async {
+    final probe = _BoundedFallbackProbe(me, failures: 0);
+    final service = MessagingService(probe, storage)..start();
+    addTearDown(probe.dispose);
+    addTearDown(service.dispose);
+    service.onGroupCallSignal = (_, _) async => true;
+    final held = probe.holdReceipt = Completer<void>();
+    InboundMessage signal(NodeId device) => InboundMessage(
+      src: peer,
+      srcDevice: device,
+      provenance: SenderProvenance.sessionPeer,
+      payload: const WireEnvelope.groupCallSignal(
+        'room',
+      ).withFrameId('gcall:room').encode(),
+    );
+    probe.realtimeInbound.add(signal(_id(81)));
+    await pumpEventQueue();
+    probe.inbound.add(signal(_id(82)));
+    await pumpEventQueue();
+    final pending = List.of(probe.boundedReceipts);
+    held.complete();
+    await pumpEventQueue();
+    expect(pending, ['gcall:room', 'gcall:room']);
   });
 
   test('room receipts keep their bounded fallback across both inbound paths', () async {
