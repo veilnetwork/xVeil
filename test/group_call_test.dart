@@ -184,6 +184,9 @@ class _Media extends GroupCallMediaController {
   int updates = 0;
   int stops = 0;
   final List<NodeId> invalidated = [];
+  final detached = <NodeId>{};
+  @override
+  bool canRequestMediaRepair(NodeId peer) => !detached.contains(peer);
   bool audioStatsSupported = false;
   bool videoStatsSupported = false;
   @override
@@ -1352,6 +1355,10 @@ void main() {
       expect(repairs(), 0, reason: 'brief frame gap');
       now = now.add(const Duration(seconds: 1));
       media.audioRx[bob.hex] = now;
+      media.detached.add(bob);
+      await tick();
+      expect(repairs(), 0, reason: 'wait for a local receiver');
+      media.detached.remove(bob);
       await tick();
       expect(repairs(), 1);
       expect(ownerCalls.current?.participants, contains(bob.hex));
@@ -1475,6 +1482,10 @@ void main() {
 
         expect(repairs(), 0);
         now = now.add(const Duration(seconds: 11));
+        media.detached.add(bob);
+        await tick();
+        expect(repairs(), 0, reason: 'wait for a local receiver');
+        media.detached.remove(bob);
         await tick();
         expect(
           repairs(),

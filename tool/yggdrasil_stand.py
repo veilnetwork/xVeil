@@ -1,11 +1,13 @@
 """Run the native chat test over two or three isolated Yggdrasil nodes on Docker."""
 
+from collections import Counter
 import concurrent.futures
 import contextlib
 import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import socket
 import socketserver
@@ -68,9 +70,82 @@ def codec_probe(args, directory):
     os.environ["XV_RTP_PROBE"] = str(probe)
 
 
+class QueueDiagnostics:
+    """One Veil process. Count observed handoffs, never infer delivery."""
+
+    RECORD_LIMIT = 20_000
+
+    def __init__(self, sustained=False):
+        # The SDK caps metadata at 20,000 observations per process.
+        # A sustained room alone sends up to 13,500 realtime packets
+        # per participant, each observed at least twice on a healthy path.
+        self.kinds = ("7",) if sustained else ("6", "7")
+        self.attempts = Counter()
+        self.admissions = Counter()
+        self.drops_floor = 0
+        self.records = 0
+        self.invalid = 0
+
+    def consume(self, line):
+        if "LIMIT tx_queue:" in line:
+            match = re.search(r"LIMIT tx_queue: (\d+) frames dropped", line)
+            if match:
+                self.drops_floor = max(self.drops_floor, int(match[1]))
+            return True
+        if "veil::frame_metadata" not in line:
+            return False
+        self.records += 1
+        fields = dict(re.findall(r"(\w+)=(\S+)", line))
+        try:
+            via = fields["via"]
+            key = (fields["type"], fields["dst"], fields["frame"])
+            if (fields["family"] != "4" or key[0] not in self.kinds
+                    or not re.fullmatch(r"[a-f0-9]{8}", key[1])
+                    or not re.fullmatch(r"[a-f0-9]{16}", key[2])):
+                raise ValueError()
+            if via == "tx_registry":
+                self.attempts[key] += 1
+            elif via == "writer_admitted":
+                self.admissions[key] += 1
+        except (KeyError, ValueError):
+            self.invalid += 1
+        return True
+
+    def summary(self):
+        # Repeated identical submissions need distinct writer observations.
+        matched = self.attempts & self.admissions
+        result = dict(drops_at_least=self.drops_floor, records=self.records,
+                      invalid=self.invalid, limit_reached=self.records >= self.RECORD_LIMIT)
+        for kind in self.kinds:
+            result["4/" + kind] = {
+                name: sum(n for key, n in counts.items() if key[0] == kind)
+                for name, counts in (("attempts", self.attempts), ("matched", matched))
+            }
+        return result
+
+
+def trace_participant(command, settings, role):
+    stats = QueueDiagnostics(settings.get("XV_SUSTAIN_CALLS") == "1")
+    settings["VEIL_DIAG_FRAME_METADATA"] = ",".join("4/" + k for k in stats.kinds)
+    with subprocess.Popen(command, env=settings, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors="replace") as child:
+        for line in child.stdout:
+            if not stats.consume(line):
+                print(line, end="", flush=True)
+    summary = stats.summary()
+    print(f"Queue {role} {json.dumps(summary)}", flush=True)
+    if child.returncode:
+        raise subprocess.CalledProcessError(child.returncode, command)
+    if (stats.invalid or summary["limit_reached"] or
+            any(not summary["4/" + k]["attempts"] for k in stats.kinds)):
+        raise RuntimeError(f"Incomplete frame diagnostics for {role}")
+
+
 def three_participants(command, env, directory):
     def participant(role):
         settings = dict(env, XV_YGG_ROLE=role)
+        if settings.get("XV_YGG_QUEUE_DIAGNOSTICS") == "1":
+            return trace_participant(command, settings, role)
         subprocess.run(command, env=settings, check=True)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:

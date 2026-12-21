@@ -500,6 +500,27 @@ three profiles. Maximum logged `ipc.send_turn_wait` was 4,602 ms on system
 nodes and 4,695 ms with the earlier signed Debug worker. Both runs still
 reported `LIMIT tx_queue`.
 
+Prefix either three-profile command with `XV_YGG_QUEUE_DIAGNOSTICS=1`
+to print one queue summary per process. For short runs the stand counts
+`AppRtData` (4/6) and `AppSendSealed` (4/7). Sustained runs select only
+4/7 to stay below Veil's 20,000-record limit. Missing or truncated
+diagnostics fail the run. Raw metadata lines are consumed locally.
+Each `matched` attempt uses one writer admission with the same destination
+prefix, type and frame fingerprint. Retries, alternate paths and shutdown
+can leave unmatched attempts. Verify delivery separately using the room
+and chat assertions. `drops_at_least` is the highest cumulative
+`LIMIT tx_queue` warning across all traffic in that process. Warnings are
+sparse and do not identify the dropped frame.
+
+On 2026-12-21 the receiver began waiting for a local channel and one
+heartbeat (5 s) before requesting audio or video repair. Both sustained
+runs on one Mac delivered all 36,000 frames and all nine chat observations
+without audio repair requests. The system run matched 159 of 243 sealed
+attempts and reported at least 64 queue drops across three processes.
+The earlier signed Debug worker with updated Dart matched 170 of 283
+and reported at least 96 drops. These single runs cannot establish
+a difference in loss rates between transports.
+
 For longer two-way calls, set `VEIL_FFI_DYLIB` and `HIDDEN_VOLUME_FFI_DYLIB`
 as above and run either command.
 
@@ -1269,6 +1290,29 @@ A и B пишет B, после восстановления пишет C. Ка�
 на каждом из трёх профилей. Максимальное значение `ipc.send_turn_wait`
 составило 4 602 мс на системных узлах и 4 695 мс с ранее подписанным
 процессом Debug. В обоих прогонах остались предупреждения `LIMIT tx_queue`.
+
+Чтобы получить сводку очереди по каждому из трёх профилей, добавьте
+`XV_YGG_QUEUE_DIAGNOSTICS=1` перед командой. Короткий прогон учитывает
+`AppRtData` (4/6) и `AppSendSealed` (4/7). Длительный учитывает только
+4/7 из-за ограничения Veil в 20 000 записей. При отсутствии данных или
+достижении лимита проверка завершается ошибкой. Стенд обрабатывает
+метаданные локально. Для каждой попытки в `matched` найдена отдельная
+передача на запись с тем же префиксом адресата, типом и отпечатком кадра.
+Повтор, смена пути и завершение процесса могут оставить попытки без пары.
+Доставку проверяют отдельно по приёму медиа и сообщениям в чате.
+`drops_at_least` показывает наибольшее значение общего счётчика из
+предупреждений `LIMIT tx_queue` процесса. Предупреждения выходят
+периодически и не указывают, какой именно кадр отброшен.
+
+21.12.2026 перед запросом восстановления аудио или видео получатель
+стал ждать открытия локального канала и ещё 5 секунд. На одном Mac
+оба длительных прогона прошли без запросов восстановления аудио.
+В каждом получены все 36 000 кадров и девять подтверждений наличия
+сообщений в чатах. В системном режиме с передачей на запись совпали
+159 из 243 попыток 4/7, общий счётчик трёх процессов показал минимум
+64 сброса. Для ранее подписанного процесса Debug с обновлённым Dart
+совпали 170 из 283 попыток, минимум 96 сбросов. По одному прогону
+нельзя сравнивать частоту потерь между режимами.
 
 Для более длительной проверки укажите `VEIL_FFI_DYLIB` и
 `HIDDEN_VOLUME_FFI_DYLIB`, как описано выше, и выполните одну из команд.

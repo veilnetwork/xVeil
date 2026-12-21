@@ -1249,7 +1249,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
             _transport.close(channel);
             continue;
           }
-          _peers[entry.key] = _GroupPeerChannel(peer, channel);
+          _peers[entry.key] = _GroupPeerChannel(peer, channel, _elapsedNow());
           _reportDirectPeers();
           _peerVideoFrames.putIfAbsent(entry.key, () => ValueNotifier(null));
           if (!firstReady.isCompleted) firstReady.complete();
@@ -1848,6 +1848,14 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
 
   ValueListenable<VeilVideoFrame?> videoFrameFor(NodeId peer) =>
       _peerVideoFrames.putIfAbsent(peer.hex, () => ValueNotifier(null));
+
+  @override
+  bool canRequestMediaRepair(NodeId peer) {
+    final channel = _peers[peer.hex];
+    return channel != null &&
+        _elapsedNow().difference(channel.attachedAt) >=
+            kGroupCallHeartbeatInterval;
+  }
 
   @override
   DateTime? lastMediaRxAt(NodeId peer) => _lastRxAt[peer.hex];
@@ -2547,7 +2555,9 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
 }
 
 class _GroupPeerChannel {
-  _GroupPeerChannel(this.nodeId, this.channel);
+  _GroupPeerChannel(this.nodeId, this.channel, this.attachedAt);
+
+  final DateTime attachedAt;
 
   DateTime? lastRefresh;
 

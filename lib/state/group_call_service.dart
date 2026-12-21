@@ -135,6 +135,9 @@ abstract class GroupCallMediaController {
   bool get screenCaptureConsentDeclined => false;
   bool requestScreenCaptureAccess() => true;
   Stream<void> get screenShareStopped => const Stream<void>.empty();
+  // A local open retry owns missing channels. A remote repair can only
+  // help after the local receiver has had time to observe the new stream.
+  bool canRequestMediaRepair(NodeId peer) => true;
   // Receive activity uses the same process-local elapsed clock as the FSM.
   DateTime? lastMediaRxAt(NodeId peer) => null;
   bool get supportsAudioReceiveStats => false;
@@ -1237,7 +1240,10 @@ class GroupCallService {
     for (final participant in call.participants.values) {
       if (participant.nodeId == _groups.selfId) continue;
       // A muted peer legitimately sends nothing.
-      if (!participant.media.audio) continue;
+      if (!participant.media.audio ||
+          !media.canRequestMediaRepair(participant.nodeId)) {
+        continue;
+      }
       final expectedSince =
           _audioExpectedSince[participant.nodeId.hex] ?? now;
       if (now.difference(expectedSince) < kGroupCallMediaRepairSilence) {
@@ -1294,7 +1300,8 @@ class GroupCallService {
     for (final participant in call.participants.values) {
       final peer = participant.nodeId;
       if (peer == _groups.selfId ||
-          !(participant.media.video || participant.media.screen)) {
+          !(participant.media.video || participant.media.screen) ||
+          !media.canRequestMediaRepair(peer)) {
         continue;
       }
       final expected = _videoExpectedSince[peer.hex] ?? now;

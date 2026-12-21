@@ -1785,8 +1785,10 @@ void main() {
       allowDirect: (peer) async => allowed.contains(peer),
     );
     final engine = _FakeEngine();
+    var now = DateTime.utc(2026);
     final controller = VeilGroupCallMediaController(
       routes,
+      elapsedNow: () => now,
       networkActivity: CallNetworkActivity(setActive: (_) async => false),
       roomMediaSecret: _room(),
       engineFactory: (_) => engine,
@@ -1799,10 +1801,16 @@ void main() {
     await controller.update(call);
     expect(sdk.direct, {alice: true, bob: false});
     expect(controller.directPeers.value, {alice});
+    now = now.add(kGroupCallMediaRepairSilence);
+    expect(controller.canRequestMediaRepair(alice), isTrue);
     allowed.clear();
     await controller.retryMissingPeers(call);
     expect(sdk.direct, {alice: false, bob: false});
     expect(engine.removed, [alice]);
+    expect(controller.canRequestMediaRepair(alice), isFalse);
+    expect(controller.canRequestMediaRepair(bob), isTrue);
+    now = now.add(kGroupCallHeartbeatInterval);
+    expect(controller.canRequestMediaRepair(alice), isTrue);
     expect(controller.directPeers.value, isEmpty);
     allowed.add(bob);
     await controller.retryMissingPeers(call);
@@ -1814,6 +1822,10 @@ void main() {
     expect(engine.removed, [alice, bob, bob]);
     await controller.retryMissingPeers(call);
     expect(sdk.opened.length, 5);
+    await controller.invalidatePeerChannel(alice);
+    now = now.add(kGroupCallMediaRepairSilence);
+    expect(controller.canRequestMediaRepair(alice), isFalse);
+    expect(controller.canRequestMediaRepair(bob), isTrue);
   });
 
   test(
