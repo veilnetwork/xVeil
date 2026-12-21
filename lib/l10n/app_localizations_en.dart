@@ -751,8 +751,22 @@ class AppL10nEn extends AppL10n {
   String get spaceVisibilitySecret => 'Secret';
 
   @override
-  String get spaceVisibilityPublicHint =>
-      'Posts may be shared publicly. If discovery is enabled, the allowlisted profile and signed public feed can appear in verified search.';
+  String get spaceVisibilityPublicHint => 'Posts can be shared publicly.';
+
+  @override
+  String get spaceSearchListing => 'List in public search';
+
+  @override
+  String get spaceSearchConsent =>
+      'Other nodes can share the profile, public feed and a link to join without approval. You cannot change this setting after creation.';
+
+  @override
+  String get spaceSearchEnabled =>
+      'Search is enabled. Name searches require two independent holders.';
+
+  @override
+  String get spaceSearchDisabled =>
+      'Search was disabled at creation. Share a link or invitation.';
 
   @override
   String get spaceVisibilityPrivateHint =>

@@ -2,7 +2,9 @@
 
 In development for the native xVeil app. These settings are unavailable in
 0.14.12 and the browser preview. This guide covers one-to-one text messages
-and delivery receipts. Calls, groups and files need separate testing.
+and delivery receipts. A separate Yggdrasil test covered creating a group
+and exchanging text between two online members. Delivery to a whole group
+across outages, calls and files still need separate testing.
 
 ## If a message is already queued
 
@@ -76,6 +78,21 @@ While the relay is stopped, you can change your choice.
 - Select **Replace relay identity** to change the stable ID. Cancelling
   preparation keeps the previous key. Once the replacement succeeds,
   start the relay and send a new invitation.
+
+## If you cannot find a community
+
+In **Communities**, the magnifying glass searches your local list.
+Select the identity that created the community and enter its name.
+The globe with a magnifying glass opens **Find public communities**.
+This requires network access. Searching by name needs two independent
+holders of the listing. An exact community ID needs only one.
+
+When creating a public community in the new form, you can enable
+**List in public search**. The initial signed record fixes this choice.
+Community settings show whether search is enabled. If it is off, an
+administrator can select **Public join link → Create link**. The recipient
+selects **Join with link**. Anyone with the link can join when an
+administrator is online.
 
 ## If Mainline DHT bootstrap servers are unreachable
 

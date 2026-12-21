@@ -1524,7 +1524,10 @@ class _SpaceSettingsScreenState extends ConsumerState<SpaceSettingsScreen> {
                 child: SizedBox(
                   width: constraints.maxWidth > 760 ? 720 : null,
                   child: ListView(
-                    padding: safePagePadding(context, const EdgeInsets.fromLTRB(16, 12, 16, 32)),
+                    padding: safePagePadding(
+                      context,
+                      const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                    ),
                     children: [
                       Card(
                         child: Column(
@@ -1586,6 +1589,20 @@ class _SpaceSettingsScreenState extends ConsumerState<SpaceSettingsScreen> {
                                     )
                                   : null,
                             ),
+                            if (bundle?.manifest.visibility ==
+                                SpaceVisibility.public)
+                              ListTile(
+                                key: const ValueKey('space-discovery-status'),
+                                leading: const Icon(
+                                  Icons.travel_explore_outlined,
+                                ),
+                                title: Text(l.spaceDiscoveryTitle),
+                                subtitle: Text(
+                                  bundle?.manifest.discoverable == true
+                                      ? l.spaceSearchEnabled
+                                      : l.spaceSearchDisabled,
+                                ),
+                              ),
                             if (canEditDescription) ...[
                               const Divider(height: 1, indent: 56),
                               ListTile(
@@ -1920,7 +1937,8 @@ class _SpaceSettingsScreenState extends ConsumerState<SpaceSettingsScreen> {
                                         entry.request.requester.short,
                                       ),
                                       trailing: TextButton(
-                                        onPressed: () => _retryJoinRequests(service),
+                                        onPressed: () =>
+                                            _retryJoinRequests(service),
                                         child: Text(l.spaceJoinRetry),
                                       ),
                                     );

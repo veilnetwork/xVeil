@@ -1368,8 +1368,32 @@ abstract class AppL10n {
   /// No description provided for @spaceVisibilityPublicHint.
   ///
   /// In en, this message translates to:
-  /// **'Posts may be shared publicly. If discovery is enabled, the allowlisted profile and signed public feed can appear in verified search.'**
+  /// **'Posts can be shared publicly.'**
   String get spaceVisibilityPublicHint;
+
+  /// No description provided for @spaceSearchListing.
+  ///
+  /// In en, this message translates to:
+  /// **'List in public search'**
+  String get spaceSearchListing;
+
+  /// No description provided for @spaceSearchConsent.
+  ///
+  /// In en, this message translates to:
+  /// **'Other nodes can share the profile, public feed and a link to join without approval. You cannot change this setting after creation.'**
+  String get spaceSearchConsent;
+
+  /// No description provided for @spaceSearchEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Search is enabled. Name searches require two independent holders.'**
+  String get spaceSearchEnabled;
+
+  /// No description provided for @spaceSearchDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Search was disabled at creation. Share a link or invitation.'**
+  String get spaceSearchDisabled;
 
   /// No description provided for @spaceVisibilityPrivateHint.
   ///

@@ -395,68 +395,112 @@ void main() {
     expect(policy?.physicalDeletionGraceMs, 0);
   });
 
-  testWidgets('Space creation captures description and honest visibility', (
-    tester,
-  ) async {
-    final storage = FakeHvContainer().storage();
-    await storage.open(password: 'pw', createIfMissing: true);
-    final service = GroupService(storage, _Signer(_id(11)));
-    addTearDown(service.dispose);
-    final router = GoRouter(
-      initialLocation: '/spaces',
-      routes: [
-        GoRoute(path: '/spaces', builder: (_, _) => const SpaceListScreen()),
-        GoRoute(
-          path: '/space/:id',
-          builder: (_, state) =>
-              Scaffold(body: Text(state.pathParameters['id']!)),
-        ),
-      ],
-    );
-    addTearDown(router.dispose);
+  for (final (visibility, listed) in [
+    (SpaceVisibility.secret, false),
+    (SpaceVisibility.public, false),
+    (SpaceVisibility.public, true),
+  ]) {
+    testWidgets(
+      'Space creation captures description and visibility $visibility listed=$listed',
+      (tester) async {
+        final storage = FakeHvContainer().storage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        final service = GroupService(storage, _Signer(_id(11)));
+        addTearDown(service.dispose);
+        final router = GoRouter(
+          initialLocation: '/spaces',
+          routes: [
+            GoRoute(
+              path: '/spaces',
+              builder: (_, _) => const SpaceListScreen(),
+            ),
+            GoRoute(
+              path: '/space/:id',
+              builder: (_, state) =>
+                  Scaffold(body: Text(state.pathParameters['id']!)),
+            ),
+          ],
+        );
+        addTearDown(router.dispose);
 
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [groupServiceProvider.overrideWithValue(service)],
-        child: MaterialApp.router(
-          routerConfig: router,
-          localizationsDelegates: AppL10n.localizationsDelegates,
-          supportedLocales: AppL10n.supportedLocales,
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final l = AppL10n.of(tester.element(find.byType(SpaceListScreen)));
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [groupServiceProvider.overrideWithValue(service)],
+            child: MaterialApp.router(
+              routerConfig: router,
+              localizationsDelegates: AppL10n.localizationsDelegates,
+              supportedLocales: AppL10n.supportedLocales,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final l = AppL10n.of(tester.element(find.byType(SpaceListScreen)));
 
-    await tester.tap(find.byType(FloatingActionButton));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('space-create-name')),
-      'Field lab',
-    );
-    await tester.enterText(
-      find.byKey(const ValueKey('space-create-description')),
-      'Offline protocol builders',
-    );
-    await tester.tap(find.byKey(const ValueKey('space-create-visibility')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(l.spaceVisibilitySecret).last);
-    await tester.pumpAndSettle();
-    expect(find.text(l.spaceVisibilitySecretHint), findsOneWidget);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(AlertDialog),
-        matching: find.widgetWithText(FilledButton, l.spaceCreateAction),
-      ),
-    );
-    await tester.pumpAndSettle();
+        await tester.tap(find.byType(FloatingActionButton));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byKey(const ValueKey('space-create-name')),
+          'Field lab',
+        );
+        await tester.enterText(
+          find.byKey(const ValueKey('space-create-description')),
+          'Offline protocol builders',
+        );
+        const toggle = ValueKey('space-create-discoverable');
+        expect(find.byKey(toggle), findsNothing);
+        Future<void> select(String label) async {
+          await tester.ensureVisible(
+            find.byKey(const ValueKey('space-create-visibility')),
+          );
+          await tester.tap(
+            find.byKey(const ValueKey('space-create-visibility')),
+          );
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(label).last);
+          await tester.pumpAndSettle();
+        }
 
-    final created = (await service.listSpaces()).single;
-    expect(created.name, 'Field lab');
-    expect(created.description, 'Offline protocol builders');
-    expect(created.visibility, SpaceVisibility.secret);
-    expect(created.discoverable, isFalse);
-  });
+        await select(l.spaceVisibilityPublic);
+        expect(
+          tester.widget<SwitchListTile>(find.byKey(toggle)).value,
+          isFalse,
+        );
+        if (listed || visibility == SpaceVisibility.secret) {
+          await tester.ensureVisible(find.byKey(toggle));
+          await tester.tap(find.byKey(toggle));
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<SwitchListTile>(find.byKey(toggle)).value,
+            isTrue,
+          );
+        }
+        if (visibility == SpaceVisibility.secret) {
+          await select(l.spaceVisibilitySecret);
+          expect(find.byKey(toggle), findsNothing);
+          expect(find.text(l.spaceVisibilitySecretHint), findsOneWidget);
+          await select(l.spaceVisibilityPublic);
+          expect(
+            tester.widget<SwitchListTile>(find.byKey(toggle)).value,
+            isFalse,
+          );
+          await select(l.spaceVisibilitySecret);
+        }
+        await tester.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.widgetWithText(FilledButton, l.spaceCreateAction),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final created = (await service.listSpaces()).single;
+        expect(created.name, 'Field lab');
+        expect(created.description, 'Offline protocol builders');
+        expect(created.visibility, visibility);
+        expect(created.discoverable, listed);
+      },
+    );
+  }
 
   testWidgets(
     'Communities renders signed suspended and left membership states',
@@ -1563,6 +1607,7 @@ void main() {
     await tester.pumpAndSettle();
     final l = AppL10n.of(tester.element(find.byType(SpaceSettingsScreen)));
 
+    expect(find.text(l.spaceSearchDisabled), findsOneWidget);
     expect(find.byKey(const ValueKey('space-join-link-tile')), findsOneWidget);
     await tester.ensureVisible(
       find.byKey(const ValueKey('space-join-link-create')),
@@ -1613,10 +1658,11 @@ void main() {
       createdAtMs: now,
     );
     bool? received;
-    unawaited(service.receiveSpaceJoinRequest(
-      requester,
-      jsonEncode(request.toJson()),
-    ).then((value) => received = value));
+    unawaited(
+      service
+          .receiveSpaceJoinRequest(requester, jsonEncode(request.toJson()))
+          .then((value) => received = value),
+    );
     await tester.pumpAndSettle();
     expect(received, isTrue);
     await tester.pumpAndSettle();

@@ -751,7 +751,22 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get spaceVisibilityPublicHint =>
-      'Публикациями можно делиться публично. Если поиск включён, allowlist-профиль и подписанная публичная лента могут появиться в проверенных результатах.';
+      'Публикациями можно делиться публично.';
+
+  @override
+  String get spaceSearchListing => 'Показывать в публичном поиске';
+
+  @override
+  String get spaceSearchConsent =>
+      'Другие узлы смогут распространять профиль, публичную ленту и ссылку для вступления без одобрения. После создания этот выбор изменить нельзя.';
+
+  @override
+  String get spaceSearchEnabled =>
+      'Поиск разрешён. Для выдачи по названию нужны два независимых распространителя.';
+
+  @override
+  String get spaceSearchDisabled =>
+      'Поиск выключен при создании. Поделитесь ссылкой или приглашением.';
 
   @override
   String get spaceVisibilityPrivateHint =>

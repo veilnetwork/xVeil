@@ -756,7 +756,22 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get spaceVisibilityPublicHint =>
-      'Las publicaciones pueden compartirse públicamente. Si el descubrimiento está activado, el perfil autorizado y el canal público firmado pueden aparecer en la búsqueda verificada.';
+      'Las publicaciones pueden compartirse públicamente.';
+
+  @override
+  String get spaceSearchListing => 'Mostrar en la búsqueda pública';
+
+  @override
+  String get spaceSearchConsent =>
+      'Otros nodos podrán compartir el perfil, las publicaciones públicas y un enlace para unirse sin aprobación. Esta opción no se puede cambiar después de crear la comunidad.';
+
+  @override
+  String get spaceSearchEnabled =>
+      'Búsqueda habilitada. La búsqueda por nombre requiere dos distribuidores independientes.';
+
+  @override
+  String get spaceSearchDisabled =>
+      'Búsqueda desactivada al crear la comunidad. Comparte un enlace o una invitación.';
 
   @override
   String get spaceVisibilityPrivateHint =>

@@ -82,6 +82,7 @@ class _SpaceListScreenState extends ConsumerState<SpaceListScreen> {
         draft.name,
         description: draft.description,
         visibility: draft.visibility,
+        discoverable: draft.discoverable,
       );
       if (context.mounted) context.push('/space/${id.hex}');
     } catch (_) {
@@ -1099,6 +1100,7 @@ typedef _NewSpaceDraft = ({
   String name,
   String description,
   SpaceVisibility visibility,
+  bool discoverable,
 });
 
 class _CreateSpaceDialog extends StatefulWidget {
@@ -1112,6 +1114,7 @@ class _CreateSpaceDialogState extends State<_CreateSpaceDialog> {
   final _name = TextEditingController();
   final _description = TextEditingController();
   SpaceVisibility _visibility = SpaceVisibility.private;
+  bool _discoverable = false;
 
   @override
   void dispose() {
@@ -1127,6 +1130,7 @@ class _CreateSpaceDialogState extends State<_CreateSpaceDialog> {
       name: name,
       description: _description.text.trim(),
       visibility: _visibility,
+      discoverable: _visibility == SpaceVisibility.public && _discoverable,
     ));
   }
 
@@ -1188,7 +1192,11 @@ class _CreateSpaceDialogState extends State<_CreateSpaceDialog> {
                     ),
                 ],
                 onChanged: (value) {
-                  if (value != null) setState(() => _visibility = value);
+                  if (value == null) return;
+                  setState(() {
+                    _visibility = value;
+                    if (value != SpaceVisibility.public) _discoverable = false;
+                  });
                 },
               ),
               const SizedBox(height: 10),
@@ -1200,6 +1208,15 @@ class _CreateSpaceDialogState extends State<_CreateSpaceDialog> {
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
               ),
+              if (_visibility == SpaceVisibility.public)
+                SwitchListTile(
+                  key: const ValueKey('space-create-discoverable'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l.spaceSearchListing),
+                  subtitle: Text(l.spaceSearchConsent),
+                  value: _discoverable,
+                  onChanged: (value) => setState(() => _discoverable = value),
+                ),
             ],
           ),
         ),
