@@ -1555,6 +1555,7 @@ class MessagingService {
     } else if (boundedCallFallback &&
         !_anonymous &&
         !wantReply &&
+        payload.length <= CallFallbackTransport.maxPayloadBytes &&
         sourceTransport is CallFallbackTransport) {
       await (sourceTransport as CallFallbackTransport).sendCallFallback(
         dst,
@@ -1621,6 +1622,7 @@ class MessagingService {
     bool direct = false,
     bool repeat = false,
     bool storedPost = false,
+    bool groupCall = false,
     List<NodeId>? ownDeviceTargets,
     bool Function()? admitTransport,
   }) async {
@@ -1632,6 +1634,7 @@ class MessagingService {
         _send(
           destination,
           ack,
+          boundedCallFallback: groupCall && m.provenance.isAuthenticated,
           warmDirectRoute: !id.startsWith(_kP2PEndpointFramePrefix),
           retryViaRelay: retryViaRelay,
           admitTransport: admitTransport,
@@ -2936,11 +2939,13 @@ class MessagingService {
     InboundMessage message,
     String frameId, {
     bool direct = false,
+    bool groupCall = false,
     bool Function()? admitTransport,
   }) => _outbox.ackFrame(
     message,
     frameId,
     direct: direct,
+    groupCall: groupCall,
     admitTransport: admitTransport,
   );
 

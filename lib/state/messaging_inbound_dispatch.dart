@@ -66,6 +66,7 @@ extension _MessagingInboundDispatch on MessagingService {
     String? id,
     String? fid, {
     bool direct = false,
+    bool groupCall = false,
     Object? contactEpoch,
   }) async {
     if (id != null) {
@@ -76,6 +77,7 @@ extension _MessagingInboundDispatch on MessagingService {
         message,
         fid,
         direct: contactEpoch != null && direct,
+        groupCall: groupCall,
         admitTransport: contactEpoch == null
             ? null
             : () => _realtimeControl._consentCurrent(message.src, contactEpoch),
@@ -88,6 +90,7 @@ extension _MessagingInboundDispatch on MessagingService {
     String? id,
     String? fid, {
     required bool direct,
+    bool groupCall = false,
     required Object? contactEpoch,
   }) {
     // Never retain a large original body, mailbox callback or reassembly lease
@@ -111,6 +114,7 @@ extension _MessagingInboundDispatch on MessagingService {
                     compact.provenance.name,
                     compact.replyId,
                     direct,
+                    groupCall,
                     id,
                     fid,
                   ]),
@@ -128,6 +132,7 @@ extension _MessagingInboundDispatch on MessagingService {
         id,
         fid,
         direct: direct,
+        groupCall: groupCall,
         contactEpoch: contactEpoch,
       ),
     );
@@ -552,7 +557,7 @@ extension _MessagingInboundDispatch on MessagingService {
         _outbox.hasSeen(m.src.hex, fid)) {
       // This exact frame passed membership+AEAD+signature once already. A
       // re-drive means our prior ACK was lost; re-ACK without reprocessing.
-      await _ackFrame(m, fid);
+      await _ackFrame(m, fid, groupCall: true);
       return;
     }
     // MY OWN DEVICE acks and dedups like an accepted contact. Without this a
@@ -1674,7 +1679,7 @@ extension _MessagingInboundDispatch on MessagingService {
         final accepted =
             await onGroupCallSignal?.call(m.src, env.body) ?? false;
         if (accepted && fid != null) {
-          await _ackFrame(m, fid);
+          await _ackFrame(m, fid, groupCall: true);
           _outbox.remember(m.src.hex, fid);
         }
         return;

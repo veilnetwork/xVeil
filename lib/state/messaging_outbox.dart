@@ -655,6 +655,7 @@ class _MessagingOutbox {
     InboundMessage message,
     String frameId, {
     bool direct = false,
+    bool groupCall = false,
     bool Function()? admitTransport,
   }) async {
     if (admitTransport?.call() == false) return;
@@ -666,6 +667,7 @@ class _MessagingOutbox {
         message,
         frameId,
         direct: direct,
+        groupCall: groupCall,
         repeat: _seenFrames.contains(_key(message.src.hex, frameId)),
         admitTransport: admitTransport,
       );
@@ -1974,6 +1976,7 @@ class _MessagingOutbox {
           peer,
           wire,
           contactIdentity: true,
+          callFrameId: frame.frameId,
           admitTransport: admitTransport,
         );
       case WireKind.p2pEndpoints:

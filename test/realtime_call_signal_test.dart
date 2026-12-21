@@ -165,14 +165,19 @@ class _RealtimeProbe
 
 class _BoundedFallbackProbe extends _RealtimeProbe
     implements CallFallbackTransport {
-  _BoundedFallbackProbe(super.me);
+  _BoundedFallbackProbe(super.me, {this.failures = 1});
+
+  final int failures;
 
   final fallbackIds = <String?>[];
+  final boundedReceipts = <String?>[];
 
   @override
   Future<void> sendCallFallback(NodeId dst, Uint8List payload) async {
-    fallbackIds.add(WireEnvelope.decode(payload).frameId);
-    if (fallbackIds.length == 1) throw StateError('local send expired');
+    final envelope = WireEnvelope.decode(payload);
+    if (envelope.kind == WireKind.ack) boundedReceipts.add(envelope.id);
+    fallbackIds.add(envelope.frameId);
+    if (fallbackIds.length <= failures) throw StateError('local send expired');
   }
 }
 
@@ -1514,6 +1519,139 @@ void main() {
       }
     });
   }
+
+  GroupCallSignal roomSignal(GroupCallSignalType type, DateTime now) =>
+      GroupCallSignal(
+        groupId: _id(9),
+        callId: 'room-fallback',
+        author: me,
+        membershipEpoch: 1,
+        type: type,
+        media: const CallMedia(audio: true),
+        sentAtMs: now.millisecondsSinceEpoch,
+        nonce: '000000000000000000000001',
+        signature: Uint8List(64),
+        authorPubKey: Uint8List(32),
+      );
+
+  test('room re-drives retry expired fallback without stacking a stalled lane', () {
+    fakeAsync((time) {
+      final probe = _BoundedFallbackProbe(me, failures: 2)
+        ..blockRealtime = true
+        ..failRelayRealtimeSends = true;
+      final store = HiddenVolumeStorage(_memOpener());
+      final clock = time.getClock(DateTime(2026));
+      final service = MessagingService(probe, store, now: clock.now);
+      try {
+        String? id;
+        unawaited(() async {
+          await store.open(password: 'pw', createIfMissing: true);
+          await store.upsertContact(
+            Contact(nodeId: peer, status: ContactStatus.accepted),
+          );
+          await service.sendGroupCallSignal(
+            peer,
+            roomSignal(GroupCallSignalType.join, clock.now()),
+            'room join',
+          );
+          id = (await store.pendingOutboxFrames()).single.frameId;
+        }());
+        time.flushMicrotasks();
+        expect(id, startsWith('gcall:'));
+        expect(probe.fallbackIds, [id]);
+        time.elapse(const Duration(seconds: 1));
+        expect(probe.fallbackIds, [id, id, id]);
+        expect(probe.normalSends, 0);
+        expect(probe.realtimeSends, 1);
+        expect(probe.relayRealtimeSends, 3);
+      } finally {
+        probe.realtimeGate.complete();
+        unawaited(service.dispose());
+        unawaited(probe.dispose());
+        unawaited(store.close());
+        time.flushMicrotasks();
+      }
+    });
+  });
+
+  test('restored room control retains the bounded retry and pending row', () async {
+    final probe = _BoundedFallbackProbe(me)..blockRealtime = true;
+    final service = MessagingService(probe, storage);
+    addTearDown(probe.dispose);
+    addTearDown(service.dispose);
+    addTearDown(() => probe.realtimeGate.complete());
+    final id = 'gcall:room:leave:${peer.hex}';
+    final envelope = WireEnvelope.groupCallSignal(
+      'leave',
+      sentAtMs: DateTime.now().millisecondsSinceEpoch,
+    ).withFrameId(id);
+    await storage.enqueueOutboxFrame(id, peer.hex, envelope.encode());
+    await service.flushOutbox().timeout(const Duration(seconds: 2));
+    expect(probe.fallbackIds, [id]);
+    expect(probe.normalSends, 0);
+    expect(probe.realtimeSends, 1);
+    expect(probe.relayRealtimeSends, 1);
+    expect((await storage.pendingOutboxFrames()).single.frameId, id);
+  });
+
+  test('room fallback observes the byte limit after wire encoding', () async {
+    final probe = _BoundedFallbackProbe(me);
+    final service = MessagingService(probe, storage);
+    addTearDown(probe.dispose);
+    addTearDown(service.dispose);
+    final heartbeat = roomSignal(GroupCallSignalType.heartbeat, DateTime.now());
+    await service.sendGroupCallSignal(peer, heartbeat, 'presence');
+    expect(probe.fallbackIds, [null]);
+    expect(probe.normalSends, 0);
+    await service.sendGroupCallSignal(peer, heartbeat, 'Я' * 2048);
+    expect(probe.fallbackIds, [null]);
+    expect(probe.normalSends, 1);
+    expect(probe.lastNormalDestination, peer);
+    expect(await storage.pendingOutboxFrames(), isEmpty);
+  });
+
+  test('room receipts keep their bounded fallback across both inbound paths', () async {
+    final probe = _BoundedFallbackProbe(me);
+    final service = MessagingService(probe, storage)..start();
+    addTearDown(probe.dispose);
+    addTearDown(service.dispose);
+    final verified = <String>[];
+    service.onGroupCallSignal = (_, body) async {
+      verified.add(body);
+      return body != 'invalid';
+    };
+    InboundMessage signal(String body) => InboundMessage(
+      src: peer,
+      provenance: SenderProvenance.sessionPeer,
+      payload: WireEnvelope.groupCallSignal(body)
+          .withFrameId('gcall:$body')
+          .encode(),
+    );
+
+    probe.inbound.add(signal('invalid'));
+    await pumpEventQueue();
+    probe.inbound.add(signal('room'));
+    await pumpEventQueue();
+    // The first bounded attempt expired. A duplicate prompts another ACK.
+    probe.inbound.add(signal('room'));
+    await pumpEventQueue();
+    probe.realtimeInbound.add(signal('live'));
+    await pumpEventQueue();
+    expect(verified, ['invalid', 'room', 'live']);
+    expect(probe.boundedReceipts, ['gcall:room', 'gcall:room', 'gcall:live']);
+
+    final ordinary = <String?>[];
+    probe.onNormalSend = (_, bytes) => ordinary.add(WireEnvelope.decode(bytes).id);
+    await service.deliverInbound(
+      InboundMessage(
+        src: peer,
+        provenance: SenderProvenance.sessionPeer,
+        payload: const WireEnvelope.message('chat', id: 'gcall:chat').encode(),
+      ),
+    );
+    expect(ordinary, contains('gcall:chat'));
+    expect(probe.boundedReceipts, hasLength(3));
+  });
 
   test('group announce reaches contact while realtime cannot finish', () async {
     transport.blockRealtime = true;

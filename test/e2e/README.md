@@ -460,6 +460,24 @@ The longest `ipc.send_turn_wait` fell from 39,547 to 24,844 ms. Both runs
 still logged `LIMIT tx_queue`. These are observations from one comparison,
 and queue waits do not measure media latency.
 
+Room lifecycle retries now share one outstanding submission per recipient,
+frame ID and path. An expired path can retry while another is still busy.
+On transports supporting bounded reliable sends, non-anonymous call
+fallbacks and authenticated room receipts up to 4,096 encoded bytes use
+Veil's local queue and first-hop deadline. Larger frames use ordinary
+delivery. The deadline does not guarantee receipt. Only the recipient's
+ACK confirms delivery of a pending room transition. Heartbeats remain
+best effort. Run `TMPDIR=/private/tmp/ flutter test --no-pub --plain-name room test/realtime_call_signal_test.dart`
+to check stalled paths, restart, size limits and duplicate receipts.
+
+On 2026-12-21 the maximum logged `ipc.send_turn_wait` with bounded
+room sends was 4,534 and 4,497 ms on two system runs (previously 24,844 ms)
+and 4,732 ms on the embedded run (previously 36,332 ms). Each run delivered
+36,000 frames. The embedded run used the signed Debug worker from before
+Nagle was disabled and the current Dart test code. All three runs logged
+`LIMIT tx_queue`. The queue metric covers only waiting for a send turn.
+In the second system run a 52-byte sync operation took 9,540 ms overall.
+
 For longer two-way calls, set `VEIL_FFI_DYLIB` and `HIDDEN_VOLUME_FFI_DYLIB`
 as above and run either command.
 
@@ -1156,6 +1174,27 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 до 17. Максимальное ожидание `ipc.send_turn_wait` снизилось с 39 547 до
 24 844 мс. В обоих прогонах остались предупреждения `LIMIT tx_queue`.
 Это одно сравнение. Время ожидания в очереди не измеряет задержку медиа.
+
+Для одного получателя, идентификатора сигнала комнаты и пути одновременно
+выполняется одна попытка. Если срок попытки истёк, этот путь можно повторить,
+пока другой занят. При поддержке со стороны транспорта Veil ограничивает
+ожидание в локальной очереди и на первом участке пути для неанонимных
+резервных копий сигналов и подтверждений проверенных сигналов комнаты
+размером до 4 096 байт после кодирования. Более крупные кадры отправляются
+обычным способом. Доставку изменения состояния комнаты подтверждает сам
+получатель. Периодические сигналы присутствия не сохраняются в очереди
+повторов. Проверка зависших отправок, перезапуска, размеров и повторных
+подтверждений выполняется командой
+`TMPDIR=/private/tmp/ flutter test --no-pub --plain-name room test/realtime_call_signal_test.dart`.
+
+21.12.2026 после ограничения ожидания для сигналов комнаты максимальное
+значение `ipc.send_turn_wait` составило 4 534 и 4 497 мс в двух системных
+прогонах (ранее 24 844 мс) и 4 732 мс во встроенном режиме (ранее 36 332 мс).
+В каждом прогоне доставлено 36 000 кадров. Для встроенного режима взяты
+подписанный процесс из Debug до отключения алгоритма Нейгла и текущий
+Dart-код стенда. Во всех трёх прогонах остались `LIMIT tx_queue`.
+Метрика отражает только ожидание очереди отправки. Во втором системном
+прогоне одна операция синхронизации на 52 байта заняла в сумме 9 540 мс.
 
 Для более длительной проверки укажите `VEIL_FFI_DYLIB` и
 `HIDDEN_VOLUME_FFI_DYLIB`, как описано выше, и выполните одну из команд.

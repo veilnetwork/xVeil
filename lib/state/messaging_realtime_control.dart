@@ -444,6 +444,7 @@ class _MessagingRealtimeControl {
           null,
           id,
           direct: false,
+          groupCall: true,
           contactEpoch: consent.epoch,
         ),
       );
@@ -931,9 +932,11 @@ class _MessagingRealtimeControl {
           peer,
           wire,
           contactIdentity: true,
+          callFrameId: frameId,
           admitTransport: current,
         ),
         awaitLive: false,
+        waitForFastRetry: !_racesCallPaths,
         canPublish: current,
         onEnqueued: () => enqueued = true,
       );
@@ -985,7 +988,9 @@ class _MessagingRealtimeControl {
           peer,
           wire,
           requireIdentityAddress: contactIdentity,
-          boundedCallFallback: callFrameId != null,
+          // Group heartbeats are superseded by the next update. A slow
+          // first hop must not queue stale presence ahead of room changes.
+          boundedCallFallback: true,
           admitTransport: admitTransport,
         ),
         callFrameId: callFrameId,

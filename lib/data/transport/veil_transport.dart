@@ -312,6 +312,8 @@ abstract interface class RelayRealtimeTransport {
 /// A reliable live copy for a non-anonymous call signal. The local node
 /// bounds the send attempt. The caller still owns delivery and retries.
 abstract interface class CallFallbackTransport {
+  static const maxPayloadBytes = 4096;
+
   Future<void> sendCallFallback(NodeId dst, Uint8List payload);
 }
 
