@@ -340,9 +340,48 @@ typedef SpacePublicFeedChunkSender =
 typedef SpacePublicMediaGrantRequestSender =
     Future<void> Function(NodeId holder, String requestJson);
 
-/// Point-in-time transport view used only when an observability snapshot is
-/// explicitly requested. Implementations must return active sessions only.
-typedef ActivePeerSnapshotReader = Future<Set<NodeId>> Function();
+/// Only physical session IDs and relay capability are cached. Resolve device
+/// proofs and contact permissions again when choosing group neighbours.
+class GroupPeerSnapshot {
+  const GroupPeerSnapshot(this.active, {this.relay});
+
+  // Route discovery on the chat lane may itself be waiting for a peer.
+  // Share the mailbox read and its time budget with Nostr admission checks.
+  static Future<GroupPeerSnapshot> read(VeilTransport transport) async {
+    final peers = transport is VeilFlutterTransport
+        ? transport.mailboxPeers()
+        : transport.peers();
+    return GroupPeerSnapshot.fromPeers(
+      await peers.timeout(const Duration(seconds: 2)),
+    );
+  }
+
+  factory GroupPeerSnapshot.fromPeers(Iterable<PeerInfo> peers) {
+    final active = <NodeId>{};
+    bool? relay = false;
+    for (final peer in peers) {
+      if (!peer.isActive) continue;
+      active.add(peer.nodeId);
+      if (relay != true && peer.relayCapable != false) {
+        relay = peer.relayCapable;
+      }
+    }
+    return GroupPeerSnapshot(active, relay: relay);
+  }
+
+  final Set<NodeId> active;
+  final bool? relay;
+
+  Set<String> identities(NodeId? Function(NodeId)? verifiedIdentity) => {
+    for (final device in active) (verifiedIdentity?.call(device) ?? device).hex,
+  };
+
+  // Unknown capability is treated like a relay until proven otherwise.
+  bool allowsFallback(bool? alongside) =>
+      alongside == true || (alongside == false && relay == false);
+}
+
+typedef ActivePeerSnapshotReader = Future<GroupPeerSnapshot> Function();
 
 typedef GroupCallFrameSender =
     Future<void> Function(

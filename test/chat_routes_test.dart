@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -38,15 +39,18 @@ class _Messaging extends Fake implements MessagingService {
   bool get isAnonymousIdentity => false;
   @override
   NodeId? identityOfDevice(NodeId device) => null;
+  @override
+  NodeId? verifiedGroupIdentity(NodeId device) => null;
 }
 
 class _Local implements VeilFlutterTransport {
   int reads = 0;
   List<PeerInfo> active = [];
+  Completer<List<PeerInfo>>? pending;
   @override
   Future<List<PeerInfo>> mailboxPeers() async {
     reads++;
-    return active;
+    return pending?.future ?? active;
   }
 
   @override
@@ -241,6 +245,47 @@ void main() {
   final self = NodeId.fromHex('cc' * 32);
   final outside = NodeId.fromHex('dd' * 32);
   final device = NodeId.fromHex('ee' * 32);
+  testWidgets('group selection bounds mailbox reads during a chat outage', (
+    tester,
+  ) async {
+    final transport = _Local()..pending = Completer<List<PeerInfo>>();
+    final delayed = expectLater(
+      GroupPeerSnapshot.read(transport),
+      throwsA(isA<TimeoutException>()),
+    );
+    await tester.pump(const Duration(seconds: 2));
+    await delayed;
+    transport.pending!.complete([peer(outside, relay: true)]);
+    transport.pending = null;
+    transport.active = [
+      peer(contact),
+      peer(other, state: PeerState.closed, relay: true),
+    ];
+    final current = await GroupPeerSnapshot.read(transport);
+    expect(current.active, {contact});
+    expect(current.relay, isFalse);
+    expect(transport.reads, 2);
+  });
+
+  test(
+    'group candidate policy matches Nostr admission for mixed relay capabilities',
+    () {
+      for (final a in [true, false, null]) {
+        for (final b in [true, false, null]) {
+          final active = [peer(other, relay: a), peer(outside, relay: b)];
+          final view = GroupPeerSnapshot.fromPeers(active);
+          expect(view.allowsFallback(null), isFalse);
+          for (final parallel in [true, false]) {
+            expect(
+              view.allowsFallback(parallel),
+              nostrChatPermitted(contact, active, alongsideRelays: parallel),
+            );
+          }
+        }
+      }
+    },
+  );
+
   test(
     'group routes count each eligible identity once and keep relay policy',
     () async {
@@ -258,19 +303,31 @@ void main() {
           peer(outside, relay: relay),
         ],
         verifiedIdentity: (id) => id == device ? contact : null,
-        fallback: {contact.hex, other.hex, outside.hex, self.hex},
-        alongside: (_) => parallel,
+        fallbackOnly: (_) => !parallel,
+        fallback: {
+          for (final id in [contact, other, outside, self]) id.hex: parallel,
+        },
       );
       expect(read(member: false), isNull);
       expect(read()!.direct, 1);
       expect(read()!.yggdrasil, 1);
       expect(read()!.mailboxes, 0);
+      expect(read()!.paused, 1);
+      expect(read(relay: null)!.paused, 1);
+      expect(read(parallel: true)!.paused, 0);
+      expect(read(relay: false)!.paused, 0);
       expect(read(relay: null)!.mailboxes, 0);
       expect(read(relay: false)!.mailboxes, 1);
       expect(read(parallel: true)!.mailboxes, 1);
       for (final language in ['en', 'ru', 'es']) {
         final l = await AppL10n.delegate.load(Locale(language));
-        final lines = const GroupRoutes(0, 0, false, 1).describe(l);
+        final lines = const GroupRoutes(
+          0,
+          0,
+          false,
+          1,
+          withoutDirect: 1,
+        ).describe(l);
         expect(
           lines,
           containsAll([
@@ -279,9 +336,19 @@ void main() {
             l.chatRouteNoRelay,
           ]),
         );
+        expect(read()!.describe(l), contains(l.groupRoutePaused(1)));
+        expect(read()!.describe(l), isNot(contains(l.groupRouteNostrNone)));
         expect(read()!.describe(l), isNot(contains(l.groupRouteLimit)));
         expect(
-          const GroupRoutes(0, 0, null, null).describe(l),
+          read(relay: false)!.describe(l),
+          containsAll([
+            l.groupRoutePartial(1),
+            l.groupRouteLimit,
+            l.groupRouteNostr(1),
+          ]),
+        );
+        expect(
+          const GroupRoutes(0, 0, null, null, withoutDirect: 1).describe(l),
           containsAll([l.chatRouteNostrUnknown, l.chatRouteRelayUnknown]),
         );
       }

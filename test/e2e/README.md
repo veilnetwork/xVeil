@@ -2241,6 +2241,46 @@ Run `flutter test --no-pub test/chat_routes_test.dart test/network_observation_t
 The Android state smoke test is `test/native/DefaultNetworkStateSmoke.kt`.
 A change in validation alone must leave the network revision unchanged.
 
+### Choosing group and channel recipients
+
+Run `TMPDIR=/private/tmp/ flutter test --no-pub test/group_service_test.dart test/chat_routes_test.dart`.
+In the sparse group test, four remote members compete for two slots.
+The ring successor keeps one. Check the recipient of both a post and a sync
+request as a direct device proof is approved and withdrawn, a relay appears
+or disappears and permission for parallel Nostr use changes. A recent Nostr
+response can influence selection only under the current contact policy.
+An unknown relay capability requires explicit parallel permission. A failed
+peer read gives no route preference. Ordinary durable sends remain eligible.
+
+The group and channel connection panel counts identities once, within the
+current roster. For partial connectivity without a Veil relay, check the
+number lacking a direct path and the call and file limitations. A chat that
+allows Nostr only without Veil relays is shown as paused when a relay is
+connected or its capability is unknown. The panel does not probe the network.
+The selector caches physical sessions for three seconds and rechecks device
+proofs and settings on each selection. Sending still requires a separate
+transport permission check. The tests simulate route changes. Use the native
+Nostr stand below to check actual relay delivery.
+
+For a local TCP check, use the same verified Veil and hidden-volume libraries
+as the native Nostr test. The command creates a private directory for the
+test identities and timings. Keep it outside the repository. The test uses
+12 nodes in one process and provisions the initial roster locally. Four
+senders each post once. Check for one copy per node and a single incoming
+event per remote recipient. This checks forwarding with direct connections.
+It does not exercise Yggdrasil or Nostr.
+
+```sh
+export TMPDIR=/private/tmp/
+export GROUP_OVERLAY_EVIDENCE="$(mktemp -d /private/tmp/xv-group-live.XXXXXXXX)"
+GROUP_OVERLAY_LIVE=1 GROUP_OVERLAY_DHT=0 flutter test --no-pub test/native/group_overlay_live_test.dart
+```
+
+On 2026-12-21 all 12 nodes received each post exactly once. The last
+recipient saw the first post after 15.446 s. For the other three posts
+the maximum delays were 2.412, 1.771 and 1.623 s. All 12 listeners closed.
+These timings cover a single local run and include connection setup work.
+
 ### Состояние связи в чате
 
 В нативном приложении откройте меню чата с принятым контактом в обычном
@@ -2266,6 +2306,44 @@ A change in validation alone must leave the network revision unchanged.
 Запустите `flutter test --no-pub test/chat_routes_test.dart test/network_observation_test.dart test/network_reconnect_test.dart`.
 Проверка состояния Android находится в `test/native/DefaultNetworkStateSmoke.kt`.
 Изменение только статуса проверки интернета не должно менять поколение сети.
+
+### Выбор получателей в группе и канале
+
+Запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/group_service_test.dart test/chat_routes_test.dart`.
+В тесте группы из четырёх удалённых участников выбираются два получателя.
+Одно место сохраняет следующий участник кольца. Для сообщения и запроса
+синхронизации проверьте выбор второго адресата при подтверждении устройства
+и отзыве подтверждения, смене состояния реле и изменении разрешения на
+параллельное использование Nostr. Недавний ответ Nostr учитывается только
+при действующем разрешении. Если возможности реле неизвестны, требуется
+явное разрешение на параллельный обмен. При ошибке чтения таблицы узлов
+отправка через очередь сохраняется без предпочтения маршрута.
+
+В группе и канале каждый участник текущего состава учитывается один раз.
+Если реле Veil отсутствует и связь есть лишь с частью участников, проверьте
+число остальных и пояснение об ограничениях звонков и файлов. Если в чате
+Nostr разрешён только при отсутствии реле Veil, при подключённом реле или
+неизвестных возможностях узла отображается пауза. Проверка не создаёт
+сетевых запросов. При выборе получателей таблица соединений хранится три
+секунды. Подтверждения устройств и настройки проверяются при каждом выборе.
+Перед отправкой транспорт отдельно проверяет разрешение. В этих тестах
+смена маршрутов имитируется. Доставку через реле проверяет нативный стенд
+Nostr.
+
+Для проверки передачи по локальному TCP используйте команду из раздела
+**Choosing group and channel recipients** и те же проверенные библиотеки
+Veil и hidden-volume, что на стенде Nostr. Временный каталог с тестовыми
+ключами и замерами должен остаться вне репозитория. В одном процессе
+запускаются 12 узлов. Начальный состав группы передаётся локально.
+Четыре отправителя публикуют по сообщению. На каждом узле должна быть
+одна копия каждой записи, у каждого удалённого получателя по одному
+событию на запись. В этом сценарии используются прямые соединения TCP
+без Yggdrasil и Nostr.
+
+21.12.2026 все 12 узлов получили каждую запись по одному разу. До
+последнего получателя первая запись дошла за 15,446 с, остальные за
+2,412, 1,771 и 1,623 с. Все 12 портов освободились. Это замеры одного
+локального прогона с учётом подготовки соединений.
 
 ### Nostr chat fallback
 

@@ -310,7 +310,7 @@ void main() {
       addTearDown(first.close);
       expect(await first.ready, isTrue);
       expect(first.settings(bob)!.groups, isFalse);
-      expect(first.groupFallbackPeers, isEmpty);
+      expect(first.groupFallbackPolicy, isEmpty);
       expect(first.settings(bob)!.alongsideRelays, isTrue);
       expect(await first.save(bob, parallel), isTrue);
       final other = NostrChats(
@@ -782,7 +782,7 @@ void main() {
         'successful deposit not observed',
         () async => outbound.recentlyResponded,
       );
-      expect(sender.groupFallbackPeers, {bob.hex});
+      expect(sender.groupFallbackPolicy, {bob.hex: true});
       // Keep Bob stopped after the relay accepts the first event. Only
       // the normal sender timer can create a fresh copy in a later second.
       final original = stored.first;
@@ -836,7 +836,7 @@ void main() {
       });
       expect((await right.store.loadMessages(alice.hex)).single.body, body);
       expect(inbound.recentlyResponded, isTrue);
-      expect(receiver.groupFallbackPeers, {alice.hex});
+      expect(receiver.groupFallbackPolicy, {alice.hex: false});
       await until(
         'receipt not posted',
         () async => stored.any((e) => events.verify(ba, e) != null),
@@ -1093,7 +1093,7 @@ void main() {
         bob.hex,
       )).singleWhere((m) => m.body == split);
       await pollBob();
-      expect(receiver.groupFallbackPeers, isEmpty);
+      expect(receiver.groupFallbackPolicy, isEmpty);
       expect(
         await right.store.loadMessageById(alice.hex, splitMessage.id),
         isNull,
@@ -1164,7 +1164,7 @@ void main() {
       // A structurally readable checkpoint can still lack a usable
       // certificate. Damage only the test profile's saved certificate.
       sender.close();
-      expect(sender.groupFallbackPeers, isEmpty);
+      expect(sender.groupFallbackPolicy, isEmpty);
       final file = 'nostr:peer.v1.${bob.hex}';
       final broken = jsonDecode(utf8.decode(checkpoint)) as List;
       for (var i = 2; i < broken.length; i++) {

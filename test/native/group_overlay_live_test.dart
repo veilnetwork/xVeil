@@ -159,10 +159,8 @@ class _Member {
           observe?.call('queue_end', peer, json);
         }
       },
-      activePeers: () async => {
-        for (final peer in await transport!.peers())
-          if (peer.isActive) peer.nodeId,
-      },
+      activePeers: () => GroupPeerSnapshot.read(transport!),
+      verifiedGroupIdentity: messaging!.verifiedGroupIdentity,
     );
     Future<bool> ingest(NodeId peer, String json, bool stranger) async {
       observe?.call('ingress_start', peer, json);

@@ -1658,8 +1658,8 @@ void main() {
       final service = GroupService(
         storage,
         _FakeSigner(owner),
-        activePeers: () async => <NodeId>{},
-        groupFallbackPeers: () => fallback,
+        activePeers: () async => const GroupPeerSnapshot({}, relay: false),
+        groupFallbackPeers: () => {for (final id in fallback) id: false},
         send: (peer, groupId, json) async => targets.add(peer),
       );
       addTearDown(storage.close);
@@ -1697,6 +1697,78 @@ void main() {
   );
 
   test(
+    'sparse routes recheck relay consent and verified devices inside the peer cache',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final targets = <NodeId>[];
+      final successor = _id(2), distant = _id(128), device = _id(129);
+      var tick = 0, reads = 0;
+      var verified = false, parallel = false, unavailable = false;
+      bool? relay = true;
+      final service = GroupService(
+        storage,
+        _FakeSigner(owner),
+        activePeers: () async {
+          reads++;
+          if (unavailable) throw StateError('peer table unavailable');
+          return GroupPeerSnapshot({device, stranger}, relay: relay);
+        },
+        verifiedGroupIdentity: (id) => verified && id == device ? carol : null,
+        groupFallbackPeers: () => {distant.hex: parallel},
+        send: (peer, groupId, json) async => targets.add(peer),
+      )..debugReachableElapsedMs = () => tick;
+      addTearDown(service.dispose);
+      final gid = await service.createGroup('Changing routes');
+      for (final peer in [successor, bob, carol, distant]) {
+        expect(
+          await service.addControlOp(
+            gid,
+            ControlOp.addMember,
+            target: peer,
+            role: GroupRole.member,
+          ),
+          isTrue,
+        );
+      }
+      await service.setGroupSyncNeighborCount(gid, 2);
+      await pumpEventQueue();
+      var seq = 0;
+      Future<void> check(NodeId expected) async {
+        targets.clear();
+        expect(await service.postMessage(gid, 'post ${++seq}'), isTrue);
+        await pumpEventQueue();
+        expect(targets, unorderedEquals([successor, expected]));
+        targets.clear();
+        expect(await service.nudgeGroupSync(gid), 2);
+        await pumpEventQueue();
+        expect(targets, unorderedEquals([successor, expected]));
+      }
+
+      await check(bob);
+      parallel = true;
+      await check(distant);
+      verified = true;
+      await check(carol);
+      verified = false;
+      await check(distant);
+      parallel = false;
+      await check(bob);
+      expect(reads, 1);
+      tick += 4000;
+      relay = null;
+      await check(bob);
+      tick += 4000;
+      relay = false;
+      await check(distant);
+      tick += 4000;
+      unavailable = true;
+      await check(bob);
+    },
+  );
+
+  test(
     'protected channel fallback selection only considers current recipients',
     () async {
       final storage = FakeHvContainer().storage();
@@ -1710,7 +1782,8 @@ void main() {
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
-        groupFallbackPeers: () => {carol.hex, distant.hex},
+        activePeers: () async => const GroupPeerSnapshot({}, relay: false),
+        groupFallbackPeers: () => {carol.hex: false, distant.hex: false},
         send: (peer, groupId, json) async => targets.add(peer),
       );
       addTearDown(service.dispose);
@@ -1768,7 +1841,7 @@ void main() {
       _FakeSigner(owner),
       activePeers: () async {
         probes++;
-        return {bob};
+        return GroupPeerSnapshot({bob});
       },
       // Without a sender `broadcastDelta` returns before it ever selects, so
       // the probe would look free for the wrong reason.
@@ -1838,7 +1911,7 @@ void main() {
     final service = GroupService(
       storage,
       _FakeSigner(owner),
-      activePeers: () async => {bob},
+      activePeers: () async => GroupPeerSnapshot({bob}),
     );
     addTearDown(service.dispose);
 
@@ -1926,7 +1999,7 @@ void main() {
     final service = GroupService(
       storage,
       _FakeSigner(owner),
-      activePeers: () async => const <NodeId>{},
+      activePeers: () async => const GroupPeerSnapshot({}),
     );
     addTearDown(service.dispose);
     await service.createGroup('Just me');
@@ -1974,7 +2047,7 @@ void main() {
         storage,
         _FakeSigner(owner),
         send: (_, _, _) async {},
-        activePeers: () async => {bob},
+        activePeers: () async => GroupPeerSnapshot({bob}),
         observability: SpaceObservability(nowMs: () => now++),
       );
       addTearDown(service.dispose);
@@ -2552,7 +2625,7 @@ void main() {
       final service = GroupService(
         storage,
         _FakeSigner(owner),
-        activePeers: () async => const <NodeId>{},
+        activePeers: () async => const GroupPeerSnapshot({}),
       );
       addTearDown(service.dispose);
 
@@ -2686,7 +2759,7 @@ void main() {
         ownerStorage,
         _FakeSigner(owner),
         send: (peer, _, json) async => ownerOutbound.add((peer, json)),
-        activePeers: () async => {bob, carol},
+        activePeers: () async => GroupPeerSnapshot({bob, carol}),
       );
       final bobSvc = GroupService(
         bobStorage,
@@ -2928,13 +3001,13 @@ void main() {
       sendContentReceipt: (holder, receiptJson) async {
         receiptWires.add((holder, receiptJson));
       },
-      activePeers: () async => {owner},
+      activePeers: () async => GroupPeerSnapshot({owner}),
     );
     ownerSvc = GroupService(
       ownerStorage,
       _FakeSigner(owner),
       grantContentServe: (_, _, {required groupId}) {},
-      activePeers: () async => {bob},
+      activePeers: () async => GroupPeerSnapshot({bob}),
     );
     addTearDown(ownerSvc.dispose);
     addTearDown(bobSvc.dispose);
@@ -5653,7 +5726,7 @@ void main() {
         final svc = GroupService(
           storage,
           _FakeSigner(member),
-          activePeers: () async => members.toSet(),
+          activePeers: () async => GroupPeerSnapshot(members.toSet()),
           send: (peer, gid, json) async {
             if (enabled) frames.add((from: member, to: peer, json: json));
           },
@@ -17758,7 +17831,7 @@ void main() {
       _FakeSigner(owner),
       activePeers: () {
         lookupStarted.complete();
-        return lookupRelease.future;
+        return lookupRelease.future.then(GroupPeerSnapshot.new);
       },
       send: (peer, _, _) async => sent.add(peer),
     );

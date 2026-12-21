@@ -3173,6 +3173,13 @@ class MessagingService {
     return _identityOfDevice[device.hex];
   }
 
+  NodeId? verifiedGroupIdentity(NodeId device) {
+    final identity = identityOfDevice(device);
+    return identity != null && deviceProofAllowed(identity, device)
+        ? identity
+        : null;
+  }
+
   /// Historical proof alone is not current authority. A missing/broken native
   /// verifier must not turn a learned revocation back into accepted consent.
   bool deviceProofAllowed(NodeId identity, NodeId device) {

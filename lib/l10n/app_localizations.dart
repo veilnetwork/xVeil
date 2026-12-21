@@ -4220,6 +4220,18 @@ abstract class AppL10n {
   /// **'No recent Nostr replies for eligible group routes. Both contacts must enable group updates in their chat.'**
   String get groupRouteNostrNone;
 
+  /// No description provided for @groupRoutePaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr is paused for {count} members. Their chat settings allow it only when no Veil relay is connected.'**
+  String groupRoutePaused(int count);
+
+  /// No description provided for @groupRoutePartial.
+  ///
+  /// In en, this message translates to:
+  /// **'Members without a direct connection — {count}.'**
+  String groupRoutePartial(int count);
+
   /// No description provided for @groupRouteLimit.
   ///
   /// In en, this message translates to:

@@ -159,10 +159,12 @@ class NostrChats {
       !_closed && (_saved[peer.hex]?.window.current(_clock.elapsed) ?? false);
 
   /// Local observations only. A relay response is not a live peer or an ACK.
-  Set<String> get groupFallbackPeers => {
+  /// Each value records whether this contact allows use alongside Veil relays.
+  Map<String, bool> get groupFallbackPolicy => {
     for (final route in _routes.values)
       if (route.groupRelayResponded && hasCheckpoint(route.peer))
-        route.peer.hex,
+        if (settings(route.peer) case final config?)
+          route.peer.hex: config.alongsideRelays,
   };
 
   NostrChatSettings? settings(NodeId peer) => _settings[peer.hex];

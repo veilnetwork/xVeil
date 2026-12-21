@@ -2468,6 +2468,16 @@ class AppL10nEs extends AppL10n {
       'No hay respuestas recientes de Nostr para las rutas de grupo disponibles. Ambos contactos deben activar los grupos en su chat.';
 
   @override
+  String groupRoutePaused(int count) {
+    return 'Nostr está en pausa para $count miembros. Los ajustes del chat solo lo permiten cuando no hay relés de Veil conectados.';
+  }
+
+  @override
+  String groupRoutePartial(int count) {
+    return 'Miembros sin conexión directa — $count.';
+  }
+
+  @override
   String get groupRouteLimit =>
       'Nostr puede transmitir mensajes de grupos y actualizaciones de canales. Las llamadas y los archivos requieren otra conexión. Los mensajes pendientes se reintentan automáticamente.';
 

@@ -102,6 +102,8 @@ import '../domain/space_recommendation.dart';
 import '../domain/space_retention.dart';
 import '../domain/space_rules.dart';
 import '../data/transport/bootstrap_invite.dart';
+import '../data/transport/veil_flutter_transport.dart' show VeilFlutterTransport;
+import '../data/transport/veil_transport.dart' show PeerInfo, VeilTransport;
 import '../data/transport/device_pairing_lan.dart';
 import '../data/transport/device_pairing_overlay.dart';
 import '../data/node/space_discovery_transport.dart';
@@ -757,6 +759,7 @@ class GroupService implements ArchiveGroups {
     this.startContentPullFromAny,
     this.startPublicContentPullFromAny,
     this._activePeers,
+    this._verifiedGroupIdentity,
     this._groupFallbackPeers,
     this._spaceDiscoveryTransport,
     this.contentRequestFanoutTimeout = const Duration(seconds: 8),
@@ -893,13 +896,18 @@ class GroupService implements ArchiveGroups {
   final GroupEpochService? _epochService;
   final SpaceObservability _observability;
   final ActivePeerSnapshotReader? _activePeers;
-  final Set<String> Function()? _groupFallbackPeers;
+  final NodeId? Function(NodeId)? _verifiedGroupIdentity;
+  final Map<String, bool> Function()? _groupFallbackPeers;
 
   // Keep mailbox hints out of live replication and availability counters.
   // Read after any async peer lookup so opt-out affects the next selection.
-  Set<String> _fallbackNow() {
+  Set<String> _fallbackNow(GroupPeerSnapshot? snapshot) {
+    if (snapshot == null || _groupFallbackPeers == null) return const {};
     try {
-      return _groupFallbackPeers?.call() ?? const {};
+      return {
+        for (final route in _groupFallbackPeers().entries)
+          if (snapshot.allowsFallback(route.value)) route.key,
+      };
     } catch (_) {
       return const {};
     }
@@ -1440,13 +1448,13 @@ class GroupService implements ArchiveGroups {
       _observability.snapshot(replication: await _spaceReplicationSnapshot());
 
   static const _reachableCacheForMs = 3000;
-  Set<String>? _reachableCache;
+  GroupPeerSnapshot? _reachableCache;
   int? _reachableCachedAtTickMs;
   final _reachableElapsed = startContinuousElapsedClock();
   @visibleForTesting
   int Function()? debugReachableElapsedMs;
 
-  /// Members this device currently believes are up, as hex ids.
+  /// Physical sessions this device currently believes are up.
   ///
   /// Best effort and advisory: the overlay selection treats it as a preference
   /// and still fills to `k`, so an empty or stale answer costs nothing. Errors
@@ -1458,7 +1466,7 @@ class GroupService implements ArchiveGroups {
   /// on the send path of every group message. A probe whose cost lands on a
   /// hot path is a defect this project has paid for before. Peer state does
   /// not change per message, so a burst of sends asks once.
-  Future<Set<String>?> _reachableNow() async {
+  Future<GroupPeerSnapshot?> _reachableNow() async {
     final reader = _activePeers;
     if (reader == null) return null;
     // Only local elapsed time measures how old the peer-table view is.
@@ -1469,7 +1477,7 @@ class GroupService implements ArchiveGroups {
       return _reachableCache;
     }
     try {
-      final fresh = {for (final peer in await reader()) peer.hex};
+      final fresh = await reader();
       _reachableCache = fresh;
       _reachableCachedAtTickMs = nowTickMs;
       return fresh;
@@ -1484,7 +1492,7 @@ class GroupService implements ArchiveGroups {
     final reader = _activePeers;
     if (reader != null) {
       try {
-        activePeerIds = {for (final peer in await reader()) peer.hex};
+        activePeerIds = (await reader()).identities(_verifiedGroupIdentity);
       } catch (_) {
         activePeerIds = null;
       }
@@ -18487,10 +18495,11 @@ class GroupService implements ArchiveGroups {
           ];
     // Own devices are appended after selection. Inserting private transport
     // addresses here gives each identity a different ring roster.
-    final reachable = await _reachableNow();
+    final snapshot = await _reachableNow();
+    final reachable = snapshot?.identities(_verifiedGroupIdentity);
     final fallback = bundle.manifest.name == kDeviceGroupName
         ? const <String>{}
-        : _fallbackNow();
+        : _fallbackNow(snapshot);
     final basePeers = bundle.manifest.name == kDeviceGroupName
         ? others
         : groupOverlayPeers(
@@ -27457,17 +27466,16 @@ class GroupService implements ArchiveGroups {
           if (candidates.contains(peer) || myDevices.contains(peer)) peer,
       ];
     } else {
+      final snapshot = sparse && candidates.length > neighborCount
+          ? await _reachableNow()
+          : null;
       final chosen = sparse
           ? groupOverlayPeers(
               _signer.selfId,
               candidates,
               k: neighborCount,
-              reachable: candidates.length > neighborCount
-                  ? await _reachableNow()
-                  : null,
-              fallback: candidates.length > neighborCount
-                  ? _fallbackNow()
-                  : const {},
+              reachable: snapshot?.identities(_verifiedGroupIdentity),
+              fallback: _fallbackNow(snapshot),
             )
           : candidates;
       // My own devices always, whatever the neighbour pick: they are not

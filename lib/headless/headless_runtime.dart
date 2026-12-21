@@ -380,10 +380,8 @@ class HeadlessRuntime {
             contentId,
           );
         },
-        activePeers: () async => {
-          for (final peer in await activePeerTransport.peers())
-            if (peer.isActive) peer.nodeId,
-        },
+        activePeers: () => GroupPeerSnapshot.read(activePeerTransport),
+        verifiedGroupIdentity: messaging.verifiedGroupIdentity,
         spaceDiscoveryTransport: NativeSpaceDiscoveryTransport(nodeId),
       );
       groups.startSpaceLifecycleMaintenance();

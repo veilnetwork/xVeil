@@ -318,13 +318,11 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
       if (!ref.mounted || !ref.exists(nostrChatsProvider)) return const {};
       final chats = ref.read(nostrChatsProvider);
       return chats != null && chats.me == selfId
-          ? chats.groupFallbackPeers
+          ? chats.groupFallbackPolicy
           : const {};
     },
-    activePeers: () async => {
-      for (final peer in await transport.peers())
-        if (peer.isActive) peer.nodeId,
-    },
+    activePeers: () => GroupPeerSnapshot.read(transport),
+    verifiedGroupIdentity: messaging.verifiedGroupIdentity,
     // The FFI registry is keyed by the running device, while the signer names
     // the logical identity (different after sovereign provisioning/linking).
     // Never fall back to another identity's most recently started node.

@@ -14,8 +14,17 @@ import '../../state/providers.dart';
 /// Aggregate observations only. Neither a connected relay nor a response
 /// from a mailbox proves that the other group member received anything.
 class GroupRoutes {
-  const GroupRoutes(this.direct, this.yggdrasil, this.relay, this.mailboxes);
+  const GroupRoutes(
+    this.direct,
+    this.yggdrasil,
+    this.relay,
+    this.mailboxes, {
+    required this.withoutDirect,
+    this.paused = 0,
+  });
 
+  final int paused;
+  final int withoutDirect;
   final int direct;
   final int yggdrasil;
   final bool? relay;
@@ -26,8 +35,8 @@ class GroupRoutes {
     required Iterable<NodeId> members,
     required List<PeerInfo> peers,
     required NodeId? Function(NodeId) verifiedIdentity,
-    required Set<String>? fallback,
-    required bool? Function(NodeId) alongside,
+    required Map<String, bool>? fallback,
+    required bool Function(NodeId) fallbackOnly,
   }) {
     final roster = members.toSet();
     if (!roster.remove(self)) return null;
@@ -40,27 +49,22 @@ class GroupRoutes {
       live.add(identity);
       if (isYggdrasilTransport(p.transport)) ygg.add(identity);
     }
-    final relay = active.any((p) => p.relayCapable == true)
-        ? true
-        : active.any((p) => p.relayCapable == null)
+    final snapshot = GroupPeerSnapshot.fromPeers(active);
+    final remaining = roster.difference(live);
+    final count = fallback == null
         ? null
-        : false;
-    var count = 0;
-    if (fallback != null && fallback.isNotEmpty) {
-      for (final member in roster) {
-        if (live.contains(member) || !fallback.contains(member.hex)) continue;
-        final parallel = alongside(member);
-        if (parallel != null &&
-            nostrChatPermitted(member, active, alongsideRelays: parallel)) {
-          count++;
-        }
-      }
-    }
+        : remaining
+              .where((member) => snapshot.allowsFallback(fallback[member.hex]))
+              .length;
     return GroupRoutes(
       live.length,
       ygg.length,
-      relay,
-      fallback == null ? null : count,
+      snapshot.relay,
+      count,
+      withoutDirect: remaining.length,
+      paused: fallback != null && snapshot.relay != false
+          ? remaining.where(fallbackOnly).length
+          : 0,
     );
   }
 
@@ -73,11 +77,15 @@ class GroupRoutes {
     },
     if (mailboxes == null)
       l.chatRouteNostrUnknown
-    else if (mailboxes == 0)
-      l.groupRouteNostrNone
-    else
-      l.groupRouteNostr(mailboxes!),
-    if (direct == 0 && relay == false) l.groupRouteLimit,
+    else if (mailboxes! > 0)
+      l.groupRouteNostr(mailboxes!)
+    else if (paused == 0 && withoutDirect > 0)
+      l.groupRouteNostrNone,
+    if (paused > 0) l.groupRoutePaused(paused),
+    if (withoutDirect > 0 && relay == false) ...[
+      if (direct > 0) l.groupRoutePartial(withoutDirect),
+      l.groupRouteLimit,
+    ],
   ];
 }
 
@@ -121,17 +129,14 @@ class _GroupRoutesTileState extends ConsumerState<GroupRoutesTile> {
       self: service.selfId,
       members: members,
       peers: peers,
-      verifiedIdentity: (device) {
-        final identity = messaging.identityOfDevice(device);
-        return identity != null &&
-                messaging.deviceProofAllowed(identity, device)
-            ? identity
-            : null;
+      verifiedIdentity: messaging.verifiedGroupIdentity,
+      fallbackOnly: (member) {
+        final settings = chats?.settings(member);
+        return settings != null && settings.groups && !settings.alongsideRelays;
       },
       fallback: ready && chats?.me == service.selfId
-          ? chats!.groupFallbackPeers
+          ? chats!.groupFallbackPolicy
           : null,
-      alongside: (peer) => chats?.settings(peer)?.alongsideRelays,
     );
   }
 

@@ -2447,6 +2447,16 @@ class AppL10nEn extends AppL10n {
       'No recent Nostr replies for eligible group routes. Both contacts must enable group updates in their chat.';
 
   @override
+  String groupRoutePaused(int count) {
+    return 'Nostr is paused for $count members. Their chat settings allow it only when no Veil relay is connected.';
+  }
+
+  @override
+  String groupRoutePartial(int count) {
+    return 'Members without a direct connection — $count.';
+  }
+
+  @override
   String get groupRouteLimit =>
       'Nostr can carry group messages and channel updates. Calls and files need a separate connection. Queued messages retry automatically.';
 

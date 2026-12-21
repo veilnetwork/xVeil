@@ -1030,6 +1030,22 @@
     }
   },
   "groupRouteNostrNone": "No recent Nostr replies for eligible group routes. Both contacts must enable group updates in their chat.",
+  "groupRoutePaused": "Nostr is paused for {count} members. Their chat settings allow it only when no Veil relay is connected.",
+  "@groupRoutePaused": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRoutePartial": "Members without a direct connection — {count}.",
+  "@groupRoutePartial": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "groupRouteLimit": "Nostr can carry group messages and channel updates. Calls and files need a separate connection. Queued messages retry automatically.",
   "groupSyncNeighborsHint": "How many members this device exchanges chat history with. More neighbours improve redundancy but use more traffic. This setting is local to this device.",
   "groupRenameTitle": "Rename group",
