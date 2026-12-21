@@ -432,6 +432,16 @@ in lowercase, verifies both holder IDs and joins from the result.
 Check membership on A and C and an empty pending queue on C.
 Two runs passed on 2026-12-21. This scenario does not use a Nostr index.
 
+Run `python3 tool/yggdrasil_stand.py --attachment -r expanded` on three
+isolated ygg0 peers without Veil relays. A shares a 6 MiB + 17 byte file
+from a streaming reader. B downloads and verifies it. B delays processing
+C's signed request until C starts downloading from A. At 2 MiB of progress
+the stand severs C–A, checks a saved piece and severs A–B. C must finish
+with a single download action, report verified pieces from both sources
+and match the original bytes. B must send less than the whole file to C
+including transport overhead. The test allows direct streams between
+preaccepted contacts. It does not exercise a physical network change.
+
 Run `python3 tool/yggdrasil_stand.py --triangle -r expanded` for the
 three-way group call. Each Flutter process owns a separate node and
 profile because the native receive callback registry indexes senders
@@ -732,6 +742,16 @@ Veil через ygg0 без реле Veil. A публикует только с�
 по названию в нижнем регистре, проверяет ID обоих распространителей и
 вступает из результатов поиска. Проверьте членство на A и C и отсутствие
 ожидающих заявок на C. Оба прогона 21.12.2026 прошли без каталога Nostr.
+
+Запустите `python3 tool/yggdrasil_stand.py --attachment -r expanded` на
+трёх изолированных узлах ygg0 без реле Veil. A публикует потоковый файл
+размером 6 МиБ + 17 байт. B скачивает его и проверяет. B откладывает
+обработку подписанного запроса C до начала передачи от A к C. На отметке
+2 МиБ стенд разрывает соединение C–A, проверяет сохранённую часть файла и
+отключает A от B. Загрузка на C должна завершиться без повторного запуска.
+Проверяются вклад обоих источников, совпадение всех байтов и объём передачи
+от B к C меньше размера файла с учётом служебного трафика. Стенд разрешает
+прямые потоки между принятыми контактами. Смена физической сети не проверяется.
 
 В варианте `offline restart=true` получатель выключается до постановки
 приветствия в очередь. Оба узла перезапускаются и открывают прежние

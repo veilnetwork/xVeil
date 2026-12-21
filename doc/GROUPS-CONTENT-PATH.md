@@ -90,6 +90,13 @@ specified holder when eligible. Other members with verified copies can serve.
 The service starts fallback requests before the preferred one to avoid
 blocking on a dead route. Each holder independently checks authorization.
 
+If a sequential stream breaks after saving verified pieces, the receiver
+can switch to another eligible source within the same pull. It prefers
+members that announced a copy, checks the active grant for that peer and
+CID, and requests the first missing piece. The replacement manifest must
+match the original CID, size and piece layout. Only sources that contributed
+verified pieces qualify for completion receipts.
+
 ### 4. Wire
 
 * `WireKind.groupContentRequest` carries a signed request. The scope is

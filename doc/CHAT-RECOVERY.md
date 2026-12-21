@@ -110,6 +110,14 @@ While the relay is stopped, you can change your choice.
   preparation keeps the previous key. Once the replacement succeeds,
   start the relay and send a new invitation.
 
+## If a group attachment stops downloading
+
+Keep the download open. If another member has a complete copy and can
+share it, xVeil can resume after the last verified piece. You do not
+need to choose a source. If everyone with a copy is offline, wait for
+one of them to reconnect. Using Yggdrasil requires a reachable direct
+route between the participants.
+
 ## Check a channel
 
 First try a personal chat with the participant. Invite them to the community,

@@ -4395,7 +4395,11 @@ class MessagingService {
               '${contentId.substring(0, 12)} won by ${discovered.$1.short}',
         );
         final ok = await preparation.wait(
-          () => _pullStreamToCompletion(discovered.$1, contentId),
+          () => _pullStreamToCompletion(
+            discovered.$1,
+            contentId,
+            groupAlternatives: sources,
+          ),
         );
         if (ok == true ||
             await preparation.wait(() => _storage.hasFile(contentId))) {
@@ -4416,7 +4420,11 @@ class MessagingService {
               '${contentId.substring(0, 12)} trying ${peer.short}',
         );
         final ok = await preparation.wait(
-          () => _pullStreamToCompletion(peer, contentId),
+          () => _pullStreamToCompletion(
+            peer,
+            contentId,
+            groupAlternatives: sources,
+          ),
         );
         if (ok == true ||
             await preparation.wait(() => _storage.hasFile(contentId))) {

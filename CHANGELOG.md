@@ -35,6 +35,8 @@ bumps may change behaviour a user notices.
 
 ### Fixed
 
+- Resume an interrupted group attachment from another authorized holder
+  without downloading the verified prefix again.
 - Use a single audio and video call menu on Android, iOS and macOS.
   An open web conversation can answer a silent compatibility check.
 - Show the offline notice even when the peer count stays at zero after startup.

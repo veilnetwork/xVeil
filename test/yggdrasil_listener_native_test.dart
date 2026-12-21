@@ -44,6 +44,7 @@ import 'package:xveil/state/veil_call_media.dart'
     show openSealedCallMediaChannel, callMediaRoutePeer;
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
+import 'package:xveil/domain/media_object.dart';
 import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 
@@ -489,6 +490,8 @@ Future<NodeId> _exerciseGroupChat(
   }
   return gid;
 }
+
+enum _Triangle { room, directory, attachment }
 
 enum _CloudCase { offlineEdit, concurrentEdits, interrupted, restartReceiver }
 
@@ -1618,8 +1621,10 @@ void main() {
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 3)),
   );
-  Future<void> Function() triangle({required bool directory}) {
+  Future<void> Function() triangle(_Triangle scenario) {
     return () async {
+      final directory = scenario == _Triangle.directory;
+      final attachment = scenario == _Triangle.attachment;
       final env = Platform.environment;
       final role = env['XV_YGG_ROLE']!;
       final dir = env['XV_YGG_TRIANGLE']!;
@@ -1673,7 +1678,14 @@ void main() {
       final ids = invites.map((inv) => inv.nodeId).toList();
       expect(ids.toSet(), hasLength(3));
       final peers = ids.toSet()..remove(ids[index]);
-      final chat = await stand.chatWithId(node.client, node.path, null);
+      final chat = await stand.chatWithId(
+        node.client,
+        node.path,
+        null,
+        p2pStreamAllowed: attachment
+            ? (peer) async => peers.contains(peer)
+            : null,
+      );
       for (final peer in peers) {
         await chat.store.upsertContact(
           Contact(nodeId: peer, status: ContactStatus.accepted),
@@ -1689,13 +1701,14 @@ void main() {
       );
       final next = (index + 1) % 3;
       final invite = invites[next];
-      final port = env['XV_YGG_BRIDGE_${keys[next]}']!;
+      final port = int.parse(env['XV_YGG_BRIDGE_${keys[next]}']!);
+      final gate = attachment ? await StandGate.open(port) : null;
       await node.client.joinP2PEndpoint(
         BootstrapInvite(
           publicKey: invite.publicKey,
           nonce: invite.nonce,
           algo: invite.algo,
-          transport: 'tcp://[::1]:$port',
+          transport: 'tcp://[::1]:${gate?.port ?? port}',
         ).toUri(),
       );
       await waitFor('both peers admitted', () async {
@@ -1797,17 +1810,6 @@ void main() {
         await barrier('finished');
         return;
       }
-      final engines = <_RoomEngine>[];
-      var allowed = true;
-      final calls = _roomCalls(
-        stand,
-        group,
-        node.client,
-        engines,
-        (peer) async =>
-            peers.contains(peer) && (allowed || index == 2 || peer == ids.last),
-      );
-      final engine = engines.single;
       await barrier('ready');
       if (index == 0) {
         final gid = await group.createGroup('Triangle');
@@ -1833,6 +1835,142 @@ void main() {
         () async => (await group.load(gid))?.control.length == count,
       );
       await barrier('joined');
+      if (attachment) {
+        const size = 6 * 1024 * 1024 + 17;
+        const filename = 'triangle.bin';
+        final bytes = Uint8List(size);
+        for (var i = 0; i < size; i++) {
+          bytes[i] = (i * 31 + (i >> 16)) & 255;
+        }
+        final sources = <NodeId>{};
+        chat.service.onGroupContentVerifiedSources = (cid, verified) async {
+          await group.handleVerifiedContentSources(cid, verified);
+          sources.addAll(verified);
+        };
+        if (index == 0) {
+          final cid = await chat.service.registerGroupContentStreaming(
+            filename,
+            size,
+            (offset, length) async =>
+                Uint8List.sublistView(bytes, offset, offset + length),
+            close: () async {},
+          );
+          expect(
+            await group.postMessage(
+              gid,
+              'attachment',
+              attachment: MediaObject(
+                kind: 'file',
+                dataB64: 'QQ==',
+                w: size,
+                h: 1,
+                cid: cid,
+                name: filename,
+              ),
+            ),
+            isTrue,
+          );
+        }
+        await waitFor(
+          'file reference',
+          () async => (await group.messagesOf(gid)).isNotEmpty,
+        );
+        final message = (await group.messagesOf(gid)).single;
+        expect(message.author, ids.first);
+        expect(message.attachment!.name, filename);
+        final cid = message.attachment!.contentId!;
+        if (index != 0) expect(await chat.store.hasFile(cid), isFalse);
+        // A fast replica can otherwise win every range before A even
+        // streams a piece. Hold B's request until C is downloading from A.
+        final delayed = Completer<String>();
+        if (index == 1) {
+          expect(await group.fetchGroupContent(gid, cid, ids.first), isTrue);
+          await waitFor(
+            'verified replica',
+            () async => sources.contains(ids.first),
+          );
+          expect(await chat.store.loadFile(cid), bytes);
+          chat.service.onGroupContentRequest = (peer, request) {
+            if (peer == ids.last && !delayed.isCompleted) {
+              delayed.complete(request);
+            }
+          };
+        }
+        await barrier('replicated');
+        final before = gate!.forwardedBytes;
+        if (index == 2) {
+          final cut = Completer<void>();
+          Future<void>? started;
+          final sub = chat.service.contentProgress.listen((event) {
+            if (event.contentId != cid || cut.isCompleted) return;
+            if (event.done >= 256 * 1024) started ??= publish('started');
+            if (event.done < 2 * 1024 * 1024) return;
+            gate.cut();
+            stdout.writeln('Triangle C cut at ${event.done}/${event.total}');
+            cut.complete();
+          });
+          addTearDown(sub.cancel);
+          final download = group.fetchGroupContent(gid, cid, ids.first);
+          await cut.future.timeout(const Duration(seconds: 30));
+          await started;
+          expect(await chat.store.hasFile(cid), isFalse);
+          const piece = 256 * 1024;
+          expect(
+            await chat.store.readFileRange(cid, 0, piece),
+            Uint8List.sublistView(bytes, 0, piece),
+          );
+          await publish('cut');
+          expect(await download, isTrue);
+        } else if (index == 0) {
+          await waitFor('cut', () => marker('cut', 'C').exists());
+          gate.cut();
+        } else {
+          await waitFor('started', () => marker('started', 'C').exists());
+          final request = await delayed.future.timeout(
+            const Duration(seconds: 10),
+          );
+          chat.service.onGroupContentRequest = (peer, json) =>
+              group.handleContentRequest(json);
+          expect(await group.handleContentRequest(request), isTrue);
+        }
+        await waitFor('author isolated', () async {
+          for (final peer in peers) {
+            final admitted = (await node.client.peerPnetStatus(
+              peer.bytes,
+            )).admitted;
+            if (admitted != (index != 0 && peer != ids.first)) return false;
+          }
+          return true;
+        });
+        if (index == 2) {
+          await waitFor(
+            'verified after cut',
+            () async => sources.contains(ids[1]),
+          );
+          expect(sources, unorderedEquals(ids.take(2)));
+          expect(await chat.store.loadFile(cid), bytes);
+        }
+        expect((await group.messagesOf(gid)).single.ref, message.ref);
+        await barrier('finished');
+        if (index == 1) {
+          final sent = gate.forwardedBytes - before;
+          stdout.writeln('Triangle B forwarded $sent bytes to C');
+          expect(sent, inExclusiveRange(0, size));
+        }
+        return;
+      }
+      final engines = <_RoomEngine>[];
+      var allowed = true;
+      final calls = _roomCalls(
+        stand,
+        group,
+        node.client,
+        engines,
+        (peer) async =>
+            peers.contains(peer) && (allowed || index == 2 || peer == ids.last),
+      );
+      final engine = engines.single;
+      await barrier('calls');
       if (index == 0) {
         expect(
           await calls.startCall(gid, const CallMedia(audio: true)),
@@ -1907,13 +2045,19 @@ void main() {
 
   test(
     'three-way Yggdrasil directory with two independent holders',
-    triangle(directory: true),
+    triangle(_Triangle.directory),
     skip: Platform.environment['XV_YGG_TRIANGLE'] == null,
     timeout: const Timeout(Duration(minutes: 3)),
   );
   test(
     'three-way Yggdrasil room keeps unrelated pairs live without Veil relays',
-    triangle(directory: false),
+    triangle(_Triangle.room),
+    skip: Platform.environment['XV_YGG_TRIANGLE'] == null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+  test(
+    'three-way Yggdrasil attachment survives losing the original sender',
+    triangle(_Triangle.attachment),
     skip: Platform.environment['XV_YGG_TRIANGLE'] == null,
     timeout: const Timeout(Duration(minutes: 3)),
   );

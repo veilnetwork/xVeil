@@ -486,6 +486,7 @@ extension _MessagingContentPull on MessagingService {
   Future<bool?> _pullStreamToCompletion(
     NodeId peer,
     String cid, {
+    Iterable<NodeId> groupAlternatives = const [],
     _FetchSink? sink,
     String? savedPath,
     bool closeSinkOnFailure = true,
@@ -503,6 +504,7 @@ extension _MessagingContentPull on MessagingService {
       stream,
       savedPath,
       retired: retired,
+      groupAlternatives: groupAlternatives,
       emitFailure: false,
       closeSinkOnFailure: closeSinkOnFailure,
     );
@@ -2456,6 +2458,7 @@ extension _MessagingContentPull on MessagingService {
     String? savedPath, {
     required Completer<void> retired,
     bool emitFailure = true,
+    Iterable<NodeId> groupAlternatives = const [],
     Iterable<NodeId> retryPeers = const [],
     bool closeSinkOnFailure = true,
     bool probeDatagrams = false,
@@ -2492,6 +2495,9 @@ extension _MessagingContentPull on MessagingService {
     NodeId? anonymousRetry;
     NodeId? immediateDirectRetry;
     final retriedProductiveDirectPeers = <NodeId>{};
+    final triedHolders = <NodeId>{peer};
+    final contributors = <NodeId>{};
+    NodeId? nextHolder;
     ContentManifest? resumeManifest;
     var resumePiece = 0;
     _pullStarted(cid);
@@ -2530,9 +2536,12 @@ extension _MessagingContentPull on MessagingService {
         ReliableStream? current;
         final alternate = anonymousRetry;
         final sameRoute = immediateDirectRetry;
+        final replacement = nextHolder;
+        nextHolder = null;
         anonymousRetry = null;
         immediateDirectRetry = null;
         final attemptPeer =
+            replacement ??
             alternate ??
             sameRoute ??
             (attemptStream != null
@@ -2542,6 +2551,12 @@ extension _MessagingContentPull on MessagingService {
         var canSwitchRoute = false;
         var openedDirect = false;
         try {
+          if (groupAlternatives.isNotEmpty &&
+              attemptPeer != peer &&
+              !_groupPullSourceAllowed(attemptPeer, cid)) {
+            attemptsWithoutProgress++;
+            continue;
+          }
           if (_contentAvailability.isGoneSource(cid, attemptPeer.hex)) {
             current = attemptStream;
             attemptFailed = true;
@@ -2593,7 +2608,7 @@ extension _MessagingContentPull on MessagingService {
           readPrefix() async {
             final opened =
                 attemptStream ??
-                (alternate != null || sameRoute != null
+                (replacement != null || alternate != null || sameRoute != null
                     ? await _openInitialPullStream(
                         attemptPeer,
                         cid,
@@ -2828,6 +2843,7 @@ extension _MessagingContentPull on MessagingService {
               throw StateError('piece $pi failed verify');
             }
             await _writeDownloadedPiece(m, pi, piece, sink);
+            contributors.add(attemptPeer);
             committedPieces++;
             if (isCurrent() && piece.isNotEmpty) {
               _downloadResume.noteSavedProgress(cid);
@@ -2844,6 +2860,7 @@ extension _MessagingContentPull on MessagingService {
                 attemptPeer,
                 m,
                 sink,
+                verifiedSources: contributors,
                 stillCurrent: isCurrent,
               )) {
             lastError = StateError('download finalization failed');
@@ -2861,6 +2878,7 @@ extension _MessagingContentPull on MessagingService {
           }
           if (e is _LegacyContentStream && legacyPeers.add(attemptPeer)) {
             anonymousRetry = alternate;
+            nextHolder = replacement;
             attempt--;
             continue;
           }
@@ -2893,6 +2911,32 @@ extension _MessagingContentPull on MessagingService {
                 'xVeil[content]: stream-pull attempt $attempt failed '
                 '${cid.substring(0, 12)}: $e',
           );
+          // Keep the verified prefix and manifest across a holder change.
+          // A scoped replica may answer after the initial header race.
+          // Prefer an actual announcement over blind probes. The caller
+          // already filtered these peers. Recheck the CID grant and keep
+          // failed opens within the ordinary no-progress budget.
+          if (resumePiece > 0 &&
+              groupAlternatives.isNotEmpty &&
+              _groupPullSourceAllowed(peer, cid)) {
+            for (final candidate in groupAlternatives) {
+              if (triedHolders.contains(candidate) ||
+                  !_groupPullSourceAllowed(candidate, cid) ||
+                  _contentAvailability.isGoneSource(cid, candidate.hex)) {
+                continue;
+              }
+              nextHolder ??= candidate;
+              if (_offered[cid]?.containsKey(candidate) == true) {
+                nextHolder = candidate;
+                break;
+              }
+            }
+            if (nextHolder != null) {
+              triedHolders.add(nextHolder);
+              if (resumePiece == previousResumePiece) attemptsWithoutProgress++;
+              continue;
+            }
+          }
           if (openedDirect &&
               canSwitchRoute &&
               (payloadStarted || e is TimeoutException)) {

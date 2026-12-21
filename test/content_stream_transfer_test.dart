@@ -6522,6 +6522,66 @@ void main() {
     }
   }
 
+  test('a group pull changes holder at the last verified piece', () async {
+    final c = _id(3);
+    final tC = _StreamLink(c);
+    final sC = HiddenVolumeStorage(_mem());
+    await sC.open(password: 'c', createIfMissing: true);
+    final mC = MessagingService(tC, sC, contentPacing: Duration.zero)..start();
+    addTearDown(() async {
+      await mC.dispose();
+      await sC.close();
+    });
+    tC.routes[a.hex] = tA;
+    tC.routes[b.hex] = tB;
+    tA.routes[c.hex] = tC;
+    tB.routes[c.hex] = tC;
+    const name = 'handoff.bin';
+    final bytes = _rnd(900000, 61);
+    final piece = MessagingService.adaptivePieceSize(bytes.length);
+    final reads = <int>[];
+    Future<String> register(MessagingService source) =>
+        source.registerGroupContentStreaming(name, bytes.length, (
+          offset,
+          length,
+        ) async {
+          if (source == mB && length > 1) reads.add(offset);
+          return Uint8List.sublistView(bytes, offset, offset + length);
+        }, close: () async {});
+    final cid = await register(mA);
+    expect(await register(mB), cid);
+    reads.clear();
+    mA.grantGroupContentServe(c, cid);
+    // Let the header probe finish. Interrupt the payload mid-second piece.
+    tA.acceptStreamWrappers.add((stream) => stream);
+    tA.acceptStreamWrappers.add(
+      (stream) => _BlackholeWriteStream(
+        stream,
+        passBytes: piece + 8192,
+        closeOnCut: true,
+        onCut: () {
+          tC.routes.remove(a.hex);
+          mB.grantGroupContentServe(c, cid);
+        },
+      ),
+    );
+    final sources = Completer<Set<NodeId>>();
+    mC.onGroupContentVerifiedSources = (_, peers) async =>
+        sources.complete(peers);
+    expect(
+      await mC
+          .downloadGroupContentFromAny([a, b], cid)
+          .timeout(const Duration(seconds: 8)),
+      ContentDownloadResult.started,
+    );
+    expect(await sources.future.timeout(const Duration(seconds: 2)), {a, b});
+    expect(reads.first, piece);
+    expect(reads, isNot(contains(0)));
+    expect(await sC.loadFile(cid), bytes);
+    expect(await sC.loadMessages(a.hex), isEmpty);
+    expect(await sC.loadMessages(b.hex), isEmpty);
+  });
+
   for (final lateHint in [true, false]) {
     test('a partial group file skips verified pieces after a '
         '${lateHint ? "late offer" : "manifest probe"}', () async {
