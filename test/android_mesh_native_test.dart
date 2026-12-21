@@ -21,10 +21,13 @@ import 'support/isolated_chat.dart';
 void main() {
   final env = Platform.environment;
   final package = env['XV_MESH_QA'];
-  final restart = env['XV_MESH_CLOUD'] == 'restart';
+  final pressure = env['XV_MESH_CLOUD'] == 'pressure';
+  final restart = pressure || env['XV_MESH_CLOUD'] == 'restart';
   final cloudMode = restart || env['XV_MESH_CLOUD'] == '1';
   test(
-    restart
+    pressure
+        ? 'Android retries cloud sync after restarting with a full outbox'
+        : restart
         ? 'Android restarts offline with queued linked device cloud edit'
         : cloudMode
         ? 'Android queues a linked device cloud edit during embedded mesh handover'
@@ -100,7 +103,14 @@ void main() {
         p2pStreamAllowed: (id) async => !cloudMode && id == peer,
       );
       if (cloudMode) {
-        await adb(['shell', 'run-as', package, 'touch', 'files/cloud']);
+        await adb([
+          'shell',
+          'run-as',
+          package,
+          'touch',
+          'files/cloud',
+          if (pressure) 'files/pressure',
+        ]);
       }
       await mesh.acceptSignedEndpoint(remote, peer, () async => true);
       Future<void> put(String name, String value) async {
@@ -134,7 +144,10 @@ void main() {
       Future<void> waitFor(String stage, Future<bool> Function() ready) async {
         final clock = Stopwatch()..start();
         while (!await ready()) {
-          if (clock.elapsed.inSeconds > 90) fail(stage);
+          if (clock.elapsed.inSeconds >
+              (pressure && stage == 'offline edit' ? 300 : 90)) {
+            fail(stage);
+          }
           await Future<void>.delayed(const Duration(milliseconds: 200));
         }
       }
@@ -155,6 +168,24 @@ void main() {
           final previous = (await adb(['shell', 'pidof', package])).trim();
           expect(previous, matches(r'^[0-9]+$'));
           expect(offline['frames'], isNotEmpty);
+          if (pressure) {
+            final frames = (offline['frames'] as List).cast<String>().toSet();
+            final transfers = frames.where(
+              (id) => id.startsWith('grpc:') && id.endsWith(':0'),
+            );
+            expect(
+              transfers.any((id) {
+                final prefix = id.substring(0, id.length - 1);
+                return List.generate(
+                  256,
+                  (i) => '$prefix$i',
+                ).every(frames.contains);
+              }),
+              isTrue,
+              reason: 'Missing pressure transfer',
+            );
+            stdout.writeln('Android pending frames: ${frames.length}');
+          }
           await adb(['shell', 'am', 'force-stop', package]);
           await waitFor('previous Android processes stopped', () async {
             final pids = await processes();
@@ -240,6 +271,13 @@ void main() {
             expect((await cloud.listItems()).single.contentId, first.contentId);
           },
         );
+        if (pressure) {
+          await waitFor(
+            'reconnect',
+            () async => (await mac.client.peerPnetStatus(peer.bytes)).admitted,
+          );
+          expect(await primary.pullFromMyDevices(), 1);
+        }
         await waitFor(
           'offline edit',
           () async =>
@@ -345,6 +383,6 @@ void main() {
       expect(await processes(), isNot(contains('$worker')));
     },
     skip: package == null,
-    timeout: const Timeout(Duration(minutes: 6)),
+    timeout: Timeout(Duration(minutes: pressure ? 8 : 6)),
   );
 }

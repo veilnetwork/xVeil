@@ -35,6 +35,15 @@ class WifiStandTest(unittest.TestCase):
                 chat.native(chat.HV, "hidden-volume-ffi", stand_target=base)
             build.assert_not_called()
 
+    def test_external_volume_requires_both_checkout_pins(self):
+        for replies in (["pin", "other"], ["pin", "pin", "pin", "other"]):
+            with patch.dict(stand.os.environ, {"XV_ANDROID_NATIVE_ROOT": ""}), patch.object(
+                stand, "output", side_effect=replies
+            ), patch.object(chat, "archive") as archive:
+                with self.assertRaisesRegex(RuntimeError, "checkout pin"):
+                    stand.messenger_inputs(Path("app"), Path("fixtures"))
+                archive.assert_not_called()
+
     def test_only_direct_wifi(self):
         with patch.object(stand, "output") as output:
             for local in ("0.0.0.0", "127.0.0.1", "224.0.0.1", "203.0.113.1", "::1"):

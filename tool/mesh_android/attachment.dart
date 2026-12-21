@@ -28,10 +28,14 @@ void check(bool value, String stage) {
   if (!value) throw StateError(stage);
 }
 
-Future<void> until(String stage, Future<bool> Function() ready) async {
+Future<void> until(
+  String stage,
+  Future<bool> Function() ready, {
+  int seconds = 135,
+}) async {
   final watch = Stopwatch()..start();
   while (!await ready()) {
-    if (watch.elapsed.inSeconds > 135) throw StateError(stage);
+    if (watch.elapsed.inSeconds > seconds) throw StateError(stage);
     await Future<void>.delayed(const Duration(milliseconds: 200));
   }
 }
@@ -166,6 +170,26 @@ Future<void> main() async {
           chat,
         );
       }
+      final pressure = await File('$dir/pressure').exists();
+      final refused = <String>{};
+      var retried = false;
+      if (pressure && restarting) {
+        final receive = chat.onGroupEntry!;
+        chat.onGroupEntry = (sender, json) async {
+          try {
+            final ok = await receive(sender, json);
+            if (ok && sender == peer && refused.contains(json)) retried = true;
+            return ok;
+          } on StateError catch (error) {
+            if (error.message == 'group snapshot queue unavailable' &&
+                sender == peer &&
+                jsonDecode(json)['sreq'] == 1) {
+              refused.add(json);
+            }
+            rethrow;
+          }
+        };
+      }
       chat.start();
       Future<bool> admitted() async =>
           (await client.peerPnetStatus(peer.bytes)).admitted;
@@ -275,6 +299,24 @@ Future<void> main() async {
             await down.timeout(const Duration(seconds: 35));
             await switchLink(
               disconnected: () async {
+                if (pressure) {
+                  final id = NodeId.fromHex((await group.deviceGroupIdHex())!);
+                  final vector = jsonEncode(
+                    (await group.buildGroupSyncRequest(id))!,
+                  );
+                  final padding = 256 * 1800 - utf8.encode(vector).length;
+                  // Whitespace keeps the vector valid and fills a single
+                  // transfer whose fragments retire together on terminal ACK.
+                  await chat.sendGroupSnapshot(
+                    peer,
+                    id.hex,
+                    vector + ' ' * padding,
+                    awaitInitialSend: false,
+                    requireEnqueue: true,
+                  );
+                  final count = (await queued()).length;
+                  check(count >= 256, 'pressure queue ($count)');
+                }
                 edit = await cloud.saveTextNote(
                   itemId: note.id,
                   title: note.name,
@@ -298,6 +340,7 @@ Future<void> main() async {
           await until(
             'file metadata',
             () async => (await cloud.listItems()).length >= 2,
+            seconds: pressure ? 320 : 135,
           );
           final items = await cloud.listItems();
           final file = items.singleWhere((item) => item.id != edit.id);
@@ -328,6 +371,7 @@ Future<void> main() async {
                 remote.transport,
             'path',
           );
+          if (pressure) check(retried, 'missing retry of refused sync request');
           await report('replicated', {'edit': edit.contentId!});
           // Give the revoked device only the ID of the new version. The
           // signed request must reach the Mac over the live Veil session.

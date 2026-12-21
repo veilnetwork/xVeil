@@ -60,7 +60,13 @@ def wifi_route(local):
 def messenger_inputs(app, fixtures):
     from android_chat_stand import archive, native, HV
     veil = ROOT / "third_party/veil"
-    base = Path(os.environ["XV_ANDROID_NATIVE_ROOT"])
+    target = os.environ.get("XV_ANDROID_NATIVE_ROOT")
+    base = Path(target) if target else None
+    if base is None:
+        for repo in (veil, HV):
+            pin = output("git", "-C", ROOT, "rev-parse", "HEAD:" + str(repo.relative_to(ROOT)))
+            if output("git", "-C", repo, "rev-parse", "HEAD") != pin:
+                raise RuntimeError(f"Android dependency differs from the checkout pin: {repo}")
     archive(veil, app / "third_party/veil", "flutter/veil_flutter", "flutter/veil_media")
     archive(HV, app / "third_party/hidden-volume", "experimental/flutter_plugin/hidden_volume")
     archive(ROOT, app, "third_party/video_player_win", "pubspec.lock")
@@ -308,13 +314,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--wifi", help="Mac private IPv4 address for USB to Wi-Fi handover")
     scenario = parser.add_mutually_exclusive_group()
-    scenario.add_argument("--cloud-restart", action="store_true",
+    scenario.add_argument("--cloud-pressure", dest="cloud", action="store_const", const="pressure",
+                          help="Restart offline with 256 queued fragments and retry a refused cloud pull")
+    scenario.add_argument("--cloud-restart", dest="cloud", action="store_const", const="restart",
                           help="Force-stop Android with a queued cloud edit and restart offline")
-    scenario.add_argument("--cloud", action="store_true", help="Run linked device cloud sync")
+    scenario.add_argument("--cloud", dest="cloud", action="store_const", const="1", help="Run linked device cloud sync")
     scenario.add_argument("--attachment", action="store_true", help="Run the Veil attachment queue")
     args = parser.parse_args()
-    cloud = args.cloud or args.cloud_restart
-    if (args.attachment or cloud) and not args.wifi:
+    if (args.attachment or args.cloud) and not args.wifi:
         parser.error("Messenger test requires --wifi")
     wifi = wifi_route(args.wifi) if args.wifi else None
     package = "network.veil.qa.meshprobe" + str(secrets.randbits(64))
@@ -332,14 +339,14 @@ def main():
                    for row in output("adb", "reverse", "--list").splitlines()):
                 run("adb", "reverse", "--remove", f"tcp:{remote}")
         usb.callback(remove_reverse)
-        if args.attachment or cloud:
+        if args.attachment or args.cloud:
             apk = build(work, package, f"127.0.0.1:{remote}#{pin}", None, f"{wifi.local}:{port}")
             with phone(package, apk):
                 run("flutter", "test", "--no-pub", "-r", "expanded",
                     "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
                     "test/android_mesh_native_test.dart", cwd=ROOT,
                     env=dict(os.environ, XV_MESH_QA=package, XV_MESH_WORKER=str(binary),
-                             XV_MESH_CLOUD="restart" if args.cloud_restart else "1" if cloud else "0",
+                             XV_MESH_CLOUD=args.cloud or "0",
                              XV_MESH_USB=str(remote), XV_MESH_PAUSE=str(work / "pause")))
                 if not wifi.observed.is_set():
                     raise RuntimeError("Missing connection from selected phone over Wi-Fi")

@@ -877,8 +877,8 @@ class GroupService implements ArchiveGroups {
   /// input is acknowledged, without awaiting live admission in the serialized
   /// inbound lane. Hosts without a reply scheduler retain the ordinary sender.
   final GroupSnapshotSender? sendSyncResponse;
-  /// First membership snapshot: queue refusal must throw so the durable join
-  /// remains pending. Other members retain normal replication backpressure.
+  /// Refuse the ACK for a sync request or initial join if its reply cannot
+  /// be queued. Background replication keeps its normal backpressure.
   final GroupSnapshotSender? sendRequiredSnapshot;
   final SpaceInviteSender? sendSpaceInvite;
   final SpaceInviteDecisionSender? sendSpaceInviteDecision;
@@ -17160,7 +17160,7 @@ class GroupService implements ArchiveGroups {
   );
 
   Future<bool> handleGroupSyncRequest(NodeId peer, Map req) async {
-    final send = sendSyncResponse ?? _send;
+    final send = sendRequiredSnapshot ?? sendSyncResponse ?? _send;
     if (send == null) return false;
     final gidHex = req['gid'];
     if (gidHex is! String ||

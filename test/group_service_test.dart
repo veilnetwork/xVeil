@@ -10621,6 +10621,80 @@ void main() {
     expect(svc.isDisposed, isTrue);
   });
 
+  test('full outbox keeps the cloud sync request retryable across restart', () async {
+    final container = FakeHvContainer();
+    final link = _OwnSnapshotLink(owner);
+    addTearDown(link.dispose);
+    final store = container.storage();
+    await store.open(password: 'fixture', createIfMissing: true);
+    addTearDown(store.close);
+    var messaging = MessagingService(link, store);
+    addTearDown(() => messaging.dispose());
+    GroupService bind() => GroupService(
+      store,
+      _FakeSigner(owner),
+      sendSyncResponse: (peer, id, body) => messaging.sendGroupSnapshot(
+        peer, id.hex, body, awaitInitialSend: false,
+      ),
+      sendRequiredSnapshot: (peer, id, body) => messaging.sendGroupSnapshot(
+        peer, id.hex, body, awaitInitialSend: false, requireEnqueue: true,
+      ),
+    );
+    var group = bind();
+    addTearDown(() => group.dispose());
+    await group.linkDevice(bob, sovereign: sovereign, broadcastSnapshot: false);
+    final gid = NodeId.fromHex((await group.deviceGroupIdHex())!);
+    final request = jsonEncode(await group.buildGroupSyncRequest(gid));
+    // Keep an entire transfer pending. Its terminal ACK frees all 256 slots.
+    await messaging.sendGroupSnapshot(
+      bob, gid.hex, request.padRight(256 * 1800), awaitInitialSend: false,
+    );
+    final held = await store.pendingOutboxFrames();
+    expect(held, hasLength(256));
+    expect(messaging.pendingFramesFor(bob), 256);
+    final cloud = CloudService(
+      store, GroupCloudSyncPort(group),
+      contentReceived: const Stream.empty(),
+      newId: () => 'under-pressure',
+      integrityChecks: false,
+    );
+    await cloud.start();
+    final edit = await cloud.saveTextNote(title: 'Cloud', body: 'still here');
+    expect(await cloud.loadTextNote(edit), 'still here');
+    await cloud.close();
+    await group.dispose();
+    await messaging.dispose();
+    await store.close();
+    expect(await store.open(password: 'fixture', createIfMissing: false), isTrue);
+    messaging = MessagingService(link, store);
+    group = bind();
+    expect(await group.deviceGroupIdHex(), gid.hex);
+    await expectLater(
+      group.receiveGroupFrame(bob, request),
+      throwsA(isA<StateError>().having((e) => e.message, 'reason',
+          'group snapshot queue unavailable')),
+    );
+    final ids = held.map((frame) => frame.frameId).toList();
+    expect((await store.pendingOutboxFrames()).map((f) => f.frameId),
+        unorderedEquals(ids));
+    for (final id in ids) {
+      messaging.debugRetireOutboxFrame(bob.hex, id);
+    }
+    await messaging.dispose();
+    messaging = MessagingService(link, store);
+    expect(await store.pendingOutboxFrames(), isEmpty);
+    expect(await group.receiveGroupFrame(bob, request), isTrue);
+    final replies = await store.pendingOutboxFrames();
+    expect(replies, isNotEmpty);
+    expect(replies.every((f) => f.peerHex == bob.hex), isTrue);
+    final parts = [
+      for (final f in replies)
+        parseGroupEntryChunk(WireEnvelope.decode(f.wire).body),
+    ]..sort((a, b) => a.index.compareTo(b.index));
+    expect(parts.length, parts.first.count);
+    expect(utf8.decode([for (final p in parts) ...p.data]), contains(edit.contentId!));
+  });
+
   test('cloud note save waits for its own queued row before force-stop', () async {
     final storage = FakeHvContainer().storage();
     await storage.open(password: 'fixture', createIfMissing: true);

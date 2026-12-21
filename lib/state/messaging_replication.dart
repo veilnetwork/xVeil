@@ -169,8 +169,7 @@ class _MessagingReplication {
     bool requireEnqueue = false,
   }) async {
     if (await _backedUp(dst, 'group snapshot')) {
-      // A first-join reply cannot rely on the recipient's future frontier:
-      // it has no group to ask about yet. Keep its durable admission pending.
+      // A join or sync request must stay retryable until we queue its reply.
       if (requireEnqueue) throw StateError('group snapshot queue unavailable');
       return;
     }

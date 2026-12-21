@@ -380,8 +380,9 @@ The stand controls the offset and the path change. This does not test the
 messenger's transfer queue or automatic selection by the Android OS.
 
 Add `--attachment` to `--wifi MAC_LAN_IPV4` to exercise the messenger queue.
-Set `XV_ANDROID_NATIVE_ROOT` to a separate off-tree build directory for this
-checkout and point `VEIL_FFI_DYLIB` and `XVEIL_HV_DYLIB` at verified Mac
+By default Android libraries use per-checkout targets on the mounted
+`/Volumes/cfb`. To use a separate off-tree directory for this checkout,
+set `XV_ANDROID_NATIVE_ROOT`. Point `VEIL_FFI_DYLIB` and `XVEIL_HV_DYLIB` at verified Mac
 libraries from the pinned revisions. The stand builds locked Android
 libraries and checks the APK copies byte for byte. Two embedded Veil nodes
 use no seeds or Veil relays. The Android fixture requests 8 MiB + 17 bytes
@@ -419,8 +420,19 @@ checks above. The Mac stays running throughout.
 The device group adapter waits for the local journal and outbox enqueue
 attempt before returning from an item save. It does not wait for a live
 peer. The index remains readable when replication is unavailable. The
-force-stop check covers an admitted queue with free space, not a full
-outbox, power loss during a write or an OS-initiated network change.
+`--cloud-restart` check covers an admitted queue with free space.
+
+Use `--cloud-pressure --wifi MAC_LAN_IPV4` to fill the Android outbox
+before editing. One valid sync vector padded with JSON whitespace holds
+256 fragments until its terminal receipt. The stand compares all pending
+IDs across the offline restart. The Mac requests a sync once. Android must
+refuse to acknowledge the request while full and accept the same request
+on automatic retry after the queue drains. Neither restart scenario covers
+power loss during a write or an OS-initiated network change.
+
+On 2026-12-21 the BV6600Pro and Mac completed this check in 4:06 without
+Veil relays. All 257 pending IDs survived, including the 256 fragments.
+The Mac received one new note revision. Both queues drained.
 
 On macOS, run `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`
 with Docker and a signed app containing the helper. The Flutter widget test
@@ -1278,8 +1290,10 @@ Mac сохраняет связь с соседом. Тестовый адапт
 автоматический выбор сети ОС Android эта проверка не охватывает.
 
 Для проверки очереди мессенджера добавьте `--attachment` к `--wifi MAC_LAN_IPV4`.
-Укажите в `XV_ANDROID_NATIVE_ROOT` отдельный каталог сборки вне дерева
-проекта для этой рабочей копии. В `VEIL_FFI_DYLIB` и `XVEIL_HV_DYLIB`
+По умолчанию библиотеки Android собираются на смонтированном томе
+`/Volumes/cfb` в отдельном каталоге для каждой рабочей копии. Через
+`XV_ANDROID_NATIVE_ROOT` можно задать свой каталог вне дерева проекта.
+В `VEIL_FFI_DYLIB` и `XVEIL_HV_DYLIB`
 укажите проверенные библиотеки Mac закреплённых ревизий. Стенд собирает
 библиотеки Android и побайтно сверяет их с копиями в APK. Два встроенных
 узла Veil работают без стартовых узлов и реле Veil. Android один раз
@@ -1318,9 +1332,20 @@ Mac должен получить и отклонить подписанный �
 При сохранении объекта облака адаптер группы устройств дожидается локальной
 попытки записи в журнал и очередь. Ожидания связи с другим устройством нет.
 При недоступности репликации локальный индекс остаётся доступен. Тест
-охватывает остановку после постановки в очередь со свободным местом.
-Переполнение очереди, потеря питания во время записи и выбор сети самой
-ОС в этот сценарий не входят.
+`--cloud-restart` охватывает остановку при наличии места в очереди.
+
+С параметрами `--cloud-pressure --wifi MAC_LAN_IPV4` стенд заполняет
+очередь Android до правки. Один запрос синхронизации с пробелами после
+JSON занимает 256 фрагментов до итогового подтверждения. Стенд сверяет
+все идентификаторы после перезапуска без связи. Mac запрашивает
+синхронизацию один раз. Android должен оставить запрос без подтверждения
+при полной очереди и принять тот же запрос при автоматическом повторе
+после освобождения места. Оба сценария не охватывают потерю питания
+во время записи и выбор сети самой ОС.
+
+21.12.2026 стенд на BV6600Pro и Mac прошёл эту проверку за 4:06 без реле
+Veil. Сохранились все 257 идентификаторов, включая 256 фрагментов.
+Mac получил одну новую версию заметки. Обе очереди опустели.
 
 На macOS выполните `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`.
 Нужны Docker и подписанная сборка со встроенным узлом. Тест виджета Flutter
