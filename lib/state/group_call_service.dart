@@ -1205,7 +1205,21 @@ class GroupCallService {
     _heartbeatTimer ??= Timer.periodic(_heartbeatInterval, (_) {
       unawaited(_heartbeat());
     });
-    _reannounceTimer ??= Timer.periodic(_reannounceInterval, (_) {
+    if (_reannounceTimer != null) return;
+    // Both producers fan out to the whole room. When their periods line
+    // up, put the first refresh halfway between heartbeats and retain
+    // the original cadence thereafter. Setup and rekey sends stay immediate.
+    final beat = _heartbeatInterval.inMicroseconds;
+    final offset =
+        beat > 0 &&
+            _reannounceInterval >= _heartbeatInterval &&
+            _reannounceInterval.inMicroseconds % beat == 0
+        ? _heartbeatInterval ~/ 2
+        : Duration.zero;
+    _reannounceTimer = Timer(_reannounceInterval - offset, () {
+      _reannounceTimer = Timer.periodic(_reannounceInterval, (_) {
+        unawaited(_reannounce(periodic: true));
+      });
       unawaited(_reannounce(periodic: true));
     });
   }

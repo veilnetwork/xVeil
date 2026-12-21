@@ -6782,9 +6782,30 @@ void main() {
     }
   }
 
-  for (final scenario in ['datagrams', 'oversized tail', 'unaccepted']) {
+  for (final scenario in [
+    'datagrams',
+    'lost probe',
+    'withdrawn after probe',
+    'oversized tail',
+    'unaccepted',
+  ]) {
     test('a single group holder resumes a broken stream ($scenario)', () async {
-      final fallback = scenario == 'datagrams';
+      final lostProbe = scenario == 'lost probe';
+      final withdrawn = scenario == 'withdrawn after probe';
+      final fallback = scenario == 'datagrams' || lostProbe;
+      if (lostProbe || withdrawn) {
+        var dropped = false;
+        tA.beforeSend = (payload) async {
+          if (WireEnvelope.decode(payload).kind != WireKind.pieceChunk) return;
+          tA.dropPieceChunks = !dropped;
+          dropped = true;
+          if (withdrawn) {
+            await sB.upsertContact(
+              Contact(nodeId: a, status: ContactStatus.pendingIncoming),
+            );
+          }
+        };
+      }
       if (scenario == 'unaccepted') {
         await sB.upsertContact(
           Contact(nodeId: a, status: ContactStatus.pendingIncoming),
@@ -6817,7 +6838,7 @@ void main() {
         (stream) => stream,
         (stream) => _ConnectionGateStream(
           stream,
-          fallback ? null : const Duration(seconds: 3),
+          fallback ? null : Duration(seconds: withdrawn ? 7 : 3),
         ),
       ]);
       final received = mB.contentReceived.firstWhere((e) => e.contentId == cid);
@@ -6835,11 +6856,14 @@ void main() {
           .toList();
       if (fallback) {
         expect(requests.first.indices, [3]);
+        if (lostProbe) expect(requests[1].indices, [3]);
         expect(requests.expand((r) => r.indices ?? r.bitmaps!.keys).toSet(), {
           1,
           2,
           3,
         });
+      } else if (withdrawn) {
+        expect(requests.single.indices, [3]);
       } else {
         expect(requests, isEmpty);
       }

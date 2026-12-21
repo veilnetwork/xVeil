@@ -411,7 +411,15 @@ Future<NodeId> exerciseGroupChat(
   return gid;
 }
 
-const _roomWriters = {'full': 0, 'partial': 1, 'restored': 2};
+final soakRoom = sustainCalls && Platform.environment['XV_ROOM_SOAK'] == '1';
+final _roomWriters = {
+  'full': 0,
+  'partial': 1,
+  'restored': 2,
+  if (soakRoom)
+    for (var minute = 4; minute <= 30; minute++)
+      'minute-$minute': (minute - 1) % 3,
+};
 
 // Drive chat traffic while media is live, including B → A while their
 // direct media permission is off. Only the group log carries these posts.
@@ -422,9 +430,10 @@ Future<void> _roomPost(
   int index,
   String stage,
   Stopwatch clock,
-  int seconds,
-) async {
-  final writer = _roomWriters[stage]!;
+  int seconds, {
+  int? author,
+}) async {
+  final writer = author ?? _roomWriters[stage]!;
   final body = 'During room $stage';
   await Future<void>.delayed(const Duration(seconds: 2));
   if (index == writer) {
@@ -599,6 +608,7 @@ Future<void> _observeWebRtcPeer(
 }
 
 Future<void> exerciseMeshParticipant({
+  Future<void> Function(bool online)? setRoomRelay,
   Future<void> Function(bool offline)? setThirdPathOffline,
   required IsolatedChatStand stand,
   required GroupService group,
@@ -687,13 +697,18 @@ Future<void> exerciseMeshParticipant({
   }
 
   Future<void> verifyRoomPosts() async {
-    if (!sustainCalls) return;
+    if (!sustainCalls && setRoomRelay == null) return;
     final rows = await group.messagesOf(gid);
     expect(
       rows.map((row) => (row.author, row.body)),
       unorderedEquals([
-        for (final entry in _roomWriters.entries)
-          (ids[entry.value], 'During room ${entry.key}'),
+        if (sustainCalls)
+          for (final entry in _roomWriters.entries)
+            (ids[entry.value], 'During room ${entry.key}'),
+        if (setRoomRelay != null) ...[
+          (ids[0], 'During room with-relay'),
+          (ids[2], 'During room relay-gone'),
+        ],
       ]),
     );
   }
@@ -785,6 +800,7 @@ Future<void> exerciseMeshParticipant({
 
     await check('triangle', peers);
     await barrier('triangle-live');
+    stdout.writeln('WebRTC phase connected');
     if (sustainCalls) {
       const window = Duration(minutes: 1);
       for (final entry in _roomWriters.entries) {
@@ -822,12 +838,14 @@ Future<void> exerciseMeshParticipant({
     await barrier('steady-live');
     if (setThirdPathOffline != null) {
       final outage = Stopwatch()..start();
+      stdout.writeln('WebRTC phase isolating');
       await isolateThird(true);
       if (index != 2) {
         // C can remain in the controller while its transport is down.
         await check('isolated-pair', {ids[1 - index]}, allowExtra: true);
       }
       await barrier('pair-live');
+      stdout.writeln('WebRTC phase reconnecting');
       await isolateThird(false);
       await check('rejoined', peers);
       await barrier('recovered');
@@ -835,6 +853,26 @@ Future<void> exerciseMeshParticipant({
         'WebRTC recovered $index in ${outage.elapsedMilliseconds}ms including isolation',
       );
     }
+    if (setRoomRelay != null) {
+      stdout.writeln('WebRTC phase relay');
+      for (final online in [true, false]) {
+        final stage = online ? 'with-relay' : 'relay-gone';
+        await setRoomRelay(online);
+        await _roomPost(
+          group,
+          gid,
+          ids,
+          index,
+          stage,
+          Stopwatch()..start(),
+          30,
+          author: online ? 0 : 2,
+        );
+        await check(stage, peers);
+        await barrier(stage);
+      }
+    }
+    stdout.writeln('WebRTC phase leaving');
     if (index == 2) {
       await calls.leave();
     } else {

@@ -236,6 +236,39 @@ class _GatedMedia extends GroupCallMediaController {
 void main() {
   final groupId = NodeId.fromHex('b' * 64);
 
+  test('periodic announcements fall between heartbeats and stop on leave', () {
+    fakeAsync((async) {
+      final groups = _FakeGroups(NodeId.fromHex('a' * 64));
+      final service = GroupCallService(groups)..start();
+      try {
+        unawaited(service.startCall(groupId, const CallMedia(audio: true)));
+        async.flushMicrotasks();
+        expect(groups.sent, [GroupCallSignalType.announce]);
+        groups.sent.clear();
+        for (var minute = 0; minute < 2; minute++) {
+          async.elapse(const Duration(seconds: 55));
+          expect(groups.sent, List.filled(11, GroupCallSignalType.heartbeat));
+          groups.sent.clear();
+          async.elapse(const Duration(milliseconds: 2500));
+          expect(groups.sent, [GroupCallSignalType.announce]);
+          groups.sent.clear();
+          async.elapse(const Duration(milliseconds: 2500));
+          expect(groups.sent, [GroupCallSignalType.heartbeat]);
+          groups.sent.clear();
+        }
+        unawaited(service.leave());
+        async.flushMicrotasks();
+        groups.sent.clear();
+        async.elapse(const Duration(minutes: 2));
+        expect(groups.sent, isEmpty);
+      } finally {
+        unawaited(service.dispose());
+        unawaited(groups.close());
+        async.flushMicrotasks();
+      }
+    });
+  });
+
   Future<GroupCallService> liveRoom(_FakeGroups fake) async {
     final svc = GroupCallService(fake)..start();
     final ok = await svc.startCall(groupId, const CallMedia(audio: true));

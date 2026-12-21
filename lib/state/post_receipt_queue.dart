@@ -66,6 +66,18 @@ class PostReceiptQueue {
     return true;
   }
 
+  /// Release all matching waiters before another one can start. Active
+  /// sends keep their lane and budget until transport settlement.
+  void cancelPendingWhere(bool Function(Object key) matches) {
+    final cancelled = _waiting.where((job) => matches(job.key)).toList();
+    if (cancelled.isEmpty) return;
+    for (final job in cancelled) {
+      _waiting.remove(job);
+      _release(job);
+    }
+    _pump();
+  }
+
   void _pump() {
     while (!_closed && _active.length < maxConcurrent && _waiting.isNotEmpty) {
       _ReceiptJob? ready;

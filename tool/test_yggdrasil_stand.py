@@ -21,6 +21,19 @@ def observation(via, kind=6, dst="aaaaaaaa"):
 
 class SustainedTest(unittest.TestCase):
     @patch.dict(os.environ, {"XV_WEBRTC_ROOM": "1"})
+    def test_soak_enables_long_room_only_for_explicit_native_runs(self):
+        args = ["--three", "--soak", "--room-outage"]
+        sustained_calls(args, True)
+        self.assertEqual(args, ["--three", "--room-outage"])
+        self.assertEqual(os.environ["XV_ROOM_SOAK"], "1")
+        self.assertEqual(os.environ["XV_SUSTAIN_CALLS"], "1")
+        sustained_calls(["--sustain"], True)
+        self.assertNotIn("XV_ROOM_SOAK", os.environ)
+        os.environ.pop("XV_WEBRTC_ROOM")
+        with self.assertRaises(SystemExit):
+            sustained_calls(["--codecs", "--soak"], True)
+
+    @patch.dict(os.environ, {"XV_WEBRTC_ROOM": "1"})
     def test_native_room_keeps_outage_and_enables_sustained_timeout(self):
         args = ["--triangle-video", "--sustain", "--room-outage"]
         sustained_calls(args, True)
@@ -44,6 +57,22 @@ class SustainedTest(unittest.TestCase):
 
 
 class QueueTest(unittest.TestCase):
+    def test_completed_admissions_follow_local_room_phases(self):
+        stats = QueueDiagnostics()
+        prefix = "[INFO veil::direct_admission] outcome="
+        suffix = " polled=true bytes=2724 budget_us=1000000 elapsed_us=1000100"
+        stats.consume(prefix + "Accepted" + suffix)
+        for phase in ("connected", "isolating", "reconnecting", "relay", "leaving"):
+            self.assertFalse(stats.consume(f"Shell: WebRTC phase {phase}\n"))
+            stats.consume("unrelated log WebRTC phase connected")
+            stats.consume(prefix + "TimedOut" + suffix)
+        result = stats.summary()
+        self.assertEqual(result["direct_by_phase"]["startup"], {"Accepted": 1})
+        for phase in ("connected", "isolating", "reconnecting", "relay", "leaving"):
+            self.assertEqual(result["direct_by_phase"][phase], {"TimedOut": 1})
+            self.assertEqual(result["top_timeout_bytes_by_phase"][phase], {"2724": 1})
+        self.assertEqual(result["direct_outcomes"]["TimedOut_polled"], 5)
+
     def test_longer_wait_counts_only_late_successes_with_extra_budget(self):
         stats = QueueDiagnostics()
         for outcome, budget, elapsed in [

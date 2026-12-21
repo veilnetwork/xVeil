@@ -69,6 +69,16 @@ def main(args):
                 raise ValueError("--room-outage requires --auto --three with --codecs or --webrtc")
         codec_probe(args, scratch)
         room = "--three" in args
+        quic_pair = "--quic-pair" in args
+        if quic_pair:
+            args.remove("--quic-pair")
+            if not room or os.environ.get("XV_WEBRTC_ROOM") != "1":
+                raise ValueError("--quic-pair requires --auto --three --webrtc")
+        return_relay = "--return-relay" in args
+        if return_relay:
+            args.remove("--return-relay")
+            if not room or os.environ.get("XV_WEBRTC_ROOM") != "1":
+                raise ValueError("--return-relay requires --auto --three --webrtc")
         if room:
             args.remove("--three")
         linked = "--linked" in args
@@ -121,6 +131,8 @@ def main(args):
             # A stale room or device role must not select a different test.
             env.pop("XV_NG_ROOM", None)
             env["XV_NG_ROOM_OUTAGE"] = "1" if outage else "0"
+            env["XV_NG_RETURN_RELAY"] = "1" if return_relay else "0"
+            env["XV_NG_QUIC_PAIR"] = "1" if quic_pair else "0"
             env.pop("XV_NG_DEVICES", None)
             env["XV_NG_HANDOVER"] = "1" if handover else "0"
             env["XV_NG_FILE"] = "1" if cold_file else "0"

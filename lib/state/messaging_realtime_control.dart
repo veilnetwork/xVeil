@@ -5,6 +5,8 @@ part of 'messaging_core.dart';
 String _endpointFrameDedupId(String frameId, String body) =>
     '$frameId:${crypto.sha256.convert(utf8.encode(body))}';
 
+typedef _EndpointReceiptKey = (String, String?, int, String, Object);
+
 // Stable diagnostic codes, independent of peer/call/frame identifiers. Append
 // stages instead of reordering them; dispatched means handed to the callback,
 // not accepted by the FSM or received by a remote endpoint.
@@ -136,6 +138,9 @@ class _MessagingRealtimeControl {
   void revoke(NodeId peer) {
     _acceptedPeers.remove(peer.hex);
     _consentEpochs[peer.hex] = Object();
+    _owner._endpointReceipts.cancelPendingWhere(
+      (key) => key is _EndpointReceiptKey && key.$1 == peer.hex,
+    );
   }
 
   // A read-only stranger does not allocate a map entry. Mutations invalidate
@@ -293,15 +298,7 @@ class _MessagingRealtimeControl {
       }
       if (_owner._disposed) return;
       _owner._noteAuthenticatedDevice(message);
-      final frameId = envelope.frameId;
-      if (frameId != null) {
-        final fresh = _owner._outbox.remember(
-          message.src.hex,
-          _endpointFrameDedupId(frameId, envelope.body),
-        );
-        unawaited(_owner._ackFrame(message, frameId));
-        if (!fresh) return;
-      }
+      if (!_acceptEndpointFrame(message, envelope)) return;
       _noteInbound(message.src);
       devLog(
         () =>
@@ -1250,6 +1247,53 @@ class _MessagingRealtimeControl {
       peer,
       () => _owner._send(peer, envelope.encode(), requireIdentityAddress: true),
     );
+  }
+
+  // Both inbound paths have already checked sender proof and consent.
+  // Never wait on a reverse route before handing the addresses to P2P.
+  bool _acceptEndpointFrame(
+    InboundMessage message,
+    WireEnvelope envelope, {
+    void Function(Future<void>)? onReceipt,
+  }) {
+    if (!message.provenance.isAuthenticated || _owner._disposed) return false;
+    final id = envelope.frameId;
+    if (id == null) return true;
+    final peer = message.src;
+    final epoch = _consentEpoch(peer);
+    final dedupId = _endpointFrameDedupId(id, envelope.body);
+    final fresh = _owner._outbox.remember(peer.hex, dedupId);
+    // Keep only addressing metadata. Different devices may share the same
+    // timestamp, and a duplicate after completion must repair a lost ACK.
+    final compact = InboundMessage(
+      src: peer,
+      srcDevice: message.srcDevice,
+      provenance: message.provenance,
+      replyId: message.replyId,
+      payload: Uint8List(0),
+    );
+    final device = compact.srcDevice?.hex;
+    final _EndpointReceiptKey key = (
+      peer.hex,
+      device,
+      compact.replyId,
+      dedupId,
+      epoch,
+    );
+    final receipt = _owner._endpointReceipts.submit(
+      key: key,
+      lane: device ?? peer.hex,
+      bytes: 384 + 6 * dedupId.length,
+      send: () => _owner._ackTo(
+        compact,
+        id,
+        endpoint: true,
+        repeat: !fresh,
+        admitTransport: () => _consentCurrent(peer, epoch),
+      ),
+    );
+    onReceipt?.call(receipt);
+    return fresh;
   }
 
   Future<bool> sendP2PEndpoints(

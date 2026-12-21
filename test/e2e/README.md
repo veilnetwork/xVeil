@@ -915,6 +915,14 @@ Counts cover completed admission calls only. A missing session and a
 deadline are separate results.
 Older builds leave these maps empty. No peer IDs or payloads are needed.
 
+For WebRTC rooms, `direct_by_phase` and `top_timeout_bytes_by_phase`
+use the last phase marker seen in each participant's local output.
+`startup` includes establishing all six directions. `connected` starts
+at the live-room barrier, `isolating` just before cutting C's route,
+`reconnecting` before restoring it, and `leaving` before C leaves.
+An operation crossing a boundary counts where its result is logged.
+These observations cannot establish which event caused a timeout.
+
 A diagnostic build of Veil 27166364 recorded the local lane, family,
 type and length at the full-queue return. In two short WebRTC calls
 all 8 system and 13 embedded refusals were sealed application frames
@@ -1013,6 +1021,31 @@ Slow IPC logs for 233-byte sends fell from 90 and 86 to zero. The earlier
 system run predates receipt coalescing as well. These are individual runs,
 not estimates of packet loss. Direct admission timeouts remain on both
 paths, including 19 and 4 at the 250 ms budget.
+
+Authenticated P2P endpoint receipts use a separate queue with up to four
+active senders, serialized per sending device or identity. Overlapping
+copies share a receipt only for the same source, device, reply path,
+frame ID, body digest and consent revision. Address processing can
+continue during the send. An explicit delivery caller still joins its
+receipt. A later retry can request another receipt. Contact revocation
+cancels pending transport admission. Shutdown discards waiting work and
+joins active sends before the final ratchet snapshot.
+
+With five-second heartbeats the first periodic room announcement runs
+after 57.5 seconds, then every minute. Setup and rekey announcements
+remain immediate. On 21 December with local Veil 1a1097af, three-minute
+runs recorded 16 timed-out submissions out of 374 on the embedded path
+and 3 out of 331 on the system path. All nine chat observations and 18
+one-minute media checks passed in each run.
+
+Run `bash tool/nostr_stand.sh --ng --auto --three --webrtc --room-outage --quic-pair --return-relay`
+with the test media library above. A and B have an established loopback
+QUIC session. C uses the embedded mesh. Nostr goes offline after discovery.
+The optional `relay` phase admits a pinned local Veil relay after C returns,
+then cuts it. Each participant checks the direct routes, call continuity
+and a new chat post on both transitions. Add `--soak` for 30 one-minute
+windows with rotating writers before the outage. The final history check
+includes every author and rejects duplicates.
 
 On 2026-12-21 the receiver began waiting for a local channel and one
 heartbeat (5 s) before requesting audio or video repair. Both sustained
@@ -1302,6 +1335,13 @@ attachment, no private copy and identical bytes. Inspect source offsets
 after recovery separately from TCP traffic, which includes relay overhead.
 The relay identity is provided by the stand. This does not test discovery
 or switching physical networks.
+
+A single group holder may join the relay after the receiver. For an
+eligible tail after a verified prefix, the receiver requests the final
+piece after two seconds of stream setup and can retry after three and
+six more seconds. The limit of three requests applies across stream
+retries at that offset. Each request checks the group source and accepted
+contact again. A verified reply permits datagram recovery.
 
 On 2026-12-21 the regular and volunteer runs took 84 and 85 seconds.
 In both cases the sender read 2,097,186 bytes starting at offset 2,097,152
@@ -2253,6 +2293,14 @@ A и B пишет B, после восстановления пишет C. Ка�
 и истечение срока различаются. Старые сборки оставляют эти поля пустыми.
 Идентификаторы участников и содержимое сообщений для этого не нужны.
 
+В комнатах WebRTC поля `direct_by_phase` и `top_timeout_bytes_by_phase`
+используют последнюю отметку в журнале каждого участника. Этап `startup`
+включает установление шести направлений. Этап `connected` начинается
+после готовности комнаты, `isolating` перед обрывом связи с C,
+`reconnecting` перед восстановлением пути, `leaving` перед выходом C.
+Если отправка пересекла границу этапов, учитывается момент регистрации
+результата. Он сам по себе не указывает причину тайм-аута.
+
 Диагностическая сборка Veil 27166364 при отказе фиксировала локальную
 очередь, семейство, тип и размер кадра. В двух коротких звонках WebRTC
 все 8 отказов на системном и 13 на встроенном узле пришлись на зашифрованные
@@ -2357,6 +2405,33 @@ WebRTC не зарегистрировал прерываний звука. Ис
 до нуля. Предыдущий системный прогон был ещё до объединения квитанций.
 По отдельным прогонам нельзя оценить долю потерянных пакетов. Тайм-ауты
 остались на обоих путях, в том числе 19 и 4 при ограничении 250 мс.
+
+Квитанции подтверждённых объявлений адресов P2P идут через отдельную
+очередь. Одновременно работают до четырёх отправителей, для каждого
+устройства или профиля отправки последовательны. Совпасть должны автор,
+устройство, обратный путь, ID кадра, хеш содержимого и версия разрешения.
+Обработка адресов продолжается во время отправки. Явный вызов доставки
+по-прежнему ждёт квитанции. После завершения отправки повтор возможен.
+Отзыв согласия останавливает ожидающую отправку. При закрытии профиля
+ожидающие задачи отменяются, активные завершаются до сохранения
+итогового состояния шифрования.
+
+При интервале проверки связи 5 с первое периодическое объявление комнаты
+уходит через 57,5 с, затем раз в минуту. При создании и смене ключей
+объявления уходят сразу. 21 декабря с локальной сборкой Veil 1a1097af
+за три минуты истёк срок 16 из 374 попыток отправки на встроенном пути
+и 3 из 331 на системном. В каждом прогоне прошли девять проверок чата
+и 18 минутных проверок медиапотоков.
+
+Команда `bash tool/nostr_stand.sh --ng --auto --three --webrtc --room-outage --quic-pair --return-relay`
+использует описанную выше тестовую медиабиблиотеку. A и B уже соединены
+по QUIC на одном компьютере. C использует встроенную сеть. После обмена
+адресами Nostr отключается. На этапе `relay` после возврата C стенд
+подключает локальное реле Veil с известным ключом, затем отключает его.
+При каждом переходе участники проверяют прямые маршруты, продолжение
+звонка и новое сообщение. Ключ `--soak` добавляет до обрыва 30 минутных
+интервалов со сменой автора. Итоговая проверка истории сверяет авторов
+и исключает дубли.
 
 21.12.2026 перед запросом восстановления аудио или видео получатель
 стал ждать открытия локального канала и ещё 5 секунд. На одном Mac
@@ -2619,6 +2694,14 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 байты файла. Смещения чтения у источника проверяются отдельно от объёма TCP
 с учётом служебного трафика. Стенд заранее передаёт адрес и ключ реле.
 Поиск реле и смена физической сети в сценарий не входят.
+
+Единственный источник вложения группы может подключиться к реле позже
+получателя. Если начало файла проверено и остаток помещается в лимит
+датаграмм, через 2 с ожидания потока получатель запрашивает последний
+фрагмент. Возможны повторы ещё через 3 и 6 с. На одном смещении допустимы
+три запроса с учётом повторных открытий потока. Каждый раз проверяются
+допуск источника в группе и статус контакта. После проверки ответа
+загрузка продолжается датаграммами.
 
 21.12.2026 прогоны со штатным и временным реле заняли 84 и 85 секунд.
 В обоих случаях отправитель прочитал 2 097 186 байт начиная со смещения

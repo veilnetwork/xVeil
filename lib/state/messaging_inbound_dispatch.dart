@@ -544,7 +544,9 @@ extension _MessagingInboundDispatch on MessagingService {
         env.kind == WireKind.message ||
         env.kind == WireKind.spaceRecommendation ||
         env.kind == WireKind.chatDeleted;
-    final liveOnlyNoAck =
+    final skipGenericAck =
+        // Endpoint receipts follow the final contact/device check below.
+        env.kind == WireKind.p2pEndpoints ||
         env.kind == WireKind.profileAvatar ||
         env.kind == WireKind.deviceHistory ||
         env.kind == WireKind.groupContentReceipt ||
@@ -575,7 +577,7 @@ extension _MessagingInboundDispatch on MessagingService {
       return;
     }
     if (fid != null &&
-        !liveOnlyNoAck &&
+        !skipGenericAck &&
         (existing?.status == ContactStatus.accepted ||
             ownDeviceSender ||
             activeCallDevice)) {
@@ -645,10 +647,7 @@ extension _MessagingInboundDispatch on MessagingService {
         final reprocessSafely =
             env.kind == WireKind.cloudDocumentChunk ||
             env.kind == WireKind.pieceRequest;
-        final dedupId = env.kind == WireKind.p2pEndpoints
-            ? _endpointFrameDedupId(fid, env.body)
-            : fid;
-        if (!_outbox.remember(m.src.hex, dedupId) && !reprocessSafely) {
+        if (!_outbox.remember(m.src.hex, fid) && !reprocessSafely) {
           // A re-drive of a frame this device already took. Ordinary — except
           // when the first take DID NOT achieve what it was for, which is
           // exactly the device-linking case: the snapshot is processed once,
@@ -1344,6 +1343,13 @@ extension _MessagingInboundDispatch on MessagingService {
               m.src,
               await _realtimeControl._acceptedContactEpoch(m.src),
             )) {
+          return;
+        }
+        if (!_realtimeControl._acceptEndpointFrame(
+          m,
+          env,
+          onReceipt: onReceipt,
+        )) {
           return;
         }
         devLog(

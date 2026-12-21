@@ -171,6 +171,7 @@ class _BoundedFallbackProbe extends _RealtimeProbe
 
   final fallbackIds = <String?>[];
   final boundedReceipts = <String?>[];
+  final receiptDestinations = <NodeId>[];
   Completer<void>? holdReceipt;
 
   @override
@@ -178,6 +179,7 @@ class _BoundedFallbackProbe extends _RealtimeProbe
     final envelope = WireEnvelope.decode(payload);
     if (envelope.kind == WireKind.ack) {
       boundedReceipts.add(envelope.id);
+      receiptDestinations.add(dst);
       if (holdReceipt != null) await holdReceipt!.future;
     }
     fallbackIds.add(envelope.frameId);
@@ -2646,6 +2648,129 @@ void main() {
     );
     await received.future.timeout(const Duration(milliseconds: 500));
     expect(messaging.identityOfDevice(device), isNull);
+  });
+
+  group('endpoint receipt queue', () {
+    late _BoundedFallbackProbe probe;
+    late MessagingService service;
+    late Completer<void> held;
+    late List<String> received;
+    setUp(() {
+      probe = _BoundedFallbackProbe(me, failures: 0);
+      held = probe.holdReceipt = Completer<void>();
+      received = [];
+      service = MessagingService(probe, storage)..start();
+      service.onP2PEndpoints = (_, body) => received.add(body);
+      addTearDown(probe.dispose);
+      addTearDown(service.dispose);
+      addTearDown(() {
+        if (!held.isCompleted) held.complete();
+      });
+    });
+
+    InboundMessage offer(String body, {NodeId? device}) => InboundMessage(
+      src: peer,
+      srcDevice: device,
+      provenance: SenderProvenance.sessionPeer,
+      payload: WireEnvelope.p2pEndpoints(
+        body,
+      ).withFrameId('p2p:ep:456').encode(),
+    );
+
+    test(
+      'a stalled ACK does not block dispatch and only overlaps merge',
+      () async {
+        final first = offer('first');
+        probe.inbound.add(first);
+        await pumpEventQueue();
+        expect(received, ['first']);
+        expect(probe.boundedReceipts, ['p2p:ep:456']);
+        probe.realtimeInbound.add(first);
+        probe.inbound.add(offer('second'));
+        await pumpEventQueue();
+        expect(received, ['first', 'second']);
+        expect(probe.boundedReceipts, ['p2p:ep:456']);
+        held.complete();
+        await pumpEventQueue();
+        expect(probe.boundedReceipts, List.filled(2, 'p2p:ep:456'));
+        await service.deliverInbound(first);
+        expect(probe.boundedReceipts, List.filled(3, 'p2p:ep:456'));
+        expect(received, ['first', 'second']);
+      },
+    );
+
+    test('two sender devices retain independent receipts', () async {
+      probe.realtimeInbound.add(offer('same', device: _id(81)));
+      await pumpEventQueue();
+      probe.inbound.add(offer('same', device: _id(82)));
+      await pumpEventQueue();
+      expect(probe.receiptDestinations, [_id(81), _id(82)]);
+      expect(received, ['same']);
+    });
+
+    test('explicit delivery joins the ACK after dispatch', () async {
+      var done = false;
+      final delivery = service.deliverInbound(offer('first')).then((_) {
+        done = true;
+      });
+      await pumpEventQueue();
+      expect(received, ['first']);
+      expect(done, isFalse);
+      held.complete();
+      await delivery;
+      expect(done, isTrue);
+    });
+
+    test('shutdown drops waiting work and joins the active receipt', () async {
+      probe.realtimeInbound.add(offer('first'));
+      probe.realtimeInbound.add(offer('second'));
+      await pumpEventQueue();
+      expect(received, ['first', 'second']);
+      expect(probe.boundedReceipts, hasLength(1));
+      var closed = false;
+      final closing = service.dispose().then((_) {
+        closed = true;
+      });
+      await pumpEventQueue();
+      expect(closed, isFalse);
+      held.complete();
+      await closing;
+      expect(probe.boundedReceipts, hasLength(1));
+    });
+
+    test('a claim cannot earn a receipt or consume the real offer', () async {
+      final real = offer('signed');
+      final claim = InboundMessage(
+        src: peer,
+        payload: real.payload,
+        provenance: SenderProvenance.claimed,
+      );
+      probe.realtimeInbound.add(claim);
+      await service.deliverInbound(claim);
+      await pumpEventQueue();
+      expect(received, isEmpty);
+      expect(probe.boundedReceipts, isEmpty);
+      expect(probe.normalSends, 0);
+      held.complete();
+      await service.deliverInbound(real);
+      expect(received, ['signed']);
+      expect(probe.boundedReceipts, ['p2p:ep:456']);
+    });
+
+    test('revocation cancels the queued ACK', () async {
+      probe.realtimeInbound.add(offer('first'));
+      await pumpEventQueue();
+      final waiting = service.deliverInbound(offer('second'));
+      await pumpEventQueue();
+      expect(received, ['first', 'second']);
+      expect(probe.boundedReceipts, hasLength(1));
+      await service.blockContact(peer);
+      // The cancelled job releases its caller even with the lane still busy.
+      await waiting.timeout(const Duration(seconds: 1));
+      held.complete();
+      await pumpEventQueue();
+      expect(probe.boundedReceipts, hasLength(1));
+    });
   });
 
   test(

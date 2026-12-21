@@ -1463,6 +1463,14 @@ done
       await stop(1);
     },
     skip: worker == null || veil == null,
-    timeout: Timeout(Duration(minutes: handover || sustainCalls ? 6 : 3)),
+    timeout: Timeout(
+      Duration(
+        minutes: soakRoom
+            ? 40
+            : handover || sustainCalls
+            ? 6
+            : 3,
+      ),
+    ),
   );
 }

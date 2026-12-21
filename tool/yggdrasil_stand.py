@@ -50,6 +50,14 @@ def counters(container):
 
 def sustained_calls(args, supported):
     os.environ.pop("XV_SUSTAIN_CALLS", None)
+    os.environ.pop("XV_ROOM_SOAK", None)
+    if "--soak" in args:
+        if not supported or os.environ.get("XV_WEBRTC_ROOM") != "1":
+            raise SystemExit("--soak requires a three-profile --webrtc room")
+        args.remove("--soak")
+        os.environ["XV_ROOM_SOAK"] = "1"
+        if "--sustain" not in args:
+            args.append("--sustain")
     if "--sustain" in args:
         if not supported or ("--codecs" not in args and "XV_WEBRTC_ROOM" not in os.environ):
             raise SystemExit("--sustain requires --codecs for calls or --webrtc for video rooms")
@@ -87,6 +95,9 @@ class QueueDiagnostics:
         self.source_admissions = Counter()
         self.direct_outcomes = Counter()
         self.direct_windows = Counter()
+        self.phase = "startup"
+        self.phase_outcomes = {}
+        self.phase_timeouts = {}
         self.late_admissions = 0
         self.timeout_sizes = Counter()
         self.drops_floor = 0
@@ -94,6 +105,13 @@ class QueueDiagnostics:
         self.invalid = 0
 
     def consume(self, line):
+        if "WebRTC phase " in line:
+            marker = re.fullmatch(
+                r"(?:Shell: )?WebRTC phase (connected|isolating|reconnecting|relay|leaving)",
+                line.strip())
+            if marker:
+                self.phase = marker[1]
+                return False
         if "veil::direct_admission" in line:
             match = re.search(
                 r"outcome=(Accepted|TimedOut|Missing|Rejected) polled=(true|false) "
@@ -104,6 +122,10 @@ class QueueDiagnostics:
             outcome, polled, size, budget, elapsed = match.groups()
             stage = "polled" if polled == "true" else "before_poll"
             self.direct_outcomes[f"{outcome}_{stage}"] += 1
+            # Completion in this process's log, independent of submission time.
+            self.phase_outcomes.setdefault(self.phase, Counter())[outcome] += 1
+            if outcome == "TimedOut":
+                self.phase_timeouts.setdefault(self.phase, Counter())[size] += 1
             window = {250_000: "250ms", 1_000_000: "1s"}.get(int(budget), "other")
             self.direct_windows[f"{window}_{outcome}"] += 1
             if outcome == "Accepted" and int(budget) > 250_000 and int(elapsed) > 250_000:
@@ -147,6 +169,10 @@ class QueueDiagnostics:
                       source_wait_matched=sum((self.source_waits & self.source_admissions).values()),
                       direct_outcomes=dict(self.direct_outcomes),
                       direct_windows=dict(self.direct_windows),
+                      direct_by_phase=self.phase_outcomes,
+                      top_timeout_bytes_by_phase={
+                          phase: dict(counts.most_common(5))
+                          for phase, counts in self.phase_timeouts.items()},
                       accepted_after_250ms=self.late_admissions,
                       top_polled_timeout_bytes=dict(self.timeout_sizes.most_common(5)),
                       invalid=self.invalid, limit_reached=max(
@@ -338,6 +364,8 @@ def run():
         # Sustained Flutter tests have a six-minute deadline. A three-minute
         # bridge lifetime would cut every link during the last media window.
         bridge_timeout = 360 if os.environ.get("XV_SUSTAIN_CALLS") == "1" else 180
+        if os.environ.get("XV_ROOM_SOAK") == "1":
+            bridge_timeout = 40 * 60
         bridge_failed = threading.Event()
         connections = []
 

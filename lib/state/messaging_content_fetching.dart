@@ -152,6 +152,7 @@ class _MessagingContentFetching {
     bool Function() isCurrent,
     Future<T> streamStart, {
     required void Function() onProbeSent,
+    required int probeBudget,
     int verifiedPrefix = 0,
     bool groupRetry = false,
   }) async {
@@ -172,6 +173,8 @@ class _MessagingContentFetching {
     probe = _ContentDatagramProbe(peer, ContentTransfer(manifest), canProbe);
     _probes[cid] = probe;
 
+    late Timer timer;
+    var remaining = probeBudget;
     Future<void> request() async {
       if (!canProbe() ||
           (groupRetry &&
@@ -182,20 +185,32 @@ class _MessagingContentFetching {
         return;
       }
       onProbeSent();
-      await _owner._send(
-        peer,
-        pieceRequestEnvelope(
-          contentId: cid,
-          indices: [probe.pieceIndex],
-        ).encode(),
-        admitTransport: canProbe,
-        warmDirectRoute: false,
-      );
+      remaining--;
+      try {
+        await _owner._send(
+          peer,
+          pieceRequestEnvelope(
+            contentId: cid,
+            indices: [probe.pieceIndex],
+          ).encode(),
+          admitTransport: canProbe,
+          warmDirectRoute: false,
+        );
+      } finally {
+        // A relay may accept our request before the holder reconnects.
+        // Never overlap sends. Recheck membership and consent on each try.
+        if (remaining > 0 && canProbe() && !probe.verified.isCompleted) {
+          timer = Timer(
+            Duration(seconds: remaining > 1 ? 3 : 6),
+            () => request().ignore(),
+          );
+        }
+      }
     }
 
     // Let a healthy stream answer first. On a stalled handshake, the last
     // piece is the smallest positive proof we can request from this holder.
-    final timer = Timer(const Duration(seconds: 2), () => request().ignore());
+    timer = Timer(const Duration(seconds: 2), () => request().ignore());
     try {
       return await Future.any<T?>([
         streamStart,

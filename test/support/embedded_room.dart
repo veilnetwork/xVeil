@@ -8,6 +8,7 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
+import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
@@ -21,9 +22,11 @@ import 'package:xveil/state/yggdrasil_binding.dart';
 import 'android_nostr.dart';
 import 'isolated_chat.dart';
 import 'mesh_calls.dart';
+import 'stand_gate.dart';
+import 'stand_relay.dart';
 
 /// One Flutter process per recipient because Veil registers media receive
-/// callbacks by remote sender. Only initial QUIC invitations, disposable
+/// callbacks by remote sender. Only fixture invitations, disposable
 /// chat codes, the group ID and progress markers cross the scratch directory.
 Future<void> exerciseEmbeddedRoom({
   required IsolatedChatStand stand,
@@ -149,6 +152,40 @@ Future<void> exerciseEmbeddedRoom({
   final invite = BootstrapInvite.parse(await client.createInvite());
   expect(invite.nodeId, ids[index]);
   expect((await client.mailboxPeers()).where((p) => p.isActive), isEmpty);
+  final quicPair = Platform.environment['XV_NG_QUIC_PAIR'] == '1';
+  String? pairTransport;
+  if (quicPair) {
+    // Model an already connected trusted pair after the checkpoint restart.
+    // C receives no extra invitation and still has to discover A and B.
+    if (index == 1) {
+      pairTransport = 'quic://0.0.0.0:${stack.listenPort}';
+      await publish(
+        'pair',
+        BootstrapInvite(
+          publicKey: invite.publicKey,
+          nonce: invite.nonce,
+          algo: invite.algo,
+          transport: 'quic://127.0.0.1:${stack.listenPort}',
+        ).toUri(),
+      );
+    }
+    await barrier('pair-ready');
+    if (index == 0) {
+      final target = BootstrapInvite.parse(
+        await marker('pair', 1).readAsString(),
+      );
+      expect(target.nodeId, ids[1]);
+      expect(Uri.parse(target.transport!).host, '127.0.0.1');
+      pairTransport = target.transport;
+      await client.joinP2PEndpoint(target.toUri());
+    }
+    if (index != 2) {
+      await wait('direct QUIC pair', () async {
+        return (await client.peerPnetStatus(ids[1 - index].bytes)).admitted;
+      });
+    }
+    await barrier('pair-admitted');
+  }
   start();
   addTearDown(chat.dispose);
   addTearDown(mail.close);
@@ -197,10 +234,17 @@ Future<void> exerciseEmbeddedRoom({
     }
     return admitted();
   });
-  Future<void> verifyRoutes() async {
+  Future<void> verifyRoutes([NodeId? relayId]) async {
     final active = (await client.mailboxPeers())
         .where((p) => p.isActive)
         .toList();
+    if (relayId != null) {
+      expect(
+        active.singleWhere((p) => p.nodeId == relayId).relayCapable,
+        isTrue,
+      );
+      active.removeWhere((p) => p.nodeId == relayId);
+    }
     expect(active.map((p) => p.nodeId), unorderedEquals(peers));
     for (final peer in active) {
       expect(peer.relayCapable, isNot(true));
@@ -208,8 +252,19 @@ Future<void> exerciseEmbeddedRoom({
       final target = BootstrapInvite.parse(signed).transport!;
       expect(Uri.parse(target).port, 9000);
       expect(isCanonicalYggdrasilEndpoint(target), isTrue);
-      expect(peer.transport, target);
+      if (quicPair && index != 2 && peer.nodeId == ids[1 - index]) {
+        // The dialer reports the exact loopback destination. The accepting
+        // node reports its local QUIC listener rather than a remote URI.
+        expect(
+          peer.direction,
+          index == 0 ? PeerDirection.outbound : PeerDirection.inbound,
+        );
+        expect(peer.transport, pairTransport);
+      } else {
+        expect(peer.transport, target);
+      }
     }
+    if (quicPair) stdout.writeln('Mixed room routes verified for $index');
   }
 
   await verifyRoutes();
@@ -253,7 +308,60 @@ Future<void> exerciseEmbeddedRoom({
     }
   }
 
+  late StandGate path;
+  late Future<void> Function() stopRelay;
+  late BootstrapInvite pin;
+  Future<void> setRoomRelay(bool online) async {
+    expect(relay.online, isFalse);
+    if (online) {
+      if (index == 0) {
+        final regular =
+            await IsolatedChatStand(stand.lib, const [
+              '201::1',
+              '201::2',
+              '201::3',
+            ]).start(
+              2,
+              regularRelay: true,
+              identityFixture:
+                  'test/native/fixtures/public_discovery_identity_0.toml',
+            );
+        stopRelay = regular.stop;
+        await publish(
+          'veil-relay',
+          BootstrapInvite(
+            publicKey: regular.invite.publicKey,
+            nonce: regular.invite.nonce,
+            algo: regular.invite.algo,
+            transport: 'tcp://[::1]:${regular.port}',
+          ).toUri(),
+        );
+      }
+      await barrier('relay-started');
+      pin = BootstrapInvite.parse(await marker('veil-relay', 0).readAsString());
+      final target = Uri.parse(pin.transport!);
+      expect(target.scheme, 'tcp');
+      expect(target.host, '::1');
+      expect(ids, isNot(contains(pin.nodeId)));
+      path = await StandGate.open(target.port);
+      await registerStandRelay(pin, client, path);
+    } else {
+      path.cut();
+      await barrier('relay-cut');
+      if (index == 0) await stopRelay();
+    }
+    await wait('relay online=$online', () async {
+      final live = (await client.mailboxPeers()).where((p) => p.isActive);
+      return live.any((p) => p.nodeId == pin.nodeId) == online;
+    });
+    await verifyRoutes(online ? pin.nodeId : null);
+    await barrier(online ? 'relay-admitted' : 'relay-removed');
+  }
+
   await exerciseMeshParticipant(
+    setRoomRelay: Platform.environment['XV_NG_RETURN_RELAY'] == '1'
+        ? setRoomRelay
+        : null,
     setThirdPathOffline: Platform.environment['XV_NG_ROOM_OUTAGE'] == '1'
         ? isolateThird
         : null,

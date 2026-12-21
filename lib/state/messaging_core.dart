@@ -298,6 +298,12 @@ class MessagingService {
       () => 'xVeil[recv]: post receipt send FAILED (${error.runtimeType})',
     ),
   );
+  late final _endpointReceipts = PostReceiptQueue(
+    maxConcurrent: 4,
+    onError: (error, _) => devLog(
+      () => 'xVeil[p2p]: endpoint receipt failed (${error.runtimeType})',
+    ),
+  );
   late final _groupReceiptQueue = PostReceiptQueue(
     onError: (error, _) => devLog(
       () =>
@@ -1636,6 +1642,7 @@ class MessagingService {
     bool direct = false,
     bool repeat = false,
     bool storedPost = false,
+    bool endpoint = false,
     bool groupCall = false,
     List<NodeId>? ownDeviceTargets,
     bool Function()? admitTransport,
@@ -1645,19 +1652,23 @@ class MessagingService {
     // The endpoint exchange already tries to establish the direct route.
     // Its receipt should not start another exchange on the receiving device.
     Future<void> sendAck(NodeId destination, {bool retryViaRelay = false}) {
-      final bounded = groupCall && m.provenance.isAuthenticated;
+      final bounded = (groupCall || endpoint) && m.provenance.isAuthenticated;
       Future<void> submit() => _send(
         destination,
         ack,
         boundedReliable: bounded,
-        warmDirectRoute: !id.startsWith(_kP2PEndpointFramePrefix),
+        warmDirectRoute: !endpoint && !id.startsWith(_kP2PEndpointFramePrefix),
         retryViaRelay: retryViaRelay,
         admitTransport: admitTransport,
       );
       // Realtime and ordinary copies can arrive together. Share only the
       // pending contact send to this device under the same consent decision.
       // A later duplicate still repairs a lost or expired receipt.
-      if (!bounded || m.replyId != 0 || retryViaRelay || _anonymous) {
+      if (!groupCall ||
+          !bounded ||
+          m.replyId != 0 ||
+          retryViaRelay ||
+          _anonymous) {
         return submit();
       }
       final key = (
@@ -5955,6 +5966,7 @@ class MessagingService {
     final readStateClosed = _conversationAdmin.closeReadState();
     final largeFramesClosed = _largeFrames.close();
     final postReceiptsClosed = _postReceipts.close();
+    final endpointReceiptsClosed = _endpointReceipts.close();
     final groupReceiptsClosed = _groupReceiptQueue.close();
     final contentReceiptsClosed = _contentReceiptQueue.close();
     final groupSourceClosed = _groupSourceQueue.close();
@@ -6012,6 +6024,7 @@ class MessagingService {
     await _messageDelivery.quiesce();
     await largeFramesClosed;
     await postReceiptsClosed;
+    await endpointReceiptsClosed;
     await groupReceiptsClosed;
     await contentReceiptsClosed;
     await groupSourceClosed;

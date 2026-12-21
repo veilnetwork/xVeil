@@ -2258,7 +2258,15 @@ void main() {
     'three-way Yggdrasil room keeps unrelated pairs live without Veil relays',
     triangle(_Triangle.room),
     skip: Platform.environment['XV_YGG_TRIANGLE'] == null,
-    timeout: Timeout(Duration(minutes: sustainCalls ? 6 : 3)),
+    timeout: Timeout(
+      Duration(
+        minutes: soakRoom
+            ? 40
+            : sustainCalls
+            ? 6
+            : 3,
+      ),
+    ),
   );
   test(
     'three-way Yggdrasil attachment survives losing the original sender',

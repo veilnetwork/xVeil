@@ -2539,7 +2539,8 @@ extension _MessagingContentPull on MessagingService {
     var handedOff = false;
     var storedExportFailed = false;
     _DownloadPieceWriteFailure? writeFailure;
-    int? datagramProbeAtPiece;
+    var datagramProbeAtPiece = -1;
+    var probesSent = 0;
     Object? lastError;
     ReliableStream? stream = initialStream;
     final peers = _orderedPullPeers(peer, retryPeers);
@@ -2633,10 +2634,16 @@ extension _MessagingContentPull on MessagingService {
               resumePiece > 0 &&
               groupAlternatives.length == 1 &&
               _groupPullSourceAllowed(attemptPeer, cid);
+          if (datagramProbeAtPiece != resumePiece) {
+            datagramProbeAtPiece = resumePiece;
+            probesSent = 0;
+          }
+          // Bound probes across stream retries at the same verified offset.
+          final probeBudget = groupRetry ? 3 : 1;
           final offer =
               (probeDatagrams || groupRetry) &&
                   (attemptStream != null || resumePiece > 0) &&
-                  datagramProbeAtPiece != resumePiece &&
+                  probesSent < probeBudget &&
                   advertised != null &&
                   resumePiece < advertised.pieceCount
               ? advertised
@@ -2755,7 +2762,8 @@ extension _MessagingContentPull on MessagingService {
                     offer,
                     canNegotiate,
                     readPrefix(),
-                    onProbeSent: () => datagramProbeAtPiece = resumePiece,
+                    onProbeSent: () => probesSent++,
+                    probeBudget: probeBudget - probesSent,
                     verifiedPrefix: resumePiece,
                     groupRetry: groupRetry,
                   );
