@@ -4770,6 +4770,7 @@ class GroupService implements ArchiveGroups {
     CallEndReason? reason,
     bool Function()? canPublish,
     NodeId? target,
+    bool Function(NodeId)? liveRefreshFor,
   }) => _broadcastGroupCallSignal(
     groupId,
     channelId: channelId,
@@ -4779,6 +4780,7 @@ class GroupService implements ArchiveGroups {
     reason: reason,
     canPublish: canPublish,
     target: target,
+    liveRefreshFor: liveRefreshFor,
   );
 
   Future<GroupCallSignal?> _broadcastGroupCallSignal(
@@ -4790,6 +4792,7 @@ class GroupService implements ArchiveGroups {
     CallEndReason? reason,
     bool Function()? canPublish,
     NodeId? target,
+    bool Function(NodeId)? liveRefreshFor,
     String? freshnessFor,
     String? freshnessToken,
   }) {
@@ -4848,6 +4851,7 @@ class GroupService implements ArchiveGroups {
           if (target != null && target != recipient) continue;
           final heartbeatKey = (groupId.hex, recipient, type);
           Future<bool>? delivery;
+          var liveRefresh = false;
           final admitted = await _serialized(groupId, () async {
             if (!publishing()) return false;
             final current = await _authorizeGroupCall(groupId, channelId);
@@ -4862,7 +4866,9 @@ class GroupService implements ArchiveGroups {
             // Start the callback under the authorization turn, but never join
             // its transport future there. Observe failure immediately so an
             // early rejected future cannot become an unhandled async error.
-            if (ephemeral &&
+            liveRefresh = type == GroupCallSignalType.announce &&
+                liveRefreshFor?.call(recipient) == true;
+            if ((ephemeral || liveRefresh) &&
                 !freshnessControl &&
                 !_groupHeartbeatRecipients.add(heartbeatKey)) {
               return true; // Other recipients can use this heartbeat.
@@ -4875,7 +4881,9 @@ class GroupService implements ArchiveGroups {
                 Future<void>.sync(
                       () => sender(
                         recipient,
-                        prepared.signal,
+                        liveRefresh
+                            ? prepared.signal.asLiveRefresh()
+                            : prepared.signal,
                         prepared.frameJson,
                         canPublish: canPublish == null ? null : publishing,
                       ),
@@ -4885,7 +4893,7 @@ class GroupService implements ArchiveGroups {
                       onError: (Object _, StackTrace _) => false,
                     )
                     .whenComplete(() {
-                      if (ephemeral && !freshnessControl) {
+                      if ((ephemeral || liveRefresh) && !freshnessControl) {
                         _groupHeartbeatRecipients.remove(heartbeatKey);
                       }
                     });
@@ -4893,7 +4901,9 @@ class GroupService implements ArchiveGroups {
           });
           if (!admitted) return null;
           final send = delivery;
-          if (send == null) continue;
+          // A slow presence refresh must not delay durable invitations
+          // to members who missed the call. Errors are observed above.
+          if (send == null || liveRefresh) continue;
           if (ephemeral) {
             inFlight.add(
               send.timeout(_groupHeartbeatSendDeadline, onTimeout: () => false),

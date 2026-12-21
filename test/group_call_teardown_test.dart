@@ -128,6 +128,7 @@ class _FakeGroups implements GroupService {
     CallEndReason? reason,
     bool Function()? canPublish,
     NodeId? target,
+    bool Function(NodeId)? liveRefreshFor,
   }) async {
     _maybeFail(type.name);
     final refusal = refuseNextSend;

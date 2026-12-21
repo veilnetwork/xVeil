@@ -6779,6 +6779,7 @@ class _CameraIntentGroups implements GroupService {
     CallEndReason? reason,
     bool Function()? canPublish,
     NodeId? target,
+    bool Function(NodeId)? liveRefreshFor,
   }) async => GroupCallSignal(
     groupId: groupId,
     channelId: channelId,
@@ -7189,6 +7190,7 @@ class _CameraOutcomeGroups extends _CameraIntentGroups {
     CallEndReason? reason,
     bool Function()? canPublish,
     NodeId? target,
+    bool Function(NodeId)? liveRefreshFor,
   }) async {
     final signal = await super.broadcastGroupCallSignal(
       groupId,
@@ -7198,6 +7200,8 @@ class _CameraOutcomeGroups extends _CameraIntentGroups {
       media: media,
       reason: reason,
       canPublish: canPublish,
+      target: target,
+      liveRefreshFor: liveRefreshFor,
     );
     if (signal != null) sent.add(signal);
     return signal;

@@ -356,6 +356,37 @@ void main() {
   final carol = _id(3);
   final stranger = _id(9);
 
+  for (final mode in ['group', 'protected']) {
+    test('a stalled live refresh does not block a durable invite in $mode', () async {
+      final stand = _CallEgressFixture();
+      await stand.open(mode);
+      addTearDown(stand.close);
+      Future<GroupCallSignal?> announce({bool periodic = true}) =>
+          stand.groups.broadcastGroupCallSignal(
+            stand.gid,
+            channelId: stand.channel,
+            callId: 'live-room',
+            type: GroupCallSignalType.announce,
+            media: const CallMedia(audio: true),
+            liveRefreshFor: periodic ? (peer) => peer == bob : null,
+          );
+      await announce().timeout(const Duration(seconds: 2));
+      expect(stand.frames, hasLength(2));
+      expect(stand.frames.first.peer, bob);
+      expect(stand.frames.first.signal.liveRefresh, isTrue);
+      expect(stand.frames.last.peer, carol);
+      expect(stand.frames.last.signal.liveRefresh, isFalse);
+      expect(stand.frames.first.json, stand.frames.last.json);
+      await announce();
+      expect(stand.frames, hasLength(3));
+      expect(stand.frames.last.peer, carol);
+      await announce(periodic: false);
+      expect(stand.frames, hasLength(5));
+      expect(stand.frames.skip(2).every((f) => !f.signal.liveRefresh), isTrue);
+      stand.release.complete();
+    });
+  }
+
   test(
     'group call accepts a device proof only with both valid signatures',
     () async {
@@ -2478,6 +2509,8 @@ void main() {
       late GroupService ownerGroups;
       late GroupService bobGroups;
       final bobSignals = <GroupCallSignal>[];
+      var elapsed = DateTime.utc(2026);
+      final durableRefresh = Completer<void>();
       ownerGroups = GroupService(
         ownerStorage,
         _Signer(owner),
@@ -2503,6 +2536,11 @@ void main() {
         ),
         sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
           bobSignals.add(signal);
+          if (signal.type == GroupCallSignalType.announce &&
+              !signal.liveRefresh &&
+              !durableRefresh.isCompleted) {
+            durableRefresh.complete();
+          }
           if (peer == owner) await ownerGroups.ingestGroupCallFrame(bob, json);
         },
       );
@@ -2523,6 +2561,7 @@ void main() {
       final bobCalls = GroupCallService(
         bobGroups,
         media: bobMedia,
+        elapsedNow: () => elapsed,
         heartbeatInterval: const Duration(milliseconds: 10),
         reannounceInterval: const Duration(milliseconds: 25),
       )..start();
@@ -2590,6 +2629,7 @@ void main() {
         isTrue,
       );
       expect(recoveryAnnounces, isNotEmpty);
+      expect(recoveryAnnounces.every((s) => s.liveRefresh), isTrue);
       expect(
         recoveryAnnounces.every(
           (signal) =>
@@ -2599,6 +2639,14 @@ void main() {
       );
       expect(ownerCalls.current?.participants[bob.hex]?.media.audio, isFalse);
       expect(ownerCalls.current?.participants[bob.hex]?.media.video, isFalse);
+
+      // At the exact liveness boundary the peer is still on the roster,
+      // but its old presence no longer justifies skipping durable delivery.
+      expect(durableRefresh.isCompleted, isFalse);
+      elapsed = elapsed.add(kGroupCallLivenessTimeout);
+      await durableRefresh.future.timeout(const Duration(seconds: 2));
+      expect(bobCalls.current!.isJoined(owner), isTrue);
+      await pumpEventQueue();
 
       // A plain member cannot terminate the room for everyone.
       expect(await bobCalls.endForEveryone(), isFalse);

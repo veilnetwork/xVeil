@@ -78,6 +78,7 @@ class _FakeGroups implements GroupService {
     CallEndReason? reason,
     bool Function()? canPublish,
     NodeId? target,
+    bool Function(NodeId)? liveRefreshFor,
   }) async {
     sent.add(type);
     return _signal(type, callId: callId, author: _self, media: media);

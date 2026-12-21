@@ -1206,7 +1206,7 @@ class GroupCallService {
       unawaited(_heartbeat());
     });
     _reannounceTimer ??= Timer.periodic(_reannounceInterval, (_) {
-      unawaited(_reannounce());
+      unawaited(_reannounce(periodic: true));
     });
   }
 
@@ -1389,7 +1389,7 @@ class GroupCallService {
     }
   }
 
-  Future<void> _reannounce() async {
+  Future<void> _reannounce({bool periodic = false}) async {
     final call = _current;
     if (call == null || !call.isLive || !call.isJoined(_groups.selfId)) return;
     final attempt = _callAttemptEpoch;
@@ -1398,6 +1398,18 @@ class GroupCallService {
       channelId: call.channelId,
       callId: call.callId,
       type: GroupCallSignalType.announce,
+      // Keep invitations and channel key recovery durable. Only a recent
+      // participant in this same call can use a live periodic refresh.
+      liveRefreshFor: periodic
+          ? (peer) {
+              final current = _stillCurrent(call, attempt);
+              final seen = _participantSeenElapsed[peer.hex];
+              return current?.status == GroupCallStatus.active &&
+                  current!.isJoined(peer) &&
+                  seen != null &&
+                  _elapsedNow().difference(seen) < kGroupCallLivenessTimeout;
+            }
+          : null,
       // Announce remains the non-empty room capability for a peer that missed
       // join. Existing peers treat it as presence-only; heartbeat carries the
       // current (possibly all-off) posture every five seconds.

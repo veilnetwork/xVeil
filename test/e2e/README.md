@@ -989,6 +989,31 @@ Writer matches were 329/509. Timeout count was unchanged. Of the 157
 one-second timeouts, 90 involved 2,728-byte frames. These local runs
 do not establish lossless delivery or change the pinned Veil release.
 
+Every 60 seconds, an active room announces its capabilities again. After
+checking membership and channel access for each recipient, xVeil uses a
+live refresh for a joined participant seen less than 20 seconds ago.
+This keeps the signed, encrypted announcement on the live paths without
+creating a durable frame ID, receipt or outbox retry. Initial invitations,
+channel key recovery and announcements to absent or stale members still
+use durable delivery. A stalled refresh cannot hold up another member's
+invitation. The delivery hint is local and never enters the signed event.
+
+On 2026-12-21, three Mac profiles with local Veil 1a1097af repeated
+`--webrtc --sustain --room-outage` without Veil relays. Each run passed
+all nine chat checks and all 18 one-minute media direction checks. WebRTC
+reported zero audio interruptions during those windows. Audio and video
+were synthetic. The recovery interval includes isolation.
+
+| Route | Accepted | Timed out | Missing | Writer matches / attempts | Max video gap | Recovery |
+|---|---:|---:|---:|---:|---:|---:|
+| Embedded | 337 | 36 | 10 | 332 / 384 | 1,024 ms | 17.943 s |
+| System | 313 | 15 | 7 | 306 / 336 | 1,011 ms | 4.088 s |
+
+Slow IPC logs for 233-byte sends fell from 90 and 86 to zero. The earlier
+system run predates receipt coalescing as well. These are individual runs,
+not estimates of packet loss. Direct admission timeouts remain on both
+paths, including 19 and 4 at the 250 ms budget.
+
 On 2026-12-21 the receiver began waiting for a local channel and one
 heartbeat (5 s) before requesting audio or video repair. Both sustained
 runs on one Mac delivered all 36,000 frames and all nine chat observations
@@ -2306,6 +2331,32 @@ A и B пишет B, после восстановления пишет C. Ка�
 передано 329 из 509 попыток. Из 157 тайм-аутов при ожидании до секунды
 90 пришлись на кадры по 2 728 байт. Прогоны не доказывают доставку без
 потерь. Версия Veil в xVeil осталась прежней.
+
+Каждые 60 секунд участники повторно объявляют возможности комнаты.
+Для каждого адресата xVeil проверяет членство и доступ к каналу. Если
+участник уже в комнате и с его последнего сигнала прошло меньше 20 секунд,
+подписанное зашифрованное объявление проходит по доступным живым каналам
+без квитанции и записи в очередь повторов. Для первого приглашения,
+восстановления после смены ключей, отсутствующих участников и тех,
+от кого давно нет сигналов, сохраняется доставка с подтверждением.
+Зависшее обновление не задерживает приглашения другим участникам.
+Способ доставки выбирается локально и не входит в подписанное событие.
+
+21.12.2026 три профиля на Mac с локальной сборкой Veil 1a1097af повторили
+`--webrtc --sustain --room-outage` без реле Veil. В обоих прогонах прошли
+9 проверок чата и 18 минутных проверок направлений. На этих интервалах
+WebRTC не зарегистрировал прерываний звука. Использованы синтетические
+звук и видео. Время восстановления включает изоляцию.
+
+| Режим | Принято | Истёк срок | Missing | Передано на запись / попыток | Макс. пауза видео | Восстановление |
+|---|---:|---:|---:|---:|---:|---:|
+| Встроенный | 337 | 36 | 10 | 332 / 384 | 1 024 мс | 17,943 с |
+| Системный | 313 | 15 | 7 | 306 / 336 | 1 011 мс | 4,088 с |
+
+Число сообщений IPC о медленной отправке 233 байт снизилось с 90 и 86
+до нуля. Предыдущий системный прогон был ещё до объединения квитанций.
+По отдельным прогонам нельзя оценить долю потерянных пакетов. Тайм-ауты
+остались на обоих путях, в том числе 19 и 4 при ограничении 250 мс.
 
 21.12.2026 перед запросом восстановления аудио или видео получатель
 стал ждать открытия локального канала и ещё 5 секунд. На одном Mac

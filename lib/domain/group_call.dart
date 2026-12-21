@@ -79,6 +79,7 @@ class GroupCallSignal {
     this.freshnessRecipient,
     this.order,
     this.deliveryGeneration,
+    this.liveRefresh = false,
     this.protocolVersion = kGroupCallProtocolVersion,
   });
 
@@ -107,6 +108,13 @@ class GroupCallSignal {
 
   /// Local admission result. It never appears on the wire.
   final int? deliveryGeneration;
+
+  /// Local delivery hint for periodic announcements to active participants.
+  /// A remote sender cannot set this through the signed wire representation.
+  final bool liveRefresh;
+
+  GroupCallSignal asLiveRefresh() =>
+      type == GroupCallSignalType.announce ? _copy(liveRefresh: true) : this;
 
   GroupCallPosition get position => deliveryGeneration == null
       ? (generation: 0, sequence: sentAtMs)
@@ -225,6 +233,7 @@ class GroupCallSignal {
     Uint8List? publicKey,
     GroupCallOrder? order,
     int? deliveryGeneration,
+    bool? liveRefresh,
   }) => GroupCallSignal(
     groupId: groupId,
     channelId: channelId,
@@ -242,6 +251,7 @@ class GroupCallSignal {
     freshnessRecipient: freshnessRecipient,
     order: order ?? this.order,
     deliveryGeneration: deliveryGeneration ?? this.deliveryGeneration,
+    liveRefresh: liveRefresh ?? this.liveRefresh,
     protocolVersion: protocolVersion,
     signature: signature ?? this.signature,
     authorPubKey: publicKey ?? authorPubKey,

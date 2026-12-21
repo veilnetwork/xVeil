@@ -1598,6 +1598,23 @@ void main() {
     expect((await storage.pendingOutboxFrames()).single.frameId, id);
   });
 
+  test('periodic live refresh leaves no durable invitation or ACK id', () async {
+    final probe = _BoundedFallbackProbe(me, failures: 0);
+    final service = MessagingService(probe, storage);
+    addTearDown(probe.dispose);
+    addTearDown(service.dispose);
+    final invite = roomSignal(GroupCallSignalType.announce, DateTime.now());
+    final refresh = invite.asLiveRefresh();
+    expect(refresh.encode(), invite.encode());
+    expect(GroupCallSignal.tryDecode(refresh.encode())?.liveRefresh, isFalse);
+    await service.sendGroupCallSignal(peer, refresh, 'presence');
+    expect(probe.fallbackIds, [null]);
+    expect(probe.realtimeSends, 1);
+    expect(await storage.pendingOutboxFrames(), isEmpty);
+    await service.sendGroupCallSignal(peer, invite, 'invitation');
+    expect((await storage.pendingOutboxFrames()).single.frameId, startsWith('gcall:'));
+  });
+
   test('room fallback observes the byte limit after wire encoding', () async {
     final probe = _BoundedFallbackProbe(me);
     final service = MessagingService(probe, storage);
