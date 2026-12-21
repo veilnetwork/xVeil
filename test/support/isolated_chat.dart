@@ -20,6 +20,16 @@ import 'package:xveil/state/group_epoch_service.dart';
 import 'package:xveil/state/group_service.dart';
 import 'package:xveil/state/messaging.dart';
 
+// Reproduce a pre-marker profile without changing the production reader.
+class _LegacyReplicaStorage extends HiddenVolumeStorage {
+  _LegacyReplicaStorage(String path) : super.async(workerSpaceOpener(path));
+
+  @override
+  Future<void> putSetting(String key, String value) async {
+    if (!key.startsWith('group-content:')) await super.putSetting(key, value);
+  }
+}
+
 class IsolatedChatStand {
   const IsolatedChatStand(this.lib, this.hosts);
   final DynamicLibrary lib;
@@ -369,8 +379,11 @@ class IsolatedChatStand {
     NodeId? peer, {
     bool reopen = false,
     Future<bool> Function(NodeId)? p2pStreamAllowed,
+    bool legacyReplica = false,
   }) async {
-    final store = HiddenVolumeStorage.async(workerSpaceOpener(path));
+    final store = legacyReplica
+        ? _LegacyReplicaStorage(path)
+        : HiddenVolumeStorage.async(workerSpaceOpener(path));
     expect(
       await store.open(password: 'ipv6-stand-only', createIfMissing: !reopen),
       isTrue,

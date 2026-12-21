@@ -631,7 +631,7 @@ extension _MessagingContentServer on MessagingService {
       final ownDevice = await isOwnDevice?.call(peer) ?? false;
       final scoped = !ownDevice &&
           (contact?.status != ContactStatus.accepted ||
-              await _groupContent.requiresGrant(peer, cid));
+              await _groupContent.requiresGrant(contact!.nodeId, cid));
       bool permitted() => !scoped || _groupServeGranted(peer, cid);
       if (!permitted()) {
         devLog(

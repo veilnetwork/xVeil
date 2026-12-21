@@ -6786,15 +6786,19 @@ class HiddenVolumeStorage
       _servedSourceKeyPrefix,
       _servedSourcePartPrefix,
       'set:gone:',
+      'set:bare-offer:',
+      'set:contact-replica:',
       'file:mf:',
     ];
     for (final key in keys) {
       final prefix = perContent.firstWhere(key.startsWith, orElse: () => '');
       if (prefix.isNotEmpty) {
         final suffix = key.substring(prefix.length);
-        final cid = prefix == _servedSourcePartPrefix
-            ? suffix.split(':').first
-            : suffix;
+        final cid = switch (prefix) {
+          _servedSourcePartPrefix => suffix.split(':').first,
+          'set:bare-offer:' => suffix.split(':').last,
+          _ => suffix,
+        };
         // The shared collector sees manifest descriptors, including those
         // staged before publication. Only its pin/epoch-aware purge may
         // erase them in a normal sweep.

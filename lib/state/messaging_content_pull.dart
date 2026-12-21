@@ -1543,6 +1543,7 @@ extension _MessagingContentPull on MessagingService {
     _DownloadPieceWriteFailure? writeFailure;
     NodeId? completionPeer;
     ContentManifest? completionManifest;
+    final resumed = completed.isNotEmpty;
     final verifiedSources = <String, NodeId>{};
     final activeTasks = <_ActiveRangeTask>{};
     Future<void> sinkWriteTail = Future<void>.value();
@@ -2029,6 +2030,7 @@ extension _MessagingContentPull on MessagingService {
       completionManifest ?? manifest,
       sink,
       verifiedSources: verifiedSources.values,
+      completeSource: !resumed && verifiedSources.length == 1,
       stillCurrent: isCurrent,
     )) {
       return false;
@@ -2924,6 +2926,7 @@ extension _MessagingContentPull on MessagingService {
                 m,
                 sink,
                 verifiedSources: contributors,
+                completeSource: committedPieces == m.pieceCount,
                 stillCurrent: isCurrent,
               )) {
             lastError = StateError('download finalization failed');
@@ -3376,6 +3379,7 @@ extension _MessagingContentPull on MessagingService {
     _FetchSink? sink, {
     required bool Function() stillCurrent,
     Iterable<NodeId>? verifiedSources,
+    bool completeSource = false,
     bool datagrams = false,
     bool verifiedOnDisk = false,
   }) async {
@@ -3387,9 +3391,27 @@ extension _MessagingContentPull on MessagingService {
     final groupScoped = actualSources.any(
       (source) => _groupPullSourceAllowed(source, m.contentId),
     );
+    // Never use a manifest, resumed suffix or partial contribution as
+    // evidence of an independent private transfer.
+    Future<void> recordSource({required bool stored}) async {
+      if (groupScoped || !completeSource || m.pieceCount == 0) return;
+      try {
+        await _groupContent.recordPrivateSource(
+          peer,
+          m.contentId,
+          stored: stored,
+        );
+      } catch (error) {
+        devLog(
+          () =>
+              'xVeil[content]: reverse offer unavailable (${error.runtimeType})',
+        );
+      }
+    }
+
     final progressTotal = datagrams ? m.pieceCount : m.size;
     if (sink != null) {
-      return _finishPlainFile(
+      final saved = await _finishPlainFile(
         m,
         sink,
         reseed: !datagrams,
@@ -3398,6 +3420,8 @@ extension _MessagingContentPull on MessagingService {
         progressTotal: progressTotal,
         stillCurrent: stillCurrent,
       );
+      if (saved && !datagrams) await recordSource(stored: false);
+      return saved;
     }
     final consentEpoch = _realtimeControl._consentEpoch(peer);
     bool sameConsent() => _realtimeControl._consentCurrent(peer, consentEpoch);
@@ -3415,7 +3439,9 @@ extension _MessagingContentPull on MessagingService {
       );
       if (!isCurrent()) return;
       if (!groupScoped && sameConsent()) {
-        _queueContentReceipt(peer, ackId);
+        if (surfaceOffer) await recordSource(stored: true);
+        if (!isCurrent()) return;
+        if (sameConsent()) _queueContentReceipt(peer, ackId);
       }
       unawaited(_groupContent.reportVerifiedSources(m.contentId, actualSources));
       _clearGroupPullSources(m.contentId);
@@ -3516,6 +3542,7 @@ extension _MessagingContentPull on MessagingService {
         sink,
         stillCurrent: stillCurrent,
         datagrams: true,
+        completeSource: fetch.singleSource,
       );
     } catch (_) {
       if (stillCurrent()) _reportContentDownloadFailure(cid);

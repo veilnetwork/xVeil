@@ -180,6 +180,8 @@ def run():
         "--attachment": "attachment",
         "--attachment-restart": "attachment",
         "--attachment-revoke": "attachment",
+        "--attachment-legacy-restart": "attachment",
+        "--attachment-legacy-revoke": "attachment",
     }
     selected = [flag for flag in scenarios if flag in args]
     if len(selected) > 1:

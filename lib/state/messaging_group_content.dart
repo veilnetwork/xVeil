@@ -261,10 +261,41 @@ class _MessagingGroupContent {
     }
   }
 
-  Future<bool> requiresGrant(NodeId peer, String cid) async {
-    if (await _owner._storage.getSetting('group-content:$cid') == null) {
-      return false;
+  // A bare offer has no message row. Bind it to the intended recipient
+  // so another contact cannot reuse it after a restart.
+  Future<void> recordBareOffer(NodeId peer, String cid) =>
+      _owner._storage.putSetting('bare-offer:${peer.hex}:$cid', '1');
+
+  Future<void> recordPrivateSource(
+    NodeId peer,
+    String cid, {
+    required bool stored,
+  }) async {
+    // The live group pull lease can expire while a long download finishes.
+    if (await _owner._storage.getSetting('group-content:$cid') != null) return;
+    if (stored) {
+      // Only a verified private replica in the encrypted store can seed
+      // the contact swarm. Never extend this to a saved filesystem path.
+      await _owner._storage.putSetting('contact-replica:$cid', '1');
+    } else {
+      await recordBareOffer(peer, cid);
     }
+  }
+
+  Future<bool> hasBareOffer(NodeId peer, String cid) async {
+    final store = _owner._storage;
+    if (await store.getSetting('bare-offer:${peer.hex}:$cid') == '1') {
+      return true;
+    }
+    return await store.getSetting('contact-replica:$cid') == '1' &&
+        await store.hasFile(cid) &&
+        await store.getSetting('group-content:$cid') == null;
+  }
+
+  Future<bool> requiresGrant(NodeId peer, String cid) async {
+    if (await hasBareOffer(peer, cid)) return false;
+    // Legacy profiles have no group-content marker. Only a separate
+    // eligible offer to this recipient can replace a membership grant.
     final rows = await _owner._storage.loadMessages(peer.hex);
     for (final row in rows.reversed) {
       if (row.direction != MessageDirection.outgoing ||

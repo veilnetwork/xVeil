@@ -4,6 +4,7 @@ typedef _ActiveContentFetch = ({
   ContentManifest manifest,
   ContentTransfer xfer,
   NodeId peer,
+  bool singleSource,
   _FetchSink? sink,
   String? requestId,
 });
@@ -227,6 +228,7 @@ class _MessagingContentFetching {
       manifest: manifest,
       xfer: transfer,
       peer: peer,
+      singleSource: current.singleSource && peer == current.peer,
       sink: current.sink,
       requestId: keepRequest ? oldRequest : _newRequestId(cid),
     );
@@ -250,6 +252,7 @@ class _MessagingContentFetching {
       manifest: current.manifest,
       xfer: current.xfer,
       peer: current.peer,
+      singleSource: current.singleSource && peer == current.peer,
       sink: current.sink,
       requestId: null,
     );
@@ -270,6 +273,7 @@ class _MessagingContentFetching {
       manifest: manifest,
       xfer: xfer,
       peer: peer,
+      singleSource: xfer.verifiedCount == 0,
       sink: sink,
       requestId: requestId,
     );

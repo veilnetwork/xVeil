@@ -820,6 +820,7 @@ extension _MessagingContentPublish on MessagingService {
     final contact = await _storage.getContact(dst);
     if (contact?.status == ContactStatus.accepted) {
       await _stageStoredOffer(manifest, bytes);
+      await _groupContent.recordBareOffer(dst, manifest.contentId);
       await _advertiseStored(
         dst,
         manifest,

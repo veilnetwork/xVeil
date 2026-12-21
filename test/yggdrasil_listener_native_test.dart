@@ -1804,10 +1804,14 @@ void main() {
       final ids = invites.map((inv) => inv.nodeId).toList();
       expect(ids.toSet(), hasLength(3));
       final peers = ids.toSet()..remove(ids[index]);
+      final mode = env['XV_YGG_ATTACHMENT_MODE'];
+      final legacy = mode == '--attachment-legacy-revoke' ||
+          mode == '--attachment-legacy-restart';
       var chat = await stand.chatWithId(
         node.client,
         node.path,
         null,
+        legacyReplica: legacy && index == 1,
         p2pStreamAllowed: attachment
             ? (peer) async => peers.contains(peer)
             : null,
@@ -1963,9 +1967,9 @@ void main() {
       );
       await barrier('joined');
       if (attachment) {
-        final revoke = env['XV_YGG_ATTACHMENT_MODE'] == '--attachment-revoke';
-        final restart =
-            revoke || env['XV_YGG_ATTACHMENT_MODE'] == '--attachment-restart';
+        final revoke = mode == '--attachment-revoke' ||
+            mode == '--attachment-legacy-revoke';
+        final restart = legacy || revoke || mode == '--attachment-restart';
         const size = 6 * 1024 * 1024 + 17;
         const filename = 'triangle.bin';
         final bytes = Uint8List(size);
@@ -2025,6 +2029,33 @@ void main() {
             () async => sources.contains(ids.first),
           );
           expect(await chat.store.loadFile(cid), bytes);
+          if (legacy) {
+            await stand.closeGroups(chat.service, group);
+            await chat.close();
+            chat = await stand.chatWithId(
+              node.client,
+              node.path,
+              null,
+              reopen: true,
+              p2pStreamAllowed: (peer) async => peers.contains(peer),
+            );
+            group = await stand.groups(
+              index,
+              ids[index],
+              node.client,
+              chat.store,
+              chat.service,
+            );
+            expect(await chat.store.getSetting('group-content:$cid'), isNull);
+            expect(await chat.store.getSetting('contact-replica:$cid'), isNull);
+            expect(await chat.store.loadFile(cid), bytes);
+            expect((await group.messagesOf(gid)).single.ref, message.ref);
+            expect(
+              (await chat.store.getContact(ids.last))?.status,
+              ContactStatus.accepted,
+            );
+            stdout.writeln('Triangle B reopened unmarked replica');
+          }
           chat.service.onGroupContentRequest = (peer, request) {
             if (peer == ids.last && !delayed.isCompleted) {
               delayed.complete(request);

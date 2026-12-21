@@ -2849,6 +2849,129 @@ void main() {
     }
   }
 
+  Future<String> storeLegacyReplica(Uint8List bytes) async {
+    // Older profiles kept the file and manifest without a scope setting.
+    final manifest = ContentManifest.fromBytes('movie.bin', bytes);
+    final cid = manifest.contentId;
+    await sA.storeFile(cid, bytes, name: manifest.name);
+    await sA.storeFile(
+      'mf:$cid',
+      Uint8List.fromList(utf8.encode(jsonEncode(manifest.toJson()))),
+      name: 'manifest',
+    );
+    return cid;
+  }
+
+  test('revocation during cold reoffer suppresses the manifest', () async {
+    await mA.dispose();
+    await sA.close();
+    final storage = _ManifestReadGateStorage();
+    sA = storage;
+    await sA.open(password: 'a', createIfMissing: true);
+    await sA.upsertContact(Contact(nodeId: b, status: ContactStatus.accepted));
+    final bytes = _rnd(16000, 418);
+    final cid = await storeLegacyReplica(bytes);
+    tA.peer = null;
+    mA = MessagingService(tA, sA, contentPacing: Duration.zero)..start();
+    final announced = Completer<void>();
+    tA.beforeSend = (payload) async {
+      if (WireEnvelope.decode(payload).kind == WireKind.groupContentManifest &&
+          !announced.isCompleted) {
+        announced.complete();
+      }
+    };
+    mA.grantGroupContentServe(b, cid, groupId: a);
+    await announced.future.timeout(const Duration(seconds: 3));
+    tA.sentPayloads.clear();
+    storage.heldId = 'mf:$cid';
+    final request = mA.deliverInbound(
+      InboundMessage(
+        src: b,
+        payload: contentReofferEnvelope(cid).encode(),
+        provenance: SenderProvenance.sessionPeer,
+      ),
+    );
+    try {
+      await storage.entered.future.timeout(const Duration(seconds: 3));
+      mA.retainGroupContentGrants(a, (_) => false);
+    } finally {
+      storage.release.complete();
+    }
+    await request;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(
+      tA.sentPayloads.map((p) => WireEnvelope.decode(p).kind),
+      isNot(contains(WireKind.contentManifest)),
+    );
+  });
+
+  test(
+    'an unmarked replica cannot inherit another contact’s bare offer',
+    () async {
+      final other = _id(3);
+      await sA.upsertContact(
+        Contact(nodeId: other, status: ContactStatus.accepted),
+      );
+      tA.peer = null;
+      final bytes = _rnd(16000, 417);
+      final cid = await mA.sendContent(other, bytes, 'scope.bin');
+      await mA.dispose();
+      mA = MessagingService(tA, sA, contentPacing: Duration.zero)..start();
+      tA.peer = tB;
+      expect(await readFromA(cid), isEmpty);
+      await mA.sendContent(b, bytes, 'scope.bin');
+      expect(_containsSlice(await readFromA(cid), bytes), isTrue);
+    },
+  );
+
+  test(
+    'legacy replica requires a grant after restart even for contacts',
+    () async {
+      final bytes = _rnd(16000, 413);
+      final cid = await storeLegacyReplica(bytes);
+      await mA.dispose();
+      mA = MessagingService(tA, sA, contentPacing: Duration.zero)..start();
+      expect(await sA.getSetting('group-content:$cid'), isNull);
+      expect(await readFromA(cid), isEmpty);
+      tA.peer = null;
+      Future<void> request(Uint8List payload) => mA.deliverInbound(
+        InboundMessage(
+          src: b,
+          payload: payload,
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      Future<void> ask() async {
+        await request(contentReofferEnvelope(cid).encode());
+        await request(
+          pieceRequestEnvelope(contentId: cid, indices: [0]).encode(),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+      }
+
+      List<WireKind> sent() => tA.sentPayloads
+          .map((p) => WireEnvelope.decode(p).kind)
+          .where(
+            (k) => k == WireKind.pieceChunk || k == WireKind.contentManifest,
+          )
+          .toList();
+
+      await ask();
+      expect(sent(), isEmpty);
+      mA.grantGroupContentServe(b, cid, groupId: a);
+      await ask();
+      expect(sent(), contains(WireKind.pieceChunk));
+      mA.retainGroupContentGrants(a, (_) => false);
+      final before = sent();
+      await ask();
+      expect(sent(), before);
+      tA.peer = tB;
+      expect(await readFromA(cid), isEmpty);
+      expect(await advertiseFromA(bytes), cid);
+      expect(_containsSlice(await readFromA(cid), bytes), isTrue);
+    },
+  );
+
   test('removal from one group preserves a second lease for the same file', () async {
     final bytes = _rnd(16000, 412);
     final cid = await mA.registerGroupContent(bytes, name: 'shared.bin');
@@ -6481,6 +6604,16 @@ void main() {
       final ev = await gotC.timeout(const Duration(seconds: 20));
       expect(ev.contentId, cid);
       expect(await sC.loadFile(cid), data);
+
+      // Registering the same bytes in a group narrows future swarm access.
+      expect(await mB.registerGroupContent(data, name: 'swarm.bin'), cid);
+      final probe = (await tC.openStream(b))!;
+      try {
+        await probe.write(Uint8List(48)..setAll(0, NodeId.fromHex(cid).bytes));
+        expect(await probe.read().timeout(const Duration(seconds: 3)), isEmpty);
+      } finally {
+        await probe.close();
+      }
     },
   );
 

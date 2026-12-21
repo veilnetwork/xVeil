@@ -876,6 +876,23 @@ the 12-second retry window it must receive no verified source and no
 complete file. The test cancels outstanding retries and requires less
 than 256 KiB of traffic from B to C, including protocol overhead.
 
+Run `python3 -B tool/yggdrasil_stand.py --attachment-legacy-restart -r expanded`
+and repeat with `--attachment-legacy-revoke`. B's test writer omits the
+group scope setting. B closes its encrypted profile and reopens it with
+the production reader before C starts downloading. The stand checks the
+file bytes, the original message, the accepted contact and absence of both
+group and contact replica settings. With membership intact C must finish
+from B after restarting. After removal B must refuse C under the same
+conditions. These tests reproduce the missing setting on current storage.
+They do not load a historical app binary.
+
+An older copy without an access record needs a fresh grant or a separate
+private offer. An old bare offer without a message may need resending.
+A verified private download from one source can still seed other accepted
+contacts from encrypted storage until the same content is marked as group
+content. A saved plaintext file can be returned to its original sender.
+A partial transfer alone cannot establish either permission.
+
 Run `python3 tool/yggdrasil_stand.py --triangle -r expanded` for the
 three-way group call. Each Flutter process owns a separate node and
 profile because the native receive callback registry indexes senders
@@ -1691,6 +1708,23 @@ Veil через ygg0 без реле Veil. A публикует только с�
 личным контактом B. За 12 секунд повторных попыток у C не должно появиться
 подтверждённого источника или полного файла. Стенд отменяет оставшиеся
 попытки и проверяет, что B передал C менее 256 КиБ с учётом служебных данных.
+
+Запустите `python3 -B tool/yggdrasil_stand.py --attachment-legacy-restart -r expanded`
+и повторите с `--attachment-legacy-revoke`. На B тест пропускает запись
+групповой отметки. До начала загрузки на C узел B закрывает зашифрованный
+профиль и открывает его штатным кодом. Стенд сверяет файл, сообщение,
+статус контакта и отсутствие отметок групповой и личной копии. Если C
+остаётся участником, после перезапуска он должен докачать файл у B.
+После исключения B должен отказать. Отсутствие отметки воспроизводится
+в текущем формате хранилища. Старая версия приложения не запускается.
+
+Для старой копии без записи о доступе нужно новое разрешение группы
+или отдельная личная отправка. Старое предложение файла без сообщения
+может потребовать повторной отправки. Проверенную личную копию, целиком
+полученную от одного источника в зашифрованное хранилище, по-прежнему
+могут получить другие принятые контакты до появления групповой отметки.
+Файл, сохранённый открытым на диске, можно вернуть отправителю. Частичная
+передача сама по себе таких разрешений не создаёт.
 
 В варианте `offline restart=true` получатель выключается до постановки
 приветствия в очередь. Оба узла перезапускаются и открывают прежние

@@ -28,6 +28,25 @@ void main() {
   }
 
   group('sweepSettingsGarbage', () {
+    test('private file permissions follow the stored manifest', () async {
+      final cid = 'a' * 64;
+      final peer = 'b' * 64;
+      final keys = ['bare-offer:$peer:$cid', 'contact-replica:$cid'];
+      for (final key in keys) {
+        await storage.putSetting(key, '1');
+      }
+      await storage.storeFile('mf:$cid', Uint8List.fromList([1]));
+      await storage.sweepSettingsGarbage();
+      for (final key in keys) {
+        expect(await storage.getSetting(key), '1');
+      }
+      await storage.deleteStoredFile('mf:$cid');
+      await storage.sweepSettingsGarbage();
+      for (final key in keys) {
+        expect(await storage.getSetting(key), isNull);
+      }
+    });
+
     test('drops saved records for dead content', () async {
       // A live message referencing content 'cid-live'.
       await storage.appendMessage(

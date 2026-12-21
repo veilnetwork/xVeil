@@ -515,8 +515,9 @@ class _MessagingContentAvailability {
     String contentId,
     Object epoch,
   ) async {
-    bool isCurrent() => _owner._realtimeControl._consentCurrent(peer, epoch);
-    if (!isCurrent()) return;
+    bool consentCurrent() =>
+        _owner._realtimeControl._consentCurrent(peer, epoch);
+    if (!consentCurrent()) return;
 
     try {
       // Find this peer's message before waiting on a file reopen. A failed
@@ -530,11 +531,20 @@ class _MessagingContentAvailability {
           break;
         }
       }
-      if (post == null &&
-          !_owner._groupServeGranted(peer, contentId) &&
-          await _owner._groupContent.requiresGrant(peer, contentId)) {
+      final scoped =
+          post == null &&
+          !await _owner._groupContent.hasBareOffer(peer, contentId);
+      if (scoped && !_owner._groupServeGranted(peer, contentId)) {
+        // A deleted offer must still retire the recipient's pending pull.
+        // Never reopen a source or disclose a manifest on this path.
+        unawaited(replyContentGone(peer, contentId, isCurrent: consentCurrent));
         return;
       }
+      // A membership decision may arrive while the source is reopening
+      // or while the outbound transport waits for a route.
+      bool isCurrent() =>
+          consentCurrent() &&
+          (!scoped || _owner._groupServeGranted(peer, contentId));
       final eligibility = post == null
           ? null
           : _StoredPostEligibility(_owner, peer, post);
