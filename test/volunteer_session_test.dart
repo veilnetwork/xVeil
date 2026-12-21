@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:veil_flutter/veil_ffi.dart' show VeilException;
 import 'package:xveil/data/node/volunteer_relay.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -53,6 +54,51 @@ class _Lease implements RelayLease {
 }
 
 void main() {
+  testWidgets('volunteer waits for its own IPC listener after config', (
+    tester,
+  ) async {
+    var calls = 0;
+    final result = connectVolunteerIpc(
+      connect: () async {
+        if (++calls < 3) throw VeilException('listener not bound');
+        return 42;
+      },
+      permitted: () => true,
+      remaining: () => const Duration(seconds: 60),
+    );
+    await tester.pump();
+    expect(calls, 1);
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(await result, 42);
+    expect(calls, 3);
+  });
+
+  for (final expired in [true, false]) {
+    testWidgets('IPC retries stop on ${expired ? "expiry" : "withdrawal"}', (
+      tester,
+    ) async {
+      var calls = 0;
+      final result = connectVolunteerIpc(
+        connect: () async {
+          calls++;
+          throw VeilException('not ready');
+        },
+        permitted: () => expired || calls == 0,
+        remaining: () =>
+            expired && calls > 0 ? Duration.zero : const Duration(seconds: 60),
+      );
+      final check = expectLater(
+        result,
+        throwsA(expired ? isA<TimeoutException>() : isStateError),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await check;
+      expect(calls, 1);
+    });
+  }
+
   final ip = InternetAddress('192.168.3.8');
   const pin = BootstrapPeerCfg(
     transport: 'tcp://10.0.0.1:42',

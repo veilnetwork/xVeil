@@ -81,6 +81,31 @@ abstract interface class RelayLease {
   Future<void> stop();
 }
 
+/// Applying the config can finish before the local IPC listener accepts
+/// connections. Retry only the initial handshake on this relay's endpoint.
+/// Never abandon an in-flight connect: its caller must close the handle.
+@visibleForTesting
+Future<T> connectVolunteerIpc<T>({
+  required Future<T> Function() connect,
+  required bool Function() permitted,
+  required Duration Function() remaining,
+}) async {
+  final elapsed = startContinuousElapsedClock();
+  while (true) {
+    if (!permitted()) throw StateError('Volunteer permission withdrawn');
+    if (remaining() <= Duration.zero ||
+        elapsed() >= const Duration(seconds: 5)) {
+      throw TimeoutException('Volunteer IPC unavailable during startup');
+    }
+    try {
+      return await connect();
+    } on VeilException catch (error) {
+      if (error.isClosed) rethrow;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+}
+
 /// Dedicated, opt-in volunteer. No profile identity, discovery seeds, exit,
 /// or mailbox store. Connected peers learn its address and relay role.
 final class VolunteerRelay implements RelayLease {
@@ -266,11 +291,20 @@ max_outbound_bandwidth_kbps = $kibPerSecond
 ''';
       if (!allowed()) throw StateError('Volunteer permission withdrawn');
       node = EmbeddedNode.startVolunteer(admin, seconds: seconds, lib: dl);
-      final elapsed = Stopwatch()..start();
+      final elapsed = startContinuousElapsedClock();
+      Duration timeLeft() => Duration(seconds: seconds) - elapsed();
       await node.applyConfigAsync(settings);
-      final client = await VeilClient.connect(plan.ipcSocket(dir.path));
+      final client = await connectVolunteerIpc(
+        connect: () => VeilClient.connect(plan.ipcSocket(dir.path)),
+        permitted: allowed,
+        remaining: timeLeft,
+      );
       final BootstrapInvite identityInvite;
       try {
+        if (!allowed()) throw StateError('Volunteer permission withdrawn');
+        if (timeLeft() <= Duration.zero) {
+          throw TimeoutException('Volunteer lease expired during startup');
+        }
         final reply = await client.createBootstrapInvite();
         if (reply.status != CreateBootstrapInviteStatus.ok) {
           throw StateError('No relay invite');
@@ -279,7 +313,7 @@ max_outbound_bandwidth_kbps = $kibPerSecond
       } finally {
         await client.close();
       }
-      final remaining = Duration(seconds: seconds) - elapsed.elapsed;
+      final remaining = timeLeft();
       if (remaining <= Duration.zero) {
         throw TimeoutException('Volunteer lease expired during startup');
       }
