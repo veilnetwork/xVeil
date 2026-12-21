@@ -303,7 +303,7 @@ void main() {
           peer(outside, relay: relay),
         ],
         verifiedIdentity: (id) => id == device ? contact : null,
-        fallbackOnly: (_) => !parallel,
+        configuration: (_) => (alongside: parallel, cached: true),
         fallback: {
           for (final id in [contact, other, outside, self]) id.hex: parallel,
         },
@@ -337,7 +337,7 @@ void main() {
           ]),
         );
         expect(read()!.describe(l), contains(l.groupRoutePaused(1)));
-        expect(read()!.describe(l), isNot(contains(l.groupRouteNostrNone)));
+        expect(read()!.describe(l), isNot(contains(l.groupRouteWaiting(1))));
         expect(read()!.describe(l), isNot(contains(l.groupRouteLimit)));
         expect(
           read(relay: false)!.describe(l),
@@ -354,6 +354,59 @@ void main() {
       }
     },
   );
+
+  test('mixed group reports one reason per indirect identity', () async {
+    final expired = NodeId.fromHex('ab' * 32);
+    final waiting = NodeId.fromHex('bc' * 32);
+    final paused = NodeId.fromHex('cd' * 32);
+    GroupRoutes inspectMixed(bool ready) => GroupRoutes.inspect(
+      self: self,
+      members: [
+        self,
+        contact,
+        other,
+        outside,
+        expired,
+        expired,
+        waiting,
+        paused,
+      ],
+      peers: [peer(device, relay: null)],
+      verifiedIdentity: (id) => id == device ? contact : null,
+      fallback: ready ? {other.hex: true, paused.hex: false} : null,
+      configuration: (id) {
+        expect(ready, isTrue);
+        expect(id, isNot(anyOf(self, contact)));
+        if (id == outside) return null;
+        return (
+          alongside: id != paused && id != expired,
+          cached: id != expired,
+        );
+      },
+    )!;
+    final routes = inspectMixed(true);
+    expect(routes.withoutDirect, 5);
+    final unknown = inspectMixed(false);
+    for (final language in ['en', 'ru', 'es']) {
+      final l = await AppL10n.delegate.load(Locale(language));
+      expect(
+        routes.describe(l),
+        containsAll([
+          l.groupRouteNostr(1),
+          l.groupRouteDisabled(1),
+          l.groupRouteRefreshNeeded(1),
+          l.groupRouteWaiting(1),
+          l.groupRoutePaused(1),
+          l.chatRouteRelayUnknown,
+        ]),
+      );
+      expect(unknown.describe(l), [
+        l.groupRouteDirect(1, 1),
+        l.chatRouteRelayUnknown,
+        l.chatRouteNostrUnknown,
+      ]);
+    }
+  });
 
   test(
     'device snapshots distinguish relay replies and file delivery',

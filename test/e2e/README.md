@@ -711,6 +711,12 @@ availability and supplies local relay invitations. It does not test relay
 discovery, screen gestures, mobile network changes or neighbour selection
 in a larger group.
 
+On 2026-12-22 both profiles converged at 10 s over the mesh, 56 s over
+Nostr, 61 s through the temporary relay and 74 s through the regular relay.
+Offline verification passed at 76 s. A separate mixed-roster test in
+`test/chat_routes_test.dart` checks the counts for disabled updates,
+unconfirmed certificates, paused routes and missing or recent responses.
+
 On 2026-12-21 three local runs took 94–95 s each. In the final run with
 the settings reader, both histories matched and the queues drained at
 10 s on the mesh, 56 s over Nostr, 70 s via the volunteer and 83 s via
@@ -2121,6 +2127,12 @@ Nostr и отзыв разрешения у контакта. Сосед не п
 Nostr и приостановка Nostr по настройкам чата. Доступность путей и адреса
 реле задаёт стенд. Обнаружение реле, нажатия в интерфейсе, смена сети
 телефоном и выбор соседей большой группы в этот сценарий не входят.
+
+22.12.2026 истории совпали на 10-й секунде через Yggdrasil, на 56-й через
+Nostr, на 61-й через временное реле и на 74-й через штатное. На 76-й
+секунде прошла сверка без сети. Отдельный тест в `test/chat_routes_test.dart`
+проверяет подсчёт участников с разными настройками, состояниями сертификатов
+и ответами реле в одной группе.
 
 21.12.2026 три локальных прогона заняли по 94–95 секунд.
 В последнем прогоне с проверкой экрана связи истории совпали и очереди

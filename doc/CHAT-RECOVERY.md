@@ -87,6 +87,11 @@ In a group or channel, open **Chat synchronization → Check group connections**
 This local check counts each member once. It shows direct connections,
 including Yggdrasil, the Veil relay status and recent Nostr relay responses
 for other members. A relay response does not confirm delivery.
+For members without a direct connection, the panel counts chats with group
+updates disabled locally, contacts whose certificates need refreshing,
+routes paused by relay settings and routes without recent replies separately.
+To refresh certificates, connect directly in Veil. If xVeil cannot read
+the Nostr settings, it reports an unknown status.
 
 The next member in the ring always takes the first neighbor slot. With a
 limit of one, this is the only slot. For remaining slots, xVeil prefers

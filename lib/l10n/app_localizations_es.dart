@@ -2464,8 +2464,19 @@ class AppL10nEs extends AppL10n {
   }
 
   @override
-  String get groupRouteNostrNone =>
-      'No hay respuestas recientes de Nostr para las rutas de grupo disponibles. Ambos contactos deben activar los grupos en su chat.';
+  String groupRouteDisabled(int count) {
+    return 'Chats con actualizaciones de grupo por Nostr desactivadas en este dispositivo — $count. Ambos contactos deben activarlas en el chat privado.';
+  }
+
+  @override
+  String groupRouteRefreshNeeded(int count) {
+    return 'Miembros sin certificados de contacto confirmados para Nostr — $count. Conéctate directamente en Veil para intentar renovarlos.';
+  }
+
+  @override
+  String groupRouteWaiting(int count) {
+    return 'Miembros sin respuesta reciente desde un relé de Nostr — $count.';
+  }
 
   @override
   String groupRoutePaused(int count) {

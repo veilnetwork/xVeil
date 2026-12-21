@@ -2443,8 +2443,19 @@ class AppL10nEn extends AppL10n {
   }
 
   @override
-  String get groupRouteNostrNone =>
-      'No recent Nostr replies for eligible group routes. Both contacts must enable group updates in their chat.';
+  String groupRouteDisabled(int count) {
+    return 'Chats with Nostr group updates turned off here — $count. Both contacts must enable updates in their private chat.';
+  }
+
+  @override
+  String groupRouteRefreshNeeded(int count) {
+    return 'Members without confirmed contact certificates for Nostr — $count. Connect directly in Veil to try to refresh them.';
+  }
+
+  @override
+  String groupRouteWaiting(int count) {
+    return 'Members without a recent Nostr relay response — $count.';
+  }
 
   @override
   String groupRoutePaused(int count) {

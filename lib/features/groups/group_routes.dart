@@ -21,8 +21,14 @@ class GroupRoutes {
     this.mailboxes, {
     required this.withoutDirect,
     this.paused = 0,
+    this.disabled = 0,
+    this.refreshNeeded = 0,
+    this.waiting = 0,
   });
 
+  final int disabled;
+  final int refreshNeeded;
+  final int waiting;
   final int paused;
   final int withoutDirect;
   final int direct;
@@ -54,9 +60,13 @@ class GroupRoutes {
       members: members,
       peers: peers,
       verifiedIdentity: messaging.verifiedGroupIdentity,
-      fallbackOnly: (member) {
+      configuration: (member) {
         final settings = chats?.settings(member);
-        return settings != null && settings.groups && !settings.alongsideRelays;
+        if (settings == null || !settings.groups) return null;
+        return (
+          alongside: settings.alongsideRelays,
+          cached: chats!.hasCheckpoint(member),
+        );
       },
       fallback: ready && chats?.me == service.selfId
           ? chats!.groupFallbackPolicy
@@ -70,7 +80,7 @@ class GroupRoutes {
     required List<PeerInfo> peers,
     required NodeId? Function(NodeId) verifiedIdentity,
     required Map<String, bool>? fallback,
-    required bool Function(NodeId) fallbackOnly,
+    required ({bool alongside, bool cached})? Function(NodeId) configuration,
   }) {
     final roster = members.toSet();
     if (!roster.remove(self)) return null;
@@ -85,20 +95,33 @@ class GroupRoutes {
     }
     final snapshot = GroupPeerSnapshot.fromPeers(active);
     final remaining = roster.difference(live);
-    final count = fallback == null
-        ? null
-        : remaining
-              .where((member) => snapshot.allowsFallback(fallback[member.hex]))
-              .length;
+    var count = 0, disabled = 0, refreshNeeded = 0, paused = 0, waiting = 0;
+    if (fallback != null) {
+      for (final member in remaining) {
+        final config = configuration(member);
+        if (config == null) {
+          disabled++;
+        } else if (!config.cached) {
+          refreshNeeded++;
+        } else if (!snapshot.allowsFallback(config.alongside)) {
+          paused++;
+        } else if (snapshot.allowsFallback(fallback[member.hex])) {
+          count++;
+        } else {
+          waiting++;
+        }
+      }
+    }
     return GroupRoutes(
       live.length,
       ygg.length,
       snapshot.relay,
-      count,
+      fallback == null ? null : count,
       withoutDirect: remaining.length,
-      paused: fallback != null && snapshot.relay != false
-          ? remaining.where(fallbackOnly).length
-          : 0,
+      paused: paused,
+      disabled: disabled,
+      refreshNeeded: refreshNeeded,
+      waiting: waiting,
     );
   }
 
@@ -112,9 +135,10 @@ class GroupRoutes {
     if (mailboxes == null)
       l.chatRouteNostrUnknown
     else if (mailboxes! > 0)
-      l.groupRouteNostr(mailboxes!)
-    else if (paused == 0 && withoutDirect > 0)
-      l.groupRouteNostrNone,
+      l.groupRouteNostr(mailboxes!),
+    if (waiting > 0) l.groupRouteWaiting(waiting),
+    if (refreshNeeded > 0) l.groupRouteRefreshNeeded(refreshNeeded),
+    if (disabled > 0) l.groupRouteDisabled(disabled),
     if (paused > 0) l.groupRoutePaused(paused),
     if (withoutDirect > 0 && relay == false) ...[
       if (direct > 0) l.groupRoutePartial(withoutDirect),

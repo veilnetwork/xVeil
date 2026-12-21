@@ -1029,7 +1029,30 @@
       }
     }
   },
-  "groupRouteNostrNone": "No recent Nostr replies for eligible group routes. Both contacts must enable group updates in their chat.",
+  "groupRouteDisabled": "Chats with Nostr group updates turned off here — {count}. Both contacts must enable updates in their private chat.",
+  "@groupRouteDisabled": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteRefreshNeeded": "Members without confirmed contact certificates for Nostr — {count}. Connect directly in Veil to try to refresh them.",
+  "@groupRouteRefreshNeeded": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteWaiting": "Members without a recent Nostr relay response — {count}.",
+  "@groupRouteWaiting": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "groupRoutePaused": "Nostr is paused for {count} members. Their chat settings allow it only when no Veil relay is connected.",
   "@groupRoutePaused": {
     "placeholders": {

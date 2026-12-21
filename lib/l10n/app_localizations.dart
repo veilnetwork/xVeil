@@ -4214,11 +4214,23 @@ abstract class AppL10n {
   /// **'Other members with a recent Nostr relay response — {count}. Only recipients can confirm delivery.'**
   String groupRouteNostr(int count);
 
-  /// No description provided for @groupRouteNostrNone.
+  /// No description provided for @groupRouteDisabled.
   ///
   /// In en, this message translates to:
-  /// **'No recent Nostr replies for eligible group routes. Both contacts must enable group updates in their chat.'**
-  String get groupRouteNostrNone;
+  /// **'Chats with Nostr group updates turned off here — {count}. Both contacts must enable updates in their private chat.'**
+  String groupRouteDisabled(int count);
+
+  /// No description provided for @groupRouteRefreshNeeded.
+  ///
+  /// In en, this message translates to:
+  /// **'Members without confirmed contact certificates for Nostr — {count}. Connect directly in Veil to try to refresh them.'**
+  String groupRouteRefreshNeeded(int count);
+
+  /// No description provided for @groupRouteWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Members without a recent Nostr relay response — {count}.'**
+  String groupRouteWaiting(int count);
 
   /// No description provided for @groupRoutePaused.
   ///

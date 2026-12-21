@@ -2466,8 +2466,19 @@ class AppL10nRu extends AppL10n {
   }
 
   @override
-  String get groupRouteNostrNone =>
-      'Нет недавних ответов реле Nostr для доступных групповых маршрутов. Оба контакта должны включить обмен группами в личном чате.';
+  String groupRouteDisabled(int count) {
+    return 'Чатов, где у вас отключён обмен группами через Nostr, — $count. Оба контакта должны включить его в личном чате.';
+  }
+
+  @override
+  String groupRouteRefreshNeeded(int count) {
+    return 'Участников без подтверждённых сертификатов для Nostr — $count. Установите прямую связь с ними в Veil, чтобы xVeil попробовал обновить сертификаты.';
+  }
+
+  @override
+  String groupRouteWaiting(int count) {
+    return 'Участников без недавнего ответа реле Nostr — $count.';
+  }
 
   @override
   String groupRoutePaused(int count) {

@@ -991,7 +991,30 @@
       }
     }
   },
-  "groupRouteNostrNone": "Нет недавних ответов реле Nostr для доступных групповых маршрутов. Оба контакта должны включить обмен группами в личном чате.",
+  "groupRouteDisabled": "Чатов, где у вас отключён обмен группами через Nostr, — {count}. Оба контакта должны включить его в личном чате.",
+  "@groupRouteDisabled": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteRefreshNeeded": "Участников без подтверждённых сертификатов для Nostr — {count}. Установите прямую связь с ними в Veil, чтобы xVeil попробовал обновить сертификаты.",
+  "@groupRouteRefreshNeeded": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteWaiting": "Участников без недавнего ответа реле Nostr — {count}.",
+  "@groupRouteWaiting": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "groupRoutePaused": "Обмен через Nostr приостановлен. Для части участников ({count}) в настройках чата он разрешён только при отсутствии подключённых реле Veil.",
   "@groupRoutePaused": {
     "placeholders": {
