@@ -13,6 +13,7 @@ import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/group.dart';
 import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/volunteer_session.dart';
 
@@ -40,6 +41,7 @@ void main() {
   final lan = env['XV_MAC_LAN'];
   final path = env['VEIL_FFI_DYLIB'];
   final nostr = env['XV_ANDROID_NOSTR'] == '1';
+  final groups = nostr && env['XV_ANDROID_NOSTR_GROUPS'] == '1';
   final transition = env['XV_ANDROID_HANDOVER'] == '1';
   final seconds = int.parse(env['XV_ANDROID_RELAY_SECONDS'] ?? '0');
   test(
@@ -246,7 +248,10 @@ void main() {
         1,
         mailboxPeriodSeconds: renew ? 9 * 86400 : null,
       );
-      final command = {'peer': mac.invite.nodeId.hex};
+      final command = {
+        'peer': mac.invite.nodeId.hex,
+        if (groups) 'groups': '1',
+      };
       if (nostr) {
         final relay = await AndroidNostrStand.start(address);
         Map? initial;
@@ -335,7 +340,7 @@ void main() {
             code: prepared['code'] as String,
             urls: relay.localUrl.toString(),
             alongsideRelays: false,
-            groups: false,
+            groups: groups,
             endpoints: false,
           )),
           isTrue,
@@ -407,6 +412,51 @@ void main() {
               MessageStatus.delivered,
         );
         expect((await fresh.client.peers()).where((p) => p.isActive), isEmpty);
+        if (groups) {
+          expect(routes.settings(phone)?.groups, isTrue);
+          final owner = await stand.groups(
+            1,
+            fresh.invite.nodeId,
+            fresh.client,
+            resumed.store,
+            resumed.service,
+          );
+          final gid = await owner.createGroup('Phone Nostr');
+          expect(
+            await owner.addControlOp(
+              gid,
+              ControlOp.addMember,
+              target: phone,
+              role: GroupRole.member,
+            ),
+            isTrue,
+          );
+          expect(await owner.postMessage(gid, 'Mac group post'), isTrue);
+          final remote = await status('group');
+          expect(remote['group'], gid.hex);
+          await until(
+            'group outbox',
+            () async => (await resumed.store.pendingOutboxFrames()).isEmpty,
+          );
+          final posts = await owner.messagesOf(gid);
+          expect(posts, hasLength(2));
+          expect(
+            posts.map((m) => m.ref),
+            unorderedEquals([remote['post'], remote['answer']]),
+          );
+          expect(
+            posts.singleWhere((m) => m.author == phone).body,
+            'Android group reply',
+          );
+          expect(
+            (await fresh.client.peers()).where((p) => p.isActive),
+            isEmpty,
+          );
+          await stand.closeGroups(resumed.service, owner);
+          debugPrint(
+            'Nostr group histories match on Android and Mac, both queues empty.',
+          );
+        }
         relay.checkTraffic();
         routes.close();
         await shell('run-as $package touch files/finish');

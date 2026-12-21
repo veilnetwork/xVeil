@@ -55,7 +55,11 @@ def native(repo, crate, *flags):
             "--platform",
             "24",
             "--",
-            "build",
+            # Android packages only the shared library. Avoid constructing
+            # unused static archives on the external build volume.
+            "rustc",
+            "--lib",
+            "--crate-type=cdylib",
             "--locked",
             "-p",
             crate,

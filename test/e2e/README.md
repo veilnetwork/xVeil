@@ -436,7 +436,7 @@ serialized update again, retain one copy and drain the sender's queue.
 Reopen offline to verify both histories and repeat the removal checks.
 
 Run `python3 tool/yggdrasil_stand.py --plain-name 'group attachment resumes through' -r expanded`
-for both a regular relay and a temporary volunteer relay. Two accepted
+for four recovery cases. The first two use a single regular or volunteer relay. Two accepted
 contacts start one 4 MiB + 17 byte group download over ygg0 with the relay
 unreachable. Cut the direct path at 2 MiB, verify the prefix and restore
 only the local relay. Check the verified source, empty queues, one group
@@ -450,6 +450,17 @@ In both cases the sender read 2,097,186 bytes starting at offset 2,097,152
 (including the 17-byte probe). The TCP path to each relay carried about
 4.68 MB. Only the test clients and relay ran on the Mac. The two Yggdrasil
 interfaces ran in isolated containers.
+
+The other two cases use two connected regular relays and an attachment of
+8 MiB plus 17 bytes. Both clients must first fail to reach both relays.
+After 2 MiB the direct path closes. The remaining 6 MiB + 17 bytes exceed
+the datagram recovery limit and need a stream. In the round trip, cut both
+relay paths after 4 MiB of total progress, verify the prefix and restore
+only ygg0. The clients must redial without a new invitation or download
+request. The final source reads must cover the remaining bytes in order
+without overlap. Bytes already in flight can move the resume offset past
+the cut threshold. To run just these cases use
+`--plain-name 'group attachment resumes through two'`.
 
 Run `python3 tool/yggdrasil_stand.py --directory -r expanded` for public
 search on three isolated desktop nodes using the Veil DHT over ygg0
@@ -834,6 +845,18 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 2 097 152, включая пробный запрос 17 байт. По TCP к каждому реле прошло
 около 4,68 МБ. Клиенты и реле работали на одном Mac, а два интерфейса
 Yggdrasil находились в изолированных контейнерах.
+
+Ещё два сценария той же команды используют два соединённых штатных
+реле и файл размером 8 МиБ + 17 байт. Оба клиента сначала получают отказ
+при подключении к обоим реле. После 2 МиБ стенд отключает прямой путь.
+Оставшиеся 6 МиБ + 17 байт превышают лимит докачки датаграммами и требуют
+потока. В сценарии с обратным переходом после 4 МиБ общего прогресса
+стенд разрывает соединения с обоими реле, проверяет сохранённое начало
+и возвращает только ygg0. Узлы должны восстановить связь без нового
+приглашения и повторной команды загрузки. Проверяется последовательное
+чтение остатка без перекрытий. Часть данных уже в пути, поэтому смещение
+возобновления может оказаться больше порога отключения. Выбрать эти два
+сценария можно с помощью `--plain-name 'group attachment resumes through two'`.
 
 Для группового аудиозвонка запустите
 `python3 tool/yggdrasil_stand.py --triangle -r expanded`, для видео со звуком
@@ -2099,6 +2122,16 @@ the repository root on a trusted LAN.
 XV_ANDROID_NOSTR=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
 ```
 
+Add `XV_ANDROID_NOSTR_GROUPS=1` to this command for a group exchange.
+Both profiles must retain their per-contact group permission across restart.
+After receiving the private reply, the phone starts a group service. The Mac
+creates a group, adds the phone and posts a message. The phone replies and
+both clients check that the group histories have the same two references
+and both outboxes are empty. The phone reports references over ADB only
+after processing the group messages. The test uses normal Nostr polling.
+On 2026-12-21 the BV6600Pro and Mac passed over Wi-Fi in 2 min 37 s
+with a local Nostr relay. Both group histories matched and both queues drained.
+
 The stand starts one disposable nostr-rs-relay on loopback. The phone
 connects via WSS over Wi-Fi and the Mac uses a second WSS listener on
 127.0.0.1. Both listeners forward to that same relay and accept only the
@@ -2725,6 +2758,16 @@ PID реле. Затем проверяет подтверждения и исх
 ```sh
 XV_ANDROID_NOSTR=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
 ```
+
+Добавьте к команде `XV_ANDROID_NOSTR_GROUPS=1` для проверки группы.
+После перезапуска оба профиля должны сохранить разрешение на групповой
+обмен для контакта. Когда телефон получит личный ответ, Mac создаёт группу,
+добавляет телефон и отправляет сообщение. Телефон отвечает. Проверяются
+совпадение ID двух записей в обеих историях группы и пустые очереди.
+Телефон передаёт ID через ADB только после обработки сообщений группы.
+Используется штатный опрос Nostr.
+21.12.2026 проверка на BV6600Pro и Mac по Wi-Fi с локальным реле Nostr
+прошла за 2 мин 37 с. Истории группы совпали, обе очереди опустели.
 
 Стенд запускает одно временное реле nostr-rs-relay. Телефон подключается
 через WSS по Wi-Fi, Mac использует второй вход WSS на 127.0.0.1.

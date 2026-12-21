@@ -521,7 +521,7 @@ Future<NodeId> _exerciseGroupChat(
   return gid;
 }
 
-enum _AttachmentRelay { regular, volunteer }
+enum _AttachmentRelay { regular, volunteer, pair, roundTrip }
 
 enum _Triangle { room, directory, attachment }
 
@@ -964,7 +964,9 @@ void main() {
       await connect();
       final gid = await _exerciseGroupChat(owner, member, bob, waitFor);
       if (attachment) {
-        const size = 4 * 1024 * 1024 + 17;
+        final roundTrip = attachmentRelay == _AttachmentRelay.roundTrip;
+        final pair = roundTrip || attachmentRelay == _AttachmentRelay.pair;
+        final size = (pair ? 8 : 4) * 1024 * 1024 + 17;
         const cutAt = 2 * 1024 * 1024;
         final bytes = Uint8List(size);
         for (var i = 0; i < size; i++) {
@@ -1034,20 +1036,68 @@ void main() {
           pin = relay.invite;
           stopRelay = relay.stop;
         }
+        final second = pair
+            ? await stand.start(
+                2,
+                regularRelay: true,
+                identityFixture:
+                    'test/native/fixtures/public_discovery_identity_0.toml',
+              )
+            : null;
+        final relays = [
+          (pin, relayPort),
+          if (second != null) (second.invite, second.port),
+        ];
+        if (second != null) {
+          expect(second.invite.nodeId, isNot(pin.nodeId));
+          final link = await StandGate.open(relayPort);
+          await _registerRelay(pin, second.client, link);
+          await _onlyRelay([second.client], pin);
+        }
+        Future<void> checkRelayPaths() async {
+          final ids = relays.map((entry) => entry.$1.nodeId).toSet();
+          for (final client in [a.client, b.client]) {
+            await waitFor('only ${attachmentRelay.name} relay path', () async {
+              final active = (await client.peers()).where(
+                (peer) => peer.isActive,
+              );
+              return active.length == ids.length &&
+                  active.every((peer) => peer.relayCapable == true) &&
+                  active.map((peer) => peer.nodeId).toSet().containsAll(ids);
+            });
+          }
+        }
+
+        final senderPaths = <StandGate>[];
         final pathsToRelay = <StandGate>[];
         for (final client in [a.client, b.client]) {
-          final path = await StandGate.open(relayPort);
-          pathsToRelay.add(path);
-          path.cut();
-          await _registerRelay(pin, client, path);
+          for (final (invite, port) in relays) {
+            final path = await StandGate.open(port);
+            pathsToRelay.add(path);
+            if (client == a.client) senderPaths.add(path);
+            path.cut();
+            await _registerRelay(invite, client, path);
+          }
         }
         await waitFor(
           'relay unavailable',
           () async => pathsToRelay.every((path) => path.refused > 0),
         );
         final cut = Completer<void>();
+        final relayCut = Completer<void>();
+        const relayCutAt = 4 * 1024 * 1024;
         final sub = right.service.contentProgress.listen((event) {
-          if (event.contentId != cid || event.done < cutAt || cut.isCompleted) {
+          if (event.contentId != cid || event.done < cutAt) return;
+          if (cut.isCompleted) {
+            if (roundTrip &&
+                event.done >= relayCutAt &&
+                !relayCut.isCompleted) {
+              for (final path in pathsToRelay) {
+                path.cut();
+              }
+              mark('relay cut at ${event.done}/${event.total}');
+              relayCut.complete();
+            }
             return;
           }
           gate.cut();
@@ -1077,8 +1127,31 @@ void main() {
         for (final path in pathsToRelay) {
           path.resume();
         }
-        await _onlyRelay([a.client, b.client], pin);
-        mark('only ${attachmentRelay.name} relay available');
+        await checkRelayPaths();
+        final directBefore = gate.forwardedBytes;
+        if (roundTrip) {
+          await relayCut.future.timeout(const Duration(seconds: 80));
+          await waitFor('both relays gone', () async {
+            for (final client in [a.client, b.client]) {
+              if ((await client.peers()).any((p) => p.isActive)) return false;
+            }
+            return true;
+          });
+          expect(await right.store.hasFile(cid), isFalse);
+          expect(
+            await right.store.readFileRange(cid, 0, relayCutAt),
+            Uint8List.sublistView(bytes, 0, relayCutAt),
+          );
+          // Let the node redial its saved peer. No explicit join or new pull.
+          reads.clear();
+          gate.resume();
+          await waitFor(
+            'Yggdrasil readmitted',
+            () async =>
+                (await a.client.peerPnetStatus(bob.bytes)).admitted &&
+                (await b.client.peerPnetStatus(alice.bytes)).admitted,
+          );
+        }
         expect(await download.timeout(const Duration(seconds: 80)), isTrue);
         await waitFor(
           'attachment complete',
@@ -1093,7 +1166,10 @@ void main() {
               (await right.store.pendingOutboxFrames()).isEmpty,
         );
         expect(await right.store.loadFile(cid), bytes);
-        final forwarded = pathsToRelay.first.forwardedBytes;
+        final forwarded = senderPaths.fold<int>(
+          0,
+          (n, path) => n + path.forwardedBytes,
+        );
         mark('sender forwarded $forwarded bytes to relay');
         expect(forwarded, greaterThan(256 * 1024));
         // Relay framing and retransmissions can cost more than the file.
@@ -1102,11 +1178,31 @@ void main() {
         final first = reads.map((r) => r.$1).reduce((a, b) => a < b ? a : b);
         final payload = reads.fold<int>(0, (total, r) => total + r.$2);
         mark('source read $payload bytes after recovery, first offset $first');
-        expect(first, greaterThanOrEqualTo(cutAt));
+        expect(first, greaterThanOrEqualTo(roundTrip ? relayCutAt : cutAt));
+        if (pair) {
+          expect(reads.any((r) => r.$2 > 4096), isTrue);
+          expect(
+            reads.fold<int>(first, (cursor, read) {
+              expect(read.$1, cursor);
+              return cursor + read.$2;
+            }),
+            size,
+          );
+        }
         expect(payload, lessThan(size));
         expect(reads.any((r) => r.$1 + r.$2 == size), isTrue);
         expect(await right.store.loadMessages(alice.hex), isEmpty);
-        await _onlyRelay([a.client, b.client], pin);
+        if (roundTrip) {
+          final sent = gate.forwardedBytes - directBefore;
+          mark('direct return forwarded $sent bytes');
+          expect(sent, greaterThan(256 * 1024));
+          for (final client in [a.client, b.client]) {
+            final peer = (await client.peers()).where((p) => p.isActive).single;
+            expect(peer.nodeId, client == a.client ? bob : alice);
+          }
+        } else {
+          await checkRelayPaths();
+        }
         for (final service in [owner, member]) {
           expect(
             (await service.messagesOf(
@@ -1117,6 +1213,7 @@ void main() {
         }
         await sub.cancel();
         await close();
+        await second?.stop();
         await stopRelay();
         return;
       }
@@ -1406,6 +1503,20 @@ void main() {
     partitionCase(viaRelay: true, attachmentRelay: _AttachmentRelay.volunteer),
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 4)),
+  );
+
+  test(
+    'group attachment resumes through two Veil relays after Yggdrasil loss',
+    partitionCase(viaRelay: true, attachmentRelay: _AttachmentRelay.pair),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
+
+  test(
+    'group attachment resumes through two relays and returns to Yggdrasil',
+    partitionCase(viaRelay: true, attachmentRelay: _AttachmentRelay.roundTrip),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 5)),
   );
 
   Future<void> Function() cloudCase(_CloudCase scenario) {

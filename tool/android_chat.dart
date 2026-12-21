@@ -15,6 +15,8 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/state/nostr_chat.dart';
+import 'package:xveil/state/group_service.dart';
+import 'package:xveil/state/group_epoch_service.dart';
 import 'stand_tls.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/veil_stack.dart';
@@ -76,6 +78,7 @@ Future<void> main() async {
     }
     final peer = NodeId.fromHex(input['peer'] as String);
     final nostr = input['wss'] != null;
+    final groups = nostr && input['groups'] == '1';
     final resume = input['message'] != null;
     final renew = input['renew'] == '1';
     if (nostr) {
@@ -105,6 +108,7 @@ Future<void> main() async {
     FfiRatchetStateHandle? handle;
     MessagingService? service;
     NostrChats? routes;
+    GroupService? member;
     final result = <String, Object>{'externalPower': await hasVolunteerPower()};
     try {
       await node.applyConfigAsync(settings);
@@ -218,7 +222,7 @@ Future<void> main() async {
               code: code,
               urls: input['wss'] as String,
               alongsideRelays: false,
-              groups: false,
+              groups: groups,
               endpoints: false,
             )),
             'route save',
@@ -326,7 +330,67 @@ Future<void> main() async {
         require(await validRoute(), 'route changed');
         final rows = await store.loadMessages(peer.hex);
         result['reply'] = rows.singleWhere((m) => m.body == 'Mac reply').id;
+        if (groups) {
+          require(routes!.settings(peer)?.groups == true, 'group opt-in lost');
+          final identity = await rootBundle.loadString('assets/phone.toml');
+          final group = member = GroupService(
+            store,
+            NativeGroupSigner(
+              identityToml: identity,
+              selfId: self.nodeId,
+              selfPubKey: EmbeddedNode.signMessage(
+                identity,
+                Uint8List.fromList([1]),
+                lib: lib,
+              ).publicKey,
+              lib: lib,
+            ),
+            epochService: GroupEpochService(client.mailboxCrypto()),
+            send: (dst, gid, json) =>
+                chat.sendGroupSnapshot(dst, gid.hex, json),
+            sendRequiredSnapshot: (dst, gid, json) => chat.sendGroupSnapshot(
+              dst,
+              gid.hex,
+              json,
+              awaitInitialSend: false,
+              requireEnqueue: true,
+            ),
+            sendSyncResponse: (dst, gid, json) => chat.sendGroupSnapshot(
+              dst,
+              gid.hex,
+              json,
+              awaitInitialSend: false,
+            ),
+          );
+          chat.onGroupEntry = (sender, json) =>
+              group.receiveGroupFrame(sender, json, fromStranger: false);
+        }
         await report({...result, 'phase': 'received'});
+        if (member != null) {
+          final group = member;
+          await waitFor('group snapshot missing', () async {
+            final entries = await group.listGroups();
+            if (entries.isEmpty) return false;
+            final messages = await group.messagesOf(entries.single.groupId);
+            return messages.isNotEmpty &&
+                messages.single.author == peer &&
+                messages.single.body == 'Mac group post';
+          });
+          final gid = (await group.listGroups()).single.groupId;
+          require(await group.postMessage(gid, 'Android group reply'), 'post');
+          await waitFor(
+            'group queue',
+            () async => (await store.pendingOutboxFrames()).isEmpty,
+          );
+          final messages = await group.messagesOf(gid);
+          require(messages.length == 2 && await isolated(), 'group history');
+          result['group'] = gid.hex;
+          result['post'] = messages.singleWhere((m) => m.author == peer).ref;
+          result['answer'] = messages
+              .singleWhere((m) => m.author == self.nodeId)
+              .ref;
+          await report({...result, 'phase': 'group'});
+        }
         if (input['regular'] != null) {
           final regular = BootstrapInvite.parse(input['regular'] as String);
           await waitFor(
@@ -389,6 +453,8 @@ Future<void> main() async {
       }
     } finally {
       routes?.close();
+      service?.onGroupEntry = null;
+      await member?.dispose();
       await service?.dispose();
       await store.close();
       handle?.close();
