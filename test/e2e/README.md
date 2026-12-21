@@ -351,6 +351,18 @@ can keep that mode on builds without an uplink. Changing modes or disabling
 P2P stops new mesh advertisements and endpoint discovery. Reopen the profile
 to release a system listener and end existing native sessions.
 
+On macOS, run `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`
+with Docker and a signed app containing the helper. The Flutter widget test
+opens a temporary hidden volume and a real node with an isolated neighbour.
+It taps Lock in the app menu and delays the notification service response.
+Before releasing that response it checks that the listener can no longer
+advertise and the helper PID has exited while the volume is still open.
+It then checks the locked state, teardown verdict and storage closure.
+The test supplies a ready controller and substitutes the VPN, background
+and notification services. It passed on macOS on 2026-12-21 with the signed
+Debug helper and current Dart. The screen privacy overlay keeps the session
+alive for notifications. Mobile background transitions need separate tests.
+
 For profile lifecycle coverage use
 `python3 -B tool/yggdrasil_ng_stand.py --profiles` on macOS with
 `VEIL_FFI_DYLIB` and `XVEIL_HV_DYLIB` set to the matching libraries.
@@ -1133,6 +1145,18 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 режим в сборках без адреса соседа. После смены режима или запрета P2P
 прекращаются новые объявления и поиск адресов Yggdrasil. Чтобы закрыть
 системный порт и завершить действующие сессии, заново откройте профиль.
+
+На macOS выполните `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`.
+Нужны Docker и подписанная сборка со встроенным узлом. Тест виджета Flutter
+открывает временный скрытый том и запускает узел с изолированным соседом.
+После нажатия кнопки блокировки в меню тест задерживает ответ службы
+уведомлений. Пока том открыт, проверяет запрет объявления адреса и выход
+процесса по PID. После ответа проверяет состояние блокировки, результат
+остановки и закрытие хранилища. Контроллер начинает работу с открытым
+профилем, службы VPN, фоновой работы и уведомлений заменены тестовыми.
+21.12.2026 проверка прошла с подписанным процессом Debug и текущим Dart.
+Блокировка только экрана сохраняет сессию для уведомлений. Фоновая работа
+на телефоне требует отдельной проверки.
 
 Для проверки профилей на macOS задайте пути к совместимым библиотекам
 в `VEIL_FFI_DYLIB` и `XVEIL_HV_DYLIB`, затем запустите

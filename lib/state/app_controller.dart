@@ -7488,6 +7488,23 @@ class AppController extends Notifier<AppState> {
     }
   }
 
+  // End mesh admission before waiting for OS callbacks or draining services.
+  // Stack disposal joins the same close future and reports any failure.
+  void _retireProfileMesh() {
+    void retire(RealVeilStack? stack) {
+      stack?.yggdrasilListener?.revoke();
+      stack?.embeddedYggdrasil?.close().ignore();
+    }
+
+    retire(ref.read(realStackProvider));
+    final session = ref.read(sessionProvider);
+    if (session != null) {
+      for (final label in session.labels) {
+        retire(session.stackFor(label));
+      }
+    }
+  }
+
   Future<void> _lockOwned() async {
     // FIRST, before any await and before anything is torn down: end the
     // lifecycle. What this teardown cannot see — a node or a hosted session
@@ -7498,6 +7515,7 @@ class AppController extends Notifier<AppState> {
     // still capturing behind a lock screen is the plainest form of the thing
     // this screen exists to prevent.
     _stopMediaCapture();
+    _retireProfileMesh();
     // Timestamped phases: a lock that takes seconds points at whichever step
     // stalled (a busy storage worker on close is the prime suspect for the
     // "won't unlock until restart" report — see WorkerKvLogStore.close).
@@ -7935,6 +7953,7 @@ class AppController extends Notifier<AppState> {
   Future<void> _startOverOwned() async {
     _endLifecycle(); // same window as [lock] — see [_lifecycle]
     _stopMediaCapture();
+    _retireProfileMesh();
     _incomplete.clear();
     try {
       await _forgetStartupUnlock();
@@ -8124,6 +8143,7 @@ class AppController extends Notifier<AppState> {
           _endingSessions++;
           _endLifecycle();
           _stopMediaCapture();
+          _retireProfileMesh();
           _managedModelDrain = ref.read(profileModelWorkProvider).retire();
         }
         state = const AppState(
@@ -8237,6 +8257,7 @@ class AppController extends Notifier<AppState> {
     final modelWorkDrained = ref.read(profileModelWorkProvider).retire();
     _endLifecycle(); // invalidate pending unlocks before the first await
     _stopMediaCapture();
+    _retireProfileMesh();
     _incomplete.clear();
     var quickUnlockRemoved = false;
     try {

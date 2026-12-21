@@ -41,6 +41,11 @@ def main(args):
     if args == ["--test-policy"]:
         return build(test_policy=True)
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
+        lock = "--lock" in args
+        if lock:
+            args.remove("--lock")
+            if args != ["--auto"] and not (len(args) == 3 and args[:2] == ["--auto", "--bundle"]):
+                raise ValueError("--lock requires --auto with optional --bundle PATH")
         cold_file = "--file" in args
         if cold_file:
             args.remove("--file")
@@ -103,7 +108,8 @@ def main(args):
                     neighbour = stack.enter_context(router(pause))
                     command.append("--dart-define=XVEIL_YGG_UPLINK=" + neighbour)
                     env["XV_YGG_AUTO"] = "1"
-                command.append("test/embedded_yggdrasil_native_test.dart")
+                command.append("test/embedded_yggdrasil_lock_test.dart" if lock else
+                               "test/embedded_yggdrasil_native_test.dart")
                 if devices:
                     env["XV_NG_DEVICES"] = "linked" if linked else "1"
                 if room:

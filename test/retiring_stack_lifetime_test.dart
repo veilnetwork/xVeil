@@ -8,6 +8,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/embedded_node.dart';
+import 'package:xveil/data/node/embedded_yggdrasil.dart';
+import 'package:xveil/data/node/yggdrasil.dart';
+import 'package:xveil/state/multi_identity_session.dart';
 import 'package:xveil/data/vpn/vpn_backend.dart';
 import 'package:xveil/state/vpn_controller.dart';
 import 'package:xveil/data/notifications/notification_service.dart';
@@ -20,6 +23,30 @@ import 'package:xveil/state/providers.dart';
 
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/state/background_node_controller.dart';
+
+class _HostedStack extends Fake implements RealVeilStack {
+  _HostedStack(String host)
+    : yggdrasilListener = YggdrasilListener.embedded(host, 9064, () => true);
+
+  @override
+  final YggdrasilListener yggdrasilListener;
+  @override
+  EmbeddedYggdrasil? get embeddedYggdrasil => null;
+}
+
+class _Hosted extends Fake implements MultiIdentitySession {
+  final stacks = {'first': _HostedStack('201::5'), 'other': _HostedStack('201::6')};
+  @override
+  List<String> get labels => ['first', 'unavailable', 'other'];
+  @override
+  RealVeilStack? stackFor(String label) => stacks[label];
+  @override
+  Future<void> disposeAll() async {}
+  @override
+  bool get containerLockReleased => true;
+  @override
+  List<String> get abandonedTeardowns => const [];
+}
 
 class _Transport implements VeilTransport {
   final entered = Completer<void>();
@@ -114,6 +141,18 @@ void main() {
     );
   });
   tearDown(() => app.dispose());
+
+  test('full lock immediately retires every hosted mesh address', () async {
+    final session = _Hosted();
+    app.read(sessionProvider.notifier).state = session;
+    final listeners = session.stacks.values.map((stack) => stack.yggdrasilListener);
+    expect(listeners.every((listener) => listener.canAdvertise), isTrue);
+    final locking = controller.lock();
+    expect(listeners.any((listener) => listener.canAdvertise), isFalse);
+    await locking;
+    expect(controller.lastTeardown.complete, isTrue);
+    expect(app.read(sessionProvider), isNull);
+  });
 
   test('a second lock joins the unpublished original stack disposal', () {
     fakeAsync((clock) {
