@@ -276,12 +276,14 @@ void main() {
         urls: 'wss://127.0.0.1:${server.port}',
         alongsideRelays: false,
         groups: true,
+        endpoints: false,
       );
       final parallel = (
         code: code,
         urls: settings.urls,
         alongsideRelays: true,
         groups: true,
+        endpoints: false,
       );
       // Existing two- and three-field profiles grant personal chat only.
       await left.store.putSetting(

@@ -113,8 +113,14 @@ class AndroidNostrStand {
     final socket = await WebSocketTransformer.upgrade(request);
     WebSocket? relay;
     try {
-      final frame =
-          await socket.first.timeout(const Duration(seconds: 8)) as String;
+      // Consent or direct reachability can change during the TLS handshake.
+      // The client may close without publishing anything after the upgrade.
+      final frames = await socket
+          .take(1)
+          .toList()
+          .timeout(const Duration(seconds: 8));
+      if (frames.isEmpty) return;
+      final frame = frames.single as String;
       final msg = jsonDecode(frame) as List;
       if (withheldLabel != null &&
           msg.first == 'REQ' &&

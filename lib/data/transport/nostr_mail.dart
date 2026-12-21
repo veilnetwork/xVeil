@@ -431,6 +431,7 @@ class NostrChatRoute {
     required this.allowed,
     required this.accepted,
     this.groups = false,
+    this.allowEndpoints,
     required List<NostrMailRelay> relays,
     required Uint8List incoming,
     required Uint8List outgoing,
@@ -453,6 +454,8 @@ class NostrChatRoute {
   final Future<bool> Function() allowed;
   final Future<bool> Function() accepted;
   final bool groups;
+  // Null for a mailbox without explicit address-sharing consent.
+  final Future<bool> Function()? allowEndpoints;
   final Uint8List _incoming;
   final Uint8List _outgoing;
   final List<NostrMailRelay> _relays;
@@ -487,8 +490,64 @@ class NostrChatRoute {
       id.startsWith(prefix) &&
       _requestId.hasMatch(id.substring(prefix.length));
 
+  static const _endpointPrefix = 'p2p:ep:';
+
+  bool _isEndpoint(WireEnvelope envelope) =>
+      envelope.kind == WireKind.p2pEndpoints ||
+      (envelope.kind == WireKind.ack &&
+          envelope.id?.startsWith(_endpointPrefix) == true);
+
+  // The relay can retain a sealed offer beyond a device restart. Do not
+  // let the mailbox history become a new source of stale dial targets.
+  bool _freshEndpoint(WireEnvelope envelope) {
+    final ack = envelope.kind == WireKind.ack;
+    final id = ack ? envelope.id : envelope.frameId;
+    if (allowEndpoints == null ||
+        id == null ||
+        id.length > 32 ||
+        !id.startsWith(_endpointPrefix)) {
+      return false;
+    }
+    final ts = int.tryParse(id.substring(_endpointPrefix.length));
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (ts == null ||
+        id != '$_endpointPrefix$ts' ||
+        ts < now - 120000 ||
+        ts > now + 30000) {
+      return false;
+    }
+    if (ack) return envelope.body.isEmpty && envelope.frameId == null;
+    if (envelope.id != null) return false;
+    try {
+      final body = jsonDecode(envelope.body);
+      return body is Map &&
+          body['v'] == 1 &&
+          body['ts'] == ts &&
+          body['e'] is List &&
+          (body['e'] as List).isNotEmpty;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  Future<bool> _endpointPermitted(WireEnvelope envelope) async {
+    if (!_isEndpoint(envelope)) return true;
+    if (_closed || !_freshEndpoint(envelope)) return false;
+    try {
+      return await allowEndpoints!().timeout(const Duration(seconds: 2)) &&
+          !_closed &&
+          _freshEndpoint(envelope);
+    } on Exception {
+      return false;
+    }
+  }
+
   String? _mailId(WireEnvelope envelope, {required bool sending}) {
     final id = envelope.id;
+    if (_isEndpoint(envelope)) {
+      if (!_freshEndpoint(envelope)) return null;
+      return envelope.kind == WireKind.ack ? id : envelope.frameId;
+    }
     switch (envelope.kind) {
       case WireKind.message:
         return id;
@@ -535,9 +594,12 @@ class NostrChatRoute {
     }
   }
 
-  bool _accepts(Uint8List wire) =>
-      wire.length <= 16384 &&
-      _mailId(WireEnvelope.decode(wire), sending: false)?.isNotEmpty == true;
+  Future<bool> _accepts(Uint8List wire) async {
+    if (wire.length > 16384) return false;
+    final envelope = WireEnvelope.decode(wire);
+    return _mailId(envelope, sending: false)?.isNotEmpty == true &&
+        await _endpointPermitted(envelope);
+  }
 
   // A policy change recreates the route, but the same mailbox still has
   // the same history. Replaying a full page can crowd out fresh receipts.
@@ -568,7 +630,7 @@ class NostrChatRoute {
     }
     if (!_writing.add(key)) return 0;
     try {
-      final accepted = await _publish(wire);
+      final accepted = await _publish(wire, envelope);
       if (accepted > 0 && id.length <= 340) {
         _published.remove(key);
         _published[key] =
@@ -586,14 +648,16 @@ class NostrChatRoute {
     }
   }
 
-  Future<int> _publish(Uint8List wire) async {
-    if (!await _active()) return 0;
+  Future<int> _publish(Uint8List wire, WireEnvelope envelope) async {
+    Future<bool> permitted() async =>
+        await _active() && await _endpointPermitted(envelope) && !_closed;
+    if (!await permitted()) return 0;
     return _send(
       wire,
       _outgoing,
       chatAppIdFor(peer),
-      _active,
-      guardSocket: groups,
+      permitted,
+      guardSocket: groups || _isEndpoint(envelope),
     );
   }
 
@@ -712,14 +776,14 @@ class NostrChatRoute {
           final opened = await crypto.open(blob: blob, ourCertVersion: 0);
           if (opened.verifiedSender != peer ||
               opened.endpointId != veilChatEndpointId ||
-              !_sameBytes(opened.appId, chatAppIdFor(me)) ||
-              !_accepts(opened.data)) {
+              !_sameBytes(opened.appId, chatAppIdFor(me))) {
             continue;
           }
           // The network policy was checked for every subscription. Check
           // local consent again for each delivery, without another peers
           // query. Any outbound receipt goes through its own send gate.
           if (_closed || !await accepted() || _closed) return;
+          if (!await _accepts(opened.data) || _closed) continue;
           var declined = false;
           await deliver(
             InboundMessage(

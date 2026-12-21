@@ -14,6 +14,7 @@ import '../data/transport/veil_flutter_transport.dart';
 import '../data/transport/veil_addressing.dart';
 import '../data/transport/veil_transport.dart';
 import 'messaging.dart';
+import 'p2p_policy_controller.dart';
 import 'providers.dart';
 
 /// Two independent public routing labels. Possession grants neither the
@@ -56,6 +57,7 @@ typedef NostrChatSettings = ({
   String urls,
   bool alongsideRelays,
   bool groups,
+  bool endpoints,
 });
 
 /// An active relay can be on the wrong side of a network partition.
@@ -112,8 +114,10 @@ class NostrChats {
     this._transport,
     this._service,
     this._events,
-    this._handle,
-  );
+    this._handle, {
+    this.endpointPolicy,
+  });
+  final Future<bool> Function(NodeId)? endpointPolicy;
   final FfiRatchetStateHandle? _handle;
   final _clock = Stopwatch()..start();
   final _refreshAfter = <String, NostrProbeSchedule>{};
@@ -154,6 +158,9 @@ class NostrChats {
     return NostrChatRoute(
       accepted: accepted,
       groups: config.groups,
+      allowEndpoints: config.endpoints && endpointPolicy != null
+          ? () async => !_closed && await endpointPolicy!(peer) && !_closed
+          : null,
       me: me,
       peer: peer,
       crypto: _transport.mailboxCrypto(),
@@ -269,8 +276,10 @@ class NostrChats {
             code: fields[0] as String,
             urls: fields[1] as String,
             alongsideRelays:
-                (fields.length == 3 || fields.length == 4) && fields[2] == true,
-            groups: fields.length == 4 && fields[3] == true,
+                (fields.length >= 3 && fields.length <= 5) && fields[2] == true,
+            groups:
+                (fields.length == 4 || fields.length == 5) && fields[3] == true,
+            endpoints: fields.length == 5 && fields[4] == true,
           );
           _routes[peer.hex] = _route(peer, record);
           _settings[peer.hex] = record;
@@ -306,9 +315,10 @@ class NostrChats {
           e.key: [
             e.value.code,
             e.value.urls,
-            if (e.value.alongsideRelays || e.value.groups)
+            if (e.value.alongsideRelays || e.value.groups || e.value.endpoints)
               e.value.alongsideRelays,
-            if (e.value.groups) true,
+            if (e.value.groups || e.value.endpoints) e.value.groups,
+            if (e.value.endpoints) true,
           ],
       });
       if (utf8.encode(raw).length > 2048) return false;
@@ -401,6 +411,8 @@ final nostrChatsProvider = Provider<NostrChats?>((ref) {
     service,
     events,
     handle is FfiRatchetStateHandle ? handle : null,
+    endpointPolicy: (peer) =>
+        ref.read(p2pPolicyProvider.notifier).allowsMessagingPeer(peer),
   );
   ref.onDispose(chats.close);
   unawaited(chats.ready);

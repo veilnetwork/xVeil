@@ -4169,7 +4169,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get yggdrasilHint =>
-      'Нужны системный Yggdrasil и разрешение P2P. Собеседники с разрешением P2P увидят ваш адрес Yggdrasil. После изменения перезапустите xVeil.';
+      'Нужны системный Yggdrasil и разрешение P2P. Контакты с разрешением P2P увидят адрес узла Yggdrasil. У разных личностей xVeil на одном узле адрес общий. После изменения перезапустите xVeil.';
 
   @override
   String get yggdrasilError =>
@@ -4525,6 +4525,13 @@ class AppL10nRu extends AppL10n {
   @override
   String get nostrChatGroupsHelp =>
       'Включите с обеих сторон. Через выбранные реле пойдут зашифрованные обновления групп и каналов для этого контакта. Реле увидят объём и время обмена.';
+
+  @override
+  String get nostrChatEndpoints => 'Согласовать P2P через Nostr';
+
+  @override
+  String get nostrChatEndpointsHelp =>
+      'Разрешите P2P и включите эту настройку у обоих участников. Контакт сможет узнать ваши IP-адреса и порты. Реле получит зашифрованное объявление. Для соединения нужен доступный адрес.';
 
   @override
   String get nostrChatAlongside =>

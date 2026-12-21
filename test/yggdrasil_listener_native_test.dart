@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +15,7 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
+import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/data/veil_stack.dart' show registerRuntimeBootstrapPeers;
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
@@ -43,6 +45,250 @@ Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
 void main() {
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
+  test(
+    'Nostr negotiates a direct Yggdrasil session after both profiles restart',
+    () async {
+      final env = Platform.environment;
+      final relay = await AndroidNostrStand.start(
+        InternetAddress.loopbackIPv4,
+        loopbackPort: int.parse(env['XVEIL_NOSTR_STAND_PORT']!),
+      );
+      relay.online = true;
+      final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!));
+      final events = NostrMailEvents.load(library: lib)!;
+      final stand = IsolatedChatStand(lib, [
+        env['XV_YGG_A']!,
+        env['XV_YGG_B']!,
+      ]);
+      Future<void> waitFor(String stage, Future<bool> Function() ready) async {
+        final watch = Stopwatch()..start();
+        while (watch.elapsed < const Duration(seconds: 45)) {
+          if (await ready()) {
+            stdout.writeln('P2P stand passed $stage');
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
+        fail(stage);
+      }
+
+      var a = await stand.start(0);
+      var b = await stand.start(1);
+      final alice = a.invite.nodeId, bob = b.invite.nodeId;
+      String loopback(BootstrapInvite invite, int port) => BootstrapInvite(
+        publicKey: invite.publicKey,
+        nonce: invite.nonce,
+        algo: invite.algo,
+        transport: 'tcp://[::1]:$port',
+      ).toUri();
+      await a.client.joinP2PEndpoint(loopback(b.invite, b.port));
+      Future<bool> direct() async =>
+          (await a.client.peerPnetStatus(bob.bytes)).admitted &&
+          (await b.client.peerPnetStatus(alice.bytes)).admitted;
+      await waitFor('preparation session', direct);
+      var left = await stand.chat(a.client, a.path, b.invite);
+      var right = await stand.chat(b.client, b.path, a.invite);
+      final settings = (
+        code: NostrChatCode.create(alice, bob),
+        urls: relay.localUrl.toString(),
+        alongsideRelays: false,
+        groups: false,
+        endpoints: true,
+      );
+      final initialA = NostrChats(
+        alice,
+        left.store,
+        a.client,
+        left.service,
+        events,
+        a.handle,
+      );
+      final initialB = NostrChats(
+        bob,
+        right.store,
+        b.client,
+        right.service,
+        events,
+        b.handle,
+      );
+      addTearDown(initialA.close);
+      addTearDown(initialB.close);
+      expect(await initialA.save(bob, settings), isTrue);
+      expect(await initialB.save(alice, settings), isTrue);
+      expect(
+        initialA.hasCheckpoint(bob) && initialB.hasCheckpoint(alice),
+        isTrue,
+      );
+      initialA.close();
+      initialB.close();
+      final paths = (a.path, b.path);
+      await left.close();
+      await right.close();
+      await a.stop();
+      await b.stop();
+      a = await stand.start(0);
+      b = await stand.start(1, listenPort: int.parse(env['XV_YGG_PORT']!));
+      left = await stand.chat(a.client, paths.$1, b.invite, reopen: true);
+      right = await stand.chat(b.client, paths.$2, a.invite, reopen: true);
+      var permitAlice = false, permitBob = false;
+      var revokeOnCheck = 0;
+      final ca = NostrChats(
+        alice,
+        left.store,
+        a.client,
+        left.service,
+        events,
+        a.handle,
+        endpointPolicy: (peer) async => permitAlice && peer == bob,
+      );
+      final cb = NostrChats(
+        bob,
+        right.store,
+        b.client,
+        right.service,
+        events,
+        b.handle,
+        endpointPolicy: (peer) async {
+          if (revokeOnCheck > 0 && --revokeOnCheck == 0) permitBob = false;
+          return permitBob && peer == alice;
+        },
+      );
+      addTearDown(ca.close);
+      addTearDown(cb.close);
+      expect(await ca.ready && await cb.ready, isTrue);
+      expect(ca.settings(bob), settings);
+      expect(cb.settings(alice), settings);
+      expect(await a.client.peers(), isEmpty);
+      expect(await b.client.peers(), isEmpty);
+      final receiver = P2PEndpointService(
+        left.service,
+        localAllowsP2P: (p) async => p == bob,
+        messagingAllowsP2P: (p) async => p == bob && permitAlice,
+        yggdrasilListener: a.listener,
+        myIdentity: () => a.invite,
+        selfNode: a.client.nodeId,
+        listenScheme: () => 'quic',
+        listenPort: () => a.port,
+        lanListenEnabled: () => true,
+        localAddresses: () async => [],
+        pnetStatus: a.client.peerPnetStatus,
+        joinEndpoint: (uri) async {
+          final candidate = BootstrapInvite.parse(uri);
+          if (candidate.nodeId != bob ||
+              candidate.transport != b.listener.transport) {
+            throw StateError('unexpected Nostr endpoint');
+          }
+          await a.client.joinP2PEndpoint(
+            loopback(candidate, int.parse(env['XV_YGG_BRIDGE']!)),
+          );
+        },
+      )..start();
+      addTearDown(receiver.dispose);
+      final sender = P2PEndpointService(
+        right.service,
+        localAllowsP2P: (p) async => p == alice,
+        messagingAllowsP2P: (p) async => p == alice && permitBob,
+        yggdrasilListener: b.listener,
+        myIdentity: () => b.invite,
+        selfNode: b.client.nodeId,
+        listenScheme: () => 'quic',
+        listenPort: () => b.port,
+        lanListenEnabled: () => true,
+        localAddresses: () async => [],
+        acceptedPeers: () async => [alice],
+        pnetStatus: b.client.peerPnetStatus,
+        joinEndpoint: (_) async => throw StateError('no reverse adapter'),
+      )..start();
+      addTearDown(sender.dispose);
+      final route = right.service.nostrRouteFor!(alice)!;
+      final inbound = left.service.nostrRouteFor!(bob)!;
+      final offer = b.listener.invitationFor(b.invite, b.invite)!;
+      Uint8List wire(int ts) => WireEnvelope.p2pEndpoints(
+        jsonEncode({
+          'v': 1,
+          'ts': ts,
+          'e': [offer.toUri()],
+        }),
+      ).withFrameId('p2p:ep:$ts').encode();
+      final now = DateTime.now().millisecondsSinceEpoch;
+      expect(await route.deposit(wire(now)), 0);
+      permitBob = true;
+      expect(await route.deposit(wire(now - 130000)), 0);
+      expect(await route.deposit(wire(now + 60000)), 0);
+      // Revoke between sealing and the last check on the opened socket.
+      revokeOnCheck = 3;
+      expect(await route.deposit(wire(now)), 0);
+      expect(permitBob, isFalse);
+      expect(relay.accepted, isEmpty);
+      permitBob = true;
+      await sender.announceLocalEndpoints();
+      await waitFor(
+        'sealed endpoint announcement',
+        () async => relay.accepted.isNotEmpty,
+      );
+      Future<void> poll() => inbound.drain(
+        (msg) => left.service.deliverInbound(msg, waitForReceipts: false),
+      );
+      await poll();
+      expect(receiver.knownEndpoints(bob), isEmpty);
+      expect(await direct(), isFalse);
+      permitAlice = true;
+      // A regular mailbox tick must recover the offer after local consent.
+      await waitFor('Yggdrasil through Nostr', direct);
+      expect(receiver.knownEndpoints(bob), contains(offer.toUri()));
+      relay.online = false;
+      final data = Uint8List.fromList(List.generate(65536, (i) => i % 251));
+      await left.service.sendFile(bob, data, 'p2p.bin');
+      await waitFor('direct attachment without Nostr', () async {
+        final files = (await right.store.loadMessages(
+          alice.hex,
+        )).where((m) => m.isFile).toList();
+        if (files.isEmpty) return false;
+        expect(await right.store.loadFile(files.single.fileId!), data);
+        return true;
+      });
+      await waitFor(
+        'attachment receipt',
+        () async => (await left.store.loadMessages(bob.hex)).any(
+          (m) => m.fileName == 'p2p.bin' && m.status == MessageStatus.delivered,
+        ),
+      );
+      final large = Uint8List(2 * 1024 * 1024 + 17);
+      for (var i = 0; i < large.length; i++) {
+        large[i] = (i ^ (i >> 7) ^ (i >> 14)) & 255;
+      }
+      await right.service.sendFile(alice, large, 'reverse.bin');
+      String? cid;
+      await waitFor('reverse manifest', () async {
+        for (final m in await left.store.loadMessages(bob.hex)) {
+          if (m.fileName == 'reverse.bin') cid = m.fileContentId;
+        }
+        return cid != null;
+      });
+      if (!await left.store.hasFile(cid!)) {
+        await left.service.downloadContent(bob, cid!);
+      }
+      await waitFor(
+        'verified reverse download',
+        () => left.store.hasFile(cid!),
+      );
+      expect(await left.store.loadFile(cid!), orderedEquals(large));
+      expect(
+        (await left.store.loadMessages(
+          bob.hex,
+        )).where((m) => m.fileName == 'reverse.bin'),
+        hasLength(1),
+      );
+      expect(await direct(), isTrue);
+    },
+    skip:
+        dylib == null ||
+        hv == null ||
+        Platform.environment['XV_YGG_BRIDGE'] == null ||
+        Platform.environment['XVEIL_NOSTR_STAND_PORT'] == null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
   for (final (restart, silent) in [
     (false, false),
     (true, false),
@@ -624,6 +870,7 @@ void main() {
           urls: mailbox.localUrl.toString(),
           alongsideRelays: false,
           groups: false,
+          endpoints: false,
         );
         sender = NostrChats(
           alice,

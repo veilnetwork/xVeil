@@ -18,6 +18,11 @@ endpoint=$(docker port "$relay" 8080/tcp)
 export XVEIL_NOSTR_STAND_PORT="${endpoint##*:}"
 curl --noproxy '*' -fsS --retry 10 --retry-all-errors --retry-delay 1 \
   --max-time 3 "http://$endpoint/" >/dev/null || { docker logs "$relay"; exit 1; }
+if [[ "${1:-}" == --p2p ]]; then
+  shift
+  python3 tool/yggdrasil_stand.py --plain-name 'Nostr negotiates a direct Yggdrasil session' "$@"
+  exit
+fi
 if [[ "${1:-}" == --yggdrasil ]]; then
   shift
   export XV_YGG_NOSTR=1

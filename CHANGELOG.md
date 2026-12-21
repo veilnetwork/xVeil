@@ -10,6 +10,9 @@ bumps may change behaviour a user notices.
 
 ### Added
 
+- Allow individual contacts to exchange short-lived encrypted P2P addresses
+  over Nostr when both the chat setting and P2P policy allow it. Existing
+  profiles keep address exchange off. Files travel over the direct link.
 - Opt into encrypted group and community updates over Nostr separately
   for each contact. Existing Nostr settings keep this option off.
 - Choose whether to list a new public community in search. Community

@@ -423,6 +423,17 @@ direct dialing during preparation. It never writes the routes itself.
 Use `--plain-name 'offline chat'` to isolate this case. Host interface
 detection, VPN coexistence and physical device scans need separate checks.
 
+#### Direct files after Nostr negotiation
+
+Run `bash tool/nostr_stand.sh --p2p -r expanded` with the Yggdrasil image
+and native libraries above. Two contacts restart with saved certificates
+and no Veil relay. The test controls the permission callbacks, rejects
+stale and future offers and revokes permission just before publication.
+After a regular Nostr poll establishes a direct session, the test disables
+Nostr and checks a 64 KiB file and a 2 MiB + 17 byte reply byte for byte.
+Local TCP adapters connect the clients to two Docker ygg0 interfaces.
+This covers neither WAN NAT traversal nor the device permission UI.
+
 #### Veil → Yggdrasil → Nostr → Veil
 
 After building the Yggdrasil image above, run the combined case from
@@ -590,6 +601,18 @@ P2P. Общий поиск не запускается, расписание п�
 Для отдельного запуска добавьте `--plain-name 'offline chat'`. Отдельной проверки
 требуют обнаружение интерфейса на устройстве, работа с VPN и сканирование
 QR-кода между физическими устройствами.
+
+#### Передача файлов после обмена адресами через Nostr
+
+Выполните `bash tool/nostr_stand.sh --p2p -r expanded` с указанными выше
+образом Yggdrasil и нативными библиотеками. Два контакта перезапускаются
+с сохранёнными сертификатами без реле Veil. Стенд управляет разрешениями,
+проверяет отказ для устаревших и будущих объявлений и отзыв согласия перед
+публикацией. После штатного опроса Nostr и установки прямого соединения
+стенд отключает Nostr и побайтно сверяет файл размером 64 КиБ и ответ
+размером 2 МиБ + 17 байт. Клиенты подключаются к двум интерфейсам ygg0
+в Docker через локальные TCP-адаптеры. Прохождение NAT и интерфейс
+настройки разрешений на устройствах требуют отдельной проверки.
 
 #### Veil → Yggdrasil → Nostr → Veil на двух профилях
 

@@ -336,6 +336,7 @@ void main() {
             urls: relay.localUrl.toString(),
             alongsideRelays: false,
             groups: false,
+            endpoints: false,
           )),
           isTrue,
         );

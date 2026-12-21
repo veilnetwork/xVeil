@@ -30,6 +30,10 @@ means the relay accepted the data.
 
 Direct delivery requires both devices to be online at the same time.
 A change of address or port may require a new invitation.
+System Yggdrasil [derives the IPv6 address from its node's Ed25519 public key](https://github.com/yggdrasil-network/yggdrasil-go/blob/v0.5.15/src/address/address.go#L40-L87).
+xVeil reads that address from the network interface. Switching xVeil
+identities on the same node keeps the address. Contacts can link profiles
+by that address.
 
 ## Prepare Nostr fallback
 
@@ -88,6 +92,19 @@ First try a personal chat with the participant. Invite them to the community,
 wait for acceptance, post text in the channel and ask for a reply.
 Enabling Nostr still requires the participant to accept the invitation.
 Reaching one contact does not guarantee delivery to all members.
+
+## Arrange a direct connection through Nostr
+
+Both participants need to allow P2P for the contact and enable **Arrange
+P2P over Nostr** in this chat's fallback settings. This separately permits
+sharing addresses and ports inside sealed messages. Save the settings and
+open the chat. Offers expire after two minutes. Check both device clocks
+if they differ significantly.
+
+Wait for a direct connection under **Chat connections**. Sending a file
+over Yggdrasil requires a reachable node address. Nostr carries the offers.
+It cannot guarantee NAT traversal and does not store the file bytes.
+Disabling address exchange cannot recall addresses already received.
 
 ## If you cannot find a community
 

@@ -80,6 +80,7 @@ void main() {
           urls: 'wss://127.0.0.1:1',
           alongsideRelays: false,
           groups: false,
+          endpoints: false,
         )),
         isTrue,
       );

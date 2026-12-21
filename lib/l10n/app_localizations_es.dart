@@ -4168,7 +4168,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get yggdrasilHint =>
-      'Requiere Yggdrasil en el sistema y permiso P2P. Los contactos con permiso P2P verán tu dirección de Yggdrasil. Reinicia xVeil tras cambiar esta opción.';
+      'Requiere Yggdrasil en el sistema y permiso P2P. Los contactos con permiso P2P verán la dirección del nodo Yggdrasil. Las identidades de xVeil del mismo nodo comparten esa dirección. Reinicia xVeil tras cambiar esta opción.';
 
   @override
   String get yggdrasilError =>
@@ -4524,6 +4524,13 @@ class AppL10nEs extends AppL10n {
   @override
   String get nostrChatGroupsHelp =>
       'Actívalo en ambos dispositivos. Los relés elegidos transmitirán actualizaciones cifradas de grupos y canales para este contacto y verán el tamaño y la hora del intercambio.';
+
+  @override
+  String get nostrChatEndpoints => 'Acordar P2P por Nostr';
+
+  @override
+  String get nostrChatEndpointsHelp =>
+      'Permite P2P y activa esta opción en ambos dispositivos. Tu contacto podrá conocer tus direcciones IP y puertos. El relé recibe una oferta cifrada. Se requiere una dirección accesible.';
 
   @override
   String get nostrChatAlongside =>

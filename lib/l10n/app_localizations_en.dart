@@ -4133,7 +4133,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get yggdrasilHint =>
-      'Requires system Yggdrasil and P2P permission. Peers allowed to use P2P will see your Yggdrasil address. Restart xVeil after changing this setting.';
+      'Requires system Yggdrasil and P2P permission. Contacts allowed to use P2P can see the Yggdrasil node address. Different xVeil identities on the same node share this address. Restart xVeil after changing this setting.';
 
   @override
   String get yggdrasilError => 'Could not read or save the Yggdrasil setting.';
@@ -4483,6 +4483,13 @@ class AppL10nEn extends AppL10n {
   @override
   String get nostrChatGroupsHelp =>
       'Enable on both sides. The selected relays will carry encrypted group and channel updates for this contact and see transfer sizes and timing.';
+
+  @override
+  String get nostrChatEndpoints => 'Arrange P2P over Nostr';
+
+  @override
+  String get nostrChatEndpointsHelp =>
+      'Allow P2P and enable this setting on both sides. Your contact can learn your IP addresses and ports. The relay receives a sealed offer. A reachable address is required.';
 
   @override
   String get nostrChatAlongside =>
