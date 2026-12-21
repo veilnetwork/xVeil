@@ -756,8 +756,9 @@ void main() {
       final blocked = Stopwatch()..start();
       while (alicePath.refused == previousAlice ||
           bobPath.refused == previousBob) {
-        if (blocked.elapsed >= retryWindow)
+        if (blocked.elapsed >= retryWindow) {
           fail('Missing relay dial during outage');
+        }
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       expect(alicePath.refused, greaterThan(aliceRefusals));
