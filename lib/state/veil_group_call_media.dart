@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'package:veil_flutter/veil_flutter.dart' show VeilException;
 import 'package:veil_media/veil_media.dart';
 
 import '../core/ids.dart';
@@ -71,15 +72,27 @@ class VeilGroupMediaChannelTransport implements GroupMediaChannelTransport {
   final Future<bool> Function(NodeId)? allowDirect;
   final _direct = <int>{};
 
-  Future<bool> _canUseDirect(NodeId peer) async {
+  Future<bool> _canUseDirect(NodeId peer, {bool keepOnTimeout = false}) async {
     final allowed = allowDirect;
     if (allowed == null) return false;
     const deadline = Duration(milliseconds: 600);
     try {
-      if (!(await _transport.peerPnetStatus(peer.bytes).timeout(deadline))
-          .admitted) {
+      final status = await _transport
+          .peerPnetStatus(peer.bytes)
+          .timeout(deadline);
+      if (!status.admitted) return false;
+    } on TimeoutException {
+      if (!keepOnTimeout) return false;
+    } on VeilException catch (error) {
+      if (!keepOnTimeout || !error.message.contains('pnet_status timed out')) {
         return false;
       }
+    } catch (_) {
+      return false;
+    }
+    // A stalled admission query is inconclusive only for a live direct
+    // channel. Consent must still be positively confirmed on every check.
+    try {
       return await allowed(peer).timeout(deadline);
     } catch (_) {
       return false;
@@ -88,8 +101,15 @@ class VeilGroupMediaChannelTransport implements GroupMediaChannelTransport {
 
   bool isDirect(int channel) => _direct.contains(channel);
 
-  Future<bool> routeChanged(NodeId peer, int channel) async =>
-      await _canUseDirect(peer) != isDirect(channel);
+  Future<bool> routeChanged(
+    NodeId peer,
+    int channel, {
+    required bool receiving,
+  }) async {
+    final direct = isDirect(channel);
+    return await _canUseDirect(peer, keepOnTimeout: direct && receiving) !=
+        direct;
+  }
 
   final VeilFlutterTransport _transport;
 
@@ -919,7 +939,14 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       if (checkRoutes) {
         await Future.wait(
           _peers.values.toList().map((entry) async {
-            if (await routes.routeChanged(entry.nodeId, entry.channel)) {
+            final last = _lastRxAt[entry.nodeId.hex];
+            if (await routes.routeChanged(
+              entry.nodeId,
+              entry.channel,
+              receiving:
+                  last != null &&
+                  _elapsedNow().difference(last) < kGroupCallHeartbeatInterval,
+            )) {
               changed.add(entry);
             }
           }),

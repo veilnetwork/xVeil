@@ -705,6 +705,40 @@ one Mac. Camera, microphone, UI and physical network changes are outside
 this test. Veil logged drops on full send queues during some runs. The
 short decoding checks do not measure sustained call quality.
 
+To disconnect participant C during the same video call, run either command.
+
+```sh
+bash tool/nostr_stand.sh --ng --auto --three --codecs --room-outage
+python3 -B tool/yggdrasil_stand.py --triangle-video --codecs --room-outage -r expanded
+```
+
+The embedded stand disconnects C from its pinned neighbour. The system
+stand cuts the B–C and C–A TCP adapters while the three ygg0 interfaces
+stay up. Both inject offline and Wi-Fi events on C. All three profiles
+must observe the loss of C's sessions and continued A–B admission.
+A and B keep sending Opus and VP8 on their original channels. Both must
+decode fresh frames during isolation. After restoring the path, check
+admission and decoding in all six directions in the original call.
+The timer includes detection, synchronization and decoding. It does
+not measure the longest gap between frames.
+
+A local admission timeout can coincide with incoming media. During a
+route check, an existing direct channel can survive this timeout only
+with packets observed in the last heartbeat interval and a successful
+permission check. Explicit session loss, denied permission and errors
+reading permission still retire it. Opening a direct channel always
+requires positive admission and permission checks.
+
+On 2026-12-21 the slowest participant completed the outage check in
+1.864 s on the system stand. Two embedded runs took 15.062 s and
+11.025 s. With
+`--sustain` the embedded stand delivered all 36,000 counted frames
+and verified three group posts on each profile before the cut. The
+subsequent outage check took 14.759 s. Both stands logged `LIMIT tx_queue`.
+The sequence counts cover the three stable phases only. During recovery
+the test checks channel continuity for A–B and successful decoding,
+without requiring lossless delivery. The two stands cut different links.
+
 To hold each room configuration for 30 seconds, run either command.
 
 ```sh
@@ -1804,6 +1838,39 @@ Nostr. Затем Nostr отключается. Без реле Veil прове�
 интерфейс и смена физической сети в проверку не входят. В отдельных
 прогонах Veil сообщал о потере кадров при заполнении очередей отправки.
 Короткие проверки декодирования не измеряют качество длительного звонка.
+
+Для отключения участника C в том же видеозвонке выполните одну из команд.
+
+```sh
+bash tool/nostr_stand.sh --ng --auto --three --codecs --room-outage
+python3 -B tool/yggdrasil_stand.py --triangle-video --codecs --room-outage -r expanded
+```
+
+На встроенном узле стенд отключает C от закреплённого соседа. На системном
+стенде разрываются соединения B–C и C–A при работающих интерфейсах ygg0.
+В обоих случаях C получает от стенда события потери сети и появления Wi-Fi.
+Все три профиля должны подтвердить потерю сессий C и сохранение сессии A–B.
+A и B продолжают передачу Opus и VP8 на прежних каналах и декодируют новые
+кадры во время изоляции. После возврата сети проверяются допуск и
+декодирование на всех шести направлениях в исходном звонке. Таймер включает
+обнаружение обрыва, синхронизацию и декодирование. Максимальная пауза между
+кадрами измеряется отдельно от этого показателя в тестах личных звонков.
+
+При тайм-ауте запроса состояния сессии действующий прямой канал сохраняется,
+только если за последний интервал проверки связи поступали пакеты и
+разрешение на прямую связь подтверждено повторно. Явная потеря сессии,
+запрет или ошибка чтения разрешения закрывают канал. Для открытия нового
+прямого канала всегда требуется подтверждение допуска и разрешения.
+
+21.12.2026 последний участник завершил проверку обрыва за 1,864 с на
+системном стенде. На встроенном два прогона заняли 15,062 и 11,025 с.
+В прогоне с `--sustain`
+встроенный стенд до отключения доставил все 36 000 контрольных кадров
+и проверил три сообщения группы в каждом профиле. Затем проверка обрыва
+заняла 14,759 с. На обоих стендах в журнале встречался `LIMIT tx_queue`.
+Подсчёт кадров охватывает только три стабильных этапа. При восстановлении
+проверяются сохранение каналов A–B и декодирование, возможны потери.
+Стенды отключают разные участки сети.
 
 Чтобы проверить каждую конфигурацию комнаты в течение 30 секунд, выполните
 одну из команд.

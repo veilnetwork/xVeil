@@ -4,6 +4,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:veil_flutter/veil_flutter.dart' show VeilException;
+import 'package:xveil/data/transport/veil_transport.dart'
+    show NetworkAttachment;
 import 'package:veil_media/veil_media.dart' show VeilVideoFrame;
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
@@ -649,6 +652,7 @@ Future<void> _sustainRoom({
 /// Each participant has its own controller, policy, channels and IDs.
 /// The barrier exchanges only progress between the three stand participants.
 Future<void> exerciseMeshParticipant({
+  Future<void> Function(bool offline)? setThirdPathOffline,
   required IsolatedChatStand stand,
   required GroupService group,
   required VeilFlutterTransport client,
@@ -698,7 +702,7 @@ Future<void> exerciseMeshParticipant({
     expect(calls.current?.media.video, video);
     if (video) expect(engine.videoRunning, isTrue);
     for (final peer in expected) {
-      if (index == 2 || peer == ids.last) {
+      if (stage != 'rejoined' && (index == 2 || peer == ids.last)) {
         expect(
           engine.peers[peer],
           same(unaffected.putIfAbsent(peer, () => engine.peers[peer]!)),
@@ -758,7 +762,7 @@ Future<void> exerciseMeshParticipant({
               engine.peers[peer]?.decodedFrom(ids.indexOf(peer), video) == true,
         ),
       );
-      if (sustainCalls) {
+      if (sustainCalls && stage != 'rejoined') {
         expect(video, isTrue);
         await _sustainRoom(
           engine: engine,
@@ -785,6 +789,67 @@ Future<void> exerciseMeshParticipant({
   await packets('partial', 100);
   allowed = true;
   await packets('restored', 108);
+  if (setThirdPathOffline != null) {
+    Future<void> isolateThird(bool offline) async {
+      await setThirdPathOffline(offline);
+      if (index == 2) {
+        await client.networkChanged(
+          offline ? NetworkAttachment.offline : NetworkAttachment.wifi,
+        );
+      }
+      await barrier(offline ? 'cut' : 'resume');
+      await waitFor(offline ? 'C isolated' : 'C readmitted', () async {
+        for (var i = 0; i < ids.length; i++) {
+          if (i == index) continue;
+          try {
+            final connected = await client.mailboxPeerAdmitted(ids[i]);
+            if (connected != (!offline || (i != 2 && index != 2))) return false;
+          } on VeilException catch (error) {
+            if (!error.message.contains('pnet_status timed out')) rethrow;
+            return false;
+          }
+        }
+        return true;
+      });
+      await barrier(offline ? 'isolated' : 'readmitted');
+    }
+
+    // A and B keep sending while C loses its only neighbour. C's channels
+    // may be repaired, but neither end of A–B should have to reopen.
+    unaffected.clear();
+    final link = index == 2 ? null : engine.peers[ids[1 - index]]!;
+    if (link != null) unaffected[ids[1 - index]] = link;
+    expect(codecProbe, isNotNull);
+    final timer = Timer.periodic(const Duration(milliseconds: 20), (tick) {
+      if (link == null) return;
+      if (!identical(engine.peers[ids[1 - index]], link)) {
+        tick.cancel();
+        fail('A-B channel replaced during C outage at tick ${tick.tick}');
+      }
+      link.sendEncoded(index, video: false);
+      if (tick.tick.isEven) link.sendEncoded(index, video: true);
+    });
+    final elapsed = Stopwatch()..start();
+    try {
+      await isolateThird(true);
+      if (link != null) {
+        link.decoded.clear();
+        await waitFor(
+          'A-B decoded without C',
+          () async => link.decodedFrom(1 - index, video),
+        );
+      }
+      await barrier('pair-live');
+      stdout.writeln(
+        'Room $index isolated C at ${elapsed.elapsedMilliseconds}ms',
+      );
+      await isolateThird(false);
+      await packets('rejoined', 132);
+    } finally {
+      timer.cancel();
+    }
+    stdout.writeln('Room $index recovered at ${elapsed.elapsedMilliseconds}ms');
+  }
   if (index == 2) {
     await calls.leave();
   } else {

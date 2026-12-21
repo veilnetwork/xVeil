@@ -238,7 +238,25 @@ Future<void> exerciseEmbeddedRoom({
     final state = await group.stateOf(gid);
     return state != null && ids.every(state.isMember);
   });
+  Future<void> isolateThird(bool offline) async {
+    final pause = File(Platform.environment['XV_YGG_DISCONNECT']!);
+    if (index == 2) {
+      if (offline) {
+        await pause.create();
+        await wait(
+          'uplink lost',
+          () async => !stack.yggdrasilListener!.canAdvertise,
+        );
+      } else {
+        await pause.delete();
+      }
+    }
+  }
+
   await exerciseMeshParticipant(
+    setThirdPathOffline: Platform.environment['XV_NG_ROOM_OUTAGE'] == '1'
+        ? isolateThird
+        : null,
     stand: stand,
     group: group,
     client: client,

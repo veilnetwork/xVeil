@@ -1791,7 +1791,11 @@ void main() {
       final next = (index + 1) % 3;
       final invite = invites[next];
       final port = int.parse(env['XV_YGG_BRIDGE_${keys[next]}']!);
-      final gate = attachment ? await StandGate.open(port) : null;
+      final outage = env['XV_YGG_ROOM_OUTAGE'] == '1';
+      // B dials C and C dials A. Leave the A–B link untouched.
+      final gate = attachment || (outage && index != 0)
+          ? await StandGate.open(port)
+          : null;
       Future<void> connectNext() => node.client.joinP2PEndpoint(
         BootstrapInvite(
           publicKey: invite.publicKey,
@@ -2221,7 +2225,16 @@ void main() {
         }
         return;
       }
+      Future<void> isolateThird(bool offline) async {
+        if (offline) {
+          gate?.cut();
+        } else {
+          gate?.resume();
+        }
+      }
+
       await exerciseMeshParticipant(
+        setThirdPathOffline: outage ? isolateThird : null,
         stand: stand,
         group: group,
         client: node.client,

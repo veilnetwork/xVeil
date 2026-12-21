@@ -17,6 +17,7 @@ import 'support/camera_retirement_platform.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:clock/clock.dart' as test_clock;
+import 'package:veil_flutter/veil_flutter.dart' show VeilException;
 import 'package:veil_media/veil_media.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/core/diagnostic_journal.dart';
@@ -1774,6 +1775,60 @@ void main() {
       });
     }
   });
+
+  test(
+    'only an authorized receiving channel survives a status timeout',
+    () async {
+      final sdk = _LinkedSdkTransport(_id(1), _id(1));
+      final peer = _id(2);
+      sdk.admitted.add(peer);
+      var allowed = true;
+      var policyTimeout = false;
+      final routes = VeilGroupMediaChannelTransport(
+        sdk,
+        allowDirect: (_) async {
+          if (policyTimeout) throw TimeoutException('consent');
+          return allowed;
+        },
+      );
+      Future<int> open() =>
+          routes.open(peer, txKey: _secret(1), rxKey: _secret(2));
+      final direct = await open();
+      expect(routes.isDirect(direct), isTrue);
+      Future<bool> retire() =>
+          routes.routeChanged(peer, direct, receiving: true);
+      for (final error in [
+        TimeoutException('status'),
+        VeilException('peer_pnet_status failed: pnet_status timed out (2s)'),
+      ]) {
+        sdk.statusError = error;
+        expect(await retire(), isFalse);
+        expect(
+          await routes.routeChanged(peer, direct, receiving: false),
+          isTrue,
+        );
+        final fallback = await open();
+        expect(routes.isDirect(fallback), isFalse);
+        expect(
+          await routes.routeChanged(peer, fallback, receiving: true),
+          isFalse,
+        );
+        routes.close(fallback);
+        allowed = false;
+        expect(await retire(), isTrue);
+        allowed = true;
+        policyTimeout = true;
+        expect(await retire(), isTrue);
+        policyTimeout = false;
+      }
+      sdk.statusError = VeilException('closed');
+      expect(await retire(), isTrue);
+      sdk.statusError = null;
+      sdk.admitted.clear();
+      expect(await retire(), isTrue);
+      routes.close(direct);
+    },
+  );
 
   test('room routes track each admitted contact independently', () async {
     final self = _id(1), alice = _id(2), bob = _id(3);
@@ -6373,10 +6428,15 @@ class _LinkedSdkTransport implements VeilFlutterTransport {
   final closed = <int>[];
   final direct = <NodeId, bool>{};
 
+  Exception? statusError;
+
   @override
   Future<({bool admitted, bool hasCert})> peerPnetStatus(
     Uint8List peerNode,
-  ) async => (admitted: admitted.contains(NodeId(peerNode)), hasCert: true);
+  ) async {
+    if (statusError != null) throw statusError!;
+    return (admitted: admitted.contains(NodeId(peerNode)), hasCert: true);
+  }
   final Map<String, Uint8List> txKeys = {};
   final Map<String, Uint8List> rxKeys = {};
 

@@ -141,12 +141,13 @@ def trace_participant(command, settings, role):
         raise RuntimeError(f"Incomplete frame diagnostics for {role}")
 
 
-def three_participants(command, env, directory):
+def three_participants(command, env, directory, *, third_command=None):
     def participant(role):
+        cmd = third_command if role == "C" and third_command else command
         settings = dict(env, XV_YGG_ROLE=role)
         if settings.get("XV_YGG_QUEUE_DIAGNOSTICS") == "1":
-            return trace_participant(command, settings, role)
-        subprocess.run(command, env=settings, check=True)
+            return trace_participant(cmd, settings, role)
+        subprocess.run(cmd, env=settings, check=True)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
         # Flutter assembles native assets in a shared build
@@ -172,6 +173,11 @@ def run():
     args = sys.argv[1:]
     direct = (os.environ.get("XV_NOSTR_COLD_CALL") == "1" and
               "Nostr negotiates a direct Yggdrasil session" in args)
+    outage = "--room-outage" in args
+    if outage:
+        args.remove("--room-outage")
+        if not {"--triangle-video", "--codecs"}.issubset(args):
+            raise SystemExit("--room-outage requires --triangle-video --codecs")
     sustained_calls(args, direct or "--triangle-video" in args)
     scenarios = {
         "--triangle": "room",
@@ -363,6 +369,7 @@ def run():
         command = ["flutter", "test", "--no-pub", *args, test]
         if triangle:
             env["XV_YGG_ATTACHMENT_MODE"] = selected[0]
+            env["XV_YGG_ROOM_OUTAGE"] = "1" if outage else "0"
             env["XV_YGG_ROOM_VIDEO"] = "1" if selected[0] == "--triangle-video" else "0"
             # Native receive callbacks are indexed by sender per process.
             # Two recipients of the same sender need separate processes.

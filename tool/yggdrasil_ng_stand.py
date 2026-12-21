@@ -61,6 +61,11 @@ def main(args):
                 raise ValueError("--file requires two automatic contact profiles")
         sustained_calls(args, "--auto" in args and
                         not {"--devices", "--linked"}.intersection(args))
+        outage = "--room-outage" in args
+        if outage:
+            args.remove("--room-outage")
+            if not {"--three", "--codecs"}.issubset(args):
+                raise ValueError("--room-outage requires --auto --three --codecs")
         codec_probe(args, scratch)
         room = "--three" in args
         if room:
@@ -114,6 +119,7 @@ def main(args):
             env = dict(os.environ, XV_YGG_WORKER_TEST=str(binary))
             # A stale room or device role must not select a different test.
             env.pop("XV_NG_ROOM", None)
+            env["XV_NG_ROOM_OUTAGE"] = "1" if outage else "0"
             env.pop("XV_NG_DEVICES", None)
             env["XV_NG_HANDOVER"] = "1" if handover else "0"
             env["XV_NG_FILE"] = "1" if cold_file else "0"
@@ -124,7 +130,9 @@ def main(args):
                 if auto:
                     pause = Path(scratch) / "disconnect"
                     env["XV_YGG_DISCONNECT"] = str(pause)
-                    neighbour = stack.enter_context(router(pause))
+                    neighbour = stack.enter_context(router(pause, split_room=outage))
+                    if outage:
+                        neighbour, third_neighbour = neighbour
                     command.append("--dart-define=XVEIL_YGG_UPLINK=" + neighbour)
                     env["XV_YGG_AUTO"] = "1"
                 command.append("test/embedded_yggdrasil_lock_test.dart" if lock else
@@ -133,7 +141,10 @@ def main(args):
                     env["XV_NG_DEVICES"] = "linked" if linked else "1"
                 if room:
                     env["XV_NG_ROOM"] = scratch
-                    three_participants(command, env, scratch)
+                    third = None
+                    if outage:
+                        third = [arg.replace(neighbour, third_neighbour) for arg in command]
+                    three_participants(command, env, scratch, third_command=third)
                 else:
                     subprocess.run(command, env=env, check=True)
         else:
@@ -258,7 +269,7 @@ def forward(container, sock, target):
 
 
 @contextlib.contextmanager
-def router(pause, *, wifi=None, on_refused=None):
+def router(pause, *, wifi=None, on_refused=None, split_room=False):
     # No host routes or Docker-published ports. The optional second socket
     # accepts just the selected test phone on the Mac's private LAN interface.
     cfg = json.dumps({"IfName": "none", "MulticastInterfaces": [],
@@ -319,11 +330,6 @@ def router(pause, *, wifi=None, on_refused=None):
 
             port = serve(("127.0.0.1", 0))
             if wifi:
-                # Give the Mac an independent uplink that stays connected
-                # while the stand withdraws only the phone's USB transport.
-                class Stable(Router):
-                    stable = True
-
                 wifi.usb_port = port
 
                 class PhoneOnly(Router):
@@ -334,7 +340,17 @@ def router(pause, *, wifi=None, on_refused=None):
                         return True
 
                 serve((wifi.local, port), PhoneOnly)
-                port = serve(("127.0.0.1", 0), Stable)
+            if wifi or split_room:
+                # The same neighbour exposes a second loopback socket for
+                # participants whose uplink survives the simulated outage.
+                class Stable(Router):
+                    stable = True
+
+                stable = serve(("127.0.0.1", 0), Stable)
+                if split_room:
+                    yield f"127.0.0.1:{stable}#{pin}", f"127.0.0.1:{port}#{pin}"
+                    return
+                port = stable
             yield f"127.0.0.1:{port}#{pin}"
     finally:
         docker("rm", "-f", container)
