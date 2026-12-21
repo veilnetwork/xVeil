@@ -23,6 +23,7 @@ if [[ "${1:-}" == --ng ]]; then
   runner=tool/yggdrasil_ng_stand.py
   shift
   case "${1:-}" in
+    --auto) python3 -B "$runner" "$@"; exit ;;
     --cloud|--p2p|--call|--room|--yggdrasil) ;;
     *) echo "Select a two-node scenario after --ng" >&2; exit 2 ;;
   esac

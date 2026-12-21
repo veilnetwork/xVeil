@@ -132,6 +132,7 @@ class _MessagingConversationAdmin {
       (current) => current.copyWith(p2pOverride: value),
       mirror: false,
     );
+    await _owner.onP2PPolicyChanged?.call(peer);
   }
 
   Future<void> setContactPinned(NodeId peer, bool pinned) async {

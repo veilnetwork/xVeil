@@ -165,6 +165,7 @@ class _MessagingContacts {
       }
       if (!isCurrent()) return;
     }
+    unawaited(_owner.onP2PPolicyChanged?.call(peer));
     _owner._contactStatusChanges.add((peer: peer, status: status));
     if (local) _owner.onContactStatusChanged?.call(peer, status);
   }

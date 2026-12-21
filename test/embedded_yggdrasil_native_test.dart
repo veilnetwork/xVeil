@@ -19,6 +19,12 @@ import 'package:xveil/domain/group.dart';
 import 'package:xveil/state/group_service.dart';
 import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/ratchet_persistence.dart';
+import 'package:xveil/data/node/ratchet_ffi.dart';
+import 'package:xveil/data/transport/nostr_mail.dart';
+import 'package:xveil/state/nostr_chat.dart';
+import 'package:xveil/state/p2p_endpoint_service.dart';
+import 'package:xveil/state/yggdrasil_binding.dart';
+import 'support/android_nostr.dart';
 import 'support/isolated_chat.dart';
 import 'support/fake_setting_storage.dart';
 
@@ -33,7 +39,8 @@ void main() {
       await store.putSetting(yggdrasilSetting, '1');
       Future<String?> system(bool present) =>
           EmbeddedYggdrasil.systemPermission(store, workerPresent: present);
-      expect(await system(false), '1');
+      const embeddedBuild = String.fromEnvironment('XVEIL_YGG_UPLINK');
+      expect(await system(false), embeddedBuild.isEmpty ? '1' : null);
       expect(await system(true), isNull);
       await store.putSetting('node.yggdrasil.seed.v1', 'damaged');
       expect(
@@ -119,8 +126,11 @@ echo INVALID
     },
   );
 
+  final auto = Platform.environment['XV_YGG_AUTO'] == '1';
   test(
-    'three profile workers retain concurrent sessions across peer loss and restore addresses on unlock',
+    auto
+        ? 'signed Nostr offers connect isolated workers after restart'
+        : 'three profile workers retain concurrent sessions across peer loss and restore addresses on unlock',
     () async {
       expect(ensureVeilClientLoaded(dylibPath: veil!), isTrue);
       expect(ensureHiddenVolumeLoaded(), isTrue);
@@ -228,6 +238,167 @@ echo INVALID
       final local = BootstrapInvite.parse(await caller.createInvite());
       final target = right.listener.invitationFor(remote, remote)!.toUri();
       await expectLater(caller.joinP2PEndpoint(target), throwsStateError);
+      if (auto) {
+        final relay = await AndroidNostrStand.start(
+          InternetAddress.loopbackIPv4,
+          loopbackPort: int.parse(
+            Platform.environment['XVEIL_NOSTR_STAND_PORT']!,
+          ),
+        );
+        relay.online = true;
+        final events = NostrMailEvents.load(library: lib)!;
+        final ids = [local.nodeId, remote.nodeId];
+        final settings = (
+          code: NostrChatCode.create(ids.first, ids.last),
+          urls: relay.localUrl.toString(),
+          alongsideRelays: false,
+          groups: true,
+          endpoints: true,
+        );
+        final allowed = [false, true];
+        VeilFlutterTransport client(int i) =>
+            stacks[i]!.transport as VeilFlutterTransport;
+        Future<void> wait(String stage, Future<bool> Function() ready) async {
+          final watch = Stopwatch()..start();
+          while (!await ready()) {
+            if (watch.elapsed.inSeconds > 35) fail(stage);
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+          }
+          stdout.writeln('Embedded stand passed $stage');
+        }
+
+        Future<bool> direct() async =>
+            (await client(0).peerPnetStatus(ids[1].bytes)).admitted &&
+            (await client(1).peerPnetStatus(ids[0].bytes)).admitted;
+        Future<NostrChats> start(int i) async {
+          final store = stores[i]!;
+          final peer = ids[1 - i];
+          await store.upsertContact(
+            Contact(nodeId: peer, status: ContactStatus.accepted),
+          );
+          final service = chats[i] =
+              MessagingService(client(i), store, anonymous: false)
+                ..ratchet = ratchetPersistenceFor(stacks[i], store)
+                ..start();
+          final mail = NostrChats(
+            ids[i],
+            store,
+            client(i),
+            service,
+            events,
+            stacks[i]!.ratchetState as FfiRatchetStateHandle,
+            endpointPolicy: (p) async => allowed[i] && p == peer,
+          );
+          addTearDown(mail.close);
+          return mail;
+        }
+
+        // Only the initial contact checkpoint uses a local bootstrap.
+        await caller.joinP2PEndpoint(
+          BootstrapInvite(
+            publicKey: remote.publicKey,
+            nonce: remote.nonce,
+            algo: remote.algo,
+            transport: 'quic://127.0.0.1:${b.listenPort}',
+          ).toUri(),
+        );
+        await wait('checkpoint session', direct);
+        for (final i in [0, 1]) {
+          final mail = await start(i);
+          expect(await mail.save(ids[1 - i], settings), isTrue);
+          expect(mail.hasCheckpoint(ids[1 - i]), isTrue);
+          mail.close();
+        }
+        await stop(0);
+        await stop(1);
+        final services = <P2PEndpointService>[];
+        for (final i in [0, 1]) {
+          final stack = await boot(i, fresh: false);
+          final mail = await start(i);
+          expect(await mail.ready, isTrue);
+          final invite = BootstrapInvite.parse(await client(i).createInvite());
+          expect(invite.nodeId, ids[i]);
+          final other = ids[1 - i];
+          final endpoints = P2PEndpointService(
+            chats[i]!,
+            localAllowsP2P: (p) async => allowed[i] && p == other,
+            messagingAllowsP2P: (p) async => allowed[i] && p == other,
+            yggdrasilListener: stack.yggdrasilListener,
+            embeddedYggdrasil: stack.embeddedYggdrasil,
+            yggdrasilBinding: () async => YggdrasilBinding(
+              NativeGroupSigner(
+                identityToml: (await stores[i]!.loadNodeConfig())!,
+                selfId: ids[i],
+                selfPubKey: invite.publicKey,
+                lib: lib,
+              ),
+            ),
+            myIdentity: () => invite,
+            selfNode: client(i).nodeId,
+            listenScheme: () => stack.listenScheme,
+            listenPort: () => stack.listenPort,
+            lanListenEnabled: () => true,
+            localAddresses: () async => [],
+            acceptedPeers: () async => [other],
+            pnetStatus: client(i).peerPnetStatus,
+            joinEndpoint: client(i).joinP2PEndpoint,
+          )..start();
+          addTearDown(endpoints.dispose);
+          services.add(endpoints);
+          endpoints.onDirectSessionUp = chats[i]!.onDirectSessionUp;
+          chats[i]!.routeFor = endpoints.routeFor;
+        }
+        expect(await direct(), isFalse);
+        Future<void> poll(int i) => chats[i]!.nostrRouteFor!(ids[1 - i])!.drain(
+          (msg) => chats[i]!.deliverInbound(msg, waitForReceipts: false),
+        );
+        await services[1].announceLocalEndpoints();
+        await wait(
+          'encrypted announcement',
+          () async => relay.accepted.isNotEmpty,
+        );
+        await poll(0);
+        expect(services[0].knownEndpoints(ids[1]), isEmpty);
+        expect(await direct(), isFalse);
+        allowed[0] = true;
+        await services[0].announceLocalEndpoints();
+        await services[1].maybeShare(ids[0], force: true);
+        await wait('mutual admission', () async {
+          for (final i in [0, 1]) {
+            await poll(i);
+          }
+          return direct();
+        });
+        for (final i in [0, 1]) {
+          final peer = (await client(
+            i,
+          ).mailboxPeers()).where((p) => p.isActive).single;
+          expect(peer.transport, stacks[1 - i]!.yggdrasilListener!.transport);
+          expect(peer.relayCapable, isNot(true));
+        }
+        relay.online = false;
+        const body = 'signed mesh after restart';
+        await chats[0]!.sendText(ids[1], body);
+        await wait('delivery without Nostr', () async {
+          final sent = (await stores[0]!.loadMessages(
+            ids[1].hex,
+          )).where((m) => m.body == body).single;
+          if (sent.status != MessageStatus.delivered) return false;
+          final got = (await stores[1]!.loadMessages(
+            ids[0].hex,
+          )).where((m) => m.body == body).single;
+          expect(got.id, sent.id);
+          return true;
+        });
+        allowed[0] = false;
+        await chats[0]!.setContactP2POverride(ids[1], ContactP2POverride.deny);
+        expect(stacks[0]!.embeddedYggdrasil!.running, isTrue);
+        await wait(
+          'revoked mesh session',
+          () async => !(await client(0).mailboxPeers()).any((p) => p.isActive),
+        );
+        return;
+      }
       expect(left.listener.canAdvertise, isFalse);
       await left.pairLocal(right);
       expect(left.listener.canAdvertise, isTrue);

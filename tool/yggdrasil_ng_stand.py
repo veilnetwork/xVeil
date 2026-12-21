@@ -14,6 +14,7 @@ import subprocess
 import threading
 import sys
 import tempfile
+import time
 
 from stand_build import guarded_build
 from yggdrasil_stand import address, codec_probe, counters, docker
@@ -42,7 +43,8 @@ def main(args):
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
         codec_probe(args, scratch)
         built = build()
-        profiles = args == ["--profiles"]
+        auto = args == ["--auto"]
+        profiles = auto or args == ["--profiles"]
         if profiles:
             built = built.with_name("xveil-yggdrasil")
         # Never execute from a shared Cargo target while a later build may
@@ -55,8 +57,14 @@ def main(args):
             if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
                 raise RuntimeError("Profile stand requires VEIL_FFI_DYLIB and XVEIL_HV_DYLIB")
             env = dict(os.environ, XV_YGG_WORKER_TEST=str(binary))
-            subprocess.run(["flutter", "test", "--no-pub", "-r", "expanded",
-                            "test/embedded_yggdrasil_native_test.dart"], env=env, check=True)
+            with contextlib.ExitStack() as stack:
+                command = ["flutter", "test", "--no-pub", "-r", "expanded"]
+                if auto:
+                    neighbour = stack.enter_context(router())
+                    command.append("--dart-define=XVEIL_YGG_UPLINK=" + neighbour)
+                    env["XV_YGG_AUTO"] = "1"
+                subprocess.run([*command, "test/embedded_yggdrasil_native_test.dart"],
+                               env=env, check=True)
         else:
             run(binary, args)
 
@@ -75,6 +83,42 @@ def forward(container, sock, target):
         ["docker", "exec", "-i", container, "socat", "STDIO", target],
         stdin=sock, stdout=sock,
     )
+
+
+@contextlib.contextmanager
+def router():
+    # A single isolated routing neighbour. No host routes or published ports.
+    cfg = json.dumps({"IfName": "none", "MulticastInterfaces": [],
+                      "Listen": ["tcp://127.0.0.1:9001"]})
+    container = docker("run", "-d", "--network", "none", "xveil-ygg-stand:local",
+                       "sh", "-ec", 'echo "$1" | yggdrasil -useconf', "sh", cfg)
+    try:
+        for _ in range(50):
+            try:
+                info = docker("exec", container, "yggdrasilctl", "-json", "getself")
+                pin = json.loads(info)["key"]
+                break
+            except subprocess.CalledProcessError:
+                time.sleep(.2)
+        else:
+            raise RuntimeError("Yggdrasil routing neighbour did not start")
+
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                with forward(container, self.request, "TCP4:127.0.0.1:9001") as peer:
+                    peer.wait()
+
+        with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+            server.daemon_threads = True
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            try:
+                yield f"127.0.0.1:{server.server_address[1]}#{pin}"
+            finally:
+                server.shutdown()
+                thread.join()
+    finally:
+        docker("rm", "-f", container)
 
 
 @contextlib.contextmanager

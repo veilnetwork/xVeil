@@ -11,6 +11,7 @@ import '../core/elapsed_clock.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../data/node/yggdrasil.dart';
+import '../data/node/embedded_yggdrasil.dart';
 import '../data/node/yggdrasil_contacts.dart';
 import '../data/transport/bootstrap_invite.dart';
 import '../data/transport/veil_flutter_transport.dart';
@@ -89,6 +90,7 @@ class P2PEndpointService {
     required this._myIdentity,
     Future<BootstrapInvite> Function()? myTransportIdentity,
     this.yggdrasilListener,
+    this.embeddedYggdrasil,
     this.yggdrasilBinding,
     this.yggdrasilContacts,
     required this._listenPort,
@@ -162,6 +164,7 @@ class P2PEndpointService {
   /// instead name a sovereign authority with no transport key or nonce.
   final Future<BootstrapInvite> Function()? _myTransportIdentity;
   final YggdrasilListener? yggdrasilListener;
+  final EmbeddedYggdrasil? embeddedYggdrasil;
   final Future<YggdrasilBinding?> Function()? yggdrasilBinding;
   final YggdrasilContacts? yggdrasilContacts;
   final int Function() _listenPort;
@@ -435,12 +438,19 @@ class P2PEndpointService {
     _started = true;
     _handler = _onFrame;
     _messaging.onP2PEndpoints = _handler;
+    final mesh = embeddedYggdrasil;
+    if (mesh != null) {
+      _messaging.onP2PPolicyChanged = (peer) =>
+          mesh.recheck(_localAllowsP2P, peer: peer);
+      unawaited(mesh.recheck(_localAllowsP2P));
+    }
   }
 
   void dispose() {
     _disposed = true;
     if (_messaging.onP2PEndpoints == _handler) {
       _messaging.onP2PEndpoints = null;
+      if (embeddedYggdrasil != null) _messaging.onP2PPolicyChanged = null;
     }
   }
 
@@ -1240,6 +1250,7 @@ class P2PEndpointService {
             await _isOwnDevice(peer).timeout(_endpointReadDeadline);
         if (_disposed) return;
         bool Function(YggdrasilBinding)? delegated;
+        Future<void> Function(NodeId)? provision;
         if (yggdrasilListener == null || proof == null) {
           // Older releases may include an unsigned Yggdrasil address
           // alongside usable LAN candidates. Never retain that address.
@@ -1268,6 +1279,21 @@ class P2PEndpointService {
             _now(),
           );
           if (!valid(binding)) return;
+          final mesh = embeddedYggdrasil;
+          if (mesh != null) {
+            provision = (device) async {
+              if (device.hex != deviceKey) return;
+              final offer = uris.where(YggdrasilBinding.isAddress).singleOrNull;
+              if (offer == null) return;
+              await mesh.acceptSignedEndpoint(BootstrapInvite.parse(offer), peer, () async {
+                if (_disposed || !_lanListenEnabled()) return false;
+                final allowed = await _localAllowsP2P(peer)
+                    .timeout(_endpointReadDeadline, onTimeout: () => false);
+                return allowed && !_disposed && _lanListenEnabled() &&
+                    _peerEndpointTs[device.hex] == ts && valid(binding);
+              });
+            };
+          }
           if (!ownSender && author == peer && deviceKey != peer.hex) {
             delegated = valid;
           }
@@ -1356,6 +1382,8 @@ class P2PEndpointService {
                 'xVeil[p2p]: peer ${peer.short} shared ${uris.length} '
                 'endpoint(s)${reshareRequested ? ' (reshare requested)' : ''}',
           );
+          await provision?.call(updatedDevice ?? peer);
+          if (_disposed) return;
           // Symmetric warm-up: answer with ours (forced fresh when the peer
           // asked — call-time mutual exchange — else throttled), then dial
           // theirs. The reply never re-requests a reshare, so the exchange
@@ -1480,6 +1508,8 @@ class P2PEndpointService {
                 'xVeil[p2p]: peer ${device.short} shared ${group.length} '
                 'endpoint(s)${reshareRequested ? ' (reshare requested)' : ''}',
           );
+          await provision?.call(device);
+          if (_disposed) return;
           stored.add(device);
         }
         // The reply goes to each device that actually shared — replying to
@@ -1883,6 +1913,7 @@ final p2pEndpointServiceProvider = Provider<P2PEndpointService?>((ref) {
     myTransportIdentity: () async =>
         BootstrapInvite.parse(await transport.createInvite()),
     yggdrasilListener: stack.yggdrasilListener,
+    embeddedYggdrasil: stack.embeddedYggdrasil,
     yggdrasilBinding: () async {
       final signer = await ref.read(groupSignerProvider.future);
       if (!ref.mounted || signer is! NativeGroupSigner) return null;
@@ -1914,6 +1945,12 @@ final p2pEndpointServiceProvider = Provider<P2PEndpointService?>((ref) {
       );
     },
   )..start();
+  final mesh = stack.embeddedYggdrasil;
+  if (mesh != null) {
+    ref.listen(p2pPolicyProvider, (_, _) {
+      unawaited(mesh.recheck(svc._localAllowsP2P));
+    });
+  }
   // The link that gives a CONVERSATION a direct route. Without it the ladder
   // exists but nothing in messaging ever calls it, which is exactly the state
   // this replaces.

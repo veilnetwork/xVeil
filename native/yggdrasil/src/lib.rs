@@ -78,6 +78,7 @@ pub struct Node {
     core: Arc<Core>,
     ip: Arc<ReadWriteCloser>,
     routes: Routes,
+    uplink: Option<[u8; 32]>,
     reader: tokio::task::JoinHandle<()>,
 }
 
@@ -125,6 +126,7 @@ impl Node {
             ip,
             routes,
             reader,
+            uplink: None,
         }
     }
 
@@ -142,6 +144,60 @@ impl Node {
         if peer == addr || ed25519_dalek::VerifyingKey::from_bytes(&link_key).is_err() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        self.reserve(peer, link_key)
+    }
+
+    /// The uplink is provisioned by the application, never by an offer.
+    /// Its key authenticates a routing neighbour, not an xVeil session.
+    pub async fn join_uplink(&mut self, spec: &str) -> io::Result<()> {
+        let invalid = io::ErrorKind::InvalidInput;
+        let (addr, pin) = spec.split_once('#').ok_or(invalid)?;
+        let addr = addr
+            .parse::<std::net::SocketAddrV4>()
+            .map_err(|_| invalid)?;
+        if self.uplink.is_some()
+            || addr.port() == 0
+            || addr.ip().is_unspecified()
+            || addr.ip().is_multicast()
+            || addr.ip().is_broadcast()
+            || pin.len() != 64
+            || !pin.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(invalid.into());
+        }
+        let mut key = [0; 32];
+        for (i, byte) in key.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&pin[i * 2..i * 2 + 2], 16).map_err(|_| invalid)?;
+        }
+        let verifying = ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(|_| invalid)?;
+        if verifying.is_weak() || Self::address_for(&key) == self.address() {
+            return Err(invalid.into());
+        }
+        self.core
+            .add_peer(&format!("tcp://{addr}?key={pin}"))
+            .await
+            .map_err(io::Error::other)?;
+        self.uplink = Some(key);
+        Ok(())
+    }
+
+    pub fn authorize_mesh(&self, peer: Ipv6Addr) -> io::Result<Peer> {
+        let key = self.uplink.ok_or(io::ErrorKind::NotConnected)?;
+        if peer.octets()[0] != 2 || peer == self.address() || peer == Self::address_for(&key) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.reserve(peer, key)
+    }
+
+    /// The caller must abort and join the corresponding pump first.
+    pub fn release_mesh(&self, peer: Ipv6Addr) {
+        if self.uplink.is_some() {
+            self.routes.lock().unwrap().remove(&peer);
+        }
+    }
+
+    fn reserve(&self, peer: Ipv6Addr, link_key: [u8; 32]) -> io::Result<Peer> {
+        let addr = self.address();
         let (tx, incoming) = mpsc::channel(128);
         let mut routes = self.routes.lock().unwrap();
         if routes.contains_key(&peer) {
@@ -402,6 +458,39 @@ mod tests {
             others.push(node.authorize(key()).unwrap());
         }
         assert!(node.authorize(key()).is_err());
+        node.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn routing_neighbour_gets_no_application_access() {
+        let mut node = Node::new(SigningKey::generate(&mut OsRng)).await;
+        let key = SigningKey::generate(&mut OsRng).verifying_key().to_bytes();
+        let other = "201::2".parse().unwrap();
+        assert!(node.authorize_mesh(other).is_err());
+        for spec in [
+            "127.0.0.1:1234",
+            "localhost:1234#pin",
+            "127.0.0.1:1234#bad",
+            &format!("127.0.0.1:1234#{}", "00".repeat(32)),
+        ] {
+            assert!(node.join_uplink(spec).await.is_err());
+        }
+        node.uplink = Some(key);
+        for addr in [
+            "::1",
+            "::ffff:192.168.1.1",
+            "fd00::1",
+            "fe80::1",
+            "300::1",
+            "2001:db8::1",
+        ] {
+            assert!(node.authorize_mesh(addr.parse().unwrap()).is_err());
+        }
+        assert!(node.authorize_mesh(node.address()).is_err());
+        assert!(node.authorize_mesh(Node::address_for(&key)).is_err());
+        assert!(node.routes.lock().unwrap().is_empty());
+        let _approved = node.authorize_mesh(other).unwrap();
+        assert!(node.authorize_mesh(other).is_err());
         node.close().await.unwrap();
     }
 

@@ -2,6 +2,7 @@
 //! input is a raw seed, never a command line argument or environment variable.
 use ed25519_dalek::SigningKey;
 use std::{
+    collections::HashMap,
     io::{self, Read, Write},
     net::Ipv6Addr,
     time::Duration,
@@ -9,7 +10,7 @@ use std::{
 use tokio::{
     net::{TcpListener, TcpStream},
     sync::{mpsc, oneshot},
-    task::JoinSet,
+    task::JoinHandle,
 };
 use xveil_yggdrasil::Node;
 use zeroize::Zeroizing;
@@ -35,14 +36,21 @@ fn run() -> io::Result<()> {
     drop(seed);
     let public = key.verifying_key().to_bytes();
     let hex: String = public.iter().map(|b| format!("{b:02x}")).collect();
-    reply(&format!("XVEIL2 {hex} {}", Node::address_for(&public)))?;
-
+    // Bind the sole host destination before any remote offer can arrive.
+    let mut bytes = [0; 2];
+    input.read_exact(&mut bytes)?;
+    let service = u16::from_be_bytes(bytes);
+    let mut args = std::env::args().skip(1);
+    let uplink = args.next();
+    if !(1024..65535).contains(&service) || args.next().is_some() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     // Each fixed-size record adds one approved peer. Only the parent
     // writes to this pipe. EOF cancels even a pending mesh handshake.
     let (end, stopped) = oneshot::channel();
     let (send, mut records) = mpsc::channel(2);
     std::thread::spawn(move || {
-        let mut record = [0; 37];
+        let mut record = [0; 35];
         while input.read_exact(&mut record).is_ok() {
             if send.blocking_send(record).is_err() {
                 break;
@@ -55,28 +63,28 @@ fn run() -> io::Result<()> {
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let Some(first) = records.recv().await else {
-            return Ok(());
-        };
-        let node = Node::new(key).await;
-        let mut workers = JoinSet::new();
+        let mut node = Node::new(key).await;
+        if let Some(spec) = &uplink {
+            node.join_uplink(spec).await?;
+        }
+        reply(&format!("XVEIL3 {hex} {}", node.address()))?;
+        let mut workers = HashMap::new();
         let result = tokio::select! {
             biased;
             _ = stopped => Ok(()),
             result = async {
-                let mut record = first;
-                let local_service = &first[35..];
-                loop {
-                    if &record[35..] != local_service ||
-                        attach(&node, record, &mut workers).await.is_err() {
+                while let Some(record) = records.recv().await {
+                    if attach(&node, service, uplink.is_some(), record, &mut workers).await.is_err() {
                         reply("REJECT 0")?;
                     }
-                    let Some(next) = records.recv().await else { return Ok(()); };
-                    record = next;
                 }
+                Ok(())
             } => result,
         };
-        workers.shutdown().await;
+        for (_, task) in workers {
+            task.abort();
+            let _ = task.await;
+        }
         node.close().await.map_err(io::Error::other)?;
         result
     })
@@ -84,52 +92,76 @@ fn run() -> io::Result<()> {
 
 async fn attach(
     node: &Node,
-    record: [u8; 37],
-    workers: &mut JoinSet<io::Result<()>>,
+    service: u16,
+    routed: bool,
+    record: [u8; 35],
+    workers: &mut HashMap<Ipv6Addr, JoinHandle<io::Result<()>>>,
 ) -> io::Result<()> {
     let peer = record[..32].try_into().unwrap();
     let port = u16::from_be_bytes([record[33], record[34]]);
-    let service = u16::from_be_bytes([record[35], record[36]]);
-    let dial = match record[32] {
-        1 if port >= 1024 => true,
-        0 if port == 0 => false,
-        _ => return Err(io::ErrorKind::InvalidInput.into()),
-    };
-    if !(1024..65535).contains(&service) {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
     const MESH_PORT: u16 = 9000;
     let host = Ipv6Addr::LOCALHOST;
-    let local = TcpListener::bind((host, 0)).await?;
-    let adapter = local.local_addr()?.port();
+    let (remote, dial) = match (routed, record[32]) {
+        (true, 3) if port == 0 && record[16..32] == [0; 16] => {
+            let addr = Ipv6Addr::from(<[u8; 16]>::try_from(&record[..16]).unwrap());
+            let task = workers.remove(&addr).ok_or(io::ErrorKind::NotFound)?;
+            task.abort();
+            let _ = task.await;
+            node.release_mesh(addr);
+            return reply("CLOSED 0");
+        }
+        (true, 2) if port == MESH_PORT && record[16..32] == [0; 16] => {
+            let addr = Ipv6Addr::from(<[u8; 16]>::try_from(&record[..16]).unwrap());
+            (addr, node.address() < addr)
+        }
+        (false, 1) if port >= 1024 => (Node::address_for(&peer), true),
+        (false, 0) if port == 0 => (Node::address_for(&peer), false),
+        _ => return Err(io::ErrorKind::InvalidInput.into()),
+    };
     if dial {
-        let remote = Node::address_for(&peer);
-        let mut link = node
-            .attach_local(peer, port, true, Duration::from_secs(8))
-            .await?;
-        workers.spawn(async move {
-            loop {
-                let (client, _) = local.accept().await?;
-                check(
-                    link.pump(async { Ok(client) }, Some(remote), MESH_PORT)
-                        .await,
-                )?;
-            }
-        });
+        let local = TcpListener::bind((host, 0)).await?;
+        let adapter = local.local_addr()?.port();
+        let mut link = if routed {
+            node.authorize_mesh(remote)?
+        } else {
+            node.attach_local(peer, port, true, Duration::from_secs(8))
+                .await?
+        };
+        workers.insert(
+            remote,
+            tokio::spawn(async move {
+                loop {
+                    let (client, _) = local.accept().await?;
+                    check(
+                        link.pump(async { Ok(client) }, Some(remote), MESH_PORT)
+                            .await,
+                    )?;
+                }
+            }),
+        );
         reply(&format!("DIAL {adapter}"))
     } else {
-        drop(local);
-        let mut link = node
-            .attach_local(peer, adapter, false, Duration::ZERO)
-            .await?;
-        workers.spawn(async move {
-            loop {
-                check(
-                    link.pump(TcpStream::connect((host, service)), None, MESH_PORT)
-                        .await,
-                )?;
-            }
-        });
+        let (mut link, adapter) = if routed {
+            (node.authorize_mesh(remote)?, 0)
+        } else {
+            let adapter = TcpListener::bind((host, 0)).await?.local_addr()?.port();
+            (
+                node.attach_local(peer, adapter, false, Duration::ZERO)
+                    .await?,
+                adapter,
+            )
+        };
+        workers.insert(
+            remote,
+            tokio::spawn(async move {
+                loop {
+                    check(
+                        link.pump(TcpStream::connect((host, service)), None, MESH_PORT)
+                            .await,
+                    )?;
+                }
+            }),
+        );
         reply(&format!("LISTEN {adapter}"))
     }
 }

@@ -368,6 +368,19 @@ endpoint and process cleanup. The stand also covers denied P2P, malformed
 startup and address isolation. Pairing across physical devices, bundle
 packaging and mobile lifecycle remain open.
 
+Run `bash tool/nostr_stand.sh --ng --auto` with the local
+`xveil-ygg-stand:local` image and matching Veil and hidden-volume libraries.
+The stand supplies a disposable Yggdrasil neighbour via
+`XVEIL_YGG_UPLINK` (IPv4 socket address and public key separated by #).
+There is no public default. The router runs without TUN or a Docker network.
+Only the initial contact checkpoint uses loopback QUIC. After restart the
+two workers discover each other through signed Nostr offers. The test checks
+denied consent, both mesh addresses, delivery with Nostr offline and contact
+revocation. The neighbour has no application route. Only the local parent
+sets the xVeil loopback destination at startup. An offer can name only
+an individual mesh address on TCP port 9000. This test covers a local
+router, not Internet availability or release packaging.
+
 The same runner supports `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Use `--call` or `--room` instead of `--p2p` to test lookup before the first
 scheduled poll, or `--yggdrasil` for offline chat and relay recovery. In
@@ -893,6 +906,19 @@ RealVeilStack открывают разные скрытые тома и зап�
 сбой при старте и изоляция адресов. Автоматическое соединение разных
 устройств, включение в комплект приложения и запуск на телефоне
 требуют отдельной работы.
+
+Для автоматического соединения двух профилей запустите
+`bash tool/nostr_stand.sh --ng --auto`. Нужны образ `xveil-ygg-stand:local`
+и совместимые библиотеки Veil и hidden-volume. Стенд передаёт сборке
+`XVEIL_YGG_UPLINK` с адресом IPv4, портом и публичным ключом временного
+соседа Yggdrasil. Публичный сосед по умолчанию не задан. У контейнера
+нет TUN и подключения к сети Docker. Для подготовки контактов используется
+локальный QUIC. После перезапуска профили обмениваются подписанными адресами
+через Nostr. Проверяются запрет P2P, оба адреса, доставка при отключённом
+Nostr и отзыв разрешения у контакта. Сосед не получает доступ к сервису.
+Локальный порт xVeil задаётся при запуске. Из объявления принимается
+только адрес отдельного узла с портом TCP 9000. Проверка ограничена
+локальным стендом.
 
 Для согласования P2P запустите `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Вместо `--p2p` используйте `--call` или `--room` для поиска до первого

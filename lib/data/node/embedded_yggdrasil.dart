@@ -30,6 +30,7 @@ final class EmbeddedYggdrasil {
   Future<void>? _closing;
   late final int _localPort;
   late final NodeId _device;
+  final _owners = <String, NodeId>{};
   final _routes = <String, ({NodeId device, int? dialPort})>{};
   // Only locally created, key-pinned listeners may be reused on reconnect.
   final _listeners = <String, ({NodeId device, int port})>{};
@@ -82,12 +83,17 @@ final class EmbeddedYggdrasil {
   }) async {
     if (await profile.getSetting(yggdrasilSetting) != '1') return null;
     if (await profile.getSetting(yggdrasilSystemOnlySetting) == '1') return '1';
-    if (workerPresent || await profile.getSetting(_seedKey) != null) {
+    if (_uplink.isNotEmpty ||
+        workerPresent ||
+        await profile.getSetting(_seedKey) != null) {
       return null;
     }
     return '1';
   }
 
+  // Public routing neighbour supplied by the build. Never parse host
+  // destinations from a peer, an invitation or a restored profile.
+  static const _uplink = String.fromEnvironment('XVEIL_YGG_UPLINK');
   static const _seedKey = 'node.yggdrasil.seed.v1';
 
   static Future<bool> _permitted(Storage profile) async {
@@ -146,11 +152,9 @@ final class EmbeddedYggdrasil {
       final port = local.port;
       await local.close();
       if (port < 1024 || port >= 65535) return null;
-      final child = await Process.start(
-        executable,
-        const [],
-        includeParentEnvironment: false,
-      );
+      final child = await Process.start(executable, [
+        if (_uplink.isNotEmpty) _uplink,
+      ], includeParentEnvironment: false);
       final lines = StreamIterator(
         child.stdout.transform(utf8.decoder).transform(const LineSplitter()),
       );
@@ -164,8 +168,9 @@ final class EmbeddedYggdrasil {
         }),
       );
       child.stdin.add(seed);
+      child.stdin.add([port >> 8, port & 255]);
       await child.stdin.flush();
-      final fields = await worker._reply('XVEIL2', 3);
+      final fields = await worker._reply('XVEIL3', 3);
       if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(fields[1]) ||
           yggdrasilHost(fields[2]) != fields[2] ||
           !await worker._enabled()) {
@@ -176,7 +181,7 @@ final class EmbeddedYggdrasil {
       worker.listener = YggdrasilListener.embedded(
         fields[2],
         port,
-        () => owner.running && owner._routes.isNotEmpty,
+        () => owner.running && (_uplink.isNotEmpty || owner._routes.isNotEmpty),
       );
       return worker;
     } catch (_) {
@@ -218,13 +223,103 @@ final class EmbeddedYggdrasil {
     if (!await _enabled() || !await other._enabled()) {
       throw StateError('Mesh disabled');
     }
-    final record = Uint8List(37)
+    final record = Uint8List(35)
       ..setRange(0, 32, NodeId.fromHex(other.publicKey).bytes);
     final dial = linkPort != null;
     ByteData.sublistView(record)
       ..setUint8(32, dial ? 1 : 0)
-      ..setUint16(33, linkPort ?? 0)
-      ..setUint16(35, _localPort);
+      ..setUint16(33, linkPort ?? 0);
+    return await _exchange(record, dial: dial) ?? 0;
+  }
+
+  /// Called only after device signature, freshness and consent checks.
+  Future<void> acceptSignedEndpoint(
+    BootstrapInvite invite,
+    NodeId owner,
+    Future<bool> Function() allowed,
+  ) {
+    final work = _tail.then((_) async {
+      final target = invite.transport;
+      if (_uplink.isEmpty ||
+          target == null ||
+          !isCanonicalYggdrasilEndpoint(target) ||
+          Uri.parse(target).port != 9000 ||
+          target == listener.transport ||
+          invite.nodeId == _device ||
+          _routes.containsKey(target) ||
+          _routes.values.any((r) => r.device == invite.nodeId) ||
+          _routes.length >= 32 ||
+          !await _enabled() ||
+          !await allowed()) {
+        return;
+      }
+      final record = Uint8List(35)
+        ..setRange(0, 16, InternetAddress(Uri.parse(target).host).rawAddress);
+      ByteData.sublistView(record)
+        ..setUint8(32, 2)
+        ..setUint16(33, 9000);
+      final port = await _exchange(record);
+      if (port == null) return;
+      try {
+        if (await allowed()) {
+          _owners[target] = owner;
+          _routes[target] = (
+            device: invite.nodeId,
+            dialPort: port == 0 ? null : port,
+          );
+          return;
+        }
+      } finally {
+        if (!_routes.containsKey(target)) await _revoke(target);
+      }
+    });
+    _tail = work.then<void>((_) {}, onError: (Object _) {});
+    return work;
+  }
+
+  Future<void> _revoke(String target) async {
+    _routes.remove(target);
+    _owners.remove(target);
+    if (!running) return;
+    final record = Uint8List(35)
+      ..setRange(0, 16, InternetAddress(Uri.parse(target).host).rawAddress)
+      ..[32] = 3;
+    try {
+      _child.stdin.add(record);
+      await _child.stdin.flush();
+      if ((await _reply('CLOSED', 2)).last != '0') await close();
+    } catch (_) {
+      await close();
+    }
+  }
+
+  /// Serialize policy changes with offers, including a change while the
+  /// native process is still opening a stream. Retire only affected devices.
+  Future<void> recheck(Future<bool> Function(NodeId) allowed, {NodeId? peer}) {
+    if (_uplink.isEmpty || !running) return Future.value();
+    final work = _tail.then((_) async {
+      final targets = await Future.wait([
+        for (final entry in _owners.entries.toList())
+          if (peer == null || entry.value == peer)
+            () async {
+              var keep = false;
+              try {
+                keep = await allowed(
+                  entry.value,
+                ).timeout(const Duration(seconds: 2));
+              } catch (_) {}
+              return keep ? null : entry.key;
+            }(),
+      ]);
+      for (final target in targets.whereType<String>()) {
+        await _revoke(target);
+      }
+    });
+    _tail = work.then<void>((_) {}, onError: (Object _) {});
+    return work;
+  }
+
+  Future<int?> _exchange(Uint8List record, {bool? dial}) async {
     try {
       _child.stdin.add(record);
       await _child.stdin.flush();
@@ -232,13 +327,15 @@ final class EmbeddedYggdrasil {
         throw StateError('Worker stopped');
       }
       final line = _lines.current;
-      if (line == 'REJECT 0') return 0;
+      if (line == 'REJECT 0') return null;
       final fields = line.split(' ');
-      if (fields.length != 2 || fields.first != (dial ? 'DIAL' : 'LISTEN')) {
+      final passive = line == 'LISTEN 0' && dial == null;
+      if (fields.length != 2 ||
+          fields.first != (dial == false || passive ? 'LISTEN' : 'DIAL')) {
         throw StateError('Unexpected response');
       }
       final port = int.parse(fields[1]);
-      if (port < 1024 || port > 65535 || !await _enabled()) {
+      if ((!passive && port < 1024) || port > 65535 || !await _enabled()) {
         throw StateError('Mesh unavailable');
       }
       return port;

@@ -1739,6 +1739,7 @@ class MessagingService {
   Future<void> debugAckTo(InboundMessage m, String id) => _ackTo(m, id);
 
   final _changes = StreamController<void>.broadcast();
+  Future<void> Function(NodeId peer)? onP2PPolicyChanged;
   final _contactStatusChanges =
       StreamController<ContactStatusChange>.broadcast();
   // Genuinely-new incoming messages (post-dedup), for the notification layer.
