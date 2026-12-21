@@ -63,6 +63,34 @@ void main() {
     },
   );
   test(
+    'trimming retains the latest responder of each family in lookup order',
+    () async {
+      final store = FakeSettingStorage();
+      final rows = [
+        for (var n = 1; n <= 62; n++)
+          [
+            '[2001:db8:${n.toRadixString(16)}:bbbb:cccc:dddd:eeee:ffff]:6881',
+            1790000000,
+          ],
+        ['192.0.2.1:6881', 1790000001],
+        ['[2001:db8:ffff::1]:6881', 1790000002],
+      ];
+      for (var i = 1; i <= 4; i++) {
+        final checkpoint = (await MainlineCheckpoint.open(store, '$i' * 64))!;
+        checkpoint.start(() => jsonEncode(rows));
+        await checkpoint.close();
+      }
+      for (var i = 1; i <= 4; i++) {
+        final reopened = (await MainlineCheckpoint.open(store, '$i' * 64))!;
+        final kept = jsonDecode(reopened.initial!) as List;
+        expect(kept.first, rows.first);
+        expect(kept.sublist(kept.length - 2), rows.sublist(62));
+        expect(kept, [...rows.take(kept.length - 2), ...rows.skip(62)]);
+      }
+    },
+  );
+
+  test(
     'shutdown waits for pending commit, then saves latest data once',
     () async {
       final store = _Delayed();
@@ -189,7 +217,17 @@ void main() {
       final dir = await Directory.systemTemp.createTemp('xv-dht-');
       addTearDown(() => dir.delete(recursive: true));
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      final good = '[["11.1.1.1:6881",$now]]';
+      final full = [
+        for (var n = 1; n <= 61; n++)
+          [
+            '[2001:db8:${n.toRadixString(16)}:bbbb:cccc:dddd:eeee:ffff]:6881',
+            now - 60,
+          ],
+        ['11.1.1.1:6881', now],
+        ['[2001:db8:ffff::1]:6881', now],
+      ];
+      final good = jsonEncode(full);
+      String? retained;
       for (var i = 0; i < 2; i++) {
         final store = HiddenVolumeStorage.async(
           workerSpaceOpener('${dir.path}/test.hv'),
@@ -209,11 +247,15 @@ void main() {
           try {
             expect(node.mainlineContacts(), isNull);
             final checkpoint = (await MainlineCheckpoint.open(store, scope))!;
-            expect(checkpoint.initial, i == 0 ? isNull : equals(good));
+            expect(checkpoint.initial, retained);
             expect(
               node.restoreMainlineContacts(
                 checkpoint.initial ??
-                    '[["11.1.1.1:6881",$now],["127.0.0.1:80",$now]]',
+                    jsonEncode([
+                      ...full.take(61),
+                      ['127.0.0.1:80', now],
+                      ...full.skip(61),
+                    ]),
               ),
               isTrue,
             );
@@ -265,10 +307,14 @@ void main() {
               }
               expect(node.restoreMainlineContacts(good), isFalse);
             }
-            expect(node.mainlineContacts(), good);
+            expect(node.mainlineContacts(), retained ?? good);
             checkpoint.start(node.mainlineContacts);
             await checkpoint.close();
-            expect(checkpoint.initial, good);
+            retained ??= checkpoint.initial!;
+            expect(checkpoint.initial, retained);
+            final saved = jsonDecode(retained) as List;
+            expect(saved.length, lessThan(full.length));
+            expect(saved, [...full.take(saved.length - 2), ...full.skip(61)]);
           } finally {
             expect(
               await node.stopAsync(budget: const Duration(seconds: 60)),

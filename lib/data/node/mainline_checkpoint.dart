@@ -100,15 +100,9 @@ final class MainlineCheckpoint {
       var count = next.length;
       for (final entry in next.entries) {
         final candidates = jsonDecode(entry.value) as List;
-        final contacts = <dynamic>[];
         final allowance = remaining ~/ count--;
         // Account for quotes, colon, both brackets, comma and outer braces.
-        var used = entry.key.length + 8;
-        for (final row in candidates.take(64)) {
-          used += utf8.encode(jsonEncode(row)).length + 1;
-          if (used > allowance) break;
-          contacts.add(row);
-        }
+        final contacts = _fit(candidates, allowance - entry.key.length - 8);
         if (contacts.isEmpty) continue;
         kept[entry.key] = contacts;
         remaining -= utf8.encode(jsonEncode({entry.key: contacts})).length;
@@ -127,6 +121,31 @@ final class MainlineCheckpoint {
     } on Object {
       // Discovery remains usable without the cache. Retry the next tick.
     }
+  }
+
+  // A contact can acknowledge an announcement yet return no peers. The
+  // native lookup moves it behind untried contacts. Reserve space for the
+  // freshest response of each family before trimming, without reordering.
+  static List<dynamic> _fit(List candidates, int budget) {
+    final rows = candidates.take(64).toList();
+    final newest = <bool, int>{};
+    for (final (i, row) in rows.indexed) {
+      if (row case [String address, int seen]) {
+        final ipv6 = address.startsWith('[');
+        final previous = newest[ipv6];
+        if (previous == null || seen > (rows[previous][1] as int)) {
+          newest[ipv6] = i;
+        }
+      }
+    }
+    final selected = <int>{};
+    for (final i in {...newest.values, ...Iterable.generate(rows.length)}) {
+      final size = utf8.encode(jsonEncode(rows[i])).length + 1;
+      if (size > budget) break;
+      selected.add(i);
+      budget -= size;
+    }
+    return [for (final i in selected.toList()..sort()) rows[i]];
   }
 
   Future<void> close() async {

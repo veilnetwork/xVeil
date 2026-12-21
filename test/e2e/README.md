@@ -100,7 +100,7 @@ see your source IP. Public router DNS remains a fallback.
 
 Run `flutter test --no-pub test/bundled_seeds_choice_test.dart` for the
 editor. The native test below reopens the encrypted profile and applies
-both IPv4 and IPv6 hints alongside a separate verified contact. It does
+both IPv4 and IPv6 hints alongside separate cached contacts. It does
 not attempt to reach the example addresses. The separate opt-in time
 witness lookup uses explicit `global.mainline_seeds` before router DNS.
 It has no live profile cache and is not invoked on normal xVeil startup.
@@ -138,6 +138,20 @@ pass announces to three nodes and saves the changed contact order. A new
 client finds the peer and announces to three nodes with fresh tokens.
 Any router DNS lookup fails the test.
 
+Veil `124a1cb5` tests three UDP passes with a fresh client each time.
+One node returns a peer and accepts an announcement. The two silent
+neighbors move behind the next contacts even though the lookup succeeded.
+The test checks all six silent contacts keep their original timestamps.
+A separate simulated lookup keeps an IPv6 contact during an IPv4-only pass.
+
+The xVeil setting holds 2,048 bytes across up to four network scopes.
+When trimming, keep the most recent respondent for each address family
+and fill the remaining space from the front in lookup order. The native
+test imports 63 public addresses and one loopback address, verifies
+loopback filtering and restores the shortened list from the encrypted
+volume into a second node. Both freshest contacts survive at the tail.
+No IPv6 Internet connection is required or tested here.
+
 ### Перезапуск Mainline без публичных серверов
 
 В открытом неанонимном профиле нативного приложения включите в разделе
@@ -153,7 +167,7 @@ Any router DNS lookup fails the test.
 
 Команда `flutter test --no-pub test/bundled_seeds_choice_test.dart`
 проверяет форму. Нативный тест ниже открывает профиль повторно и применяет
-IPv4 и IPv6 вместе с отдельным контактом из кеша. Он не отправляет пакеты
+IPv4 и IPv6 вместе с контактами из кеша. Он не отправляет пакеты
 по адресам из примера. Отдельный поиск свидетелей времени при явном
 включении использует `global.mainline_seeds` до DNS. У него нет доступа
 к кешу запущенного профиля. При обычном старте xVeil он не вызывается.
@@ -192,12 +206,26 @@ xVeil передаёт изменённый порядок во время за�
 После перезапуска он находит пир и публикует порт на трёх узлах со свежими
 токенами. Обращение к DNS прерывает тест.
 
+В Veil `124a1cb5` три прохода по UDP начинают с новым клиентом. Один
+узел возвращает адрес пира и принимает объявление. Два молчащих соседа
+переходят в конец очереди даже при успешном поиске. У всех шести
+молчащих контактов время последнего ответа сохраняется. Отдельная
+имитация проверяет сохранение контакта IPv6 при работе только с IPv4.
+
+На четыре сетевые конфигурации в xVeil отведено 2 048 байт. При сокращении
+списка сохраняем последний ответивший узел каждого семейства адресов,
+остальные места заполняем с начала списка в порядке поиска. Нативный
+тест передаёт 63 публичных адреса и один адрес обратной петли, проверяет
+фильтрацию и загружает сокращённый список из зашифрованного тома во второй
+узел. Оба свежих контакта остаются в конце. Выход в интернет по IPv6
+здесь не проверяется.
+
 ### Mainline UDP and chat across three processes
 
 On the macOS stand, set both storage variables as above and run
 `python3 tool/mainline_udp_stand.py ../veil-p0-mainline` from the xVeil
 checkout after Flutter dependency resolution. Use a committed Veil tree
-(tested with `d4d8893d`). The script archives HEAD, builds a disposable
+(tested with `124a1cb5`). The script archives HEAD, builds a disposable
 embedded library on the separate /Volumes/cfb drive, and selects its Dart
 bindings. Never ship this fixture. It substitutes local router resolution
 and maps UDP and the single advertised peer to loopback in the temporary
@@ -222,7 +250,7 @@ DHT, CGNAT traversal or unplanned process kill is exercised.
 На Mac укажите обе переменные хранилища, как описано выше. После подготовки
 зависимостей Flutter выполните из корня xVeil
 `python3 tool/mainline_udp_stand.py ../veil-p0-mainline`. Скрипт берёт HEAD
-Veil (проверен `d4d8893d`), собирает тестовую библиотеку на внешнем диске
+Veil (проверен `124a1cb5`), собирает тестовую библиотеку на внешнем диске
 /Volumes/cfb и подключает соответствующие привязки Dart. Временная копия
 исходников направляет запросы к стартовым серверам, UDP и подключение
 к найденному узлу на локальный стенд. Эту библиотеку нельзя выпускать.
