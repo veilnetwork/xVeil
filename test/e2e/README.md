@@ -347,15 +347,26 @@ The system node in the mixed test has its own networking policy.
 For profile lifecycle coverage use
 `python3 -B tool/yggdrasil_ng_stand.py --profiles` on macOS with
 `VEIL_FFI_DYLIB` and `XVEIL_HV_DYLIB` set to the matching libraries.
-This case boots two RealVeilStack instances with separate hidden volumes.
-Each stack starts its own child and passes a profile-specific seed through
-stdin. Local storage protection follows the profile's storage mode.
-The test pairs the two workers over loopback, checks authenticated payloads
-before and after reopening both profiles using the original mesh endpoint,
-and verifies process exit on shutdown. It also checks denial, malformed
-startup and address isolation. Pairing is test-controlled and limited to
-one session. Automatic peering across devices, app bundle packaging and
-mobile lifecycle are still pending.
+Three RealVeilStack instances each open a hidden volume and start a worker.
+The seed goes through stdin and inherits the profile's storage protection.
+Each worker has one mesh identity. Each of its two neighbours has a separate
+packet queue and TCP session. The worker allows up to 32 peers. The stand
+checks the bound and failed reservations separately from live traffic.
+
+The stand pairs all three workers over loopback. Six simultaneous chat
+messages must arrive with authenticated senders, one stored copy per
+recipient and delivery receipts. A single transport send at cold start
+occasionally missed delivery in earlier runs. This test exercises the
+app's durable queue. It does not guarantee delivery on the first attempt.
+
+The owner creates a group and posts, disables Yggdrasil and closes the
+profile. The two remaining members must lose only the owner's session and
+exchange two more posts. After reopening, the owner reconnects to the same
+listeners, syncs twice and posts again. All three histories must contain
+exactly the same four messages. A final cold restart verifies the original
+endpoint and process cleanup. The stand also covers denied P2P, malformed
+startup and address isolation. Pairing across physical devices, bundle
+packaging and mobile lifecycle remain open.
 
 The same runner supports `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Use `--call` or `--room` instead of `--p2p` to test lookup before the first
@@ -859,15 +870,29 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 
 Для проверки профилей на macOS задайте пути к совместимым библиотекам
 в `VEIL_FFI_DYLIB` и `XVEIL_HV_DYLIB`, затем запустите
-`python3 -B tool/yggdrasil_ng_stand.py --profiles`. Два экземпляра
+`python3 -B tool/yggdrasil_ng_stand.py --profiles`. Три экземпляра
 RealVeilStack открывают разные скрытые тома и запускают отдельные процессы.
 Ключ каждого узла передаётся по stdin. Защита ключа при хранении зависит
-от режима профиля. Стенд соединяет пару локально и проверяет отправителя
-и содержимое сообщений до и после повторного открытия обоих профилей
-по прежнему адресу. Проверяются запрет запуска, сбой при старте,
-изоляция адресов и завершение процессов. Пока доступен один сеанс.
-Автоматическое соединение разных устройств, включение в комплект приложения
-и запуск на телефоне требуют отдельной работы.
+от режима профиля. У профиля один адрес, у каждого из двух соседей своя
+очередь пакетов и TCP-сессия. Лимит в 32 соседа и освобождение места при
+ошибке подключения проверяются отдельно от передачи данных.
+
+Стенд локально соединяет три узла попарно. Для шести одновременных личных
+сообщений проверяются отправитель, одна копия у получателя и подтверждение
+доставки. В ранних прогонах при холодном старте отдельные сообщения
+терялись при однократной отправке через транспорт. Проверка с очередью
+приложения не гарантирует доставку с первой попытки.
+
+Владелец создаёт группу, публикует сообщение, отключает Yggdrasil и
+закрывает профиль. У двух участников должна пропасть только связь с
+владельцем. Они обмениваются сообщениями. После повторного открытия
+владелец подключается к прежним портам участников, дважды запрашивает
+синхронизацию и публикует ещё одно сообщение. Во всех трёх историях
+должны быть одни и те же четыре сообщения без дублей. Проверяются
+повторный запуск по прежнему адресу, остановка процессов, запрет P2P,
+сбой при старте и изоляция адресов. Автоматическое соединение разных
+устройств, включение в комплект приложения и запуск на телефоне
+требуют отдельной работы.
 
 Для согласования P2P запустите `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Вместо `--p2p` используйте `--call` или `--room` для поиска до первого

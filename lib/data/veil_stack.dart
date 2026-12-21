@@ -4418,6 +4418,7 @@ class RealVeilStack {
     // separately over the E2E contact channel with mutual P2P consent — see
     // P2PEndpointService — never inside the shareable invite.
     final veilInvite = BootstrapInvite.parse(await transport.createInvite());
+    mesh?.bindDevice(veilInvite.nodeId);
     // A device running on a key of its OWN must not hand that key out. The
     // address a contact writes down is the hash of the key in the invite, and
     // this device collects mail under the IDENTITY's address — so its own key

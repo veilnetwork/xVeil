@@ -4,7 +4,7 @@ use smoltcp::wire::{IpProtocol, Ipv6Packet, TcpPacket};
 use std::net::Ipv6Addr;
 use yggdrasil::config::{Config, FirewallConfig};
 
-pub(crate) fn isolated_config(link_key: [u8; 32]) -> Config {
+pub(crate) fn isolated_config() -> Config {
     Config {
         listen: vec![],
         peers: vec![],
@@ -12,7 +12,8 @@ pub(crate) fn isolated_config(link_key: [u8; 32]) -> Config {
         if_name: "none".into(),
         multicast_interfaces: vec![],
         node_info_privacy: true,
-        allowed_public_keys: vec![link_key.iter().map(|b| format!("{b:02x}")).collect()],
+        // No default listeners. Peer::local_uri pins one key per link.
+        allowed_public_keys: vec![],
         // Exhaustive on purpose. Enabling the dependency's CKR feature
         // adds tunnel_routing and must fail compilation until reviewed.
         private_key: String::new(),
@@ -108,14 +109,13 @@ mod tests {
 
     #[test]
     fn no_host_interface_discovery_admin_or_default_listeners() {
-        let c = isolated_config([1; 32]);
+        let c = isolated_config();
         assert!(c.listen.is_empty() && c.peers.is_empty() && c.admin_listen.is_empty());
         assert_eq!(c.if_name, "none");
         assert!(c.multicast_interfaces.is_empty() && c.if_dns_servers.is_empty());
         assert!(c.node_info_privacy && c.firewall.enable);
         assert!(c.firewall.open_tcp.is_empty() && c.firewall.open_udp.is_empty());
         assert!(c.firewall.open_all_for.is_empty() && !c.firewall.allow_icmp_echo);
-        assert_eq!(c.allowed_public_keys, ["01".repeat(32)]);
     }
 
     #[test]

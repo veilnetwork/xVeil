@@ -596,7 +596,7 @@ class VeilFlutterTransport
 
   /// Bound only for profiles with a private userspace Yggdrasil stack.
   Future<String> Function(String uri)? embeddedMeshDial;
-  String Function(String transport)? embeddedMeshTransport;
+  String Function(NodeId device, String transport)? embeddedMeshTransport;
   final _streamRetirement = StreamController<void>.broadcast();
   final _configuredControlChannels = <int>{};
   bool hasCallControl(int chan) =>
@@ -2098,12 +2098,16 @@ class VeilFlutterTransport
 
   Future<List<PeerInfo>> _readPeers(VeilClient client) async {
     final raw = await client.peers();
-    return raw.map((p) => PeerInfo(
-      nodeId: NodeId(p.nodeId), state: _mapState(p.state),
-      direction: _mapDir(p.direction),
-      transport: embeddedMeshTransport?.call(p.transport) ?? p.transport,
-      relayCapable: p.anonymityRelay,
-    )).toList(growable: false);
+    return raw.map((p) {
+      final device = NodeId(p.nodeId);
+      return PeerInfo(
+        nodeId: device,
+        state: _mapState(p.state),
+        direction: _mapDir(p.direction),
+        transport: embeddedMeshTransport?.call(device, p.transport) ?? p.transport,
+        relayCapable: p.anonymityRelay,
+      );
+    }).toList(growable: false);
   }
 
   static PeerState _mapState(VeilPeerState s) => switch (s) {

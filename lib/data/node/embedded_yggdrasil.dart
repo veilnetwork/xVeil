@@ -27,20 +27,29 @@ final class EmbeddedYggdrasil {
   late final String publicKey;
   late final YggdrasilListener listener;
   bool _exited = false;
-  bool _assigned = false;
   Future<void>? _closing;
-  String? _remote;
   late final int _localPort;
-  int? _dialPort;
+  late final NodeId _device;
+  final _routes = <String, ({NodeId device, int? dialPort})>{};
+  // Only locally created, key-pinned listeners may be reused on reconnect.
+  final _listeners = <String, ({NodeId device, int port})>{};
+  final _pending = <String>{};
+  Future<void> _tail = Future.value();
 
-  // Present the mesh address to the UI and discovery cache. Local worker
-  // ports are transient and must never be remembered as bootstrap peers.
-  String describeTransport(String transport) {
-    final remote = _remote;
-    if (remote != null &&
-        (transport == 'tcp://[::1]:$_dialPort' ||
-            transport == 'tcp://[::1]:$_localPort')) {
-      return remote;
+  /// Called exactly once, with the device identity from the running daemon.
+  void bindDevice(NodeId device) {
+    _device = device;
+  }
+
+  // The host-side inbound listener is shared. Only attribute its sessions
+  // to a mesh peer when the authenticated Veil device also matches.
+  String describeTransport(NodeId device, String transport) {
+    for (final entry in _routes.entries) {
+      final route = entry.value;
+      if (device == route.device &&
+          transport == 'tcp://[::1]:${route.dialPort ?? _localPort}') {
+        return entry.key;
+      }
     }
     return transport;
   }
@@ -156,7 +165,7 @@ final class EmbeddedYggdrasil {
       );
       child.stdin.add(seed);
       await child.stdin.flush();
-      final fields = await worker._reply('XVEIL1', 3);
+      final fields = await worker._reply('XVEIL2', 3);
       if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(fields[1]) ||
           yggdrasilHost(fields[2]) != fields[2] ||
           !await worker._enabled()) {
@@ -167,7 +176,7 @@ final class EmbeddedYggdrasil {
       worker.listener = YggdrasilListener.embedded(
         fields[2],
         port,
-        () => owner.running && owner._remote != null,
+        () => owner.running && owner._routes.isNotEmpty,
       );
       return worker;
     } catch (_) {
@@ -197,47 +206,89 @@ final class EmbeddedYggdrasil {
     throw StateError('Embedded Yggdrasil unavailable');
   }
 
-  Future<int> _attach(EmbeddedYggdrasil other, int? linkPort) async {
-    if (_assigned || identical(this, other) || publicKey == other.publicKey) {
-      throw StateError('Invalid mesh pair');
+  // One response per record on this pipe. Serialize just provisioning;
+  // all established streams continue to run independently.
+  Future<int> _attach(EmbeddedYggdrasil other, int? linkPort) {
+    final result = _tail.then((_) => _configure(other, linkPort));
+    _tail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  Future<int> _configure(EmbeddedYggdrasil other, int? linkPort) async {
+    if (!await _enabled() || !await other._enabled()) {
+      throw StateError('Mesh disabled');
     }
-    _assigned = true;
+    final record = Uint8List(37)
+      ..setRange(0, 32, NodeId.fromHex(other.publicKey).bytes);
+    final dial = linkPort != null;
+    ByteData.sublistView(record)
+      ..setUint8(32, dial ? 1 : 0)
+      ..setUint16(33, linkPort ?? 0)
+      ..setUint16(35, _localPort);
     try {
-      if (!await _enabled() || !await other._enabled()) {
-        throw StateError('Mesh disabled');
-      }
-      final record = Uint8List(37)
-        ..setRange(0, 32, NodeId.fromHex(other.publicKey).bytes);
-      final dial = linkPort != null;
-      ByteData.sublistView(record)
-        ..setUint8(32, dial ? 1 : 0)
-        ..setUint16(33, linkPort ?? 0)
-        ..setUint16(35, _localPort);
       _child.stdin.add(record);
       await _child.stdin.flush();
-      final port = int.parse((await _reply(dial ? 'DIAL' : 'LISTEN', 2))[1]);
+      if (!await _lines.moveNext().timeout(const Duration(seconds: 10))) {
+        throw StateError('Worker stopped');
+      }
+      final line = _lines.current;
+      if (line == 'REJECT 0') return 0;
+      final fields = line.split(' ');
+      if (fields.length != 2 || fields.first != (dial ? 'DIAL' : 'LISTEN')) {
+        throw StateError('Unexpected response');
+      }
+      final port = int.parse(fields[1]);
       if (port < 1024 || port > 65535 || !await _enabled()) {
         throw StateError('Mesh unavailable');
       }
-      _remote = other.listener.transport;
-      if (dial) _dialPort = port;
       return port;
     } catch (_) {
+      // A broken control pipe no longer has reliable request boundaries.
       await close();
       rethrow;
     }
   }
 
+  bool _availableFor(EmbeddedYggdrasil other) =>
+      running &&
+      !_pending.contains(other.publicKey) &&
+      !_routes.containsKey(other.listener.transport) &&
+      !_routes.values.any((r) => r.device == other._device) &&
+      _pending.length + _routes.length < 32;
+
   /// In a local stand both peers are owned by the caller. Never consume a
   /// loopback endpoint from a message or relay.
   @visibleForTesting
   Future<void> pairLocal(EmbeddedYggdrasil recipient) async {
-    final link = await recipient._attach(this, null);
+    final existing = recipient._listeners[publicKey];
+    if (publicKey == recipient.publicKey ||
+        _device == recipient._device ||
+        !_availableFor(recipient) ||
+        !recipient.running ||
+        recipient._pending.contains(publicKey) ||
+        (existing == null
+            ? !recipient._availableFor(this)
+            : existing.device != _device)) {
+      throw StateError('Invalid mesh pair');
+    }
+    _pending.add(recipient.publicKey);
+    recipient._pending.add(publicKey);
     try {
-      await _attach(recipient, link);
-    } catch (_) {
-      await recipient.close();
-      rethrow;
+      final link = existing?.port ?? await recipient._attach(this, null);
+      if (link == 0) throw StateError('Mesh listener rejected');
+      recipient._listeners[publicKey] = (device: _device, port: link);
+      final port = await _attach(recipient, link);
+      if (port == 0 || !await recipient._enabled() || !await _enabled()) {
+        throw StateError('Mesh link unavailable');
+      }
+      _routes[recipient.listener.transport] = (
+        device: recipient._device,
+        dialPort: port,
+      );
+      recipient._routes[listener.transport] = (device: _device, dialPort: null);
+    } finally {
+      _pending.remove(recipient.publicKey);
+      recipient._pending.remove(publicKey);
     }
   }
 
@@ -246,8 +297,9 @@ final class EmbeddedYggdrasil {
     final invite = BootstrapInvite.parse(uri);
     final target = invite.transport;
     if (target == null || !isYggdrasilTransport(target)) return uri;
-    final port = _dialPort;
-    if (target != _remote || port == null || !await _enabled()) {
+    final route = _routes[target];
+    final port = route?.dialPort;
+    if (port == null || invite.nodeId != route?.device || !await _enabled()) {
       throw StateError('No approved mesh session');
     }
     return BootstrapInvite(

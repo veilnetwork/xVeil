@@ -20,8 +20,10 @@ async fn main() {
     let right = SigningKey::generate(&mut OsRng);
     let left_public = left.verifying_key().to_bytes();
     let right_public = right.verifying_key().to_bytes();
-    let mut a = Node::new(left, right_public).await;
-    let mut b = Node::new(right, left_public).await;
+    let first = Node::new(left).await;
+    let mut a = first.authorize(right_public).unwrap();
+    let second = Node::new(right).await;
+    let mut b = second.authorize(left_public).unwrap();
     let addr = Node::address;
     let link = TcpListener::bind((host, 0)).await.unwrap();
     let link_port = link.local_addr().unwrap().port();
@@ -38,8 +40,8 @@ async fn main() {
     let listener = TcpListener::bind((host, 0)).await.unwrap();
     println!(
         "READY {} {} {}",
-        addr(&a),
-        addr(&b),
+        addr(&first),
+        addr(&second),
         listener.local_addr().unwrap().port()
     );
     // One session at a time. A fresh port pair keeps late segments from
@@ -59,7 +61,7 @@ async fn main() {
             Err(e) => panic!("Local xVeil listener failed: {e}"),
         };
         port = port.checked_add(2).unwrap();
-        let remote = addr(&b);
+        let remote = addr(&second);
         let result = tokio::select! {
             _ = stop.read(&mut byte) => break,
             result = a.pump(async { Ok(client) }, Some(remote), port) => result,
@@ -68,13 +70,14 @@ async fn main() {
         check_connection(result);
     }
     println!("SENT {} {}", a.sent(), b.sent());
-    tokio::try_join!(a.close(), b.close()).unwrap();
+    tokio::try_join!(first.close(), second.close()).unwrap();
 }
 
 async fn system_peer(port: u16, public: &str) {
     assert_eq!(public.len(), 64);
     let key = std::array::from_fn(|i| u8::from_str_radix(&public[i * 2..i * 2 + 2], 16).unwrap());
-    let mut node = Node::new(SigningKey::generate(&mut OsRng), key).await;
+    let owner = Node::new(SigningKey::generate(&mut OsRng)).await;
+    let mut node = owner.authorize(key).unwrap();
     let link = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
     let addr = link.local_addr().unwrap();
     drop(link);
@@ -87,7 +90,7 @@ async fn system_peer(port: u16, public: &str) {
     })
     .await
     .expect("system peer did not connect");
-    println!("READY {}", node.address());
+    println!("READY {}", owner.address());
     let mut stop = tokio::io::stdin();
     let mut byte = [0];
     loop {
@@ -97,7 +100,7 @@ async fn system_peer(port: u16, public: &str) {
         }
     }
     println!("SENT {}", node.sent());
-    node.close().await.unwrap();
+    owner.close().await.unwrap();
 }
 
 fn check_connection(result: io::Result<()>) {

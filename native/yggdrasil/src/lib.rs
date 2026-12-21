@@ -1,4 +1,4 @@
-//! One authorized xVeil session over an isolated userspace IPv6 stack.
+//! One mesh identity with isolated, authorized xVeil TCP sessions.
 //! No host-side service lookup, TUN device or operating system routes.
 mod policy;
 use ed25519_dalek::SigningKey;
@@ -11,7 +11,13 @@ use smoltcp::{
     time::Instant,
     wire::{HardwareAddress, IpAddress, IpCidr},
 };
-use std::{io, net::Ipv6Addr, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    io,
+    net::Ipv6Addr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use tokio::{net::TcpStream, sync::mpsc};
 
@@ -20,6 +26,7 @@ use yggdrasil::{address::addr_for_key, core::Core, ipv6rwc::ReadWriteCloser};
 struct Packets {
     session: Option<Session>,
     incoming: mpsc::Receiver<Vec<u8>>,
+    ready: Option<Vec<u8>>,
     outgoing: Vec<Vec<u8>>,
 }
 struct Packet(Vec<u8>);
@@ -48,7 +55,10 @@ impl Device for Packets {
     }
     fn receive(&mut self, _: Instant) -> Option<(Packet, Queue<'_>)> {
         let session = self.session?;
-        let packet = self.incoming.try_recv().ok()?;
+        let packet = self
+            .ready
+            .take()
+            .or_else(|| self.incoming.try_recv().ok())?;
         if !session.permits(&packet, true) {
             return None;
         }
@@ -59,54 +69,62 @@ impl Device for Packets {
     }
 }
 
+// A slow or unreachable neighbour must never stall packet delivery for
+// another one. Limit memory and let TCP recover lost packets by retransmission.
+pub const MAX_PEERS: usize = 32;
+type Routes = Arc<Mutex<HashMap<Ipv6Addr, mpsc::Sender<Vec<u8>>>>>;
+
 pub struct Node {
+    core: Arc<Core>,
+    ip: Arc<ReadWriteCloser>,
+    routes: Routes,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+pub struct Peer {
     peer: Ipv6Addr,
     link_key: [u8; 32],
     core: Arc<Core>,
     ip: Arc<ReadWriteCloser>,
     packets: Packets,
     interface: Interface,
-    reader: tokio::task::JoinHandle<()>,
     sent: usize,
 }
 
 impl Node {
-    pub async fn new(key: SigningKey, peer_key: [u8; 32]) -> Self {
-        let cfg = isolated_config(peer_key);
-        let core = Core::new(key, cfg);
+    pub async fn new(key: SigningKey) -> Self {
+        let core = Core::new(key, isolated_config());
         core.init_links().await;
         core.start().await;
         let ip = ReadWriteCloser::new(core.clone(), core.mtu(), None);
         core.set_path_notify(ip.clone());
-        let (tx, incoming) = mpsc::channel(128);
+        let routes: Routes = Arc::default();
+        let table = routes.clone();
         let source = ip.clone();
         let reader = tokio::spawn(async move {
             let mut buf = vec![0; 65536];
             while let Ok(packet) = source.read(&mut buf).await {
-                if tx.send(packet.to_vec()).await.is_err() {
-                    break;
+                let Ok(ip) = smoltcp::wire::Ipv6Packet::new_checked(packet) else {
+                    continue;
+                };
+                if ip.version() != 6 || packet.len() > 4096 {
+                    continue;
+                }
+                // ReadWriteCloser validates the source against its mesh key.
+                // This only selects the queue. Session still checks the exact
+                // addresses, direction, protocol and TCP port before smoltcp.
+                if let Some(tx) = table.lock().unwrap().get(&ip.src_addr()) {
+                    if let Ok(slot) = tx.try_reserve() {
+                        slot.send(packet.to_vec());
+                    }
                 }
             }
         });
-        let mut packets = Packets {
-            session: None,
-            incoming,
-            outgoing: vec![],
-        };
-        let mut cfg = Config::new(HardwareAddress::Ip);
-        cfg.random_seed = rand::random();
-        let mut interface = Interface::new(cfg, &mut packets, Instant::now());
-        let addr = Ipv6Addr::from(core.address().0);
-        interface.update_ip_addrs(|ips| ips.push(IpCidr::new(IpAddress::Ipv6(addr), 7)).unwrap());
         Self {
-            link_key: peer_key,
-            peer: Ipv6Addr::from(addr_for_key(&peer_key).0),
             core,
             ip,
-            packets,
-            interface,
+            routes,
             reader,
-            sent: 0,
         }
     }
 
@@ -118,6 +136,92 @@ impl Node {
         Ipv6Addr::from(self.core.address().0)
     }
 
+    pub fn authorize(&self, link_key: [u8; 32]) -> io::Result<Peer> {
+        let addr = self.address();
+        let peer = Self::address_for(&link_key);
+        if peer == addr || ed25519_dalek::VerifyingKey::from_bytes(&link_key).is_err() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let (tx, incoming) = mpsc::channel(128);
+        let mut routes = self.routes.lock().unwrap();
+        if routes.contains_key(&peer) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if routes.len() >= MAX_PEERS {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        routes.insert(peer, tx);
+        drop(routes);
+        let mut packets = Packets {
+            session: None,
+            ready: None,
+            incoming,
+            outgoing: vec![],
+        };
+        let mut cfg = Config::new(HardwareAddress::Ip);
+        cfg.random_seed = rand::random();
+        let mut interface = Interface::new(cfg, &mut packets, Instant::now());
+        interface.update_ip_addrs(|ips| ips.push(IpCidr::new(IpAddress::Ipv6(addr), 7)).unwrap());
+        Ok(Peer {
+            link_key,
+            peer,
+            core: self.core.clone(),
+            ip: self.ip.clone(),
+            packets,
+            interface,
+            sent: 0,
+        })
+    }
+
+    /// Reserve a queue only for the lifetime of an approved link. A failed
+    /// dial must not keep retrying or exhaust the node's peer budget.
+    pub async fn attach_local(
+        &self,
+        key: [u8; 32],
+        port: u16,
+        dial: bool,
+        wait: Duration,
+    ) -> io::Result<Peer> {
+        let link = self.authorize(key)?;
+        let result = if dial {
+            match link.link_local(port).await {
+                Err(e) => Err(io::Error::other(e)),
+                Ok(()) => {
+                    let connected = tokio::time::timeout(wait, async {
+                        while !link.linked().await {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await;
+                    if connected.is_ok() {
+                        Ok(())
+                    } else {
+                        self.core
+                            .remove_peer(&link.local_uri(port))
+                            .await
+                            .map_err(io::Error::other)?;
+                        Err(io::ErrorKind::TimedOut.into())
+                    }
+                }
+            }
+        } else {
+            link.listen_local(port).await.map_err(io::Error::other)
+        };
+        if let Err(err) = result {
+            self.routes.lock().unwrap().remove(&link.peer);
+            return Err(err);
+        }
+        Ok(link)
+    }
+
+    pub async fn close(self) -> Result<(), String> {
+        self.reader.abort();
+        let _ = self.reader.await;
+        self.core.close().await.map_err(|e| e.to_string())
+    }
+}
+
+impl Peer {
     pub fn sent(&self) -> usize {
         self.sent
     }
@@ -126,23 +230,20 @@ impl Node {
         self.core.get_peer_keys().await.contains(&self.link_key)
     }
 
-    // Only the local peering adapter can be selected here. The application
-    // TCP session never supplies a host address or port to either method.
+    // Links checks the key= pin during the handshake in BOTH directions.
+    // The global allowlist in Core is immutable, so each dynamically added
+    // listener pins exactly its one approved key. Never expose a bare listen.
+    fn local_uri(&self, port: u16) -> String {
+        let pin: String = self.link_key.iter().map(|b| format!("{b:02x}")).collect();
+        format!("tcp://[::1]:{port}?key={pin}")
+    }
+
     pub async fn listen_local(&self, port: u16) -> Result<(), String> {
-        self.core.listen(&format!("tcp://[::1]:{port}")).await
+        self.core.listen(&self.local_uri(port)).await
     }
 
     pub async fn link_local(&self, port: u16) -> Result<(), String> {
-        let pin: String = self.link_key.iter().map(|b| format!("{b:02x}")).collect();
-        self.core
-            .add_peer(&format!("tcp://[::1]:{port}?key={pin}"))
-            .await
-    }
-
-    pub async fn close(self) -> Result<(), String> {
-        self.reader.abort();
-        let _ = self.reader.await;
-        self.core.close().await.map_err(|e| e.to_string())
+        self.core.add_peer(&self.local_uri(port)).await
     }
 
     /// The caller provides the local stream. The future is polled only
@@ -171,6 +272,8 @@ impl Node {
         let mut stream = None;
         let buffer = || tcp::SocketBuffer::new(vec![0; 256 * 1024]);
         let mut tcp = tcp::Socket::new(buffer(), buffer());
+        tcp.set_timeout(Some(smoltcp::time::Duration::from_secs(30)));
+        tcp.set_keep_alive(Some(smoltcp::time::Duration::from_secs(8)));
         if let Some(remote) = peer {
             tcp.connect(self.interface.context(), (remote, port), local_port)
                 .map_err(io::Error::other)?;
@@ -179,7 +282,24 @@ impl Node {
         }
         let mut sockets = SocketSet::new(vec![]);
         let handle = sockets.add(tcp);
+        let mut next_check = tokio::time::Instant::now() + Duration::from_secs(1);
         loop {
+            // A passive listener has no retransmission timers. Sleep until
+            // this particular peer has data instead of polling every peer.
+            if sockets.get::<tcp::Socket>(handle).state() == tcp::State::Listen {
+                self.packets.ready = self.packets.incoming.recv().await;
+                if self.packets.ready.is_none() {
+                    return Ok(());
+                }
+            }
+            if stream.is_some() && tokio::time::Instant::now() >= next_check {
+                // A direct mesh link can disappear without a TCP FIN (peer
+                // lock or process death). Release only its local Veil stream.
+                if !self.linked().await {
+                    return Ok(());
+                }
+                next_check = tokio::time::Instant::now() + Duration::from_secs(1);
+            }
             self.interface
                 .poll(Instant::now(), &mut self.packets, &mut sockets);
             for bytes in self.packets.outgoing.drain(..) {
@@ -254,17 +374,96 @@ mod tests {
     use tokio::{net::TcpListener, time::timeout};
 
     #[tokio::test]
+    async fn failed_setup_releases_its_queue_without_affecting_other_peers() {
+        let node = Node::new(SigningKey::generate(&mut OsRng)).await;
+        let key = || SigningKey::generate(&mut OsRng).verifying_key().to_bytes();
+        let held = node.authorize(key()).unwrap();
+        let retry = key();
+        let socket = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        assert!(
+            node.attach_local(retry, port, false, Duration::ZERO)
+                .await
+                .is_err()
+        );
+        assert!(
+            matches!(node.attach_local(retry,port,true,Duration::from_millis(60)).await,
+            Err(e) if e.kind()==io::ErrorKind::TimedOut)
+        );
+        assert_eq!(node.routes.lock().unwrap().len(), 1);
+        assert!(node.routes.lock().unwrap().contains_key(&held.peer));
+        drop(socket);
+        let _listener = node
+            .attach_local(retry, port, false, Duration::ZERO)
+            .await
+            .unwrap();
+        let mut others = vec![];
+        for _ in 2..MAX_PEERS {
+            others.push(node.authorize(key()).unwrap());
+        }
+        assert!(node.authorize(key()).is_err());
+        node.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_listeners_each_accept_only_their_own_pinned_key() {
+        let local = Node::new(SigningKey::generate(&mut OsRng)).await;
+        let one = Node::new(SigningKey::generate(&mut OsRng)).await;
+        let two = Node::new(SigningKey::generate(&mut OsRng)).await;
+        let first = local.authorize(*one.core.public_key()).unwrap();
+        let second = local.authorize(*two.core.public_key()).unwrap();
+        assert!(local.authorize(*one.core.public_key()).is_err());
+        assert!(local.authorize(*local.core.public_key()).is_err());
+        let a = one.authorize(*local.core.public_key()).unwrap();
+        let b = two.authorize(*local.core.public_key()).unwrap();
+        async fn listen(peer: &Peer) -> u16 {
+            let socket = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
+            let port = socket.local_addr().unwrap().port();
+            drop(socket);
+            peer.listen_local(port).await.unwrap();
+            port
+        }
+        let left = listen(&first).await;
+        let right = listen(&second).await;
+        // Both keys are approved on this node, only one per listener.
+        b.link_local(left).await.unwrap();
+        a.link_local(left).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            while !first.linked().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(!second.linked().await);
+        assert!(!b.linked().await);
+        two.core.remove_peer(&b.local_uri(left)).await.unwrap();
+        b.link_local(right).await.unwrap();
+        timeout(Duration::from_secs(5), async {
+            while !second.linked().await {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(first.linked().await);
+        tokio::try_join!(one.close(), two.close(), local.close()).unwrap();
+    }
+
+    #[tokio::test]
     async fn only_an_authorized_session_can_request_a_stream_and_close_releases_listener() {
         let local = SigningKey::generate(&mut OsRng);
         let remote = SigningKey::generate(&mut OsRng).verifying_key().to_bytes();
-        let mut node = Node::new(local, remote).await;
+        let node = Node::new(local).await;
+        let mut peer = node.authorize(remote).unwrap();
         let reserved = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
         let endpoint = reserved.local_addr().unwrap();
         drop(reserved);
-        node.listen_local(endpoint.port()).await.unwrap();
+        peer.listen_local(endpoint.port()).await.unwrap();
         assert!(TcpListener::bind(endpoint).await.is_err());
         let forbidden = || async { panic!("host stream requested without mesh handshake") };
-        let err = node
+        let err = peer
             .pump(forbidden(), Some(Ipv6Addr::LOCALHOST), 7001)
             .await
             .unwrap_err();
@@ -272,12 +471,12 @@ mod tests {
         assert!(
             timeout(
                 Duration::from_millis(40),
-                node.pump(forbidden(), None, 7001)
+                peer.pump(forbidden(), None, 7001)
             )
             .await
             .is_err()
         );
-        assert_eq!(node.sent(), 0);
+        assert_eq!(peer.sent(), 0);
         timeout(Duration::from_secs(3), node.close())
             .await
             .unwrap()
