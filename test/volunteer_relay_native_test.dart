@@ -16,6 +16,7 @@ import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/domain/chat.dart';
 
 import 'support/isolated_chat.dart';
+import 'support/stand_gate.dart';
 
 Future<void> until(
   String reason,
@@ -644,7 +645,7 @@ void main() {
       );
       final late = env['XV_VOLUNTEER_SPLIT'] == 'late';
       final split = late || env['XV_VOLUNTEER_SPLIT'] == '1';
-      final bobPath = split ? await _Gate.open(original.port) : null;
+      final bobPath = split ? await StandGate.open(original.port) : null;
       final secondPin = bobPath == null
           ? pin
           : BootstrapPeerCfg(
@@ -652,7 +653,7 @@ void main() {
               publicKey: pin.publicKey,
               nonce: pin.nonce,
             );
-      _Gate? alicePath;
+      StandGate? alicePath;
       final stacks = [
         for (final (node, seed) in [(a, pin), (b, secondPin)])
           RealVeilStack.overParts(
@@ -784,7 +785,7 @@ void main() {
           // path for the full exchange between the two relays.
           var firstRoute = viaBridge(invite);
           if (split) {
-            alicePath = await _Gate.open(Uri.parse(invite.transport!).port);
+            alicePath = await StandGate.open(Uri.parse(invite.transport!).port);
             firstRoute = BootstrapInvite(
               publicKey: invite.publicKey,
               nonce: invite.nonce,
@@ -998,7 +999,7 @@ void main() {
 
       // Only the two volunteers learn how to bridge the partition.
       final other = viaBridge(east.invite);
-      final gateway = await _Gate.open(Uri.parse(other.transport!).port);
+      final gateway = await StandGate.open(Uri.parse(other.transport!).port);
       await west.handover(
         BootstrapPeerCfg(
           transport: 'tcp://[::1]:${gateway.port}',
@@ -1074,72 +1075,4 @@ void main() {
     skip: path == null || hv == null,
     timeout: const Timeout(Duration(minutes: 4)),
   );
-}
-
-// A loopback TCP path with independent failure and recovery controls.
-// Keep the registered endpoint stable while a route is unavailable.
-class _Gate {
-  _Gate(this.server, this.destination);
-
-  final ServerSocket server;
-  final int destination;
-  final links = <Socket>{};
-  bool _closed = false;
-  int get port => server.port;
-
-  static Future<_Gate> open(int destination) async {
-    final server = await ServerSocket.bind(InternetAddress.loopbackIPv6, 0);
-    final gate = _Gate(server, destination);
-    addTearDown(() async {
-      gate.cut();
-      await server.close();
-    });
-    server.listen(gate._connect);
-    return gate;
-  }
-
-  void cut() {
-    _closed = true;
-    for (final socket in links.toList()) {
-      socket.destroy();
-    }
-  }
-
-  void resume() => _closed = false;
-
-  Future<void> _connect(Socket source) async {
-    if (_closed) {
-      source.destroy();
-      return;
-    }
-    links.add(source);
-    try {
-      final target = await Socket.connect(
-        InternetAddress.loopbackIPv6,
-        destination,
-      );
-      links.add(target);
-      try {
-        if (_closed) return;
-        Future<void> forward(Socket src, Socket dst) async {
-          try {
-            await dst.addStream(src);
-          } finally {
-            src.destroy();
-            dst.destroy();
-          }
-        }
-
-        await Future.wait([forward(source, target), forward(target, source)]);
-      } finally {
-        target.destroy();
-        links.remove(target);
-      }
-    } on SocketException {
-      // The target may be stopped or a test may have cut a live socket.
-    } finally {
-      source.destroy();
-      links.remove(source);
-    }
-  }
 }

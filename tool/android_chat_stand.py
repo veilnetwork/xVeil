@@ -261,7 +261,10 @@ def run():
         raise SystemExit("Set XV_ANDROID_RELAY_SECONDS without background for reuse")
     if duration and (nostr or not 30 <= int(duration) <= 480):
         raise SystemExit("Use 30..480 relay seconds without Nostr")
-    if nostr or duration:
+    handover = os.environ.get("XV_ANDROID_HANDOVER") == "1"
+    if handover and (nostr or duration):
+        raise SystemExit("Handover requires the Android sender without Nostr")
+    if nostr or duration or handover:
         phone = ipaddress.IPv4Address(route.split(" src ", 1)[1].split()[0])
         if duration and not any(
             phone in ipaddress.ip_network(net)

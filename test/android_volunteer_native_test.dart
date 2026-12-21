@@ -1,17 +1,24 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/node/embedded_node.dart' show BootstrapPeerCfg;
+import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/volunteer_relay.dart';
-import 'package:xveil/domain/chat.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
+import 'package:xveil/data/veil_stack.dart';
+import 'package:xveil/domain/chat.dart';
 import 'package:xveil/state/nostr_chat.dart';
+import 'package:xveil/state/volunteer_session.dart';
+
 import 'support/android_nostr.dart';
 import 'support/isolated_chat.dart';
+import 'support/stand_gate.dart';
 
 Future<void> until(
   String reason,
@@ -33,12 +40,15 @@ void main() {
   final lan = env['XV_MAC_LAN'];
   final path = env['VEIL_FFI_DYLIB'];
   final nostr = env['XV_ANDROID_NOSTR'] == '1';
+  final transition = env['XV_ANDROID_HANDOVER'] == '1';
   final seconds = int.parse(env['XV_ANDROID_RELAY_SECONDS'] ?? '0');
   test(
     seconds > 0
         ? 'Two offline Mac clients recover through an Android Wi-Fi volunteer'
         : nostr
         ? 'Android and Mac restart and exchange queued chat via Nostr alone'
+        : transition
+        ? 'Android queues after volunteer shutdown and reconnects to a pinned relay'
         : 'Android restarts offline then exchanges queued chat via one Mac volunteer',
     () async {
       expect(
@@ -97,7 +107,7 @@ void main() {
       await shell('run-as $package test ! -e files/phone.hv');
       addTearDown(stop);
       final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(path!));
-      final stand = IsolatedChatStand(lib, ['201::1', '201::2']);
+      final stand = IsolatedChatStand(lib, ['201::1', '201::2', '201::3']);
       if (seconds > 0) {
         expect(nostr, isFalse);
         final phone = env['XV_ANDROID_IP']!;
@@ -384,16 +394,66 @@ void main() {
       final socket = await ServerSocket.bind(address, 0);
       final port = socket.port;
       await socket.close();
-      final relay = await VolunteerRelay.start(
-        parent: parent,
-        address: address,
-        port: port,
-        seconds: 210,
-        permitted: () => true,
-        lib: lib,
+      final regular = transition
+          ? await stand.start(2, regularRelay: true)
+          : null;
+      final phoneGate = regular == null
+          ? null
+          : await StandGate.open(
+              regular.port,
+              bind: address,
+              sourceHost: InternetAddress(env['XV_ANDROID_IP']!),
+            );
+      phoneGate?.cut();
+      final pin = regular == null
+          ? null
+          : BootstrapPeerCfg(
+              transport: 'tcp://[::1]:${regular.port}',
+              publicKey: base64.encode(regular.invite.publicKey),
+              nonce: base64.encode(regular.invite.nonce),
+            );
+      final stack = RealVeilStack.overParts(
+        controller: StaticNodeController(
+          const NodeStatus(phase: NodePhase.connected),
+        ),
+        transport: mac.client,
+        myInvite: mac.invite,
+        registeredSeeds: [?pin],
+        joinEndpoint: mac.client.joinP2PEndpoint,
       );
-      addTearDown(relay.stop);
-      await mac.client.joinInvite(relay.invite.toUri());
+      late final VolunteerRelay relay;
+      final host = VolunteerSession(
+        power: () async => true,
+        regular: stack.onlineRegularRelay,
+        join: stack.joinVolunteer,
+        delay: Duration.zero,
+        boot: (ip, permitted) async => relay = await VolunteerRelay.start(
+          parent: parent,
+          address: ip,
+          port: port,
+          seconds: 210,
+          permitted: permitted,
+          lib: lib,
+        ),
+      );
+      addTearDown(() async {
+        await host.stop();
+        host.dispose();
+      });
+      await host.start(address, handover: transition);
+      expect(host.phase, VolunteerPhase.running);
+      final localGate = transition
+          ? await StandGate.open(port, targetHost: address)
+          : null;
+      final localRoute = localGate == null
+          ? relay.invite
+          : BootstrapInvite(
+              publicKey: relay.invite.publicKey,
+              nonce: relay.invite.nonce,
+              algo: relay.invite.algo,
+              transport: 'tcp://[::1]:${localGate.port}',
+            );
+      await mac.client.joinInvite(localRoute.toUri());
       Future<bool> onlyRelay() async {
         final peers = (await mac.client.peers()).where((p) => p.isActive);
         return peers.length == 1 &&
@@ -403,7 +463,20 @@ void main() {
 
       await until('Mac relay unavailable', onlyRelay);
       expect(await relay.reachableOffer(owner: mac.invite.nodeId), isNull);
-      await start({...command, 'message': id, 'relay': relay.invite.toUri()});
+      await start({
+        ...command,
+        'message': id,
+        'relay': relay.invite.toUri(),
+        if (regular != null)
+          'regular': BootstrapInvite(
+            publicKey: regular.invite.publicKey,
+            nonce: regular.invite.nonce,
+            algo: regular.invite.algo,
+            transport: 'tcp://${address.address}:${phoneGate!.port}',
+          ).toUri(),
+      });
+      final activePid = transition ? await shell('pidof $package') : null;
+      if (transition) expect(activePid, matches(RegExp(r'^[1-9][0-9]*$')));
       await until('queued message missing on Mac', () async {
         final data = await shell(
           'run-as $package cat files/result',
@@ -435,6 +508,71 @@ void main() {
             MessageStatus.delivered,
       );
       expect(await onlyRelay(), isTrue);
+      final texts = {id: 'Android offline', reply.id: 'Mac reply'};
+      if (regular != null) {
+        expect(phoneGate!.refused, greaterThan(0));
+        expect(await stack.redialSeeds(), 1);
+        await until(
+          'handover link unavailable',
+          () async =>
+              host.phase == VolunteerPhase.returning &&
+              (await regular.client.peers()).any(
+                (p) => p.isActive && p.nodeId == relay.invite.nodeId,
+              ),
+        );
+        localGate!.cut();
+        Future<bool> onlyRegular() async {
+          final peers = (await mac.client.peers()).where((p) => p.isActive);
+          return peers.length == 1 &&
+              peers.single.nodeId == regular.invite.nodeId &&
+              await stack.onlineRegularRelay() == pin;
+        }
+
+        await until('Mac still on volunteer', onlyRegular);
+        debugPrint(
+          'Mac on pinned relay, Android on volunteer. Sending over the bridge.',
+        );
+        await chat.service.sendText(phone, 'Across the relay bridge');
+        final bridged = await status('bridged');
+        final forward = bridged['bridge'] as String;
+        final reverse = bridged['bridgeReply'] as String;
+        await until(
+          'missing bridge receipt',
+          () async =>
+              (await chat.store.loadMessageById(phone.hex, forward))?.status ==
+              MessageStatus.delivered,
+        );
+        expect(
+          (await chat.store.loadMessageById(phone.hex, reverse))?.body,
+          'Android via volunteer',
+        );
+        texts[forward] = 'Across the relay bridge';
+        texts[reverse] = 'Android via volunteer';
+        expect(host.phase, VolunteerPhase.returning);
+        expect(await onlyRegular(), isTrue);
+        expect(phoneGate.links, isEmpty);
+        final waiting = await status('waiting');
+        await until(
+          'volunteer did not release its lease',
+          () async => host.phase == VolunteerPhase.restored,
+        );
+        final lateId = waiting['late'] as String;
+        expect(await chat.store.loadMessageById(phone.hex, lateId), isNull);
+        debugPrint(
+          'Phone queued after volunteer shutdown. Restoring Wi-Fi path.',
+        );
+        phoneGate.resume();
+        final recovered = await status('recovered');
+        expect(recovered['late'], lateId);
+        expect(await shell('pidof $package'), activePid);
+        expect(await onlyRegular(), isTrue);
+        expect(phoneGate.links, isNotEmpty);
+        texts[lateId] = 'Android after volunteer shutdown';
+        expect(texts, hasLength(5));
+        debugPrint(
+          'Android recovered automatically with the original queued ID.',
+        );
+      }
       await shell('run-as $package touch files/finish');
       final last = await status('passed');
       expect(last['id'], phone.hex);
@@ -447,12 +585,16 @@ void main() {
         phone,
         reopen: true,
       );
-      expect(
-        (await history.store.loadMessages(phone.hex)).map((m) => m.id),
-        unorderedEquals([id, reply.id]),
-      );
+      final rows = await history.store.loadMessages(phone.hex);
+      expect(rows.map((m) => m.id), unorderedEquals(texts.keys));
+      for (final m in rows) {
+        expect(m.body, texts[m.id]);
+        if (m.direction == MessageDirection.outgoing) {
+          expect(m.status, MessageStatus.delivered);
+        }
+      }
       await history.close();
-      await relay.stop();
+      await host.stop();
       expect(await parent.list().isEmpty, isTrue);
     },
     skip:

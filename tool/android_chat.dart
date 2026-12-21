@@ -292,6 +292,12 @@ Future<void> main() async {
           result['after'] = 'nostr';
         } else {
           final relay = parseVolunteer(input['relay'] as String)!;
+          if (input['regular'] != null) {
+            // Register once while the Wi-Fi path to the regular relay is down.
+            final regular = BootstrapInvite.parse(input['regular'] as String);
+            require(regular.nodeId != relay.nodeId, 'distinct relays');
+            await client.joinInvite(regular.toUri());
+          }
           await client.joinInvite(relay.toUri());
           validRoute = () async {
             final peers = (await client.peers()).where((p) => p.isActive);
@@ -319,6 +325,61 @@ Future<void> main() async {
         final rows = await store.loadMessages(peer.hex);
         result['reply'] = rows.singleWhere((m) => m.body == 'Mac reply').id;
         await report({...result, 'phase': 'received'});
+        if (input['regular'] != null) {
+          final regular = BootstrapInvite.parse(input['regular'] as String);
+          await waitFor(
+            'missing bridge text',
+            () async => (await store.loadMessages(
+              peer.hex,
+            )).any((m) => m.body == 'Across the relay bridge'),
+          );
+          require(await validRoute(), 'phone bypassed bridge');
+          final bridgeText = (await store.loadMessages(
+            peer.hex,
+          )).singleWhere((m) => m.body == 'Across the relay bridge');
+          result['bridge'] = bridgeText.id;
+          await chat.sendText(peer, 'Android via volunteer');
+          final reply = (await store.loadMessages(
+            peer.hex,
+          )).singleWhere((m) => m.body == 'Android via volunteer');
+          result['bridgeReply'] = reply.id;
+          await waitFor(
+            'bridge reply not acknowledged',
+            () async =>
+                (await store.loadMessageById(peer.hex, reply.id))?.status ==
+                MessageStatus.delivered,
+          );
+          require(await validRoute(), 'unexpected handover route');
+          await report({...result, 'phase': 'bridged'});
+          await waitFor('volunteer still online', isolated);
+          await chat.sendText(peer, 'Android after volunteer shutdown');
+          final queued = (await store.loadMessages(
+            peer.hex,
+          )).singleWhere((m) => m.body == 'Android after volunteer shutdown');
+          require(
+            queued.status != MessageStatus.delivered && await isolated(),
+            'no outage',
+          );
+          result['late'] = queued.id;
+          await report({...result, 'phase': 'waiting'});
+          await waitFor('regular relay did not recover', () async {
+            final live = (await client.peers()).where((p) => p.isActive);
+            return live.length == 1 &&
+                live.single.nodeId == regular.nodeId &&
+                live.single.relayCapable == true;
+          });
+          await waitFor(
+            'no receipt after handover',
+            () async =>
+                (await store.loadMessageById(peer.hex, queued.id))?.status ==
+                MessageStatus.delivered,
+          );
+          require(
+            (await observe()).relay == RelayLink.connected,
+            'no restored relay',
+          );
+          await report({...result, 'phase': 'recovered'});
+        }
         await waitFor(
           'host receipt timeout',
           () => File('$dir/finish').exists(),
@@ -348,9 +409,32 @@ Future<void> main() async {
     );
     try {
       final rows = await history.loadMessages(peer.hex);
-      final expected = {result['message'], if (resume) result['reply']};
+      final expected = {
+        result['message'],
+        if (resume) result['reply'],
+        if (input['regular'] != null) ...[
+          result['bridge'],
+          result['bridgeReply'],
+          result['late'],
+        ],
+      };
+      if (input['regular'] != null) {
+        require(
+          rows.where((m) => m.direction == MessageDirection.outgoing).length ==
+                  3 &&
+              rows
+                  .where((m) => m.direction == MessageDirection.outgoing)
+                  .every((m) => m.status == MessageStatus.delivered),
+          'reopened receipts',
+        );
+      }
       require(
-        rows.length == (resume ? 2 : 1) &&
+        rows.length ==
+                (input['regular'] != null
+                    ? 5
+                    : resume
+                    ? 2
+                    : 1) &&
             expected.length == rows.length &&
             rows.map((m) => m.id).toSet().containsAll(expected),
         'history',

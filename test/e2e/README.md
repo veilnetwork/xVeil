@@ -1326,6 +1326,43 @@ launch and fresh identity generation in a debug build. It is not a delivery
 latency measurement. The normal onboarding UI, battery transitions and
 cellular data need separate testing.
 
+##### Android remains on the volunteer during recovery
+
+```sh
+XV_ANDROID_HANDOVER=1 XV_ANDROID_INTERRUPT=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+Use the same Wi-Fi setup without Nostr or phone relay mode. The Mac runs
+a regular test relay on loopback and a fresh volunteer on the LAN. A TCP
+forwarder for the regular relay binds only to the selected Mac LAN address
+and accepts only the phone's Wi-Fi IP. It initially refuses connections.
+The phone registers both invitations once when reopening the queued text.
+
+1. Check the original text and reply via the volunteer. The Mac joins
+   the regular relay and grants the volunteer permission to connect to it.
+2. Cut the Mac chat client's path to the volunteer. Confirm the Mac sees
+   only the regular relay and the phone only the volunteer. Exchange a
+   second text and reply with receipts through the link between relays.
+3. After the 30-second recovery window, wait for the volunteer to stop.
+   The phone must have no active peers and queue another text. Restore
+   its path without sending a new invitation. Verify the same Android
+   process reconnects, receives a receipt and retains the queued ID.
+   Reopen both encrypted histories and compare all five unique IDs.
+
+This test simulates the Mac power signal and controls individual TCP paths.
+It leaves the phone's network settings unchanged. ADB supplies invitations
+and synchronizes phases. No public discovery or cellular link is involved.
+
+On 2026-12-21 the interrupted run with BV6600Pro, Veil `124a1cb5`
+and hidden-volume `580232b` passed in 172 s including the first start,
+relay key generation and recovery. The phone registered both invitations
+after the forced stop. A Mac socket check confirmed the Wi-Fi session
+during the bridge exchange. The Android PID stayed the same through
+volunteer shutdown and reconnection. Both histories contained five IDs
+without duplicates. The test stopped and removed the QA package.
+A separate single-volunteer run with a clean phone shutdown passed
+in 142 s and verified the original two-message exchange.
+
 #### Android as the only volunteer relay
 
 Use the Android setup above on a trusted private Wi-Fi LAN. Keep the
@@ -1866,6 +1903,45 @@ Mac проверяет, что одного собственного соеди�
 личности в отладочной сборке. Время доставки отдельно не измерялось.
 Штатный интерфейс регистрации, смена режима питания и мобильная сеть
 требуют отдельного испытания.
+
+##### Android остаётся на добровольном реле при восстановлении сети
+
+```sh
+XV_ANDROID_HANDOVER=1 XV_ANDROID_INTERRUPT=1 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+Используйте тот же стенд Wi-Fi без Nostr и без запуска реле на телефоне.
+Mac запускает штатное тестовое реле на локальном интерфейсе и добровольное
+реле с новой личностью в локальной сети. TCP-переходник к штатному реле
+слушает выбранный адрес Mac и принимает подключения только с адреса телефона
+в Wi-Fi. Сначала он отклоняет соединения. При открытии очереди телефон
+один раз регистрирует оба приглашения.
+
+1. Проверьте доставку исходного сообщения и ответа через добровольца.
+   Mac подключается к штатному реле. Доброволец с отдельного разрешения
+   устанавливает связь с этим реле.
+2. Стенд отключает клиент Mac от добровольца. У Mac остаётся только штатное
+   реле, у телефона только доброволец. Через связку реле должны пройти
+   второе сообщение, ответ и подтверждения.
+3. После 30 секунд устойчивой связи со штатным реле доброволец останавливается.
+   Телефон теряет всех пиров и ставит ещё один текст в очередь. Стенд открывает
+   путь к штатному реле. Тот же процесс Android должен подключиться без нового
+   приглашения и получить подтверждение исходного ID. После открытия обеих
+   зашифрованных историй проверяются все пять уникальных ID.
+
+Стенд имитирует сигнал питания Mac и управляет отдельными TCP-соединениями.
+Сетевые настройки телефона сохраняются. ADB передаёт приглашения и согласует
+этапы проверки. Сотовая связь и публичный поиск не используются.
+
+21.12.2026 прогон с прерыванием на BV6600Pro с Veil `124a1cb5`
+и hidden-volume `580232b` прошёл за 172 с с учётом первого запуска,
+генерации ключа реле и восстановления. После принудительной остановки
+телефон зарегистрировал оба приглашения. Проверка сокетов на Mac
+подтвердила соединение по Wi-Fi во время обмена между реле. При остановке
+добровольца и переподключении PID Android сохранился. В обеих историях
+совпали пять ID без дублей. Тестовый пакет остановлен и удалён.
+Отдельный прогон с одним добровольцем и штатным закрытием хранилища
+на телефоне прошёл за 142 с. Проверены исходное сообщение и ответ.
 
 #### Android как единственное добровольное реле
 
