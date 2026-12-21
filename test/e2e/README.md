@@ -405,6 +405,19 @@ then forces the USB to Wi-Fi switch. This uses the app services in a test
 APK and a Mac test process. UI and automatic OS network selection are outside
 this test.
 
+Run `python3 -B tool/android_mesh_stand.py --calls --wifi MAC_LAN_IPV4`
+for calls between the Mac and Android. The same discovery flow disables
+Nostr before the Mac places a video call. After hangup, the fixture cuts
+USB forwarding and waits for admission over Wi-Fi at the same signed address.
+Android then calls back with audio only. Both ends run CallService and
+open native sealed P2P media channels. Each direction sends 250 synthetic
+audio RTP packets and, for video, 125 synthetic video packets over five
+seconds. Distinct packet lengths identify each direction, kind and tick.
+This checks two separate calls. It does not test continuity inside a call,
+codec output, audio devices or camera capture. On 2026-12-21 the BV6600Pro
+and Mac completed the test in 47 seconds. Both received all 375 packets
+in the video call and all 250 packets in the voice call without duplicates.
+
 Run the same stand with `--cloud --wifi MAC_LAN_IPV4` for personal cloud
 sync between physical devices. The fixture supplies the invitations and
 device group ID over adb. The signed device snapshot goes over Veil.
@@ -1423,6 +1436,19 @@ Mac сохраняет связь с соседом. Тестовый адапт
 путь с USB на Wi-Fi во время загрузки. Сервисы приложения работают в
 тестовом APK и тестовом процессе Mac. Интерфейс и автоматический выбор
 сети средствами ОС проверяются отдельно.
+
+Команда `python3 -B tool/android_mesh_stand.py --calls --wifi MAC_LAN_IPV4`
+проверяет вызовы между Mac и Android. После согласования адресов стенд
+отключает Nostr. Mac начинает видеозвонок. После отбоя стенд отключает
+проброс через USB и ждёт соединения по Wi-Fi с тем же подписанным адресом.
+Android перезванивает голосом. На обоих устройствах CallService открывает
+нативные зашифрованные медиаканалы P2P. За пять секунд в каждом направлении
+отправляются 250 тестовых аудиопакетов RTP и при видеовызове ещё 125
+видеопакетов. По длине пакета проверяются направление, тип и порядковый
+номер. Это два отдельных вызова. Непрерывность одного звонка при смене
+сети, кодеки, микрофоны, динамики и камеры в проверку не входят.
+21.12.2026 BV6600Pro и Mac прошли проверку за 47 секунд. Оба получили
+все 375 пакетов видеовызова и 250 пакетов голосового вызова без дублей.
 
 Для личного облака на двух физических устройствах запустите тот же стенд
 с `--cloud --wifi MAC_LAN_IPV4`. По adb передаются приглашения и идентификатор

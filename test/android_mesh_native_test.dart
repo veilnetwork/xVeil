@@ -25,12 +25,15 @@ import 'package:xveil/state/nostr_chat.dart';
 import 'support/device_cloud.dart';
 import 'support/fake_setting_storage.dart';
 import 'support/isolated_chat.dart';
+import 'support/mesh_call_media.dart';
+import 'support/mesh_peer_calls.dart';
 import 'support/stand_services.dart';
 
 void main() {
   final env = Platform.environment;
   final package = env['XV_MESH_QA'];
   final discoveryHost = env['XV_MESH_DISCOVERY'] ?? '';
+  final calls = env['XV_MESH_CALLS'] == '1';
   final history = env['XV_MESH_CLOUD'] == 'history';
   final devices = env['XV_MESH_CLOUD'] == 'devices';
   final pressure = env['XV_MESH_CLOUD'] == 'pressure';
@@ -48,6 +51,8 @@ void main() {
         ? 'Android restarts offline with queued linked device cloud edit'
         : cloudMode
         ? 'Android queues a linked device cloud edit during embedded mesh handover'
+        : calls
+        ? 'Android receives video and calls back over Wi-Fi after Nostr discovery'
         : discoveryHost.isNotEmpty
         ? 'Android discovers signed mesh addresses over Nostr and resumes an attachment over Wi-Fi'
         : 'Android resumes a Veil attachment after embedded mesh handover',
@@ -140,6 +145,7 @@ void main() {
       }
 
       late String dialer;
+      late MeshDiscovery probe;
       if (discoveryHost.isNotEmpty) {
         expect(remote.transport, isNull);
         final host = InternetAddress(discoveryHost);
@@ -154,6 +160,7 @@ void main() {
           'nostr',
           jsonEncode({
             'code': code,
+            'calls': calls,
             'url': relay.url.toString(),
             'pem': relay.pem,
           }),
@@ -168,7 +175,7 @@ void main() {
           ).toUri(),
         );
         await status('checkpoint');
-        final probe = MeshDiscovery(
+        probe = MeshDiscovery(
           lib: stand.lib,
           client: mac.client,
           chat: chat.service,
@@ -326,6 +333,42 @@ void main() {
         expect(mesh.listener.canAdvertise, isTrue);
         await onPaused?.call();
         await pause.delete();
+      }
+
+      if (calls) {
+        final session = MeshPeerCalls(
+          MeshCallMedia(mac.client, stand.lib),
+          chat.service,
+          peer,
+          probe.endpoints,
+        );
+        addTearDown(session.close);
+        for (final video in [true, false]) {
+          final kind = video ? 'video' : 'voice';
+          if (!video) {
+            await switchLink();
+            await waitFor(
+              'Wi-Fi peer',
+              () async =>
+                  (await probe.connected())?.transport == remote.transport,
+            );
+            await put('voice-ready', '1');
+          }
+          await session.connect(caller: video, video: video);
+          await status('$kind-active');
+          await put('$kind-start', '1');
+          await session.exchange(video: video, phone: false);
+          await status('$kind-received');
+          await put('$kind-end', '1');
+          await session.finish(caller: video);
+          stdout.writeln(
+            'Direct $kind finished, received ${session.media.received.length} packets',
+          );
+        }
+        expect((await status('passed'))['pid'], worker);
+        expect(await chat.store.pendingOutboxFrames(), isEmpty);
+        expect(await processes(), isNot(contains('$worker')));
+        return;
       }
 
       late String cid;

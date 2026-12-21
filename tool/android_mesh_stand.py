@@ -76,6 +76,8 @@ def messenger_inputs(app, fixtures):
     shutil.copy(ROOT / "test/native/fixtures/ratchet_state_identity_0.toml", app / "phone.toml")
     shutil.copy(ROOT / "test/support/stand_services.dart", app / "lib")
     shutil.copy(ROOT / "test/support/mesh_history.dart", app / "lib")
+    for fixture in ("mesh_call_media.dart", "mesh_peer_calls.dart"):
+        shutil.copy(ROOT / "test/support" / fixture, app / "lib")
     shutil.copy(fixtures / "discovery.dart", app / "lib")
     shutil.copy(ROOT / "tool/stand_tls.dart", app / "lib")
     receiver = (fixtures / "attachment.dart").read_text().replace("../stand_tls.dart", "stand_tls.dart")
@@ -330,8 +332,10 @@ def main():
     scenario.add_argument("--cloud", dest="cloud", action="store_const", const="1", help="Run linked device cloud sync")
     scenario.add_argument("--attachment", action="store_true", help="Run the Veil attachment queue")
     scenario.add_argument("--discover", action="store_true", help="Negotiate the attachment path over Nostr")
+    scenario.add_argument("--calls", action="store_true", help="Discover via Nostr, video over USB and reverse voice over Wi-Fi")
     args = parser.parse_args()
-    messenger = args.attachment or args.discover or args.cloud
+    discover = args.discover or args.calls
+    messenger = args.attachment or discover or args.cloud
     if messenger and not args.wifi:
         parser.error("Messenger test requires --wifi")
     wifi = wifi_route(args.wifi) if args.wifi else None
@@ -357,8 +361,8 @@ def main():
         usb.callback(remove_reverse)
         if messenger:
             apk = build(work, package, f"127.0.0.1:{remote}#{pin}", None, f"{wifi.local}:{port}",
-                        discover=args.discover)
-            if args.discover:
+                        discover=discover)
+            if discover:
                 from android_chat_stand import local_relay
                 os.environ.update(XV_ANDROID_NOSTR="1", XV_ANDROID_IP=wifi.phone)
                 resources.enter_context(local_relay())
@@ -368,7 +372,8 @@ def main():
                     "test/android_mesh_native_test.dart", cwd=ROOT,
                     env=dict(os.environ, XV_MESH_QA=package, XV_MESH_WORKER=str(binary),
                              XV_MESH_CLOUD=args.cloud or "0",
-                             XV_MESH_DISCOVERY=wifi.local if args.discover else "",
+                             XV_MESH_CALLS="1" if args.calls else "0",
+                             XV_MESH_DISCOVERY=wifi.local if discover else "",
                              XV_MESH_USB=str(remote), XV_MESH_PAUSE=str(work / "pause")))
                 if not wifi.observed.is_set():
                     raise RuntimeError("Missing connection from selected phone over Wi-Fi")

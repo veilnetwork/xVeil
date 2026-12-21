@@ -24,6 +24,8 @@ import 'package:xveil/state/group_service.dart';
 import '../../test/support/stand_services.dart';
 import '../../test/support/mesh_history.dart';
 import 'wifi.dart';
+import '../../test/support/mesh_call_media.dart';
+import '../../test/support/mesh_peer_calls.dart';
 import 'discovery.dart';
 import '../stand_tls.dart';
 
@@ -105,6 +107,7 @@ Future<void> main() async {
     FfiRatchetStateHandle? handle;
     MessagingService? service;
     MeshDiscovery? discovery;
+    MeshPeerCalls? calls;
     const discover = bool.fromEnvironment('PROBE_DISCOVERY');
     ServerSocket? bridge;
     late String fileId;
@@ -128,6 +131,9 @@ Future<void> main() async {
       await node.applyConfigAsync(config + mesh.listener.config);
       final socket = plan.ipcSocket(work.path);
       final client = transport = await VeilFlutterTransport.connect(socket);
+      // Like VeilStack, finish identity resolution before deriving call keys.
+      // This fixture starts a standalone node without an identity document.
+      client.identityAddress = null;
       handle = FfiRatchetStateHandle.connect(socket, lib: lib);
       client.embeddedMeshDial = mesh.forDial;
       client.embeddedMeshTransport = mesh.describeTransport;
@@ -285,6 +291,14 @@ Future<void> main() async {
           remote = signed;
           return true;
         });
+        if (config['calls'] == true) {
+          calls = MeshPeerCalls(
+            MeshCallMedia(client, lib),
+            chat,
+            peer,
+            probe.endpoints,
+          );
+        }
         await report('discovered');
       } else if (!restarting) {
         await connect();
@@ -302,7 +316,29 @@ Future<void> main() async {
         await report('rejoined');
       }
 
-      if (cloudMode) {
+      if (calls != null) {
+        final session = calls;
+        for (final video in [true, false]) {
+          final kind = video ? 'video' : 'voice';
+          if (!video) {
+            await switchLink();
+            check(
+              (await discovery!.connected())?.transport == remote.transport,
+              'Wi-Fi peer',
+            );
+            await until('voice ready', File('$dir/voice-ready').exists);
+          }
+          await session.connect(caller: !video, video: video);
+          await report('$kind-active');
+          await until('$kind start', File('$dir/$kind-start').exists);
+          await session.exchange(video: video, phone: true);
+          await report('$kind-received');
+          await until('$kind end', File('$dir/$kind-end').exists);
+          await session.finish(caller: !video);
+          await report('$kind-ended');
+        }
+        await until('queues', () async => (await queued()).isEmpty);
+      } else if (cloudMode) {
         final group = member!;
         final historyBridge = projection;
         Future<void> waitHistory(int count) async {
@@ -618,6 +654,7 @@ Future<void> main() async {
     } finally {
       if (projection == null) await member?.dispose();
       projection?.scope.dispose();
+      await calls?.close();
       discovery?.close();
       await service?.dispose();
       handle?.close();
@@ -626,6 +663,10 @@ Future<void> main() async {
       await bridge?.close();
       await store.close();
       check(await node.stopAsync(budget: const Duration(seconds: 30)), 'stop');
+    }
+    if (calls != null) {
+      await report('passed', {'pid': pid});
+      return;
     }
     await report('reopening');
     final history = HiddenVolumeStorage.async(
