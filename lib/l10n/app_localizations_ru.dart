@@ -4192,6 +4192,17 @@ class AppL10nRu extends AppL10n {
       'Встроенный узел запускается вместе с профилем при разрешённом P2P. Соседний узел видит ваш IP-адрес. Контакты с разрешением P2P видят адрес Yggdrasil этого профиля. После изменения режима перезапустите xVeil.';
 
   @override
+  String get yggdrasilConnected => 'Установлена связь с соседом Yggdrasil.';
+
+  @override
+  String get yggdrasilWaiting =>
+      'Ожидаем подключения к соседу Yggdrasil. До подключения адрес узла не отправляется.';
+
+  @override
+  String get yggdrasilStopped =>
+      'Встроенный узел остановлен. Проверьте разрешения P2P и заново откройте профиль.';
+
+  @override
   String get yggdrasilEmbeddedMissing =>
       'В этой сборке встроенный узел недоступен. Можно выбрать системный Yggdrasil, тогда контактам будет виден адрес системного узла.';
 

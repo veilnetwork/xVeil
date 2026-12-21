@@ -433,6 +433,8 @@ class P2PEndpointService {
   /// budget) still fits inside the call FSM's signaling window.
   static const _hostDialWindow = Duration(milliseconds: 1500);
 
+  StreamSubscription<bool>? _firstMeshLink;
+
   void start() {
     if (_started) return;
     _started = true;
@@ -443,11 +445,23 @@ class P2PEndpointService {
       _messaging.onP2PPolicyChanged = (peer) =>
           mesh.recheck(_localAllowsP2P, peer: peer);
       unawaited(mesh.recheck(_localAllowsP2P));
+      // Boot may finish before the pinned neighbour is reachable. Catch up
+      // once when the address becomes usable. Existing sessions reconnect
+      // through the daemon without broadcasting the roster on every flap.
+      if (!mesh.listener.canAdvertise) {
+        _firstMeshLink = mesh.connectivity.listen((connected) {
+          if (!connected || _disposed || !mesh.listener.canAdvertise) return;
+          unawaited(_firstMeshLink?.cancel());
+          _firstMeshLink = null;
+          unawaited(announceLocalEndpoints());
+        });
+      }
     }
   }
 
   void dispose() {
     _disposed = true;
+    unawaited(_firstMeshLink?.cancel());
     if (_messaging.onP2PEndpoints == _handler) {
       _messaging.onP2PEndpoints = null;
       if (embeddedYggdrasil != null) _messaging.onP2PPolicyChanged = null;
@@ -555,7 +569,8 @@ class P2PEndpointService {
       } catch (_) {
         // Preserve LAN and public candidates when signing is unavailable.
       }
-      if (proof == null) {
+      if (proof == null || !yggdrasilListener!.canAdvertise) {
+        proof = null;
         uris = uris.where((u) => !YggdrasilBinding.isAddress(u)).toList();
         if (uris.isEmpty) return;
       }
@@ -563,7 +578,8 @@ class P2PEndpointService {
           !await _localAllowsP2P(
             peer,
           ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
-          _disposed) {
+          _disposed ||
+          (proof != null && !yggdrasilListener!.canAdvertise)) {
         return;
       }
     }

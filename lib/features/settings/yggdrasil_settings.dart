@@ -67,6 +67,9 @@ class _YggdrasilSettingsState extends ConsumerState<YggdrasilSettings> {
     final mode = state.asData?.value;
     final embedded = mode?.embedded ?? EmbeddedYggdrasil.configured;
     final missing = embedded && EmbeddedYggdrasil.bundledWorker() == null;
+    final mesh = ref.watch(
+      realStackProvider.select((s) => s?.embeddedYggdrasil),
+    );
     final hint = switch ((embedded, missing)) {
       (true, true) => l.yggdrasilEmbeddedMissing,
       (true, false) => l.yggdrasilEmbeddedHint,
@@ -76,7 +79,21 @@ class _YggdrasilSettingsState extends ConsumerState<YggdrasilSettings> {
       children: [
         SwitchListTile(
           title: const Text('Yggdrasil'),
-          subtitle: Text(state.hasError ? l.yggdrasilError : hint),
+          subtitle: state.hasError
+              ? Text(l.yggdrasilError)
+              : embedded && !missing && mode?.enabled == true
+              ? StreamBuilder<bool>(
+                  stream: mesh?.connectivity,
+                  builder: (context, _) {
+                    final status = mesh == null || !mesh.running
+                        ? l.yggdrasilStopped
+                        : mesh.listener.canAdvertise
+                        ? l.yggdrasilConnected
+                        : l.yggdrasilWaiting;
+                    return Text('$status\n$hint');
+                  },
+                )
+              : Text(hint),
           value: mode?.enabled ?? false,
           onChanged: saving || mode == null || (missing && !mode.enabled)
               ? null

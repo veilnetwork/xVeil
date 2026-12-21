@@ -7226,6 +7226,24 @@ abstract class AppL10n {
   /// **'The built-in node starts with this profile when P2P is allowed. Its routing neighbour sees your IP address. Permitted contacts see this profile’s Yggdrasil address. Restart xVeil after changing modes.'**
   String get yggdrasilEmbeddedHint;
 
+  /// No description provided for @yggdrasilConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected to a Yggdrasil neighbour.'**
+  String get yggdrasilConnected;
+
+  /// No description provided for @yggdrasilWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for a Yggdrasil neighbour. The mesh address is hidden until connected.'**
+  String get yggdrasilWaiting;
+
+  /// No description provided for @yggdrasilStopped.
+  ///
+  /// In en, this message translates to:
+  /// **'The built-in node is stopped. Check P2P permissions and reopen the profile.'**
+  String get yggdrasilStopped;
+
   /// No description provided for @yggdrasilEmbeddedMissing.
   ///
   /// In en, this message translates to:

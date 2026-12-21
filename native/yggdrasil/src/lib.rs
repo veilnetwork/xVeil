@@ -181,6 +181,13 @@ impl Node {
         Ok(())
     }
 
+    pub async fn uplink_connected(&self) -> bool {
+        let Some(key) = self.uplink else {
+            return false;
+        };
+        self.core.get_peer_keys().await.contains(&key)
+    }
+
     pub fn authorize_mesh(&self, peer: Ipv6Addr) -> io::Result<Peer> {
         let key = self.uplink.ok_or(io::ErrorKind::NotConnected)?;
         if peer.octets()[0] != 2 || peer == self.address() || peer == Self::address_for(&key) {

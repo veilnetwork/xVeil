@@ -84,7 +84,7 @@ let greeting = output.fileHandleForReading.availableData
 _ = FileHandle.standardInput.availableData
 input.fileHandleForWriting.closeFile()
 child.waitUntilExit()
-if child.terminationStatus != 0 || !greeting.starts(with: Data("XVEIL3 ".utf8)) { exit(1) }
+if child.terminationStatus != 0 || !greeting.starts(with: Data("XVEIL4 ".utf8)) { exit(1) }
 """)
         subprocess.run(["swiftc", source, "-o", exe], check=True)
         mesh.stage(self.app, "release", self.config)

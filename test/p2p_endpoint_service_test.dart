@@ -114,6 +114,7 @@ class _Harness {
   /// The per-contact messaging opt-in. Defaults to FALSE, matching the product
   /// default — a conversation gets no direct route unless someone asked for it.
   bool messagingAllows = false;
+  void Function()? duringBinding;
   final YggdrasilListener? ygg;
   final YggdrasilContacts? cache;
   bool lanListen;
@@ -204,7 +205,10 @@ class _Harness {
         ? null
         : () async => transportIdentity!,
     yggdrasilListener: ygg,
-    yggdrasilBinding: () async => _FixtureBinding(),
+    yggdrasilBinding: () async {
+      duringBinding?.call();
+      return _FixtureBinding();
+    },
     yggdrasilContacts: cache,
     listenPort: () => 9000,
     listenScheme: () => listenScheme,
@@ -459,6 +463,25 @@ void main() {
       expect(h.joined, isEmpty);
       expect(store.settings, isEmpty);
     }
+  });
+
+  test('a lost mesh link during signing keeps only the LAN offer', () async {
+    var connected = true;
+    final h = _Harness(
+      ygg: YggdrasilListener.embedded('201::1', 12345, () => connected),
+      addresses: ['10.0.0.1'],
+    );
+    addTearDown(h.svc.dispose);
+    h.duringBinding = () => connected = false;
+    await h.svc.maybeShare(_peer(1));
+    expect(connected, isFalse);
+    final frame = jsonDecode(h.messaging.sentEndpoints.single.$2) as Map;
+    expect(frame.containsKey('y'), isFalse);
+    final uri = (frame['e'] as List).single as String;
+    expect(BootstrapInvite.parse(uri).transport, 'tcp://10.0.0.1:9000');
+    h.addresses = [];
+    await h.svc.maybeShare(_peer(1), force: true);
+    expect(h.messaging.sentEndpoints, hasLength(1));
   });
 
   test('Yggdrasil reserves a slot alongside QUIC LAN and srflx', () async {

@@ -27,6 +27,16 @@ final class EmbeddedYggdrasil {
   late final String publicKey;
   late final YggdrasilListener listener;
   bool _exited = false;
+  bool _connected = false;
+  final _connectivity = StreamController<bool>.broadcast();
+  Stream<bool> get connectivity => _connectivity.stream;
+
+  void _updateLink(bool connected) {
+    if (_connectivity.isClosed || _connected == connected) return;
+    _connected = connected;
+    _connectivity.add(connected);
+  }
+
   Future<void>? _closing;
   late final int _localPort;
   late final NodeId _device;
@@ -186,18 +196,32 @@ final class EmbeddedYggdrasil {
         child.stdout.transform(utf8.decoder).transform(const LineSplitter()),
       );
       worker = EmbeddedYggdrasil._(child, lines, profile);
-      unawaited(child.stderr.drain<void>().catchError((Object _) {}));
+
       unawaited(child.stdin.done.catchError((Object _) {}));
       final owner = worker;
+      child.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter())
+          .listen(
+            (line) {
+              if (_uplink.isEmpty || !owner.running) return;
+              if (line == 'UPLINK 1') owner._updateLink(true);
+              if (line == 'UPLINK 0') owner._updateLink(false);
+            },
+            onError: (Object _) => owner._updateLink(false),
+            onDone: () => owner._updateLink(false),
+          );
       unawaited(
         child.exitCode.then((_) {
           owner._exited = true;
+          owner._updateLink(false);
+          unawaited(owner._connectivity.close());
         }),
       );
       child.stdin.add(seed);
       child.stdin.add([port >> 8, port & 255]);
       await child.stdin.flush();
-      final fields = await worker._reply('XVEIL3', 3);
+      final fields = await worker._reply('XVEIL4', 3);
       if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(fields[1]) ||
           yggdrasilHost(fields[2]) != fields[2] ||
           !await worker._enabled()) {
@@ -208,7 +232,9 @@ final class EmbeddedYggdrasil {
       worker.listener = YggdrasilListener.embedded(
         fields[2],
         port,
-        () => owner.running && (_uplink.isNotEmpty || owner._routes.isNotEmpty),
+        () =>
+            owner.running &&
+            (_uplink.isNotEmpty ? owner._connected : owner._routes.isNotEmpty),
       );
       return worker;
     } catch (_) {
@@ -423,7 +449,10 @@ final class EmbeddedYggdrasil {
     if (target == null || !isYggdrasilTransport(target)) return uri;
     final route = _routes[target];
     final port = route?.dialPort;
-    if (port == null || invite.nodeId != route?.device || !await _enabled()) {
+    if (!listener.canAdvertise ||
+        port == null ||
+        invite.nodeId != route?.device ||
+        !await _enabled()) {
       throw StateError('No approved mesh session');
     }
     return BootstrapInvite(

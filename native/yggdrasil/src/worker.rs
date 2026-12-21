@@ -67,11 +67,12 @@ fn run() -> io::Result<()> {
         if let Some(spec) = &uplink {
             node.join_uplink(spec).await?;
         }
-        reply(&format!("XVEIL3 {hex} {}", node.address()))?;
+        reply(&format!("XVEIL4 {hex} {}", node.address()))?;
         let mut workers = HashMap::new();
         let result = tokio::select! {
             biased;
             _ = stopped => Ok(()),
+            result = monitor(&node), if uplink.is_some() => result,
             result = async {
                 while let Some(record) = records.recv().await {
                     if attach(&node, service, uplink.is_some(), record, &mut workers).await.is_err() {
@@ -88,6 +89,20 @@ fn run() -> io::Result<()> {
         node.close().await.map_err(io::Error::other)?;
         result
     })
+}
+
+// Status has its own pipe so changes cannot be mistaken for replies to
+// provisioning commands. Never include a key, address or profile identifier.
+async fn monitor(node: &Node) -> io::Result<()> {
+    let mut previous = false;
+    loop {
+        let connected = node.uplink_connected().await;
+        if connected != previous {
+            writeln!(io::stderr(), "UPLINK {}", u8::from(connected))?;
+            previous = connected;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 async fn attach(
@@ -132,6 +147,9 @@ async fn attach(
             tokio::spawn(async move {
                 loop {
                     let (client, _) = local.accept().await?;
+                    if routed && !link.linked().await {
+                        continue;
+                    }
                     check(
                         link.pump(async { Ok(client) }, Some(remote), MESH_PORT)
                             .await,

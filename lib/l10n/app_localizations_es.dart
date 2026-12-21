@@ -4191,6 +4191,18 @@ class AppL10nEs extends AppL10n {
       'El nodo integrado se inicia con este perfil si se permite P2P. El nodo vecino ve tu dirección IP. Los contactos autorizados ven la dirección Yggdrasil del perfil. Reinicia xVeil después de cambiar de modo.';
 
   @override
+  String get yggdrasilConnected =>
+      'Conexión establecida con un nodo vecino de Yggdrasil.';
+
+  @override
+  String get yggdrasilWaiting =>
+      'Esperando conexión con un nodo vecino de Yggdrasil. La dirección del nodo no se envía hasta que se conecte.';
+
+  @override
+  String get yggdrasilStopped =>
+      'El nodo integrado está detenido. Comprueba los permisos P2P y vuelve a abrir el perfil.';
+
+  @override
   String get yggdrasilEmbeddedMissing =>
       'El nodo integrado no está disponible en esta versión. Puedes elegir Yggdrasil del sistema para compartir la dirección del nodo del sistema.';
 

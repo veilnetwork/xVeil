@@ -77,7 +77,9 @@ def main(args):
             with contextlib.ExitStack() as stack:
                 command = ["flutter", "test", "--no-pub", "-r", "expanded"]
                 if auto:
-                    neighbour = stack.enter_context(router())
+                    pause = Path(scratch) / "disconnect"
+                    env["XV_YGG_DISCONNECT"] = str(pause)
+                    neighbour = stack.enter_context(router(pause))
                     command.append("--dart-define=XVEIL_YGG_UPLINK=" + neighbour)
                     env["XV_YGG_AUTO"] = "1"
                 subprocess.run([*command, "test/embedded_yggdrasil_native_test.dart"],
@@ -103,7 +105,7 @@ def forward(container, sock, target):
 
 
 @contextlib.contextmanager
-def router():
+def router(pause):
     # A single isolated routing neighbour. No host routes or published ports.
     cfg = json.dumps({"IfName": "none", "MulticastInterfaces": [],
                       "Listen": ["tcp://127.0.0.1:9001"]})
@@ -120,12 +122,33 @@ def router():
         else:
             raise RuntimeError("Yggdrasil routing neighbour did not start")
 
+        # Break established TCP links and reject retries without changing
+        # the routing node's identity, port or the workers' configuration.
+        links = set()
+        lock = threading.Lock()
+
         class Handler(socketserver.BaseRequestHandler):
             def handle(self):
-                with forward(container, self.request, "TCP4:127.0.0.1:9001") as peer:
-                    peer.wait()
+                with lock:
+                    if pause.exists():
+                        return
+                    links.add(self.request)
+                try:
+                    with forward(container, self.request, "TCP4:127.0.0.1:9001") as peer:
+                        peer.wait()
+                finally:
+                    with lock:
+                        links.discard(self.request)
 
-        with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
+        class Router(socketserver.ThreadingTCPServer):
+            def service_actions(self):
+                if pause.exists():
+                    with lock:
+                        for link in links:
+                            with contextlib.suppress(OSError):
+                                link.shutdown(socket.SHUT_RDWR)
+
+        with Router(("127.0.0.1", 0), Handler) as server:
             server.daemon_threads = True
             thread = threading.Thread(target=server.serve_forever)
             thread.start()

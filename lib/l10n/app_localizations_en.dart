@@ -4156,6 +4156,17 @@ class AppL10nEn extends AppL10n {
       'The built-in node starts with this profile when P2P is allowed. Its routing neighbour sees your IP address. Permitted contacts see this profile’s Yggdrasil address. Restart xVeil after changing modes.';
 
   @override
+  String get yggdrasilConnected => 'Connected to a Yggdrasil neighbour.';
+
+  @override
+  String get yggdrasilWaiting =>
+      'Waiting for a Yggdrasil neighbour. The mesh address is hidden until connected.';
+
+  @override
+  String get yggdrasilStopped =>
+      'The built-in node is stopped. Check P2P permissions and reopen the profile.';
+
+  @override
   String get yggdrasilEmbeddedMissing =>
       'The built-in node is unavailable in this build. You can explicitly select system Yggdrasil to share the system node address.';
 

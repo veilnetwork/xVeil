@@ -1,5 +1,6 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
@@ -281,7 +282,12 @@ echo INVALID
             Contact(nodeId: peer, status: ContactStatus.accepted),
           );
           final service = chats[i] =
-              MessagingService(client(i), store, anonymous: false)
+              MessagingService(
+                  client(i),
+                  store,
+                  anonymous: false,
+                  p2pStreamAllowed: (p) async => allowed[i] && p == peer,
+                )
                 ..ratchet = ratchetPersistenceFor(stacks[i], store)
                 ..start();
           final mail = NostrChats(
@@ -315,6 +321,8 @@ echo INVALID
         }
         await stop(0);
         await stop(1);
+        final pause = File(Platform.environment['XV_YGG_DISCONNECT']!);
+        await pause.create();
         final services = <P2PEndpointService>[];
         for (final i in [0, 1]) {
           final stack = await boot(i, fresh: false);
@@ -352,13 +360,22 @@ echo INVALID
           endpoints.onDirectSessionUp = chats[i]!.onDirectSessionUp;
           chats[i]!.routeFor = endpoints.routeFor;
         }
+        bool advertised(int index) =>
+            stacks[index]!.yggdrasilListener!.canAdvertise;
+        expect(advertised(0) || advertised(1), isFalse);
+        await services[1].announceLocalEndpoints();
+        expect(relay.accepted, isEmpty);
+        await pause.delete();
+        await wait(
+          'both neighbours connected',
+          () async => advertised(0) && advertised(1),
+        );
         expect(await direct(), isFalse);
         Future<void> poll(int i) => chats[i]!.nostrRouteFor!(ids[1 - i])!.drain(
           (msg) => chats[i]!.deliverInbound(msg, waitForReceipts: false),
         );
-        await services[1].announceLocalEndpoints();
         await wait(
-          'encrypted announcement',
+          'automatic encrypted announcement after offline boot',
           () async => relay.accepted.isNotEmpty,
         );
         await poll(0);
@@ -394,6 +411,95 @@ echo INVALID
           expect(got.id, sent.id);
           return true;
         });
+        await pause.create();
+        await wait(
+          'lost both links',
+          () async =>
+              !advertised(0) &&
+              !advertised(1) &&
+              !(await client(0).mailboxPeers()).any((p) => p.isActive) &&
+              !(await client(1).mailboxPeers()).any((p) => p.isActive),
+        );
+        const queued = 'while the mesh is offline';
+        for (final i in [0, 1]) {
+          expect(stacks[i]!.embeddedYggdrasil!.running, isTrue);
+          await chats[i]!.sendText(ids[1 - i], queued);
+          final record = (await stores[i]!.loadMessages(
+            ids[1 - i].hex,
+          )).where((m) => m.body == queued).single;
+          expect(record.status, isNot(MessageStatus.delivered));
+        }
+        final file = Uint8List(2 * 1024 * 1024 + 17);
+        for (var n = 0; n < file.length; n++) {
+          file[n] = (n ^ (n >> 7) ^ (n >> 14)) & 255;
+        }
+        const fileName = 'queued-mesh.bin';
+        await chats[1]!.sendFile(ids[0], file, fileName);
+        expect(
+          (await stores[0]!.loadMessages(
+            ids[1].hex,
+          )).where((m) => m.fileName == fileName),
+          isEmpty,
+        );
+        await pause.delete();
+        await wait(
+          'routing neighbour returned',
+          () async => advertised(0) && advertised(1),
+        );
+        await wait('reconnected without Nostr', direct);
+        await wait('both queues delivered once', () async {
+          for (final i in [0, 1]) {
+            final messages = (await stores[i]!.loadMessages(
+              ids[1 - i].hex,
+            )).where((m) => m.body == queued).toList();
+            if (messages.length < 2) return false;
+            expect(messages, hasLength(2));
+            if (messages.singleWhere((m) => m.author == ids[i].hex).status !=
+                MessageStatus.delivered) {
+              return false;
+            }
+            final incoming = messages.singleWhere(
+              (m) => m.author == ids[1 - i].hex,
+            );
+            expect(incoming.direction, MessageDirection.incoming);
+            final sent = (await stores[1 - i]!.loadMessages(ids[i].hex))
+                .singleWhere(
+                  (m) => m.body == queued && m.author == ids[1 - i].hex,
+                );
+            expect(incoming.id, sent.id);
+            final route = (await client(
+              i,
+            ).mailboxPeers()).where((p) => p.isActive).single;
+            expect(
+              route.transport,
+              stacks[1 - i]!.yggdrasilListener!.transport,
+            );
+          }
+          return true;
+        });
+        String? cid;
+        await wait('queued file manifest', () async {
+          final received = (await stores[0]!.loadMessages(
+            ids[1].hex,
+          )).where((m) => m.fileName == fileName);
+          if (received.isEmpty) return false;
+          cid = received.single.fileContentId;
+          return cid != null;
+        });
+        if (!await stores[0]!.hasFile(cid!)) {
+          await chats[0]!.downloadContent(ids[1], cid!);
+        }
+        await wait(
+          'file over the recovered mesh',
+          () => stores[0]!.hasFile(cid!),
+        );
+        expect(await stores[0]!.loadFile(cid!), orderedEquals(file));
+        expect(
+          (await stores[0]!.loadMessages(
+            ids[1].hex,
+          )).where((m) => m.fileName == fileName),
+          hasLength(1),
+        );
         allowed[0] = false;
         await chats[0]!.setContactP2POverride(ids[1], ContactP2POverride.deny);
         expect(stacks[0]!.embeddedYggdrasil!.running, isTrue);

@@ -381,6 +381,21 @@ sets the xVeil loopback destination at startup. An offer can name only
 an individual mesh address on TCP port 9000. Internet reachability
 depends on the provisioned neighbour.
 
+Both workers restart with the neighbour unavailable. A boot announcement
+must omit the mesh address. On first connection the worker signals the
+parent and the endpoint service announces the signed address automatically.
+The signal reflects the pinned neighbour only. It cannot confirm reachability
+of a particular contact. The worker samples the routing table once a second,
+so detection also depends on when the mesh removes a failed link.
+
+The stand then takes Nostr offline and breaks both live TCP links to the
+neighbour. After both sessions disappear, each profile queues a message
+and one queues a file of 2 MiB plus 17 bytes. Restoring only the neighbour
+must bring back the same two mesh addresses and both delivery receipts.
+The test compares message IDs, checks for duplicate rows, requests the file
+if needed and compares every byte. Neither profile restarts during this
+second outage. The final contact veto must still terminate the session.
+
 To exercise an existing development bundle, run
 `bash tool/nostr_stand.sh --ng --auto --bundle /path/to/xveil.app`.
 The runner checks the signature, loads the bundled libraries and uses
@@ -928,6 +943,21 @@ Nostr и отзыв разрешения у контакта. Сосед не п
 Локальный порт xVeil задаётся при запуске. Из объявления принимается
 только адрес отдельного узла с портом TCP 9000. Проверка ограничена
 локальным стендом.
+
+Оба профиля перезапускаются при недоступном соседе. До подключения
+адрес Yggdrasil не публикуется. При первом подключении приложение
+само отправляет подписанный адрес. Состояние соседа проверяется раз
+в секунду. Обнаружение обрыва зависит от того, когда Yggdrasil исключит
+соседа из таблицы маршрутизации. Доступность конкретного контакта
+проверяется отдельно.
+
+Затем стенд отключает Nostr и разрывает оба соединения с соседом.
+После потери сессий каждый профиль ставит в очередь сообщение, один
+из профилей добавляет файл размером 2 МиБ и 17 байт. Возвращается только
+сосед Yggdrasil. Без перезапуска профилей проверяются прежние адреса,
+подтверждения и идентификаторы сообщений, отсутствие дублей в истории.
+При необходимости стенд запрашивает загрузку файла и сверяет все байты.
+В конце проверяется разрыв связи при отзыве разрешения контакта.
 
 Для проверки собранного приложения выполните
 `bash tool/nostr_stand.sh --ng --auto --bundle /путь/к/xveil.app`.
