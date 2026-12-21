@@ -1,3 +1,4 @@
+@Tags(['startup-ttl'])
 @Timeout(Duration(minutes: 12))
 library;
 
