@@ -59,13 +59,32 @@ def wifi_route(local):
     return WifiRoute(str(address), str(ipaddress.IPv4Address(match[1])))
 
 
-def messenger_inputs(app, fixtures):
+def verified_veil_probe(probe):
+    path, revision = probe
+    repo = Path(path).resolve(strict=True)
+    if os.environ.get("XV_ANDROID_NATIVE_ROOT"):
+        raise ValueError("Veil probes require the separate external checkout target")
+    if (not re.fullmatch(r"[a-f0-9]{40}", revision)
+            or output("git", "-C", repo, "rev-parse", "HEAD") != revision
+            or output("git", "-C", repo, "status", "--porcelain")):
+        raise RuntimeError("Veil probe requires a clean checkout at the specified full revision")
+    # Mac runs the xVeil checkout's Dart code. Only compare native changes
+    # when both phones and hosts use the very same Flutter bindings.
+    pin = output("git", "-C", ROOT, "rev-parse", "HEAD:third_party/veil")
+    for path in ("flutter/veil_flutter", "flutter/veil_media"):
+        if output("git", "-C", repo, "rev-parse", f"HEAD:{path}") != output(
+                "git", "-C", ROOT / "third_party/veil", "rev-parse", f"{pin}:{path}"):
+            raise RuntimeError(f"Different Flutter bindings in Veil probe: {path}")
+    return repo
+
+
+def messenger_inputs(app, fixtures, probe=None):
     from android_chat_stand import archive, native, HV
-    veil = ROOT / "third_party/veil"
+    veil = verified_veil_probe(probe) if probe else ROOT / "third_party/veil"
     target = os.environ.get("XV_ANDROID_NATIVE_ROOT")
     base = Path(target) if target else None
     if base is None:
-        for repo in (veil, HV):
+        for repo in ((HV,) if probe else (veil, HV)):
             pin = output("git", "-C", ROOT, "rev-parse", "HEAD:" + str(repo.relative_to(ROOT)))
             if output("git", "-C", repo, "rev-parse", "HEAD") != pin:
                 raise RuntimeError(f"Android dependency differs from the checkout pin: {repo}")
@@ -87,17 +106,20 @@ def messenger_inputs(app, fixtures):
     for plugin, lib in [
         ("veil/flutter/veil_flutter",
          native(veil, "veilclient-ffi", "--no-default-features", "--features",
-                "node-embedded", stand_target=base)),
+                "node-embedded", stand_target=base, probe_revision=probe[1] if probe else None)),
         ("hidden-volume/experimental/flutter_plugin/hidden_volume",
          native(HV, "hidden-volume-ffi", "--release", stand_target=base)),
     ]:
         dest = app / "third_party" / plugin / "android/src/main/jniLibs" / ABI
         dest.mkdir(parents=True, exist_ok=True)
         inputs.append(shutil.copy2(lib, dest / lib.name))
+    if probe:
+        verified_veil_probe(probe)
+        print(f"Android Veil probe {probe[1]}", flush=True)
     return inputs
 
 
-def build(work, package, neighbour, host, wifi_target, *, discover=False, room=False, stress=False):
+def build(work, package, neighbour, host, wifi_target, *, discover=False, room=False, stress=False, probe=None):
     app = work / "app"
     run("flutter", "create", "--no-pub", "--platforms", "android",
         "--project-name", "meshprobe", "--org", "network.veil.qa", app)
@@ -120,7 +142,7 @@ dependencies:
     (app / "lib/main.dart").write_text(main.replace("../../test/support/", ""))
     shutil.copy(ROOT / "test/support/fake_setting_storage.dart", app / "lib")
     shutil.copy(fixtures / "wifi.dart", app / "lib")
-    inputs = messenger_inputs(app, fixtures) if host is None else []
+    inputs = messenger_inputs(app, fixtures, probe) if host is None else []
     module = app / "android/app"
     if room:
         source = ROOT / "test/native/phone_room_probe.c"
@@ -359,6 +381,8 @@ def main():
         raise RuntimeError("Select one Android ARM64 test phone")
     parser = argparse.ArgumentParser()
     parser.add_argument("--wifi", help="Mac private IPv4 address for USB to Wi-Fi handover")
+    parser.add_argument("--veil-probe", nargs=2, metavar=("DIR", "REVISION"),
+                        help="Build Android Veil from a clean checkout with matching Flutter bindings")
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--history", dest="cloud", action="store_const", const="history",
                           help="Verify history, contact, read state, preferences and call journal across restart")
@@ -380,6 +404,10 @@ def main():
         parser.error("--room-stress requires --room")
     discover = args.discover or args.calls or args.live_call
     messenger = args.attachment or discover or args.cloud or args.room
+    if args.veil_probe:
+        if not messenger:
+            parser.error("--veil-probe requires a messenger scenario")
+        verified_veil_probe(args.veil_probe)
     if messenger and not args.wifi:
         parser.error("Messenger test requires --wifi")
     wifi = wifi_route(args.wifi) if args.wifi else None
@@ -399,7 +427,7 @@ def main():
         if args.room:
             os.environ["XV_ROOM_STRESS"] = str(args.room_stress).lower()
             apk = build(work, package, f"{wifi.local}:{port}#{pin}", None, "",
-                        room=True, stress=args.room_stress)
+                        room=True, stress=args.room_stress, probe=args.veil_probe)
             with phone(package, apk):
                 room_profiles(work, package, binary, neighbour)
                 if not wifi.observed.is_set():
@@ -414,7 +442,7 @@ def main():
         usb.callback(remove_reverse)
         if messenger:
             apk = build(work, package, f"127.0.0.1:{remote}#{pin}", None, f"{wifi.local}:{port}",
-                        discover=discover)
+                        discover=discover, probe=args.veil_probe)
             if discover:
                 from android_chat_stand import local_relay
                 os.environ.update(XV_ANDROID_NOSTR="1", XV_ANDROID_IP=wifi.phone)

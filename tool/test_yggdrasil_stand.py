@@ -67,6 +67,22 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(stats.summary()["4/7"], {"attempts": 2, "matched": 1})
         self.assertEqual(stats.summary()["source_wait_attempts"], 2)
 
+    def test_waiting_source_matches_only_its_own_queue_before_writer(self):
+        stats = QueueDiagnostics(sustained=True)
+        for line in [
+            observation("source_admitted", 7),
+            observation("source_wait", 7),
+            observation("source_admitted", 7),
+            observation("source_wait", 7, dst="bbbbbbbb"),
+            observation("tx_registry", 7, dst="cccccccc"),
+            observation("source_admitted", 7, dst="cccccccc"),
+        ]:
+            self.assertTrue(stats.consume(line))
+        result = stats.summary()
+        self.assertEqual(result["source_wait_attempts"], 2)
+        self.assertEqual(result["source_wait_matched"], 1)
+        self.assertEqual(result["4/7"], {"attempts": 3, "matched": 0})
+
     def test_sparse_cumulative_warning_and_record_limit(self):
         stats = QueueDiagnostics()
         for count in (1, 4, 2):

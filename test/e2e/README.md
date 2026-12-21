@@ -418,6 +418,16 @@ codec output, audio devices or camera capture. On 2026-12-21 the BV6600Pro
 and Mac completed the test in 47 seconds. Both received all 375 packets
 in the video call and all 250 packets in the voice call without duplicates.
 
+For a native Veil change before release, append
+`--veil-probe DIR FULL_COMMIT` to an Android messenger scenario. Use a
+clean checkout at the exact 40-character revision. Both Flutter plugin
+trees must match the xVeil pin. Leave `XV_ANDROID_NATIVE_ROOT` unset.
+The Android build uses a separate external Cargo target per checkout and
+revision and verifies packaged library bytes. This flag only selects the
+Android library. Verify the Mac `VEIL_FFI_DYLIB` against the same source
+and run the recovery ABI check before comparing both ends. Without this
+flag the Android stand still requires the xVeil dependency pins.
+
 Run `python3 -B tool/android_mesh_stand.py --room --wifi MAC_LAN_IPV4`
 for a video room with a physical Android phone and two Flutter processes
 on one Mac. Each profile has its own embedded node. The phone reaches the
@@ -889,6 +899,10 @@ Veil builds with `source_wait` metadata count a submission before waiting
 for local source credit. The summary includes these in `attempts` and
 reports the subset as `source_wait_attempts`. A submission can acquire
 credit immediately. The count does not measure time spent waiting.
+With `source_admitted` support, `source_wait_matched` counts submissions
+that entered the local queue, independently of writer admission and
+delivery. Older libraries do not report this step, so zero matches alone
+cannot establish queue loss.
 
 A diagnostic build of Veil 27166364 recorded the local lane, family,
 type and length at the full-queue return. In two short WebRTC calls
@@ -914,6 +928,28 @@ outage checks took 17.078 and 2.964 s including isolation. All three group
 posts were present exactly once per profile. A separate system codec run
 delivered 36,000 counted frames without duplicates and logged at least
 two queue drops. The local Veil change is pending a dependency release.
+
+In another embedded run with diagnostics based on de3b4f40, twelve
+refusals were ordinary 2,536-byte sealed frames on proven sessions during
+endpoint acknowledgements. Local Veil aabe2a21 extends the credit wait to
+ordinary direct device copies. A live relay can still take the sealed
+copy after the 250 ms wait. A cached hop alone is insufficient.
+
+On 2026-12-21, with aabe2a21 on Mac and the same three-minute WebRTC
+scenario, neither route logged a full queue. Embedded sources matched
+321/528 wait attempts to local queue admissions and 316/529 total attempts
+to writer admissions. System sources matched 307/469 and 303/470.
+These numbers include retries and superseded updates. The missing
+admissions remain unresolved. All three messages arrived exactly once
+on each profile. The media checks passed in all six directions, with
+zero reported audio interruptions and maximum video gaps of 1,062 and
+1,057 ms. Outage checks took 18.089 and 5.004 s including isolation.
+A separate `--room --wifi` run with aabe2a21 on the BV6600Pro and Mac
+delivered all 2,250 synthetic RTP probes without duplicates. These runs
+used local builds. The xVeil dependency pin is unchanged.
+With `--discover --wifi`, Android and Mac exchanged signed addresses via
+Nostr in 2.990 s. With Nostr offline, the 8 MiB + 17 byte attachment
+resumed at byte offset 3,407,872 after switching from USB to Wi-Fi.
 
 On 2026-12-21 the receiver began waiting for a local channel and one
 heartbeat (5 s) before requesting audio or video repair. Both sustained
@@ -1639,6 +1675,17 @@ Android перезванивает голосом. На обоих устрой�
 21.12.2026 BV6600Pro и Mac прошли проверку за 47 секунд. Оба получили
 все 375 пакетов видеовызова и 250 пакетов голосового вызова без дублей.
 
+Для проверки изменений нативной библиотеки Veil до выпуска добавьте
+`--veil-probe КАТАЛОГ ПОЛНЫЙ_ХЕШ` к сценарию мессенджера на Android.
+Укажите чистую копию репозитория и полный хеш коммита из 40 символов.
+Оба плагина Flutter должны совпадать с версиями, закреплёнными в xVeil.
+Оставьте `XV_ANDROID_NATIVE_ROOT` незаданным. Стенд выделяет отдельный
+внешний каталог Cargo для каждой копии и ревизии и сверяет библиотеки
+в APK побайтно. Параметр выбирает только библиотеку Android. Перед
+сравнением убедитесь, что `VEIL_FFI_DYLIB` для Mac собрана из того же
+коммита и проходит проверку ABI восстановления. Без этого параметра
+Android использует закреплённые зависимости xVeil.
+
 Команда `python3 -B tool/android_mesh_stand.py --room --wifi MAC_LAN_IPV4`
 запускает видеозвонок между физическим телефоном Android и двумя процессами
 Flutter на одном Mac. У каждого профиля свой встроенный узел. Телефон
@@ -2126,6 +2173,10 @@ A и B пишет B, после восстановления пишет C. Ка�
 В сборках Veil с меткой `source_wait` попытка учитывается перед ожиданием
 места в очереди. Она входит в `attempts` и отдельно в `source_wait_attempts`.
 Свободное место может найтись сразу. Счётчик не измеряет время ожидания.
+При поддержке `source_admitted` поле `source_wait_matched` показывает,
+сколько попыток приняли в локальную очередь. Передачу на запись и доставку
+проверяют отдельно. Старые библиотеки не сообщают о приёме в очередь,
+поэтому нулевое значение само по себе не доказывает потерю.
 
 Диагностическая сборка Veil 27166364 при отказе фиксировала локальную
 очередь, семейство, тип и размер кадра. В двух коротких звонках WebRTC
@@ -2152,6 +2203,29 @@ A и B пишет B, после восстановления пишет C. Ка�
 по одному разу в каждый профиль. Отдельный системный прогон с кодеками
 доставил 36 000 контрольных кадров без дублей при минимуме в два отказа
 очереди. Изменение Veil ожидает выпуска зависимости.
+
+При повторной диагностике встроенных узлов на базе de3b4f40 во время
+подтверждений обмена адресами зафиксировано 12 отказов на обычных
+зашифрованных кадрах по 2 536 байт. В локальной версии Veil aabe2a21
+обычные отправки по подтверждённым сессиям тоже ждут места в очереди.
+Через 250 мс копию может принять активное реле. Одного адреса в кеше
+недостаточно.
+
+21.12.2026 в трёхминутных прогонах WebRTC на Mac с aabe2a21 предупреждений
+о переполнении не было. На встроенных узлах приём в очередь подтверждён
+для 321 из 528 попыток с ожиданием, передача на запись для 316 из 529
+попыток всего. На системных узлах показатели составили 307 из 469 и
+303 из 470. Учтены повторы и устаревающие обновления. Причины недостающих
+подтверждений приёма остаются открытыми. Все три сообщения доставлены
+каждому профилю по одному разу. Медиа прошли в шести направлениях, WebRTC
+не зарегистрировал прерываний звука. Максимальные интервалы между кадрами
+составили 1 062 и 1 057 мс. Проверка обрыва с учётом отключения заняла
+18,089 и 5,004 с. Отдельно в `--room --wifi` с aabe2a21 на BV6600Pro
+и Mac получены все 2 250 синтетических RTP-пакетов без дублей. Использованы
+локальные сборки. Версия зависимости в xVeil осталась прежней.
+В режиме `--discover --wifi` Android и Mac обменялись подписанными адресами
+через Nostr за 2,990 с. После отключения Nostr и перехода с USB на Wi-Fi
+передача вложения 8 МиБ + 17 байт продолжилась с отметки 3 407 872 байта.
 
 21.12.2026 перед запросом восстановления аудио или видео получатель
 стал ждать открытия локального канала и ещё 5 секунд. На одном Mac

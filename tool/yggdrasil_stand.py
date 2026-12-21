@@ -83,7 +83,8 @@ class QueueDiagnostics:
         self.kinds = ("7",) if sustained else ("6", "7")
         self.attempts = Counter()
         self.admissions = Counter()
-        self.source_waits = 0
+        self.source_waits = Counter()
+        self.source_admissions = Counter()
         self.drops_floor = 0
         self.records = 0
         self.invalid = 0
@@ -108,7 +109,9 @@ class QueueDiagnostics:
             if via in ("tx_registry", "source_wait"):
                 self.attempts[key] += 1
                 if via == "source_wait":
-                    self.source_waits += 1
+                    self.source_waits[key] += 1
+            elif via == "source_admitted":
+                self.source_admissions[key] += 1
             elif via == "writer_admitted":
                 self.admissions[key] += 1
         except (KeyError, ValueError):
@@ -119,7 +122,8 @@ class QueueDiagnostics:
         # Repeated identical submissions need distinct writer observations.
         matched = self.attempts & self.admissions
         result = dict(drops_at_least=self.drops_floor, records=self.records,
-                      source_wait_attempts=self.source_waits,
+                      source_wait_attempts=sum(self.source_waits.values()),
+                      source_wait_matched=sum((self.source_waits & self.source_admissions).values()),
                       invalid=self.invalid, limit_reached=self.records >= self.RECORD_LIMIT)
         for kind in self.kinds:
             result["4/" + kind] = {

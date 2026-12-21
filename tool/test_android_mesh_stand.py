@@ -44,6 +44,41 @@ class WifiStandTest(unittest.TestCase):
                     stand.messenger_inputs(Path("app"), Path("fixtures"))
                 archive.assert_not_called()
 
+    def test_probe_requires_exact_clean_commit_and_identical_flutter_trees(self):
+        revision = "a" * 40
+        with tempfile.TemporaryDirectory() as work, patch.dict(
+            stand.os.environ, {"XV_ANDROID_NATIVE_ROOT": ""}
+        ), patch.object(stand, "output") as git:
+            with self.assertRaisesRegex(RuntimeError, "full revision"):
+                stand.verified_veil_probe((work, revision[:8]))
+            git.assert_not_called()
+            for replies in (["wrong"], [revision, "dirty"]):
+                git.side_effect = replies
+                with self.assertRaisesRegex(RuntimeError, "clean checkout"):
+                    stand.verified_veil_probe((work, revision))
+            for trees in (["different", "expected"], ["ok", "ok", "bad", "expected"]):
+                git.side_effect = [revision, "", "pin", *trees]
+                with self.assertRaisesRegex(RuntimeError, "Flutter bindings"):
+                    stand.verified_veil_probe((work, revision))
+            git.side_effect = [revision, "", "pin", "a", "a", "b", "b"]
+            self.assertEqual(stand.verified_veil_probe((work, revision)), Path(work).resolve())
+
+    def test_probe_cannot_reuse_an_internal_target_or_change_hidden_volume(self):
+        revision = "b" * 40
+        with tempfile.TemporaryDirectory() as work, patch.dict(
+            stand.os.environ, {"XV_ANDROID_NATIVE_ROOT": work}
+        ):
+            with self.assertRaisesRegex(ValueError, "external checkout"):
+                stand.verified_veil_probe((work, revision))
+        with patch.dict(stand.os.environ, {"XV_ANDROID_NATIVE_ROOT": ""}), patch.object(
+            stand, "verified_veil_probe", return_value=Path("other")
+        ), patch.object(stand, "output", side_effect=["pin", "other"]), patch.object(
+            chat, "archive"
+        ) as archive:
+            with self.assertRaisesRegex(RuntimeError, "checkout pin"):
+                stand.messenger_inputs(Path("app"), Path("fixtures"), ("other", revision))
+            archive.assert_not_called()
+
     def test_only_direct_wifi(self):
         with patch.object(stand, "output") as output:
             for local in ("0.0.0.0", "127.0.0.1", "224.0.0.1", "203.0.113.1", "::1"):
