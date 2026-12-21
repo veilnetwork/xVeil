@@ -24,6 +24,8 @@ import 'package:xveil/state/group_service.dart';
 import '../../test/support/stand_services.dart';
 import '../../test/support/mesh_history.dart';
 import 'wifi.dart';
+import 'discovery.dart';
+import '../stand_tls.dart';
 
 void check(bool value, String stage) {
   if (!value) throw StateError(stage);
@@ -102,6 +104,8 @@ Future<void> main() async {
     VeilFlutterTransport? transport;
     FfiRatchetStateHandle? handle;
     MessagingService? service;
+    MeshDiscovery? discovery;
+    const discover = bool.fromEnvironment('PROBE_DISCOVERY');
     ServerSocket? bridge;
     late String fileId;
     late String sender;
@@ -132,14 +136,20 @@ Future<void> main() async {
       if (!restarting) {
         await until('uplink', () async => mesh.listener.canAdvertise);
         await report('ready', {
-          'invite': mesh.listener.invitationFor(self, self)!.toUri(),
+          'invite': discover
+              ? BootstrapInvite(
+                  publicKey: self.publicKey,
+                  nonce: self.nonce,
+                  algo: self.algo,
+                ).toUri()
+              : mesh.listener.invitationFor(self, self)!.toUri(),
           'pid': pid,
         });
       }
       final command = File('$dir/peer');
       await until('peer', command.exists);
       final uri = await command.readAsString();
-      final remote = BootstrapInvite.parse(uri);
+      var remote = BootstrapInvite.parse(uri);
       final peer = remote.nodeId;
       sender = peer.hex;
       if (!restarting) {
@@ -233,7 +243,52 @@ Future<void> main() async {
         if (restarting) rejoinMs = admission.elapsedMilliseconds;
       }
 
-      if (!restarting) await connect();
+      if (discover) {
+        final config =
+            jsonDecode(await File('$dir/nostr').readAsString()) as Map;
+        final url = config['url'] as String;
+        HttpOverrides.global = StandTrust(
+          config['pem'] as String,
+          Uri.parse(url),
+        );
+        check(
+          !isCanonicalYggdrasilEndpoint(remote.transport!),
+          'checkpoint gate',
+        );
+        await client.joinP2PEndpoint(uri);
+        await until('checkpoint connection', admitted);
+        final probe = discovery = MeshDiscovery(
+          lib: lib,
+          client: client,
+          chat: chat,
+          store: store,
+          handle: handle!,
+          mesh: mesh,
+          self: self,
+          peer: peer,
+          identity: await rootBundle.loadString('phone.toml'),
+        );
+        await probe.prepare(config['code'] as String, url);
+        await report('checkpoint');
+        await until(
+          'checkpoint closed',
+          () async =>
+              !await admitted() &&
+              !(await client.mailboxPeers()).any((p) => p.isActive),
+        );
+        await report('isolated');
+        await until('consent', File('$dir/consent').exists);
+        await probe.allow();
+        await until('signed mesh admission', () async {
+          final signed = await probe.connected();
+          if (signed == null) return false;
+          remote = signed;
+          return true;
+        });
+        await report('discovered');
+      } else if (!restarting) {
+        await connect();
+      }
       Future<void> switchLink({Future<void> Function()? disconnected}) async {
         await until('old session', () async => !await admitted());
         await disconnected?.call();
@@ -563,6 +618,7 @@ Future<void> main() async {
     } finally {
       if (projection == null) await member?.dispose();
       projection?.scope.dispose();
+      discovery?.close();
       await service?.dispose();
       handle?.close();
       await transport?.dispose();

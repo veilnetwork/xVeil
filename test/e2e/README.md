@@ -392,6 +392,19 @@ the receipt, empty queues and the file after reopening encrypted storage.
 The fixture exchanges invitations via adb and switches the physical link.
 It does not exercise Nostr signatures, the full UI or OS network selection.
 
+Run `python3 -B tool/android_mesh_stand.py --discover --wifi MAC_LAN_IPV4`
+to repeat the attachment test with signed endpoint discovery. A temporary
+LAN connection establishes the contact checkpoint. The stand closes it and
+waits for empty peer tables. adb supplies test identities, Nostr pairing
+data and coordination signals. Neither mesh address travels over adb.
+Before consent, a forced announcement must leave the local relay empty.
+After consent, both devices publish over WSS and verify the sole active
+session against the signed peer address. Only the assigned dialer may
+initiate the connection. The stand disables Nostr before sending the file,
+then forces the USB to Wi-Fi switch. This uses the app services in a test
+APK and a Mac test process. UI and automatic OS network selection are outside
+this test.
+
 Run the same stand with `--cloud --wifi MAC_LAN_IPV4` for personal cloud
 sync between physical devices. The fixture supplies the invitations and
 device group ID over adb. The signed device snapshot goes over Veil.
@@ -1396,6 +1409,20 @@ Mac сохраняет связь с соседом. Тестовый адапт
 файла после повторного открытия зашифрованного хранилища. Стенд передаёт
 приглашения по adb и переключает путь. Подписи Nostr, полный интерфейс
 приложения и выбор сети средствами ОС в эту проверку не входят.
+
+Команда `python3 -B tool/android_mesh_stand.py --discover --wifi MAC_LAN_IPV4`
+повторяет проверку вложения с обменом подписанными адресами через Nostr.
+Для установления доверия стенд временно соединяет устройства по локальной
+сети, закрывает соединение и ждёт, пока исчезнут все активные сессии.
+По adb передаются идентификаторы, параметры Nostr и команды стенда.
+Адреса Yggdrasil устройства получают только через Nostr. До согласия
+участников попытка публикации должна оставить реле пустым. После согласия
+обе стороны публикуют адреса через WSS и сверяют единственную активную
+сессию с подписанным адресом собеседника. Подключение инициирует только
+назначенная сторона. Стенд отключает Nostr до отправки файла и переключает
+путь с USB на Wi-Fi во время загрузки. Сервисы приложения работают в
+тестовом APK и тестовом процессе Mac. Интерфейс и автоматический выбор
+сети средствами ОС проверяются отдельно.
 
 Для личного облака на двух физических устройствах запустите тот же стенд
 с `--cloud --wifi MAC_LAN_IPV4`. По adb передаются приглашения и идентификатор

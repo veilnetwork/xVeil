@@ -475,6 +475,16 @@ final class EmbeddedYggdrasil {
     }
   }
 
+  /// The helper assigned this side to accept the authorized inbound session.
+  bool listensFor(BootstrapInvite invite) {
+    final route = _routes[invite.transport];
+    return running &&
+        listener.canAdvertise &&
+        route != null &&
+        route.device == invite.nodeId &&
+        route.dialPort == null;
+  }
+
   /// Translate only the authorized transport, retaining the remote Veil proof.
   Future<String> forDial(String uri) async {
     final invite = BootstrapInvite.parse(uri);

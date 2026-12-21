@@ -776,7 +776,7 @@ class P2PEndpointService {
         if (!active() || _warming.contains(peer.hex)) return false;
         final latest = await permitted();
         if (!active() || latest?.toUri() != hint.toUri()) return false;
-        await _joinEndpoint(hint.toUri());
+        await _joinUnlessListening(hint);
         for (var i = 0; i < 10 && active(); i++) {
           if (await _admitted(peer)) break;
           await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -983,7 +983,7 @@ class P2PEndpointService {
               yggdrasilListener?.canAdvertise == true &&
               !_peerEndpoints.containsKey(peer.hex) &&
               _lanListenEnabled()) {
-            unawaited(_joinEndpoint(current.toUri()).catchError((Object _) {}));
+            unawaited(_joinUnlessListening(current).catchError((Object _) {}));
           }
         } else {
           final owner = saved.nodeId;
@@ -1720,6 +1720,12 @@ class P2PEndpointService {
     ];
   }
 
+  // The passive side still waits for admission before trying another route.
+  Future<void> _joinUnlessListening(BootstrapInvite invite) async {
+    if (embeddedYggdrasil?.listensFor(invite) == true) return;
+    await _joinEndpoint(invite.toUri());
+  }
+
   Future<void> _dialEndpointBatch(
     NodeId peer,
     List<String> uris, {
@@ -1739,8 +1745,9 @@ class P2PEndpointService {
       if (!current()) break;
       NodeId target = peer;
       final bool mesh;
+      final BootstrapInvite invite;
       try {
-        final invite = BootstrapInvite.parse(uri);
+        invite = BootstrapInvite.parse(uri);
         final transport = invite.transport ?? '';
         mesh = isYggdrasilTransport(transport);
         if (mesh &&
@@ -1776,7 +1783,7 @@ class P2PEndpointService {
       if (!current()) break;
       if (mesh && yggdrasilListener?.canAdvertise != true) continue;
       try {
-        await _joinEndpoint(uri);
+        await _joinUnlessListening(invite);
       } catch (e) {
         devLog(() => 'xVeil[p2p]: join failed for ${peer.short}: $e');
         continue;

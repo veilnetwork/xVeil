@@ -18,6 +18,10 @@ import 'package:xveil/state/group_service.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'support/mesh_history.dart';
+import 'support/stand_gate.dart';
+import 'support/android_nostr.dart';
+import '../tool/mesh_android/discovery.dart';
+import 'package:xveil/state/nostr_chat.dart';
 import 'support/device_cloud.dart';
 import 'support/fake_setting_storage.dart';
 import 'support/isolated_chat.dart';
@@ -26,6 +30,7 @@ import 'support/stand_services.dart';
 void main() {
   final env = Platform.environment;
   final package = env['XV_MESH_QA'];
+  final discoveryHost = env['XV_MESH_DISCOVERY'] ?? '';
   final history = env['XV_MESH_CLOUD'] == 'history';
   final devices = env['XV_MESH_CLOUD'] == 'devices';
   final pressure = env['XV_MESH_CLOUD'] == 'pressure';
@@ -43,6 +48,8 @@ void main() {
         ? 'Android restarts offline with queued linked device cloud edit'
         : cloudMode
         ? 'Android queues a linked device cloud edit during embedded mesh handover'
+        : discoveryHost.isNotEmpty
+        ? 'Android discovers signed mesh addresses over Nostr and resumes an attachment over Wi-Fi'
         : 'Android resumes a Veil attachment after embedded mesh handover',
     () async {
       expect(package!, matches(r'^network\.veil\.qa\.meshprobe[0-9]+$'));
@@ -105,8 +112,7 @@ void main() {
       }
 
       final ready = await status('ready');
-      final self = mesh.listener.invitationFor(mac.invite, mac.invite)!.toUri();
-      final remote = BootstrapInvite.parse(ready['invite'] as String);
+      var remote = BootstrapInvite.parse(ready['invite'] as String);
       final peer = remote.nodeId;
       final chat = await stand.chatWithId(
         mac.client,
@@ -126,7 +132,6 @@ void main() {
           if (history) 'files/history',
         ]);
       }
-      await mesh.acceptSignedEndpoint(remote, peer, () async => true);
       Future<void> put(String name, String value) async {
         await adb([
           'shell',
@@ -134,18 +139,100 @@ void main() {
         ]);
       }
 
-      await put('peer', self);
-      final configured = await status('configured');
-      expect(configured['dial'], isA<bool>());
-      final dialer = configured['dial'] == true ? 'Android' : 'macOS';
-      stdout.writeln('Dial side: $dialer');
-      if (configured['dial'] == false) {
-        await mac.client.joinP2PEndpoint(remote.toUri());
-      }
-      final timer = Stopwatch()..start();
-      while (!(await mac.client.peerPnetStatus(peer.bytes)).admitted) {
-        if (timer.elapsed.inSeconds > 60) fail('No admission');
-        await Future<void>.delayed(const Duration(milliseconds: 200));
+      late String dialer;
+      if (discoveryHost.isNotEmpty) {
+        expect(remote.transport, isNull);
+        final host = InternetAddress(discoveryHost);
+        final relay = await AndroidNostrStand.start(host);
+        final gate = await StandGate.open(
+          mac.port,
+          bind: host,
+          sourceHost: InternetAddress(env['XV_ANDROID_IP']!),
+        );
+        final code = NostrChatCode.create(mac.invite.nodeId, peer);
+        await put(
+          'nostr',
+          jsonEncode({
+            'code': code,
+            'url': relay.url.toString(),
+            'pem': relay.pem,
+          }),
+        );
+        await put(
+          'peer',
+          BootstrapInvite(
+            publicKey: mac.invite.publicKey,
+            nonce: mac.invite.nonce,
+            algo: mac.invite.algo,
+            transport: 'tcp://$discoveryHost:${gate.port}',
+          ).toUri(),
+        );
+        await status('checkpoint');
+        final probe = MeshDiscovery(
+          lib: stand.lib,
+          client: mac.client,
+          chat: chat.service,
+          store: chat.store,
+          handle: mac.handle!,
+          mesh: mesh,
+          self: mac.invite,
+          peer: peer,
+          identity: await File(
+            'test/native/fixtures/ratchet_state_identity_1.toml',
+          ).readAsString(),
+        );
+        addTearDown(probe.close);
+        await probe.prepare(code, relay.localUrl.toString());
+        gate.cut();
+        await status('isolated');
+        final clock = Stopwatch()..start();
+        while ((await mac.client.mailboxPeers()).any((p) => p.isActive)) {
+          if (clock.elapsed.inSeconds > 30) fail('Checkpoint link survived');
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+        relay.online = true;
+        await probe.endpoints.announceLocalEndpoints();
+        expect(probe.endpoints.knownEndpoints(peer), isEmpty);
+        expect(relay.accepted, isEmpty);
+        await put('consent', '1');
+        await probe.allow();
+        await status('discovered');
+        while (true) {
+          final signed = await probe.connected();
+          if (signed != null) {
+            remote = signed;
+            dialer = mesh.listensFor(remote) ? 'Android' : 'macOS';
+            stdout.writeln('Dial side: $dialer');
+            break;
+          }
+          if (clock.elapsed.inSeconds > 135) fail('Mac signed offer');
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+        for (final source in [env['XV_ANDROID_IP']!, relay.localUrl.host]) {
+          expect(relay.accepted[source], isNotEmpty);
+        }
+        relay.online = false;
+        stdout.writeln(
+          'Signed mesh over Nostr in ${clock.elapsedMilliseconds} ms',
+        );
+      } else {
+        final self = mesh.listener
+            .invitationFor(mac.invite, mac.invite)!
+            .toUri();
+        await mesh.acceptSignedEndpoint(remote, peer, () async => true);
+        await put('peer', self);
+        final configured = await status('configured');
+        expect(configured['dial'], isA<bool>());
+        dialer = configured['dial'] == true ? 'Android' : 'macOS';
+        stdout.writeln('Dial side: $dialer');
+        if (configured['dial'] == false) {
+          await mac.client.joinP2PEndpoint(remote.toUri());
+        }
+        final timer = Stopwatch()..start();
+        while (!(await mac.client.peerPnetStatus(peer.bytes)).admitted) {
+          if (timer.elapsed.inSeconds > 60) fail('No admission');
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
       }
       expect(
         (await mac.client.mailboxPeers())
