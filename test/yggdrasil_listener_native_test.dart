@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/data/node/embedded_node.dart' show BootstrapPeerCfg;
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
@@ -12,12 +14,14 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
+import 'package:xveil/data/veil_stack.dart' show registerRuntimeBootstrapPeers;
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 
 import 'support/android_nostr.dart';
 import 'support/isolated_chat.dart';
+import 'support/stand_gate.dart';
 
 Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
   // Model a five-hour outage with a failed probe one minute ago.
@@ -292,17 +296,19 @@ void main() {
       );
       Future<void> onlyRelay(
         List<VeilFlutterTransport> clients,
-        BootstrapInvite pin,
-      ) async {
+        BootstrapInvite pin, {
+        Duration timeout = const Duration(seconds: 15),
+      }) async {
+        final clock = Stopwatch()..start();
         for (final client in clients) {
-          for (var n = 0; ; n++) {
+          while (true) {
             final live = (await client.peers()).where((p) => p.isActive);
             if (live.length == 1 &&
                 live.single.nodeId == pin.nodeId &&
                 live.single.relayCapable == true) {
               break;
             }
-            if (n >= 150) {
+            if (clock.elapsed >= timeout) {
               fail('Expected only the pinned Veil relay');
             }
             await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -338,16 +344,25 @@ void main() {
         original.invite,
       );
       final preparation = await start(2, regularRelay: true);
-      final initialPin = BootstrapInvite(
-        publicKey: preparation.invite.publicKey,
-        nonce: preparation.invite.nonce,
-        algo: preparation.invite.algo,
-        transport: 'tcp://[::1]:${preparation.port}',
-      );
-      final clients = [original.client, initialRecipient.client];
-      for (final client in clients) {
-        await client.joinInvite(initialPin.toUri());
+      final initialPin = preparation.invite;
+      final alicePath = await StandGate.open(preparation.port);
+      final bobPath = await StandGate.open(preparation.port);
+      Future<void> register(VeilFlutterTransport client, StandGate path) async {
+        final seed = BootstrapPeerCfg(
+          publicKey: base64.encode(initialPin.publicKey),
+          nonce: base64.encode(initialPin.nonce),
+          algo: initialPin.algo,
+          transport: 'tcp://[::1]:${path.port}',
+        );
+        expect(
+          await registerRuntimeBootstrapPeers([seed], client.joinP2PEndpoint),
+          1,
+        );
       }
+
+      final clients = [original.client, initialRecipient.client];
+      await register(original.client, alicePath);
+      await register(initialRecipient.client, bobPath);
       await onlyRelay(clients, initialPin);
       // Exchange real endpoint frames over Veil before removing the relay.
       // No direct socket is available until the recovery phase.
@@ -410,6 +425,8 @@ void main() {
       for (final publisher in publishers) {
         publisher.dispose();
       }
+      alicePath.cut();
+      bobPath.cut();
       await preparation.stop();
       await before.close();
       await initialRecipient.stop();
@@ -426,6 +443,8 @@ void main() {
       await original.stop();
       final a = await start(0);
       expect(a.invite.nodeId, alice);
+      final aliceRefusals = alicePath.refused;
+      await register(a.client, alicePath);
       final left = await chat(
         a.client,
         original.path,
@@ -434,6 +453,7 @@ void main() {
       );
       final b = await start(1, listenPort: initialRecipient.port);
       expect(b.invite.nodeId, bob);
+      await register(b.client, bobPath);
       final right = await chat(
         b.client,
         initialRecipient.path,
@@ -601,7 +621,9 @@ void main() {
         bob.hex,
       )).singleWhere((m) => m.body == duringSwitch);
       expect(pending.status, isNot(MessageStatus.delivered));
+      final bobRefusals = bobPath.refused;
       final resumed = await start(1);
+      await register(resumed.client, bobPath);
       expect(resumed.invite.nodeId, bob);
       final reopened = await chat(
         resumed.client,
@@ -726,18 +748,39 @@ void main() {
         );
         await isolated();
       }
-      final relay = await start(2, regularRelay: true);
-      final pin = BootstrapInvite(
-        publicKey: relay.invite.publicKey,
-        nonce: relay.invite.nonce,
-        algo: relay.invite.algo,
-        transport: 'tcp://[::1]:${relay.port}',
-      );
-      expect(pin.nodeId, initialPin.nodeId);
-      for (final node in [resumed, a]) {
-        await node.client.joinInvite(pin.toUri());
+      // Exercise a full retry interval after a long outage. Opening the
+      // paths immediately can accidentally land just before both retries.
+      final previousAlice = viaNostr ? alicePath.refused : aliceRefusals;
+      final previousBob = viaNostr ? bobPath.refused : bobRefusals;
+      final retryWindow = Duration(seconds: viaNostr ? 85 : 15);
+      final blocked = Stopwatch()..start();
+      while (alicePath.refused == previousAlice ||
+          bobPath.refused == previousBob) {
+        if (blocked.elapsed >= retryWindow)
+          fail('Missing relay dial during outage');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
       }
-      await onlyRelay([a.client, resumed.client], pin);
+      expect(alicePath.refused, greaterThan(aliceRefusals));
+      expect(bobPath.refused, greaterThan(bobRefusals));
+      final relay = await start(
+        2,
+        regularRelay: true,
+        listenPort: preparation.port,
+      );
+      expect(relay.invite.nodeId, initialPin.nodeId);
+      alicePath.resume();
+      bobPath.resume();
+      stage('Veil paths restored, waiting for automatic seed retries');
+      // One shared deadline covers the 60 s retry cap, 20% jitter and
+      // loopback handshakes. Low battery scaling is inactive on this host.
+      await onlyRelay(
+        [a.client, resumed.client],
+        initialPin,
+        timeout: const Duration(seconds: 85),
+      );
+      stage('Both clients retried their original Veil seeds');
+      expect(alicePath.links, isNotEmpty);
+      expect(bobPath.links, isNotEmpty);
       // Let the live transport wake the queue before any explicit reconciliation.
       await receipt(
         left.store,
@@ -760,7 +803,7 @@ void main() {
       await left.service.reconcileOnConnect();
       await reopened.service.reconcileOnConnect();
       await Future<void>.delayed(const Duration(seconds: 1));
-      await onlyRelay([a.client, resumed.client], pin);
+      await onlyRelay([a.client, resumed.client], initialPin);
       expect((await a.client.peerPnetStatus(bob.bytes)).admitted, isFalse);
       expect(events.where((id) => id == pending.id), hasLength(1));
       if (mailbox != null) {

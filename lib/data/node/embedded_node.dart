@@ -2628,6 +2628,28 @@ class EmbeddedNode {
     return '$toml\n[dht]\n$line\n';
   }
 
+  /// Keep an offline messenger responsive when a relay returns without a
+  /// local network change. Veil still applies jitter and low-battery scaling.
+  /// Only the generated default is replaced. Respect custom retry settings.
+  static String withClientReconnect(String toml) {
+    const line = 'reconnect_backoff_max_ms = 60000';
+    final section = RegExp(
+      r'^\[connection\]$',
+      multiLine: true,
+    ).firstMatch(toml);
+    if (section == null) return '$toml\n[connection]\n$line\n';
+    final start = section.end;
+    final next = toml.indexOf('\n[', start);
+    final body = toml.substring(start, next == -1 ? null : next);
+    final limit = RegExp(
+      r'^reconnect_backoff_max_ms\s*=.*$',
+      multiLine: true,
+    ).firstMatch(body);
+    if (limit == null) return toml.replaceRange(start, start, '\n$line');
+    if (limit[0] != 'reconnect_backoff_max_ms = 300000') return toml;
+    return toml.replaceRange(start + limit.start, start + limit.end, line);
+  }
+
   static String withSessionKeepalive(String toml) {
     if (toml.contains('[session]')) return toml;
     return '$toml\n[session]\nkeepalive_interval_secs = 10\nidle_timeout_secs = 45\n';
@@ -2907,6 +2929,7 @@ class EmbeddedNode {
       }
       final toml = out.toDartString();
       freeStr(out);
+      final clientToml = withClientReconnect(toml);
       return withLogFile(
         withIdentityDir(
           withMeetingPolicy(
@@ -2922,7 +2945,7 @@ class EmbeddedNode {
                               withDhtParticipation(
                                 withClientNodeRole(
                                   withLazyMining(
-                                    withAnonymity(toml, anonymous),
+                                    withAnonymity(clientToml, anonymous),
                                     lazyMining,
                                   ),
                                 ),

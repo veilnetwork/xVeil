@@ -52,7 +52,8 @@ enabled = false
 
   /// The layers in the order `composeConfig` applies them.
   String composeLike(String toml, {required ProxyRouting proxy}) {
-    var out = EmbeddedNode.withAnonymity(toml, false);
+    var out = EmbeddedNode.withClientReconnect(toml);
+    out = EmbeddedNode.withAnonymity(out, false);
     out = EmbeddedNode.withLazyMining(out, false);
     out = EmbeddedNode.withClientNodeRole(out);
     out = EmbeddedNode.withDhtParticipation(out, participate: false);
@@ -75,6 +76,25 @@ enabled = false
     oProxies: [OproxyEndpoint(nodeId: exit, label: 'exit')],
     defaultOproxyNodeIds: [exit],
   );
+
+  test('embedded retry cap survives composition and preserves overrides', () {
+    for (final section in [
+      '',
+      '[connection]\n',
+      '[connection]\nreconnect_backoff_max_ms = 300000\n',
+    ]) {
+      final result = composeLike('$section$base', proxy: proxy);
+      expect('[connection]'.allMatches(result), hasLength(1));
+      expect('reconnect_backoff_max_ms'.allMatches(result), hasLength(1));
+      expect(
+        result,
+        contains('[connection]\nreconnect_backoff_max_ms = 60000\n'),
+      );
+      expect(EmbeddedNode.withClientReconnect(result), result);
+    }
+    const custom = '[connection]\nreconnect_backoff_max_ms = 90000\n';
+    expect(EmbeddedNode.withClientReconnect(custom), custom);
+  });
 
   test('the rotation window is the app’s, not veil’s default', () {
     final out = composeLike(base, proxy: proxy);

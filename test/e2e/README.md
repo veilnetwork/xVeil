@@ -396,14 +396,16 @@ direct dialing during preparation. It never writes the routes itself.
 1. Deliver a text through the relay and wait for its receipt. Stop the
    relay and recipient. Queue a second text. Simulate five hours without
    contact and a failed probe one minute ago using the stored timestamps.
-2. Restart both nodes without seeds or meeting points. Reopen both original
-   profiles. Verify the sender sees five hours of silence, automatically
+2. Restart both nodes with no meeting points and only the original relay
+   registered at startup. Both TCP paths to it reject connections.
+   Reopen both original profiles. Verify the sender sees five hours of silence, automatically
    dials the learned route and delivers the queued ID. Check the reply,
    both receipts and one notification per message over Yggdrasil.
    Each client must see only the other client as an active peer.
 3. Stop the recipient again. The live sender queues a fourth text. Restart
-   the recipient with a new port. The harness connects each client to the
-   same regular Veil relay identity over loopback. Wait for delivery before
+   the recipient with a new port. Verify failed dials from both clients.
+   Restart the relay with its original identity and port, then reopen both
+   loopback paths. Require automatic retries over both paths. Wait for delivery before
    requesting reconciliation. Check that the relay is the only active peer
    and that the recipient gets one notification. Reopen both histories
    and verify four unique IDs with matching bodies, outgoing receipts and accepted
@@ -432,17 +434,28 @@ no active Veil peers, using normal 30-second polling.
 
 Withhold the sender's Nostr reads before the next send. Verify that only
 the recipient has the incoming text while the sender still awaits a receipt.
-Then reject deposits and queue one more text. Reconnect both clients to
-the original Veil relay. Both outstanding IDs must settle before explicit
-reconciliation. Check one notification per switched message at the recipient
-and seven unique IDs with matching bodies and outgoing receipts in each
-reopened history. The harness configures permissions and rejoins the relay.
-It does not simulate physical network changes or public relay retention.
+Then reject deposits and queue one more text. Keep both TCP paths blocked
+until both clients have tried their startup addresses again. Restart the
+original relay and unblock the paths. Neither client gets a new dial command.
+Both must reconnect within one shared 85-second window. Both outstanding
+IDs must settle before explicit reconciliation. Check one notification per
+switched message at the recipient and seven unique IDs with matching bodies
+and outgoing receipts in each reopened history. The harness supplies
+permissions and the initial relay address. Physical network changes and
+public relay retention are outside this test.
 
-On 2026-12-21 with Veil `124a1cb5`, the combined test took 139 seconds.
-Both Nostr directions had receipts by 101 s. At 130 s the next text had arrived
-but its sender still lacked a receipt. By 137 s both outstanding IDs
-were confirmed and Nostr fallback had stopped. These times include polling.
+On 2026-12-21 with Veil `436726de`, opening the paths immediately after
+the last deposit failed gave recovery times of 18 and 156 seconds with
+the default retry policy. The embedded xVeil client now caps the base retry
+delay at 60 seconds. Veil still adds up to 20% jitter and scales the delay
+on low battery. The test allows time for the loopback handshakes and runs
+without low-battery scaling. The window bounds reconnection in this test
+only. A longer outage can now cause more frequent retries.
+
+With both paths held closed through another failed attempt, the test
+restored them at 170 s. Both clients reconnected by 228 s. By 242 s both
+receipts were present and Nostr fallback had stopped. Both histories
+reopened with seven unique IDs. The full run took 245 seconds.
 
 Run `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
 for interface selection, consent, endpoint exchange and restart with a simulated
@@ -540,15 +553,17 @@ P2P. Общий поиск не запускается, расписание п�
 1. Доставить сообщение через реле и дождаться подтверждения. Остановить реле
    и получателя. Поставить второе сообщение в очередь. По отметкам времени
    в профиле имитировать пять часов без ответа и попытку связи минуту назад.
-2. Перезапустить оба узла без начальных серверов и точек встречи. Открыть
-   прежние профили. Проверить, что отправитель видит пять часов без ответа,
+2. Перезапустить оба узла без точек встречи. При запуске зарегистрировать
+   только прежнее реле. Оба пути TCP к нему отклоняют подключения.
+   Открыть прежние профили. Проверить, что отправитель видит пять часов без ответа,
    автоматически подключается по полученному адресу и доставляет сообщение
    с прежним ID. Через Yggdrasil проверить ответ, оба подтверждения и по
    одному уведомлению на сообщение. У каждого клиента единственный активный
    пир — собеседник.
 3. Снова остановить получателя. Отправитель без перезапуска ставит четвёртое
-   сообщение в очередь. Получатель возвращается с новым портом. Стенд
-   подключает обоих клиентов к реле Veil с прежним ID через loopback.
+   сообщение в очередь. Получатель возвращается с новым портом. Проверить
+   отказы на обоих путях TCP. Запустить реле с прежними ID и портом.
+   Открыть оба пути через loopback и дождаться автоматического подключения.
    Дождаться доставки до повторной синхронизации. Проверить единственное
    активное реле и одно уведомление. В обеих заново открытых историях
    проверить четыре ID без повторов, тексты, подтверждения исходящих и статус
@@ -573,18 +588,29 @@ Yggdrasil, стенд настраивает общий код Nostr и пров
 
 Затем стенд скрывает от отправителя ответы Nostr. Следующий текст уже есть
 у получателя, а отправитель ещё ждёт подтверждения. Стенд запрещает
-публикацию, в очередь попадает ещё один текст. Оба клиента подключаются
-к исходному реле Veil. Оба подтверждения должны прийти до явной сверки
-истории. Проверяются уведомления без повторов и семь уникальных ID
-в каждой заново открытой истории, тексты и подтверждения исходящих.
-Разрешения и возврат реле задаёт стенд. Смена физической сети и срок
-хранения на публичных реле здесь не проверяются.
+публикацию, в очередь попадает ещё один текст. Оба пути TCP закрыты,
+пока каждый клиент ещё раз не попробует подключиться по адресу,
+полученному при запуске. Стенд возвращает прежнее реле и открывает пути.
+На автоматическое подключение обоих клиентов отводится 85 секунд суммарно.
+Оба подтверждения должны прийти до явной сверки истории. Проверяются
+уведомления без повторов и семь уникальных ID в каждой заново открытой
+истории, тексты и подтверждения исходящих. Стенд задаёт разрешения и адрес
+реле при запуске. Смена физической сети и срок хранения на публичных реле
+здесь не проверяются.
 
-21.12.2026 с Veil `124a1cb5` общий прогон занял 139 секунд. К 101-й
-секунде получены подтверждения по Nostr в обе стороны. На 130-й секунде
-следующий текст уже был у получателя, а отправитель ждал подтверждения.
-К 137-й секунде подтверждены оба оставшихся ID и приостановлена доставка
-через Nostr. Время включает ожидание опроса.
+21.12.2026 с Veil `436726de` оба пути открывали сразу после отказа
+последней публикации. При стандартных настройках восстановление заняло
+18 и 156 секунд. Во встроенном клиенте xVeil базовая пауза теперь ограничена
+60 секундами. Veil сохраняет случайное отклонение до 20% и увеличение
+паузы при низком заряде. На стенде заряд не влияет на паузу, в лимит
+подключения включено время на установку сессии через loopback. При долгом
+отказе сети попытки могут стать чаще.
+
+После дополнительного отказа подключения оба пути открылись на 170-й
+секунде. К 228-й секунде оба клиента подключились, к 242-й пришли оба
+подтверждения и приостановилась доставка через Nostr. При повторном
+открытии в каждой истории было по семь уникальных ID. Весь прогон занял
+245 секунд.
 
 Команда `flutter test --no-pub test/yggdrasil_test.dart test/p2p_endpoint_service_test.dart`
 проверяет выбор интерфейса, разрешения, обмен адресами и перезапуск с имитацией
