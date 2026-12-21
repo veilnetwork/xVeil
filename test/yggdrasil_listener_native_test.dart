@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:xveil/data/node/embedded_node.dart' show BootstrapPeerCfg;
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/node/embedded_node.dart'
+    show BootstrapPeerCfg, EmbeddedNode;
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
@@ -16,6 +19,10 @@ import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/veil_stack.dart' show registerRuntimeBootstrapPeers;
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/group.dart';
+import 'package:xveil/state/group_epoch_service.dart';
+import 'package:xveil/state/group_service.dart';
+import 'package:xveil/state/messaging_core.dart';
 import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 
@@ -237,6 +244,91 @@ void main() {
               ))?.status ==
               MessageStatus.delivered,
         );
+        if (!restart) {
+          Future<GroupService> groups(
+            int index,
+            NodeId id,
+            VeilFlutterTransport client,
+            HiddenVolumeStorage store,
+            MessagingService messaging,
+          ) async {
+            final identity = await File(
+              'test/native/fixtures/ratchet_state_identity_$index.toml',
+            ).readAsString();
+            final service = GroupService(
+              store,
+              NativeGroupSigner(
+                identityToml: identity,
+                selfId: id,
+                selfPubKey: EmbeddedNode.signMessage(
+                  identity,
+                  Uint8List.fromList([1]),
+                  lib: stand.lib,
+                ).publicKey,
+                lib: stand.lib,
+              ),
+              epochService: GroupEpochService(client.mailboxCrypto()),
+              send: (dst, gid, json) =>
+                  messaging.sendGroupSnapshot(dst, gid.hex, json),
+            );
+            messaging.onGroupEntry = (sender, json) =>
+                service.receiveGroupFrame(sender, json, fromStranger: false);
+            addTearDown(() async {
+              messaging.onGroupEntry = null;
+              await service.dispose();
+            });
+            return service;
+          }
+
+          final owner = await groups(
+            0,
+            alice,
+            a.client,
+            left.store,
+            left.service,
+          );
+          final member = await groups(
+            1,
+            bob,
+            b.client,
+            right.store,
+            right.service,
+          );
+          final gid = await owner.createGroup('Direct group');
+          expect(
+            await owner.addControlOp(
+              gid,
+              ControlOp.addMember,
+              target: bob,
+              role: GroupRole.member,
+            ),
+            isTrue,
+          );
+          await waitFor(
+            'group membership',
+            () async => await member.load(gid) != null,
+          );
+          expect(await owner.postMessage(gid, 'owner post'), isTrue);
+          await waitFor(
+            'group post',
+            () async => (await member.messagesOf(
+              gid,
+            )).any((m) => m.body == 'owner post'),
+          );
+          expect(await member.postMessage(gid, 'member reply'), isTrue);
+          await waitFor(
+            'group reply',
+            () async => (await owner.messagesOf(
+              gid,
+            )).any((m) => m.body == 'member reply'),
+          );
+          for (final service in [owner, member]) {
+            expect(
+              (await service.messagesOf(gid)).map((m) => m.body),
+              unorderedEquals(['owner post', 'member reply']),
+            );
+          }
+        }
         for (final history in [
           await left.store.loadMessages(bob.hex),
           await right.store.loadMessages(alice.hex),

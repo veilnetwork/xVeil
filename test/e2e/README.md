@@ -323,6 +323,12 @@ The first three cases start two empty profiles with no relay or preaccepted
 contact. One peer imports a single Yggdrasil invitation from the other.
 Check the pending request, explicit acceptance, greeting, reply and both
 receipts. Both histories must contain the same two IDs exactly once.
+The online case also creates a group, adds the other contact and exchanges
+two posts using native group signatures and epoch keys. Check both group
+histories for exactly one copy of each post. On 2026-12-21 the two isolated
+ygg0 peers completed the reply in 5.54 s from startup with Veil v0.12.14.
+This covers two online members only. It does not exercise offline group
+replay, a third member, channels or the public directory.
 To isolate these cases, append `--plain-name 'first contact'` to the Python
 command. The adapters substitute only the TCP destination. The stand uses
 the invitation builder and native join, without a camera or clipboard.
@@ -481,6 +487,12 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 Один участник получает приглашение Yggdrasil от другого. Проверяются
 входящий запрос, явное принятие, приветствие, ответ и оба подтверждения.
 В обеих историях должны быть ровно два одинаковых ID без повторов.
+В варианте без перезапуска первый участник создаёт группу и добавляет
+второго. Проверяются отправка и ответ с нативными подписями и ключами
+эпохи группы. В обеих историях каждое сообщение встречается ровно один раз.
+На двух изолированных узлах ygg0 с Veil v0.12.14 ответ получен за 5,54 с
+от запуска 21.12.2026. Оба участника онлайн. Доставка после отключения,
+третий участник, каналы и публичный поиск в эту проверку не входят.
 Для отдельного запуска добавьте к команде Python `--plain-name 'first contact'`.
 Переходники заменяют только адрес TCP. Стенд формирует приглашение и
 подключает узел через нативный API без камеры и буфера обмена.
