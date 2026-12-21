@@ -97,7 +97,7 @@ void main() {
         while (clock.elapsed < const Duration(seconds: 120)) {
           final raw = await adb([
             'shell',
-            'run-as $package cat files/state 2>/dev/null || run-as $package test ! -f files/state',
+            'run-as $package sh -c "if [ -f files/state ]; then cat files/state; fi"',
           ]);
           if (raw.isEmpty && last == null) {
             if (clock.elapsed.inSeconds > 10) {

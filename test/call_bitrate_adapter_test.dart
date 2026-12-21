@@ -9,6 +9,52 @@ void main() {
       times[adapter] = (times[adapter] ?? DateTime(2026, 10, 19)).add(
         const Duration(seconds: 1),
       );
+  test('pressured direct group video accounts for each outgoing copy', () {
+    final adapter = CallBitrateAdapter(
+      baseBitrateKbps: 150,
+      baseFps: 15,
+      initialLevel: 0,
+    );
+    void constrain(int peers) => adapter.constrainSource(
+      floor: false,
+      paused: false,
+      pressuredDirectPeers: peers,
+    );
+    final full = adapter.target;
+    expect(full, (maxBitrateKbps: 150, maxFps: 15.0));
+    constrain(1);
+    expect(adapter.target, full);
+    adapter.applyPendingTarget((_) => true);
+    constrain(2);
+    final reduced = adapter.target;
+    expect(reduced, (maxBitrateKbps: 98, maxFps: 15.0));
+    expect(adapter.applyPendingTarget((_) => false), isFalse);
+    expect(adapter.acknowledgedTarget, full);
+    expect(adapter.applyPendingTarget((_) => true), isTrue);
+    expect(adapter.acknowledgedTarget, reduced);
+    constrain(3);
+    expect(adapter.target.maxBitrateKbps, lessThan(reduced.maxBitrateKbps));
+    constrain(0);
+    expect(adapter.target, full);
+    // Releasing pressure alone cannot earn a larger encoder budget.
+    expect(adapter.applyPendingTarget((_) => true), isNull);
+    expect(adapter.acknowledgedTarget, reduced);
+    adapter.constrainSource(floor: true, paused: false, pressuredDirectPeers: 3);
+    expect(adapter.target.maxFps, 1);
+    expect(adapter.target.maxBitrateKbps, lessThan(reduced.maxBitrateKbps));
+  });
+
+  test('two 25 fps copies leave space for a late frame under pressure', () {
+    final adapter = CallBitrateAdapter(
+      baseBitrateKbps: 150,
+      baseFps: 25,
+      initialLevel: 0,
+    )..constrainSource(floor: false, paused: false, pressuredDirectPeers: 2);
+    expect(adapter.target, (maxBitrateKbps: 96, maxFps: 25.0));
+    final encodedBytes = adapter.target.maxBitrateKbps * 1000 ~/ (8 * 25);
+    expect((encodedBytes + 200) * 2 * 6, lessThanOrEqualTo(8192));
+  });
+
   test('released source constraint grows from acknowledged reduced output', () {
     final a = CallBitrateAdapter(
       baseBitrateKbps: 900,

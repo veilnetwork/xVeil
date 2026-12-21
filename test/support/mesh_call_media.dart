@@ -103,6 +103,13 @@ class MeshCallMedia extends CallMediaController {
         onPacket?.call(length);
       }
     });
+    final roomProbe = Platform.environment['XV_ROOM_RTP'];
+    if (roomProbe != null || const bool.fromEnvironment('PROBE_ROOM')) {
+      final callback = DynamicLibrary.open(
+        roomProbe ?? 'libroom_probe.so',
+      ).lookup<NativeFunction<_Receive>>('room_receive');
+      return register(id, callback, receiver.nativeFunction.cast()) == 0;
+    }
     final probe = codecProbe;
     if (probe != null) {
       final callback = probe.lookup<NativeFunction<_Receive>>(
@@ -139,6 +146,18 @@ class MeshCallMedia extends CallMediaController {
     header.setUint16(2, ++_sequence);
     header.setUint32(4, _sequence * (video ? 3000 : 960));
     return client.sendMediaDatagram(channel!, packet);
+  }
+
+  void sendRoomPacket(int stream, int seq, int length) {
+    final packet = Uint8List(length);
+    final video = stream > 3;
+    final header = ByteData.sublistView(packet);
+    header.setUint8(0, 0x80);
+    header.setUint8(1, video ? 0xe0 : 111);
+    header.setUint16(2, seq);
+    header.setUint32(4, seq * (video ? 3600 : 960));
+    header.setUint32(8, stream);
+    _send(packet);
   }
 
   void _send(Uint8List packet) {

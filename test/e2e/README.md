@@ -418,6 +418,37 @@ codec output, audio devices or camera capture. On 2026-12-21 the BV6600Pro
 and Mac completed the test in 47 seconds. Both received all 375 packets
 in the video call and all 250 packets in the voice call without duplicates.
 
+Run `python3 -B tool/android_mesh_stand.py --room --wifi MAC_LAN_IPV4`
+for a video room with a physical Android phone and two Flutter processes
+on one Mac. Each profile has its own embedded node. The phone reaches the
+pinned neighbour over Wi-Fi without adb port forwarding. The fixture
+preaccepts the three contacts and uses adb and a private directory for
+public invites, group ID and coordination. No Nostr or Veil relays run.
+Each participant checks two admitted sessions at the invited Yggdrasil
+addresses. Group membership and call signals travel over these sessions.
+The test uses GroupCallService and native encrypted media channels with
+a test engine. Over five seconds each of six directions must deliver 250
+audio and 125 video RTP probes exactly once. A native callback copies
+the stream ID, sequence and length before the decrypted packet expires.
+Each participant sends 96-byte audio packets. The stand explicitly
+requests the top video rung under audio pressure at 25 fps for two
+receivers. The adapter limits the encoder to 96 kbit/s, which gives
+492 bytes per test video packet including the 12-byte RTP header. Append
+`--room-stress` to increase packet lengths with each tick, using different
+ranges per sender. The phone leaves first. This tests two physical
+devices, without camera, microphone, codecs or UI.
+
+On 2026-12-21 the BV6600Pro and Mac lost 33 of 750 video packets with
+fixed 744-byte video packets. A repeat with `VEIL_DIAG_SOURCE_CELLS=1`
+and `VEIL_RT_TRACE=1` lost 11. The Mac senders logged 489 video cells
+admitted and 11 expired in the queue. Both runs delivered all 1,500 audio
+packets. With the new ceiling the traced run admitted all 500 Mac video
+cells and delivered all 2,250 packets. The untraced repeat also delivered
+all 2,250 without duplicates. Veil still logged `LIMIT tx_queue`.
+The room controller in the app uses actual pressure observations and a
+15 fps base. This test exercises the bitrate calculation and encrypted
+transport with synthetic packets. It cannot verify encoder adaptation.
+
 Run `python3 -B tool/android_mesh_stand.py --live-call --wifi MAC_LAN_IPV4`
 to cut USB during the video call. The stand holds the new path closed for
 six more seconds. Both devices keep sending synthetic audio and video
@@ -1542,6 +1573,39 @@ Android перезванивает голосом. На обоих устрой�
 сети, кодеки, микрофоны, динамики и камеры в проверку не входят.
 21.12.2026 BV6600Pro и Mac прошли проверку за 47 секунд. Оба получили
 все 375 пакетов видеовызова и 250 пакетов голосового вызова без дублей.
+
+Команда `python3 -B tool/android_mesh_stand.py --room --wifi MAC_LAN_IPV4`
+запускает видеозвонок между физическим телефоном Android и двумя процессами
+Flutter на одном Mac. У каждого профиля свой встроенный узел. Телефон
+соединяется с закреплённым соседом по Wi-Fi без проброса портов через adb.
+Контакты приняты заранее. Через adb и временный каталог передаются
+публичные приглашения, идентификатор группы и отметки о ходе теста.
+Реле Nostr и Veil не запускаются. Каждый участник проверяет две сессии
+по адресам Yggdrasil из приглашений. По ним передаются состав группы и
+сигналы звонка. Стенд использует GroupCallService и нативные зашифрованные
+медиаканалы с тестовым движком. За пять секунд по каждому из шести
+направлений должны пройти 250 аудиопакетов и 125 видеопакетов RTP без
+дублей. Нативный обработчик сохраняет номер потока, порядковый номер
+и длину пакета до освобождения памяти. Размер аудиопакета составляет
+96 байт. Стенд задаёт максимальную ступень видео при нагрузке на аудио
+для двух получателей и 25 кадров в секунду. Адаптер ограничивает битрейт
+до 96 кбит/с, что даёт 492 байта на видеопакет с учётом 12 байт заголовка.
+С параметром `--room-stress` длина пакетов
+растёт с каждым тактом, диапазон зависит от отправителя. Первым выходит
+телефон. Проверка охватывает два физических устройства без камер,
+микрофонов, кодеков и интерфейса.
+
+21.12.2026 при размере видеопакета 744 байта BV6600Pro и Mac потеряли
+33 из 750 видеопакетов. В повторе с `VEIL_DIAG_SOURCE_CELLS=1` и
+`VEIL_RT_TRACE=1` потерялись 11. На Mac из 500 отправляемых видеопакетов
+489 получили допуск, у 11 истёк срок в очереди. В обоих случаях дошли
+все 1 500 аудиопакетов. После ограничения битрейта в прогоне с диагностикой
+все 500 видеопакетов Mac получили допуск, доставлены все 2 250 пакетов.
+В повторе без трассировки также доставлены все 2 250 пакетов без дублей.
+В журнале Veil остались предупреждения `LIMIT tx_queue`. В приложении
+контроллер использует реальные измерения нагрузки и базовую частоту
+15 кадров в секунду. Стенд проверяет расчёт битрейта и зашифрованную
+передачу тестовых пакетов. Адаптацию кодера нужно проверять отдельно.
 
 Команда `python3 -B tool/android_mesh_stand.py --live-call --wifi MAC_LAN_IPV4`
 обрывает USB во время видеозвонка. Стенд ещё шесть секунд удерживает

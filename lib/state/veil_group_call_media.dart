@@ -1647,6 +1647,9 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     adapter.constrainSource(
       floor: _sourcePriority.floor,
       paused: _sourcePriority.paused,
+      pressuredDirectPeers: _sourcePressured == true
+          ? _directPeers.value.length
+          : 0,
     );
     final acknowledged = adapter.acknowledgedTarget;
     if (acknowledged != null && acknowledged.maxFps <= 1) {

@@ -25,6 +25,7 @@ import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/state/group_service.dart';
 import '../../test/support/stand_services.dart';
 import '../../test/support/mesh_history.dart';
+import '../../test/support/phone_room.dart';
 import 'wifi.dart';
 import '../../test/support/mesh_call_media.dart';
 import '../../test/support/mesh_peer_calls.dart';
@@ -111,6 +112,7 @@ Future<void> main() async {
     MeshDiscovery? discovery;
     MeshPeerCalls? calls;
     var live = false;
+    var roomDone = false;
     const discover = bool.fromEnvironment('PROBE_DISCOVERY');
     ServerSocket? bridge;
     late String fileId;
@@ -143,6 +145,35 @@ Future<void> main() async {
       client.embeddedMeshTransport = mesh.describeTransport;
       final self = BootstrapInvite.parse(await client.createInvite());
       mesh.bindDevice(self.nodeId);
+      if (const bool.fromEnvironment('PROBE_ROOM')) {
+        final chat = service = MessagingService(client, store, anonymous: false)
+          ..start();
+        final group = member = standGroupService(
+          lib,
+          await rootBundle.loadString('phone.toml'),
+          self.nodeId,
+          client,
+          store,
+          chat,
+        );
+        await phoneRoom(
+          index: 0,
+          lib: lib,
+          mesh: mesh,
+          client: client,
+          store: store,
+          group: group,
+          sync: (stage, value) async {
+            await report(stage, {'value': value, 'pid': pid});
+            final input = File('$dir/room-$stage');
+            await until(stage, input.exists);
+            return (jsonDecode(await input.readAsString()) as List)
+                .cast<String>();
+          },
+        );
+        roomDone = true;
+        return;
+      }
       if (!restarting) {
         await until('uplink', () async => mesh.listener.canAdvertise);
         await report('ready', {
@@ -699,6 +730,7 @@ Future<void> main() async {
       await bridge?.close();
       await store.close();
       check(await node.stopAsync(budget: const Duration(seconds: 30)), 'stop');
+      if (roomDone) await report('passed', {'pid': pid});
     }
     if (calls != null) {
       await report('passed', {'pid': pid});

@@ -372,7 +372,12 @@ class CallBitrateAdapter {
   /// An owning source coordinator may require secondary work to yield before
   /// changing audio. Native ACKs still flow through the usual budget/pause
   /// methods: releasing this constraint cannot restore an unacknowledged rung.
-  void constrainSource({required bool floor, required bool paused}) {
+  void constrainSource({
+    required bool floor,
+    required bool paused,
+    int pressuredDirectPeers = 0,
+  }) {
+    _pressuredDirectPeers = pressuredDirectPeers;
     if (kDiagnosticReportEnabled && paused && !_sourcePause) {
       diagnosticJournal.record(
         DiagnosticEvent.videoPauseDecision,
@@ -1095,8 +1100,31 @@ class CallBitrateAdapter {
         );
   }
 
-  /// Target for the current rung.
+  int _pressuredDirectPeers = 0;
+
+  /// Under audio pressure Veil shares one 8192-byte allowance per 200 ms
+  /// across all locally produced video copies (local_source_activity.rs).
+  /// Reserve an extra frame for scheduling jitter. Allow 200 bytes per
+  /// packet for RTP and encapsulation (165 bytes beyond RTP observed on
+  /// the ordered mesh path). This is an encoder hint, not admission.
   ({int maxBitrateKbps, double maxFps}) get target {
+    final desired = _uncappedTarget;
+    if (_pressuredDirectPeers < 2 || desired.maxFps <= 1) return desired;
+    final frames = (desired.maxFps / 5).ceil() + 1;
+    final bytes = 8192 ~/ (_pressuredDirectPeers * frames);
+    final payload = (bytes - 200).clamp(0, 1000);
+    final limit = (payload * desired.maxFps * 8 / 1000).floor();
+    final minimum = supportsLowRateVideo ? 1 : 30;
+    if (desired.maxBitrateKbps <= minimum || desired.maxBitrateKbps <= limit) {
+      return desired;
+    }
+    return (
+      maxBitrateKbps: limit.clamp(minimum, desired.maxBitrateKbps),
+      maxFps: desired.maxFps,
+    );
+  }
+
+  ({int maxBitrateKbps, double maxFps}) get _uncappedTarget {
     // The acknowledged native gate already stops both capture admission and
     // queued video RTP. Retain the usable floor ceiling while it is closed:
     // capping GCC at 1 kbit/s also collapses its pacer, so resumed keyframe

@@ -1,6 +1,7 @@
 """Physical Android ARM64 and macOS workers via a pinned, isolated neighbour over USB and optionally Wi-Fi."""
 
 import argparse
+import concurrent.futures
 import contextlib
 import filecmp
 from dataclasses import dataclass, field
@@ -76,7 +77,7 @@ def messenger_inputs(app, fixtures):
     shutil.copy(ROOT / "test/native/fixtures/ratchet_state_identity_0.toml", app / "phone.toml")
     shutil.copy(ROOT / "test/support/stand_services.dart", app / "lib")
     shutil.copy(ROOT / "test/support/mesh_history.dart", app / "lib")
-    for fixture in ("mesh_call_media.dart", "mesh_peer_calls.dart"):
+    for fixture in ("mesh_call_media.dart", "mesh_peer_calls.dart", "mesh_room_engine.dart", "phone_room.dart"):
         shutil.copy(ROOT / "test/support" / fixture, app / "lib")
     shutil.copy(fixtures / "discovery.dart", app / "lib")
     shutil.copy(ROOT / "tool/stand_tls.dart", app / "lib")
@@ -96,7 +97,7 @@ def messenger_inputs(app, fixtures):
     return inputs
 
 
-def build(work, package, neighbour, host, wifi_target, *, discover=False):
+def build(work, package, neighbour, host, wifi_target, *, discover=False, room=False, stress=False):
     app = work / "app"
     run("flutter", "create", "--no-pub", "--platforms", "android",
         "--project-name", "meshprobe", "--org", "network.veil.qa", app)
@@ -121,6 +122,17 @@ dependencies:
     shutil.copy(fixtures / "wifi.dart", app / "lib")
     inputs = messenger_inputs(app, fixtures) if host is None else []
     module = app / "android/app"
+    if room:
+        source = ROOT / "test/native/phone_room_probe.c"
+        options = ["-Wall", "-Wextra", "-Werror", str(source), "-o"]
+        host_probe = work / "room.dylib"
+        run("clang", "-dynamiclib", *options, host_probe)
+        os.environ["XV_ROOM_RTP"] = str(host_probe)
+        ndk = Path(os.environ["ANDROID_NDK_HOME"]) / "toolchains/llvm/prebuilt/darwin-x86_64/bin"
+        probe = module / "src/main/jniLibs" / ABI / "libroom_probe.so"
+        probe.parent.mkdir(parents=True, exist_ok=True)
+        run(ndk / "aarch64-linux-android24-clang", "-fPIC", "-shared", *options, probe)
+        inputs.append(probe)
     src = module / "src/main/kotlin/network/veil"
     shutil.copy(fixtures / "MainActivity.kt", src / "qa/meshprobe")
     shutil.copy(ROOT / "android/app/src/main/kotlin/network/veil/xveil/MeshWorker.kt", src)
@@ -159,6 +171,8 @@ dependencies {
         "--no-pub", "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
         *([f"--dart-define=PROBE_PEER=tcp://[{host}]:9000"] if host else []),
         f"--dart-define=PROBE_WIFI={wifi_target}",
+        f"--dart-define=PROBE_ROOM={str(room).lower()}",
+        f"--dart-define=PROBE_STRESS={str(stress).lower()}",
         f"--dart-define=PROBE_DISCOVERY={str(discover).lower()}", cwd=app)
     apk = app / "build/app/outputs/flutter-apk/app-debug.apk"
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0"
@@ -185,6 +199,31 @@ def phone(package, apk):
         if subprocess.run(["adb", "shell", "pidof", package]).returncode != 1:
             raise RuntimeError("Android application still running")
         run("adb", "uninstall", package)
+
+
+def room_profiles(work, package, binary, neighbour):
+    def participant(index):
+        run("flutter", "test", "--no-pub", "-r", "expanded",
+            "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
+            "test/android_room_native_test.dart", cwd=ROOT,
+            env=dict(os.environ, XV_MESH_QA=package, XV_MESH_WORKER=str(binary),
+                     XV_PHONE_ROOM=str(work), XV_PHONE_ROLE=str(index)))
+
+    # Serialize compilation until the first Flutter process has loaded its
+    # native assets. Each receiver needs its own native callback registry.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(participant, 1)
+        deadline = time.monotonic() + 70
+        while not (work / "invites-1").exists():
+            if first.done():
+                first.result()
+                raise RuntimeError("Caller did not publish its invitation")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Caller did not boot")
+            time.sleep(.1)
+        second = pool.submit(participant, 2)
+        first.result()
+        second.result()
 
 
 def process_present(pid):
@@ -334,9 +373,13 @@ def main():
     scenario.add_argument("--discover", action="store_true", help="Negotiate the attachment path over Nostr")
     scenario.add_argument("--calls", action="store_true", help="Discover via Nostr, video over USB and reverse voice over Wi-Fi")
     scenario.add_argument("--live-call", action="store_true", help="Switch to Wi-Fi during the active video call")
+    scenario.add_argument("--room", action="store_true", help="Three-way video over Wi-Fi with two Mac profiles")
+    parser.add_argument("--room-stress", action="store_true", help="Use increasing RTP sizes with --room")
     args = parser.parse_args()
+    if args.room_stress and not args.room:
+        parser.error("--room-stress requires --room")
     discover = args.discover or args.calls or args.live_call
-    messenger = args.attachment or discover or args.cloud
+    messenger = args.attachment or discover or args.cloud or args.room
     if messenger and not args.wifi:
         parser.error("Messenger test requires --wifi")
     wifi = wifi_route(args.wifi) if args.wifi else None
@@ -353,6 +396,15 @@ def main():
         port, pin = neighbour.split(":")[1].split("#")
         if wifi:
             port = wifi.usb_port
+        if args.room:
+            os.environ["XV_ROOM_STRESS"] = str(args.room_stress).lower()
+            apk = build(work, package, f"{wifi.local}:{port}#{pin}", None, "",
+                        room=True, stress=args.room_stress)
+            with phone(package, apk):
+                room_profiles(work, package, binary, neighbour)
+                if not wifi.observed.is_set():
+                    raise RuntimeError("Missing Wi-Fi uplink from the phone")
+            return
         remote = int(output("adb", "reverse", "tcp:0", f"tcp:{port}"))
         usb = resources.enter_context(contextlib.ExitStack())
         def remove_reverse():
