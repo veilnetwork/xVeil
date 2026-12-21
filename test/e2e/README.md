@@ -578,7 +578,7 @@ Dart sources and native components from a signed Debug bundle. Pairing UI,
 live identity publication and separate physical devices are outside this run.
 
 The same runner supports `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
-Use `--call` or `--room` instead of `--p2p` to test lookup before the first
+Use `--call`, `--room` or `--file` instead of `--p2p` to test lookup before the first
 scheduled poll, or `--yggdrasil` for offline chat and relay recovery. In
 the 2026-12-21 run the incoming video call rang in 814 ms and the two-person
 room in 826 ms. Both used synthetic RTP. The P2P case checked the group
@@ -963,6 +963,18 @@ exercise codecs, microphone, camera, speaker or video rendering.
 Local TCP adapters connect the clients to two Docker ygg0 interfaces.
 This covers neither WAN NAT traversal nor the device permission UI.
 
+#### Group attachment before the next mailbox poll
+
+Run `bash tool/nostr_stand.sh --file -r expanded`. After both profiles
+restart, deliver membership and a file reference while the requester denies
+endpoint exchange. Check that the requester has no cached holder address,
+direct session or file. Enable consent and request the attachment once.
+With a fresh sealed offer available, require a direct session within 12
+seconds without a manual poll. Disconnect Nostr and verify all 1 MiB + 17
+bytes, the group reference, absence of a private file message and removal
+of the request from the outbox. The 2026-12-21 system test on one Mac with
+two Docker peers established the session in 1.01 seconds in both runs.
+
 #### Call before the first scheduled mailbox poll
 
 Run `bash tool/nostr_stand.sh --call -r expanded`. After both profiles
@@ -1323,7 +1335,7 @@ bash tool/nostr_stand.sh --call --codecs --sustain -r expanded
 публикация документа в сети и разные физические устройства в тест не входят.
 
 Для согласования P2P запустите `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
-Вместо `--p2p` используйте `--call` или `--room` для поиска до первого
+Вместо `--p2p` используйте `--call`, `--room` или `--file` для поиска до первого
 планового опроса либо `--yggdrasil` для личной переписки и возврата реле.
 21.12.2026 сигнал видеозвонка пришёл за 814 мс, приглашение в комнату
 на двоих за 826 мс. Пакеты RTP тестовые. В сценарии P2P после отключения
@@ -1668,6 +1680,18 @@ P2PEndpointService.ensureReady. Стенд проверяет входящий �
 Клиенты подключаются к двум интерфейсам ygg0
 в Docker через локальные TCP-адаптеры. Прохождение NAT и интерфейс
 настройки разрешений на устройствах требуют отдельной проверки.
+
+#### Групповое вложение до следующего планового опроса почты
+
+Выполните `bash tool/nostr_stand.sh --file -r expanded`. После перезапуска
+двух профилей участник получает состав группы и ссылку на файл при запрете
+обмена адресами. Стенд проверяет отсутствие адреса отправителя, прямого
+соединения и файла. После разрешения обмена участник один раз запрашивает
+вложение. При наличии свежего зашифрованного адреса даётся 12 секунд
+на соединение без ручного опроса. После отключения Nostr стенд сверяет
+1 МиБ + 17 байт, ссылку в группе, отсутствие файла в личной переписке
+и удаление запроса из очереди. 21.12.2026 в двух прогонах с системным
+Yggdrasil на одном Mac с двумя узлами Docker соединение заняло 1,01 с.
 
 #### Звонок до первого планового опроса почты
 

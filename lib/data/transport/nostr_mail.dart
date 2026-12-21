@@ -878,30 +878,59 @@ class NostrChatRoute {
   }
 
   final _delivering = <String>{};
-  Duration _nextCallLookup = Duration.zero;
-  bool _lookingUpCall = false;
+  // A slow file lookup cannot consume the next call's setup window.
+  final _callLookup = _EndpointLookup();
+  final _contentLookup = _EndpointLookup();
 
-  /// A pending direct call can use fresh endpoints before the next mailbox
-  /// tick. A single head page leaves history and unrelated mail untouched.
   Future<void> lookupCallEndpoints(
     Future<void> Function(InboundMessage) deliver, {
     required bool Function() callPending,
+  }) => _lookupEndpoints(_callLookup, deliver, pending: callPending);
+
+  /// A holder's address may already be available when the request lands.
+  /// Only look for it for the locally published, still-live request.
+  Future<void> lookupGroupContentEndpoints(
+    Future<void> Function(InboundMessage) deliver, {
+    required String frameId,
+    required bool Function() pending,
+    required Future<bool> Function() allowStream,
+  }) => _lookupEndpoints(
+    _contentLookup,
+    deliver,
+    pending: () =>
+        groups &&
+        _published.containsKey('${WireKind.groupContentRequest.name}:$frameId') &&
+        _requested.active(frameId) &&
+        pending(),
+    allowStream: allowStream,
+  );
+
+  /// A single head page leaves history and unrelated mail untouched.
+  Future<void> _lookupEndpoints(
+    _EndpointLookup lookup,
+    Future<void> Function(InboundMessage) deliver, {
+    required bool Function() pending,
+    Future<bool> Function()? allowStream,
   }) async {
     final consent = allowEndpoints;
     if (consent == null ||
         _closed ||
-        _lookingUpCall ||
-        !callPending() ||
-        _elapsed.elapsed < _nextCallLookup) {
+        lookup.busy ||
+        !pending() ||
+        _elapsed.elapsed < lookup.next) {
       return;
     }
-    _lookingUpCall = true;
-    _nextCallLookup = _elapsed.elapsed + const Duration(seconds: 5);
+    lookup.busy = true;
+    lookup.next = _elapsed.elapsed + const Duration(seconds: 5);
     Future<bool> permitted() async {
-      if (!callPending() || !await _active() || !callPending()) return false;
+      if (!pending() || !await _active() || !pending()) return false;
+      if (allowStream != null &&
+          !await allowStream().timeout(const Duration(seconds: 2))) {
+        return false;
+      }
       return await consent().timeout(const Duration(seconds: 2)) &&
           !_closed &&
-          callPending();
+          pending();
     }
 
     try {
@@ -915,14 +944,19 @@ class NostrChatRoute {
               allowed: permitted,
               latestOffers: true,
             );
-            await _deliverRows(rows, deliver, callPending: callPending);
+            await _deliverRows(
+              rows,
+              deliver,
+              lookupPending: pending,
+              allowStream: allowStream,
+            );
           } catch (_) {
             // Other relays and the normal mailbox poll remain independent.
           }
         }),
       );
     } finally {
-      _lookingUpCall = false;
+      lookup.busy = false;
     }
   }
 
@@ -964,11 +998,12 @@ class NostrChatRoute {
   Future<void> _deliverRows(
     Map<String, Uint8List> rows,
     Future<void> Function(InboundMessage) deliver, {
-    bool Function()? callPending,
+    bool Function()? lookupPending,
+    Future<bool> Function()? allowStream,
   }) async {
     for (final MapEntry(key: eventId, value: blob) in rows.entries) {
       if (_consumed.contains(eventId)) continue;
-      if (_closed || callPending?.call() == false) return;
+      if (_closed || lookupPending?.call() == false) return;
       try {
         final device = deviceRoute;
         final code = deviceCode;
@@ -985,7 +1020,7 @@ class NostrChatRoute {
           }
           data = opened.data;
         }
-        if ((callPending != null || device != null) &&
+        if ((lookupPending != null || device != null) &&
             (data.length > 16384 ||
                 WireEnvelope.decode(data).kind != WireKind.p2pEndpoints)) {
           continue;
@@ -994,8 +1029,12 @@ class NostrChatRoute {
         // local consent again for each delivery, without another peers
         // query. Any outbound receipt goes through its own send gate.
         if (_closed || !await accepted() || _closed) return;
+        if (allowStream != null &&
+            !await allowStream().timeout(const Duration(seconds: 2))) {
+          return;
+        }
         if (!await _accepts(data) || _closed) continue;
-        if (callPending?.call() == false) return;
+        if (lookupPending?.call() == false) return;
         // A normal poll and several relays can return the same endpoint.
         if (_consumed.contains(eventId) || !_delivering.add(eventId)) continue;
         try {
@@ -1023,4 +1062,9 @@ class NostrChatRoute {
       }
     }
   }
+}
+
+class _EndpointLookup {
+  Duration next = Duration.zero;
+  bool busy = false;
 }

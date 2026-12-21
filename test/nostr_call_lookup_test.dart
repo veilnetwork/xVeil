@@ -9,11 +9,20 @@ import 'package:xveil/data/transport/veil_addressing.dart';
 import 'package:xveil/data/transport/veil_mailbox.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
+import 'package:xveil/domain/group_content.dart';
 
 final _me = NodeId.fromHex('ab' * 32);
 final _peer = NodeId.fromHex('cd' * 32);
 
 class _Crypto extends Fake implements VeilMailboxCrypto {
+  @override
+  Future<Uint8List> seal({
+    required NodeId recipient,
+    required Uint8List appId,
+    required int endpointId,
+    required Uint8List data,
+  }) async => data;
+
   NodeId sender = _peer;
   @override
   Future<OpenedMailboxMessage> open({
@@ -27,7 +36,22 @@ class _Crypto extends Fake implements VeilMailboxCrypto {
   );
 }
 
+class _Events extends Fake implements NostrMailEvents {
+  @override
+  Map<String, dynamic> signSealed(Uint8List label, Uint8List sealed) => {};
+}
+
 class _Relay extends Fake implements NostrMailRelay {
+  @override
+  final events = _Events();
+  bool acceptWrites = true;
+
+  @override
+  Future<bool> publish(
+    Map<String, dynamic> event, {
+    Future<bool> Function()? allowed,
+  }) async => acceptWrites && (allowed == null || await allowed());
+
   final sent = Completer<void>();
   final release = Completer<void>();
   int requests = 0;
@@ -69,12 +93,16 @@ void main() {
     delivered = [];
   });
 
-  NostrChatRoute create({bool enabled = true, _Relay? second}) {
+  NostrChatRoute create({
+    bool enabled = true,
+    bool groups = false,
+    _Relay? second,
+  }) {
     final route = NostrChatRoute(
       me: _me,
       peer: _peer,
       crypto: _Crypto(),
-      groups: false,
+      groups: groups,
       allowed: () async => active,
       accepted: () async => true,
       allowEndpoints: enabled ? () async => consent : null,
@@ -88,6 +116,78 @@ void main() {
 
   Future<void> receive(InboundMessage m) async {
     delivered.add(WireEnvelope.decode(m.payload).kind);
+  }
+
+  WireEnvelope request() {
+    final r = GroupContentRequest(
+      groupId: NodeId.fromHex('ef' * 32),
+      contentId: 'aa' * 32,
+      requester: _me,
+      nonce: '00112233445566778899aabb',
+      tsMs: DateTime.now().millisecondsSinceEpoch,
+      signature: Uint8List(64),
+      authorPubKey: Uint8List(32),
+    );
+    return WireEnvelope.groupContentRequest(jsonEncode(r.toJson())).withFrameId(
+      'gcr:${r.groupId.hex}:${r.contentId}:${r.nonce}:${_peer.hex}',
+    );
+  }
+
+  for (final mode in [
+    'groups off',
+    'refused write',
+    'wrong id',
+    'stream off',
+    'revoke stream',
+    'cancel',
+    'revoke endpoints',
+    'call',
+  ]) {
+    test('holder lookup with $mode', () async {
+      final route = create(groups: mode != 'groups off');
+      relay.acceptWrites = mode != 'refused write';
+      final frame = request();
+      expect(
+        await route.deposit(frame.encode()),
+        mode == 'groups off' || !relay.acceptWrites ? 0 : 1,
+      );
+      var stream = mode != 'stream off';
+      final file = route.lookupGroupContentEndpoints(
+        receive,
+        frameId: mode == 'wrong id' ? 'other' : frame.frameId!,
+        pending: () => pending,
+        allowStream: () async => stream,
+      );
+      if ([
+        'groups off',
+        'refused write',
+        'wrong id',
+        'stream off',
+      ].contains(mode)) {
+        relay.release.complete();
+        await file;
+        expect(relay.requests, 0);
+        return;
+      }
+      await relay.sent.future.timeout(const Duration(seconds: 2));
+      if (mode == 'cancel') pending = false;
+      if (mode == 'revoke stream') stream = false;
+      if (mode == 'revoke endpoints') consent = false;
+      final call = mode == 'call'
+          ? route.lookupCallEndpoints(receive, callPending: () => true)
+          : null;
+      relay.release.complete();
+      await file;
+      await call;
+      expect(relay.requests, call == null ? 1 : 2);
+      expect(delivered, call == null ? isEmpty : [WireKind.p2pEndpoints]);
+      consent = true;
+      await route.drain(receive);
+      expect(
+        delivered,
+        unorderedEquals([WireKind.message, WireKind.p2pEndpoints]),
+      );
+    });
   }
 
   test(

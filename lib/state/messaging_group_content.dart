@@ -74,6 +74,34 @@ class _MessagingGroupContent {
     }());
   }
 
+  Future<void> lookupHolder(
+    NostrChatRoute route,
+    NodeId peer,
+    WireEnvelope envelope,
+  ) async {
+    final id = envelope.frameId;
+    if (id == null || _owner._anonymous) return;
+    final request = GroupContentRequest.fromJson(jsonDecode(envelope.body));
+    if (request == null || request.requester != route.me) return;
+    final cid = request.contentId;
+    final key = _MessagingOutbox._key(peer.hex, id);
+    final consent = _owner._realtimeControl;
+    final epoch = consent._consentEpoch(peer);
+    bool pending() =>
+        consent._consentCurrent(peer, epoch) &&
+        identical(_owner.nostrRouteFor?.call(peer), route) &&
+        _owner._outbox._pendingKeys.contains(key) &&
+        !_owner._cancelledDownloads.contains(cid) &&
+        (_groupPullSources['${peer.hex}|$cid'] ?? 0) > _leaseNowMs &&
+        _owner.routeFor?.call(peer) == null;
+    await route.lookupGroupContentEndpoints(
+      (message) => _owner.deliverInbound(message, waitForReceipts: false),
+      frameId: id,
+      pending: pending,
+      allowStream: () => _owner._p2pStreamAllowed(peer),
+    );
+  }
+
   /// Send a completion receipt over the live authenticated transport only.
   ///
   /// Unlike the request this is intentionally never put in the outbox or

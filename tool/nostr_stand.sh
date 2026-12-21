@@ -28,14 +28,15 @@ if [[ "${1:-}" == --ng ]]; then
   shift
   case "${1:-}" in
     --auto) python3 -B "$runner" "$@"; exit ;;
-    --cloud|--p2p|--call|--room|--yggdrasil) ;;
+    --cloud|--p2p|--call|--room|--file|--yggdrasil) ;;
     *) echo "Select a two-node scenario after --ng" >&2; exit 2 ;;
   esac
 fi
-if [[ "${1:-}" == --p2p || "${1:-}" == --call || "${1:-}" == --room ]]; then
-  unset XV_NOSTR_COLD_CALL XV_NOSTR_COLD_ROOM
+if [[ "${1:-}" == --p2p || "${1:-}" == --call || "${1:-}" == --room || "${1:-}" == --file ]]; then
+  unset XV_NOSTR_COLD_CALL XV_NOSTR_COLD_ROOM XV_NOSTR_COLD_FILE
   case "$1" in
     --call) export XV_NOSTR_COLD_CALL=1 ;;
+    --file) export XV_NOSTR_COLD_FILE=1 ;;
     --room) export XV_NOSTR_COLD_ROOM=1 ;;
   esac
   shift

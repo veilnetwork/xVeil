@@ -1423,7 +1423,18 @@ class MessagingService {
     try {
       final route = nostrRouteFor?.call(peer);
       if (route != null && route.peer == peer && !_disposed) {
-        await route.deposit(payload);
+        final published = await route.deposit(payload);
+        if (published == 0 ||
+            _disposed ||
+            !route.groups ||
+            route.allowEndpoints == null ||
+            !_p2pStreamsEnabled) {
+          return;
+        }
+        final envelope = WireEnvelope.decode(payload);
+        if (envelope.kind == WireKind.groupContentRequest) {
+          await _groupContent.lookupHolder(route, peer, envelope);
+        }
       }
     } catch (_) {
       // Unavailable certificates and relays leave the local queue intact.
