@@ -125,7 +125,7 @@ class IsolatedChatStand {
     await service.dispose();
   }
 
-  Future<void> exerciseChannel(
+  Future<({NodeId space, NodeId channel})> exerciseChannel(
     GroupService owner,
     GroupService member,
     NodeId invitee,
@@ -201,6 +201,7 @@ class IsolatedChatStand {
     );
     expect((await owner.stateOf(public))!.isMember(invitee), isTrue);
     expect(await owner.pendingSpaceJoinRequests(public), isEmpty);
+    return (space: space, channel: channel!);
   }
 
   Future<

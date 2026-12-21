@@ -398,11 +398,30 @@ a private community. Verify no membership before explicit acceptance, two
 posts in a new text channel and entry to a separate public community via an
 out-of-band link. On 2026-12-21 the two isolated ygg0 peers completed the
 public join in 20.25 s from startup with Veil v0.12.14. This covers two
-online members. Offline group replay and the public directory require
-separate tests.
+online members. The partition and directory tests below cover recovery
+and public search separately.
 To isolate these cases, append `--plain-name 'first contact'` to the Python
 command. The adapters substitute only the TCP destination. The stand uses
 the invitation builder and native join, without a camera or clipboard.
+
+Run `python3 tool/yggdrasil_stand.py --plain-name 'partitioned group' -r expanded`
+with the two isolated ygg0 peers and no Veil relay. The stand cuts the
+only connection after each peer has posted in a group and a private
+community channel. Both write in both conversations while disconnected.
+It sets the stored silence timestamps to model a five-hour outage, then
+restarts both nodes and reopens the encrypted profiles. Before redial,
+each history must contain the two initial posts and only its own new post.
+The stand dials the saved invitation and signals direct session admission
+to both messaging services. Expect the same four author/sequence references
+and bodies per conversation, no duplicates and empty queues after another
+offline restart.
+
+While still offline, the owner removes the other member from both groups
+and writes again. Restart both nodes before reconnecting. Check both
+removal decisions, empty queues and one more offline restart. Only the
+owner should see the new posts. The former member cannot post. This tests
+stored membership and visible history on two desktop clients. It does
+not simulate automatic endpoint discovery or a physical five-hour wait.
 
 Run `python3 tool/yggdrasil_stand.py --directory -r expanded` for public
 search on three isolated desktop nodes using the Veil DHT over ygg0
@@ -680,11 +699,29 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 до явного принятия, два сообщения в новом текстовом канале и вступление
 в отдельное публичное сообщество по заранее переданной ссылке.
 На двух изолированных узлах ygg0 с Veil v0.12.14 вступление завершилось
-через 20,25 с от запуска 21.12.2026. Оба участника онлайн. Доставка после
-отключения, третий участник и публичный поиск требуют отдельной проверки.
+через 20,25 с от запуска 21.12.2026. Оба участника онлайн. Восстановление
+после отключения и публичный поиск проверяются отдельно ниже.
 Для отдельного запуска добавьте к команде Python `--plain-name 'first contact'`.
 Переходники заменяют только адрес TCP. Стенд формирует приглашение и
 подключает узел через нативный API без камеры и буфера обмена.
+
+Запустите `python3 tool/yggdrasil_stand.py --plain-name 'partitioned group' -r expanded`
+на двух изолированных узлах ygg0 без реле Veil. После обмена сообщениями
+в группе и канале приватного сообщества стенд разрывает единственное
+соединение. Каждый пишет в обе беседы без связи. Стенд меняет сохранённые
+отметки времени, имитируя пять часов без ответа, перезапускает оба узла
+и открывает зашифрованные профили. В каждой истории должны быть два
+исходных сообщения и только своё новое. Стенд подключается по сохранённому
+приглашению и сообщает обеим службам обмена сообщениями об открытии сеанса.
+После следующего запуска без сети в каждой беседе сверяются четыре пары
+«автор и номер сообщения», тексты, отсутствие дублей и пустые очереди.
+
+Пока связи нет, владелец исключает участника из группы и сообщества
+и снова пишет в обе беседы. До подключения перезапускаются оба узла.
+Проверьте получение обоих решений, пустые очереди и ещё один запуск без
+сети. Новые сообщения видит только владелец. Исключённый участник не может
+писать. Проверяются сохранённые права и видимая история двух настольных
+клиентов. Автопоиск адреса и реальное ожидание пяти часов в тест не входят.
 
 Запустите `python3 tool/yggdrasil_stand.py --directory -r expanded` для
 проверки публичного поиска на трёх изолированных настольных узлах с DHT

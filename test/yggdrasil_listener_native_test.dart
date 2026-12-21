@@ -764,6 +764,278 @@ void main() {
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 2)),
   );
+  test(
+    'partitioned group and channel converge after both Yggdrasil peers restart',
+    () async {
+      final env = Platform.environment;
+      final stand = IsolatedChatStand(
+        verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
+        [env['XV_YGG_A'] ?? '201::1', env['XV_YGG_B'] ?? '201::2'],
+      );
+      final clock = Stopwatch()..start();
+      void mark(String stage) =>
+          stdout.writeln('Partition $stage at ${clock.elapsedMilliseconds} ms');
+      Future<void> waitFor(String stage, Future<bool> Function() ready) async {
+        final deadline = clock.elapsed + const Duration(seconds: 25);
+        while (clock.elapsed < deadline) {
+          if (await ready()) {
+            mark(stage);
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+        fail(stage);
+      }
+
+      var a = await stand.start(0);
+      var b = await stand.start(
+        1,
+        listenPort: int.tryParse(env['XV_YGG_PORT'] ?? '') ?? 0,
+      );
+      final alice = a.invite.nodeId, bob = b.invite.nodeId;
+      expect(await a.client.peers(), isEmpty);
+      expect(await b.client.peers(), isEmpty);
+      final paths = [a.path, b.path];
+      final port = b.port;
+      final gate = await StandGate.open(
+        int.tryParse(env['XV_YGG_BRIDGE'] ?? '') ?? port,
+      );
+      final invite = BootstrapInvite(
+        publicKey: b.invite.publicKey,
+        nonce: b.invite.nonce,
+        algo: b.invite.algo,
+        transport: 'tcp://[::1]:${gate.port}',
+      );
+      Future<void> connect() async {
+        await a.client.joinP2PEndpoint(invite.toUri());
+        await waitFor(
+          'connected',
+          () async =>
+              (await a.client.peerPnetStatus(bob.bytes)).admitted &&
+              (await b.client.peerPnetStatus(alice.bytes)).admitted,
+        );
+      }
+
+      var left = await stand.chatWithId(a.client, paths.first, bob);
+      var right = await stand.chatWithId(b.client, paths.last, alice);
+      var owner = await stand.groups(
+        0,
+        alice,
+        a.client,
+        left.store,
+        left.service,
+      );
+      var member = await stand.groups(
+        1,
+        bob,
+        b.client,
+        right.store,
+        right.service,
+      );
+      Future<void> close() async {
+        await stand.closeGroups(left.service, owner);
+        await stand.closeGroups(right.service, member);
+        await left.close();
+        await right.close();
+        await a.stop();
+        await b.stop();
+      }
+
+      Future<void> reopen() async {
+        a = await stand.start(0);
+        b = await stand.start(1, listenPort: port);
+        expect(a.invite.nodeId, alice);
+        expect(b.invite.nodeId, bob);
+        left = await stand.chatWithId(
+          a.client,
+          paths.first,
+          null,
+          reopen: true,
+        );
+        right = await stand.chatWithId(
+          b.client,
+          paths.last,
+          null,
+          reopen: true,
+        );
+        owner = await stand.groups(
+          0,
+          alice,
+          a.client,
+          left.store,
+          left.service,
+        );
+        member = await stand.groups(
+          1,
+          bob,
+          b.client,
+          right.store,
+          right.service,
+        );
+      }
+
+      await connect();
+      final gid = await _exerciseGroupChat(owner, member, bob, waitFor);
+      final room = await stand.exerciseChannel(owner, member, bob, waitFor);
+      Future<bool> drained() async =>
+          (await left.store.pendingOutboxFrames()).isEmpty &&
+          (await right.store.pendingOutboxFrames()).isEmpty;
+      await waitFor('initial queues empty', drained);
+      gate.cut();
+      await waitFor(
+        'disconnected',
+        () async =>
+            !(await a.client.peerPnetStatus(bob.bytes)).admitted &&
+            !(await b.client.peerPnetStatus(alice.bytes)).admitted,
+      );
+      final streams = {gid: null, room.space: room.channel};
+      final expected = <NodeId, Set<(String, String)>>{};
+      for (final entry in streams.entries) {
+        final id = entry.key, channel = entry.value;
+        final before = await owner.messagesOf(id, channelId: channel);
+        final records = expected[id] = before
+            .map((m) => (m.ref, m.body))
+            .toSet();
+        expect(records, hasLength(2));
+        for (final (index, group) in [owner, member].indexed) {
+          final body =
+              'offline ${channel == null ? "group" : "channel"} $index';
+          expect(await group.postMessage(id, body, channelId: channel), isTrue);
+          final post = (await group.messagesOf(
+            id,
+            channelId: channel,
+          )).singleWhere((m) => m.body == body);
+          expect(records.add((post.ref, body)), isTrue);
+        }
+      }
+
+      Future<bool> hasBoth(HiddenVolumeStorage store, NodeId peer) async {
+        final rows = await store.pendingOutboxFrames();
+        return streams.keys.every(
+          (id) => rows.any(
+            (r) =>
+                r.peerHex == peer.hex && r.frameId.startsWith('grp:${id.hex}:'),
+          ),
+        );
+      }
+
+      Future<bool> queued() async =>
+          await hasBoth(left.store, bob) && await hasBoth(right.store, alice);
+
+      Future<void> reconnect() async {
+        await connect();
+        left.service.onDirectSessionUp(bob);
+        right.service.onDirectSessionUp(alice);
+      }
+
+      await waitFor('both queues contain both conversations', queued);
+      await _recordLongSilence(left.store, bob.hex);
+      await _recordLongSilence(right.store, alice.hex);
+      await close();
+      await reopen();
+      expect(await queued(), isTrue);
+      for (final entry in streams.entries) {
+        for (final group in [owner, member]) {
+          final rows = await group.messagesOf(
+            entry.key,
+            channelId: entry.value,
+          );
+          expect(rows, hasLength(3));
+          expect(
+            rows.where((m) => m.body.startsWith('offline ')).single.author,
+            group == owner ? alice : bob,
+          );
+        }
+      }
+      gate.resume();
+      await reconnect();
+
+      Future<bool> converged() async {
+        for (final entry in streams.entries) {
+          for (final group in [owner, member]) {
+            final rows = await group.messagesOf(
+              entry.key,
+              channelId: entry.value,
+            );
+            if (rows.length < 4) return false;
+            expect(
+              rows.map((m) => (m.ref, m.body)),
+              unorderedEquals(expected[entry.key]!),
+            );
+          }
+        }
+        return await drained();
+      }
+
+      await waitFor('histories match and queues empty', converged);
+      await close();
+      await reopen();
+      expect(await converged(), isTrue);
+      mark('verified offline after second restart');
+      // Revoke while disconnected. Only the decision may reach the former
+      // member on the next session, including after both processes exit.
+      for (final entry in streams.entries) {
+        expect(
+          await owner.addControlOp(
+            entry.key,
+            ControlOp.removeMember,
+            target: bob,
+          ),
+          isTrue,
+        );
+        expect(
+          await owner.postMessage(
+            entry.key,
+            'after removal',
+            channelId: entry.value,
+          ),
+          isTrue,
+        );
+        expect((await member.stateOf(entry.key))!.isMember(bob), isTrue);
+      }
+
+      Future<bool> noticesQueued() => hasBoth(left.store, bob);
+
+      await waitFor('removals queued', noticesQueued);
+      await close();
+      await reopen();
+      expect(await noticesQueued(), isTrue);
+      await reconnect();
+
+      Future<bool> revoked() async {
+        for (final id in streams.keys) {
+          if ((await member.stateOf(id))?.isMember(bob) != false) return false;
+        }
+        return await drained();
+      }
+
+      await waitFor('both removals applied and acknowledged', revoked);
+      await close();
+      await reopen();
+      expect(await revoked(), isTrue);
+      for (final entry in streams.entries) {
+        final id = entry.key, channel = entry.value;
+        expect(
+          (await owner.messagesOf(id, channelId: channel)).map((m) => m.body),
+          contains('after removal'),
+        );
+        expect(
+          (await member.messagesOf(id, channelId: channel)).map((m) => m.body),
+          isNot(contains('after removal')),
+        );
+        expect(
+          await member.postMessage(id, 'revoked reply', channelId: channel),
+          isFalse,
+        );
+      }
+      expect(await drained(), isTrue);
+      mark('removals persisted and posting denied');
+      await close();
+    },
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
   Future<void> Function() cloudCase(_CloudCase scenario) {
     return () async {
       final restartReceiver = scenario == _CloudCase.restartReceiver;

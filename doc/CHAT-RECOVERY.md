@@ -18,6 +18,12 @@ means the relay accepted the data.
 - If you have no shared network or reachable relays, leave the message
   queued. A Mainline DHT address alone cannot deliver it.
 
+If you wrote to a group or channel while offline, reopen the same profile
+and wait for a connection. In a two-desktop Yggdrasil test, both sides
+received the queued messages after restart without duplicates. If the owner
+removed you while you were offline, the app disables posting once it
+receives the removal decision.
+
 ## Prepare a direct connection over Yggdrasil
 
 1. Start system Yggdrasil on both devices. In a non-anonymous identity,
