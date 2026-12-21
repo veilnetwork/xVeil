@@ -1740,6 +1740,8 @@ class MessagingService {
 
   final _changes = StreamController<void>.broadcast();
   Future<void> Function(NodeId peer)? onP2PPolicyChanged;
+  void Function(NodeId device, String body)? onOwnDeviceEndpoints;
+  Future<void> Function(NodeId device)? onOwnDeviceRevoked;
   final _contactStatusChanges =
       StreamController<ContactStatusChange>.broadcast();
   // Genuinely-new incoming messages (post-dedup), for the notification layer.
@@ -3212,6 +3214,11 @@ class MessagingService {
   /// keeps its frames (that is what the back-pressure cap is for), only a
   /// removed one loses them.
   Future<int> dropPendingFramesFor(NodeId peer) async {
+    try {
+      await onOwnDeviceRevoked?.call(peer);
+    } catch (_) {
+      // Transport cleanup must not prevent retirement of queued state.
+    }
     final int dropped;
     try {
       dropped = await _outbox.discardRevokedPeer(peer.hex);

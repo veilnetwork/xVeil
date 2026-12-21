@@ -144,13 +144,26 @@ class NostrChats {
   /// Local observations only. A relay response is not a live peer or an ACK.
   Set<String> get groupFallbackPeers => {
     for (final route in _routes.values)
-      if (route.groupRelayResponded && hasCheckpoint(route.peer)) route.peer.hex,
+      if (route.groupRelayResponded && hasCheckpoint(route.peer))
+        route.peer.hex,
   };
 
   NostrChatSettings? settings(NodeId peer) => _settings[peer.hex];
 
   NostrChatRoute _route(NodeId peer, NostrChatSettings config) {
-    final labels = NostrChatCode.parse(config.code, me, peer);
+    // A code exchanged by physical devices before linking still names
+    // those keys after both start under one master. Limit it to address
+    // exchange and require current membership on every use.
+    var local = me;
+    ({Uint8List incoming, Uint8List outgoing}) labels;
+    try {
+      labels = NostrChatCode.parse(config.code, local, peer);
+    } on FormatException {
+      if (deviceId == me || peer == me) rethrow;
+      local = deviceId;
+      labels = NostrChatCode.parse(config.code, local, peer);
+    }
+    final paired = local != me;
     final urls = const LineSplitter()
         .convert(config.urls)
         .map((s) => s.trim())
@@ -161,14 +174,29 @@ class NostrChats {
         !_closed &&
         !_service.isAnonymousIdentity &&
         (await _store.getContact(peer))?.canMessage == true &&
+        (!paired ||
+            (config.endpoints &&
+                endpointPolicy != null &&
+                (await _service.isOwnDevice?.call(peer) ?? false))) &&
         !_closed;
     return NostrChatRoute(
       accepted: accepted,
-      groups: config.groups,
+      groups: !paired && config.groups,
+      deviceRoute: paired
+          ? (
+              identity: me,
+              offer: (String body) {
+                final verify = _service.onOwnDeviceEndpoints;
+                if (_closed || verify == null) return false;
+                verify(peer, body);
+                return true;
+              },
+            )
+          : null,
       allowEndpoints: config.endpoints && endpointPolicy != null
           ? () async => !_closed && await endpointPolicy!(peer) && !_closed
           : null,
-      me: me,
+      me: local,
       peer: peer,
       crypto: _transport.mailboxCrypto(),
       incoming: labels.incoming,
@@ -213,6 +241,9 @@ class NostrChats {
       _clock.elapsed,
       handle.nostrCheckpointLifetime(peer.bytes, bytes) ?? Duration.zero,
     );
+    if (!restore && route.deviceRoute != null && !await route.accepted()) {
+      return;
+    }
     if (restore) {
       final bytes = await _store.loadFile(_file(peer), maxBytes: 131072);
       if (bytes != null &&
@@ -315,6 +346,12 @@ class NostrChats {
     _saving = true;
     try {
       final route = config == null ? null : _route(peer, config);
+      if (route?.deviceRoute != null &&
+          !(await _service.isOwnDevice?.call(peer) ?? false)) {
+        route?.close();
+        return false;
+      }
+      if (_closed) return false;
       final next = {..._settings}..remove(peer.hex);
       if (config != null) next[peer.hex] = config;
       final raw = jsonEncode({

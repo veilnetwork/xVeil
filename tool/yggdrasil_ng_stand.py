@@ -45,10 +45,15 @@ def main(args):
         room = "--three" in args
         if room:
             args.remove("--three")
+        devices = "--devices" in args
+        if devices:
+            if room:
+                raise ValueError("--devices requires two profiles")
+            args.remove("--devices")
         bundle = len(args) == 3 and args[:2] == ["--auto", "--bundle"]
         auto = bundle or args == ["--auto"]
-        if room and not auto:
-            raise ValueError("--three requires --auto with optional --bundle PATH")
+        if (room or devices) and not auto:
+            raise ValueError("--three and --devices require --auto with optional --bundle PATH")
         profiles = auto or args == ["--profiles"]
         if bundle:
             app = Path(args[2]).resolve(strict=True)
@@ -88,6 +93,8 @@ def main(args):
                     command.append("--dart-define=XVEIL_YGG_UPLINK=" + neighbour)
                     env["XV_YGG_AUTO"] = "1"
                 command.append("test/embedded_yggdrasil_native_test.dart")
+                if devices:
+                    env["XV_NG_DEVICES"] = "1"
                 if room:
                     env["XV_NG_ROOM"] = scratch
                     three_participants(command, env, scratch)

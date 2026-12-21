@@ -11,6 +11,7 @@ import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/state/messaging_core.dart';
+import 'package:xveil/state/group_service.dart' show NativeGroupSigner;
 import 'package:xveil/state/yggdrasil_binding.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 
@@ -49,6 +50,10 @@ class _FakeMessaging implements MessagingService {
 
   @override
   void Function(NodeId peer, String bodyJson)? onP2PEndpoints;
+  @override
+  void Function(NodeId device, String body)? onOwnDeviceEndpoints;
+  @override
+  Future<void> Function(NodeId device)? onOwnDeviceRevoked;
 
   @override
   Future<bool> sendP2PEndpoints(
@@ -65,7 +70,15 @@ class _FakeMessaging implements MessagingService {
 }
 
 // Native signature and delegation checks run in yggdrasil_binding_live_test.
+class _Signer extends Fake implements NativeGroupSigner {
+  @override
+  NodeId get selfId => _identity().nodeId;
+}
+
 class _FixtureBinding extends Fake implements YggdrasilBinding {
+  @override
+  NativeGroupSigner get signer => _Signer();
+
   @override
   Map<String, String> sign(
     NodeId target,
@@ -259,6 +272,44 @@ void main() {
     addresses: () async => ['0201::1'],
     available: (_, _) async => true,
   );
+
+  test('device mailbox requires membership, matching device, target and signed mesh address', () async {
+    final h = _Harness(ygg: await listener());
+    addTearDown(h.svc.dispose);
+    final peer = _peer(1);
+    final mesh = _inviteUri(1, host: '[201::2]');
+    final lan = _inviteUri(1, host: '10.0.0.2');
+    final body = <String, Object>{
+      'v': 1,
+      'd': peer.hex,
+      'ts': h.now.millisecondsSinceEpoch,
+      'e': [mesh, lan],
+      'y': {'fixture': 'valid', 'to': _identity().nodeId.hex},
+    };
+    Future<void> submit(Map<String, Object?> changes) async {
+      h.messaging.onOwnDeviceEndpoints!(peer, jsonEncode({...body, ...changes}));
+      await Future<void>.delayed(Duration.zero);
+    }
+    await submit({});
+    expect(h.svc.knownEndpoints(peer), isEmpty);
+    h.ownDevices.add(peer.hex);
+    await submit({'d': _peer(2).hex});
+    await submit({'e': [lan]});
+    await submit({'y': null});
+    await submit({'y': {'fixture': 'invalid', 'to': _identity().nodeId.hex}});
+    await submit({'y': {'fixture': 'valid', 'to': _peer(3).hex}});
+    expect(h.svc.knownEndpoints(peer), isEmpty);
+    expect(h.joined, isEmpty);
+    await submit({});
+    expect(h.svc.knownEndpoints(peer), [mesh]);
+    final membership = Completer<bool>();
+    h.ownDeviceHandler = (_) => membership.future;
+    await submit({'ts': h.now.millisecondsSinceEpoch + 1});
+    await h.messaging.onOwnDeviceRevoked!(peer);
+    membership.complete(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(h.svc.knownEndpoints(peer), isEmpty);
+  });
 
   test('silent recovery verifies request, permission and admission', () async {
     final store = _RequestStore();

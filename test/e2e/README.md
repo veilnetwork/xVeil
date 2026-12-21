@@ -431,6 +431,27 @@ on three isolated system nodes. One earlier run timed out at the test
 Nostr proxy. The room now sends paced RTP until all participants confirm
 receipt, since a channel can change during reconnection.
 
+Run `bash tool/nostr_stand.sh --ng --auto --bundle /path/to/xveil.app --devices`
+for linked devices. Two accepted profiles exchange a Nostr code with
+endpoint sharing enabled during local QUIC setup. The stand creates a
+signed device group, delegates the second key, installs the same identity
+document on both profiles and restarts them. It supplies the document to
+the verifier locally and selects the other device from the group roster.
+The saved code names physical keys. After linking it carries only endpoint
+offers. The receiver checks the shared identity, live membership, device
+signature, destination and age, and keeps only the Yggdrasil address.
+This requires prior consent and a saved mailbox checkpoint on both sides.
+
+With Nostr disabled and no Veil relay, the stand transfers a note, queues
+a 512 KiB plus 17 byte edit in the opposite direction during a mesh outage,
+and checks the recovered text and receipts. Selecting a 1 MiB plus 17 byte
+file for replication must download it automatically and preserve every byte.
+Revoking the second key and removing it from the group must disconnect it,
+keep the local worker running and prevent reuse of its saved address.
+On 2026-12-21 this passed on one arm64 Mac with two profile workers, current
+Dart sources and native components from a signed Debug bundle. Pairing UI,
+live identity publication and separate physical devices are outside this run.
+
 The same runner supports `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Use `--call` or `--room` instead of `--p2p` to test lookup before the first
 scheduled poll, or `--yggdrasil` for offline chat and relay recovery. In
@@ -1021,6 +1042,28 @@ Nostr. Затем Nostr отключается. Без реле Veil прове�
 из ранних прогонов истекло время ожидания ответа тестового прокси Nostr.
 При восстановлении соединения канал может смениться, поэтому стенд
 теперь подаёт RTP с заданным интервалом до подтверждения всех участников.
+
+Для проверки связанных устройств выполните
+`bash tool/nostr_stand.sh --ng --auto --bundle /путь/к/xveil.app --devices`.
+Два профиля с принятыми контактами обмениваются кодом Nostr с разрешением
+передачи адресов при локальном подключении QUIC. Стенд создаёт подписанную
+группу устройств, делегирует второй ключ, сохраняет общий документ личности
+на обоих устройствах и перезапускает профили. Документ передаётся локальной
+проверке подписей. Адресат выбирается из состава группы. Сохранённый код
+содержит физические ключи. После привязки он служит только для обмена
+адресами. Получатель проверяет общую личность, членство, подпись устройства,
+адресата и срок действия, затем сохраняет только адрес Yggdrasil. Обе стороны
+заранее разрешили обмен и сохранили данные для доступа к почте Nostr.
+
+Без Nostr и реле Veil передаётся заметка. При обрыве связи второе устройство
+ставит в очередь правку размером 512 КиБ и 17 байт. После восстановления
+проверяются текст и подтверждения. Выбранный для репликации файл размером
+1 МиБ и 17 байт загружается автоматически и сверяется побайтно. После отзыва
+ключа и исключения из группы сессия закрывается, локальный узел продолжает
+работать, подключение по прежнему адресу отклоняется. 21.12.2026 проверка
+прошла на одном Mac arm64 с двумя процессами узлов, текущим кодом Dart
+и нативными компонентами из подписанной сборки Debug. Интерфейс привязки,
+публикация документа в сети и разные физические устройства в тест не входят.
 
 Для согласования P2P запустите `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Вместо `--p2p` используйте `--call` или `--room` для поиска до первого

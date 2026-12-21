@@ -346,6 +346,18 @@ final class EmbeddedYggdrasil {
     }
   }
 
+  /// A signed device removal retires the physical key even if the
+  /// authenticated envelope was attributed to the shared identity.
+  Future<void> revokeDevice(NodeId device) {
+    final work = _tail.then((_) async {
+      for (final entry in _routes.entries.toList()) {
+        if (entry.value.device == device) await _revoke(entry.key);
+      }
+    });
+    _tail = work.then<void>((_) {}, onError: (Object _) {});
+    return work;
+  }
+
   /// Serialize policy changes with offers, including a change while the
   /// native process is still opening a stream. Retire only affected devices.
   Future<void> recheck(Future<bool> Function(NodeId) allowed, {NodeId? peer}) {

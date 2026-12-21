@@ -20,7 +20,6 @@ import 'package:xveil/state/group_service.dart'
         SpacePublicDiscoverySearchStatus;
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 import 'package:xveil/state/cloud_service.dart';
-import 'package:xveil/state/messaging.dart';
 import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/veil_library.dart';
@@ -41,6 +40,7 @@ import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 
 import 'support/android_nostr.dart';
+import 'support/device_cloud.dart';
 import 'support/isolated_chat.dart';
 import 'support/mesh_calls.dart';
 import 'support/stand_gate.dart';
@@ -1145,29 +1145,6 @@ void main() {
         right.store,
         right.service,
       );
-      Future<CloudService> cloud(
-        GroupService group,
-        MessagingService messaging,
-        HiddenVolumeStorage storage,
-      ) async {
-        messaging.isOwnDevice = group.isMyDeviceOrMaster;
-        messaging.myOtherDevices = group.addressableOwnDevices;
-        final service = CloudService(
-          storage,
-          GroupCloudSyncPort(group),
-          contentReceived: messaging.contentReceived
-              .where((event) => event.savedToPath == null)
-              .map((event) => event.contentId),
-          contentProgress: messaging.contentProgress,
-          contentFailed: messaging.contentDownloadFailed,
-          contentCancelled: messaging.contentDownloadCancelled,
-          shareStoredContent: messaging.shareStoredContent,
-        );
-        addTearDown(service.close);
-        await service.start();
-        return service;
-      }
-
       final destination = int.tryParse(env['XV_YGG_BRIDGE'] ?? '') ?? b.port;
       final gate = interrupt ? await StandGate.open(destination) : null;
       final partition = concurrentEdits
@@ -1209,8 +1186,8 @@ void main() {
       expect(await secondary.localSovereignBundle(), encrypted);
       expect(await primary.isMyDeviceOrMaster(bob), isTrue);
       expect(await secondary.isMyDeviceOrMaster(alice), isTrue);
-      final first = await cloud(primary, left.service, left.store);
-      final second = await cloud(secondary, right.service, right.store);
+      final first = await openStandCloud(primary, left.service, left.store);
+      final second = await openStandCloud(secondary, right.service, right.store);
       if (gate != null) {
         const size = 6 * 1024 * 1024 + 17;
         final bytes = Uint8List.fromList(
@@ -1285,7 +1262,7 @@ void main() {
           expect(await group.deviceGroupIdHex(), gid.hex);
           expect(await chat.store.hasFile(cid), isFalse);
           expect(await chat.store.readFileRange(cid, 0, piece), prefix);
-          replica = await cloud(group, chat.service, chat.store);
+          replica = await openStandCloud(group, chat.service, chat.store);
           expect(replica.profile.wants(remote), isTrue);
           mark('partial file reopened');
         }
@@ -1485,8 +1462,8 @@ void main() {
       );
       expect(await master.deviceGroupIdHex(), gid.hex);
       expect(await sibling.deviceGroupIdHex(), gid.hex);
-      final origin = await cloud(master, sender.service, sender.store);
-      final replica = await cloud(sibling, recipient.service, recipient.store);
+      final origin = await openStandCloud(master, sender.service, sender.store);
+      final replica = await openStandCloud(sibling, recipient.service, recipient.store);
       expect((await origin.listItems()).single.contentId, offline.contentId);
       expect(
         (await replica.listItems()).single.contentId,
@@ -1655,7 +1632,7 @@ void main() {
             chat.service,
           );
           expect(await devices.deviceGroupIdHex(), gid.hex);
-          final local = await cloud(devices, chat.service, chat.store);
+          final local = await openStandCloud(devices, chat.service, chat.store);
           final row = (await local.listItems()).single;
           expect(row.id, merged.id);
           expect(row.revision, merged.revision);

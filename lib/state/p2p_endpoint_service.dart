@@ -435,11 +435,24 @@ class P2PEndpointService {
 
   StreamSubscription<bool>? _firstMeshLink;
 
+  // Signed local removals are final for a device key. A membership read
+  // already in flight must not restore an address after the removal.
+  final _retiredDevices = <String>{};
+
   void start() {
     if (_started) return;
     _started = true;
     _handler = _onFrame;
     _messaging.onP2PEndpoints = _handler;
+    _messaging.onOwnDeviceEndpoints = (device, body) =>
+        _onFrame(device, body, requireDeviceProof: true);
+    _messaging.onOwnDeviceRevoked = (device) async {
+      _retiredDevices.add(device.hex);
+      _rememberPeerEndpoints(device.hex, const []);
+      _delegatedOffers.remove(device.hex);
+      _liveDevice.removeWhere((_, value) => value == device);
+      await embeddedYggdrasil?.revokeDevice(device);
+    };
     final mesh = embeddedYggdrasil;
     if (mesh != null) {
       _messaging.onP2PPolicyChanged = (peer) =>
@@ -464,6 +477,8 @@ class P2PEndpointService {
     unawaited(_firstMeshLink?.cancel());
     if (_messaging.onP2PEndpoints == _handler) {
       _messaging.onP2PEndpoints = null;
+      _messaging.onOwnDeviceEndpoints = null;
+      _messaging.onOwnDeviceRevoked = null;
       if (embeddedYggdrasil != null) _messaging.onP2PPolicyChanged = null;
     }
   }
@@ -1181,7 +1196,11 @@ class P2PEndpointService {
     (urisById[key.hex] ??= []).add(uri);
   }
 
-  void _onFrame(NodeId peer, String bodyJson) {
+  void _onFrame(
+    NodeId peer,
+    String bodyJson, {
+    bool requireDeviceProof = false,
+  }) {
     unawaited(() async {
       // Every early exit names its reason in the dev log. The WIRE stays
       // silent for a denied peer (no policy oracle for the sender), but a
@@ -1265,6 +1284,18 @@ class P2PEndpointService {
             peer == me ||
             await _isOwnDevice(peer).timeout(_endpointReadDeadline);
         if (_disposed) return;
+        // A shared-identity seal alone cannot attribute a device. Reject
+        // unsigned, mismatched and LAN-only offers before caching or dialing.
+        if (requireDeviceProof &&
+            (!ownSender ||
+                peer == me ||
+                declaredDevice != peer.hex ||
+                _retiredDevices.contains(peer.hex) ||
+                yggdrasilListener == null ||
+                proof == null ||
+                !uris.any(YggdrasilBinding.isAddress))) {
+          return;
+        }
         bool Function(YggdrasilBinding)? delegated;
         Future<void> Function(NodeId)? provision;
         if (yggdrasilListener == null || proof == null) {
@@ -1284,30 +1315,48 @@ class P2PEndpointService {
               ? binding.signer.selfId
               : _messaging.identityOfDevice(peer) ?? peer;
           final deviceKey = declaredDevice;
+          final signedUris = uris;
           bool valid(YggdrasilBinding verifier) => verifier.accepts(
             proof,
             author,
             me,
             deviceKey,
             ts,
-            uris,
+            signedUris,
             reshareRequested,
             _now(),
           );
           if (!valid(binding)) return;
+          if (requireDeviceProof) {
+            if (proof is! Map || proof['to'] != me.hex) return;
+            uris = uris.where(YggdrasilBinding.isAddress).toList();
+            if (uris.length != 1) return;
+          }
           final mesh = embeddedYggdrasil;
           if (mesh != null) {
             provision = (device) async {
-              if (device.hex != deviceKey) return;
+              if (device.hex != deviceKey ||
+                  _retiredDevices.contains(deviceKey)) {
+                return;
+              }
               final offer = uris.where(YggdrasilBinding.isAddress).singleOrNull;
               if (offer == null) return;
-              await mesh.acceptSignedEndpoint(BootstrapInvite.parse(offer), peer, () async {
-                if (_disposed || !_lanListenEnabled()) return false;
-                final allowed = await _localAllowsP2P(peer)
-                    .timeout(_endpointReadDeadline, onTimeout: () => false);
-                return allowed && !_disposed && _lanListenEnabled() &&
-                    _peerEndpointTs[device.hex] == ts && valid(binding);
-              });
+              await mesh.acceptSignedEndpoint(
+                BootstrapInvite.parse(offer),
+                peer,
+                () async {
+                  if (_disposed || !_lanListenEnabled()) return false;
+                  final allowed = await _localAllowsP2P(
+                    peer,
+                  ).timeout(_endpointReadDeadline, onTimeout: () => false);
+                  return allowed &&
+                      !_disposed &&
+                      _lanListenEnabled() &&
+                      !_retiredDevices.contains(deviceKey) &&
+                      _peerEndpointTs[device.hex] == ts &&
+                      valid(binding);
+                },
+              );
             };
           }
           if (!ownSender && author == peer && deviceKey != peer.hex) {
@@ -1507,6 +1556,7 @@ class P2PEndpointService {
         final stored = <NodeId>[];
         for (final entry in deviceById.entries) {
           final device = entry.value;
+          if (_retiredDevices.contains(device.hex)) continue;
           final group = urisById[entry.key]!;
           final prevTs = _peerEndpointTs[device.hex] ?? 0;
           if (ts <= prevTs) {

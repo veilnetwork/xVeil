@@ -433,6 +433,7 @@ class NostrChatRoute {
     required this.accepted,
     this.groups = false,
     this.allowEndpoints,
+    this.deviceRoute,
     required List<NostrMailRelay> relays,
     required Uint8List incoming,
     required Uint8List outgoing,
@@ -459,6 +460,11 @@ class NostrChatRoute {
   late final _received = NostrGroupRequests(peer, me);
   // Null for a mailbox without explicit address-sharing consent.
   final Future<bool> Function()? allowEndpoints;
+
+  /// After linking, a mailbox addressed to a device opens under the shared
+  /// identity. Never substitute that identity for a chat sender. Only the
+  /// endpoint verifier can process an offer on this device-pair route.
+  final ({NodeId identity, bool Function(String body) offer})? deviceRoute;
   final Uint8List _incoming;
   final Uint8List _outgoing;
   final List<NostrMailRelay> _relays;
@@ -474,6 +480,7 @@ class NostrChatRoute {
     }
     _waitingChunks.clear();
   }
+
   // Selection hint only. Every actual deposit still checks current policy.
   bool _lastPermitted = false;
   int _check = 0;
@@ -656,6 +663,24 @@ class NostrChatRoute {
   Future<int> deposit(Uint8List wire) async {
     if (_closed || wire.length > 16384) return 0;
     var envelope = WireEnvelope.decode(wire);
+    final device = deviceRoute;
+    if (device != null) {
+      // Only publish an offer meant for this pair. In particular, never
+      // forward a pending unsigned LAN announcement from before linking.
+      if (envelope.kind != WireKind.p2pEndpoints) return 0;
+      try {
+        final body = jsonDecode(envelope.body);
+        if (body is! Map || body['d'] != me.hex) return 0;
+        final proof = body['y'];
+        if (proof is! Map ||
+            proof['owner'] != device.identity.hex ||
+            proof['to'] != peer.hex) {
+          return 0;
+        }
+      } on FormatException {
+        return 0;
+      }
+    }
     if (_writing.length >= 4 &&
         (envelope.kind != WireKind.groupEntryChunk ||
             _waitingChunks.length >= 12)) {
@@ -718,8 +743,7 @@ class NostrChatRoute {
       if (!await _active() || !await _endpointPermitted(envelope) || _closed) {
         return false;
       }
-      if (envelope.kind == WireKind.ack &&
-          envelope.id!.startsWith('gcr:')) {
+      if (envelope.kind == WireKind.ack && envelope.id!.startsWith('gcr:')) {
         return _received.active(envelope.id!);
       }
       if (envelope.kind == WireKind.groupContentRequest) {
@@ -730,6 +754,7 @@ class NostrChatRoute {
       }
       return true;
     }
+
     if (!await permitted()) return 0;
     return _send(
       wire,
@@ -746,6 +771,7 @@ class NostrChatRoute {
       deriveAppId(id, 'xveil', 'volunteer.v1');
 
   Future<int> shareOffer(VolunteerOffer offer, bool Function() consent) async {
+    if (deviceRoute != null) return 0;
     Future<bool> permitted() async =>
         consent() &&
         offer.current &&
@@ -763,6 +789,7 @@ class NostrChatRoute {
   }
 
   Future<VolunteerOffer?> findOffer(bool Function() consent) async {
+    if (deviceRoute != null) return null;
     Future<bool> permitted() async => consent() && await _active() && consent();
     if (!await permitted()) return null;
     final batches = await Future.wait(
@@ -913,12 +940,13 @@ class NostrChatRoute {
       if (_closed || callPending?.call() == false) return;
       try {
         final opened = await crypto.open(blob: blob, ourCertVersion: 0);
-        if (opened.verifiedSender != peer ||
+        final device = deviceRoute;
+        if (opened.verifiedSender != (device?.identity ?? peer) ||
             opened.endpointId != veilChatEndpointId ||
             !_sameBytes(opened.appId, chatAppIdFor(me))) {
           continue;
         }
-        if (callPending != null &&
+        if ((callPending != null || device != null) &&
             (opened.data.length > 16384 ||
                 WireEnvelope.decode(opened.data).kind !=
                     WireKind.p2pEndpoints)) {
@@ -933,19 +961,22 @@ class NostrChatRoute {
         // A normal poll and several relays can return the same endpoint.
         if (_consumed.contains(eventId) || !_delivering.add(eventId)) continue;
         try {
-          var declined = false;
-          await deliver(
-            InboundMessage(
-              src: peer,
-              payload: opened.data,
-              provenance: SenderProvenance.signed,
-              onDeclined: (_) => declined = true,
-            ),
-          );
-          if (!declined) {
-            _consumed.add(eventId);
-            if (_consumed.length > 1024) _consumed.remove(_consumed.first);
+          if (device != null) {
+            if (!device.offer(WireEnvelope.decode(opened.data).body)) continue;
+          } else {
+            var declined = false;
+            await deliver(
+              InboundMessage(
+                src: peer,
+                payload: opened.data,
+                provenance: SenderProvenance.signed,
+                onDeclined: (_) => declined = true,
+              ),
+            );
+            if (declined) continue;
           }
+          _consumed.add(eventId);
+          if (_consumed.length > 1024) _consumed.remove(_consumed.first);
         } finally {
           _delivering.remove(eventId);
         }

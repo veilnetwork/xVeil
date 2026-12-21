@@ -3,6 +3,10 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/data/node/embedded_node.dart' show EmbeddedNode;
+import 'package:xveil/state/group_crypto.dart'
+    show setIdentityDocumentLookup, debugClearVerdicts;
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/data/node/embedded_yggdrasil.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
@@ -26,6 +30,7 @@ import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 import 'package:xveil/state/yggdrasil_binding.dart';
 import 'support/android_nostr.dart';
+import 'support/device_cloud.dart';
 import 'support/isolated_chat.dart';
 import 'support/mesh_calls.dart';
 import 'support/embedded_room.dart';
@@ -130,10 +135,13 @@ echo INVALID
   );
 
   final auto = Platform.environment['XV_YGG_AUTO'] == '1';
+  final devices = Platform.environment['XV_NG_DEVICES'] == '1';
   final triangle = Platform.environment['XV_NG_ROOM'];
   test(
     triangle != null
         ? 'three independent embedded profiles in a video room'
+        : devices
+        ? "linked devices restore cloud sync over signed embedded routes"
         : auto
         ? 'signed Nostr offers connect isolated workers after restart'
         : 'three profile workers retain concurrent sessions across peer loss and restore addresses on unlock',
@@ -304,12 +312,13 @@ echo INVALID
                   client(i),
                   store,
                   anonymous: false,
-                  p2pStreamAllowed: (p) async => allowed[i] && p == peer,
+                  p2pStreamAllowed: (p) async =>
+                      !devices && allowed[i] && p == peer,
                 )
                 ..ratchet = ratchetPersistenceFor(stacks[i], store)
                 ..start();
           final mail = NostrChats(
-            ids[i],
+            stacks[i]!.myInvite.nodeId,
             store,
             client(i),
             service,
@@ -321,6 +330,10 @@ echo INVALID
           return mail;
         }
 
+        NodeId? master;
+        Future<GroupService> openGroup(int i) async => groups[i] = await stand
+            .groups(i, master ?? ids[i], client(i), stores[i]!, chats[i]!);
+        late String phrase;
         // Only the initial contact checkpoint uses a local bootstrap.
         await caller.joinP2PEndpoint(
           BootstrapInvite(
@@ -337,6 +350,48 @@ echo INVALID
           expect(mail.hasCheckpoint(ids[1 - i]), isTrue);
           mail.close();
         }
+        if (devices) {
+          phrase = await linkStandDevices(
+            await openGroup(0),
+            await openGroup(1),
+            stores[0]!,
+            wait,
+          );
+          await RealVeilStack.ensureSovereignIdentity(
+            stores[0]!,
+            stagingBase: root.path,
+            identityPhrase: phrase,
+            lib: lib,
+          );
+          expect(
+            await RealVeilStack.delegateDeviceIntoDocument(
+              stores[0]!,
+              secret: phrase,
+              devicePubkey: remote.publicKey,
+              stagingBase: root.path,
+              lib: lib,
+            ),
+            DeviceDelegation.delegated,
+          );
+          final doc = (await RealVeilStack.storedSovereignDocument(
+            stores[0]!,
+          ))!;
+          expect(
+            await RealVeilStack.adoptSovereignDocument(
+              stores[1]!,
+              document: doc,
+              stagingBase: root.path,
+              lib: lib,
+            ),
+            SovereignDocumentAdoption.adopted,
+          );
+          master = NodeId(EmbeddedNode.identityDocumentNodeId(doc, lib: lib));
+          setIdentityDocumentLookup((id) => id == master ? doc : null);
+          addTearDown(() {
+            setIdentityDocumentLookup(null);
+            debugClearVerdicts();
+          });
+        }
         await stop(0);
         await stop(1);
         final pause = File(Platform.environment['XV_YGG_DISCONNECT']!);
@@ -349,6 +404,24 @@ echo INVALID
           final invite = BootstrapInvite.parse(await client(i).createInvite());
           expect(invite.nodeId, ids[i]);
           final other = ids[1 - i];
+          final group = devices ? await openGroup(i) : null;
+          if (group != null) {
+            group.myDeviceReader = client(i).nodeId;
+            expect(await group.resolveMyDevice(), ids[i]);
+            chats[i]!.selfIdentityHex = () async => group.selfId.hex;
+            // A linked sender authenticates as our shared identity. This
+            // address is not a contact, even with a paired Nostr route.
+            chats[i]!.onGroupEntryFromStranger = (peer, json) =>
+                group.receiveGroupFrame(peer, json, fromStranger: true);
+            chats[i]!.allowStrangerGroupSync = group.allowStrangerGroupSync;
+            chats[i]!.allowStrangerGroupReassembly =
+                group.allowStrangerGroupReassembly;
+            chats[i]!.isOwnDevice = group.isMyDeviceOrMaster;
+            chats[i]!.myOtherDevices = group.addressableOwnDevices;
+            expect(stack.myInvite.nodeId, master);
+            expect(await group.isMyDeviceOrMaster(other), isTrue);
+            expect(await group.addressableOwnDevices(), contains(other));
+          }
           final endpoints = P2PEndpointService(
             chats[i]!,
             localAllowsP2P: (p) async => allowed[i] && p == other,
@@ -358,18 +431,21 @@ echo INVALID
             yggdrasilBinding: () async => YggdrasilBinding(
               NativeGroupSigner(
                 identityToml: (await stores[i]!.loadNodeConfig())!,
-                selfId: ids[i],
+                selfId: master ?? ids[i],
                 selfPubKey: invite.publicKey,
                 lib: lib,
               ),
             ),
-            myIdentity: () => invite,
+            myIdentity: () => stack.myInvite,
+            myTransportIdentity: () async => invite,
             selfNode: client(i).nodeId,
             listenScheme: () => stack.listenScheme,
             listenPort: () => stack.listenPort,
             lanListenEnabled: () => true,
             localAddresses: () async => [],
-            acceptedPeers: () async => [other],
+            acceptedPeers: () async => devices ? [] : [other],
+            ownDevices: group?.addressableOwnDevices,
+            isOwnDevice: group?.isMyDeviceOrMaster,
             pnetStatus: client(i).peerPnetStatus,
             joinEndpoint: client(i).joinP2PEndpoint,
           )..start();
@@ -416,6 +492,66 @@ echo INVALID
           expect(peer.relayCapable, isNot(true));
         }
         relay.online = false;
+        Future<void> disconnect(String stage) async {
+          await pause.create();
+          await wait(
+            stage,
+            () async =>
+                !advertised(0) &&
+                !advertised(1) &&
+                !(await client(0).mailboxPeers()).any((p) => p.isActive) &&
+                !(await client(1).mailboxPeers()).any((p) => p.isActive),
+          );
+        }
+
+        if (devices) {
+          final saved = services[0].knownEndpoints(ids[1]).single;
+          expect(
+            BootstrapInvite.parse(saved).transport,
+            stacks[1]!.yggdrasilListener!.transport,
+          );
+          await exerciseDeviceCloud(
+            primary: groups[0]!,
+            secondary: groups[1]!,
+            sender: chats[0]!,
+            recipient: chats[1]!,
+            source: stores[0]!,
+            target: stores[1]!,
+            phrase: phrase,
+            wait: wait,
+            retireKey: () async {
+              final result = await RealVeilStack.revokeDeviceFromDocument(
+                stores[0]!,
+                secret: phrase,
+                deviceId: ids[1].bytes,
+                stagingBase: root.path,
+                lib: lib,
+              );
+              expect(result, DocumentRevocation.tombstoned);
+              final latest = (await RealVeilStack.storedSovereignDocument(
+                stores[0]!,
+              ))!;
+              setIdentityDocumentLookup((id) => id == master ? latest : null);
+            },
+            disconnect: () => disconnect('device link lost'),
+            reconnect: () async {
+              await pause.delete();
+              await wait('device link restored', direct);
+            },
+          );
+          await wait(
+            'revoked device disconnected',
+            () async =>
+                !(await client(0).mailboxPeers()).any((p) => p.isActive),
+          );
+          expect(stacks[0]!.embeddedYggdrasil!.running, isTrue);
+          expect(services[0].knownEndpoints(ids[1]), isEmpty);
+          expect(await chats[0]!.nostrRouteFor!(ids[1])!.accepted(), isFalse);
+          await expectLater(client(0).joinP2PEndpoint(saved), throwsStateError);
+          expect(await direct(), isFalse);
+          expect(relay.online, isFalse);
+          return;
+        }
         const body = 'signed mesh after restart';
         await chats[0]!.sendText(ids[1], body);
         await wait('delivery without Nostr', () async {
@@ -429,18 +565,6 @@ echo INVALID
           expect(got.id, sent.id);
           return true;
         });
-        Future<void> disconnect(String stage) async {
-          await pause.create();
-          await wait(
-            stage,
-            () async =>
-                !advertised(0) &&
-                !advertised(1) &&
-                !(await client(0).mailboxPeers()).any((p) => p.isActive) &&
-                !(await client(1).mailboxPeers()).any((p) => p.isActive),
-          );
-        }
-
         await disconnect('lost both links');
         const queued = 'while the mesh is offline';
         for (final i in [0, 1]) {
@@ -539,13 +663,7 @@ echo INVALID
           wait,
         );
         for (final i in [0, 1]) {
-          groups[i] = await stand.groups(
-            i,
-            ids[i],
-            client(i),
-            stores[i]!,
-            chats[i]!,
-          );
+          await openGroup(i);
         }
         final owner = groups[0]!, member = groups[1]!;
         final gid = await exerciseGroupChat(owner, member, ids[1], wait);

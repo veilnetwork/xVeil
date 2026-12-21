@@ -14,12 +14,13 @@ final _me = NodeId.fromHex('ab' * 32);
 final _peer = NodeId.fromHex('cd' * 32);
 
 class _Crypto extends Fake implements VeilMailboxCrypto {
+  NodeId sender = _peer;
   @override
   Future<OpenedMailboxMessage> open({
     required Uint8List blob,
     required int ourCertVersion,
   }) async => OpenedMailboxMessage(
-    verifiedSender: _peer,
+    verifiedSender: sender,
     appId: chatAppIdFor(_me),
     endpointId: veilChatEndpointId,
     data: blob,
@@ -88,6 +89,78 @@ void main() {
   Future<void> receive(InboundMessage m) async {
     delivered.add(WireEnvelope.decode(m.payload).kind);
   }
+
+  test(
+    'linked route delivers only fresh offers to the device verifier',
+    () async {
+      final master = NodeId.fromHex('ef' * 32);
+      final crypto = _Crypto();
+      final offers = <String>[];
+      final route = NostrChatRoute(
+        me: _me,
+        peer: _peer,
+        crypto: crypto,
+        allowed: () async => active,
+        accepted: () async => active,
+        allowEndpoints: () async => consent,
+        deviceRoute: (
+          identity: master,
+          offer: (body) {
+            offers.add(body);
+            return true;
+          },
+        ),
+        outgoing: Uint8List(32),
+        incoming: Uint8List(32)..first = 1,
+        relays: [relay],
+      );
+      addTearDown(route.close);
+      relay.release.complete();
+      await route.drain(receive);
+      expect(offers, isEmpty);
+      crypto.sender = master;
+      consent = false;
+      await route.drain(receive);
+      expect(offers, isEmpty);
+      consent = true;
+      await route.drain(receive);
+      await route.drain(receive);
+      expect(offers, hasLength(1));
+      expect(delivered, isEmpty);
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      for (final fields in [
+        <String, Object>{},
+        {
+          'd': _me.hex,
+          'y': {'owner': master.hex, 'to': _me.hex},
+        },
+        {
+          'd': _peer.hex,
+          'y': {'owner': master.hex, 'to': _peer.hex},
+        },
+        {
+          'd': _me.hex,
+          'y': {'owner': _peer.hex, 'to': _peer.hex},
+        },
+      ]) {
+        final wire = WireEnvelope.p2pEndpoints(
+          jsonEncode({
+            'v': 1,
+            'ts': ts,
+            'e': ['test'],
+            ...fields,
+          }),
+        ).withFrameId('p2p:ep:$ts').encode();
+        expect(await route.deposit(wire), 0);
+      }
+      expect(
+        await route.deposit(
+          const WireEnvelope.message('never', id: 'm').encode(),
+        ),
+        0,
+      );
+    },
+  );
 
   for (final mode in ['disabled', 'inactive', 'denied', 'cancelled']) {
     test('no call lookup request when $mode', () async {
