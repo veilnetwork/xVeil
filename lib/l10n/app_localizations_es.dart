@@ -4184,6 +4184,10 @@ class AppL10nEs extends AppL10n {
       'El contacto verá tu dirección de Yggdrasil. Continúa solo si confías en el origen de la invitación. Mientras la solicitud siga pendiente, xVeil podrá volver a usar esta dirección durante siete días.';
 
   @override
+  String get yggdrasilSystemRestart =>
+      'Vuelve a abrir el perfil para cerrar el puerto de xVeil en la dirección de Yggdrasil del sistema y finalizar las conexiones actuales.';
+
+  @override
   String get yggdrasilSystemOnly => 'Usar Yggdrasil del sistema';
 
   @override

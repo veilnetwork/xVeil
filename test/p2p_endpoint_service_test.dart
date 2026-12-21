@@ -516,6 +516,30 @@ void main() {
     }
   });
 
+  test('revocation during verification prevents a system mesh dial and reshare', () async {
+    final system = (await listener())!;
+    final h = _Harness(ygg: system, addresses: [], admitOnJoin: true);
+    addTearDown(h.svc.dispose);
+    final peer = _peer(1);
+    h.duringBinding = system.revoke;
+    h.messaging.onP2PEndpoints!(
+      peer,
+      jsonEncode({
+        'v': 1,
+        'ts': h.now.millisecondsSinceEpoch,
+        'e': [_inviteUri(1, host: '[201::2]')],
+        'd': peer.hex,
+        'y': {'fixture': 'valid'},
+      }),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(system.canAdvertise, isFalse);
+    expect(h.svc.knownEndpoints(peer), isEmpty);
+    expect(h.joined, isEmpty);
+    await h.svc.maybeShare(peer, force: true);
+    expect(h.messaging.sentEndpoints, isEmpty);
+  });
+
   test('a lost mesh link during signing keeps only the LAN offer', () async {
     var connected = true;
     final h = _Harness(

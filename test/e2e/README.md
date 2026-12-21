@@ -344,6 +344,13 @@ either direction. The fixture supplies the Flutter stream. Neither the
 address nor the port of a host service comes from an incoming packet.
 The system node in the mixed test has its own networking policy.
 
+New profiles start with Yggdrasil off and the embedded mode selected.
+If the helper or build-time uplink is missing, using a system node takes
+a separate choice. Legacy profiles with system Yggdrasil already enabled
+can keep that mode on builds without an uplink. Changing modes or disabling
+P2P stops new mesh advertisements and endpoint discovery. Reopen the profile
+to release a system listener and end existing native sessions.
+
 For profile lifecycle coverage use
 `python3 -B tool/yggdrasil_ng_stand.py --profiles` on macOS with
 `VEIL_FFI_DYLIB` and `XVEIL_HV_DYLIB` set to the matching libraries.
@@ -425,6 +432,11 @@ one Mac. Camera, microphone, UI and physical network changes are outside
 this test. Veil logged drops on full send queues during some runs. The
 short decoding checks do not measure sustained call quality.
 
+In a two-profile `--codecs` run on 2026-12-21, both session drop counters
+reached at least 16 (capacity 4096). The first warning occurred between
+ringing and admission of the return voice call. These are cumulative session
+counters. The log does not identify which frames were lost.
+
 On 2026-12-21 the arm64 Debug bundle passed the two-profile run and
 two consecutive three-process runs. The shared room test also passed
 on three isolated system nodes. One earlier run timed out at the test
@@ -447,6 +459,12 @@ linking. The stand uses local QUIC for the initial device group, removes
 the fixture contacts and checks that no direct session or cached mailbox
 certificate is needed to configure the pair. Both profiles save the same
 private `xvd1` code and restart again before exchanging addresses over WSS.
+The second profile uses the app's Nostr provider and P2P controller with
+the stand's group, messaging service and local preferences. The first
+uses an explicit test consent switch. The proxy counts WebSocket upgrades.
+A device-only poll must not open a connection while the neighbour is
+unreachable or consent is absent. After the cloud checks, denying P2P
+on the second profile must stop its worker and prevent another lookup.
 
 In Devices, open the other device’s menu and choose Device addresses via
 Nostr. Create a code on one device, transfer it privately by QR or paste,
@@ -968,6 +986,13 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 адрес или порт службы на компьютере. Сетевые правила системного узла
 в смешанном тесте настраиваются отдельно.
 
+В новом профиле Yggdrasil выключен, выбран встроенный режим. Если в сборке
+нет вспомогательного процесса или адреса соседа, системный узел выбирают
+отдельно. Старые профили с уже включённым системным узлом сохраняют этот
+режим в сборках без адреса соседа. После смены режима или запрета P2P
+прекращаются новые объявления и поиск адресов Yggdrasil. Чтобы закрыть
+системный порт и завершить действующие сессии, заново откройте профиль.
+
 Для проверки профилей на macOS задайте пути к совместимым библиотекам
 в `VEIL_FFI_DYLIB` и `XVEIL_HV_DYLIB`, затем запустите
 `python3 -B tool/yggdrasil_ng_stand.py --profiles`. Три экземпляра
@@ -1052,6 +1077,12 @@ Nostr. Затем Nostr отключается. Без реле Veil прове�
 прогонах Veil сообщал о потере кадров при заполнении очередей отправки.
 Короткие проверки декодирования не измеряют качество длительного звонка.
 
+В прогоне `--codecs` с двумя профилями 21.12.2026 оба счётчика потерь
+достигли как минимум 16 при ёмкости очереди 4096. Первое предупреждение
+появилось между сигналом входящего голосового вызова и установлением связи.
+Это накопительные счётчики сессий. По журналу нельзя определить тип
+потерянных кадров.
+
 21.12.2026 сборка Debug для macOS arm64 прошла проверку двух профилей
 и два последовательных прогона с тремя процессами. Та же проверка
 видеокомнаты прошла на трёх изолированных системных узлах. В одном
@@ -1076,6 +1107,12 @@ Nostr. Затем Nostr отключается. Без реле Veil прове�
 контакты и проверяет настройку без прямого соединения и без сохранённого
 сертификата почты. Оба профиля сохраняют один секретный код `xvd1`.
 Перед обменом адресами через WSS профили ещё раз перезапускаются.
+На втором профиле работают штатные провайдер Nostr и контроллер P2P
+с группой, службой сообщений и локальными настройками стенда. На первом
+согласие задаёт стенд. Прокси считает открытия WebSocket. Запрос адресов
+устройств без согласия или без связи с соседом не должен открывать
+соединение. После проверки облака запрет P2P на втором профиле должен
+остановить узел и исключить новый запрос к реле.
 
 В разделе «Устройства» откройте меню второго устройства и выберите
 «Адреса устройств через Nostr». Создайте код на одном устройстве,

@@ -65,9 +65,11 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
   /// one that refuses to change (report20 XV20-M2).
   Future<bool> set(P2PGlobalPolicy value) async {
     final storage = _storage;
-    final mesh = value == P2PGlobalPolicy.denied
-        ? ref.read(realStackProvider)?.embeddedYggdrasil
+    final stack = value == P2PGlobalPolicy.denied
+        ? ref.read(realStackProvider)
         : null;
+    stack?.yggdrasilListener?.revoke();
+    final mesh = stack?.embeddedYggdrasil;
     _userSet = true;
     state = value;
     try {
@@ -100,6 +102,14 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
     return ctrl.singleIdentityAnonymous;
   }
 
+  /// Membership replaces the contact check, never the profile veto.
+  /// A pending storage read must not expose the new profile's addresses.
+  bool get allowsOwnDeviceEndpoints =>
+      ref.mounted &&
+      (_loaded || _userSet) &&
+      state != P2PGlobalPolicy.denied &&
+      !localAnonymous;
+
   /// The MESSAGING gate: may a conversation with [peer] run the direct ladder?
   /// A per-contact `allow`/`deny` decides on its own; `followGlobal` follows
   /// the global policy, which is what it is called — see [p2pMessagingAllows]
@@ -108,16 +118,11 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
   /// but must never surface as an error.
   Future<bool> allowsMessagingPeer(NodeId peer) async {
     try {
-      // MY OWN DEVICE first, and not as a courtesy. The opt-in below is a
-      // question about CONTACTS — how much a conversation partner may learn
-      // about our network position — and a sibling is the same person: there
-      // is nothing to protect from it, and everything to gain, because
-      // without the ladder two leaf devices behind relays never form the
-      // direct session their content streams need (measured: every
-      // sibling→master stream open failing NO_SESSION while both sat on one
-      // machine).
+      final storage = _storage;
       final group = ref.read(groupServiceProvider);
-      if (group != null && await group.isMyDeviceOrMaster(peer)) return true;
+      if (group != null && await group.isMyDeviceOrMaster(peer)) {
+        return identical(_storage, storage) && allowsOwnDeviceEndpoints;
+      }
       final contact = await policyContactFor(
         peer,
         getContact: ref.read(storageProvider).getContact,
@@ -179,13 +184,11 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
 
   Future<bool> allowsPeer(NodeId peer) async {
     try {
-      // MY OWN DEVICE, same reasoning as [allowsMessagingPeer]. This gate
-      // fronts BOTH ends of the endpoint exchange (maybeShare and _onFrame)
-      // and rung 0 of ensureReady, so a sibling that passed the messaging
-      // opt-in still died right here: the warm ran, shared nothing, dropped
-      // the sibling's own share on the floor, and the session never formed.
+      final storage = _storage;
       final group = ref.read(groupServiceProvider);
-      if (group != null && await group.isMyDeviceOrMaster(peer)) return true;
+      if (group != null && await group.isMyDeviceOrMaster(peer)) {
+        return identical(_storage, storage) && allowsOwnDeviceEndpoints;
+      }
       final contact = await policyContactFor(
         peer,
         getContact: ref.read(storageProvider).getContact,

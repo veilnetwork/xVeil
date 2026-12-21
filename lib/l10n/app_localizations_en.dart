@@ -4149,6 +4149,10 @@ class AppL10nEn extends AppL10n {
       'The recipient will see your Yggdrasil address. Only continue with an invitation you trust. For a pending greeting, xVeil can retry this address for up to seven days.';
 
   @override
+  String get yggdrasilSystemRestart =>
+      'Reopen this profile to close the xVeil port on the system Yggdrasil address and end existing connections.';
+
+  @override
   String get yggdrasilSystemOnly => 'Use system Yggdrasil';
 
   @override

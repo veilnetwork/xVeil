@@ -101,7 +101,10 @@ final class EmbeddedYggdrasil {
     Storage profile, {
     required bool workerPresent,
   }) async {
-    if (await profile.getSetting(yggdrasilSetting) != '1') return null;
+    if (await profile.getSetting(yggdrasilSetting) != '1' ||
+        !await _p2pEnabled(profile)) {
+      return null;
+    }
     final system = await profile.getSetting(yggdrasilSystemOnlySetting);
     if (system == '1') return '1';
     if (system != null) return null;
@@ -125,11 +128,14 @@ final class EmbeddedYggdrasil {
     if (system != null && system != '1' && system != '0') {
       throw StateError('Invalid Yggdrasil mode');
     }
-    final choice =
-        configured ||
-        system != null ||
-        await profile.getSetting(_seedKey) != null;
-    return (embedded: choice && system != '1', choice: choice);
+    // Only a profile that already used the legacy listener may keep it
+    // without an explicit mode. A missing helper is never a first-run opt-in.
+    final legacy =
+        system == null &&
+        !configured &&
+        await profile.getSetting(yggdrasilSetting) == '1' &&
+        await profile.getSetting(_seedKey) == null;
+    return (embedded: !legacy && system != '1', choice: !legacy);
   }
 
   static const _seedKey = 'node.yggdrasil.seed.v1';
@@ -138,6 +144,10 @@ final class EmbeddedYggdrasil {
     if (await profile.getSetting(yggdrasilSetting) != '1') return false;
     final system = await profile.getSetting(yggdrasilSystemOnlySetting);
     if (system != null && system != '0') return false;
+    return _p2pEnabled(profile);
+  }
+
+  static Future<bool> _p2pEnabled(Storage profile) async {
     final policy = await profile.getSetting(kP2PGlobalPolicySettingKey);
     return policy == null ||
         P2PGlobalPolicy.values.any(

@@ -3,6 +3,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xveil/state/providers.dart';
+import 'package:xveil/state/group_service_providers.dart'
+    show groupServiceProvider;
+import 'package:xveil/state/p2p_policy_controller.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/embedded_node.dart' show EmbeddedNode;
 import 'package:xveil/state/group_crypto.dart'
@@ -332,6 +338,11 @@ echo INVALID
             events,
             stacks[i]!.ratchetState as FfiRatchetStateHandle,
             endpointPolicy: (p) async => allowed[i] && p == peer,
+            deviceDiscovery: () => canDiscoverDevices(
+              store,
+              stacks[i]!.yggdrasilListener,
+              embedded: true,
+            ),
           );
           addTearDown(mail.close);
           return mail;
@@ -458,22 +469,44 @@ echo INVALID
         final pause = File(Platform.environment['XV_YGG_DISCONNECT']!);
         await pause.create();
         final services = <P2PEndpointService>[];
+        ProviderContainer? secondary;
         for (final i in [0, 1]) {
           final stack = await boot(i, fresh: false);
-          final mail = await start(i);
-          expect(await mail.ready, isTrue);
+          var mail = await start(i);
           final invite = BootstrapInvite.parse(await client(i).createInvite());
           expect(invite.nodeId, ids[i]);
           final other = ids[1 - i];
           final group = devices ? await restoreGroup(i, stack, other) : null;
+          // Keep the first device's deterministic consent gate, but boot
+          // the second with the app's live Nostr and P2P policy providers.
+          P2PPolicyController? policy;
+          if (linked && i == 1) {
+            SharedPreferences.setMockInitialValues({});
+            mail.close();
+            final container = secondary = ProviderContainer(
+              overrides: [
+                storageProvider.overrideWithValue(stores[i]!),
+                realStackProvider.overrideWith((_) => stack),
+                messagingServiceProvider.overrideWithValue(chats[i]!),
+                groupServiceProvider.overrideWithValue(group),
+              ],
+            );
+            addTearDown(container.dispose);
+            policy = container.read(p2pPolicyProvider.notifier);
+            mail = container.read(nostrChatsProvider)!;
+          }
+          expect(await mail.ready, isTrue);
           if (linked) {
             expect(mail.hasCheckpoint(other), isFalse);
             expect(mail.isDeviceRoute(other), isTrue);
           }
           final endpoints = P2PEndpointService(
             chats[i]!,
-            localAllowsP2P: (p) async => allowed[i] && p == other,
-            messagingAllowsP2P: (p) async => allowed[i] && p == other,
+            localAllowsP2P:
+                policy?.allowsPeer ?? (p) async => allowed[i] && p == other,
+            messagingAllowsP2P:
+                policy?.allowsMessagingPeer ??
+                (p) async => allowed[i] && p == other,
             yggdrasilListener: stack.yggdrasilListener,
             embeddedYggdrasil: stack.embeddedYggdrasil,
             yggdrasilBinding: () async => YggdrasilBinding(
@@ -505,7 +538,18 @@ echo INVALID
         bool advertised(int index) =>
             stacks[index]!.yggdrasilListener!.canAdvertise;
         expect(advertised(0) || advertised(1), isFalse);
+        final before = relay.upgrades;
         await services[1].announceLocalEndpoints();
+        if (devices) {
+          await chats[1]!.nostrRouteFor!(ids[0])!.drain(
+            (_) async => fail('unexpected chat'),
+          );
+          expect(
+            relay.upgrades,
+            before,
+            reason: 'offline device must not query Nostr',
+          );
+        }
         expect(relay.accepted, isEmpty);
         await pause.delete();
         await wait(
@@ -520,7 +564,15 @@ echo INVALID
           'automatic encrypted announcement after offline boot',
           () async => relay.accepted.isNotEmpty,
         );
+        final connected = relay.upgrades;
         await poll(0);
+        if (devices) {
+          expect(
+            relay.upgrades,
+            connected,
+            reason: 'denied device must not query Nostr',
+          );
+        }
         expect(services[0].knownEndpoints(ids[1]), isEmpty);
         expect(await direct(), isFalse);
         allowed[0] = true;
@@ -598,6 +650,18 @@ echo INVALID
           await expectLater(client(0).joinP2PEndpoint(saved), throwsStateError);
           expect(await direct(), isFalse);
           expect(relay.online, isFalse);
+          if (secondary != null) {
+            final policy = secondary.read(p2pPolicyProvider.notifier);
+            expect(await policy.set(P2PGlobalPolicy.denied), isTrue);
+            expect(stacks[1]!.embeddedYggdrasil!.running, isFalse);
+            expect(policy.allowsOwnDeviceEndpoints, isFalse);
+            final stopped = relay.upgrades;
+            await poll(1);
+            expect(relay.upgrades, stopped);
+            stdout.writeln(
+              'Embedded stand passed profile denial without relay lookup',
+            );
+          }
           return;
         }
         const body = 'signed mesh after restart';

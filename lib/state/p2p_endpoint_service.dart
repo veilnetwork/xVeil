@@ -752,8 +752,12 @@ class P2PEndpointService {
     bool Function() current,
   ) async {
     final cache = yggdrasilContacts;
-    bool active() => !_disposed && current() && _lanListenEnabled();
-    if (cache == null || yggdrasilListener == null || !active()) return false;
+    bool active() =>
+        !_disposed &&
+        current() &&
+        _lanListenEnabled() &&
+        yggdrasilListener?.canAdvertise == true;
+    if (cache == null || !active()) return false;
     Future<BootstrapInvite?> permitted() async {
       if (!active() ||
           !await _localAllowsP2P(peer) ||
@@ -939,7 +943,7 @@ class P2PEndpointService {
     // Rung 2 — host/LAN dial: redeem the peer's shared endpoints (also
     // REGISTERS the peer with the daemon, a precondition for the punch) and
     // give the cheap same-network route a short window to admit.
-    if (yggdrasilListener != null &&
+    if (yggdrasilListener?.canAdvertise == true &&
         yggdrasilContacts != null &&
         _lanListenEnabled() &&
         !_peerEndpoints.containsKey(peer.hex)) {
@@ -976,6 +980,7 @@ class P2PEndpointService {
           if (_disposed) return false;
           if (current != null &&
               current.toUri() == request?.toUri() &&
+              yggdrasilListener?.canAdvertise == true &&
               !_peerEndpoints.containsKey(peer.hex) &&
               _lanListenEnabled()) {
             unawaited(_joinEndpoint(current.toUri()).catchError((Object _) {}));
@@ -1291,14 +1296,14 @@ class P2PEndpointService {
                 peer == me ||
                 declaredDevice != peer.hex ||
                 _retiredDevices.contains(peer.hex) ||
-                yggdrasilListener == null ||
+                yggdrasilListener?.canAdvertise != true ||
                 proof == null ||
                 !uris.any(YggdrasilBinding.isAddress))) {
           return;
         }
         bool Function(YggdrasilBinding)? delegated;
         Future<void> Function(NodeId)? provision;
-        if (yggdrasilListener == null || proof == null) {
+        if (yggdrasilListener?.canAdvertise != true || proof == null) {
           // Older releases may include an unsigned Yggdrasil address
           // alongside usable LAN candidates. Never retain that address.
           uris = uris.where((u) => !YggdrasilBinding.isAddress(u)).toList();
@@ -1310,7 +1315,11 @@ class P2PEndpointService {
           final binding = await yggdrasilBinding?.call().timeout(
             _endpointReadDeadline,
           );
-          if (_disposed || binding == null) return;
+          if (_disposed ||
+              binding == null ||
+              yggdrasilListener?.canAdvertise != true) {
+            return;
+          }
           final author = ownSender
               ? binding.signer.selfId
               : _messaging.identityOfDevice(peer) ?? peer;
@@ -1352,6 +1361,7 @@ class P2PEndpointService {
                   return allowed &&
                       !_disposed &&
                       _lanListenEnabled() &&
+                      mesh.listener.canAdvertise &&
                       !_retiredDevices.contains(deviceKey) &&
                       _peerEndpointTs[device.hex] == ts &&
                       valid(binding);
@@ -1365,7 +1375,8 @@ class P2PEndpointService {
           if (!await _localAllowsP2P(
                 peer,
               ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
-              _disposed) {
+              _disposed ||
+              yggdrasilListener?.canAdvertise != true) {
             return;
           }
         }
@@ -1727,16 +1738,18 @@ class P2PEndpointService {
       if (await admitted(peer)) return;
       if (!current()) break;
       NodeId target = peer;
+      final bool mesh;
       try {
         final invite = BootstrapInvite.parse(uri);
         final transport = invite.transport ?? '';
-        if (isYggdrasilTransport(transport) &&
-            (yggdrasilListener == null ||
+        mesh = isYggdrasilTransport(transport);
+        if (mesh &&
+            (yggdrasilListener?.canAdvertise != true ||
                 !_lanListenEnabled() ||
                 !transport.startsWith('tcp://'))) {
           continue;
         }
-        if (isYggdrasilTransport(transport) &&
+        if (mesh &&
             alsoAccepts != null &&
             !_messaging.deviceProofAllowed(alsoAccepts, peer)) {
           final recheck = _delegatedOffers[peer.hex];
@@ -1761,6 +1774,7 @@ class P2PEndpointService {
       if (!_invitePresents(uri, target, alsoAccepts: alsoAccepts)) continue;
       if (target != peer && await admitted(target)) return;
       if (!current()) break;
+      if (mesh && yggdrasilListener?.canAdvertise != true) continue;
       try {
         await _joinEndpoint(uri);
       } catch (e) {

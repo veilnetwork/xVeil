@@ -4185,6 +4185,10 @@ class AppL10nRu extends AppL10n {
       'Собеседник увидит ваш адрес Yggdrasil. Продолжайте, только если доверяете источнику приглашения. Пока запрос не принят, xVeil может повторять подключение по этому адресу до семи дней.';
 
   @override
+  String get yggdrasilSystemRestart =>
+      'Чтобы закрыть порт xVeil на системном адресе Yggdrasil и завершить текущие соединения, перезапустите профиль.';
+
+  @override
   String get yggdrasilSystemOnly => 'Использовать системный Yggdrasil';
 
   @override

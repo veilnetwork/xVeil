@@ -35,6 +35,33 @@ void main() {
   }
 
   test(
+    'own device endpoints respect pending, anonymous and denied policy',
+    () async {
+      final gate = _GatedStorage(await opened('devices'));
+      final policy = _RoomPolicy();
+      final container = ProviderContainer(
+        overrides: [
+          storageProvider.overrideWithValue(gate),
+          p2pPolicyProvider.overrideWith(() => policy),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(p2pPolicyProvider);
+      expect(policy.allowsOwnDeviceEndpoints, isFalse);
+      gate.release();
+      await Future<void>.delayed(Duration.zero);
+      expect(policy.allowsOwnDeviceEndpoints, isTrue);
+      policy.anonymous = true;
+      expect(policy.allowsOwnDeviceEndpoints, isFalse);
+      policy.anonymous = false;
+      await policy.set(P2PGlobalPolicy.denied);
+      expect(policy.allowsOwnDeviceEndpoints, isFalse);
+      await policy.set(P2PGlobalPolicy.selected);
+      expect(policy.allowsOwnDeviceEndpoints, isTrue);
+    },
+  );
+
+  test(
     'room media needs a loaded policy and an accepted, permitted contact',
     () async {
       final store = await opened('room');

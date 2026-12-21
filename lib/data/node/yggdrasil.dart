@@ -32,7 +32,7 @@ bool isCanonicalYggdrasilEndpoint(String transport) {
 }
 
 class YggdrasilListener {
-  const YggdrasilListener._(this.transport, [this._local, this._connected]);
+  YggdrasilListener._(this.transport, [this._local, this._connected]);
 
   factory YggdrasilListener.embedded(
     String host,
@@ -53,7 +53,12 @@ class YggdrasilListener {
 
   final String? _local;
   final bool Function()? _connected;
-  bool get canAdvertise => _connected?.call() ?? true;
+  // The host listener is configured at native node boot. Stop sharing and
+  // initiating connections immediately, even while the old bind still exists.
+  // Only reopening the profile can establish a new listener after revocation.
+  bool _revoked = false;
+  void revoke() => _revoked = true;
+  bool get canAdvertise => !_revoked && (_connected?.call() ?? true);
   final String transport;
 
   /// The proof belongs to the live node key. A distinct device key

@@ -19,6 +19,7 @@ class AndroidNostrStand {
   final int _port;
   bool online = false;
   int refused = 0;
+  int upgrades = 0;
   String? withheldLabel;
   int withheldReads = 0;
   final accepted = <String, Set<String>>{};
@@ -110,6 +111,7 @@ class AndroidNostrStand {
       await request.response.close();
       return;
     }
+    upgrades++;
     final socket = await WebSocketTransformer.upgrade(request);
     WebSocket? relay;
     try {

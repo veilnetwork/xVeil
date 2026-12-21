@@ -7214,6 +7214,12 @@ abstract class AppL10n {
   /// **'The recipient will see your Yggdrasil address. Only continue with an invitation you trust. For a pending greeting, xVeil can retry this address for up to seven days.'**
   String get inviteYggConnectHint;
 
+  /// No description provided for @yggdrasilSystemRestart.
+  ///
+  /// In en, this message translates to:
+  /// **'Reopen this profile to close the xVeil port on the system Yggdrasil address and end existing connections.'**
+  String get yggdrasilSystemRestart;
+
   /// No description provided for @yggdrasilSystemOnly.
   ///
   /// In en, this message translates to:

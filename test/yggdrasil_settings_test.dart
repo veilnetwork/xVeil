@@ -5,9 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/embedded_yggdrasil.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
+import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/features/settings/yggdrasil_settings.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/providers.dart';
+import 'package:xveil/state/nostr_chat.dart';
+import 'package:xveil/domain/p2p_policy.dart';
 
 import 'support/fake_setting_storage.dart';
 
@@ -40,6 +43,53 @@ void main() {
     skip: Platform.isWindows,
   );
 
+  test(
+    'system listener respects profile veto even on explicit opt-in',
+    () async {
+      final store = FakeSettingStorage();
+      store.settings[yggdrasilSetting] = '1';
+      store.settings[yggdrasilSystemOnlySetting] = '1';
+      Future<String?> permission() =>
+          EmbeddedYggdrasil.systemPermission(store, workerPresent: true);
+      for (final raw in ['denied', 'unknown', '']) {
+        store.settings[kP2PGlobalPolicySettingKey] = raw;
+        expect(await permission(), isNull);
+      }
+      store.settings[kP2PGlobalPolicySettingKey] = 'contacts';
+      expect(await permission(), '1');
+    },
+  );
+
+  test(
+    'device discovery requires the current connected listener and mode',
+    () async {
+      final store = FakeSettingStorage();
+      var connected = true;
+      final listener = YggdrasilListener.embedded(
+        '201::1',
+        12345,
+        () => connected,
+      );
+      Future<bool> permitted() =>
+          canDiscoverDevices(store, listener, embedded: true);
+      expect(await permitted(), isFalse);
+      store.settings[yggdrasilSetting] = '1';
+      store.settings[yggdrasilSystemOnlySetting] = '0';
+      expect(await permitted(), isTrue);
+      expect(await canDiscoverDevices(store, null, embedded: true), isFalse);
+      connected = false;
+      expect(await permitted(), isFalse);
+      connected = true;
+      for (final mode in ['1', 'invalid']) {
+        store.settings[yggdrasilSystemOnlySetting] = mode;
+        expect(await permitted(), isFalse);
+      }
+      store.settings[yggdrasilSystemOnlySetting] = '0';
+      store.settings[yggdrasilSetting] = '0';
+      expect(await permitted(), isFalse);
+    },
+  );
+
   test('old system profiles and embedded preferences stay distinct', () async {
     final store = FakeSettingStorage();
     store.settings[yggdrasilSetting] = '1';
@@ -57,50 +107,112 @@ void main() {
     expect(await permission(), isNull);
   });
 
-  testWidgets('missing worker requires explicit choice before system use', (
-    tester,
-  ) async {
-    final store = FakeSettingStorage();
-    store.settings['node.yggdrasil.seed.v1'] = 'existing';
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [storageProvider.overrideWithValue(store)],
-        child: const MaterialApp(
-          locale: Locale('ru'),
-          supportedLocales: AppL10n.supportedLocales,
-          localizationsDelegates: AppL10n.localizationsDelegates,
-          home: Scaffold(body: YggdrasilSettings()),
+  for (final changeMode in [false, true]) {
+    testWidgets('revoke active system discovery on mode change: $changeMode', (
+      tester,
+    ) async {
+      final store = FakeSettingStorage();
+      store.settings[yggdrasilSetting] = '1';
+      store.settings[yggdrasilSystemOnlySetting] = '1';
+      final listener = (await YggdrasilListener.discover(
+        anonymous: false,
+        lanListen: true,
+        setting: () async => '1',
+        port: 9000,
+        addresses: () async => ['201::5'],
+        available: (_, _) async => true,
+      ))!;
+      final stack = _SystemStack(listener);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            storageProvider.overrideWithValue(store),
+            realStackProvider.overrideWith((_) => stack),
+          ],
+          child: const MaterialApp(
+            locale: Locale('ru'),
+            supportedLocales: AppL10n.supportedLocales,
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            home: Scaffold(body: YggdrasilSettings()),
+          ),
         ),
-      ),
+      );
+      await tester.pumpAndSettle();
+      expect(listener.canAdvertise, isTrue);
+      await tester.tap(
+        find.text(
+          changeMode ? 'Использовать системный Yggdrasil' : 'Yggdrasil',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(listener.canAdvertise, isFalse);
+      expect(find.textContaining('закрыть порт xVeil'), findsOneWidget);
+      expect(
+        await canDiscoverDevices(store, listener, embedded: false),
+        isFalse,
+      );
+    });
+  }
+
+  for (final seed in [null, 'existing']) {
+    testWidgets(
+      'missing worker requires explicit system choice (seed: $seed)',
+      (tester) async {
+        final store = FakeSettingStorage();
+        if (seed != null) store.settings['node.yggdrasil.seed.v1'] = seed;
+        expect((await EmbeddedYggdrasil.readMode(store)).embedded, isTrue);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [storageProvider.overrideWithValue(store)],
+            child: const MaterialApp(
+              locale: Locale('ru'),
+              supportedLocales: AppL10n.supportedLocales,
+              localizationsDelegates: AppL10n.localizationsDelegates,
+              home: Scaffold(body: YggdrasilSettings()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final system = find.text('Использовать системный Yggdrasil');
+        expect(system, findsOneWidget);
+        expect(
+          find.textContaining('встроенный узел недоступен'),
+          findsOneWidget,
+        );
+        final power = find.text('Yggdrasil');
+        await tester.tap(power);
+        await tester.pumpAndSettle();
+        expect(store.settings[yggdrasilSetting], isNull);
+        await tester.tap(system);
+        await tester.pumpAndSettle();
+        expect(store.settings[yggdrasilSystemOnlySetting], '1');
+        expect(store.settings[yggdrasilSetting], isNull);
+        await tester.tap(power);
+        await tester.pumpAndSettle();
+        expect(
+          await EmbeddedYggdrasil.systemPermission(store, workerPresent: false),
+          '1',
+        );
+        await tester.tap(system);
+        await tester.pumpAndSettle();
+        expect(store.settings[yggdrasilSystemOnlySetting], '0');
+        expect(
+          await EmbeddedYggdrasil.systemPermission(store, workerPresent: false),
+          isNull,
+        );
+        await tester.tap(power);
+        await tester.pumpAndSettle();
+        expect(store.settings[yggdrasilSetting], '0');
+        expect(store.settings['node.yggdrasil.seed.v1'], seed);
+      },
     );
-    await tester.pumpAndSettle();
-    final system = find.text('Использовать системный Yggdrasil');
-    expect(system, findsOneWidget);
-    expect(find.textContaining('встроенный узел недоступен'), findsOneWidget);
-    final power = find.text('Yggdrasil');
-    await tester.tap(power);
-    await tester.pumpAndSettle();
-    expect(store.settings[yggdrasilSetting], isNull);
-    await tester.tap(system);
-    await tester.pumpAndSettle();
-    expect(store.settings[yggdrasilSystemOnlySetting], '1');
-    expect(store.settings[yggdrasilSetting], isNull);
-    await tester.tap(power);
-    await tester.pumpAndSettle();
-    expect(
-      await EmbeddedYggdrasil.systemPermission(store, workerPresent: false),
-      '1',
-    );
-    await tester.tap(system);
-    await tester.pumpAndSettle();
-    expect(store.settings[yggdrasilSystemOnlySetting], '0');
-    expect(
-      await EmbeddedYggdrasil.systemPermission(store, workerPresent: false),
-      isNull,
-    );
-    await tester.tap(power);
-    await tester.pumpAndSettle();
-    expect(store.settings[yggdrasilSetting], '0');
-    expect(store.settings['node.yggdrasil.seed.v1'], 'existing');
-  });
+  }
+}
+
+class _SystemStack extends Fake implements RealVeilStack {
+  _SystemStack(this.yggdrasilListener);
+  @override
+  final YggdrasilListener yggdrasilListener;
+  @override
+  EmbeddedYggdrasil? get embeddedYggdrasil => null;
 }

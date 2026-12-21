@@ -1770,6 +1770,7 @@
   "inviteYggShareHint": "Anyone with this QR code or link can see your address and try to connect directly.",
   "inviteYggConnect": "Connect via Yggdrasil?",
   "inviteYggConnectHint": "The recipient will see your Yggdrasil address. Only continue with an invitation you trust. For a pending greeting, xVeil can retry this address for up to seven days.",
+  "yggdrasilSystemRestart": "Reopen this profile to close the xVeil port on the system Yggdrasil address and end existing connections.",
   "yggdrasilSystemOnly": "Use system Yggdrasil",
   "yggdrasilEmbeddedHint": "The built-in node starts with this profile when P2P is allowed. Its routing neighbour sees your IP address. Permitted contacts see this profile’s Yggdrasil address. Restart xVeil after changing modes.",
   "yggdrasilConnected": "Connected to a Yggdrasil neighbour.",

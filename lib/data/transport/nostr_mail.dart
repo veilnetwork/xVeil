@@ -933,7 +933,22 @@ class NostrChatRoute {
       final batches = await Future.wait(
         _relays.map((relay) async {
           try {
-            return await relay.fetch(_incoming, allowed: _active);
+            // A device route has no chat history. Even subscribing exposes
+            // the IP and label, so recheck consent before and after TLS.
+            final paired = deviceRoute != null;
+            return await relay.fetch(
+              _incoming,
+              latestOffers: paired,
+              allowed: !paired
+                  ? _active
+                  : () async {
+                      final consent = allowEndpoints;
+                      return consent != null &&
+                          await _active() &&
+                          await consent().timeout(const Duration(seconds: 2)) &&
+                          !_closed;
+                    },
+            );
           } catch (_) {
             return <String, Uint8List>{};
           }

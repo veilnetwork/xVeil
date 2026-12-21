@@ -118,9 +118,12 @@ void main() {
       relay.release.complete();
       await route.drain(receive);
       expect(offers, isEmpty);
+      expect(relay.requests, 1);
+      expect(relay.latest, isTrue);
       crypto.sender = master;
       consent = false;
       await route.drain(receive);
+      expect(relay.requests, 1, reason: 'denial precedes the subscription');
       expect(offers, isEmpty);
       consent = true;
       await route.drain(receive);
@@ -161,6 +164,16 @@ void main() {
       );
     },
   );
+
+  test('denying endpoints leaves ordinary chat subscriptions intact', () async {
+    final route = create();
+    consent = false;
+    relay.release.complete();
+    await route.drain(receive);
+    expect(relay.requests, 1);
+    expect(relay.latest, isFalse);
+    expect(delivered, [WireKind.message]);
+  });
 
   for (final mode in ['disabled', 'inactive', 'denied', 'cancelled']) {
     test('no call lookup request when $mode', () async {

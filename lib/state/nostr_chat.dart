@@ -9,6 +9,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/ids.dart';
 import '../domain/chat.dart' show ContactStatus;
 import '../data/node/ratchet_ffi.dart';
+import '../data/node/embedded_yggdrasil.dart';
+import '../data/node/yggdrasil.dart';
 import '../data/storage/storage.dart';
 import '../data/transport/nostr_mail.dart';
 import '../data/transport/nostr_device_code.dart';
@@ -118,8 +120,10 @@ class NostrChats {
     this._events,
     this._handle, {
     this.endpointPolicy,
+    this.deviceDiscovery,
   });
   final Future<bool> Function(NodeId)? endpointPolicy;
+  final Future<bool> Function()? deviceDiscovery;
   final FfiRatchetStateHandle? _handle;
   final _clock = Stopwatch()..start();
   final _refreshAfter = <String, NostrProbeSchedule>{};
@@ -220,7 +224,12 @@ class NostrChats {
             )
           : null,
       allowEndpoints: config.endpoints && endpointPolicy != null
-          ? () async => !_closed && await endpointPolicy!(peer) && !_closed
+          ? () async =>
+                !_closed &&
+                await endpointPolicy!(peer) &&
+                !_closed &&
+                (!paired || await deviceDiscovery?.call() == true) &&
+                !_closed
           : null,
       me: local,
       peer: peer,
@@ -490,6 +499,24 @@ class NostrChats {
   }
 }
 
+/// Device mail carries only signed Yggdrasil offers. Stop contacting its
+/// relays immediately when the user changes mode or disables the listener,
+/// even if the native stack will not be rebuilt until the next unlock.
+Future<bool> canDiscoverDevices(
+  Storage store,
+  YggdrasilListener? listener, {
+  required bool embedded,
+}) async {
+  if (listener == null || !listener.canAdvertise) return false;
+  try {
+    return await store.getSetting(yggdrasilSetting) == '1' &&
+        (await EmbeddedYggdrasil.readMode(store)).embedded == embedded &&
+        listener.canAdvertise;
+  } catch (_) {
+    return false;
+  }
+}
+
 final nostrChatsProvider = Provider<NostrChats?>((ref) {
   if (kIsWeb) return null;
   final stack = ref.watch(realStackProvider);
@@ -500,15 +527,21 @@ final nostrChatsProvider = Provider<NostrChats?>((ref) {
   final events = NostrMailEvents.load();
   if (events == null) return null;
   final handle = stack.ratchetState;
+  final store = ref.watch(storageProvider);
   final chats = NostrChats(
     stack.myInvite.nodeId,
-    ref.watch(storageProvider),
+    store,
     transport,
     service,
     events,
     handle is FfiRatchetStateHandle ? handle : null,
     endpointPolicy: (peer) =>
         ref.read(p2pPolicyProvider.notifier).allowsMessagingPeer(peer),
+    deviceDiscovery: () => canDiscoverDevices(
+      store,
+      stack.yggdrasilListener,
+      embedded: stack.embeddedYggdrasil != null,
+    ),
   );
   ref.onDispose(chats.close);
   unawaited(chats.ready);

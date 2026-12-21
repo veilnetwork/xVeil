@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../data/node/embedded_yggdrasil.dart';
 import '../../data/node/yggdrasil.dart';
 import '../../l10n/app_localizations.dart';
+import '../../state/p2p_policy_controller.dart';
 import '../../state/providers.dart' show realStackProvider, storageProvider;
 
 final _mode =
@@ -31,7 +32,10 @@ class _YggdrasilSettingsState extends ConsumerState<YggdrasilSettings> {
 
   Future<void> _save(String key, bool value) async {
     final storage = ref.read(storageProvider);
-    final mesh = ref.read(realStackProvider)?.embeddedYggdrasil;
+    final stack = ref.read(realStackProvider);
+    final mesh = stack?.embeddedYggdrasil;
+    final stop = key == yggdrasilSystemOnlySetting || !value;
+    if (stop) stack?.yggdrasilListener?.revoke();
     setState(() => saving = true);
     try {
       if (key == yggdrasilSetting &&
@@ -43,8 +47,7 @@ class _YggdrasilSettingsState extends ConsumerState<YggdrasilSettings> {
       }
       await Future.wait([
         storage.putSetting(key, value ? '1' : '0'),
-        if (mesh != null && (key == yggdrasilSystemOnlySetting || !value))
-          mesh.close(),
+        if (mesh != null && stop) mesh.close(),
       ]);
     } catch (_) {
       if (mounted && identical(storage, ref.read(storageProvider))) {
@@ -65,11 +68,14 @@ class _YggdrasilSettingsState extends ConsumerState<YggdrasilSettings> {
     final l = AppL10n.of(context);
     final state = ref.watch(_mode);
     final mode = state.asData?.value;
-    final embedded = mode?.embedded ?? EmbeddedYggdrasil.configured;
+    final embedded = mode?.embedded ?? true;
     final missing = embedded && EmbeddedYggdrasil.bundledWorker() == null;
-    final mesh = ref.watch(
-      realStackProvider.select((s) => s?.embeddedYggdrasil),
-    );
+    final stack = ref.watch(realStackProvider);
+    final mesh = stack?.embeddedYggdrasil;
+    // The global policy can also revoke the live listener.
+    if (mesh == null && stack?.yggdrasilListener != null) {
+      ref.watch(p2pPolicyProvider);
+    }
     final hint = switch ((embedded, missing)) {
       (true, true) => l.yggdrasilEmbeddedMissing,
       (true, false) => l.yggdrasilEmbeddedHint,
@@ -99,6 +105,11 @@ class _YggdrasilSettingsState extends ConsumerState<YggdrasilSettings> {
               ? null
               : (value) => _save(yggdrasilSetting, value),
         ),
+        if (mesh == null && stack?.yggdrasilListener?.canAdvertise == false)
+          ListTile(
+            leading: const Icon(Icons.info_outline),
+            title: Text(l.yggdrasilSystemRestart),
+          ),
         if (mode != null && mode.choice)
           SwitchListTile(
             title: Text(l.yggdrasilSystemOnly),
