@@ -210,6 +210,7 @@ class IsolatedChatStand {
     bool regularRelay = false,
     int? mailboxPeriodSeconds,
     String? identityFixture,
+    Future<Uint8List> Function(String dir, String toml)? provisionIdentity,
   }) async {
     final dir = await Directory.systemTemp.createTemp('xv-ygg-');
     addTearDown(() => dir.delete(recursive: true));
@@ -239,12 +240,15 @@ class IsolatedChatStand {
       },
     );
     // Exercise the real config and sockets without requiring a system VPN.
+    final toml = await File(
+      identityFixture ??
+          'test/native/fixtures/ratchet_state_identity_$index.toml',
+    ).readAsString();
+    final address = await provisionIdentity?.call(dir.path, toml);
     var config =
         EmbeddedNode.composeConfig(
-          identityToml: await File(
-            identityFixture ??
-                'test/native/fixtures/ratchet_state_identity_$index.toml',
-          ).readAsString(),
+          identityToml: toml,
+          identityDir: address == null ? null : dir.path,
           listenTransport: 'quic://127.0.0.1:0',
           ipcSocket: '${dir.path}/app.sock',
           adminSocket: '${dir.path}/admin.sock',
@@ -300,9 +304,8 @@ class IsolatedChatStand {
         final client = await VeilFlutterTransport.connect(
           '${dir.path}/app.sock',
         );
-        // These classic fixtures have no separate identity document. Mirror
-        // VeilStack's explicit choice before room media resolves its local ID.
-        client.identityAddress = null;
+        // Mirror VeilStack before room media resolves its local ID.
+        client.identityAddress = address;
         transport = client;
         handle = FfiRatchetStateHandle.connect(
           '${dir.path}/app.sock',

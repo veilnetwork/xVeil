@@ -517,8 +517,26 @@ with the same native library. The test provisions two temporary hybrid
 identities, signs an offer with a delegated device and verifies it against
 the sender's identity document. It checks targeting an identity or device,
 expiry, altered ports, wrong recipients and missing or damaged documents.
-The Docker scenarios separately exercise the signed exchange using classic
-device identities. They do not run two full hybrid stacks.
+Run `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'hybrid profiles'`
+to check two native nodes with separate hybrid documents through two
+Docker ygg0 interfaces. Each identity differs from its transport device.
+The stand supplies accepted contacts, a document lookup, P2P permissions
+and the first dial. It withholds the sender's document for the first
+announcement. Check that the receiver reads the lookup and stores no
+address. Restore the document and exchange signed offers both ways.
+Cut the link, wait for both sessions to close and require the endpoint
+service to dial the advertised device when asked for the contact.
+
+Check two messages and receipts in the identity chats, a 2 MiB + 17 byte
+attachment, video and voice calls, group posts, a two-member voice room,
+community admission, a channel exchange and joining by public link.
+Device chats must stay empty. In the room, send synthetic audio every
+20 ms and require at least three packets per current receiver both before
+and after revoking and restoring direct access. Change packet sizes after
+the interruption to distinguish late traffic. A repair JOIN can replace
+a channel during the first packet. This checks resumption, not lossless
+audio. The test does not cover document discovery, device capture or
+playback, system VPN setup or public community search.
 
 #### Direct files after Nostr negotiation
 
@@ -754,8 +772,26 @@ QR-кода между физическими устройствами.
 Устройство отправителя подписывает объявление, а получатель проверяет
 полномочия по документу личности. Проверяются адресация личности и устройства,
 срок действия, подмена порта и получателя, отсутствие и повреждение документа.
-В Docker обмен подписанными адресами проверяется отдельно с классическими
-ключами устройств. Два полноценных гибридных узла там пока не запускались.
+Команда `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'hybrid profiles'`
+запускает два нативных узла с отдельными гибридными документами через два
+интерфейса ygg0 в Docker. ID каждой личности отличается от ID устройства.
+Стенд задаёт принятые контакты, доступ к документам, разрешения P2P
+и первое подключение. При первом объявлении документ отправителя
+недоступен. Проверьте, что получатель запросил его и не сохранил адрес.
+Верните документ, обменяйтесь подписанными адресами и разорвите связь.
+После закрытия обеих сессий запрос к контакту должен вызвать новое
+подключение к указанному в объявлении устройству.
+
+Проверьте два сообщения с подтверждениями в чатах личностей, файл размером
+2 МиБ и ещё 17 байт, видео- и голосовой вызовы, переписку в группе,
+голосовую комнату на двоих, вступление в сообщество, обмен сообщениями
+в канале и вступление по публичной ссылке. Чаты устройств остаются пустыми.
+В комнате стенд отправляет тестовый звук каждые 20 мс. Каждый действующий
+канал должен принять минимум три пакета до отзыва разрешения и ещё три
+другого размера после его возврата. Повторный JOIN может заменить канал
+при передаче первого пакета. Проверяется возобновление передачи. Возможны
+потери пакетов. Поиск документов, работа камеры, микрофона и динамиков,
+настройка системного VPN и поиск публичных сообществ требуют отдельных проверок.
 
 #### Передача файлов после обмена адресами через Nostr
 

@@ -6,7 +6,11 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:xveil/data/node/embedded_node.dart' show BootstrapPeerCfg;
+import 'package:xveil/data/node/embedded_node.dart'
+    show BootstrapPeerCfg, EmbeddedNode;
+import 'package:xveil/data/node/sovereign_identity_material.dart';
+import 'package:xveil/state/group_crypto.dart'
+    show setIdentityDocumentLookup, debugClearVerdicts;
 import 'package:xveil/state/yggdrasil_binding.dart';
 import 'package:xveil/state/group_service.dart'
     show NativeGroupSigner, GroupService, NativeSovereignGroupSigner;
@@ -32,7 +36,8 @@ import 'package:xveil/data/veil_stack.dart' show registerRuntimeBootstrapPeers;
 import 'package:xveil/domain/call.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/state/call_service.dart';
-import 'package:xveil/state/veil_call_media.dart' show deriveCallMediaKeys;
+import 'package:xveil/state/veil_call_media.dart'
+    show openSealedCallMediaChannel, callMediaRoutePeer;
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/state/nostr_chat.dart';
@@ -45,13 +50,14 @@ import 'support/stand_gate.dart';
 Future<YggdrasilBinding> _binding(
   int index,
   BootstrapInvite invite,
-  DynamicLibrary lib,
-) async => YggdrasilBinding(
+  DynamicLibrary lib, {
+  NodeId? identity,
+}) async => YggdrasilBinding(
   NativeGroupSigner(
     identityToml: await File(
       'test/native/fixtures/ratchet_state_identity_$index.toml',
     ).readAsString(),
-    selfId: invite.nodeId,
+    selfId: identity ?? invite.nodeId,
     selfPubKey: invite.publicKey,
     lib: lib,
   ),
@@ -86,17 +92,21 @@ class _DirectMedia extends CallMediaController {
     if (call.transport != CallTransportKind.p2p || channel != null) {
       return false;
     }
-    final keys = deriveCallMediaKeys(
-      call: call,
-      localNodeId: (await client.nodeId()).bytes,
+    final admitted = (await client.peerPnetStatus(
+      (call.peerDevice ?? call.peer).bytes,
+    )).admitted;
+    final opened = await openSealedCallMediaChannel(
+      call: call.copyWith(
+        mediaRoutePeer: callMediaRoutePeer(call, sessionAdmitted: admitted),
+      ),
+      opener: client,
+      localNodeId: (await client.peerFacingNodeId()).bytes,
     );
-    final id = channel = await client.openMediaChannel(
-      call.peer.bytes,
-      txKey: keys.txKey,
-      rxKey: keys.rxKey,
-      direct: true,
-    );
-    if (attach(id)) return true;
+    if (opened == null) return false;
+    channel = opened.channel;
+    if (opened.transport == CallTransportKind.p2p && attach(opened.channel)) {
+      return true;
+    }
     await stop();
     return false;
   }
@@ -122,6 +132,7 @@ class _DirectMedia extends CallMediaController {
     return register(id, receiver.nativeFunction, nullptr) == 0;
   }
 
+  int _sequence = 0;
   void send({required bool video, int audioSize = 92}) {
     final packet = Uint8List(video ? 940 : audioSize);
     packet.setAll(0, [
@@ -138,6 +149,9 @@ class _DirectMedia extends CallMediaController {
       0,
       video ? 2 : 1,
     ]);
+    final header = ByteData.sublistView(packet);
+    header.setUint16(2, ++_sequence);
+    header.setUint32(4, _sequence * (video ? 3000 : 960));
     expect(client.sendMediaDatagram(channel!, packet), 0);
   }
 
@@ -245,6 +259,89 @@ GroupCallService _roomCalls(
   return service;
 }
 
+Future<void> _exerciseDirectCalls(
+  _DirectMedia ma,
+  _DirectMedia mb,
+  MessagingService left,
+  MessagingService right,
+  NodeId alice,
+  NodeId bob,
+  P2PEndpointService receiver,
+  P2PEndpointService sender,
+  bool Function() permitAlice,
+  bool Function() permitBob,
+  Future<void> Function(String, Future<bool> Function()) waitFor,
+) async {
+  final caller = CallService(
+    left,
+    media: ma,
+    localAllowsP2P: (p) async => permitAlice() && p == bob,
+    peerReachableForP2P: receiver.ensureReady,
+  )..start();
+  final callee = CallService(
+    right,
+    media: mb,
+    localAllowsP2P: (p) async => permitBob() && p == alice,
+    peerReachableForP2P: sender.ensureReady,
+  )..start();
+  addTearDown(() async {
+    caller.dispose();
+    callee.dispose();
+    await ma.stop();
+    await mb.stop();
+  });
+  for (final (from, to, destination, video) in [
+    (caller, callee, bob, true),
+    (callee, caller, alice, false),
+  ]) {
+    final kind = video ? 'video' : 'voice';
+    final streams = CallMedia(audio: true, video: video);
+    for (final media in [ma, mb]) {
+      media.received.clear();
+    }
+    expect(
+      await from.placeCall(destination, streams),
+      CallSetupResult.submitted,
+    );
+    await waitFor(
+      '$kind ringing',
+      () async => to.current?.status == CallStatus.ringing,
+    );
+    expect(await to.accept(), CallSetupResult.submitted);
+    await waitFor(
+      'direct $kind call',
+      () async =>
+          from.current?.status == CallStatus.active &&
+          to.current?.status == CallStatus.active,
+    );
+    for (final side in [from, to]) {
+      expect(side.current!.media.audio, isTrue);
+      expect(side.current!.media.video, video);
+      expect(side.current!.transport, CallTransportKind.p2p);
+    }
+    for (final media in [ma, mb]) {
+      expect(media.activeTransport, CallTransportKind.p2p);
+      media.send(video: false);
+      if (video) media.send(video: true);
+    }
+    await waitFor(
+      'authenticated packets for $kind',
+      () async => [ma, mb].every(
+        (m) => m.received.contains(92) && (!video || m.received.contains(940)),
+      ),
+    );
+    await from.hangup();
+    await waitFor(
+      'remote $kind hangup',
+      () async =>
+          from.current == null &&
+          to.current == null &&
+          ma.channel == null &&
+          mb.channel == null,
+    );
+  }
+}
+
 Future<void> _exerciseRoom(
   IsolatedChatStand stand,
   NodeId gid,
@@ -282,19 +379,32 @@ Future<void> _exerciseRoom(
     return engines.every((e) => e.peers.length == 1);
   });
   final roomId = x.current!.callId;
-  Future<void> audio(String stage) async {
-    for (final engine in engines) {
-      engine.peers.values.single.send(video: false);
+  Future<void> audio(String stage, int size) async {
+    // A repair JOIN may replace the channel during the first audio frame.
+    // Exercise continuous RTP and require delivery on both current handles.
+    final timer = Timer.periodic(const Duration(milliseconds: 20), (_) {
+      for (final engine in engines) {
+        engine.peers.values.singleOrNull?.send(video: false, audioSize: size);
+      }
+    });
+    try {
+      await waitFor(
+        stage,
+        () async => engines.every(
+          (e) =>
+              (e.peers.values.singleOrNull?.received
+                      .where((n) => n == size)
+                      .length ??
+                  0) >=
+              3,
+        ),
+      );
+    } finally {
+      timer.cancel();
     }
-    await waitFor(
-      stage,
-      () async => engines.every(
-        (e) => e.peers.values.any((m) => m.received.contains(92)),
-      ),
-    );
   }
 
-  await audio('room authenticated audio');
+  await audio('room authenticated audio', 92);
   // Keep the signaling session up but withdraw direct media on both ends.
   // This fixture accepts only direct handles and has no onion relay.
   allowed = false;
@@ -309,7 +419,7 @@ Future<void> _exerciseRoom(
     'room direct channels restored',
     () async => engines.every((e) => e.peers.length == 1),
   );
-  await audio('room authenticated audio restored');
+  await audio('room authenticated audio restored', 96);
   expect(x.current?.callId, roomId);
   expect(y.current?.callId, roomId);
   await y.leave();
@@ -338,12 +448,318 @@ Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
   );
 }
 
+Future<NodeId> _exerciseGroupChat(
+  GroupService owner,
+  GroupService member,
+  NodeId bob,
+  Future<void> Function(String, Future<bool> Function()) waitFor,
+) async {
+  final gid = await owner.createGroup('Direct group');
+  expect(
+    await owner.addControlOp(
+      gid,
+      ControlOp.addMember,
+      target: bob,
+      role: GroupRole.member,
+    ),
+    isTrue,
+  );
+  await waitFor('group membership', () async => await member.load(gid) != null);
+  expect(await owner.postMessage(gid, 'owner post'), isTrue);
+  await waitFor(
+    'group post',
+    () async =>
+        (await member.messagesOf(gid)).any((m) => m.body == 'owner post'),
+  );
+  expect(await member.postMessage(gid, 'member reply'), isTrue);
+  await waitFor(
+    'group reply',
+    () async =>
+        (await owner.messagesOf(gid)).any((m) => m.body == 'member reply'),
+  );
+  for (final service in [owner, member]) {
+    expect(
+      (await service.messagesOf(gid)).map((m) => m.body),
+      unorderedEquals(['owner post', 'member reply']),
+    );
+  }
+  return gid;
+}
+
 enum _CloudCase { offlineEdit, concurrentEdits, interrupted, restartReceiver }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
+  test(
+    'hybrid profiles exchange signed Yggdrasil addresses and chat',
+    () async {
+      final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!));
+      final env = Platform.environment;
+      final stand = IsolatedChatStand(lib, [
+        env['XV_YGG_A'] ?? '201::1',
+        env['XV_YGG_B'] ?? '201::2',
+      ]);
+      final documents = <NodeId, Uint8List>{};
+      final identities = <BootstrapInvite>[];
+      Future<Uint8List> provision(String dir, String toml) async {
+        final phrase = veil.generateMasterPhrase();
+        final bundle = EmbeddedNode.createHybridSovereignBundle(
+          phrase,
+          lib: lib,
+        );
+        try {
+          EmbeddedNode.provisionHybridSovereignIdentity(
+            bundle,
+            phrase,
+            veilDir: dir,
+            instanceLabel: 'ygg-chat',
+            nodeConfigToml: toml,
+            lib: lib,
+          );
+        } finally {
+          bundle.fillRange(0, bundle.length, 0);
+        }
+        final doc = (await collectSovereignIdentity(
+          dir,
+        ))[kIdentityDocumentFile]!;
+        final master = EmbeddedNode.identityDocumentMaster(doc, lib: lib);
+        expect(master.algo, 3);
+        final identity = BootstrapInvite(
+          publicKey: master.publicKey,
+          nonce: Uint8List(0),
+          algo: sovereignMasterAlgoName(master.algo),
+          transport: null,
+        );
+        expect(
+          identity.nodeId.bytes,
+          EmbeddedNode.identityDocumentNodeId(doc, lib: lib),
+        );
+        identities.add(identity);
+        documents[identity.nodeId] = doc;
+        return identity.nodeId.bytes;
+      }
+
+      NodeId? unavailable;
+      var missingLookups = 0;
+      setIdentityDocumentLookup((id) {
+        if (id == unavailable) {
+          missingLookups++;
+          return null;
+        }
+        return documents[id];
+      });
+      addTearDown(() {
+        setIdentityDocumentLookup(null);
+        debugClearVerdicts();
+      });
+      final a = await stand.start(0, provisionIdentity: provision);
+      final b = await stand.start(
+        1,
+        listenPort: int.parse(env['XV_YGG_PORT'] ?? '0'),
+        provisionIdentity: provision,
+      );
+      final alice = identities.first.nodeId, bob = identities.last.nodeId;
+      expect(documents, hasLength(2));
+      expect(a.invite.nodeId, isNot(alice));
+      expect(b.invite.nodeId, isNot(bob));
+      expect(await a.client.nodeId(), a.invite.nodeId);
+      expect(await b.client.nodeId(), b.invite.nodeId);
+      final left = await stand.chatWithId(
+        a.client,
+        a.path,
+        bob,
+        p2pStreamAllowed: (p) async => p == bob,
+      );
+      final right = await stand.chatWithId(
+        b.client,
+        b.path,
+        alice,
+        p2pStreamAllowed: (p) async => p == alice,
+      );
+      final gate = await StandGate.open(
+        int.tryParse(env['XV_YGG_BRIDGE'] ?? '') ?? b.port,
+      );
+      Future<void> dial(BootstrapInvite device) async {
+        expect(device.nodeId, b.invite.nodeId);
+        await a.client.joinP2PEndpoint(
+          BootstrapInvite(
+            publicKey: device.publicKey,
+            nonce: device.nonce,
+            algo: device.algo,
+            transport: 'tcp://[::1]:${gate.port}',
+          ).toUri(),
+        );
+      }
+
+      Future<void> until(String stage, Future<bool> Function() ready) async {
+        final watch = Stopwatch()..start();
+        while (watch.elapsed < const Duration(seconds: 18)) {
+          if (await ready()) {
+            stdout.writeln('Hybrid stand $stage');
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+        fail(stage);
+      }
+
+      await dial(b.invite);
+      await until(
+        'direct session',
+        () async =>
+            (await a.client.peerPnetStatus(b.invite.nodeId.bytes)).admitted &&
+            (await b.client.peerPnetStatus(a.invite.nodeId.bytes)).admitted,
+      );
+      final routes = <P2PEndpointService>[];
+      var redials = 0;
+      for (final (index, node, chat, peer) in [
+        (0, a, left, bob),
+        (1, b, right, alice),
+      ]) {
+        chat.service.selfIdentityHex = () async => identities[index].nodeId.hex;
+        final endpoints = P2PEndpointService(
+          chat.service,
+          localAllowsP2P: (p) async => p == peer,
+          messagingAllowsP2P: (p) async => p == peer,
+          yggdrasilListener: node.listener,
+          yggdrasilBinding: () => _binding(
+            index,
+            node.invite,
+            lib,
+            identity: identities[index].nodeId,
+          ),
+          myIdentity: () => identities[index],
+          myTransportIdentity: () async => node.invite,
+          selfNode: node.client.nodeId,
+          listenScheme: () => 'quic',
+          listenPort: () => node.port,
+          lanListenEnabled: () => true,
+          localAddresses: () async => [],
+          pnetStatus: node.client.peerPnetStatus,
+          joinEndpoint: (uri) async {
+            if (index != 0) throw StateError('no reverse adapter');
+            final candidate = BootstrapInvite.parse(uri);
+            expect(candidate.transport, b.listener.transport);
+            redials++;
+            await dial(candidate);
+          },
+        )..start();
+        chat.service.routeFor = endpoints.routeFor;
+        routes.add(endpoints);
+        addTearDown(endpoints.dispose);
+      }
+      unavailable = bob;
+      await routes.last.maybeShare(alice, force: true);
+      await until('document unavailable', () async => missingLookups > 0);
+      expect(routes.first.knownEndpoints(bob), isEmpty);
+      unavailable = null;
+      await routes.last.maybeShare(alice, force: true);
+      await until(
+        'signed device address',
+        () async => routes.first
+            .knownEndpoints(bob)
+            .contains(b.listener.invitationFor(b.invite, b.invite)!.toUri()),
+      );
+      await until(
+        'reverse signed address',
+        () async => routes.last
+            .knownEndpoints(alice)
+            .contains(a.listener.invitationFor(a.invite, a.invite)!.toUri()),
+      );
+      gate.cut();
+      await until(
+        'direct session lost',
+        () async =>
+            !(await a.client.peerPnetStatus(b.invite.nodeId.bytes)).admitted &&
+            !(await b.client.peerPnetStatus(a.invite.nodeId.bytes)).admitted,
+      );
+      gate.resume();
+      final previous = redials;
+      expect(
+        await routes.first.ensureReady(bob, budget: const Duration(seconds: 6)),
+        isTrue,
+      );
+      expect(redials, greaterThan(previous));
+      await until(
+        'restored from signed address',
+        () async =>
+            (await a.client.peerPnetStatus(b.invite.nodeId.bytes)).admitted &&
+            (await b.client.peerPnetStatus(a.invite.nodeId.bytes)).admitted,
+      );
+      for (final (sender, recipient, src, dst, text) in [
+        (left, right, alice, bob, 'hybrid first'),
+        (right, left, bob, alice, 'hybrid reply'),
+      ]) {
+        expect(await sender.service.sendText(dst, text), isTrue);
+        await until(
+          text,
+          () async =>
+              (await recipient.store.loadMessages(
+                src.hex,
+              )).any((m) => m.body == text) &&
+              (await sender.store.loadMessages(dst.hex)).any(
+                (m) => m.body == text && m.status == MessageStatus.delivered,
+              ),
+        );
+      }
+      expect(await left.store.loadMessages(bob.hex), hasLength(2));
+      expect(await right.store.loadMessages(alice.hex), hasLength(2));
+      final payload = Uint8List.fromList(
+        List.generate(2 * 1024 * 1024 + 17, (i) => (i ^ (i >> 7)) & 255),
+      );
+      await right.service.sendFile(alice, payload, 'hybrid.bin');
+      String? cid;
+      await until('hybrid attachment manifest', () async {
+        final rows = (await left.store.loadMessages(
+          bob.hex,
+        )).where((m) => m.fileName == 'hybrid.bin');
+        if (rows.isEmpty) return false;
+        cid = rows.single.fileContentId;
+        return cid != null;
+      });
+      if (!await left.store.hasFile(cid!)) {
+        await left.service.downloadContent(bob, cid!);
+      }
+      await until('hybrid attachment complete', () => left.store.hasFile(cid!));
+      expect(await left.store.loadFile(cid!), payload);
+      await _exerciseDirectCalls(
+        _DirectMedia(a.client, lib),
+        _DirectMedia(b.client, lib),
+        left.service,
+        right.service,
+        alice,
+        bob,
+        routes.first,
+        routes.last,
+        () => true,
+        () => true,
+        until,
+      );
+      final owner = await stand.groups(
+        0,
+        alice,
+        a.client,
+        left.store,
+        left.service,
+      );
+      final member = await stand.groups(
+        1,
+        bob,
+        b.client,
+        right.store,
+        right.service,
+      );
+      final gid = await _exerciseGroupChat(owner, member, bob, until);
+      await _exerciseRoom(stand, gid, owner, member, a.client, b.client, until);
+      await stand.exerciseChannel(owner, member, bob, until);
+      expect(await left.store.loadMessages(b.invite.nodeId.hex), isEmpty);
+      expect(await right.store.loadMessages(a.invite.nodeId.hex), isEmpty);
+    },
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
   Future<void> Function() cloudCase(_CloudCase scenario) {
     return () async {
       final restartReceiver = scenario == _CloudCase.restartReceiver;
@@ -1359,76 +1775,19 @@ void main() {
         )).where((m) => m.fileName == 'reverse.bin'),
         hasLength(1),
       );
-      final ma = _DirectMedia(a.client, lib), mb = _DirectMedia(b.client, lib);
-      final caller = CallService(
+      await _exerciseDirectCalls(
+        _DirectMedia(a.client, lib),
+        _DirectMedia(b.client, lib),
         left.service,
-        media: ma,
-        localAllowsP2P: (p) async => permitAlice && p == bob,
-        peerReachableForP2P: receiver.ensureReady,
-      )..start();
-      final callee = CallService(
         right.service,
-        media: mb,
-        localAllowsP2P: (p) async => permitBob && p == alice,
-        peerReachableForP2P: sender.ensureReady,
-      )..start();
-      addTearDown(() async {
-        caller.dispose();
-        callee.dispose();
-        await ma.stop();
-        await mb.stop();
-      });
-      for (final (from, to, destination, video) in [
-        (caller, callee, bob, true),
-        (callee, caller, alice, false),
-      ]) {
-        final kind = video ? 'video' : 'voice';
-        final streams = CallMedia(audio: true, video: video);
-        for (final media in [ma, mb]) {
-          media.received.clear();
-        }
-        expect(
-          await from.placeCall(destination, streams),
-          CallSetupResult.submitted,
-        );
-        await waitFor(
-          '$kind ringing',
-          () async => to.current?.status == CallStatus.ringing,
-        );
-        expect(await to.accept(), CallSetupResult.submitted);
-        await waitFor(
-          'direct $kind call',
-          () async =>
-              from.current?.status == CallStatus.active &&
-              to.current?.status == CallStatus.active,
-        );
-        for (final side in [from, to]) {
-          expect(side.current!.media.audio, isTrue);
-          expect(side.current!.media.video, video);
-          expect(side.current!.transport, CallTransportKind.p2p);
-        }
-        for (final media in [ma, mb]) {
-          expect(media.activeTransport, CallTransportKind.p2p);
-          media.send(video: false);
-          if (video) media.send(video: true);
-        }
-        await waitFor(
-          'authenticated packets for $kind',
-          () async => [ma, mb].every(
-            (m) =>
-                m.received.contains(92) && (!video || m.received.contains(940)),
-          ),
-        );
-        await from.hangup();
-        await waitFor(
-          'remote $kind hangup',
-          () async =>
-              from.current == null &&
-              to.current == null &&
-              ma.channel == null &&
-              mb.channel == null,
-        );
-      }
+        alice,
+        bob,
+        receiver,
+        sender,
+        () => permitAlice,
+        () => permitBob,
+        waitFor,
+      );
       expect(await direct(), isTrue);
     },
     skip:
@@ -1650,40 +2009,7 @@ void main() {
             right.store,
             right.service,
           );
-          final gid = await owner.createGroup('Direct group');
-          expect(
-            await owner.addControlOp(
-              gid,
-              ControlOp.addMember,
-              target: bob,
-              role: GroupRole.member,
-            ),
-            isTrue,
-          );
-          await waitFor(
-            'group membership',
-            () async => await member.load(gid) != null,
-          );
-          expect(await owner.postMessage(gid, 'owner post'), isTrue);
-          await waitFor(
-            'group post',
-            () async => (await member.messagesOf(
-              gid,
-            )).any((m) => m.body == 'owner post'),
-          );
-          expect(await member.postMessage(gid, 'member reply'), isTrue);
-          await waitFor(
-            'group reply',
-            () async => (await owner.messagesOf(
-              gid,
-            )).any((m) => m.body == 'member reply'),
-          );
-          for (final service in [owner, member]) {
-            expect(
-              (await service.messagesOf(gid)).map((m) => m.body),
-              unorderedEquals(['owner post', 'member reply']),
-            );
-          }
+          final gid = await _exerciseGroupChat(owner, member, bob, waitFor);
           await _exerciseRoom(
             stand,
             gid,
