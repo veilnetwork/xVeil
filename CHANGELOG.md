@@ -8,6 +8,12 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+### Added
+
+- Temporary relays can reuse a device-specific identity saved in the encrypted
+  profile. One-time IDs remain the default. Stop the relay to switch modes
+  or replace its saved identity. A stable ID can link sessions across IP addresses.
+
 ## [0.14.12] - 2026-12-20
 
 ### Added

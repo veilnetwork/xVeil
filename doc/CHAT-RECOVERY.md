@@ -63,11 +63,19 @@ Start the relay during an outage and share the invitation. It supports
 up to eight connections for up to 15 minutes. A home router may limit
 access to devices on the same local network.
 
-Each run uses a new ID by default. **Reusable relay identity** speeds up
-startup by saving the key in the encrypted profile on this device.
-Other nodes can use a stable ID to link sessions and IP addresses.
-To change the ID, stop the relay and select **Replace relay identity**.
-Send a new invitation after replacing it.
+Each run uses a new ID by default. To avoid generating a key each time,
+stop the relay, turn on **Reusable relay identity** and confirm with
+**Create and use**. xVeil saves the key in the encrypted profile on this
+device. Other nodes can use a stable ID to link sessions and IP addresses.
+
+While the relay is stopped, you can change your choice.
+
+- Turn off **Reusable relay identity** to resume using one-time IDs.
+  The key stays in the profile. Turning the setting back on restores
+  the previous ID without mining again.
+- Select **Replace relay identity** to change the stable ID. Cancelling
+  preparation keeps the previous key. Once the replacement succeeds,
+  start the relay and send a new invitation.
 
 ## If Mainline DHT bootstrap servers are unreachable
 
