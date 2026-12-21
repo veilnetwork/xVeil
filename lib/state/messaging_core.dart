@@ -1326,7 +1326,7 @@ class MessagingService {
     bool requireIdentityAddress = false,
     bool background = false,
     bool cancelOnDispose = false,
-    bool boundedCallFallback = false,
+    bool boundedReliable = false,
     bool retryViaRelay = false,
     bool warmDirectRoute = true,
     Future<void>? Function()? prepareTransport,
@@ -1363,7 +1363,7 @@ class MessagingService {
         requireIdentityAddress: requireIdentityAddress,
         background: background,
         cancelOnDispose: cancelOnDispose,
-        boundedCallFallback: boundedCallFallback,
+        boundedReliable: boundedReliable,
         retryViaRelay: retryViaRelay,
         warmDirectRoute: warmDirectRoute,
         prepareTransport: prepareTransport,
@@ -1383,7 +1383,7 @@ class MessagingService {
         requireIdentityAddress: requireIdentityAddress,
         background: background,
         cancelOnDispose: cancelOnDispose,
-        boundedCallFallback: boundedCallFallback,
+        boundedReliable: boundedReliable,
         retryViaRelay: retryViaRelay,
         warmDirectRoute: warmDirectRoute,
         prepareTransport: prepareTransport,
@@ -1438,7 +1438,7 @@ class MessagingService {
     bool requireIdentityAddress = false,
     bool background = false,
     bool cancelOnDispose = false,
-    bool boundedCallFallback = false,
+    bool boundedReliable = false,
     bool retryViaRelay = false,
     bool warmDirectRoute = true,
     Future<void>? Function()? prepareTransport,
@@ -1552,12 +1552,12 @@ class MessagingService {
     final sw = Stopwatch()..start();
     if (relayRetry != null) {
       await relayRetry.sendRetryViaRelay(dst, payload);
-    } else if (boundedCallFallback &&
+    } else if (boundedReliable &&
         !_anonymous &&
         !wantReply &&
-        payload.length <= CallFallbackTransport.maxPayloadBytes &&
-        sourceTransport is CallFallbackTransport) {
-      await (sourceTransport as CallFallbackTransport).sendCallFallback(
+        payload.length <= BoundedReliableTransport.maxPayloadBytes &&
+        sourceTransport is BoundedReliableTransport) {
+      await (sourceTransport as BoundedReliableTransport).sendBoundedReliable(
         dst,
         payload,
       );
@@ -1634,7 +1634,7 @@ class MessagingService {
         _send(
           destination,
           ack,
-          boundedCallFallback: groupCall && m.provenance.isAuthenticated,
+          boundedReliable: groupCall && m.provenance.isAuthenticated,
           warmDirectRoute: !id.startsWith(_kP2PEndpointFramePrefix),
           retryViaRelay: retryViaRelay,
           admitTransport: admitTransport,

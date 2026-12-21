@@ -309,12 +309,12 @@ abstract interface class RelayRealtimeTransport {
   Future<void> sendRelayRealtime(NodeId dst, Uint8List payload);
 }
 
-/// A reliable live copy for a non-anonymous call signal. The local node
-/// bounds the send attempt. The caller still owns delivery and retries.
-abstract interface class CallFallbackTransport {
+/// A non-anonymous reliable send with a local queue and first-hop deadline.
+/// Only for traffic the caller retries or replaces with a later update.
+abstract interface class BoundedReliableTransport {
   static const maxPayloadBytes = 4096;
 
-  Future<void> sendCallFallback(NodeId dst, Uint8List payload);
+  Future<void> sendBoundedReliable(NodeId dst, Uint8List payload);
 }
 
 /// A bounded retry of an unacknowledged non-anonymous message. Prefer a

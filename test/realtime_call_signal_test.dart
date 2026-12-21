@@ -164,7 +164,7 @@ class _RealtimeProbe
 }
 
 class _BoundedFallbackProbe extends _RealtimeProbe
-    implements CallFallbackTransport {
+    implements BoundedReliableTransport {
   _BoundedFallbackProbe(super.me, {this.failures = 1});
 
   final int failures;
@@ -173,7 +173,7 @@ class _BoundedFallbackProbe extends _RealtimeProbe
   final boundedReceipts = <String?>[];
 
   @override
-  Future<void> sendCallFallback(NodeId dst, Uint8List payload) async {
+  Future<void> sendBoundedReliable(NodeId dst, Uint8List payload) async {
     final envelope = WireEnvelope.decode(payload);
     if (envelope.kind == WireKind.ack) boundedReceipts.add(envelope.id);
     fallbackIds.add(envelope.frameId);

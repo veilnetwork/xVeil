@@ -24,11 +24,13 @@ class _Storage extends HiddenVolumeStorage {
   Object? reconnectWriteFailure;
   Future<void> Function(String peerHex)? beforeReconnectWrite;
   Future<void> Function(String id)? beforeConversationRead;
+  Future<void> Function()? beforeSyncFloor;
   bool failSyncFloor = false;
   int syncFloorReads = 0;
   @override
   Future<int> ownSyncFloor(String id, String author) async {
     syncFloorReads++;
+    await beforeSyncFloor?.call();
     if (failSyncFloor) throw StateError('fixture storage unavailable');
     return super.ownSyncFloor(id, author);
   }
@@ -143,7 +145,23 @@ class _HeldReservation extends Fake implements RatchetPersistence {
   Future<int> close() async => 0;
 }
 
-class _Transport implements VeilTransport, OverlaySessionAdmissionTransport {
+class _Transport
+    implements
+        VeilTransport,
+        OverlaySessionAdmissionTransport,
+        BoundedReliableTransport {
+  bool failBeacon = false;
+  int boundedBeacons = 0;
+
+  @override
+  Future<void> sendBoundedReliable(NodeId peer, Uint8List bytes) async {
+    if (WireEnvelope.decode(bytes).kind == WireKind.sync) {
+      boundedBeacons++;
+      if (failBeacon) throw StateError('local deadline exceeded');
+    }
+    await send(peer, bytes);
+  }
+
   final inbound = StreamController<InboundMessage>.broadcast();
   final peerCounts = StreamController<int>.broadcast();
   final admissions = StreamController<void>.broadcast();
@@ -622,6 +640,83 @@ void main() {
       }
     },
   );
+  test('a rejected routine beacon can retry on the next flush', () async {
+    await queue(2, 'pending');
+    transport.failBeacon = true;
+    await flush();
+    await barrier();
+    expect(transport.boundedBeacons, 1);
+    expect(transport.beacons, 0);
+    transport.failBeacon = false;
+    await flush();
+    await barrier();
+    expect(transport.boundedBeacons, 2);
+    expect(transport.beacons, 1);
+    await flush();
+    await barrier();
+    expect(transport.boundedBeacons, 2);
+  });
+
+  test('a sibling history request keeps ordinary delivery', () async {
+    await queue(2, 'pending');
+    service.myOtherDevices = () async => [_id(3)];
+    await flush();
+    await barrier();
+    expect(transport.beacons, 1);
+    expect(transport.boundedBeacons, 0);
+  });
+
+  test('a gap request keeps ordinary delivery', () async {
+    await queue(2, 'first');
+    await queue(2, 'third', seq: 3);
+    expect((await storage.conversationSync(_id(2).hex)).holes, isNotEmpty);
+    await flush();
+    await barrier();
+    expect(transport.beacons, 1);
+    expect(transport.boundedBeacons, 0);
+  });
+
+  test('anonymous sync never uses the non-anonymous deadline path', () async {
+    await service.dispose();
+    service = MessagingService(transport, storage, anonymous: true);
+    await queue(2, 'pending');
+    await flush();
+    await barrier();
+    expect(transport.beacons, 1);
+    expect(transport.boundedBeacons, 0);
+  });
+
+  for (final stage in ['storage', 'ratchet']) {
+    test('block and unblock while waiting on $stage cancels sync', () async {
+      final peer = _id(2);
+      await storage.upsertContact(Contact(nodeId: peer));
+      final entered = Completer<void>(), release = Completer<void>();
+      if (stage == 'storage') {
+        storage.beforeSyncFloor = () {
+          if (!entered.isCompleted) entered.complete();
+          return release.future;
+        };
+      } else {
+        service.ratchet = _HeldReservation(entered, release);
+      }
+      final run = flush();
+      try {
+        await entered.future.timeout(const Duration(seconds: 2));
+        await service.blockContact(peer);
+        await service.unblockContact(peer);
+      } finally {
+        release.complete();
+      }
+      await run;
+      await barrier();
+      expect(transport.beacons, 0);
+      expect(transport.boundedBeacons, 0);
+      await flush();
+      await barrier();
+      expect(transport.boundedBeacons, 1);
+    });
+  }
+
   test('failed sync preparation does not consume beacon throttle', () async {
     await queue(2, 'pending');
     storage.failSyncFloor = true;

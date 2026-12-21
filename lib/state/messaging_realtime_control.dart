@@ -990,7 +990,7 @@ class _MessagingRealtimeControl {
           requireIdentityAddress: contactIdentity,
           // Group heartbeats are superseded by the next update. A slow
           // first hop must not queue stale presence ahead of room changes.
-          boundedCallFallback: true,
+          boundedReliable: true,
           admitTransport: admitTransport,
         ),
         callFrameId: callFrameId,

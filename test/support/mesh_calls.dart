@@ -697,10 +697,44 @@ Future<NodeId> exerciseGroupChat(
   return gid;
 }
 
+const _roomWriters = {'full': 0, 'partial': 1, 'restored': 2};
+
+// Drive chat traffic while media is live, including B → A while their
+// direct media permission is off. Only the group log carries these posts.
+Future<void> _roomPost(
+  GroupService group,
+  NodeId gid,
+  List<NodeId> ids,
+  int index,
+  String stage,
+  Stopwatch clock,
+  int seconds,
+) async {
+  final writer = _roomWriters[stage]!;
+  final body = 'During room $stage';
+  await Future<void>.delayed(const Duration(seconds: 2));
+  if (index == writer) {
+    expect(await group.postMessage(gid, body), isTrue);
+  }
+  while (clock.elapsed.inSeconds < seconds) {
+    final rows = await group.messagesOf(gid);
+    final matches = rows.where((row) => row.body == body);
+    if (matches.isNotEmpty) {
+      expect(matches.single.author, ids[writer]);
+      stdout.writeln('Room chat $index $stage verified writer=$writer');
+      return;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+  }
+  fail('Missing room post at $index during $stage');
+}
+
 // Each process checks incoming sequence ranges independently. No clock
 // synchronization or media data is exchanged through the test barrier.
 Future<void> _sustainRoom({
   required _RoomEngine engine,
+  required GroupService group,
+  required NodeId gid,
   required List<NodeId> ids,
   required int index,
   required String stage,
@@ -740,18 +774,22 @@ Future<void> _sustainRoom({
   }
   try {
     await barrier('$stage-stream');
-    await _paceMedia(Stopwatch()..start(), seconds, (tick) {
-      if (engine.peers.length != links.length) {
-        fail('Unexpected peer change at $stage');
-      }
-      for (final entry in links.entries) {
-        if (!identical(entry.value, engine.peers[entry.key])) {
-          fail('Channel replaced during $stage at tick $tick');
+    final clock = Stopwatch()..start();
+    await Future.wait([
+      _roomPost(group, gid, ids, index, stage, clock, seconds),
+      _paceMedia(clock, seconds, (tick) {
+        if (engine.peers.length != links.length) {
+          fail('Unexpected peer change at $stage');
         }
-        entry.value.sendEncoded(index, video: false);
-        if (tick.isEven) entry.value.sendEncoded(index, video: true);
-      }
-    });
+        for (final entry in links.entries) {
+          if (!identical(entry.value, engine.peers[entry.key])) {
+            fail('Channel replaced during $stage at tick $tick');
+          }
+          entry.value.sendEncoded(index, video: false);
+          if (tick.isEven) entry.value.sendEncoded(index, video: true);
+        }
+      }),
+    ]);
     await barrier('$stage-sent');
     final drain = Stopwatch()..start();
     while (received.length < total && drain.elapsedMilliseconds < 5000) {
@@ -888,6 +926,8 @@ Future<void> exerciseMeshParticipant({
         expect(video, isTrue);
         await _sustainRoom(
           engine: engine,
+          group: group,
+          gid: gid,
           ids: ids,
           index: index,
           stage: stage,
@@ -925,5 +965,15 @@ Future<void> exerciseMeshParticipant({
     await calls.leave();
   }
   await barrier('finished');
+  if (sustainCalls) {
+    final rows = await group.messagesOf(gid);
+    expect(
+      rows.map((row) => (row.author, row.body)),
+      unorderedEquals([
+        for (final entry in _roomWriters.entries)
+          (ids[entry.value], 'During room ${entry.key}'),
+      ]),
+    );
+  }
   await calls.dispose();
 }

@@ -451,18 +451,27 @@ class _MessagingPeerSync {
     // roster. For a throttled peer with nothing outstanding, neither happens.
     if (throttled && !_awaitingHoleFrom(peer.hex)) return;
 
+    // Both callers have checked the contact. Storage and send admission
+    // can outlive that decision, including a block followed by an unblock.
+    final consent = _owner._realtimeControl;
+    final epoch = consent._consentEpoch(peer);
+    bool current() => consent._consentCurrent(peer, epoch);
+    if (!current()) return;
+
     // Declare the prefix of our stream that no longer exists at the source.
     // Persisting it locally first keeps our own high-water and holes honest.
     final selfHex = await _owner._selfHex().timeout(const Duration(seconds: 3));
     final ownFloor = await _owner._storage
         .ownSyncFloor(peer.hex, selfHex)
         .timeout(const Duration(seconds: 3));
+    if (!current()) return;
     if (ownFloor > 0) {
       await _owner._storage.applyAuthorSyncFloor(peer.hex, selfHex, ownFloor);
     }
     var sync = await _owner._storage
         .conversationSync(peer.hex)
         .timeout(const Duration(seconds: 3));
+    if (!current()) return;
     if (await _giveUpOnStuckHoles(peer, selfHex, sync)) {
       // The floor changed our own high-water; re-read so the beacon states
       // what we now actually hold rather than what we held a moment ago.
@@ -492,9 +501,10 @@ class _MessagingPeerSync {
       identityHex: identityHex,
       ownFloor: ownFloor,
     );
-    if (throttled) return; // judged above; the wire frame is what we skip
+    if (throttled || !current()) return;
     final ownAsk = await _ownEchoAsk(peer);
     final retry = await _givenUpDue(peer);
+    if (!current()) return;
     final body = jsonEncode({
       // A range given up on, asked for again: this one beacon claims that
       // author only up to just below it, and the peer re-ships from there.
@@ -520,8 +530,17 @@ class _MessagingPeerSync {
     await _owner._send(
       peer,
       WireEnvelope.sync(body).encode(),
+      // Routine summaries are replaced by the next round. Keep explicit
+      // recovery, history requests and floor declarations on the full path.
+      boundedReliable: !force &&
+          holes.isEmpty &&
+          retry == null &&
+          ownAsk == null &&
+          declaredFloor.isEmpty,
       warmDirectRoute: force || holes.isNotEmpty || retry != null,
+      admitTransport: current,
     );
+    if (!current()) return;
     _lastSentAt[peer.hex] = now;
     if (!_beaconInboundWhileSending.contains(peer.hex) &&
         (_unanswered[peer.hex] ?? 0) == streak) {

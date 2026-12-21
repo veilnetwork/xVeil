@@ -388,7 +388,7 @@ class VeilFlutterTransport
         RealtimeTransport,
         DeviceRealtimeTransport,
         RelayRealtimeTransport,
-        CallFallbackTransport,
+        BoundedReliableTransport,
         RelayRetryTransport,
         RealtimeInboundTransport,
         StreamTransport,
@@ -1580,7 +1580,7 @@ class VeilFlutterTransport
       _send(dst, payload, anonymous: anonymous);
 
   @override
-  Future<void> sendCallFallback(NodeId dst, Uint8List payload) =>
+  Future<void> sendBoundedReliable(NodeId dst, Uint8List payload) =>
       _send(dst, payload, anonymous: false, boundedReliable: true);
 
   @override

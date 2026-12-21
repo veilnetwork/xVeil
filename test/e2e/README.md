@@ -478,6 +478,28 @@ Nagle was disabled and the current Dart test code. All three runs logged
 `LIMIT tx_queue`. The queue metric covers only waiting for a send turn.
 In the second system run a 52-byte sync operation took 9,540 ms overall.
 
+Routine conversation summaries now use the same local deadline up to
+4,096 encoded bytes. Gap requests, explicit recovery, own-message history
+requests, floor declarations and anonymous sends keep their existing paths.
+Blocking and unblocking a contact cancels a summary still being prepared.
+A local rejection leaves the next scheduled check eligible. On 2026-12-21,
+before adding concurrent chat, the longest logged 52-byte `ipc.send_slow`
+took 3,703 ms on the system stand and 1,096 ms with the embedded worker.
+These are individual runs, not delivery guarantees.
+
+The three-person `--sustain` commands also exercise group chat during
+streaming. A posts during the full room, B while A and B have withdrawn
+direct media permission, and C after restoration. Each profile must observe
+the correct author and text during the corresponding 30-second stage.
+After departure, all three logs must contain exactly those three posts
+without duplicates. Group messaging permission stays enabled throughout.
+
+On 2026-12-21 the simultaneous chat and room test passed on both stands.
+Each run verified 36,000 decoded frames and nine post observations across
+three profiles. Maximum logged `ipc.send_turn_wait` was 4,602 ms on system
+nodes and 4,695 ms with the earlier signed Debug worker. Both runs still
+reported `LIMIT tx_queue`.
+
 For longer two-way calls, set `VEIL_FFI_DYLIB` and `HIDDEN_VOLUME_FFI_DYLIB`
 as above and run either command.
 
@@ -1195,6 +1217,29 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 Dart-код стенда. Во всех трёх прогонах остались `LIMIT tx_queue`.
 Метрика отражает только ожидание очереди отправки. Во втором системном
 прогоне одна операция синхронизации на 52 байта заняла в сумме 9 540 мс.
+
+Для периодических сводок чата до 4 096 байт действует то же ограничение
+локального ожидания. Запросы пропусков, явное восстановление, запросы
+истории собственных сообщений, объявления нижней границы истории и
+анонимная отправка сохраняют прежние пути. Блокировка с последующей
+разблокировкой отменяет ещё готовящуюся сводку. После отказа локального
+узла повтор возможен при следующей проверке. 21.12.2026 до добавления
+параллельного чата максимальное время `ipc.send_slow` для 52 байт составило
+3 703 мс на системном стенде и 1 096 мс со встроенным узлом. Это результаты
+отдельных прогонов.
+
+В комнате на троих с `--sustain` во время передачи медиа проверяется
+и групповой чат. Сначала пишет A, при запрете прямой медиасвязи между
+A и B пишет B, после восстановления пишет C. Каждый профиль проверяет
+автора и текст в течение соответствующего 30-секундного этапа. После
+выхода участников в каждом журнале должны остаться ровно три публикации
+без дублей. Разрешение на переписку в группе действует всё время.
+
+21.12.2026 оба стенда прошли совместную проверку чата и видеокомнаты.
+В каждом прогоне проверены 36 000 декодированных кадров и три публикации
+на каждом из трёх профилей. Максимальное значение `ipc.send_turn_wait`
+составило 4 602 мс на системных узлах и 4 695 мс с ранее подписанным
+процессом Debug. В обоих прогонах остались предупреждения `LIMIT tx_queue`.
 
 Для более длительной проверки укажите `VEIL_FFI_DYLIB` и
 `HIDDEN_VOLUME_FFI_DYLIB`, как описано выше, и выполните одну из команд.
