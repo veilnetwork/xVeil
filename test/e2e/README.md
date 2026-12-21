@@ -423,6 +423,16 @@ direct dialing during preparation. It never writes the routes itself.
 Use `--plain-name 'offline chat'` to isolate this case. Host interface
 detection, VPN coexistence and physical device scans need separate checks.
 
+#### Signed Yggdrasil addresses
+
+Run `flutter test --no-pub test/native/yggdrasil_binding_live_test.dart`
+with the same native library. The test provisions two temporary hybrid
+identities, signs an offer with a delegated device and verifies it against
+the sender's identity document. It checks targeting an identity or device,
+expiry, altered ports, wrong recipients and missing or damaged documents.
+The Docker scenarios separately exercise the signed exchange using classic
+device identities. They do not run two full hybrid stacks.
+
 #### Direct files after Nostr negotiation
 
 Run `bash tool/nostr_stand.sh --p2p -r expanded` with the Yggdrasil image
@@ -609,6 +619,16 @@ P2P. Общий поиск не запускается, расписание п�
 Для отдельного запуска добавьте `--plain-name 'offline chat'`. Отдельной проверки
 требуют обнаружение интерфейса на устройстве, работа с VPN и сканирование
 QR-кода между физическими устройствами.
+
+#### Подпись адресов Yggdrasil
+
+Запустите `flutter test --no-pub test/native/yggdrasil_binding_live_test.dart`
+с той же нативной библиотекой. Тест создаёт две временные гибридные личности.
+Устройство отправителя подписывает объявление, а получатель проверяет
+полномочия по документу личности. Проверяются адресация личности и устройства,
+срок действия, подмена порта и получателя, отсутствие и повреждение документа.
+В Docker обмен подписанными адресами проверяется отдельно с классическими
+ключами устройств. Два полноценных гибридных узла там пока не запускались.
 
 #### Передача файлов после обмена адресами через Nostr
 

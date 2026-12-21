@@ -10,6 +10,9 @@ bumps may change behaviour a user notices.
 
 ### Added
 
+- Sign automatic Yggdrasil announcements for each recipient and check
+  current device delegation for hybrid identities. Older unsigned
+  Yggdrasil hints require a fresh exchange after upgrading.
 - Allow individual contacts to exchange short-lived encrypted P2P addresses
   over Nostr when both the chat setting and P2P policy allow it. Existing
   profiles keep address exchange off. Files travel over the direct link.

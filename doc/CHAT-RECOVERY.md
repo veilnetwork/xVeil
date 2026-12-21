@@ -1,8 +1,8 @@
 # Keep chatting during a Veil outage
 
 In development for the native xVeil app. These settings are unavailable in
-0.14.12 and the browser preview. This guide covers text and receipts.
-Calls, files and device sync require separate testing.
+0.14.12 and the browser preview. This guide covers messaging, files
+and one-to-one calls. Device sync requires separate testing.
 
 ## If a message is already queued
 
@@ -34,6 +34,24 @@ System Yggdrasil [derives the IPv6 address from its node's Ed25519 public key](h
 xVeil reads that address from the network interface. Switching xVeil
 identities on the same node keeps the address. Contacts can link profiles
 by that address.
+
+### How xVeil checks an address
+
+During automatic exchange the device signs the addresses and ports,
+identity and device IDs, recipient, time and request for a reply. For a
+hybrid identity xVeil checks the device signature against the delegation
+in the identity document. You do not need your recovery phrase. The
+Yggdrasil node keeps its own key.
+
+An announcement is accepted for two minutes. A verified address may stay
+in the encrypted profile for up to seven days for reconnection. Before
+dialing a delegated device, xVeil checks its authorization again.
+The signature identifies who announced the address. Connecting checks
+reachability and the identity of the node at that address.
+
+After upgrading, xVeil ignores unsigned Yggdrasil addresses from older
+automatic exchanges. Update both devices and open the chat. If there is
+no other connection, exchange fresh invitations over a trusted channel.
 
 ## Prepare Nostr fallback
 

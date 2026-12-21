@@ -11,7 +11,8 @@ class YggdrasilContacts {
   YggdrasilContacts(this._store);
   final Storage _store;
   static const lifetime = Duration(days: 7);
-  String _key(NodeId contact) => 'ygg.1.${contact.hex}';
+  // Ignore pre-signature contact hints after upgrading.
+  String _key(NodeId contact) => 'ygg.2.${contact.hex}';
 
   static BootstrapInvite? _parse(String raw) {
     try {

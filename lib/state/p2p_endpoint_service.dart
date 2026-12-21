@@ -15,6 +15,7 @@ import '../data/node/yggdrasil_contacts.dart';
 import '../data/transport/bootstrap_invite.dart';
 import '../data/transport/veil_flutter_transport.dart';
 import 'group_service_providers.dart';
+import 'yggdrasil_binding.dart';
 import 'messaging.dart';
 import 'p2p_policy_controller.dart';
 import 'providers.dart';
@@ -88,6 +89,7 @@ class P2PEndpointService {
     required this._myIdentity,
     Future<BootstrapInvite> Function()? myTransportIdentity,
     this.yggdrasilListener,
+    this.yggdrasilBinding,
     this.yggdrasilContacts,
     required this._listenPort,
     required this._listenScheme,
@@ -160,6 +162,7 @@ class P2PEndpointService {
   /// instead name a sovereign authority with no transport key or nonce.
   final Future<BootstrapInvite> Function()? _myTransportIdentity;
   final YggdrasilListener? yggdrasilListener;
+  final Future<YggdrasilBinding?> Function()? yggdrasilBinding;
   final YggdrasilContacts? yggdrasilContacts;
   final int Function() _listenPort;
   final String Function() _listenScheme;
@@ -195,6 +198,11 @@ class P2PEndpointService {
   /// Newest applied timestamp for each identity and physical device.
   /// Out-of-order delivery cannot replace a newer address for the same key.
   final Map<String, int> _peerEndpointTs = {};
+
+  // A sealed Nostr delivery identifies the sender but carries no native
+  // srcDevice. Keep only the signed evidence for the current batch so a
+  // later dial can check the live delegation again.
+  final _delegatedOffers = <String, bool Function(YggdrasilBinding)>{};
 
   /// The device of a contact a live session actually terminates at.
   ///
@@ -494,7 +502,7 @@ class P2PEndpointService {
     // Order overlapping mints by when they started, including two starts
     // in the same millisecond.
     final ts = mintedAt ?? _nextEndpointTimestamp(_now());
-    final uris = await (mint ?? _mintLocalUris)();
+    var uris = await (mint ?? _mintLocalUris)();
     if (uris.isEmpty) return;
     // AGAIN, after the mint. The policy answer above may already belong to
     // the identity that replaced ours.
@@ -524,7 +532,33 @@ class P2PEndpointService {
       myDevice = null;
     }
     if (_disposed) return;
+    Map<String, String>? proof;
+    if (yggdrasilListener != null && uris.any(YggdrasilBinding.isAddress)) {
+      try {
+        final binding = await yggdrasilBinding?.call().timeout(
+          _endpointReadDeadline,
+        );
+        if (_disposed) return;
+        if (myDevice != null) {
+          proof = binding?.sign(peer, myDevice, ts, uris, requestReshare);
+        }
+      } catch (_) {
+        // Preserve LAN and public candidates when signing is unavailable.
+      }
+      if (proof == null) {
+        uris = uris.where((u) => !YggdrasilBinding.isAddress(u)).toList();
+        if (uris.isEmpty) return;
+      }
+      if (_disposed ||
+          !await _localAllowsP2P(
+            peer,
+          ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
+          _disposed) {
+        return;
+      }
+    }
     final body = jsonEncode({
+      'y': ?proof,
       'v': 1,
       'ts': ts,
       'e': uris,
@@ -665,6 +699,7 @@ class P2PEndpointService {
         await announce(targets[next++]);
       }
     }
+
     await Future.wait([for (var i = 0; i < parallel; i++) worker()]);
   }
 
@@ -910,7 +945,7 @@ class P2PEndpointService {
           // still be verifiable after restart, even for an encrypted record.
           if (!_peerEndpoints.containsKey(peer.hex) &&
               (owner == peer ||
-                  (_messaging.identityOfDevice(owner) == peer &&
+                  (_messaging.deviceProofAllowed(peer, owner) &&
                       !_peerEndpoints.containsKey(owner.hex)))) {
             _rememberPeerEndpoints(peer.hex, [saved.toUri()]);
             if (owner != peer) {
@@ -1145,6 +1180,7 @@ class P2PEndpointService {
         bool reshareRequested;
         // The sender's device, when the frame names one.
         String? declaredDevice;
+        Object? proof;
         try {
           final m = jsonDecode(bodyJson);
           if (m is! Map || m['v'] != 1) {
@@ -1157,6 +1193,7 @@ class P2PEndpointService {
           }
           ts = (m['ts'] as num?)?.toInt() ?? 0;
           reshareRequested = m['r'] == 1;
+          proof = m['y'];
           final declared = m['d'];
           declaredDevice = declared is String && declared.isNotEmpty
               ? declared
@@ -1202,6 +1239,45 @@ class P2PEndpointService {
             peer == me ||
             await _isOwnDevice(peer).timeout(_endpointReadDeadline);
         if (_disposed) return;
+        bool Function(YggdrasilBinding)? delegated;
+        if (yggdrasilListener == null || proof == null) {
+          // Older releases may include an unsigned Yggdrasil address
+          // alongside usable LAN candidates. Never retain that address.
+          uris = uris.where((u) => !YggdrasilBinding.isAddress(u)).toList();
+          if (uris.isEmpty) return;
+        } else if (uris.any(YggdrasilBinding.isAddress)) {
+          if (declaredDevice == null) {
+            return;
+          }
+          final binding = await yggdrasilBinding?.call().timeout(
+            _endpointReadDeadline,
+          );
+          if (_disposed || binding == null) return;
+          final author = ownSender
+              ? binding.signer.selfId
+              : _messaging.identityOfDevice(peer) ?? peer;
+          final deviceKey = declaredDevice;
+          bool valid(YggdrasilBinding verifier) => verifier.accepts(
+            proof,
+            author,
+            me,
+            deviceKey,
+            ts,
+            uris,
+            reshareRequested,
+            _now(),
+          );
+          if (!valid(binding)) return;
+          if (!ownSender && author == peer && deviceKey != peer.hex) {
+            delegated = valid;
+          }
+          if (!await _localAllowsP2P(
+                peer,
+              ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
+              _disposed) {
+            return;
+          }
+        }
         if (!ownSender) {
           NodeId? declared;
           if (declaredDevice != null) {
@@ -1214,7 +1290,9 @@ class P2PEndpointService {
           }
           final device = declared;
           final verifiedDevice =
-              device != null && _messaging.identityOfDevice(device) == peer;
+              device != null &&
+              (delegated != null ||
+                  _messaging.identityOfDevice(device) == peer);
           // Old shares name the contact key. A new transport-key share must
           // bind its declared device through authenticated inbound evidence;
           // the untrusted `d` field alone cannot authorize a third-party dial.
@@ -1264,6 +1342,10 @@ class P2PEndpointService {
             }
           }
           if (updatedDevice != null) {
+            _delegatedOffers.remove(updatedDevice.hex);
+            if (delegated != null) {
+              _delegatedOffers[updatedDevice.hex] = delegated;
+            }
             _peerEndpointTs[updatedDevice.hex] = ts;
             _rememberPeerEndpoints(updatedDevice.hex, uris);
             (_contactDevices[peer.hex] ??= {})[updatedDevice.hex] =
@@ -1558,6 +1640,21 @@ class P2PEndpointService {
                 !transport.startsWith('tcp://'))) {
           continue;
         }
+        if (isYggdrasilTransport(transport) &&
+            alsoAccepts != null &&
+            !_messaging.deviceProofAllowed(alsoAccepts, peer)) {
+          final recheck = _delegatedOffers[peer.hex];
+          if (recheck != null) {
+            final verifier = await yggdrasilBinding?.call().timeout(
+              _endpointReadDeadline,
+            );
+            if (!current() || verifier == null || !recheck(verifier)) continue;
+          } else if (!await _isOwnDevice(
+            peer,
+          ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
+            continue;
+          }
+        }
         final presented = invite.nodeId;
         if (_messaging.identityOfDevice(presented) == peer) {
           target = presented;
@@ -1785,6 +1882,11 @@ final p2pEndpointServiceProvider = Provider<P2PEndpointService?>((ref) {
     myTransportIdentity: () async =>
         BootstrapInvite.parse(await transport.createInvite()),
     yggdrasilListener: stack.yggdrasilListener,
+    yggdrasilBinding: () async {
+      final signer = await ref.read(groupSignerProvider.future);
+      if (!ref.mounted || signer is! NativeGroupSigner) return null;
+      return YggdrasilBinding(signer);
+    },
     yggdrasilContacts: stack.yggdrasilListener == null
         ? null
         : YggdrasilContacts(ref.watch(storageProvider)),

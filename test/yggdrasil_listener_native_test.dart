@@ -7,6 +7,8 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/embedded_node.dart' show BootstrapPeerCfg;
+import 'package:xveil/state/yggdrasil_binding.dart';
+import 'package:xveil/state/group_service.dart' show NativeGroupSigner;
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
@@ -29,6 +31,21 @@ import 'package:xveil/state/p2p_endpoint_service.dart';
 import 'support/android_nostr.dart';
 import 'support/isolated_chat.dart';
 import 'support/stand_gate.dart';
+
+Future<YggdrasilBinding> _binding(
+  int index,
+  BootstrapInvite invite,
+  DynamicLibrary lib,
+) async => YggdrasilBinding(
+  NativeGroupSigner(
+    identityToml: await File(
+      'test/native/fixtures/ratchet_state_identity_$index.toml',
+    ).readAsString(),
+    selfId: invite.nodeId,
+    selfPubKey: invite.publicKey,
+    lib: lib,
+  ),
+);
 
 typedef _Receive = Void Function(Pointer<Void>, Pointer<Uint8>, Size);
 
@@ -257,6 +274,7 @@ void main() {
         localAllowsP2P: (p) async => p == bob,
         messagingAllowsP2P: (p) async => p == bob && permitAlice,
         yggdrasilListener: a.listener,
+        yggdrasilBinding: () => _binding(0, a.invite, lib),
         myIdentity: () => a.invite,
         selfNode: a.client.nodeId,
         listenScheme: () => 'quic',
@@ -281,6 +299,7 @@ void main() {
         localAllowsP2P: (p) async => p == alice,
         messagingAllowsP2P: (p) async => p == alice && permitBob,
         yggdrasilListener: b.listener,
+        yggdrasilBinding: () => _binding(1, b.invite, lib),
         myIdentity: () => b.invite,
         selfNode: b.client.nodeId,
         listenScheme: () => 'quic',
@@ -560,6 +579,7 @@ void main() {
             localAllowsP2P: (peer) async => peer == bob,
             messagingAllowsP2P: (peer) async => peer == bob,
             yggdrasilListener: a.listener,
+            yggdrasilBinding: () => _binding(0, a.invite, stand.lib),
             yggdrasilContacts: cache,
             myIdentity: () => a.invite,
             selfNode: a.client.nodeId,
@@ -837,6 +857,8 @@ void main() {
             messagingAllowsP2P: (peer) async => peer == contact,
             acceptedPeers: () async => [contact],
             yggdrasilListener: node.listener,
+            yggdrasilBinding: () =>
+                _binding(contact == bob ? 0 : 1, node.invite, lib),
             yggdrasilContacts: YggdrasilContacts(profile.store),
             myIdentity: () => node.invite,
             selfNode: node.client.nodeId,
@@ -937,6 +959,7 @@ void main() {
         localAllowsP2P: (peer) async => peer == bob,
         messagingAllowsP2P: (peer) async => peer == bob,
         yggdrasilListener: a.listener,
+        yggdrasilBinding: () => _binding(0, a.invite, lib),
         yggdrasilContacts: YggdrasilContacts(left.store),
         myIdentity: () => a.invite,
         selfNode: a.client.nodeId,

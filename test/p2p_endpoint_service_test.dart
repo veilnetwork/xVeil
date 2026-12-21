@@ -11,6 +11,7 @@ import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/state/messaging_core.dart';
+import 'package:xveil/state/yggdrasil_binding.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 
 import 'support/fake_setting_storage.dart';
@@ -41,6 +42,11 @@ class _FakeMessaging implements MessagingService {
   @override
   NodeId? identityOfDevice(NodeId device) => verifiedDevices[device.hex];
 
+  bool revoked = false;
+  @override
+  bool deviceProofAllowed(NodeId identity, NodeId device) =>
+      !revoked && verifiedDevices[device.hex] == identity;
+
   @override
   void Function(NodeId peer, String bodyJson)? onP2PEndpoints;
 
@@ -56,6 +62,29 @@ class _FakeMessaging implements MessagingService {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+// Native signature and delegation checks run in yggdrasil_binding_live_test.
+class _FixtureBinding extends Fake implements YggdrasilBinding {
+  @override
+  Map<String, String> sign(
+    NodeId target,
+    String device,
+    int issued,
+    List<String> offers,
+    bool request,
+  ) => {'fixture': 'valid'};
+  @override
+  bool accepts(
+    Object? proof,
+    NodeId author,
+    NodeId localDevice,
+    String device,
+    int issued,
+    List<String> offers,
+    bool request,
+    DateTime now,
+  ) => proof is Map && proof['fixture'] == 'valid';
 }
 
 class _Harness {
@@ -175,6 +204,7 @@ class _Harness {
         ? null
         : () async => transportIdentity!,
     yggdrasilListener: ygg,
+    yggdrasilBinding: () async => _FixtureBinding(),
     yggdrasilContacts: cache,
     listenPort: () => 9000,
     listenScheme: () => listenScheme,
@@ -315,6 +345,8 @@ void main() {
           'v': 1,
           'ts': h.now.millisecondsSinceEpoch,
           'e': [invite, _inviteUri(1)],
+          'd': _peer(1).hex,
+          'y': {'fixture': 'valid'},
         }),
       );
       await Future<void>.delayed(Duration.zero);
@@ -346,10 +378,87 @@ void main() {
     await h.svc.ensureReady(peer, budget: Duration.zero);
     expect(h.joined, isEmpty);
     h.messaging.verifiedDevices[device.hex] = peer;
+    h.messaging.revoked = true;
+    await h.svc.ensureReady(peer, budget: Duration.zero);
+    expect(h.joined, isEmpty);
+    h.messaging.revoked = false;
     await h.svc.ensureReady(peer, budget: Duration.zero);
     await Future<void>.delayed(Duration.zero);
     expect(h.joined, [invite]);
     h.svc.dispose();
+  });
+
+  test(
+    'a delegated offer can dial its signed device without a native srcDevice',
+    () async {
+      final h = _Harness(ygg: await listener(), admitOnJoin: true);
+      addTearDown(h.svc.dispose);
+      final peer = _peer(1);
+      final uri = _inviteUri(2, host: '[201::2]');
+      h.messaging.onP2PEndpoints!(
+        peer,
+        jsonEncode({
+          'v': 1,
+          'ts': h.now.millisecondsSinceEpoch,
+          'd': _peer(2).hex,
+          'e': [uri],
+          'y': {'fixture': 'valid'},
+        }),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(h.joined, [uri]);
+    },
+  );
+
+  test('an unsigned legacy frame keeps only its LAN candidate', () async {
+    final h = _Harness(ygg: await listener(), admitOnJoin: true);
+    addTearDown(h.svc.dispose);
+    final peer = _peer(1);
+    final uri = _inviteUri(1, host: '[201::2]');
+    final lan = _inviteUri(1);
+    final now = h.now.millisecondsSinceEpoch;
+    final store = FakeSettingStorage();
+    await store.putSetting('ygg.1.${peer.hex}', jsonEncode([now, uri]));
+    expect(await YggdrasilContacts(store).lookup(peer, h.now), isNull);
+    h.messaging.onP2PEndpoints!(
+      peer,
+      jsonEncode({
+        'v': 1,
+        'ts': now,
+        'd': peer.hex,
+        'e': [uri, lan],
+      }),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(h.svc.knownEndpoints(peer), [lan]);
+    expect(h.joined, [lan]);
+  });
+
+  test('unsigned Yggdrasil offers never reach the dialer or cache', () async {
+    final store = FakeSettingStorage();
+    final h = _Harness(ygg: await listener(), cache: YggdrasilContacts(store));
+    addTearDown(h.svc.dispose);
+    final peer = _peer(1);
+    final uri = _inviteUri(1, host: '[201::2]');
+    for (final proof in [
+      null,
+      {'fixture': 'invalid'},
+    ]) {
+      h.messaging.onP2PEndpoints!(
+        peer,
+        jsonEncode({
+          'v': 1,
+          'ts': h.now.millisecondsSinceEpoch,
+          'd': peer.hex,
+          'e': [uri],
+          'y': ?proof,
+        }),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(h.svc.knownEndpoints(peer), isEmpty);
+      expect(h.joined, isEmpty);
+      expect(store.settings, isEmpty);
+    }
   });
 
   test('Yggdrasil reserves a slot alongside QUIC LAN and srflx', () async {
@@ -393,6 +502,8 @@ void main() {
               'v': 1,
               'ts': h.now.millisecondsSinceEpoch,
               'e': [_inviteUri(2, host: '[201::3]'), invite],
+              'd': _peer(1).hex,
+              'y': {'fixture': 'valid'},
             }),
           );
           await Future<void>.delayed(Duration.zero);
