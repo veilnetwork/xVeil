@@ -55,6 +55,7 @@ class IsolatedChatStand {
       sendContentRequest: messaging.sendGroupContentRequest,
       sendContentReceipt: messaging.sendGroupContentReceipt,
       grantContentServe: messaging.grantGroupContentServe,
+      retainContentGrants: messaging.retainGroupContentGrants,
       startContentPull: (peer, id) async =>
           await messaging.downloadContent(peer, id) !=
           ContentDownloadResult.noOffer,

@@ -120,6 +120,11 @@ class _Stand {
       },
       close: () async {},
     );
+    service.grantGroupContentServe(
+      transport.requester,
+      cid,
+      groupId: transport.requester,
+    );
   }
 
   Future<void> finish() {
@@ -189,6 +194,25 @@ void main() {
     },
     skip: !diagnosticJournal.enabled,
   );
+
+  test('removal during a source read stops datagrams to a contact', () {
+    return run((stand, time) {
+      final held = Completer<void>();
+      stand.holdNextRead = held;
+      stand.transport.request(stand.cid);
+      time.flushMicrotasks();
+      expect(stand.holdNextRead, isNull);
+      stand.service.retainGroupContentGrants(
+        stand.transport.requester,
+        (_) => false,
+      );
+      held.complete();
+      time.flushMicrotasks();
+      stand.transport.request(stand.cid);
+      time.elapse(const Duration(seconds: 16));
+      expect(stand.transport.sent, isEmpty);
+    });
+  });
 
   test(
     'progressing datagram serve keeps its exclusive slot past 50 seconds',

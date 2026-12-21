@@ -12,11 +12,11 @@ class _MessagingGroupContent {
   // The group layer separately checks the signed request's calendar validity.
   int get _leaseNowMs => _owner._retryNow().millisecondsSinceEpoch;
 
-  /// Membership-authorized serve grants: `<peerHex>|<cid>` → expiry (ms).
+  /// Keep independent leases for files shared in multiple groups.
   /// Granted by the group layer after [onGroupContentRequest] authorizes; lets
   /// [_serveStream] serve a NON-contact group member. RAM-only — after a
   /// restart the member's retry re-authorizes.
-  final Map<String, int> _groupServeGrants = {};
+  final Map<(NodeId, String), Map<NodeId?, int>> _groupServeGrants = {};
 
   /// Receiver-side mirror of the group content authorization: these peers are
   /// current group members that the group layer has just sent a signed fetch
@@ -87,10 +87,14 @@ class _MessagingGroupContent {
     NodeId peer,
     String cid, {
     Duration ttl = const Duration(minutes: 10),
+    NodeId? groupId,
   }) {
     final now = _leaseNowMs;
-    _groupServeGrants.removeWhere((_, exp) => exp <= now);
-    _groupServeGrants['${peer.hex}|$cid'] = now + ttl.inMilliseconds;
+    _groupServeGrants.removeWhere((_, leases) {
+      leases.removeWhere((_, exp) => exp <= now);
+      return leases.isEmpty;
+    });
+    (_groupServeGrants[(peer, cid)] ??= {})[groupId] = now + ttl.inMilliseconds;
     devLog(
       () =>
           'xVeil[content]: group serve GRANTED '
@@ -111,7 +115,11 @@ class _MessagingGroupContent {
     final manifest =
         _owner._serving[cid]?.manifest ??
         await _owner._loadPersistedManifest(cid);
-    if (manifest == null || manifest.contentId != cid) return;
+    if (manifest == null ||
+        manifest.contentId != cid ||
+        !groupServeGranted(peer, cid)) {
+      return;
+    }
     try {
       await _owner._sendGroupContentManifest(
         peer,
@@ -135,8 +143,18 @@ class _MessagingGroupContent {
     }
   }
 
+  void retainGroupContentGrants(NodeId groupId, bool Function(NodeId) keep) {
+    _groupServeGrants.removeWhere((key, leases) {
+      if (leases.containsKey(groupId) && !keep(key.$1)) leases.remove(groupId);
+      return leases.isEmpty;
+    });
+  }
+
   bool groupServeGranted(NodeId peer, String cid) =>
-      (_groupServeGrants['${peer.hex}|$cid'] ?? 0) > _leaseNowMs;
+      _groupServeGrants[(peer, cid)]?.values.any(
+        (expiry) => expiry > _leaseNowMs,
+      ) ??
+      false;
 
   void allowGroupPullSources(
     String cid,
@@ -206,6 +224,32 @@ class _MessagingGroupContent {
     }
   }
 
+  // Keep the scope on disk even when a replica restarts without a live
+  // group service. The same bytes can also have an independent private offer.
+  Future<void> markGroupContent(String cid) async {
+    final key = 'group-content:$cid';
+    if (await _owner._storage.getSetting(key) == null) {
+      await _owner._storage.putSetting(key, '1');
+    }
+  }
+
+  Future<bool> requiresGrant(NodeId peer, String cid) async {
+    if (await _owner._storage.getSetting('group-content:$cid') == null) {
+      return false;
+    }
+    final rows = await _owner._storage.loadMessages(peer.hex);
+    for (final row in rows.reversed) {
+      if (row.direction != MessageDirection.outgoing ||
+          (row.fileContentId ?? row.fileId) != cid) {
+        continue;
+      }
+      final offer = _StoredPostEligibility(_owner, peer, row);
+      await offer.prepare();
+      if (offer.canSend) return false;
+    }
+    return true;
+  }
+
   Future<void> persistRequiredGroupManifest(ContentManifest manifest) async {
     final cid = manifest.contentId;
     // The manifest is what makes the blob/source SERVABLE — a swallowed failure
@@ -240,6 +284,7 @@ class _MessagingGroupContent {
       chunkBytes: MessagingService._contentChunkBytes,
     );
     final cid = m.contentId;
+    await markGroupContent(cid);
     if (!await _owner._storage.hasFile(cid)) {
       await _owner._storage.storeFile(cid, bytes, name: name);
     }
@@ -323,6 +368,7 @@ class _MessagingGroupContent {
           )) {
         throw _SourceAccessRevoked();
       }
+      await markGroupContent(manifest.contentId);
       await persistRequiredGroupManifest(manifest);
     } catch (_) {
       await close();
@@ -413,12 +459,13 @@ class _MessagingGroupContent {
     final now = _leaseNowMs;
     return [
       for (final e in _groupServeGrants.entries)
-        if (e.value > now)
-          {
-            'peer': e.key.split('|').first,
-            'cid': e.key.split('|').last,
-            'expiresInMs': e.value - now,
-          },
+        for (final expiry in e.value.values)
+          if (expiry > now)
+            {
+              'peer': e.key.$1.hex,
+              'cid': e.key.$2,
+              'expiresInMs': expiry - now,
+            },
     ];
   }
 }

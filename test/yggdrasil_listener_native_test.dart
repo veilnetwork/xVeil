@@ -1847,7 +1847,7 @@ void main() {
         verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
         [for (final key in keys) env['XV_YGG_$key']!],
       );
-      final node = await stand.start(
+      var node = await stand.start(
         index,
         listenPort: int.parse(env['XV_YGG_PORT_$role']!),
       );
@@ -1860,7 +1860,7 @@ void main() {
       final ids = invites.map((inv) => inv.nodeId).toList();
       expect(ids.toSet(), hasLength(3));
       final peers = ids.toSet()..remove(ids[index]);
-      final chat = await stand.chatWithId(
+      var chat = await stand.chatWithId(
         node.client,
         node.path,
         null,
@@ -1873,7 +1873,7 @@ void main() {
           Contact(nodeId: peer, status: ContactStatus.accepted),
         );
       }
-      final group = await stand.groups(
+      var group = await stand.groups(
         index,
         ids[index],
         node.client,
@@ -1885,7 +1885,7 @@ void main() {
       final invite = invites[next];
       final port = int.parse(env['XV_YGG_BRIDGE_${keys[next]}']!);
       final gate = attachment ? await StandGate.open(port) : null;
-      await node.client.joinP2PEndpoint(
+      Future<void> connectNext() => node.client.joinP2PEndpoint(
         BootstrapInvite(
           publicKey: invite.publicKey,
           nonce: invite.nonce,
@@ -1893,6 +1893,7 @@ void main() {
           transport: 'tcp://[::1]:${gate?.port ?? port}',
         ).toUri(),
       );
+      await connectNext();
       await waitFor('both peers admitted', () async {
         for (final peer in peers) {
           if (!(await node.client.peerPnetStatus(peer.bytes)).admitted) {
@@ -2018,6 +2019,9 @@ void main() {
       );
       await barrier('joined');
       if (attachment) {
+        final revoke = env['XV_YGG_ATTACHMENT_MODE'] == '--attachment-revoke';
+        final restart =
+            revoke || env['XV_YGG_ATTACHMENT_MODE'] == '--attachment-restart';
         const size = 6 * 1024 * 1024 + 17;
         const filename = 'triangle.bin';
         final bytes = Uint8List(size);
@@ -2025,10 +2029,14 @@ void main() {
           bytes[i] = (i * 31 + (i >> 16)) & 255;
         }
         final sources = <NodeId>{};
-        chat.service.onGroupContentVerifiedSources = (cid, verified) async {
-          await group.handleVerifiedContentSources(cid, verified);
-          sources.addAll(verified);
-        };
+        void trackSources() {
+          chat.service.onGroupContentVerifiedSources = (cid, verified) async {
+            await group.handleVerifiedContentSources(cid, verified);
+            sources.addAll(verified);
+          };
+        }
+
+        trackSources();
         if (index == 0) {
           final cid = await chat.service.registerGroupContentStreaming(
             filename,
@@ -2065,6 +2073,7 @@ void main() {
         // A fast replica can otherwise win every range before A even
         // streams a piece. Hold B's request until C is downloading from A.
         final delayed = Completer<String>();
+        final denied = Completer<bool>();
         if (index == 1) {
           expect(await group.fetchGroupContent(gid, cid, ids.first), isTrue);
           await waitFor(
@@ -2102,9 +2111,65 @@ void main() {
             Uint8List.sublistView(bytes, 0, piece),
           );
           await publish('cut');
-          expect(await download, isTrue);
+          if (restart) {
+            await waitFor(
+              'replica disconnected',
+              () => marker('offline', 'B').exists(),
+            );
+            await sub.cancel();
+            await stand.closeGroups(chat.service, group);
+            await chat.close();
+            final profile = node.path;
+            await node.stop();
+            await download;
+            node = await stand.start(index, listenPort: node.port);
+            expect(node.invite.nodeId, ids[index]);
+            chat = await stand.chatWithId(
+              node.client,
+              profile,
+              null,
+              reopen: true,
+              p2pStreamAllowed: (peer) async => peers.contains(peer),
+            );
+            group = await stand.groups(
+              index,
+              ids[index],
+              node.client,
+              chat.store,
+              chat.service,
+            );
+            sources.clear();
+            trackSources();
+            expect(await chat.store.hasFile(cid), isFalse);
+            expect(
+              await chat.store.readFileRange(cid, 0, piece),
+              Uint8List.sublistView(bytes, 0, piece),
+            );
+            expect((await group.messagesOf(gid)).single.ref, message.ref);
+            await publish('reopened');
+          } else {
+            expect(await download, isTrue);
+          }
         } else if (index == 0) {
           await waitFor('cut', () => marker('cut', 'C').exists());
+          if (revoke) {
+            await waitFor(
+              'replica disconnected',
+              () => marker('offline', 'B').exists(),
+            );
+            expect(
+              await group.addControlOp(
+                gid,
+                ControlOp.removeMember,
+                target: ids.last,
+              ),
+              isTrue,
+            );
+            await waitFor(
+              'revocation applied',
+              () => marker('removed', 'B').exists(),
+            );
+          }
           gate.cut();
         } else {
           await waitFor('started', () => marker('started', 'C').exists());
@@ -2113,7 +2178,45 @@ void main() {
           );
           chat.service.onGroupContentRequest = (peer, json) =>
               group.handleContentRequest(json);
-          expect(await group.handleContentRequest(request), isTrue);
+          if (restart) {
+            // For removal, deliberately issue a lease before the control
+            // update, while the recipient is already disconnected.
+            gate.cut();
+            bool hasLease() => chat.service.debugGroupServeGrants().any(
+              (entry) => entry['peer'] == ids.last.hex && entry['cid'] == cid,
+            );
+            if (revoke) {
+              expect(await group.handleContentRequest(request), isTrue);
+              expect(hasLease(), isTrue);
+            }
+            await publish('offline');
+            if (revoke) {
+              await waitFor(
+                'member removed',
+                () async =>
+                    (await group.stateOf(gid))?.isMember(ids.last) == false,
+              );
+              expect(hasLease(), isFalse);
+              expect(await group.handleContentRequest(request), isFalse);
+              chat.service.onGroupContentRequest = (peer, json) async {
+                final granted = await group.handleContentRequest(json);
+                if (peer == ids.last &&
+                    json != request &&
+                    !denied.isCompleted) {
+                  denied.complete(!granted);
+                }
+              };
+              await publish('removed');
+            }
+            await waitFor(
+              'receiver restarted',
+              () => marker('reopened', 'C').exists(),
+            );
+            gate.resume();
+            await connectNext();
+          } else {
+            expect(await group.handleContentRequest(request), isTrue);
+          }
         }
         await waitFor('author isolated', () async {
           for (final peer in peers) {
@@ -2124,12 +2227,55 @@ void main() {
           }
           return true;
         });
+        if (revoke) {
+          if (index == 2) {
+            // C still sees its old membership. B must enforce the new state.
+            expect((await group.stateOf(gid))!.isMember(ids.last), isTrue);
+            final retry = group.fetchGroupContent(gid, cid, ids.first);
+            await waitFor(
+              'new request rejected',
+              () => marker('denied', 'B').exists(),
+            );
+            // Allow the independent direct stream probe to run. The offline
+            // author's anonymous retries otherwise take several minutes.
+            await Future.any([
+              retry.then<void>((_) {}),
+              Future<void>.delayed(const Duration(seconds: 12)),
+            ]);
+            expect(await chat.store.hasFile(cid), isFalse);
+            expect(sources, isEmpty);
+            await chat.service.cancelContentDownload(cid);
+            await retry.timeout(const Duration(seconds: 10));
+            expect(await chat.store.hasFile(cid), isFalse);
+          } else if (index == 1) {
+            expect(
+              await denied.future.timeout(const Duration(seconds: 15)),
+              isTrue,
+            );
+            await publish('denied');
+          }
+          await barrier('finished');
+          if (index == 1) {
+            final sent = gate.forwardedBytes - before;
+            stdout.writeln(
+              'Triangle B forwarded $sent bytes after removal test',
+            );
+            expect(sent, lessThan(256 * 1024));
+          }
+          return;
+        }
         if (index == 2) {
+          if (restart) {
+            expect(await group.fetchGroupContent(gid, cid, ids.first), isTrue);
+          }
           await waitFor(
             'verified after cut',
             () async => sources.contains(ids[1]),
           );
-          expect(sources, unorderedEquals(ids.take(2)));
+          expect(
+            sources,
+            restart ? contains(ids[1]) : unorderedEquals(ids.take(2)),
+          );
           expect(await chat.store.loadFile(cid), bytes);
         }
         expect((await group.messagesOf(gid)).single.ref, message.ref);

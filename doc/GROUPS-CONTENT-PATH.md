@@ -80,8 +80,17 @@ unrelated fanout peers.
 
 Unauthorized requests are silently dropped. The protocol gives the
 requester no explicit signal distinguishing refusal from an offline holder.
-A new decision uses current membership. Existing in-memory grants have
-their own lifetime.
+The holder serializes requests with group changes. Once it saves a removal,
+it drops that group's in-memory grants for the departing peer. Removing the
+holder invalidates its grants for the whole group. Another group's grant or
+a separate eligible private offer can still allow the same bytes. Removal
+cannot recall previously received bytes or affect an offline holder before
+it learns of the change.
+
+Group registration and group downloads persist a scope marker per CID.
+For marked content, accepting a contact alone does not authorize delivery.
+The marker survives restart. Older files are marked on registration or
+group download, with no bulk migration of existing profiles.
 
 ### 3. Who serves
 

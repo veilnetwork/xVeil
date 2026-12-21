@@ -527,6 +527,8 @@ void main() {
       );
       final control = await register('allowed.bin');
       final denied = await register('denied.bin');
+      mA.grantGroupContentServe(b, control);
+      mA.grantGroupContentServe(b, denied);
       if (!durable) expect(await sA.getSetting('served:$denied'), isNull);
       Future<WireKind> request(String cid) async {
         final terminal = Completer<WireKind>();

@@ -361,6 +361,7 @@ class HeadlessRuntime {
         sendPublicMediaGrantRequest: messaging.sendSpacePublicMediaGrantRequest,
         sendGroupCallFrame: messaging.sendGroupCallSignal,
         grantContentServe: messaging.grantGroupContentServe,
+        retainContentGrants: messaging.retainGroupContentGrants,
         grantPublicContentServe: (peer, contentId) =>
             messaging!.grantGroupContentServe(
               peer,

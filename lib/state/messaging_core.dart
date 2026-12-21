@@ -1091,7 +1091,11 @@ class MessagingService {
     NodeId peer,
     String cid, {
     Duration ttl = const Duration(minutes: 10),
-  }) => _groupContent.grantGroupContentServe(peer, cid, ttl: ttl);
+    NodeId? groupId,
+  }) => _groupContent.grantGroupContentServe(peer, cid, ttl: ttl, groupId: groupId);
+
+  void retainGroupContentGrants(NodeId groupId, bool Function(NodeId) keep) =>
+      _groupContent.retainGroupContentGrants(groupId, keep);
 
   bool _groupServeGranted(NodeId peer, String cid) =>
       _groupContent.groupServeGranted(peer, cid);
@@ -4224,8 +4228,11 @@ class MessagingService {
     // then sent every candidate a signed membership request. Keep this scoped
     // to (peer,cid,TTL): it must never turn group membership into a generic
     // read/probe capability.
-    _allowGroupPullSources(contentId, sources);
-    return downloadContentFromAny(sources, contentId);
+    return _groupContent.markGroupContent(contentId).then((_) {
+      if (_disposed) return ContentDownloadResult.noOffer;
+      _allowGroupPullSources(contentId, sources);
+      return downloadContentFromAny(sources, contentId);
+    });
   }
 
   /// Public-Space counterpart of [downloadGroupContentFromAny]. Callers have

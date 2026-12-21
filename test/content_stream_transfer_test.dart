@@ -2826,6 +2826,53 @@ void main() {
     });
   }
 
+  Future<Uint8List> readFromA(String cid) async {
+    final stream = (await tB.openStream(a))!;
+    try {
+      await stream.write(
+        Uint8List(48)..setAll(0, [
+          for (var i = 0; i < cid.length; i += 2)
+            int.parse(cid.substring(i, i + 2), radix: 16),
+        ]),
+      );
+      final all = BytesBuilder(copy: false);
+      while (true) {
+        final next = await stream.read().timeout(
+          const Duration(seconds: 20),
+        );
+        if (next.isEmpty) break;
+        all.add(next);
+      }
+      return all.takeBytes();
+    } finally {
+      await stream.close();
+    }
+  }
+
+  test('removal from one group preserves a second lease for the same file', () async {
+    final bytes = _rnd(16000, 412);
+    final cid = await mA.registerGroupContent(bytes, name: 'shared.bin');
+    mA.grantGroupContentServe(b, cid, groupId: a);
+    mA.grantGroupContentServe(b, cid, groupId: b);
+    mA.retainGroupContentGrants(a, (_) => false);
+    expect(_containsSlice(await readFromA(cid), bytes), isTrue);
+    mA.retainGroupContentGrants(b, (_) => false);
+    expect(await readFromA(cid), isEmpty);
+  });
+
+  test('a private offer independently permits the same group file', () async {
+    final bytes = _rnd(16000, 411);
+    final cid = await mA.registerGroupContent(bytes, name: 'movie.bin');
+    expect(await readFromA(cid), isEmpty);
+    mA.grantGroupContentServe(b, cid);
+    expect(_containsSlice(await readFromA(cid), bytes), isTrue);
+    await mA.dispose();
+    mA = MessagingService(tA, sA, contentPacing: Duration.zero)..start();
+    expect(await readFromA(cid), isEmpty);
+    expect(await advertiseFromA(bytes), cid);
+    expect(_containsSlice(await readFromA(cid), bytes), isTrue);
+  });
+
   for (final mode in [
     'revoked',
     'record-lost',
@@ -2859,28 +2906,8 @@ void main() {
         sourceRoots: delegated ? [dir.path] : const [],
       );
       if (mode == 'record-lost') await sA.putSetting('served:$cid', '');
-      Future<Uint8List> pull() async {
-        final stream = (await tB.openStream(a))!;
-        try {
-          await stream.write(
-            Uint8List(48)..setAll(0, [
-              for (var i = 0; i < cid.length; i += 2)
-                int.parse(cid.substring(i, i + 2), radix: 16),
-            ]),
-          );
-          final all = BytesBuilder(copy: false);
-          while (true) {
-            final next = await stream.read().timeout(
-              const Duration(seconds: 20),
-            );
-            if (next.isEmpty) break;
-            all.add(next);
-          }
-          return all.takeBytes();
-        } finally {
-          await stream.close();
-        }
-      }
+      mA.grantGroupContentServe(b, cid);
+      Future<Uint8List> pull() => readFromA(cid);
 
       expect(
         _containsSlice(await pull(), original),

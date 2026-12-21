@@ -117,9 +117,10 @@ extension _MessagingContentServer on MessagingService {
                   !(await isOwnDevice?.call(peer) ?? false))) {
             continue;
           }
+          final scoped = sibling || await _groupContent.requiresGrant(peer, cid);
           bool authorized() =>
               consent._consentCurrent(peer, read.epoch) &&
-              (!sibling || _groupServeGranted(peer, cid));
+              (!scoped || _groupServeGranted(peer, cid));
           if (!authorized() || _disposed) continue;
           final served = _serving[cid];
           if (served == null) break;
@@ -599,23 +600,19 @@ extension _MessagingContentServer on MessagingService {
         identityOfDevice: identityOfDevice,
         deviceProofAllowed: deviceProofAllowed,
       );
-      // Serve accepted 1:1 contacts as always; a NON-contact group member is
-      // served iff it holds a live membership grant for THIS cid (groups
-      // content path — the grant was minted by the authorized signed request).
-      // MY OWN DEVICE is served without either: it is the same person, it
-      // already receives every mirror row naming this cid, and its grant
-      // request cannot land — the gcr re-drive is remembered as a replay
-      // before the grant is ever minted. The document, not a contact row,
-      // is what vouches for it.
+      // A contact can also be a former member. Only an independent
+      // private offer or a linked device can dispense with the group grant.
       final ownDevice = await isOwnDevice?.call(peer) ?? false;
-      if (!ownDevice &&
-          (contact == null || contact.status != ContactStatus.accepted) &&
-          !_groupServeGranted(peer, cid)) {
+      final scoped = !ownDevice &&
+          (contact?.status != ContactStatus.accepted ||
+              await _groupContent.requiresGrant(peer, cid));
+      bool permitted() => !scoped || _groupServeGranted(peer, cid);
+      if (!permitted()) {
         devLog(
           () =>
               'xVeil[content]: stream-serve DENIED '
               '${cid.substring(0, 12)} <- ${peer.short} '
-              '(not accepted, no group grant)',
+              '(no current permission)',
         );
         return;
       }
@@ -703,6 +700,7 @@ extension _MessagingContentServer on MessagingService {
       // Source reopening/hashing and contact storage can await. Do not let a
       // revocation learned during those awaits publish even a fresh manifest.
       recheckDeviceProof();
+      if (!permitted()) return;
       if (creditRequested) {
         stream = ContentStreamCreditSender(
           stream,
@@ -785,6 +783,7 @@ extension _MessagingContentServer on MessagingService {
         }
         if (_disposed) throw StateError('messaging service disposed');
         recheckDeviceProof();
+        if (!permitted()) return;
         stallStage = FileServeStallStage.payload;
         final writeTimer = _fileActivity.startWork();
         try {

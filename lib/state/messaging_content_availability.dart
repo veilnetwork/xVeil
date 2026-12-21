@@ -530,6 +530,11 @@ class _MessagingContentAvailability {
           break;
         }
       }
+      if (post == null &&
+          !_owner._groupServeGranted(peer, contentId) &&
+          await _owner._groupContent.requiresGrant(peer, contentId)) {
+        return;
+      }
       final eligibility = post == null
           ? null
           : _StoredPostEligibility(_owner, peer, post);

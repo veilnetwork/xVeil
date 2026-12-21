@@ -51,6 +51,8 @@ def run():
         "--triangle-video": "room",
         "--directory": "directory",
         "--attachment": "attachment",
+        "--attachment-restart": "attachment",
+        "--attachment-revoke": "attachment",
     }
     selected = [flag for flag in scenarios if flag in args]
     if len(selected) > 1:
@@ -229,6 +231,7 @@ def run():
                 env["XV_YGG_BRIDGE" + suffix] = str(endpoint)
         command = ["flutter", "test", "--no-pub", *args, test]
         if triangle:
+            env["XV_YGG_ATTACHMENT_MODE"] = selected[0]
             env["XV_YGG_ROOM_VIDEO"] = "1" if selected[0] == "--triangle-video" else "0"
             # Native receive callbacks are indexed by sender per process.
             # Two recipients of the same sender need separate processes.

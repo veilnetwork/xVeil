@@ -373,6 +373,7 @@ void main() {
         ),
         epochService: GroupEpochService(transport.mailboxCrypto()),
         grantContentServe: messaging.grantGroupContentServe,
+        retainContentGrants: messaging.retainGroupContentGrants,
         sendContentRequest: messaging.sendGroupContentRequest,
         startContentPullFromAny: (holders, cid) async =>
             await messaging.downloadGroupContentFromAny(holders, cid) !=

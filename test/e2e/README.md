@@ -454,6 +454,21 @@ and match the original bytes. B must send less than the whole file to C
 including transport overhead. The test allows direct streams between
 preaccepted contacts. It does not exercise a physical network change.
 
+Use `--attachment-restart` instead of `--attachment` to also disconnect B
+and restart C's node and services with the same encrypted profile. C must
+retain a partial file and exactly one message. After B reconnects, C
+requests the file again with A still offline. Check the final bytes and
+the B–C traffic counter as above. This tests an explicit retry after a
+restart, without an automatic download on startup.
+
+Run `python3 tool/yggdrasil_stand.py --attachment-revoke -r expanded`
+to grant C access at B while disconnected, then remove C at A. B must
+drop the existing grant and reject both the old and fresh requests.
+C restarts with stale membership and remains an accepted contact. During
+the 12-second retry window it must receive no verified source and no
+complete file. The test cancels outstanding retries and requires less
+than 256 KiB of traffic from B to C, including protocol overhead.
+
 Run `python3 tool/yggdrasil_stand.py --triangle -r expanded` for the
 three-way group call. Each Flutter process owns a separate node and
 profile because the native receive callback registry indexes senders
@@ -817,6 +832,20 @@ Veil через ygg0 без реле Veil. A публикует только с�
 Проверяются вклад обоих источников, совпадение всех байтов и объём передачи
 от B к C меньше размера файла с учётом служебного трафика. Стенд разрешает
 прямые потоки между принятыми контактами. Смена физической сети не проверяется.
+
+С параметром `--attachment-restart` вместо `--attachment` стенд также
+отключает B и перезапускает узел и службы C с прежним зашифрованным
+профилем. На C должны сохраниться часть файла и одно сообщение. После
+возврата B получатель C снова запрашивает файл. Автор A остаётся вне сети.
+Проверяются все байты файла и объём передачи от B к C. Для этого сценария
+нужен повторный запрос после запуска.
+
+В режиме `--attachment-revoke` узел B выдаёт отключённому C разрешение,
+затем A исключает C. Узел B должен отозвать разрешение и отклонить старый
+и новый запросы. После перезапуска C ещё считает себя участником и остаётся
+личным контактом B. За 12 секунд повторных попыток у C не должно появиться
+подтверждённого источника или полного файла. Стенд отменяет оставшиеся
+попытки и проверяет, что B передал C менее 256 КиБ с учётом служебных данных.
 
 В варианте `offline restart=true` получатель выключается до постановки
 приветствия в очередь. Оба узла перезапускаются и открывают прежние

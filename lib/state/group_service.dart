@@ -739,6 +739,7 @@ class GroupService implements ArchiveGroups {
     this.sendGroupCallFrame,
     this.groupCallDeviceProofAllowed,
     this.grantContentServe,
+    this.retainContentGrants,
     this.grantPublicContentServe,
     this.startContentPull,
     this.startContentPullFromAny,
@@ -905,7 +906,12 @@ class GroupService implements ArchiveGroups {
   final bool Function(NodeId identity, NodeId device)? groupCallDeviceProofAllowed;
 
   /// Opens the serve gate for an authorized member (wire layer grant).
-  final void Function(NodeId peer, String cid)? grantContentServe;
+  final void Function(NodeId peer, String cid, {required NodeId groupId})?
+      grantContentServe;
+
+  /// Reconcile existing leases with the newly committed membership.
+  final void Function(NodeId groupId, bool Function(NodeId) keep)?
+      retainContentGrants;
 
   /// Opens the same exact content-stream gate for a verified public reference,
   /// with a shorter public-request TTL chosen by the messaging host.
@@ -7878,6 +7884,16 @@ class GroupService implements ArchiveGroups {
     } finally {
       if (identical(_bundleWrites[key], write)) _bundleWrites.remove(key);
     }
+    // Fold lazily. Most saved groups have no active file transfers.
+    late final membership = foldControlLog(
+      owner: b.manifest.owner,
+      entries: b.control,
+      verify: (entry) => _validControlFor(b.manifest, entry),
+    ).state;
+    retainContentGrants?.call(
+      b.manifest.groupId,
+      (peer) => membership.isMember(_signer.selfId) && membership.isMember(peer),
+    );
     // Every bundle write is where a key can appear — minted here by a rotation,
     // or arrived in a snapshot — so this is the one place that sees them all.
     // Not awaited: the write is what the caller was promised, and a sibling
@@ -19076,6 +19092,12 @@ class GroupService implements ArchiveGroups {
     }
     if (r == null) return false;
     final req = r;
+    // A concurrent removal must either precede authorization or revoke
+    // the issued grant. Do not grant from a stale snapshot after a save.
+    return _serialized(req.groupId, () => _authorizeContentRequest(req));
+  }
+
+  Future<bool> _authorizeContentRequest(GroupContentRequest req) async {
     final bundle = await load(req.groupId);
     if (bundle == null) {
       devLog(() => 'xVeil[groups]: content request for unknown group — drop');
@@ -19144,7 +19166,7 @@ class GroupService implements ArchiveGroups {
         createdAtTickMs: _spaceReceiptElapsedMs(),
       );
     }
-    grantContentServe?.call(req.requester, req.contentId);
+    grantContentServe?.call(req.requester, req.contentId, groupId: req.groupId);
     return true;
   }
 

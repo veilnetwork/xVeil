@@ -2830,7 +2830,7 @@ void main() {
     ownerSvc = GroupService(
       ownerStorage,
       _FakeSigner(owner),
-      grantContentServe: (_, _) {},
+      grantContentServe: (_, _, {required groupId}) {},
       activePeers: () async => {bob},
     );
     addTearDown(ownerSvc.dispose);
@@ -6315,7 +6315,7 @@ void main() {
       final svc = GroupService(
         storage,
         _FakeSigner(owner),
-        grantContentServe: (peer, cid) => grants.add((peer, cid)),
+        grantContentServe: (peer, cid, {required groupId}) => grants.add((peer, cid)),
       );
       final gid = await svc.createGroup('G');
       await svc.addControlOp(
@@ -6536,7 +6536,7 @@ void main() {
       ownerSvc = GroupService(
         ownerStorage,
         _FakeSigner(owner),
-        grantContentServe: (peer, contentId) =>
+        grantContentServe: (peer, contentId, {required groupId}) =>
             ownerGrants.add((peer, contentId)),
         sendContentRequest: (holder, requestJson) async {
           ownerRequestTargets.add(holder);
@@ -6550,7 +6550,7 @@ void main() {
       bobSvc = GroupService(
         bobStorage,
         _FakeSigner(bob),
-        grantContentServe: (peer, contentId) =>
+        grantContentServe: (peer, contentId, {required groupId}) =>
             bobGrants.add((peer, contentId)),
         sendContentRequest: (holder, requestJson) async {
           if (holder != owner || !ownerOnline) {
@@ -6782,7 +6782,7 @@ void main() {
       final bobSvc = GroupService(
         bobStorage,
         _FakeSigner(bob),
-        grantContentServe: (peer, contentId) =>
+        grantContentServe: (peer, contentId, {required groupId}) =>
             bobGrants.add((peer, contentId)),
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
@@ -19021,7 +19021,7 @@ void main() {
       masterStore,
       _FakeSigner(owner),
       send: (peer, group, json) async => masterSent.add(peer),
-      grantContentServe: (peer, contentId) => grants.add((peer, contentId)),
+      grantContentServe: (peer, contentId, {required groupId}) => grants.add((peer, contentId)),
     )..myDevice = masterDevice;
     addTearDown(master.dispose);
     expect(await master.linkDevice(bob, sovereign: sovereign,
@@ -33395,7 +33395,7 @@ void main() {
         ownerStorage,
         _FakeSigner(owner),
         send: (peer, _, payload) async => sentSync.add((peer, payload)),
-        grantContentServe: (peer, cid) => contentGrants.add((peer, cid)),
+        grantContentServe: (peer, cid, {required groupId}) => contentGrants.add((peer, cid)),
         epochService: GroupEpochService(
           LoopbackMailboxCrypto(senderForOpen: owner),
         ),
@@ -37399,14 +37399,14 @@ void main() {
     final ownerSvc = GroupService(
       ownerStorage,
       _FakeSigner(owner),
-      grantContentServe: (peer, contentId) =>
+      grantContentServe: (peer, contentId, {required groupId}) =>
           ownerGrants.add((peer, contentId)),
       contentGrantDelay: Duration.zero,
     );
     final bobSvc = GroupService(
       bobStorage,
       _FakeSigner(bob),
-      grantContentServe: (peer, contentId) => bobGrants.add((peer, contentId)),
+      grantContentServe: (peer, contentId, {required groupId}) => bobGrants.add((peer, contentId)),
       contentGrantDelay: Duration.zero,
     );
     final carolSvc = GroupService(carolStorage, _FakeSigner(carol));
