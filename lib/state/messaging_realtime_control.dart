@@ -392,6 +392,22 @@ class _MessagingRealtimeControl {
     );
   }
 
+  Future<({Contact? contact, Object epoch})?> _groupCallConsent(NodeId peer) async {
+    final consent = await _owner._inboundReads.read(
+      ('contact', peer.hex, _consentEpoch(peer), false),
+      () => _readContactConsent(peer),
+      const Duration(seconds: 2),
+      onClosed: () => null,
+      rejectIfTimedOut: true,
+    );
+    if (consent == null ||
+        !_consentCurrent(peer, consent.epoch) ||
+        consent.contact?.status == ContactStatus.blocked) {
+      return null;
+    }
+    return consent;
+  }
+
   Future<void> _receiveGroupCallSignal(
     InboundMessage message,
     WireEnvelope envelope,
@@ -403,18 +419,8 @@ class _MessagingRealtimeControl {
         (id != null && (!id.startsWith('gcall:') || id.length > 512))) {
       return;
     }
-    final consent = await _owner._inboundReads.read(
-      ('contact', message.src.hex, _consentEpoch(message.src), false),
-      () => _readContactConsent(message.src),
-      const Duration(seconds: 2),
-      onClosed: () => null,
-      rejectIfTimedOut: true,
-    );
-    if (consent == null ||
-        !_consentCurrent(message.src, consent.epoch) ||
-        consent.contact?.status == ContactStatus.blocked) {
-      return;
-    }
+    final consent = await _groupCallConsent(message.src);
+    if (consent == null || !_consentCurrent(message.src, consent.epoch)) return;
     recordInbound(envelope.kind);
     _owner._noteAuthenticatedDevice(message);
     // A group member need not be a contact. The same room membership,
@@ -427,6 +433,9 @@ class _MessagingRealtimeControl {
     if (!accepted || !_consentCurrent(message.src, consent.epoch)) return;
     _noteInbound(message.src);
     if (id != null) {
+      // Only a verified room event or its accepted duplicate may trigger
+      // this receipt. Keep the ordinary fallback for older clients.
+      unawaited(sendCallReceipt(message, id, group: true));
       // Receipt delivery can wait for a route. Leave the live lane free to
       // dispatch the next freshness check even if that send stalls.
       unawaited(
@@ -565,10 +574,11 @@ class _MessagingRealtimeControl {
     WireEnvelope envelope,
   ) async {
     final id = envelope.id;
+    final group = id?.startsWith('gcall:') ?? false;
     if (_owner._anonymous ||
         id == null ||
         id.length > 512 ||
-        !id.startsWith('call:') ||
+        (!group && !id.startsWith('call:')) ||
         envelope.body.isNotEmpty ||
         envelope.seq != null ||
         envelope.frameId != null) {
@@ -588,7 +598,15 @@ class _MessagingRealtimeControl {
       _receiptDecision(_CallSignalDecision.receiptRejectedUnknown);
       return;
     }
-    if (!isAccepted(message.src)) {
+    if (group) {
+      // The exact pending row authorizes this participant to acknowledge
+      // its own delivery without granting contact or endpoint privileges.
+      final consent = await _groupCallConsent(message.src);
+      if (consent == null || !_consentCurrent(message.src, consent.epoch)) {
+        _receiptDecision(_CallSignalDecision.receiptRejectedConsent);
+        return;
+      }
+    } else if (!isAccepted(message.src)) {
       final epoch = await _acceptedContactEpoch(message.src);
       if (!_cacheAccepted(message.src, epoch) &&
           !(await _owner.isOwnDevice?.call(message.src) ?? false)) {
@@ -600,7 +618,7 @@ class _MessagingRealtimeControl {
         !_owner._outbox.retireRealtimeCallReceipt(message.src.hex, id)) {
       return;
     }
-    _noteInbound(message.src);
+    if (!group) _noteInbound(message.src);
     _receiptDecision(_CallSignalDecision.receiptAccepted);
     devLog(() => 'xVeil[call-sig]: realtime ack id=$id');
   }
@@ -612,10 +630,16 @@ class _MessagingRealtimeControl {
     devLog(() => 'xVeil[call-ack]: decision=${decision.index}');
   }
 
-  Future<void> sendCallReceipt(InboundMessage message, String frameId) async {
+  Future<void> sendCallReceipt(
+    InboundMessage message,
+    String frameId, {
+    bool group = false,
+  }) async {
     // Keep one-time anonymous reply paths and local posture unchanged. A
     // claimed source never obtains a fast ACK, even for a guessed call id.
-    if (_owner._disposed || !frameId.startsWith('call:')) return;
+    if (_owner._disposed || !frameId.startsWith(group ? 'gcall:' : 'call:')) {
+      return;
+    }
     if (_owner._anonymous ||
         message.replyId != 0 ||
         frameId.length > 512 ||
@@ -629,7 +653,8 @@ class _MessagingRealtimeControl {
     }
     try {
       final envelope = WireEnvelope.decode(message.payload);
-      if (envelope.kind != WireKind.callSignal || envelope.frameId != frameId) {
+      final kind = group ? WireKind.groupCallSignal : WireKind.callSignal;
+      if (envelope.kind != kind || envelope.frameId != frameId) {
         return;
       }
     } catch (_) {

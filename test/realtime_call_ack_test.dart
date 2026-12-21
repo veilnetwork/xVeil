@@ -10,6 +10,7 @@ import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/call_signal.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/group_call.dart';
 import 'package:xveil/state/messaging.dart';
 
 NodeId _id(int n) => NodeId(Uint8List.fromList(List.filled(32, n)));
@@ -167,6 +168,127 @@ void main() {
       expect(b.ackReleased.isCompleted, isFalse);
     },
   );
+  test('verified room signal retires while ordinary ACK is blocked', () async {
+    a.other = b;
+    b.other = a;
+    b.blockOrdinaryAck = true;
+    receiver.onGroupCallSignal = (author, body) async =>
+        author == me && body == 'verified room invitation';
+    await sender.sendGroupCallSignal(
+      peer,
+      GroupCallSignal(
+        groupId: _id(9),
+        callId: 'live-room',
+        author: me,
+        membershipEpoch: 1,
+        type: GroupCallSignalType.announce,
+        media: const CallMedia(audio: true),
+        sentAtMs: DateTime.now().millisecondsSinceEpoch,
+        nonce: '000000000000000000000001',
+        signature: Uint8List(64),
+        authorPubKey: Uint8List(32),
+      ),
+      'verified room invitation',
+    );
+    await b.ackEntered.future.timeout(const Duration(seconds: 2));
+    await pumpEventQueue();
+    expect(b.receipts, isNotEmpty);
+    expect(b.receipts.map((r) => r.id), everyElement(startsWith('gcall:')));
+    expect(await aStore.pendingOutboxFrames(), isEmpty);
+    expect(b.ackReleased.isCompleted, isFalse);
+  });
+
+  test(
+    'only the authenticated room recipient can retire its restored row',
+    () async {
+      final guest = _id(3);
+      const id = 'gcall:room:guest';
+      const unrelated = 'gcall:room:unrelated';
+      sender.allowStrangerGroupSync = (src, gid) async =>
+          src == guest && gid == 'room';
+      for (final (fid, envelope) in [
+        (id, const WireEnvelope.groupCallSignal('invitation')),
+        (unrelated, const WireEnvelope.message('ordinary')),
+      ]) {
+        await aStore.enqueueOutboxFrame(
+          fid,
+          guest.hex,
+          envelope.withFrameId(fid).encode(),
+        );
+      }
+      await sender.debugFlushOutboxFrames();
+      expect(await aStore.pendingOutboxFrames(), hasLength(2));
+      Future<void> receipt(
+        NodeId src,
+        String fid,
+        SenderProvenance proof,
+      ) async {
+        a.rt.add(
+          InboundMessage(
+            src: src,
+            payload: WireEnvelope.ack(fid).encode(),
+            provenance: proof,
+          ),
+        );
+        await pumpEventQueue();
+      }
+
+      await receipt(peer, id, SenderProvenance.sessionPeer);
+      await receipt(guest, id, SenderProvenance.claimed);
+      await receipt(guest, unrelated, SenderProvenance.signed);
+      expect(await aStore.pendingOutboxFrames(), hasLength(2));
+      await receipt(guest, id, SenderProvenance.sessionPeer);
+      expect((await aStore.pendingOutboxFrames()).single.frameId, unrelated);
+      expect(await aStore.getContact(guest), isNull);
+    },
+  );
+
+  test(
+    'blocked participants and rejected events get no fast room ACK',
+    () async {
+      final blocked = _id(4);
+      await bStore.upsertContact(
+        Contact(nodeId: blocked, status: ContactStatus.blocked),
+      );
+      receiver.onGroupCallSignal = (_, body) async => body == 'valid';
+      for (final (src, body) in [(blocked, 'valid'), (me, 'invalid')]) {
+        b.rt.add(
+          InboundMessage(
+            src: src,
+            payload: WireEnvelope.groupCallSignal(
+              body,
+            ).withFrameId('gcall:room').encode(),
+            provenance: SenderProvenance.sessionPeer,
+          ),
+        );
+      }
+      await pumpEventQueue();
+      expect(b.receipts, isEmpty);
+    },
+  );
+
+  test('blocking a recipient invalidates fast room receipts', () async {
+    const id = 'gcall:room:blocked';
+    await sender.sendDurable(
+      peer,
+      id,
+      const WireEnvelope.groupCallSignal('invitation'),
+    );
+    expect((await aStore.pendingOutboxFrames()).single.frameId, id);
+    await aStore.upsertContact(
+      Contact(nodeId: peer, status: ContactStatus.blocked),
+    );
+    a.rt.add(
+      InboundMessage(
+        src: peer,
+        payload: WireEnvelope.ack(id).encode(),
+        provenance: SenderProvenance.signed,
+      ),
+    );
+    await pumpEventQueue();
+    expect((await aStore.pendingOutboxFrames()).single.frameId, id);
+  });
+
   test('authenticated realtime ACK retires a restored call row', () async {
     const fid = 'call:restored:answer:recipient';
     final wire = WireEnvelope.callSignal(

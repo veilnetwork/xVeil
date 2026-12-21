@@ -447,6 +447,19 @@ delivery. The test fails on channel replacement during streaming, missing
 or repeated frames, or frames decoded from the wrong participant. The
 processes do not compare clocks.
 
+After room verification, the realtime receiver returns an authenticated
+receipt alongside the ordinary fallback. An ACK can retire only the
+matching recipient's pending group-call frame. See
+`test/realtime_call_ack_test.dart` for the blocked ordinary path, untrusted
+senders, blocked contacts, unrelated wire kinds and restored rows.
+
+On 2026-12-21 two system runs with `XVEIL_LOG_STDOUT=1` each delivered
+36,000 frames. Across all three processes, log entries matching
+`fast call re-drive fid=gcall:` fell from 42 to 17 with realtime receipts.
+The longest `ipc.send_turn_wait` fell from 39,547 to 24,844 ms. Both runs
+still logged `LIMIT tx_queue`. These are observations from one comparison,
+and queue waits do not measure media latency.
+
 For longer two-way calls, set `VEIL_FFI_DYLIB` and `HIDDEN_VOLUME_FFI_DYLIB`
 as above and run either command.
 
@@ -1129,6 +1142,20 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 завершения отправки стенд ждёт доставку до пяти секунд. Замена канала во
 время передачи, пропуски, дубли или декодирование кадров от другого участника
 считаются ошибкой. Часы разных процессов не сравниваются.
+
+После проверки сигнала комнаты получатель отправляет подтверждение по
+каналу звонка и сохраняет обычный способ подтверждения. Снять с очереди
+можно только соответствующий сигнал группового звонка этому получателю.
+В `test/realtime_call_ack_test.dart` проверяются задержка обычного ответа,
+подмена отправителя, блокировка контакта, другой тип сообщения и
+восстановление очереди.
+
+21.12.2026 в двух системных прогонах с `XVEIL_LOG_STDOUT=1` доставлено
+по 36 000 кадров. С быстрыми подтверждениями число записей
+`fast call re-drive fid=gcall:` в сумме по трём процессам снизилось с 42
+до 17. Максимальное ожидание `ipc.send_turn_wait` снизилось с 39 547 до
+24 844 мс. В обоих прогонах остались предупреждения `LIMIT tx_queue`.
+Это одно сравнение. Время ожидания в очереди не измеряет задержку медиа.
 
 Для более длительной проверки укажите `VEIL_FFI_DYLIB` и
 `HIDDEN_VOLUME_FFI_DYLIB`, как описано выше, и выполните одну из команд.

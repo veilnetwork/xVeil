@@ -216,27 +216,37 @@ class _MessagingOutbox {
   // not by an incoming ACK's prefix. Bounded acceleration only: a miss keeps
   // the ordinary ACK path. Rebuilt from durable wire kinds after restart.
   final Set<String> _callReceiptKeys = {};
+  // Group members need not be contacts. Keep their receipts separate from
+  // the direct-call route recovery scheduler and its capacity.
+  final Set<String> _groupCallReceiptKeys = {};
 
   void _rememberCallReceipt(String peerHex, String frameId, Uint8List wire) {
     final key = _key(peerHex, frameId);
-    if (!frameId.startsWith('call:')) return;
+    final group = frameId.startsWith('gcall:');
+    if (!group && !frameId.startsWith('call:')) return;
+    final keys = group ? _groupCallReceiptKeys : _callReceiptKeys;
+    final kind = group ? WireKind.groupCallSignal : WireKind.callSignal;
     try {
       final envelope = WireEnvelope.decode(wire);
-      if (envelope.kind != WireKind.callSignal || envelope.frameId != frameId) {
-        _callReceiptKeys.remove(key);
+      if (envelope.kind != kind || envelope.frameId != frameId) {
+        keys.remove(key);
         return;
       }
-      if (_callReceiptKeys.length >= 4096 && !_callReceiptKeys.contains(key)) {
-        _callReceiptKeys.remove(_callReceiptKeys.first);
+      if (keys.length >= 4096 && !keys.contains(key)) {
+        keys.remove(keys.first);
       }
-      _callReceiptKeys.add(key);
+      keys.add(key);
     } catch (_) {
-      _callReceiptKeys.remove(key);
+      keys.remove(key);
     }
   }
 
-  bool hasRealtimeCallReceipt(String peerHex, String frameId) =>
-      _callReceiptKeys.contains(_key(peerHex, frameId));
+  bool hasRealtimeCallReceipt(String peerHex, String frameId) {
+    final keys = frameId.startsWith('gcall:')
+        ? _groupCallReceiptKeys
+        : _callReceiptKeys;
+    return keys.contains(_key(peerHex, frameId));
+  }
 
   bool retireRealtimeCallReceipt(String peerHex, String frameId) {
     if (!hasRealtimeCallReceipt(peerHex, frameId)) return false;
@@ -2758,6 +2768,7 @@ class _MessagingOutbox {
     _acceptanceRoutesToRetry.remove(key);
     _owner._contacts.retireAcceptance(peerHex, frameId);
     _callReceiptKeys.remove(key);
+    _groupCallReceiptKeys.remove(key);
     _invalidateCandidate(peerHex, frameId);
     if (_sendingUnpersisted.contains(key)) {
       // The row is still being written. Remember the ACK so the sender retires
@@ -2781,6 +2792,7 @@ class _MessagingOutbox {
   void dispose() {
     _flushReads.close();
     _callReceiptKeys.clear();
+    _groupCallReceiptKeys.clear();
     _transientDeadlines.clear();
     _replicationDeadlines.clear();
     _replicationAdmissionDeadlines.clear();
