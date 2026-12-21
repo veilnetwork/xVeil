@@ -431,6 +431,14 @@ and no Veil relay. The test controls the permission callbacks, rejects
 stale and future offers and revokes permission just before publication.
 After a regular Nostr poll establishes a direct session, the test disables
 Nostr and checks a 64 KiB file and a 2 MiB + 17 byte reply byte for byte.
+With Nostr still offline, the first contact places a video call and the
+second calls back with voice only. Both clients use CallService and
+P2PEndpointService.ensureReady. Each call must ring, reach active P2P,
+receive authenticated synthetic RTP packets in both directions through
+native direct media channels and release both channels on hangup.
+The receiver checks packet sizes after authentication. This does not
+exercise codecs, microphone, camera, speaker or video rendering.
+
 Local TCP adapters connect the clients to two Docker ygg0 interfaces.
 This covers neither WAN NAT traversal nor the device permission UI.
 
@@ -610,7 +618,17 @@ QR-кода между физическими устройствами.
 проверяет отказ для устаревших и будущих объявлений и отзыв согласия перед
 публикацией. После штатного опроса Nostr и установки прямого соединения
 стенд отключает Nostr и побайтно сверяет файл размером 64 КиБ и ответ
-размером 2 МиБ + 17 байт. Клиенты подключаются к двум интерфейсам ygg0
+размером 2 МиБ + 17 байт.
+
+При отключённом Nostr первый контакт начинает видеозвонок, второй
+перезванивает голосом. Оба клиента используют CallService и
+P2PEndpointService.ensureReady. Стенд проверяет входящий вызов, переход
+на активный P2P, получение тестовых RTP-пакетов через нативные медиаканалы
+в обе стороны и закрытие обоих каналов после отбоя. Приёмник сверяет
+размеры пакетов после проверки подлинности. Кодеки, микрофон, камера,
+динамик и вывод видео требуют отдельной проверки.
+
+Клиенты подключаются к двум интерфейсам ygg0
 в Docker через локальные TCP-адаптеры. Прохождение NAT и интерфейс
 настройки разрешений на устройствах требуют отдельной проверки.
 

@@ -106,6 +106,14 @@ over Yggdrasil requires a reachable node address. Nostr carries the offers.
 It cannot guarantee NAT traversal and does not store the file bytes.
 Disabling address exchange cannot recall addresses already received.
 
+### One-to-one calls without Veil relays
+
+Wait for the direct connection before starting a voice or video call in
+the chat. Both devices must stay online. If you can exchange text but
+cannot start the call, check that both contacts allow P2P and that the
+Yggdrasil connection is still available. Nostr does not carry live audio
+or video. Group calls have a separate media path.
+
 ## If you cannot find a community
 
 In **Communities**, the magnifying glass searches your local list.

@@ -17,6 +17,10 @@ import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/data/veil_stack.dart' show registerRuntimeBootstrapPeers;
+import 'package:xveil/domain/call.dart';
+import 'package:xveil/domain/call_signal.dart';
+import 'package:xveil/state/call_service.dart';
+import 'package:xveil/state/veil_call_media.dart' show deriveCallMediaKeys;
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/state/nostr_chat.dart';
@@ -25,6 +29,94 @@ import 'package:xveil/state/p2p_endpoint_service.dart';
 import 'support/android_nostr.dart';
 import 'support/isolated_chat.dart';
 import 'support/stand_gate.dart';
+
+typedef _Receive = Void Function(Pointer<Void>, Pointer<Uint8>, Size);
+
+// Exercise the native encrypted channel without opening a camera or mic.
+// The packet pointer expires on the native thread. Only use the copied length.
+class _DirectMedia extends CallMediaController {
+  _DirectMedia(this.client, this.lib);
+  final VeilFlutterTransport client;
+  final DynamicLibrary lib;
+  final received = <int>[];
+  NativeCallable<_Receive>? _receiver;
+  int? channel;
+
+  @override
+  int get signalProtocolVersion => kCallSignalProtocolVersion;
+  @override
+  CallTransportKind? get activeTransport =>
+      channel == null ? null : CallTransportKind.p2p;
+  @override
+  Future<bool> isDirectPeerAdmitted(Call call) async =>
+      (await client.peerPnetStatus(call.peer.bytes)).admitted;
+  @override
+  Future<bool?> currentDirectPeerAdmission(Call call) =>
+      isDirectPeerAdmitted(call);
+
+  @override
+  Future<bool> start(Call call) async {
+    if (call.transport != CallTransportKind.p2p || channel != null) {
+      return false;
+    }
+    final keys = deriveCallMediaKeys(
+      call: call,
+      localNodeId: (await client.nodeId()).bytes,
+    );
+    final id = channel = await client.openMediaChannel(
+      call.peer.bytes,
+      txKey: keys.txKey,
+      rxKey: keys.rxKey,
+      direct: true,
+    );
+    final register = lib
+        .lookupFunction<
+          Int32 Function(
+            Uint64,
+            Pointer<NativeFunction<_Receive>>,
+            Pointer<Void>,
+          ),
+          int Function(int, Pointer<NativeFunction<_Receive>>, Pointer<Void>)
+        >('veil_media_set_recv_callback');
+    final receiver = _receiver = NativeCallable<_Receive>.listener((
+      Pointer<Void> _,
+      Pointer<Uint8> _,
+      int length,
+    ) {
+      received.add(length);
+    });
+    if (register(id, receiver.nativeFunction, nullptr) == 0) return true;
+    await stop();
+    return false;
+  }
+
+  void send({required bool video}) {
+    final packet = Uint8List(video ? 940 : 92);
+    packet.setAll(0, [
+      0x80,
+      video ? 0xe0 : 111,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      video ? 2 : 1,
+    ]);
+    expect(client.sendMediaDatagram(channel!, packet), 0);
+  }
+
+  @override
+  Future<void> stop() async {
+    if (channel != null) client.closeMediaChannel(channel!);
+    channel = null;
+    _receiver?.close();
+    _receiver = null;
+  }
+}
 
 Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
   // Model a five-hour outage with a failed probe one minute ago.
@@ -279,6 +371,76 @@ void main() {
         )).where((m) => m.fileName == 'reverse.bin'),
         hasLength(1),
       );
+      final ma = _DirectMedia(a.client, lib), mb = _DirectMedia(b.client, lib);
+      final caller = CallService(
+        left.service,
+        media: ma,
+        localAllowsP2P: (p) async => permitAlice && p == bob,
+        peerReachableForP2P: receiver.ensureReady,
+      )..start();
+      final callee = CallService(
+        right.service,
+        media: mb,
+        localAllowsP2P: (p) async => permitBob && p == alice,
+        peerReachableForP2P: sender.ensureReady,
+      )..start();
+      addTearDown(() async {
+        caller.dispose();
+        callee.dispose();
+        await ma.stop();
+        await mb.stop();
+      });
+      for (final (from, to, destination, video) in [
+        (caller, callee, bob, true),
+        (callee, caller, alice, false),
+      ]) {
+        final kind = video ? 'video' : 'voice';
+        final streams = CallMedia(audio: true, video: video);
+        for (final media in [ma, mb]) {
+          media.received.clear();
+        }
+        expect(
+          await from.placeCall(destination, streams),
+          CallSetupResult.submitted,
+        );
+        await waitFor(
+          '$kind ringing',
+          () async => to.current?.status == CallStatus.ringing,
+        );
+        expect(await to.accept(), CallSetupResult.submitted);
+        await waitFor(
+          'direct $kind call',
+          () async =>
+              from.current?.status == CallStatus.active &&
+              to.current?.status == CallStatus.active,
+        );
+        for (final side in [from, to]) {
+          expect(side.current!.media.audio, isTrue);
+          expect(side.current!.media.video, video);
+          expect(side.current!.transport, CallTransportKind.p2p);
+        }
+        for (final media in [ma, mb]) {
+          expect(media.activeTransport, CallTransportKind.p2p);
+          media.send(video: false);
+          if (video) media.send(video: true);
+        }
+        await waitFor(
+          'authenticated packets for $kind',
+          () async => [ma, mb].every(
+            (m) =>
+                m.received.contains(92) && (!video || m.received.contains(940)),
+          ),
+        );
+        await from.hangup();
+        await waitFor(
+          'remote $kind hangup',
+          () async =>
+              from.current == null &&
+              to.current == null &&
+              ma.channel == null &&
+              mb.channel == null,
+        );
+      }
       expect(await direct(), isTrue);
     },
     skip:
