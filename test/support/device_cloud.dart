@@ -9,24 +9,14 @@ import 'package:xveil/state/cloud_service.dart';
 import 'package:xveil/state/group_service.dart';
 import 'package:xveil/state/messaging.dart';
 
+import 'stand_services.dart';
+
 Future<CloudService> openStandCloud(
   GroupService group,
   MessagingService messaging,
   HiddenVolumeStorage storage,
 ) async {
-  messaging.isOwnDevice = group.isMyDeviceOrMaster;
-  messaging.myOtherDevices = group.addressableOwnDevices;
-  final service = CloudService(
-    storage,
-    GroupCloudSyncPort(group),
-    contentReceived: messaging.contentReceived
-        .where((event) => event.savedToPath == null)
-        .map((event) => event.contentId),
-    contentProgress: messaging.contentProgress,
-    contentFailed: messaging.contentDownloadFailed,
-    contentCancelled: messaging.contentDownloadCancelled,
-    shareStoredContent: messaging.shareStoredContent,
-  );
+  final service = standCloudService(group, messaging, storage);
   addTearDown(service.close);
   await service.start();
   return service;

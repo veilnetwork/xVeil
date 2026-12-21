@@ -391,6 +391,21 @@ the receipt, empty queues and the file after reopening encrypted storage.
 The fixture exchanges invitations via adb and switches the physical link.
 It does not exercise Nostr signatures, the full UI or OS network selection.
 
+Run the same stand with `--cloud --wifi MAC_LAN_IPV4` for personal cloud
+sync between physical devices. The fixture supplies the invitations and
+device group ID over adb. The signed device snapshot goes over Veil.
+Both endpoints deny ordinary contact P2P streams. Android reads a Mac note,
+queues a 512 KiB + 15 byte edit while offline and sends it after reconnection.
+The Mac checks the full text and a single head. Android checks that an
+unselected file is absent, enables selected replication, then verifies
+1 MiB + 17 bytes after reopening encrypted storage. Both endpoints check
+for empty outboxes and no direct chat messages. The Mac then removes
+Android from the device group and saves a new revision. The fixture
+supplies only its content ID over adb. The Mac must receive and deny the
+phone's signed request over the existing session. The phone retains the
+previous revision. QR scanning, Nostr discovery and identity document
+revocation are outside this test.
+
 On macOS, run `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`
 with Docker and a signed app containing the helper. The Flutter widget test
 opens a temporary hidden volume and a real node with an isolated neighbour.
@@ -1258,6 +1273,21 @@ Mac сохраняет связь с соседом. Тестовый адапт
 файла после повторного открытия зашифрованного хранилища. Стенд передаёт
 приглашения по adb и переключает путь. Подписи Nostr, полный интерфейс
 приложения и выбор сети средствами ОС в эту проверку не входят.
+
+Для личного облака на двух физических устройствах запустите тот же стенд
+с `--cloud --wifi MAC_LAN_IPV4`. По adb передаются приглашения и идентификатор
+группы устройств. Подписанный снимок группы передаётся по Veil. На обоих
+узлах запрещены прямые потоки обычных контактов. Android читает заметку с
+Mac, без связи ставит правку на 512 КиБ + 15 байт в очередь и отправляет
+после восстановления связи. Mac сверяет весь текст и единственную актуальную
+версию. Android проверяет отсутствие невыбранного файла, включает выборочную
+репликацию и после повторного открытия зашифрованного хранилища сверяет
+1 МиБ + 17 байт. На обеих сторонах проверяются пустые очереди и отсутствие
+сообщений в личном чате. Mac исключает телефон из группы устройств и создаёт
+новую версию заметки. Стенд передаёт по adb только идентификатор содержимого.
+Mac должен получить и отклонить подписанный запрос телефона в действующей
+сессии. На телефоне остаётся прежняя версия. Сканирование QR-кода, поиск
+через Nostr и отзыв ключа в документе личности проверка не охватывает.
 
 На macOS выполните `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`.
 Нужны Docker и подписанная сборка со встроенным узлом. Тест виджета Flutter

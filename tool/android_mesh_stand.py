@@ -57,7 +57,7 @@ def wifi_route(local):
     return WifiRoute(str(address), str(ipaddress.IPv4Address(match[1])))
 
 
-def attachment_inputs(app, fixtures):
+def messenger_inputs(app, fixtures):
     from android_chat_stand import archive, native, HV
     veil = ROOT / "third_party/veil"
     base = Path(os.environ["XV_ANDROID_NATIVE_ROOT"])
@@ -67,7 +67,9 @@ def attachment_inputs(app, fixtures):
     spec = (ROOT / "pubspec.yaml").read_text().split("\nflutter:\n")[0]
     (app / "pubspec.yaml").write_text(spec + "\nflutter:\n  assets:\n    - phone.toml\n")
     shutil.copy(ROOT / "test/native/fixtures/ratchet_state_identity_0.toml", app / "phone.toml")
-    shutil.copy(fixtures / "attachment.dart", app / "lib/main.dart")
+    shutil.copy(ROOT / "test/support/stand_services.dart", app / "lib")
+    receiver = (fixtures / "attachment.dart").read_text()
+    (app / "lib/main.dart").write_text(receiver.replace("../../test/support/", ""))
     inputs = []
     for plugin, lib in [
         ("veil/flutter/veil_flutter",
@@ -105,7 +107,7 @@ dependencies:
     (app / "lib/main.dart").write_text(main.replace("../../test/support/", ""))
     shutil.copy(ROOT / "test/support/fake_setting_storage.dart", app / "lib")
     shutil.copy(fixtures / "wifi.dart", app / "lib")
-    inputs = attachment_inputs(app, fixtures) if host is None else []
+    inputs = messenger_inputs(app, fixtures) if host is None else []
     module = app / "android/app"
     src = module / "src/main/kotlin/network/veil"
     shutil.copy(fixtures / "MainActivity.kt", src / "qa/meshprobe")
@@ -305,10 +307,12 @@ def main():
         raise RuntimeError("Select one Android ARM64 test phone")
     parser = argparse.ArgumentParser()
     parser.add_argument("--wifi", help="Mac private IPv4 address for USB to Wi-Fi handover")
-    parser.add_argument("--attachment", action="store_true", help="Run the Veil attachment queue")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--cloud", action="store_true", help="Run linked device cloud sync")
+    scenario.add_argument("--attachment", action="store_true", help="Run the Veil attachment queue")
     args = parser.parse_args()
-    if args.attachment and not args.wifi:
-        parser.error("--attachment requires --wifi")
+    if (args.attachment or args.cloud) and not args.wifi:
+        parser.error("Messenger test requires --wifi")
     wifi = wifi_route(args.wifi) if args.wifi else None
     package = "network.veil.qa.meshprobe" + str(secrets.randbits(64))
     binary, _ = compile_worker("arm64", "debug")
@@ -325,13 +329,14 @@ def main():
                    for row in output("adb", "reverse", "--list").splitlines()):
                 run("adb", "reverse", "--remove", f"tcp:{remote}")
         usb.callback(remove_reverse)
-        if args.attachment:
+        if args.attachment or args.cloud:
             apk = build(work, package, f"127.0.0.1:{remote}#{pin}", None, f"{wifi.local}:{port}")
             with phone(package, apk):
                 run("flutter", "test", "--no-pub", "-r", "expanded",
                     "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
                     "test/android_mesh_native_test.dart", cwd=ROOT,
                     env=dict(os.environ, XV_MESH_QA=package, XV_MESH_WORKER=str(binary),
+                             XV_MESH_CLOUD="1" if args.cloud else "0",
                              XV_MESH_USB=str(remote), XV_MESH_PAUSE=str(work / "pause")))
                 if not wifi.observed.is_set():
                     raise RuntimeError("Missing connection from selected phone over Wi-Fi")

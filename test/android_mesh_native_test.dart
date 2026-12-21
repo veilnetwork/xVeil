@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -10,14 +11,21 @@ import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/veil_native.dart';
 
+import 'package:veil_flutter/veil_flutter.dart' as veil;
+import 'package:xveil/state/group_service.dart';
+
+import 'support/device_cloud.dart';
 import 'support/fake_setting_storage.dart';
 import 'support/isolated_chat.dart';
 
 void main() {
   final env = Platform.environment;
   final package = env['XV_MESH_QA'];
+  final cloudMode = env['XV_MESH_CLOUD'] == '1';
   test(
-    'Android resumes a Veil attachment after embedded mesh handover',
+    cloudMode
+        ? 'Android queues a linked device cloud edit during embedded mesh handover'
+        : 'Android resumes a Veil attachment after embedded mesh handover',
     () async {
       expect(package!, matches(r'^network\.veil\.qa\.meshprobe[0-9]+$'));
       final usb = int.parse(env['XV_MESH_USB']!);
@@ -86,13 +94,20 @@ void main() {
         mac.client,
         mac.path,
         peer,
-        p2pStreamAllowed: (id) async => id == peer,
+        p2pStreamAllowed: (id) async => !cloudMode && id == peer,
       );
+      if (cloudMode) {
+        await adb(['shell', 'run-as', package, 'touch', 'files/cloud']);
+      }
       await mesh.acceptSignedEndpoint(remote, peer, () async => true);
-      await adb([
-        'shell',
-        'echo ${base64Encode(utf8.encode(self))} | base64 -d | run-as $package tee files/tmp >/dev/null && run-as $package mv files/tmp files/peer',
-      ]);
+      Future<void> put(String name, String value) async {
+        await adb([
+          'shell',
+          'echo ${base64Encode(utf8.encode(value))} | base64 -d | run-as $package tee files/tmp >/dev/null && run-as $package mv files/tmp files/$name',
+        ]);
+      }
+
+      await put('peer', self);
       final configured = await status('configured');
       if (configured['dial'] == false) {
         await mac.client.joinP2PEndpoint(remote.toUri());
@@ -109,47 +124,174 @@ void main() {
             .transport,
         remote.transport,
       );
-      final bytes = Uint8List(8 * 1024 * 1024 + 17);
+      final bytes = Uint8List((cloudMode ? 1 : 8) * 1024 * 1024 + 17);
       for (var i = 0; i < bytes.length; i++) {
         bytes[i] = (i * 31 + (i >> 16)) & 255;
       }
+      Future<void> waitFor(String stage, Future<bool> Function() ready) async {
+        final clock = Stopwatch()..start();
+        while (!await ready()) {
+          if (clock.elapsed.inSeconds > 90) fail(stage);
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+      }
+
+      Future<void> switchLink(Future<void> Function() onPaused) async {
+        final pause = await File(env['XV_MESH_PAUSE']!).create();
+
+        await status('offline');
+        await adb(['reverse', '--remove', 'tcp:$usb']);
+        await adb(['shell', 'run-as', package, 'touch', 'files/switch']);
+        await status('bridged');
+        expect(mesh.listener.canAdvertise, isTrue);
+        await onPaused();
+        await pause.delete();
+      }
+
+      late String cid;
+      late String fileId;
       final reads = <(int, int)>[];
-      final cid = await chat.service.sendFileStreaming(
-        peer,
-        'handover.bin',
-        bytes.length,
-        (offset, length) async {
-          reads.add((offset, length));
-          return Uint8List.sublistView(bytes, offset, offset + length);
-        },
-        close: () async {},
-      );
-      final partial = await status('partial');
-      final pause = await File(env['XV_MESH_PAUSE']!).create();
-      expect(partial['cid'], cid);
-      await status('offline');
-      await adb(['reverse', '--remove', 'tcp:$usb']);
-      await adb(['shell', 'run-as', package, 'touch', 'files/switch']);
-      await status('bridged');
-      expect(mesh.listener.canAdvertise, isTrue);
-      reads.clear();
-      await pause.delete();
+      if (cloudMode) {
+        final primary = await stand.groups(
+          1,
+          mac.invite.nodeId,
+          mac.client,
+          chat.store,
+          chat.service,
+        );
+        final phrase = veil.generateMasterPhrase();
+        final bundle = veil.createHybrid512SovereignBundle(phrase);
+        await chat.store.storeFile(
+          GroupService.kSovereignBundleSetting,
+          bundle,
+        );
+        final signer = NativeSovereignGroupSigner.openBundle(bundle, phrase);
+        try {
+          expect(await primary.linkDevice(peer, sovereign: signer), isTrue);
+        } finally {
+          signer.close();
+        }
+        final gid = (await primary.deviceGroupIdHex())!;
+        expect(gid, matches(r'^[0-9a-f]{64}$'));
+        await put('group', gid);
+        expect((await status('linked'))['group'], gid);
+        expect(await primary.isMyDeviceOrMaster(peer), isTrue);
+        final cloud = await openStandCloud(primary, chat.service, chat.store);
+        final first = await cloud.saveTextNote(
+          title: 'Mesh',
+          body: 'Mac original',
+        );
+        final copy = await status('copied');
+        expect(copy['id'], first.id);
+        expect(copy['cid'], first.contentId);
+        await waitFor(
+          'first receipts',
+          () async => (await chat.store.pendingOutboxFrames()).isEmpty,
+        );
+        await switchLink(() async {
+          expect((await cloud.listItems()).single.contentId, first.contentId);
+        });
+        await waitFor(
+          'offline edit',
+          () async =>
+              (await cloud.listItems()).single.contentId != first.contentId,
+        );
+        final edit = (await cloud.listItems()).single;
+        expect(edit.id, first.id);
+        expect(edit.revision, first.revision + 1);
+        expect(cloud.noteHeads(edit).single.contentId, edit.contentId);
+        expect(
+          await cloud.loadTextNote(edit),
+          '0123456789abcdef' * 32768 + 'Android offline',
+        );
+        final file = await cloud.importContent(
+          name: 'replica.bin',
+          size: bytes.length,
+          readRange: (offset, length) async =>
+              Uint8List.sublistView(bytes, offset, offset + length),
+        );
+        cid = file.contentId!;
+        fileId = file.id;
+        expect((await status('replicated'))['edit'], edit.contentId);
+        await waitFor(
+          'replication receipts',
+          () async => (await chat.store.pendingOutboxFrames()).isEmpty,
+        );
+        primary.onMemberRevoked = (device) async {
+          await chat.service.dropPendingFramesFor(device);
+        };
+        final authority = NativeSovereignGroupSigner.openBundle(bundle, phrase);
+        try {
+          expect(
+            await primary.revokeDevice(peer, sovereign: authority),
+            isTrue,
+          );
+        } finally {
+          authority.close();
+        }
+        expect(await primary.isMyDeviceOrMaster(peer), isFalse);
+        expect(await primary.addressableOwnDevices(), isNot(contains(peer)));
+        final secret = await cloud.saveTextNote(
+          itemId: edit.id,
+          title: edit.name,
+          body: 'Mac after removal',
+          expectedRevision: edit.revision,
+          expectedContentId: edit.contentId,
+        );
+        expect(await cloud.loadTextNote(secret), 'Mac after removal');
+        expect(await chat.store.pendingOutboxFrames(), isEmpty);
+        final decision = Completer<bool>();
+        chat.service.onGroupContentRequest = (sender, json) async {
+          final accepted = await primary.handleContentRequest(json);
+          if (sender == peer &&
+              json.contains(secret.contentId!) &&
+              !decision.isCompleted) {
+            decision.complete(accepted);
+          }
+        };
+        await put('probe', secret.contentId!);
+        expect(
+          await decision.future.timeout(const Duration(seconds: 30)),
+          isFalse,
+        );
+        await adb(['shell', 'run-as', package, 'touch', 'files/denied']);
+      } else {
+        cid = (await chat.service.sendFileStreaming(
+          peer,
+          'handover.bin',
+          bytes.length,
+          (offset, length) async {
+            reads.add((offset, length));
+            return Uint8List.sublistView(bytes, offset, offset + length);
+          },
+          close: () async {},
+        ))!;
+        final partial = await status('partial');
+        expect(partial['cid'], cid);
+        fileId = partial['id'] as String;
+        await switchLink(() async => reads.clear());
+      }
       final done = await status('passed');
       expect(done['pid'], ready['pid']);
       expect(done['cid'], cid);
-      expect(done['id'], partial['id']);
+      expect(done['id'], fileId);
       final rows = await chat.store.loadMessages(peer.hex);
-      expect(rows, hasLength(2));
-      expect(rows.singleWhere((m) => m.fileId == cid).id, done['id']);
-      expect(
-        rows.singleWhere((m) => m.body == 'Android verified').body,
-        'Android verified',
-      );
       expect(await chat.store.pendingOutboxFrames(), isEmpty);
-      final offsets = reads.where((r) => r.$2 > 4096).map((r) => r.$1);
-      expect(offsets, isNotEmpty);
-      expect(offsets, everyElement(greaterThanOrEqualTo(256 * 1024)));
-      stdout.writeln('Resumed from ${offsets.first} bytes');
+      if (cloudMode) {
+        expect(rows, isEmpty);
+      } else {
+        expect(rows, hasLength(2));
+        expect(rows.singleWhere((m) => m.fileId == cid).id, done['id']);
+        expect(
+          rows.singleWhere((m) => m.body == 'Android verified').body,
+          'Android verified',
+        );
+
+        final offsets = reads.where((r) => r.$2 > 4096).map((r) => r.$1);
+        expect(offsets, isNotEmpty);
+        expect(offsets, everyElement(greaterThanOrEqualTo(256 * 1024)));
+        stdout.writeln('Resumed from ${offsets.first} bytes');
+      }
       expect(
         (await adb(['shell', 'ps', '-A', '-o', 'PID'])).split(RegExp(r'\s+')),
         isNot(contains('${done["pid"]}')),

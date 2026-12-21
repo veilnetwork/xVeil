@@ -1,5 +1,5 @@
-// Isolated Android file receiver. Only the two test devices' invitations
-// travel via adb. File contents and delivery receipts use the Veil session.
+// Isolated Android messenger. adb supplies test coordination and invitations.
+// Files, device snapshots, cloud metadata and receipts use the Veil session.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -18,6 +18,10 @@ import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/state/messaging.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/domain/cloud.dart';
+import 'package:xveil/state/group_service.dart';
+import '../../test/support/stand_services.dart';
 import 'wifi.dart';
 
 void check(bool value, String stage) {
@@ -94,6 +98,8 @@ Future<void> main() async {
     late String sender;
     late String cid;
     var completions = 0;
+    var cloudMode = false;
+    GroupService? member;
     try {
       await report('boot', {'pid': pid});
       final config = EmbeddedNode.composeConfig(
@@ -127,15 +133,26 @@ Future<void> main() async {
       await store.upsertContact(
         Contact(nodeId: peer, status: ContactStatus.accepted),
       );
+      cloudMode = await File('$dir/cloud').exists();
       final chat = service = MessagingService(
         client,
         store,
         anonymous: false,
-        p2pStreamAllowed: (id) async => id == peer,
+        p2pStreamAllowed: (id) async => !cloudMode && id == peer,
       );
       await chat.setFileDownloadPolicy(
         chat.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
       );
+      if (cloudMode) {
+        member = standGroupService(
+          lib,
+          await rootBundle.loadString('phone.toml'),
+          self.nodeId,
+          client,
+          store,
+          chat,
+        );
+      }
       chat.start();
       await mesh.acceptSignedEndpoint(remote, peer, () async => true);
       late bool phoneDials;
@@ -150,73 +167,190 @@ Future<void> main() async {
       Future<bool> admitted() async =>
           (await client.peerPnetStatus(peer.bytes)).admitted;
       await until('admission', admitted);
-      await until(
-        'offer',
-        () async => (await store.loadMessages(
+      Future<void> switchLink({Future<void> Function()? disconnected}) async {
+        await until('old session', () async => !await admitted());
+        await disconnected?.call();
+        await report('offline');
+        await until('switch', File('$dir/switch').exists);
+        bridge = await wifiBridge();
+        await report('bridged');
+        await until('wifi', () async => mesh.listener.canAdvertise);
+        await report('restored');
+        await until('rejoin', admitted);
+        await report('rejoined');
+      }
+
+      if (cloudMode) {
+        final group = member!;
+        final command = File('$dir/group');
+        await until('group id', command.exists);
+        final gid = NodeId.fromHex((await command.readAsString()).trim());
+        await until(
+          'signed snapshot',
+          () async => await group.load(gid) != null,
+        );
+        check(
+          await group.adoptDeviceGroup(gid) &&
+              await group.isMyDeviceOrMaster(peer),
+          'adoption',
+        );
+        final cloud = standCloudService(group, chat, store);
+        try {
+          await cloud.start();
+          await report('linked', {'group': gid.hex});
+          await until('note', () async => (await cloud.listItems()).isNotEmpty);
+          final note = (await cloud.listItems()).single;
+          check(await cloud.loadTextNote(note) == 'Mac original', 'note text');
+          await until(
+            'first receipts',
+            () async => (await store.pendingOutboxFrames()).isEmpty,
+          );
+          final down = mesh.connectivity.firstWhere((v) => !v);
+          await report('copied', {'id': note.id, 'cid': note.contentId!});
+          await down.timeout(const Duration(seconds: 35));
+          late CloudItem edit;
+          await switchLink(
+            disconnected: () async {
+              edit = await cloud.saveTextNote(
+                itemId: note.id,
+                title: note.name,
+                body: '0123456789abcdef' * 32768 + 'Android offline',
+                expectedRevision: note.revision,
+                expectedContentId: note.contentId,
+              );
+              await until(
+                'queued edit',
+                () async => (await store.pendingOutboxFrames()).any(
+                  (row) => row.peerHex == peer.hex,
+                ),
+              );
+              check(
+                !mesh.listener.canAdvertise && !await admitted(),
+                'unexpected route',
+              );
+            },
+          );
+          await until(
+            'file metadata',
+            () async => (await cloud.listItems()).length >= 2,
+          );
+          final items = await cloud.listItems();
+          final file = items.singleWhere((item) => item.id != note.id);
+          fileId = file.id;
+          cid = file.contentId!;
+          check(!await store.hasFile(cid), 'unselected');
+          await cloud.setItemSelectedForReplication(fileId, selected: true);
+          await cloud.setReplicationMode(CloudReplicationMode.selected);
+          await until('replica', () => store.hasFile(cid));
+          check(await cloud.verifyItem(file), 'file integrity');
+          final current = (await cloud.listItems()).singleWhere(
+            (item) => item.id == note.id,
+          );
+          check(
+            current.contentId == edit.contentId &&
+                cloud.noteHeads(current).single.contentId == edit.contentId,
+            'note convergence',
+          );
+          await until(
+            'receipts',
+            () async => (await store.pendingOutboxFrames()).isEmpty,
+          );
+          check(
+            (await client.mailboxPeers())
+                    .where((p) => p.isActive)
+                    .single
+                    .transport ==
+                remote.transport,
+            'path',
+          );
+          await report('replicated', {'edit': edit.contentId!});
+          // Give the revoked device only the ID of the new version. The
+          // signed request must reach the Mac over the live Veil session.
+          final probe = File('$dir/probe');
+          await until('removed', probe.exists);
+          final secretId = await probe.readAsString();
+          check(
+            await group.requestGroupContent(gid, secretId, peer),
+            'request',
+          );
+          await until('decision', File('$dir/denied').exists);
+          await until(
+            'request receipts',
+            () async => (await store.pendingOutboxFrames()).isEmpty,
+          );
+          final remaining = await cloud.listItems();
+          check(
+            remaining.length == 2 &&
+                remaining.singleWhere((item) => item.id == note.id).contentId ==
+                    edit.contentId &&
+                !await store.hasFile(secretId),
+            'revoked revision',
+          );
+        } finally {
+          await cloud.close();
+        }
+      } else {
+        await until(
+          'offer',
+          () async => (await store.loadMessages(
+            sender,
+          )).any((m) => m.fileContentId != null),
+        );
+        final offer = (await store.loadMessages(
           sender,
-        )).any((m) => m.fileContentId != null),
-      );
-      final offer = (await store.loadMessages(
-        sender,
-      )).singleWhere((m) => m.fileContentId != null);
-      cid = offer.fileContentId!;
-      fileId = offer.id;
-      check(!await store.hasFile(cid), 'premature download');
-      final sub = chat.contentReceived.listen((event) {
-        if (event.contentId == cid) completions++;
-      });
-      final part = chat.contentProgress.firstWhere(
-        (e) => e.contentId == cid && e.done >= 2 * 1024 * 1024,
-      );
-      final down = mesh.connectivity.firstWhere((v) => !v);
-      await chat.downloadContent(peer, cid);
-      await part.timeout(const Duration(seconds: 90));
-      await report('partial', {'cid': cid, 'id': fileId});
-      await down.timeout(const Duration(seconds: 35));
-      check(!await store.hasFile(cid), 'already complete');
-      check(
-        (await chat.pendingAutoResumeContentIds()).contains(cid),
-        'missing intent',
-      );
-      final prefix = await store.readFileRange(cid, 0, 256 * 1024);
-      check(prefix != null && prefix.length == 256 * 1024, 'prefix');
-      await until('old session', () async => !await admitted());
-      await report('offline');
-      await until('switch', File('$dir/switch').exists);
-      bridge = await wifiBridge();
-      await report('bridged');
-      await until('wifi', () async => mesh.listener.canAdvertise);
-      await report('restored');
-      await until('rejoin', admitted);
-      await report('rejoined');
-      await until(
-        'complete',
-        () async =>
-            completions > 0 &&
-            await store.hasFile(cid) &&
-            (await chat.pendingAutoResumeContentIds()).isEmpty,
-      );
-      check(
-        (await client.mailboxPeers())
-                .where((p) => p.isActive)
-                .single
-                .transport ==
-            remote.transport,
-        'path',
-      );
-      await chat.sendText(peer, 'Android verified');
-      await until(
-        'receipt',
-        () async =>
-            (await store.loadMessages(sender)).any(
-              (m) =>
-                  m.body == 'Android verified' &&
-                  m.status == MessageStatus.delivered,
-            ) &&
-            (await store.pendingOutboxFrames()).isEmpty,
-      );
-      await sub.cancel();
+        )).singleWhere((m) => m.fileContentId != null);
+        cid = offer.fileContentId!;
+        fileId = offer.id;
+        check(!await store.hasFile(cid), 'premature download');
+        final sub = chat.contentReceived.listen((event) {
+          if (event.contentId == cid) completions++;
+        });
+        final part = chat.contentProgress.firstWhere(
+          (e) => e.contentId == cid && e.done >= 2 * 1024 * 1024,
+        );
+        final down = mesh.connectivity.firstWhere((v) => !v);
+        await chat.downloadContent(peer, cid);
+        await part.timeout(const Duration(seconds: 90));
+        await report('partial', {'cid': cid, 'id': fileId});
+        await down.timeout(const Duration(seconds: 35));
+        check(!await store.hasFile(cid), 'already complete');
+        check(
+          (await chat.pendingAutoResumeContentIds()).contains(cid),
+          'missing intent',
+        );
+        final prefix = await store.readFileRange(cid, 0, 256 * 1024);
+        check(prefix != null && prefix.length == 256 * 1024, 'prefix');
+        await switchLink();
+        await until(
+          'complete',
+          () async =>
+              completions > 0 &&
+              await store.hasFile(cid) &&
+              (await chat.pendingAutoResumeContentIds()).isEmpty,
+        );
+        check(
+          (await client.mailboxPeers())
+                  .where((p) => p.isActive)
+                  .single
+                  .transport ==
+              remote.transport,
+          'path',
+        );
+        await chat.sendText(peer, 'Android verified');
+        await until(
+          'receipt',
+          () async =>
+              (await store.loadMessages(sender)).any(
+                (m) =>
+                    m.body == 'Android verified' &&
+                    m.status == MessageStatus.delivered,
+              ) &&
+              (await store.pendingOutboxFrames()).isEmpty,
+        );
+        await sub.cancel();
+      }
     } finally {
+      await member?.dispose();
       await service?.dispose();
       handle?.close();
       await transport?.dispose();
@@ -236,19 +370,23 @@ Future<void> main() async {
     try {
       final rows = await history.loadMessages(sender);
       check(
-        rows.length == 2 &&
-            rows.singleWhere((m) => m.fileContentId == cid).id == fileId,
+        cloudMode
+            ? rows.isEmpty
+            : rows.length == 2 &&
+                  rows.singleWhere((m) => m.fileContentId == cid).id == fileId,
         'duplicate',
       );
       final bytes = await history.loadFile(cid);
-      if (bytes == null || bytes.length != 8 * 1024 * 1024 + 17) {
+      if (bytes == null ||
+          bytes.length != (cloudMode ? 1 : 8) * 1024 * 1024 + 17) {
         throw StateError('size');
       }
       for (var i = 0; i < bytes.length; i++) {
         check(bytes[i] == ((i * 31 + (i >> 16)) & 255), 'bytes');
       }
       check(
-        completions == 1 && (await history.pendingOutboxFrames()).isEmpty,
+        (cloudMode || completions == 1) &&
+            (await history.pendingOutboxFrames()).isEmpty,
         'completion',
       );
     } finally {

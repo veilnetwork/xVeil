@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/ratchet_ffi.dart';
-import 'package:xveil/data/node/space_discovery_transport.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -16,9 +15,10 @@ import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/domain/media_object.dart';
 import 'package:xveil/domain/space_channel.dart';
-import 'package:xveil/state/group_epoch_service.dart';
 import 'package:xveil/state/group_service.dart';
 import 'package:xveil/state/messaging.dart';
+
+import 'stand_services.dart';
 
 // Reproduce a pre-marker profile without changing the production reader.
 class _LegacyReplicaStorage extends HiddenVolumeStorage {
@@ -45,73 +45,15 @@ class IsolatedChatStand {
     final identity = await File(
       'test/native/fixtures/ratchet_state_identity_$index.toml',
     ).readAsString();
-    final service = GroupService(
+    final service = standGroupService(
+      lib,
+      identity,
+      id,
+      client,
       store,
-      NativeGroupSigner(
-        identityToml: identity,
-        selfId: id,
-        selfPubKey: EmbeddedNode.signMessage(
-          identity,
-          Uint8List.fromList([1]),
-          lib: lib,
-        ).publicKey,
-        lib: lib,
-      ),
-      epochService: GroupEpochService(client.mailboxCrypto()),
-      spaceDiscoveryTransport: discovery
-          ? NativeSpaceDiscoveryTransport(client.deviceNodeId)
-          : null,
-      sendPublicFeedRequest: messaging.sendSpacePublicFeedRequest,
-      sendPublicFeedChunk: messaging.sendSpacePublicFeedChunk,
-      sendContentRequest: messaging.sendGroupContentRequest,
-      sendContentReceipt: messaging.sendGroupContentReceipt,
-      grantContentServe: messaging.grantGroupContentServe,
-      retainContentGrants: messaging.retainGroupContentGrants,
-      startContentPull: (peer, id) async =>
-          await messaging.downloadContent(peer, id) !=
-          ContentDownloadResult.noOffer,
-      startContentPullFromAny: (peers, id) async =>
-          await messaging.downloadGroupContentFromAny(peers, id) !=
-          ContentDownloadResult.noOffer,
-      sendGroupCallFrame: messaging.sendGroupCallSignal,
-      sendSpaceInvite: messaging.sendSpaceInvite,
-      sendSpaceInviteDecision: messaging.sendSpaceInviteDecision,
-      sendSpaceJoinRequest: messaging.sendSpaceJoinRequest,
-      sendSpaceJoinDecision: messaging.sendSpaceJoinDecision,
-      sendSyncResponse: (peer, id, json) => messaging.sendGroupSnapshot(
-        peer,
-        id.hex,
-        json,
-        awaitInitialSend: false,
-      ),
-      sendRequiredSnapshot: (peer, id, json) => messaging.sendGroupSnapshot(
-        peer,
-        id.hex,
-        json,
-        awaitInitialSend: false,
-        requireEnqueue: true,
-      ),
-      send: (dst, gid, json) => messaging.sendGroupSnapshot(dst, gid.hex, json),
+      messaging,
+      discovery: discovery,
     );
-    messaging.onSpaceInvite = (peer, json) async {
-      await service.receiveSpaceInvite(peer, json);
-    };
-    messaging.onSpaceInviteDecision = (peer, json) async {
-      await service.receiveSpaceInviteDecision(peer, json);
-    };
-    messaging.onSpacePublicFeedRequest = service.handlePublicFeedObjectRequest;
-    messaging.onSpacePublicFeedChunk = service.handlePublicFeedObjectChunk;
-    messaging.onSpaceJoinRequest = service.receiveSpaceJoinRequest;
-    messaging.onSpaceJoinDecision = service.receiveSpaceJoinDecision;
-    messaging.onGroupContentRequest = (peer, json) =>
-        service.handleContentRequest(json);
-    messaging.onGroupContentReceipt = service.handleContentReceipt;
-    messaging.onGroupContentOffer = service.noteContentOffer;
-    messaging.onGroupContentVerifiedSources =
-        service.handleVerifiedContentSources;
-    messaging.onGroupCallSignal = service.ingestGroupCallFrame;
-    messaging.onGroupEntry = (sender, json) =>
-        service.receiveGroupFrame(sender, json, fromStranger: false);
     addTearDown(() async {
       if (!service.isDisposed) await closeGroups(messaging, service);
     });
