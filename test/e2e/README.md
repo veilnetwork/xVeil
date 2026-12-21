@@ -319,6 +319,9 @@ connect the macOS runners to the container sockets. The runner checks traffic
 in both directions on both ygg0 interfaces after the initial ping and removes
 the containers and network on exit.
 
+Use `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'cloud'`
+to run all four cloud cases, or select individual cases below.
+
 Run `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'personal cloud'`
 to check linked devices without Veil relays. Two native nodes in one Flutter
 process use separate hidden volumes. They start as accepted contacts with
@@ -341,8 +344,23 @@ small notes took 0.38 s and 0.42 s from index observation to verified
 read. The older fixed wait took about 4.3 s each. After reconnection the
 third revision was readable in 1.34 s. Queues drained at 20.41 s from
 startup and the revoked request was denied at 20.99 s. These measurements
-include polling on one Mac. Concurrent edits and synchronization between
-physical devices require separate checks.
+include polling on one Mac. Synchronization between physical devices
+requires a separate check.
+
+Run `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'concurrent cloud'`
+to edit the same note on both sides of a network partition. Start with a
+shared second revision. Cut the TCP adapter, confirm loss of both sessions,
+and save different third revisions without exchanging them. Restart both
+nodes with queued changes. Reconnect through ygg0 and read both complete
+texts on each device. Merge explicitly on the second device with both
+content IDs as parents. Request another sync and check that both stores
+have one revision, empty queues and no private chat entries. Stop both
+nodes and reopen each one alone to check the local index and body.
+
+On 2026-12-21 both versions were readable on both devices 2.14 s after
+reconnection. The merged fourth revision survived both offline reopens.
+This tests the cloud service and device journal. The editor flow is
+covered separately by `test/cloud_storage_screen_test.dart`.
 
 Run `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'interrupted cloud'`
 to interrupt two transfers of a 6 MiB + 17 byte file. The TCP adapter cuts
@@ -583,6 +601,39 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 переходники TCP соединяют процессы macOS с сокетами контейнеров. После
 начального ping стенд проверяет встречный трафик на обоих интерфейсах ygg0.
 При выходе он удаляет контейнеры и сеть.
+
+#### Личное облако без реле Veil
+
+Команда `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'cloud'`
+запускает четыре проверки. Для отдельного сценария замените `cloud`
+в аргументе `--plain-name` на одну из строк ниже. Два нативных узла
+работают в одном процессе Flutter на Mac с раздельными хранилищами.
+Стенд задаёт адрес подключения и связывает устройства подписанным
+снимком группы. Автопоиск адресов, интерфейс привязки и реальные
+физические устройства требуют отдельной проверки.
+
+- `personal cloud` проверяет правки заметки в обе стороны. Выключите
+  второй узел, сохраните на первом текст размером 512 КиБ и ещё 17 байт,
+  перезапустите оба. Проверьте текст, одну версию, пустые очереди
+  и отсутствие записей в личном чате. После исключения второго узла
+  его подписанный запрос следующей версии должен получить отказ.
+- `concurrent cloud` разрывает соединение после второй версии заметки.
+  Сохраните разные правки на двух узлах и перезапустите оба с непустыми
+  очередями. После подключения проверьте оба текста на каждом узле.
+  На втором объедините их, указав оба родительских ID. Повторите
+  синхронизацию, дождитесь пустых очередей и откройте узлы по одному
+  без сети. В прогоне 21.12.2026 обе правки стали доступны за 2,14 с
+  после подключения. При повторном запуске каждый узел прочитал одну
+  объединённую версию с номером 4.
+- `interrupted cloud` проверяет два обрыва при загрузке файла размером
+  6 МиБ и ещё 17 байт. После передачи минимум 2 МиБ стенд разрывает
+  соединение и проверяет первую часть. В первом случае загрузка по
+  запросу остаётся открытой. Во втором получатель перезапускается
+  с выбранной автозагрузкой. После подключения проверьте целостность,
+  одну запись и объём передачи меньше размера файла с учётом накладных
+  расходов. Повторно нажимать кнопку загрузки не требуется.
+
+#### Запросы контактов и группы
 
 В первых трёх сценариях два пустых профиля, без реле и принятых контактов.
 Один участник получает приглашение Yggdrasil от другого. Проверяются

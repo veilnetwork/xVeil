@@ -338,15 +338,17 @@ Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
   );
 }
 
+enum _CloudCase { offlineEdit, concurrentEdits, interrupted, restartReceiver }
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
-  Future<void> Function() cloudCase({
-    required bool interrupt,
-    bool restartReceiver = false,
-  }) {
+  Future<void> Function() cloudCase(_CloudCase scenario) {
     return () async {
+      final restartReceiver = scenario == _CloudCase.restartReceiver;
+      final interrupt = restartReceiver || scenario == _CloudCase.interrupted;
+      final concurrentEdits = scenario == _CloudCase.concurrentEdits;
       final env = Platform.environment;
       final stand = IsolatedChatStand(
         verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
@@ -429,7 +431,10 @@ void main() {
 
       final destination = int.tryParse(env['XV_YGG_BRIDGE'] ?? '') ?? b.port;
       final gate = interrupt ? await StandGate.open(destination) : null;
-      final port = gate?.port ?? destination;
+      final partition = concurrentEdits
+          ? await StandGate.open(destination)
+          : null;
+      final port = gate?.port ?? partition?.port ?? destination;
       final invite = BootstrapInvite(
         publicKey: b.invite.publicKey,
         nonce: b.invite.nonce,
@@ -620,6 +625,27 @@ void main() {
             await drained(left.store, bob) && await drained(right.store, alice),
       );
 
+      CloudItem? otherEdit;
+      if (partition != null) {
+        partition.cut();
+        await waitFor(
+          'devices partitioned',
+          () async =>
+              !(await a.client.peerPnetStatus(bob.bytes)).admitted &&
+              !(await b.client.peerPnetStatus(alice.bytes)).admitted,
+        );
+        otherEdit = await second.saveTextNote(
+          itemId: edited.id,
+          title: edited.name,
+          body: 'sibling branch',
+          expectedRevision: edited.revision,
+          expectedContentId: edited.contentId,
+        );
+        await waitFor(
+          'sibling queued',
+          () async => !await drained(right.store, alice),
+        );
+      }
       await second.close();
       await stand.closeGroups(right.service, secondary);
       await right.close();
@@ -684,7 +710,16 @@ void main() {
       final origin = await cloud(master, sender.service, sender.store);
       final replica = await cloud(sibling, recipient.service, recipient.store);
       expect((await origin.listItems()).single.contentId, offline.contentId);
-      expect((await replica.listItems()).single.contentId, edited.contentId);
+      expect(
+        (await replica.listItems()).single.contentId,
+        (otherEdit ?? edited).contentId,
+      );
+      if (otherEdit != null) {
+        expect(await drained(recipient.store, alice), isFalse);
+        expect(otherEdit.revision, offline.revision);
+        expect(otherEdit.contentId, isNot(offline.contentId));
+      }
+      partition?.resume();
       await source.client.joinP2PEndpoint(invite.toUri());
       await waitFor(
         'reconnected after cold start',
@@ -699,6 +734,112 @@ void main() {
         master.pullFromMyDevices(),
         sibling.pullFromMyDevices(),
       ]);
+      if (otherEdit != null) {
+        final branches = {
+          offline.contentId!: offlineBody,
+          otherEdit.contentId!: 'sibling branch',
+        };
+        for (final service in [origin, replica]) {
+          await waitFor(
+            'two concurrent versions',
+            () async =>
+                service.noteHeads((await service.listItems()).single).length ==
+                2,
+          );
+          final heads = service.noteHeads((await service.listItems()).single);
+          expect(heads.map((h) => h.contentId), unorderedEquals(branches.keys));
+          for (final head in heads) {
+            expect(
+              await service
+                  .loadTextNote(head)
+                  .timeout(const Duration(seconds: 25)),
+              branches[head.contentId],
+            );
+          }
+          mark('both versions readable');
+        }
+        final base = (await replica.listItems()).single;
+        const mergedBody = 'combined offline edits';
+        final merged = await replica.saveTextNote(
+          itemId: base.id,
+          title: base.name,
+          body: mergedBody,
+          expectedRevision: base.revision,
+          expectedContentId: base.contentId,
+          mergeParentContentIds: branches.keys,
+        );
+        expect(merged.revision, offline.revision + 1);
+        await verify(origin, merged, mergedBody);
+        await Future.wait([
+          master.pullFromMyDevices(),
+          sibling.pullFromMyDevices(),
+        ]);
+        await waitFor(
+          'queues empty after merge',
+          () async =>
+              await drained(sender.store, bob) &&
+              await drained(recipient.store, alice),
+        );
+        for (final service in [origin, replica]) {
+          final item = (await service.listItems()).single;
+          expect(service.noteHeads(item).single.contentId, merged.contentId);
+          expect(await service.loadTextNote(item), mergedBody);
+        }
+        expect(await sender.store.loadMessages(bob.hex), isEmpty);
+        expect(await recipient.store.loadMessages(alice.hex), isEmpty);
+        mark('both devices converged');
+        // Verify persistence without allowing a peer to repair the index
+        // or supply the merged body during the second cold start.
+        partition!.cut();
+        await origin.close();
+        await replica.close();
+        await stand.closeGroups(sender.service, master);
+        await stand.closeGroups(recipient.service, sibling);
+        await sender.close();
+        await recipient.close();
+        await source.stop();
+        await target.stop();
+        for (final (index, id, path, peer) in [
+          (0, alice, a.path, bob),
+          (1, bob, b.path, alice),
+        ]) {
+          final node = await stand.start(index);
+          expect(node.invite.nodeId, id);
+          final chat = await stand.chatWithId(
+            node.client,
+            path,
+            null,
+            reopen: true,
+            p2pStreamAllowed: (_) async => false,
+          );
+          final devices = await stand.groups(
+            index,
+            id,
+            node.client,
+            chat.store,
+            chat.service,
+          );
+          expect(await devices.deviceGroupIdHex(), gid.hex);
+          final local = await cloud(devices, chat.service, chat.store);
+          final row = (await local.listItems()).single;
+          expect(row.id, merged.id);
+          expect(row.revision, merged.revision);
+          expect(local.noteHeads(row).single.contentId, merged.contentId);
+          expect(await chat.store.hasFile(merged.contentId!), isTrue);
+          expect(await local.loadTextNote(row), mergedBody);
+          expect(
+            (await node.client.peerPnetStatus(peer.bytes)).admitted,
+            isFalse,
+          );
+          expect(await drained(chat.store, peer), isTrue);
+          await local.close();
+          await stand.closeGroups(chat.service, devices);
+          await chat.close();
+          await node.stop();
+          mark('merged note readable offline on device $index');
+        }
+        return;
+      }
       final result = await verify(replica, offline, offlineBody);
       await waitFor(
         'queues empty after recovery',
@@ -763,19 +904,25 @@ void main() {
 
   test(
     'personal cloud sync via Yggdrasil without Veil relays',
-    cloudCase(interrupt: false),
+    cloudCase(_CloudCase.offlineEdit),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+  test(
+    'concurrent cloud edits across a Yggdrasil partition and cold restart',
+    cloudCase(_CloudCase.concurrentEdits),
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 3)),
   );
   test(
     'interrupted cloud file transfer via Yggdrasil without Veil relays',
-    cloudCase(interrupt: true),
+    cloudCase(_CloudCase.interrupted),
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 3)),
   );
   test(
     'interrupted cloud file with recipient restart via Yggdrasil without Veil relays',
-    cloudCase(interrupt: true, restartReceiver: true),
+    cloudCase(_CloudCase.restartReceiver),
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 3)),
   );

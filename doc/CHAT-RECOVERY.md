@@ -177,6 +177,17 @@ In **Index only** mode, choose **Download to this device** to fetch a file
 on demand. A name in the list does not guarantee that the whole file is
 available offline.
 
+### If you edited the same note on two devices while offline
+
+Keep both devices online until they sync. Open the note in your personal
+cloud and choose **Review versions**. If a version cannot be downloaded,
+reconnect the device where you saved it and try again.
+
+Compare the texts and copy the parts you want to keep into the merged
+draft. Choose **Save merged version**, then **Save** in the note editor.
+During version review the first step only prepares the draft. Once the
+devices sync, both will show one version of the note.
+
 ## If you cannot find a community
 
 In **Communities**, the magnifying glass searches your local list.
