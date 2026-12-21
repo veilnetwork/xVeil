@@ -208,6 +208,13 @@ need to recreate the note. To download the text, a linked device with
 a copy must be reachable. Removing a device can leave previously
 downloaded copies on it.
 
+If both linked devices are accepted contacts and have **Groups and
+communities over Nostr** enabled for each other, they can exchange
+encrypted note metadata while the direct connection is down. Keep both
+profiles open for several 30-second polls. The version can appear before
+the sender gets its receipt. To read the new text, reconnect to the
+device holding it, for example over system Yggdrasil.
+
 ### Resume a file download
 
 On the receiving device, open **Personal cloud → Keep on this device →

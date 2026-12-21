@@ -525,7 +525,13 @@ enum _AttachmentRelay { regular, volunteer, pair, roundTrip }
 
 enum _Triangle { room, directory, attachment }
 
-enum _CloudCase { offlineEdit, concurrentEdits, interrupted, restartReceiver }
+enum _CloudCase {
+  offlineEdit,
+  nostr,
+  concurrentEdits,
+  interrupted,
+  restartReceiver,
+}
 
 Future<void> _onlyRelay(
   List<VeilFlutterTransport> clients,
@@ -1521,20 +1527,22 @@ void main() {
 
   Future<void> Function() cloudCase(_CloudCase scenario) {
     return () async {
+      final viaNostr = scenario == _CloudCase.nostr;
       final restartReceiver = scenario == _CloudCase.restartReceiver;
       final interrupt = restartReceiver || scenario == _CloudCase.interrupted;
       final concurrentEdits = scenario == _CloudCase.concurrentEdits;
       final env = Platform.environment;
-      final stand = IsolatedChatStand(
-        verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
-        [env['XV_YGG_A'] ?? '201::1', env['XV_YGG_B'] ?? '201::2'],
-      );
+      final lib = verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!));
+      final stand = IsolatedChatStand(lib, [
+        env['XV_YGG_A'] ?? '201::1',
+        env['XV_YGG_B'] ?? '201::2',
+      ]);
       final clock = Stopwatch()..start();
       void mark(String stage) => stdout.writeln(
         'Cloud stand $stage at ${clock.elapsedMilliseconds} ms',
       );
       Future<void> waitFor(String stage, Future<bool> Function() ready) async {
-        final deadline = clock.elapsed + const Duration(seconds: 25);
+        final deadline = clock.elapsed + Duration(seconds: viaNostr ? 100 : 25);
         while (clock.elapsed < deadline) {
           if (await ready()) {
             mark(stage);
@@ -1800,6 +1808,45 @@ void main() {
             await drained(left.store, bob) && await drained(right.store, alice),
       );
 
+      final relay = viaNostr
+          ? await AndroidNostrStand.start(
+              InternetAddress.loopbackIPv4,
+              loopbackPort: int.parse(env['XVEIL_NOSTR_STAND_PORT']!),
+            )
+          : null;
+      if (relay != null) {
+        final events = NostrMailEvents.load(library: lib)!;
+        final settings = (
+          code: NostrChatCode.create(alice, bob),
+          urls: relay.localUrl.toString(),
+          alongsideRelays: false,
+          groups: true,
+          endpoints: false,
+        );
+        final ca = NostrChats(
+          alice,
+          left.store,
+          a.client,
+          left.service,
+          events,
+          a.handle,
+        );
+        final cb = NostrChats(
+          bob,
+          right.store,
+          b.client,
+          right.service,
+          events,
+          b.handle,
+        );
+        addTearDown(ca.close);
+        addTearDown(cb.close);
+        expect(await ca.save(bob, settings), isTrue);
+        expect(await cb.save(alice, settings), isTrue);
+        expect(ca.hasCheckpoint(bob) && cb.hasCheckpoint(alice), isTrue);
+        ca.close();
+        cb.close();
+      }
       CloudItem? otherEdit;
       if (partition != null) {
         partition.cut();
@@ -1893,6 +1940,63 @@ void main() {
         expect(await drained(recipient.store, alice), isFalse);
         expect(otherEdit.revision, offline.revision);
         expect(otherEdit.contentId, isNot(offline.contentId));
+      }
+      if (relay != null) {
+        final events = NostrMailEvents.load(library: lib)!;
+        final ca = NostrChats(
+          alice,
+          sender.store,
+          source.client,
+          sender.service,
+          events,
+          source.handle,
+        );
+        final cb = NostrChats(
+          bob,
+          recipient.store,
+          target.client,
+          recipient.service,
+          events,
+          target.handle,
+        );
+        addTearDown(ca.close);
+        addTearDown(cb.close);
+        expect(await ca.ready && await cb.ready, isTrue);
+        expect(ca.settings(bob)?.groups, isTrue);
+        expect(cb.settings(alice)?.groups, isTrue);
+        expect(await source.client.peers(), isEmpty);
+        expect(await target.client.peers(), isEmpty);
+        relay.online = true;
+        await waitFor(
+          'first Nostr publication',
+          () async => relay.accepted.isNotEmpty,
+        );
+        await waitFor(
+          'Nostr revision',
+          () async =>
+              (await replica.listItems()).single.contentId == offline.contentId,
+        );
+        await waitFor(
+          'Nostr receipt',
+          () async =>
+              await drained(sender.store, bob) &&
+              await drained(recipient.store, alice),
+        );
+        final metadata = (await replica.listItems()).single;
+        expect(metadata.id, offline.id);
+        expect(metadata.revision, offline.revision);
+        expect(replica.noteHeads(metadata), hasLength(1));
+        expect(await recipient.store.hasFile(offline.contentId!), isFalse);
+        expect(await source.client.peers(), isEmpty);
+        expect(await target.client.peers(), isEmpty);
+        expect(
+          relay.accepted.values.expand((ids) => ids).length,
+          greaterThanOrEqualTo(2),
+        );
+        relay.online = false;
+        ca.close();
+        cb.close();
+        mark('metadata only before Yggdrasil');
       }
       partition?.resume();
       await source.client.joinP2PEndpoint(invite.toUri());
@@ -2077,6 +2181,15 @@ void main() {
     };
   }
 
+  test(
+    'cloud metadata via Nostr and body via Yggdrasil after cold restart',
+    cloudCase(_CloudCase.nostr),
+    skip:
+        dylib == null ||
+        hv == null ||
+        Platform.environment['XVEIL_NOSTR_STAND_PORT'] == null,
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
   test(
     'personal cloud sync via Yggdrasil without Veil relays',
     cloudCase(_CloudCase.offlineEdit),

@@ -322,6 +322,40 @@ the containers and network on exit.
 Use `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'cloud'`
 to run all four cloud cases, or select individual cases below.
 
+For the same two-node tests on macOS, run
+`python3 -B tool/yggdrasil_ng_stand.py -r expanded --plain-name cloud`.
+The runner builds [Yggdrasil-ng 0.3.2](https://github.com/Revertron/Yggdrasil-ng/tree/c3a3aa65e2eb14687f087adae9e0a35a7d7ce915)
+with default features disabled and smoltcp 0.12 using the locked Rust
+stand dependencies. Mount the external build disk at `/Volumes/cfb`.
+Two nodes with separate ephemeral keys peer over loopback. Each uses its
+own IPv6/TCP stack. Only local adapters connect to the Flutter test.
+No system VPN, TUN, public peers or Docker are needed for these four cases.
+This helper handles one TCP session at a time. Both mesh nodes live in
+the helper across Flutter profile restarts. It does not install a transport
+in the app or test mobile background execution.
+
+The same runner supports `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
+Use `--call` or `--room` instead of `--p2p` to test lookup before the first
+scheduled poll, or `--yggdrasil` for offline chat and relay recovery. In
+the 2026-12-21 run the incoming video call rang in 814 ms and the two-person
+room in 826 ms. Both used synthetic RTP. The P2P case checked the group
+attachment after Nostr shutdown, reverse download, video and voice.
+
+Run `bash tool/nostr_stand.sh --cloud -r expanded` for the additional
+metadata case, or use `--ng --cloud` for the embedded pair. Both variants
+use a disposable Docker Nostr relay. While connected, enable group
+exchange on both contacts and leave endpoint sharing off. After an offline
+edit restart both profiles. With no direct connection, wait for the
+encrypted revision and both queues to drain through normal Nostr polling.
+Verify a single head and no local copy of its body. Disable Nostr before
+restoring the known direct route and checking the full text and revocation.
+On 2026-12-21 with Docker ygg0, the revision appeared at 39.8 s, queues
+drained at 129.1 s and text was verified at 130.3 s from test start.
+With Yggdrasil-ng these checkpoints took 39.1, 128.4 and 129.6 s.
+One earlier helper stalled during a concurrent rebuild on the external
+volume. The runner now stages a separate executable per run. The cause
+of that stall has not been confirmed.
+
 Run `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'personal cloud'`
 to check linked devices without Veil relays. Two native nodes in one Flutter
 process use separate hidden volumes. They start as accepted contacts with
@@ -752,6 +786,40 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 Стенд задаёт адрес подключения и связывает устройства подписанным
 снимком группы. Автопоиск адресов, интерфейс привязки и реальные
 физические устройства требуют отдельной проверки.
+
+Эти же проверки на macOS можно запустить командой
+`python3 -B tool/yggdrasil_ng_stand.py -r expanded --plain-name cloud`.
+Для сборки Rust нужен внешний диск в `/Volumes/cfb`. Стенд использует
+[Yggdrasil-ng 0.3.2](https://github.com/Revertron/Yggdrasil-ng/tree/c3a3aa65e2eb14687f087adae9e0a35a7d7ce915)
+с отключёнными стандартными функциями Cargo и smoltcp 0.12. Два узла
+с отдельными временными ключами и стеками IPv6/TCP соединяются локально.
+Системный VPN, TUN, публичные узлы и Docker для четырёх проверок не нужны.
+Вспомогательный процесс обслуживает одно TCP-соединение за раз и сохраняет
+узлы при перезапуске профилей Flutter. Встраивание в приложение и фоновая
+работа на телефоне требуют отдельной проверки.
+
+Для согласования P2P запустите `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
+Вместо `--p2p` используйте `--call` или `--room` для поиска до первого
+планового опроса либо `--yggdrasil` для личной переписки и возврата реле.
+21.12.2026 сигнал видеозвонка пришёл за 814 мс, приглашение в комнату
+на двоих за 826 мс. Пакеты RTP тестовые. В сценарии P2P после отключения
+Nostr проверены загрузка группового вложения, передача файла в обратную
+сторону, видео и голос.
+
+Дополнительная проверка метаданных запускается командой
+`bash tool/nostr_stand.sh --cloud -r expanded` или с `--ng --cloud` для
+встроенных узлов. Оба варианта используют временное реле Nostr в Docker.
+При первой связи включите обмен группами у обоих контактов, оставив
+обмен адресами выключенным. После правки без сети перезапустите оба
+профиля. Без прямой связи дождитесь новой версии и опустошения очередей
+при штатном опросе Nostr. Проверьте одну версию и отсутствие файла на
+получателе. Отключите Nostr, верните прямой маршрут по известному адресу,
+проверьте текст и отзыв доступа. 21.12.2026 с ygg0 в Docker метаданные
+пришли на 39,8 с, очереди опустели на 129,1 с, текст проверен на 130,3 с.
+С Yggdrasil-ng те же этапы заняли 39,1, 128,4 и 129,6 с от начала теста.
+В одном из ранних запусков во время пересборки на внешнем диске процесс
+перестал отвечать. Теперь каждый запуск использует отдельную копию
+программы. Точную причину зависания установить не удалось.
 
 - `personal cloud` проверяет правки заметки в обе стороны. Выключите
   второй узел, сохраните на первом текст размером 512 КиБ и ещё 17 байт,

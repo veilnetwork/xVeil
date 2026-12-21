@@ -7841,7 +7841,7 @@ abstract class AppL10n {
   /// No description provided for @nostrChatGroupsHelp.
   ///
   /// In en, this message translates to:
-  /// **'Enable on both sides. Relays carry encrypted group and channel updates, attachment requests and availability notices for this contact. Relays see transfer sizes and timing. Files travel separately.'**
+  /// **'Enable on both sides. Relays carry encrypted group and channel updates, attachment requests and availability notices. Between your linked devices they also carry encrypted cloud metadata. Relays see sizes and timing. Files travel separately.'**
   String get nostrChatGroupsHelp;
 
   /// No description provided for @nostrChatEndpoints.

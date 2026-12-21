@@ -4539,7 +4539,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get nostrChatGroupsHelp =>
-      'Actívalo en ambos dispositivos. Los relés transmiten actualizaciones de grupos y canales, solicitudes de archivos y avisos de disponibilidad para este contacto. Estos datos se cifran. Los relés ven el tamaño y la hora del intercambio. Los archivos se transfieren por separado.';
+      'Actívalo en ambos dispositivos. Los relés transmiten actualizaciones de grupos y canales, solicitudes de archivos y avisos de disponibilidad. Entre tus dispositivos vinculados también transmiten metadatos de la nube. Estos datos se cifran. Los relés ven el tamaño y la hora del intercambio. Los archivos se transfieren por separado.';
 
   @override
   String get nostrChatEndpoints => 'Acordar P2P por Nostr';
