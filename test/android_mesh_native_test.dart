@@ -5,6 +5,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/data/node/embedded_node.dart';
+import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/data/node/embedded_yggdrasil.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/storage/hv_native.dart';
@@ -17,15 +19,19 @@ import 'package:xveil/state/group_service.dart';
 import 'support/device_cloud.dart';
 import 'support/fake_setting_storage.dart';
 import 'support/isolated_chat.dart';
+import 'support/stand_services.dart';
 
 void main() {
   final env = Platform.environment;
   final package = env['XV_MESH_QA'];
+  final devices = env['XV_MESH_CLOUD'] == 'devices';
   final pressure = env['XV_MESH_CLOUD'] == 'pressure';
-  final restart = pressure || env['XV_MESH_CLOUD'] == 'restart';
+  final restart = devices || pressure || env['XV_MESH_CLOUD'] == 'restart';
   final cloudMode = restart || env['XV_MESH_CLOUD'] == '1';
   test(
-    pressure
+    devices
+        ? 'Android syncs preferences across restart and loses access on key retirement'
+        : pressure
         ? 'Android retries cloud sync after restarting with a full outbox'
         : restart
         ? 'Android restarts offline with queued linked device cloud edit'
@@ -110,6 +116,7 @@ void main() {
           'touch',
           'files/cloud',
           if (pressure) 'files/pressure',
+          if (devices) 'files/devices',
         ]);
       }
       await mesh.acceptSignedEndpoint(remote, peer, () async => true);
@@ -241,6 +248,62 @@ void main() {
           GroupService.kSovereignBundleSetting,
           bundle,
         );
+        final lib = stand.lib;
+        final staging = Directory.systemTemp.path;
+        if (devices) {
+          await chat.store.saveNodeConfig(
+            await File(
+              'test/native/fixtures/ratchet_state_identity_1.toml',
+            ).readAsString(),
+          );
+          expect(
+            await RealVeilStack.ensureSovereignIdentity(
+              chat.store,
+              stagingBase: staging,
+              identityPhrase: phrase,
+              lib: lib,
+            ),
+            isNotNull,
+          );
+          expect(
+            await RealVeilStack.delegateDeviceIntoDocument(
+              chat.store,
+              secret: phrase,
+              devicePubkey: remote.publicKey,
+              stagingBase: staging,
+              lib: lib,
+            ),
+            DeviceDelegation.delegated,
+          );
+        }
+        Future<void> checkDocument({required bool retired}) async {
+          final doc = (await RealVeilStack.storedSovereignDocument(
+            chat.store,
+            strict: true,
+          ))!;
+          final identity = EmbeddedNode.identityDocumentNodeId(doc, lib: lib);
+          expect(
+            EmbeddedNode.identityDocumentAuthorizes(
+              document: doc,
+              nodeId: identity,
+              publicKey: remote.publicKey,
+              lib: lib,
+            ),
+            !retired,
+          );
+          expect(
+            EmbeddedNode.identityDocumentDeviceRevoked(
+              document: doc,
+              nodeId: identity,
+              deviceId: peer.bytes,
+              localDocument: true,
+              lib: lib,
+            ),
+            retired,
+          );
+        }
+
+        if (devices) await checkDocument(retired: false);
         final signer = NativeSovereignGroupSigner.openBundle(bundle, phrase);
         try {
           expect(await primary.linkDevice(peer, sovereign: signer), isTrue);
@@ -252,6 +315,9 @@ void main() {
         await put('group', gid);
         expect((await status('linked'))['group'], gid);
         expect(await primary.isMyDeviceOrMaster(peer), isTrue);
+        if (devices) {
+          expect(await primary.postPresentationSetting('locale', 'ru'), isTrue);
+        }
         final cloud = await openStandCloud(primary, chat.service, chat.store);
         final first = await cloud.saveTextNote(
           title: 'Mesh',
@@ -292,6 +358,12 @@ void main() {
           await cloud.loadTextNote(edit),
           '0123456789abcdef' * 32768 + 'Android offline',
         );
+        if (devices) {
+          await waitFor(
+            'offline preference',
+            () => standHasPreference(primary, 'show_reactions', '0'),
+          );
+        }
         final file = await cloud.importContent(
           name: 'replica.bin',
           size: bytes.length,
@@ -305,6 +377,37 @@ void main() {
           'replication receipts',
           () async => (await chat.store.pendingOutboxFrames()).isEmpty,
         );
+        if (devices) {
+          expect(
+            await RealVeilStack.revokeDeviceFromDocument(
+              chat.store,
+              secret: phrase,
+              deviceId: peer.bytes,
+              stagingBase: staging,
+              lib: lib,
+            ),
+            DocumentRevocation.tombstoned,
+          );
+          await checkDocument(retired: true);
+          expect(await primary.otherDeviceIds(), contains(peer));
+          expect(await primary.isMyDeviceOrMaster(peer), isFalse);
+          expect(await primary.addressableOwnDevices(), isNot(contains(peer)));
+          final retiredDecision = Completer<bool>();
+          chat.service.onGroupContentRequest = (sender, json) async {
+            final accepted = await primary.handleContentRequest(json);
+            if (sender == peer &&
+                json.contains(cid) &&
+                !retiredDecision.isCompleted) {
+              retiredDecision.complete(accepted);
+            }
+          };
+          await adb(['shell', 'run-as', package, 'touch', 'files/retired']);
+          expect(
+            await retiredDecision.future.timeout(const Duration(seconds: 30)),
+            isFalse,
+          );
+          stdout.writeln('Denied retired key before group removal');
+        }
         primary.onMemberRevoked = (device) async {
           await chat.service.dropPendingFramesFor(device);
         };

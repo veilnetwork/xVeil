@@ -10739,17 +10739,20 @@ void main() {
     expect(await cloud.loadTextNote(note), 'edit before stop');
   });
 
-  for (final historyBatch in [true, false]) {
-    test(historyBatch
-        ? 'history batch waits for durable replication admission'
-        : 'live device posts retain background replication', () async {
+  for (final mode in ['history', 'preference', 'live']) {
+    final waitsForQueue = mode != 'live';
+    test(switch (mode) {
+      'history' => 'history batch waits for durable replication admission',
+      'preference' => 'presentation setting waits for local replication admission',
+      _ => 'live device posts retain background replication',
+    }, () async {
       final storage = FakeHvContainer().storage();
       await storage.open(password: 'fixture', createIfMissing: true);
       addTearDown(storage.close);
       final entered = Completer<void>(), release = Completer<void>();
       var queueCalls = 0, liveCalls = 0;
       Future<void> ship(String json, {required bool queued}) async {
-        if (!json.contains('queued-history-fixture')) return;
+        if (!json.contains(mode == 'preference' ? 'show_reactions' : 'queued-history-fixture')) return;
         if (queued) { queueCalls++; } else { liveCalls++; }
         if (!entered.isCompleted) entered.complete();
         await release.future;
@@ -10764,21 +10767,23 @@ void main() {
       final row = DeviceSyncEvent(kind: DeviceSyncKind.settingSet,
         key: 'queued-history-fixture', tsMs: 1, payload: {'v': 1});
       var finished = false;
-      final Future<List<bool>> posting = historyBatch
-          ? svc.postDeviceEvents([(event: row, attachment: null)])
-          : svc.postDeviceEvent(row).then((value) => [value]);
+      final posting = switch (mode) {
+        'history' => svc.postDeviceEvents([(event: row, attachment: null)]),
+        'preference' => svc.postPresentationSetting('show_reactions', '0')
+            .then((value) => [value]),
+        _ => svc.postDeviceEvent(row).then((value) => [value]),
+      };
       final observed = posting.then((value) { finished = true; return value; });
-      await entered.future;
+      await entered.future.timeout(const Duration(seconds: 5));
       // Drain ready microtasks, without a timing/performance threshold. The
       // explicit queue gate remains shut for both the old and new paths.
       await Future<void>(() {});
       final reportedBeforeAdmission = finished;
       release.complete();
       expect(await observed, [true]);
-      expect(reportedBeforeAdmission, !historyBatch,
-          reason: 'history backpressure must observe already queued replication');
-      expect(queueCalls, historyBatch ? 1 : 0);
-      expect(liveCalls, historyBatch ? 0 : 1);
+      expect(reportedBeforeAdmission, !waitsForQueue);
+      expect(queueCalls, waitsForQueue ? 1 : 0);
+      expect(liveCalls, waitsForQueue ? 0 : 1);
     });
   }
 
@@ -18836,6 +18841,46 @@ void main() {
     },
   );
 
+  test('identity retirement stops an ongoing device sync between batches', () async {
+    final store = FakeHvContainer().storage();
+    await store.open(password: 'pw', createIfMissing: true);
+    addTearDown(store.close);
+    var sent = 0;
+    final service = GroupService(
+      store,
+      _FakeSigner(owner),
+      deviceSyncBatchBytes: 1,
+      sendRequiredSnapshot: (peer, _, json) async {
+        expect(peer, bob);
+        expect((jsonDecode(json) as Map)['g'], hasLength(1));
+        sent++;
+        await material.writeSovereignMaterial(store,
+          material.encodeSovereignIdentity({
+            material.kIdentityDocumentFile: Uint8List.fromList([2]),
+          }));
+      },
+    );
+    addTearDown(service.dispose);
+    service.ownDeviceRevocationCheck = (doc, identity, device) =>
+        identity == sovereign.nodeId && device == bob && doc.single == 2;
+    expect(await service.linkDevice(bob, sovereign: sovereign,
+        broadcastSnapshot: false), isTrue);
+    final gid = NodeId.fromHex((await service.deviceGroupIdHex())!);
+    final request = (await service.buildGroupSyncRequest(gid))!;
+    for (final key in ['one', 'two']) {
+      expect(await service.postDeviceEvent(DeviceSyncEvent(
+        kind: DeviceSyncKind.settingSet,
+        key: key,
+        tsMs: 42,
+        payload: const {'v': '1'},
+      )), isTrue);
+    }
+    expect(await service.handleGroupSyncRequest(bob, request), isTrue);
+    expect(sent, 1);
+    expect(await service.handleGroupSyncRequest(bob, request), isFalse);
+    expect(sent, 1);
+  });
+
   test(
     'chunked device catch-up batches reduce merges and count UTF-8 bytes',
     () async {
@@ -19337,6 +19382,33 @@ void main() {
     expect(pulls.single.$2, cid);
     expect(await master.handleContentRequest(requests.single.$2), isTrue);
     expect(grants, [(bob, cid)]);
+
+    final ask = (await linked.buildGroupSyncRequest(gid))!;
+    masterSent.clear();
+    expect(await master.handleGroupSyncRequest(bob, ask), isTrue);
+    expect(masterSent, [bob]);
+    // The local document changes before the group-control entry is written.
+    master.ownDeviceRevocationCheck = (doc, identity, device) {
+      expect(identity, sovereign.nodeId);
+      return device == bob && doc.single == 2;
+    };
+    await material.writeSovereignMaterial(masterStore,
+      material.encodeSovereignIdentity({
+        material.kIdentityDocumentFile: Uint8List.fromList([2]),
+      }));
+    expect(await master.otherDeviceIds(), contains(bob));
+    expect(await linked.requestGroupContent(gid, cid, masterDevice), isTrue);
+    expect(await master.handleContentRequest(requests.last.$2), isFalse);
+    expect(grants, [(bob, cid)]);
+    masterSent.clear();
+    expect(await master.handleGroupSyncRequest(bob, ask), isFalse);
+    expect(masterSent, isEmpty);
+
+    await material.writeSovereignMaterial(masterStore, 'corrupt material');
+    await expectLater(master.handleContentRequest(requests.last.$2), throwsStateError);
+    await expectLater(master.handleGroupSyncRequest(bob, ask), throwsStateError);
+    expect(grants, [(bob, cid)]);
+    expect(masterSent, isEmpty);
   });
 
   test(

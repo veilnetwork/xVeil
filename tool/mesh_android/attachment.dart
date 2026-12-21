@@ -170,6 +170,7 @@ Future<void> main() async {
           chat,
         );
       }
+      final devices = await File('$dir/devices').exists();
       final pressure = await File('$dir/pressure').exists();
       final refused = <String>{};
       var retried = false;
@@ -190,13 +191,15 @@ Future<void> main() async {
           }
         };
       }
-      chat.start();
       Future<bool> admitted() async =>
           (await client.peerPnetStatus(peer.bytes)).admitted;
       Future<List<String>> queued() async => [
         for (final row in await store.pendingOutboxFrames())
           if (row.peerHex == peer.hex) row.frameId,
       ];
+      // Compare the durable queue before startup can publish more rows.
+      final restoredFrames = restarting ? await queued() : const <String>[];
+      chat.start();
       Future<void> connect() async {
         await mesh.acceptSignedEndpoint(
           remote,
@@ -263,8 +266,22 @@ Future<void> main() async {
               'early link',
             );
             check(await cloud.loadTextNote(edit) == body, 'offline body');
+            if (devices) {
+              check(
+                await standHasPreference(group, 'locale', 'ru'),
+                'saved locale',
+              );
+              check(
+                await standHasPreference(group, 'show_reactions', '0'),
+                'saved reactions',
+              );
+            }
             final pending = await queued();
-            check(pending.isNotEmpty, 'lost queue');
+            check(
+              restoredFrames.isNotEmpty &&
+                  pending.toSet().containsAll(restoredFrames),
+              'lost queue',
+            );
             bridge = await wifiBridge();
             await report('bridged', {
               'pid': pid,
@@ -273,7 +290,7 @@ Future<void> main() async {
               'group': (await group.deviceGroupIdHex())!,
               'id': edit.id,
               'edit': edit.contentId!,
-              'frames': pending,
+              'frames': restoredFrames,
             });
             await until('wifi', () async => mesh.listener.canAdvertise);
             await connect();
@@ -294,6 +311,12 @@ Future<void> main() async {
               'first receipts',
               () async => (await store.pendingOutboxFrames()).isEmpty,
             );
+            if (devices) {
+              await until(
+                'locale',
+                () => standHasPreference(group, 'locale', 'ru'),
+              );
+            }
             final down = mesh.connectivity.firstWhere((v) => !v);
             await report('copied', {'id': note.id, 'cid': note.contentId!});
             await down.timeout(const Duration(seconds: 35));
@@ -316,6 +339,12 @@ Future<void> main() async {
                   );
                   final count = (await queued()).length;
                   check(count >= 256, 'pressure queue ($count)');
+                }
+                if (devices) {
+                  check(
+                    await group.postPresentationSetting('show_reactions', '0'),
+                    'offline preference',
+                  );
                 }
                 edit = await cloud.saveTextNote(
                   itemId: note.id,
@@ -373,6 +402,19 @@ Future<void> main() async {
           );
           if (pressure) check(retried, 'missing retry of refused sync request');
           await report('replicated', {'edit': edit.contentId!});
+          if (devices) {
+            // Request a known reference during the interval between the
+            // identity tombstone and the group-control removal.
+            await until('retired', File('$dir/retired').exists);
+            check(
+              await group.requestGroupContent(
+                NodeId.fromHex((await group.deviceGroupIdHex())!),
+                cid,
+                peer,
+              ),
+              'retired key request',
+            );
+          }
           // Give the revoked device only the ID of the new version. The
           // signed request must reach the Mac over the live Veil session.
           final probe = File('$dir/probe');

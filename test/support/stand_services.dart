@@ -7,6 +7,7 @@ import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/space_discovery_transport.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
+import 'package:xveil/domain/device_sync.dart';
 import 'package:xveil/state/cloud_service.dart';
 import 'package:xveil/state/group_epoch_service.dart';
 import 'package:xveil/state/group_service.dart';
@@ -110,4 +111,13 @@ CloudService standCloudService(
     shareStoredContent: messaging.shareStoredContent,
   );
   return service;
+}
+
+Future<bool> standHasPreference(
+  GroupService group,
+  String key,
+  String value,
+) async {
+  final state = await group.deviceSyncState();
+  return state[(DeviceSyncKind.settingSet, key)]?.payload['v'] == value;
 }

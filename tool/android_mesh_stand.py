@@ -314,6 +314,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--wifi", help="Mac private IPv4 address for USB to Wi-Fi handover")
     scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--devices", dest="cloud", action="store_const", const="devices",
+                          help="Restart Android with device preferences and retire its delegated key")
     scenario.add_argument("--cloud-pressure", dest="cloud", action="store_const", const="pressure",
                           help="Restart offline with 256 queued fragments and retry a refused cloud pull")
     scenario.add_argument("--cloud-restart", dest="cloud", action="store_const", const="restart",

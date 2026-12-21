@@ -17268,8 +17268,14 @@ class GroupService implements ArchiveGroups {
         }
       }
     }
-    bool maySendReply() =>
-        predecessor == null || _isPredecessorDevice(predecessor, replyTo);
+    // A previous batch can await storage while the user retires a key.
+    // Recheck immediately before each enqueue, including redirected replies.
+    Future<bool> maySendDeviceReply() async {
+      if (await _deviceAccessRevoked(b, peer, destination: replyTo)) {
+        return false;
+      }
+      return predecessor == null || _isPredecessorDevice(predecessor, replyTo);
+    }
     final retention = b.manifest.isSpace || _hasRetentionRows(b)
         ? await _materializedRetentionHistory(b, state)
         : null;
@@ -17720,7 +17726,9 @@ class GroupService implements ArchiveGroups {
       if (batch.isNotEmpty) batches.add(batch);
       try {
         for (var i = 0; i < batches.length; i++) {
-          if (!maySendReply()) return i != 0;
+          if (b.manifest.isSovereignDevice && !await maySendDeviceReply()) {
+            return i != 0;
+          }
           await send(
             replyTo,
             gid,
@@ -17788,7 +17796,9 @@ class GroupService implements ArchiveGroups {
       return true;
     }
     try {
-      if (!maySendReply()) return false;
+      if (b.manifest.isSovereignDevice && !await maySendDeviceReply()) {
+        return false;
+      }
       await send(
         replyTo,
         gid,
@@ -19173,6 +19183,10 @@ class GroupService implements ArchiveGroups {
           reason: SpaceObservationReason.notMember,
         );
       }
+      return false;
+    }
+    if (bundle.manifest.isSovereignDevice &&
+        await _deviceAccessRevoked(bundle, req.requester)) {
       return false;
     }
     if (_seenContentNonces.length >= _kMaxSeenNonces) {
@@ -22982,6 +22996,23 @@ class GroupService implements ArchiveGroups {
           );
   }
 
+  // A local identity tombstone can precede the group removal by a restart.
+  // Check both the authenticated requester and any physical reply address
+  // against the same durable document before issuing a grant or sync reply.
+  Future<bool> _deviceAccessRevoked(
+    GroupBundle bundle,
+    NodeId requester, {
+    NodeId? destination,
+  }) async {
+    assert(bundle.manifest.isSovereignDevice);
+    final document = await _readOwnRevocationDocument();
+    if (document == null) return false;
+    final owner = bundle.manifest.owner;
+    return _documentRevokesOwnDevice(document, owner, requester) ||
+        (destination != null && destination != requester &&
+            _documentRevokesOwnDevice(document, owner, destination));
+  }
+
   Future<bool> _ownDeviceExplicitlyRevoked(
     NodeId device,
     NodeId? sovereignOwner,
@@ -25135,6 +25166,9 @@ class GroupService implements ArchiveGroups {
           attachment: null,
         ),
       ],
+      // Preserve an offline edit across immediate shutdown. The production
+      // reply scheduler waits only for local outbox admission.
+      queueReplication: sendSyncResponse != null,
       presentation: onlyIfMissing
           ? _PresentationWrite.seed
           : _PresentationWrite.edit,

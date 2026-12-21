@@ -434,6 +434,20 @@ On 2026-12-21 the BV6600Pro and Mac completed this check in 4:06 without
 Veil relays. All 257 pending IDs survived, including the 256 fragments.
 The Mac received one new note revision. Both queues drained.
 
+Use `python3 -B tool/android_mesh_stand.py --devices --wifi MAC_LAN_IPV4`
+to check the device journal across an offline restart. The Mac delegates
+the phone's public key in a temporary identity document and sends a locale
+choice. Android disables reactions while disconnected. The stand compares
+the outbox before starting messaging, checks both preferences in the
+reopened journal and waits for the Mac to receive the Android change.
+
+After file replication, the Mac retires the phone key locally and verifies
+the signed revocation. While the group still lists the phone, a fresh
+signed request for the same file must be refused. After group removal,
+the phone also requests the new note version. The test covers new grants
+and the Mac's local document. It does not check remote registry publication,
+withdrawal of previously downloaded data or the settings UI.
+
 On macOS, run `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`
 with Docker and a signed app containing the helper. The Flutter widget test
 opens a temporary hidden volume and a real node with an isolated neighbour.
@@ -1346,6 +1360,20 @@ JSON занимает 256 фрагментов до итогового подт�
 21.12.2026 стенд на BV6600Pro и Mac прошёл эту проверку за 4:06 без реле
 Veil. Сохранились все 257 идентификаторов, включая 256 фрагментов.
 Mac получил одну новую версию заметки. Обе очереди опустели.
+
+Команда `python3 -B tool/android_mesh_stand.py --devices --wifi MAC_LAN_IPV4`
+проверяет журнал группы устройств после перезапуска без связи. Mac добавляет
+открытый ключ телефона во временный документ личности и передаёт выбор языка.
+Android отключает реакции без связи. Стенд сверяет очередь до запуска обмена,
+проверяет обе настройки в заново открытом журнале и ждёт доставки изменения
+с телефона на Mac.
+
+После репликации файла Mac отзывает ключ телефона и проверяет подписанную
+запись об отзыве. Пока телефон ещё числится в группе, Mac должен отклонить
+новый подписанный запрос того же файла. После исключения из группы телефон
+запрашивает новую версию заметки. Проверка охватывает новые выдачи доступа
+и локальный документ Mac. Публикация в реестре, удаление уже полученных
+данных и экран настроек в неё не входят.
 
 На macOS выполните `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`.
 Нужны Docker и подписанная сборка со встроенным узлом. Тест виджета Flutter
