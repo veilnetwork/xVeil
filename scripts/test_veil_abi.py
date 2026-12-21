@@ -9,7 +9,10 @@ import warnings
 import zipfile
 
 from aot_build import _check_desktop_veil_abi, _publish_directory
-from check_veil_abi import BINDINGS, HEADER, VeilAbiFailure, check_apk_marker, read_contract, verify_loaded
+from check_veil_abi import (
+    BINDINGS, HEADER, RECOVERY_EXPORTS, VeilAbiFailure, check_apk_marker,
+    read_contract, verify_loaded, verify_recovery,
+)
 
 
 class VeilAbiTest(unittest.TestCase):
@@ -55,6 +58,28 @@ class VeilAbiTest(unittest.TestCase):
         verify_loaded(library, expected)
         with self.assertRaises(VeilAbiFailure):
             verify_loaded(object(), expected)
+
+    def test_recovery_exports_must_be_declared_and_available(self):
+        with tempfile.TemporaryDirectory() as directory:
+            header = Path(directory) / "veil_ffi.h"
+
+            def declare(exports):
+                header.write_text("".join(f"void {symbol}(void);\n" for symbol in exports))
+
+            complete = Mock(spec=list(RECOVERY_EXPORTS))
+            declare(RECOVERY_EXPORTS)
+            verify_recovery(complete, header)
+            for missing in RECOVERY_EXPORTS:
+                with self.subTest(missing=missing):
+                    partial = [name for name in RECOVERY_EXPORTS if name != missing]
+                    declare(partial)
+                    with header.open("a") as stream:
+                        stream.write(f"// {missing}()\n/*\nvoid {missing}(void);\n*/\n")
+                    with self.assertRaisesRegex(VeilAbiFailure, f"header lacks {missing}$"):
+                        verify_recovery(complete, header)
+                    declare(RECOVERY_EXPORTS)
+                    with self.assertRaisesRegex(VeilAbiFailure, f"library lacks {missing}$"):
+                        verify_recovery(Mock(spec=partial), header)
 
     def test_apk_marker_is_checked_in_the_selected_abi_not_any_archive_member(self):
         with tempfile.TemporaryDirectory() as directory:

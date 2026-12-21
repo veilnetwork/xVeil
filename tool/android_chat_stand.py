@@ -276,6 +276,11 @@ def run():
         if not Path(os.environ[key]).is_file():
             raise SystemExit(f"Set {key}")
     veil = Path(sys.argv[2]).resolve()
+    subprocess.run(
+        [sys.executable, ROOT / "scripts/check_veil_abi.py", "--veil-dir", veil,
+         "--recovery", os.environ["VEIL_FFI_DYLIB"]],
+        check=True,
+    )
     package = "network.veil.xveil.qa.p0" + str(secrets.randbits(64))
     with tempfile.TemporaryDirectory(dir="/private/tmp/", prefix="xvp0-") as tmp:
         apk = build(Path(tmp), veil, package)

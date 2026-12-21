@@ -23,6 +23,20 @@ HEADER = VEIL / "crates/veilclient-ffi/include/veil_ffi.h"
 BINDINGS = VEIL / "flutter/veil_flutter/lib/src/abi_contract.dart"
 
 
+# The header includes feature-gated declarations. A matching contract
+# alone cannot prove that the loaded build exports the embedded features.
+RECOVERY_EXPORTS = (
+    "veil_node_restore_mainline_contacts",
+    "veil_node_mainline_contacts",
+    "veil_config_init_volunteer",
+    "veil_node_start_volunteer",
+    "veil_nostr_mail_event",
+    "veil_nostr_mail_verify",
+    "veil_nostr_mail_checkpoint",
+    "veil_nostr_mail_checkpoint_lifetime",
+)
+
+
 class VeilAbiFailure(ValueError):
     pass
 
@@ -55,8 +69,19 @@ def verify_loaded(library, expected: bytes) -> None:
         raise VeilAbiFailure("Veil native and Dart ABI mismatch")
 
 
-def check_library(library: Path) -> None:
-    expected = read_contract()
+def verify_recovery(library, header: Path) -> None:
+    declarations = header.read_text(encoding="utf-8")
+    declarations = re.sub(r"/\*.*?\*/|//[^\n]*", " ", declarations, flags=re.DOTALL)
+    for symbol in RECOVERY_EXPORTS:
+        if not re.search(r"\b" + symbol + r"\s*\(", declarations):
+            raise VeilAbiFailure(f"Veil header lacks {symbol}")
+        if not hasattr(library, symbol):
+            raise VeilAbiFailure(f"Veil library lacks {symbol}")
+
+
+def check_library(library: Path, *, veil: Path = VEIL, recovery: bool = False) -> None:
+    header = veil / HEADER.relative_to(VEIL)
+    expected = read_contract(header, veil / BINDINGS.relative_to(VEIL))
     try:
         resolved = library.resolve(strict=True)
         # Restrict dependent DLL lookup to the selected bundle and the system
@@ -65,6 +90,8 @@ def check_library(library: Path) -> None:
         with directory:
             handle = ctypes.CDLL(str(resolved))
             verify_loaded(handle, expected)
+            if recovery:
+                verify_recovery(handle, header)
     except OSError:
         raise VeilAbiFailure("Veil native library cannot be loaded") from None
 
@@ -92,9 +119,11 @@ def check_apk_marker(apk: Path, abi: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("library", type=Path)
+    parser.add_argument("--veil-dir", type=Path, default=VEIL, help="Veil tree providing the selected bindings")
+    parser.add_argument("--recovery", action="store_true", help="Require all native recovery exports")
     args = parser.parse_args()
     try:
-        check_library(args.library)
+        check_library(args.library, veil=args.veil_dir, recovery=args.recovery)
     except VeilAbiFailure as error:
         print(f"Veil ABI check failed: {error}", file=sys.stderr)
         return 1

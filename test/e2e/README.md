@@ -86,6 +86,35 @@ XVEIL_E2E_SYNTHETIC_MEDIA=1 VEIL_MEDIA_TEST_VIDEO=1 \
   flutter test --no-pub test/e2e/call_route_return_process_e2e_test.dart
 ```
 
+### Native recovery preflight
+
+Before running the recovery tests, select an embedded library built from the
+same Veil revision as the Dart bindings. On the Mac stand run the following
+from the xVeil checkout. Replace the Veil path with the selected checkout.
+
+```sh
+python3 scripts/check_veil_abi.py --recovery --veil-dir ../veil-p0-mainline "$VEIL_FFI_DYLIB"
+```
+
+The check compares the generated header, Dart contract and loaded native
+contract. It also checks all eight Mainline, Nostr and volunteer exports
+in the header and library. A feature-disabled build can have the correct
+contract and still lack exports. The Android chat runner performs the
+host check before building its disposable APK. This check covers the
+interface only. Verify the library's build inputs and run the transport tests
+separately.
+
+### Проверка библиотеки перед испытанием восстановления связи
+
+Для проверки нужен встроенный узел из той же ревизии Veil, что и привязки
+Dart. Выполните команду выше из корня xVeil, подставив путь к выбранной
+копии Veil. Проверка сверяет заголовок C, контракт Dart и загруженную
+библиотеку, затем ищет в заголовке и библиотеке восемь функций Mainline,
+Nostr и добровольного реле. При отключённых функциях контрольные значения
+могут совпасть даже без нужных точек входа. Стенд Android проверяет
+библиотеку Mac до сборки тестового APK. Происхождение сборки и работу
+сетевых маршрутов проверяйте отдельно.
+
 ### Mainline restart without public bootstrap
 
 In an open, non-anonymous native profile, enable **Look for available nodes**
