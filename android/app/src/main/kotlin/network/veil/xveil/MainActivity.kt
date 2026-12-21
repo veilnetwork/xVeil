@@ -204,6 +204,7 @@ class MainActivity : FlutterFragmentActivity(), CallScreenActivity.Host {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MeshWorker.register(applicationContext, flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xveil/power")
             .setMethodCallHandler { call, result ->
                 if (call.method != "externalPower") {

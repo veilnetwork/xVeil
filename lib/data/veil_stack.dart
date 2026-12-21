@@ -3738,8 +3738,8 @@ class RealVeilStack {
     EmbeddedYggdrasil? mesh;
     try {
       final worker = const bool.fromEnvironment('dart.vm.product')
-          ? EmbeddedYggdrasil.bundledWorker()
-          : yggdrasilWorkerForTest ?? EmbeddedYggdrasil.bundledWorker();
+          ? await EmbeddedYggdrasil.bundledWorker()
+          : yggdrasilWorkerForTest ?? await EmbeddedYggdrasil.bundledWorker();
       mesh = await EmbeddedYggdrasil.start(
         profile: storage,
         anonymous: anonymous,

@@ -8,15 +8,17 @@ import '../../state/p2p_policy_controller.dart';
 import '../../state/providers.dart' show realStackProvider, storageProvider;
 
 final _mode =
-    FutureProvider.autoDispose<({bool enabled, bool embedded, bool choice})>((
-      ref,
-    ) async {
+    FutureProvider.autoDispose<
+      ({bool enabled, bool embedded, bool choice, bool missing})
+    >((ref) async {
       final storage = ref.watch(storageProvider);
       final mode = await EmbeddedYggdrasil.readMode(storage);
       return (
         enabled: await storage.getSetting(yggdrasilSetting) == '1',
         embedded: mode.embedded,
         choice: mode.choice,
+        missing:
+            mode.embedded && await EmbeddedYggdrasil.bundledWorker() == null,
       );
     });
 
@@ -69,7 +71,7 @@ class _YggdrasilSettingsState extends ConsumerState<YggdrasilSettings> {
     final state = ref.watch(_mode);
     final mode = state.asData?.value;
     final embedded = mode?.embedded ?? true;
-    final missing = embedded && EmbeddedYggdrasil.bundledWorker() == null;
+    final missing = mode?.missing ?? true;
     final stack = ref.watch(realStackProvider);
     final mesh = stack?.embeddedYggdrasil;
     // The global policy can also revoke the live listener.

@@ -291,6 +291,19 @@ that is absent and the feature that goes with it. That last check is the
 reason to prefer it: a bundle can be built successfully and still be missing
 the library a feature needs.
 
+**Embedded Yggdrasil on Android**
+
+Set `XVEIL_YGG_UPLINK` to a trusted neighbour in the format described
+below and run `python3 builder.py android --debug` or use `--release`.
+Install cargo-ndk, the Android NDK and the Rust targets
+`aarch64-linux-android`, `armv7-linux-androideabi` and `x86_64-linux-android`.
+The builder stages a locked executable per ABI and checks the exact bytes
+and licence in each APK. A Flutter define alone cannot package the worker.
+Without the setting, the APK check rejects leftover workers. Android runs
+only the executable extracted by PackageManager. The embedded mode uses
+no VPN, TUN interface or subnet forwarding. It requires profile consent
+and P2P permission. The system mode uses the external node's own policy.
+
 **Embedded Yggdrasil on macOS**
 
 To include the worker, set `XVEIL_YGG_UPLINK` before invoking the builder.
@@ -1092,6 +1105,20 @@ dylib'ы и в конце проверяет РЕЗУЛЬТАТ: что обе �
 функцией, которая с ней пропала. Ради этой проверки его и стоит предпочесть:
 бандл может собраться успешно и всё равно остаться без библиотеки, которой
 нужна функция.
+
+**Встроенный Yggdrasil на Android**
+
+Задайте доверенного соседа в `XVEIL_YGG_UPLINK` в формате, описанном ниже.
+Выполните `python3 builder.py android --debug` или укажите `--release`.
+Нужны cargo-ndk, Android NDK и целевые платформы Rust
+`aarch64-linux-android`, `armv7-linux-androideabi` и `x86_64-linux-android`.
+Сборщик готовит исполняемый файл для каждой архитектуры и побайтно сверяет
+его и лицензию в каждом APK. Одного параметра Flutter для упаковки мало.
+Без настройки проверка отклонит APK с оставшимся от прошлой сборки модулем.
+Узел запускается только из каталога библиотек, куда его установил Android.
+Встроенный режим требует согласия в профиле и разрешения P2P, работает
+без VPN, TUN и маршрутизации подсетей. Для системного узла действуют
+настройки внешней службы.
 
 **Встроенный Yggdrasil на macOS**
 

@@ -191,6 +191,13 @@ android {
     // below (preBuild dependsOn prepareWhisperModel), so no implicit task
     // dependency is lost by handing over a plain path.
     sourceSets.getByName("main").assets.srcDir(generatedWhisperAssets.get().asFile)
+    // Only the current builder invocation supplies this temporary directory.
+    // Never reuse a previous opt-in build's executable in a system-only APK.
+    val meshDir = providers.environmentVariable("XVEIL_ANDROID_MESH_DIR").orNull
+    if (!meshDir.isNullOrEmpty()) {
+        sourceSets.getByName("main").jniLibs.srcDir(file(meshDir).resolve("jniLibs"))
+        sourceSets.getByName("main").assets.srcDir(file(meshDir).resolve("assets"))
+    }
     androidResources {
         // The quantized model is already entropy-dense. Keeping it uncompressed
         // avoids an expensive inflate pass before the one-time private install.
@@ -215,6 +222,7 @@ android {
             useLegacyPackaging = true
             // This prebuilt is stripped by its producer and verified byte-for-byte.
             keepDebugSymbols += "**/libveil_media.so"
+            keepDebugSymbols += "**/libxveil_yggdrasil.so"
             // Keep build records beside staged inputs, never inside the APK.
             excludes += "**/*.provenance"
         }

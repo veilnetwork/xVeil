@@ -351,6 +351,18 @@ can keep that mode on builds without an uplink. Changing modes or disabling
 P2P stops new mesh advertisements and endpoint discovery. Reopen the profile
 to release a system listener and end existing native sessions.
 
+For the Android transport test on Apple Silicon, connect one ARM64 phone
+over USB with adb enabled. Run `TMPDIR=/private/tmp/ python3 -B tool/android_mesh_stand.py`.
+Use a separate Cargo target directory for this checkout, Flutter with cached
+dependencies, Android build tools 36.0.0, `ANDROID_HOME`, `ANDROID_NDK_HOME`,
+cargo-ndk, the Android ARM64 Rust target and Docker image `xveil-ygg-stand:local`.
+The test installs a temporary debug package containing the release worker,
+uses an ephemeral adb reverse mapping to an isolated neighbour and removes
+both afterwards. It checks refusal before consent, force-stop, fresh profile
+startup, link loss and recovery, 1,048,593 bytes each way, revocation and exit.
+The peer is supplied by the fixture. This covers the Dart transport and Android
+launcher with in-memory settings. It does not exercise Veil, Nostr or mobile data.
+
 On macOS, run `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`
 with Docker and a signed app containing the helper. The Flutter widget test
 opens a temporary hidden volume and a real node with an isolated neighbour.
@@ -1160,6 +1172,19 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 режим в сборках без адреса соседа. После смены режима или запрета P2P
 прекращаются новые объявления и поиск адресов Yggdrasil. Чтобы закрыть
 системный порт и завершить действующие сессии, заново откройте профиль.
+
+Для проверки Android на Mac с Apple Silicon подключите по USB один телефон
+ARM64 с доступом через adb. Выполните `TMPDIR=/private/tmp/ python3 -B tool/android_mesh_stand.py`.
+Нужны отдельный каталог сборки Cargo для этой копии проекта, Flutter с
+кэшированными зависимостями, Android Build Tools 36.0.0, `ANDROID_HOME`,
+`ANDROID_NDK_HOME`, cargo-ndk, цель Rust для Android ARM64 и образ Docker
+`xveil-ygg-stand:local`. Стенд устанавливает временный отладочный APK с
+релизным процессом узла и подключается к изолированному соседу через adb
+reverse. После проверки удаляются пакет и перенаправление. Проверки охватывают
+запрет до согласия, принудительную остановку, новый профиль, обрыв и возврат
+связи, передачу 1 048 593 байтов в каждую сторону, отзыв доступа и завершение.
+Настройки хранятся в памяти, адрес собеседника задаёт стенд. Veil, Nostr
+и мобильная сеть в этой проверке не участвуют.
 
 На macOS выполните `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`.
 Нужны Docker и подписанная сборка со встроенным узлом. Тест виджета Flutter

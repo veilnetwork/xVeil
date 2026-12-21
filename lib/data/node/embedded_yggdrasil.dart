@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
@@ -69,9 +70,19 @@ final class EmbeddedYggdrasil {
   @visibleForTesting
   int get pid => _child.pid;
 
-  static String? bundledWorker() {
-    if (!configured || !Platform.isMacOS) return null;
-    return workerInBundle(Platform.resolvedExecutable);
+  static Future<String?> bundledWorker() async {
+    if (!configured) return null;
+    if (Platform.isMacOS) return workerInBundle(Platform.resolvedExecutable);
+    if (!Platform.isAndroid) return null;
+    // The package manager owns the executable. Never copy it to a writable
+    // profile directory or accept a path supplied by a peer.
+    try {
+      return await const MethodChannel('xveil/mesh_worker')
+          .invokeMethod<String>('bundledWorker')
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      return null;
+    }
   }
 
   @visibleForTesting

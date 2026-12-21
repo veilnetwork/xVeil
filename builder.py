@@ -900,6 +900,41 @@ def _android(release: bool) -> list[Step]:
                 env={**_path_remap_env(), "ANDROID_ABI": abi},
             )
         )
+    import android_yggdrasil as mesh
+    from pathlib import Path
+    import tempfile
+
+    neighbour = mesh.uplink()
+    mesh_args = [f"--dart-define=XVEIL_YGG_UPLINK={neighbour}"] if neighbour else []
+    apk_env = {**_path_remap_env(), "XVEIL_ANDROID_MESH_DIR": ""}
+    staging = None
+
+    def stage_mesh():
+        nonlocal staging
+        staging = tempfile.TemporaryDirectory(prefix="xveil-apk-mesh-")
+        directory = Path(staging.name) / "bundle"
+        subprocess.run(
+            [sys.executable, str(Path(ROOT) / "scripts/android_yggdrasil.py"),
+             str(directory), "release" if release else "debug", *_RELEASE_APK_ABIS],
+            cwd=ROOT, check=True, env={**os.environ, **_path_remap_env()},
+        )
+        apk_env["XVEIL_ANDROID_MESH_DIR"] = str(directory)
+
+    def verify_mesh():
+        folder = Path(ROOT) / "build/app/outputs/flutter-apk"
+        directory = Path(staging.name) / "bundle" if neighbour else None
+        try:
+            if release:
+                for abi in _RELEASE_APK_ABIS:
+                    mesh.verify(folder / f"app-{abi}-release.apk", directory, [abi])
+            else:
+                mesh.verify(folder / "app-debug.apk", directory, _RELEASE_APK_ABIS)
+        finally:
+            if staging is not None:
+                staging.cleanup()
+
+    if neighbour:
+        steps.append(Step("embedded Yggdrasil for Android", call=stage_mesh))
     if release:
         # Done here rather than in a shell script so a Windows host can also
         # produce release APKs — and so the signing check cannot drift from
@@ -917,6 +952,7 @@ def _android(release: bool) -> list[Step]:
                     f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                     *_native_version_defines(),
                     *_network_define(),
+                    *mesh_args,
                     *_publication_time_define(),
                     # Both emit nothing unless the environment asks, and this
                     # was the one release path that could not be asked — Linux,
@@ -932,7 +968,7 @@ def _android(release: bool) -> list[Step]:
                     *_diagnostic_log_define(),
                     *_diagnostic_report_define(release),
                 ],
-                env=_path_remap_env(),
+                env=apk_env,
             )
         )
         steps.append(
@@ -951,6 +987,7 @@ def _android(release: bool) -> list[Step]:
                     f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                     *_native_version_defines(),
                     *_network_define(),
+                    *mesh_args,
                     *_publication_time_define(),
                     # See _debug_hook_define: without this an APK comes up mute
                     # and /health answering nothing looks exactly like a node
@@ -959,7 +996,7 @@ def _android(release: bool) -> list[Step]:
                     *_diagnostic_log_define(),
                     *_diagnostic_report_define(release),
                 ],
-                env=_path_remap_env(),
+                env=apk_env,
             )
         )
         # A debug APK goes on a phone too, and a stale storage library fails
@@ -967,6 +1004,7 @@ def _android(release: bool) -> list[Step]:
         steps.append(
             Step("native libraries are current", call=_check_android_native_fresh)
         )
+    steps.append(Step("verify Android mesh packaging", call=verify_mesh))
     return steps
 
 

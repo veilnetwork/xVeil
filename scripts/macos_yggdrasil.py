@@ -49,9 +49,14 @@ def check_config(config: Path, expected: str) -> None:
 
 def compile_worker(arch: str, profile: str) -> tuple[Path, str]:
     triple = ARCHS[arch]
+    command = ["cargo", "build", "--locked", "--bin", NAME, "--target", triple]
+    return build_locked(triple, profile, command)
+
+
+def build_locked(triple: str, profile: str, command: list[str]) -> tuple[Path, str]:
+    """Build the same pinned worker for the selected desktop or mobile ABI."""
     base = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "build").absolute()
     target = base / ("xveil-ng-bundle-" + hashlib.sha256(os.fsencode(WORK)).hexdigest()[:16])
-    command = ["cargo", "build", "--locked", "--bin", NAME, "--target", triple]
     if profile == "release":
         command.append("--release")
     disk = Path("/Volumes/cfb")
