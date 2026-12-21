@@ -22,6 +22,7 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/state/group_service.dart';
 import '../../test/support/stand_services.dart';
+import '../../test/support/mesh_history.dart';
 import 'wifi.dart';
 
 void check(bool value, String stage) {
@@ -107,6 +108,7 @@ Future<void> main() async {
     late String cid;
     var completions = 0;
     var cloudMode = false;
+    MeshHistory? projection;
     GroupService? member;
     try {
       await report('boot', {'pid': pid});
@@ -160,7 +162,23 @@ Future<void> main() async {
       await chat.setFileDownloadPolicy(
         chat.fileDownloadPolicy.copyWith(autoMaxBytes: 0),
       );
-      if (cloudMode) {
+      Future<List<String>> queued() async => [
+        for (final row in await store.pendingOutboxFrames())
+          if (row.peerHex == peer.hex) row.frameId,
+      ];
+      // Capture before the provider's boot sync can schedule new requests.
+      final restoredFrames = restarting ? await queued() : const <String>[];
+      if (await File('$dir/history').exists()) {
+        projection = await MeshHistory.open(
+          lib,
+          await rootBundle.loadString('phone.toml'),
+          self.nodeId,
+          client,
+          store,
+          chat,
+        );
+        member = projection.group;
+      } else if (cloudMode) {
         member = standGroupService(
           lib,
           await rootBundle.loadString('phone.toml'),
@@ -193,12 +211,6 @@ Future<void> main() async {
       }
       Future<bool> admitted() async =>
           (await client.peerPnetStatus(peer.bytes)).admitted;
-      Future<List<String>> queued() async => [
-        for (final row in await store.pendingOutboxFrames())
-          if (row.peerHex == peer.hex) row.frameId,
-      ];
-      // Compare the durable queue before startup can publish more rows.
-      final restoredFrames = restarting ? await queued() : const <String>[];
       chat.start();
       Future<void> connect() async {
         await mesh.acceptSignedEndpoint(
@@ -234,6 +246,20 @@ Future<void> main() async {
 
       if (cloudMode) {
         final group = member!;
+        final historyBridge = projection;
+        Future<void> waitHistory(int count) async {
+          if (historyBridge == null) return;
+          String? last;
+          await until('history $count', () async {
+            final issue = await MeshHistory.mismatch(store, count);
+            if (issue != last) {
+              debugPrint('History projection: $issue');
+              last = issue;
+            }
+            return issue == null && historyBridge.russian;
+          }, seconds: 70);
+        }
+
         if (restarting) {
           check(
             await group.deviceGroupIdHex() != null &&
@@ -276,6 +302,13 @@ Future<void> main() async {
                 'saved reactions',
               );
             }
+            await waitHistory(2);
+            if (historyBridge != null) {
+              await until(
+                'saved reactions',
+                () async => historyBridge.reactionsHidden,
+              );
+            }
             final pending = await queued();
             check(
               restoredFrames.isNotEmpty &&
@@ -294,6 +327,9 @@ Future<void> main() async {
             });
             await until('wifi', () async => mesh.listener.canAdvertise);
             await connect();
+            if (historyBridge != null) {
+              check(await historyBridge.request(peer), 'request history');
+            }
           } else {
             await report('linked', {
               'group': (await group.deviceGroupIdHex())!,
@@ -317,6 +353,7 @@ Future<void> main() async {
                 () => standHasPreference(group, 'locale', 'ru'),
               );
             }
+            await waitHistory(2);
             final down = mesh.connectivity.firstWhere((v) => !v);
             await report('copied', {'id': note.id, 'cid': note.contentId!});
             await down.timeout(const Duration(seconds: 35));
@@ -344,6 +381,13 @@ Future<void> main() async {
                   check(
                     await group.postPresentationSetting('show_reactions', '0'),
                     'offline preference',
+                  );
+                }
+                if (historyBridge != null) {
+                  await historyBridge.hideReactions();
+                  await until(
+                    'posted reactions',
+                    () => standHasPreference(group, 'show_reactions', '0'),
                   );
                 }
                 edit = await cloud.saveTextNote(
@@ -401,6 +445,12 @@ Future<void> main() async {
             'path',
           );
           if (pressure) check(retried, 'missing retry of refused sync request');
+          await waitHistory(3);
+          if (historyBridge != null) {
+            await historyBridge.updateOnPhone();
+            final issue = await MeshHistory.mismatch(store, 3, updated: true);
+            check(issue == null, 'phone update: $issue');
+          }
           await report('replicated', {'edit': edit.contentId!});
           if (devices) {
             // Request a known reference during the interval between the
@@ -505,7 +555,8 @@ Future<void> main() async {
         await sub.cancel();
       }
     } finally {
-      await member?.dispose();
+      if (projection == null) await member?.dispose();
+      projection?.scope.dispose();
       await service?.dispose();
       handle?.close();
       await transport?.dispose();
@@ -523,6 +574,10 @@ Future<void> main() async {
       'reopen',
     );
     try {
+      if (projection != null) {
+        final issue = await MeshHistory.mismatch(history, 3, updated: true);
+        check(issue == null, 'reopened history: $issue');
+      }
       final rows = await history.loadMessages(sender);
       check(
         cloudMode

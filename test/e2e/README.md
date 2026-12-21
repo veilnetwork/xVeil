@@ -448,6 +448,28 @@ the phone also requests the new note version. The test covers new grants
 and the Mac's local document. It does not check remote registry publication,
 withdrawal of previously downloaded data or the settings UI.
 
+Run `python3 -B tool/android_mesh_stand.py --history --wifi MAC_LAN_IPV4`
+to exercise the app's group and device sync providers. Before linking, the
+Mac seeds an accepted, pinned contact with a Unicode name, two incoming
+messages, a timestamp and logical read position, and one video call record.
+Android checks the conversation, call journal and locale controller before
+disconnecting. The phone hides reactions while offline, then the harness
+force-stops the test package. The new process verifies the same data before
+Wi-Fi returns. The Mac appends a third message directly to its local history
+during the outage. Only a scoped history request should deliver it. The
+Mac must apply the reactions preference. Only the third message should be
+unread. Android then marks the conversation read, changes the contact name
+and records a busy outgoing audio call. The Mac must apply all three changes.
+After reopening encrypted storage Android must retain three distinct messages,
+two calls and no unread messages. Both call records are synthetic. The test uses a mock
+preferences store on the Mac and the Android app's own preferences. It
+does not exercise screen gestures or media capture.
+
+The extended run on BV6600Pro and macOS took 2:35 on 2026-12-21.
+Android initiated the new connection. Four Veil handshakes timed out
+before automatic recovery about one minute after the first attempt.
+The delay remains unexplained. No manual resend or Veil relay was used.
+
 On macOS, run `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`
 with Docker and a signed app containing the helper. The Flutter widget test
 opens a temporary hidden volume and a real node with an isolated neighbour.
@@ -1374,6 +1396,30 @@ Android отключает реакции без связи. Стенд свер
 запрашивает новую версию заметки. Проверка охватывает новые выдачи доступа
 и локальный документ Mac. Публикация в реестре, удаление уже полученных
 данных и экран настроек в неё не входят.
+
+Команда `python3 -B tool/android_mesh_stand.py --history --wifi MAC_LAN_IPV4`
+проверяет штатные обработчики групп и синхронизации устройств. Перед
+привязкой Mac записывает принятый закреплённый контакт с именем на кириллице,
+два входящих сообщения, время и позицию чтения, одну запись о видеозвонке.
+Android сверяет диалог, журнал звонков и язык. Без связи телефон отключает
+реакции. Стенд принудительно останавливает пакет и повторяет сверку до
+возврата Wi-Fi. Во время обрыва Mac добавляет третье сообщение прямо в
+хранилище. Телефон запрашивает историю этого диалога. Позиция чтения должна
+остаться на втором сообщении, а Mac должен применить настройку реакций.
+Android проверяет, что непрочитанным осталось только третье сообщение,
+отмечает диалог прочитанным, переименовывает контакт и добавляет запись об
+исходящем аудиозвонке со статусом «Занято». Mac должен получить все три
+изменения. После повторного открытия зашифрованного хранилища Android
+проверяются три разных сообщения, две записи звонков и отсутствие
+непрочитанных сообщений. Обе записи звонков тестовые. На Mac используется
+имитация хранилища настроек, на Android работают настройки тестового пакета.
+Нажатия в интерфейсе, камера и микрофон в эту проверку не входят.
+
+21.12.2026 расширенный прогон на BV6600Pro и macOS занял 2:35.
+После перезапуска соединение инициировал Android. Четыре попытки
+установить сессию Veil завершились по тайм-ауту. Примерно через минуту
+после первой попытки связь восстановилась автоматически, без повторной
+отправки вручную и без реле Veil. Причина задержки пока не установлена.
 
 На macOS выполните `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`.
 Нужны Docker и подписанная сборка со встроенным узлом. Тест виджета Flutter

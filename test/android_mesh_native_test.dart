@@ -16,6 +16,8 @@ import 'package:xveil/data/transport/veil_native.dart';
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 import 'package:xveil/state/group_service.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
+import 'support/mesh_history.dart';
 import 'support/device_cloud.dart';
 import 'support/fake_setting_storage.dart';
 import 'support/isolated_chat.dart';
@@ -24,12 +26,16 @@ import 'support/stand_services.dart';
 void main() {
   final env = Platform.environment;
   final package = env['XV_MESH_QA'];
+  final history = env['XV_MESH_CLOUD'] == 'history';
   final devices = env['XV_MESH_CLOUD'] == 'devices';
   final pressure = env['XV_MESH_CLOUD'] == 'pressure';
-  final restart = devices || pressure || env['XV_MESH_CLOUD'] == 'restart';
+  final restart =
+      history || devices || pressure || env['XV_MESH_CLOUD'] == 'restart';
   final cloudMode = restart || env['XV_MESH_CLOUD'] == '1';
   test(
-    devices
+    history
+        ? 'Android applies linked history before and after offline restart'
+        : devices
         ? 'Android syncs preferences across restart and loses access on key retirement'
         : pressure
         ? 'Android retries cloud sync after restarting with a full outbox'
@@ -117,6 +123,7 @@ void main() {
           'files/cloud',
           if (pressure) 'files/pressure',
           if (devices) 'files/devices',
+          if (history) 'files/history',
         ]);
       }
       await mesh.acceptSignedEndpoint(remote, peer, () async => true);
@@ -235,13 +242,31 @@ void main() {
       late String fileId;
       final reads = <(int, int)>[];
       if (cloudMode) {
-        final primary = await stand.groups(
-          1,
-          mac.invite.nodeId,
-          mac.client,
-          chat.store,
-          chat.service,
-        );
+        MeshHistory? projection;
+        if (history) {
+          SharedPreferences.setMockInitialValues({});
+          await MeshHistory.seed(chat.store);
+          projection = await MeshHistory.open(
+            stand.lib,
+            await File(
+              'test/native/fixtures/ratchet_state_identity_1.toml',
+            ).readAsString(),
+            mac.invite.nodeId,
+            mac.client,
+            chat.store,
+            chat.service,
+          );
+          addTearDown(projection.scope.dispose);
+        }
+        final primary =
+            projection?.group ??
+            await stand.groups(
+              1,
+              mac.invite.nodeId,
+              mac.client,
+              chat.store,
+              chat.service,
+            );
         final phrase = veil.generateMasterPhrase();
         final bundle = veil.createHybrid512SovereignBundle(phrase);
         await chat.store.storeFile(
@@ -318,6 +343,7 @@ void main() {
         if (devices) {
           expect(await primary.postPresentationSetting('locale', 'ru'), isTrue);
         }
+        await projection?.setLocale();
         final cloud = await openStandCloud(primary, chat.service, chat.store);
         final first = await cloud.saveTextNote(
           title: 'Mesh',
@@ -335,6 +361,7 @@ void main() {
           note: first.id,
           onPaused: () async {
             expect((await cloud.listItems()).single.contentId, first.contentId);
+            if (history) await MeshHistory.seed(chat.store, extra: true);
           },
         );
         if (pressure) {
@@ -364,6 +391,13 @@ void main() {
             () => standHasPreference(primary, 'show_reactions', '0'),
           );
         }
+        if (projection != null) {
+          await waitFor(
+            'reactions controller',
+            () async => projection!.reactionsHidden,
+          );
+          expect(await MeshHistory.mismatch(chat.store, 3), isNull);
+        }
         final file = await cloud.importContent(
           name: 'replica.bin',
           size: bytes.length,
@@ -373,6 +407,21 @@ void main() {
         cid = file.contentId!;
         fileId = file.id;
         expect((await status('replicated'))['edit'], edit.contentId);
+        if (history) {
+          String? lastIssue;
+          await waitFor('read, rename and call from Android', () async {
+            final issue = await MeshHistory.mismatch(
+              chat.store,
+              3,
+              updated: true,
+            );
+            if (issue != lastIssue) {
+              stdout.writeln('Mac history projection: $issue');
+              lastIssue = issue;
+            }
+            return issue == null;
+          });
+        }
         await waitFor(
           'replication receipts',
           () async => (await chat.store.pendingOutboxFrames()).isEmpty,

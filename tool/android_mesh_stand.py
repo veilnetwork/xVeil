@@ -74,6 +74,7 @@ def messenger_inputs(app, fixtures):
     (app / "pubspec.yaml").write_text(spec + "\nflutter:\n  assets:\n    - phone.toml\n")
     shutil.copy(ROOT / "test/native/fixtures/ratchet_state_identity_0.toml", app / "phone.toml")
     shutil.copy(ROOT / "test/support/stand_services.dart", app / "lib")
+    shutil.copy(ROOT / "test/support/mesh_history.dart", app / "lib")
     receiver = (fixtures / "attachment.dart").read_text()
     (app / "lib/main.dart").write_text(receiver.replace("../../test/support/", ""))
     inputs = []
@@ -314,6 +315,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--wifi", help="Mac private IPv4 address for USB to Wi-Fi handover")
     scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--history", dest="cloud", action="store_const", const="history",
+                          help="Verify history, contact, read state, preferences and call journal across restart")
     scenario.add_argument("--devices", dest="cloud", action="store_const", const="devices",
                           help="Restart Android with device preferences and retire its delegated key")
     scenario.add_argument("--cloud-pressure", dest="cloud", action="store_const", const="pressure",
