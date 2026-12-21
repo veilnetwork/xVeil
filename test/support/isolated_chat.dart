@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/ratchet_ffi.dart';
+import 'package:xveil/data/node/space_discovery_transport.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -27,8 +28,9 @@ class IsolatedChatStand {
     NodeId id,
     VeilFlutterTransport client,
     HiddenVolumeStorage store,
-    MessagingService messaging,
-  ) async {
+    MessagingService messaging, {
+    bool discovery = false,
+  }) async {
     final identity = await File(
       'test/native/fixtures/ratchet_state_identity_$index.toml',
     ).readAsString();
@@ -45,6 +47,11 @@ class IsolatedChatStand {
         lib: lib,
       ),
       epochService: GroupEpochService(client.mailboxCrypto()),
+      spaceDiscoveryTransport: discovery
+          ? NativeSpaceDiscoveryTransport(client.deviceNodeId)
+          : null,
+      sendPublicFeedRequest: messaging.sendSpacePublicFeedRequest,
+      sendPublicFeedChunk: messaging.sendSpacePublicFeedChunk,
       sendContentRequest: messaging.sendGroupContentRequest,
       sendContentReceipt: messaging.sendGroupContentReceipt,
       grantContentServe: messaging.grantGroupContentServe,
@@ -80,6 +87,8 @@ class IsolatedChatStand {
     messaging.onSpaceInviteDecision = (peer, json) async {
       await service.receiveSpaceInviteDecision(peer, json);
     };
+    messaging.onSpacePublicFeedRequest = service.handlePublicFeedObjectRequest;
+    messaging.onSpacePublicFeedChunk = service.handlePublicFeedObjectChunk;
     messaging.onSpaceJoinRequest = service.receiveSpaceJoinRequest;
     messaging.onSpaceJoinDecision = service.receiveSpaceJoinDecision;
     messaging.onGroupContentRequest = (peer, json) =>
@@ -109,6 +118,8 @@ class IsolatedChatStand {
     messaging.onGroupEntry = null;
     messaging.onSpaceInvite = null;
     messaging.onSpaceInviteDecision = null;
+    messaging.onSpacePublicFeedRequest = null;
+    messaging.onSpacePublicFeedChunk = null;
     messaging.onSpaceJoinRequest = null;
     messaging.onSpaceJoinDecision = null;
     await service.dispose();

@@ -196,6 +196,11 @@ The globe with a magnifying glass opens **Find public communities**.
 This requires network access. Searching by name needs two independent
 holders of the listing. An exact community ID needs only one.
 
+On desktop, search also works without Veil relays when nodes connect over
+Yggdrasil and participate in the Veil DHT. If you are the only holder,
+share the exact ID with a contact. Once they subscribe to the public feed
+and their node republishes the listing, others can find it by name.
+
 When creating a public community in the new form, you can enable
 **List in public search**. The initial signed record fixes this choice.
 Community settings show whether search is enabled. If it is off, an

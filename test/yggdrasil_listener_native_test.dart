@@ -13,7 +13,11 @@ import 'package:xveil/state/group_crypto.dart'
     show setIdentityDocumentLookup, debugClearVerdicts;
 import 'package:xveil/state/yggdrasil_binding.dart';
 import 'package:xveil/state/group_service.dart'
-    show NativeGroupSigner, GroupService, NativeSovereignGroupSigner;
+    show
+        NativeGroupSigner,
+        GroupService,
+        NativeSovereignGroupSigner,
+        SpacePublicDiscoverySearchStatus;
 import 'package:veil_flutter/veil_flutter.dart' as veil;
 import 'package:xveil/state/cloud_service.dart';
 import 'package:xveil/state/messaging.dart';
@@ -1342,9 +1346,8 @@ void main() {
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 3)),
   );
-  test(
-    'three-way Yggdrasil room keeps unrelated pairs live without Veil relays',
-    () async {
+  Future<void> Function() triangle({required bool directory}) {
+    return () async {
       final env = Platform.environment;
       final role = env['XV_YGG_ROLE']!;
       final dir = env['XV_YGG_TRIANGLE']!;
@@ -1410,6 +1413,7 @@ void main() {
         node.client,
         chat.store,
         chat.service,
+        discovery: directory,
       );
       final next = (index + 1) % 3;
       final invite = invites[next];
@@ -1430,6 +1434,97 @@ void main() {
         }
         return true;
       });
+      if (directory) {
+        const name = 'YggGarden';
+        const timeout = Duration(seconds: 3);
+        await barrier('ready');
+        if (index == 0) {
+          final space = await group.createSpace(
+            name,
+            visibility: SpaceVisibility.public,
+            discoverable: true,
+          );
+          final unlisted = await group.createSpace(
+            'YggHidden',
+            visibility: SpaceVisibility.public,
+          );
+          expect(
+            await group.buildSpacePublicDiscoveryPublication(unlisted),
+            isNull,
+          );
+          final result = await group.publishPublicSpaceDiscovery();
+          expect(result.complete, isTrue);
+          expect(result.spacesPublished, 1);
+          await publish('exact', space.hex);
+        }
+        await barrier('published');
+        if (index == 1) {
+          final id = NodeId.fromHex(await marker('exact', 'A').readAsString());
+          await waitFor('exact lookup', () async {
+            final item = await group.resolvePublicSpaceDiscovery(
+              id,
+              timeout: timeout,
+            );
+            if (item == null) return false;
+            expect(item.holders.map((h) => h.holder), [ids.first]);
+            expect(item.descriptor.name, name);
+            return await group.subscribeToPublicSpaceDiscovery(item) != null;
+          });
+        }
+        if (index == 2) {
+          await waitFor('one holder withheld', () async {
+            final outcome = await group.searchPublicSpaceDiscoveryOutcome(
+              name,
+              timeout: timeout,
+            );
+            expect(outcome.results, isEmpty);
+            return outcome.status ==
+                SpacePublicDiscoverySearchStatus.partialQuorum;
+          });
+        }
+        await barrier('single');
+        if (index == 1) {
+          final result = await group.publishPublicSpaceDiscovery();
+          expect(result.complete, isTrue);
+          expect(result.spacesPublished, 1);
+        }
+        await barrier('replicated');
+        if (index == 2) {
+          expect(await group.listSpaces(), isEmpty);
+          late NodeId discovered;
+          await waitFor('name quorum', () async {
+            final outcome = await group.searchPublicSpaceDiscoveryOutcome(
+              name.toLowerCase(),
+              timeout: timeout,
+            );
+            if (outcome.results.isEmpty) return false;
+            final entry = outcome.results.single;
+            expect(
+              entry.holders.map((h) => h.holder),
+              unorderedEquals(ids.take(2)),
+            );
+            expect(entry.descriptor.name, name);
+            expect(entry.descriptor.publisher, ids.first);
+            discovered = entry.descriptor.spaceId;
+            return await group.requestToJoinSpace(entry.descriptor.joinCode);
+          });
+          await waitFor(
+            'joined from search',
+            () async =>
+                (await group.stateOf(discovered))?.isMember(ids.last) == true &&
+                (await group.outgoingSpaceJoinRequests()).isEmpty,
+          );
+          expect((await group.listSpaces()).single.groupId, discovered);
+        } else if (index == 0) {
+          final id = NodeId.fromHex(await marker('exact', 'A').readAsString());
+          await waitFor(
+            'owner confirmed admission',
+            () async => (await group.stateOf(id))?.isMember(ids.last) == true,
+          );
+        }
+        await barrier('finished');
+        return;
+      }
       final engines = <_RoomEngine>[];
       var allowed = true;
       final calls = _roomCalls(
@@ -1535,7 +1630,18 @@ void main() {
         await calls.leave();
       }
       await barrier('finished');
-    },
+    };
+  }
+
+  test(
+    'three-way Yggdrasil directory with two independent holders',
+    triangle(directory: true),
+    skip: Platform.environment['XV_YGG_TRIANGLE'] == null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+  test(
+    'three-way Yggdrasil room keeps unrelated pairs live without Veil relays',
+    triangle(directory: false),
     skip: Platform.environment['XV_YGG_TRIANGLE'] == null,
     timeout: const Timeout(Duration(minutes: 3)),
   );

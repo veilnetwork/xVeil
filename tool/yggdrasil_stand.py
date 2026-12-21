@@ -46,10 +46,12 @@ def counters(container):
 
 def run():
     args = sys.argv[1:]
-    triangle = "--triangle" in args
+    directory_test = "--directory" in args
+    triangle = "--triangle" in args or directory_test
     if triangle:
-        args.remove("--triangle")
-        args.extend(["--plain-name", "three-way Yggdrasil room"])
+        args.remove("--directory" if directory_test else "--triangle")
+        args.extend(["--plain-name", "three-way Yggdrasil directory" if directory_test
+                     else "three-way Yggdrasil room"])
     volunteer = "--volunteer" in args
     if volunteer and triangle:
         raise SystemExit("Choose a single scenario")

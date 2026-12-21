@@ -404,6 +404,15 @@ To isolate these cases, append `--plain-name 'first contact'` to the Python
 command. The adapters substitute only the TCP destination. The stand uses
 the invitation builder and native join, without a camera or clipboard.
 
+Run `python3 tool/yggdrasil_stand.py --directory -r expanded` for public
+search on three isolated desktop nodes using the Veil DHT over ygg0
+without Veil relays. A publishes only the listed community. B gets its
+exact ID through a test file, resolves it and subscribes. C searches by
+name and sees no result with one holder. After B republishes, C searches
+in lowercase, verifies both holder IDs and joins from the result.
+Check membership on A and C and an empty pending queue on C.
+Two runs passed on 2026-12-21. This scenario does not use a Nostr index.
+
 Run `python3 tool/yggdrasil_stand.py --triangle -r expanded` for the
 three-way group call. Each Flutter process owns a separate node and
 profile because the native receive callback registry indexes senders
@@ -676,6 +685,16 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 Для отдельного запуска добавьте к команде Python `--plain-name 'first contact'`.
 Переходники заменяют только адрес TCP. Стенд формирует приглашение и
 подключает узел через нативный API без камеры и буфера обмена.
+
+Запустите `python3 tool/yggdrasil_stand.py --directory -r expanded` для
+проверки публичного поиска на трёх изолированных настольных узлах с DHT
+Veil через ygg0 без реле Veil. A публикует только сообщество с разрешённым
+поиском. B получает точный ID через файл стенда, находит сообщество и
+подписывается. Пока объявление распространяет только A, поиск по названию
+на C ничего не возвращает. После публикации на B узел C находит сообщество
+по названию в нижнем регистре, проверяет ID обоих распространителей и
+вступает из результатов поиска. Проверьте членство на A и C и отсутствие
+ожидающих заявок на C. Оба прогона 21.12.2026 прошли без каталога Nostr.
 
 В варианте `offline restart=true` получатель выключается до постановки
 приветствия в очередь. Оба узла перезапускаются и открывают прежние
