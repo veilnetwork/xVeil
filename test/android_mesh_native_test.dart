@@ -21,9 +21,12 @@ import 'support/isolated_chat.dart';
 void main() {
   final env = Platform.environment;
   final package = env['XV_MESH_QA'];
-  final cloudMode = env['XV_MESH_CLOUD'] == '1';
+  final restart = env['XV_MESH_CLOUD'] == 'restart';
+  final cloudMode = restart || env['XV_MESH_CLOUD'] == '1';
   test(
-    cloudMode
+    restart
+        ? 'Android restarts offline with queued linked device cloud edit'
+        : cloudMode
         ? 'Android queues a linked device cloud edit during embedded mesh handover'
         : 'Android resumes a Veil attachment after embedded mesh handover',
     () async {
@@ -136,15 +139,57 @@ void main() {
         }
       }
 
-      Future<void> switchLink(Future<void> Function() onPaused) async {
+      var worker = ready['pid'] as int;
+      String? offlineCid;
+      Future<List<String>> processes() async =>
+          (await adb(['shell', 'ps', '-A', '-o', 'PID'])).split(RegExp(r'\s+'));
+      Future<void> switchLink({
+        String? group,
+        String? note,
+        Future<void> Function()? onPaused,
+      }) async {
         final pause = await File(env['XV_MESH_PAUSE']!).create();
-
-        await status('offline');
+        final offline = await status('offline');
         await adb(['reverse', '--remove', 'tcp:$usb']);
-        await adb(['shell', 'run-as', package, 'touch', 'files/switch']);
-        await status('bridged');
+        if (restart) {
+          final previous = (await adb(['shell', 'pidof', package])).trim();
+          expect(previous, matches(r'^[0-9]+$'));
+          expect(offline['frames'], isNotEmpty);
+          await adb(['shell', 'am', 'force-stop', package]);
+          await waitFor('previous Android processes stopped', () async {
+            final pids = await processes();
+            return !pids.contains(previous) && !pids.contains('$worker');
+          });
+          await adb(['shell', 'run-as', package, 'touch', 'files/restart']);
+          await adb([
+            'shell',
+            'am',
+            'start',
+            '-n',
+            '$package/network.veil.qa.meshprobe.MainActivity',
+          ]);
+          final restored = await status('bridged');
+          expect(
+            (await adb(['shell', 'pidof', package])).trim(),
+            isNot(previous),
+          );
+          expect(restored['pid'], isNot(worker));
+          worker = restored['pid'] as int;
+          expect(restored['device'], peer.hex);
+          expect(restored['transport'], remote.transport);
+          expect(restored['group'], group);
+          expect(restored['id'], note);
+          expect(
+            restored['frames'],
+            unorderedEquals(offline['frames'] as List),
+          );
+          offlineCid = restored['edit'] as String;
+        } else {
+          await adb(['shell', 'run-as', package, 'touch', 'files/switch']);
+          await status('bridged');
+        }
         expect(mesh.listener.canAdvertise, isTrue);
-        await onPaused();
+        await onPaused?.call();
         await pause.delete();
       }
 
@@ -188,15 +233,20 @@ void main() {
           'first receipts',
           () async => (await chat.store.pendingOutboxFrames()).isEmpty,
         );
-        await switchLink(() async {
-          expect((await cloud.listItems()).single.contentId, first.contentId);
-        });
+        await switchLink(
+          group: gid,
+          note: first.id,
+          onPaused: () async {
+            expect((await cloud.listItems()).single.contentId, first.contentId);
+          },
+        );
         await waitFor(
           'offline edit',
           () async =>
               (await cloud.listItems()).single.contentId != first.contentId,
         );
         final edit = (await cloud.listItems()).single;
+        if (restart) expect(edit.contentId, offlineCid);
         expect(edit.id, first.id);
         expect(edit.revision, first.revision + 1);
         expect(cloud.noteHeads(edit).single.contentId, edit.contentId);
@@ -269,10 +319,10 @@ void main() {
         final partial = await status('partial');
         expect(partial['cid'], cid);
         fileId = partial['id'] as String;
-        await switchLink(() async => reads.clear());
+        await switchLink(onPaused: () async => reads.clear());
       }
       final done = await status('passed');
-      expect(done['pid'], ready['pid']);
+      expect(done['pid'], worker);
       expect(done['cid'], cid);
       expect(done['id'], fileId);
       final rows = await chat.store.loadMessages(peer.hex);
@@ -292,10 +342,7 @@ void main() {
         expect(offsets, everyElement(greaterThanOrEqualTo(256 * 1024)));
         stdout.writeln('Resumed from ${offsets.first} bytes');
       }
-      expect(
-        (await adb(['shell', 'ps', '-A', '-o', 'PID'])).split(RegExp(r'\s+')),
-        isNot(contains('${done["pid"]}')),
-      );
+      expect(await processes(), isNot(contains('$worker')));
     },
     skip: package == null,
     timeout: const Timeout(Duration(minutes: 6)),

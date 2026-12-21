@@ -74,7 +74,14 @@ abstract interface class ClockDeferredCloudSyncPort {
   );
 }
 
-class GroupCloudSyncPort implements CloudSyncPort, ClockDeferredCloudSyncPort {
+/// Local journal and outbox admission only. Implementations must not wait
+/// for a connection, an initial send, or a peer's acknowledgement.
+abstract interface class CloudItemOutbox {
+  Future<void> queueLocalItem(CloudItem item);
+}
+
+class GroupCloudSyncPort
+    implements CloudSyncPort, ClockDeferredCloudSyncPort, CloudItemOutbox {
   GroupCloudSyncPort(this._group) {
     _listener = () {
       if (!_changes.isClosed) _changes.add(null);
@@ -100,19 +107,33 @@ class GroupCloudSyncPort implements CloudSyncPort, ClockDeferredCloudSyncPort {
     void Function(DeviceSyncKind kind, int timestamp) onDeferred,
   ) => _group.deviceSyncRecords(onDeferred: onDeferred);
 
+  MediaObject? _attachment(CloudItem item) =>
+      item.deleted || item.contentId == null
+      ? null
+      : MediaObject(
+          kind: 'cloud',
+          dataB64: 'AA==',
+          w: 1,
+          h: 1,
+          cid: item.contentId,
+        );
+
   @override
-  Future<bool> postItem(CloudItem item) => _group.postDeviceEvent(
-    item.toEvent(),
-    attachment: item.deleted || item.contentId == null
-        ? null
-        : MediaObject(
-            kind: 'cloud',
-            dataB64: 'AA==',
-            w: 1,
-            h: 1,
-            cid: item.contentId,
-          ),
-  );
+  Future<bool> postItem(CloudItem item) =>
+      _group.postDeviceEvent(item.toEvent(), attachment: _attachment(item));
+
+  @override
+  Future<void> queueLocalItem(CloudItem item) async {
+    // Without a queue-only sender, batch replication falls back to the
+    // ordinary live sender. Keep that work outside the local save.
+    if (_group.sendSyncResponse == null) {
+      await postItem(item);
+      return;
+    }
+    await _group.postDeviceEvents([
+      (event: item.toEvent(), attachment: _attachment(item)),
+    ]);
+  }
 
   @override
   Future<bool> postFolder(CloudFolder folder) =>
@@ -3037,7 +3058,18 @@ class CloudService implements ArchiveCloud {
   /// Acknowledge local edits. Backfill calls [_postItemBestEffort] without
   /// acknowledging because it also posts rows written on another device.
   Future<void> _postLocalItem(CloudItem item) async {
-    _postItemBestEffort(item);
+    // A force-stop after save can otherwise leave just a replica claim in
+    // the outbox. The item itself authorizes retrieval of the new bytes.
+    // Keep the durable index authoritative if journal admission fails.
+    if (_sync case final CloudItemOutbox outbox) {
+      try {
+        await outbox.queueLocalItem(item);
+      } catch (error, stack) {
+        _recordSyncFailure(error, stack);
+      }
+    } else {
+      _postItemBestEffort(item);
+    }
     try {
       await _commitSeen(item);
     } catch (error, stack) {

@@ -32,6 +32,7 @@ import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/state/messaging.dart';
+import 'package:xveil/state/cloud_service.dart' show CloudService, GroupCloudSyncPort;
 import 'package:xveil/data/transport/veil_mailbox.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/call_log.dart';
@@ -10618,6 +10619,50 @@ void main() {
     await closing;
     await streamClosed.future;
     expect(svc.isDisposed, isTrue);
+  });
+
+  test('cloud note save waits for its own queued row before force-stop', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'fixture', createIfMissing: true);
+    addTearDown(storage.close);
+    final queued = Completer<String>();
+    final release = Completer<void>();
+    final live = <String>[];
+    final group = GroupService(
+      storage,
+      _FakeSigner(owner),
+      send: (_, _, json) async => live.add(json),
+      sendSyncResponse: (peer, _, json) async {
+        if (peer != bob || !json.contains('offline-note')) return;
+        queued.complete(json);
+        await release.future;
+      },
+    );
+    addTearDown(group.dispose);
+    await group.linkDevice(bob, sovereign: sovereign, broadcastSnapshot: false);
+    final cloud = CloudService(
+      storage,
+      GroupCloudSyncPort(group),
+      contentReceived: const Stream.empty(),
+      newId: () => 'offline-note',
+      integrityChecks: false,
+    );
+    addTearDown(cloud.close);
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+    await cloud.start();
+    var finished = false;
+    final save = cloud.saveTextNote(title: 'Cloud', body: 'edit before stop')
+        .whenComplete(() => finished = true);
+    final wire = await queued.future.timeout(const Duration(seconds: 5));
+    await pumpEventQueue();
+    expect(finished, isFalse);
+    release.complete();
+    final note = await save;
+    expect(wire, contains(note.contentId!));
+    expect(live.where((json) => json.contains('offline-note')), isEmpty);
+    expect(await cloud.loadTextNote(note), 'edit before stop');
   });
 
   for (final historyBatch in [true, false]) {

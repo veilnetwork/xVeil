@@ -70,13 +70,17 @@ Future<void> main() async {
   }
 
   try {
+    final restarting = await File('$dir/restart').exists();
     await report('opening');
     final lib = verifiedVeilLibrary();
     final work = await Directory(dir).createTemp('ipc');
     final plan = localEndpointPlanFor('android', runtimeDir: work.path);
     final store = HiddenVolumeStorage.async(workerSpaceOpener('$dir/phone.hv'));
-    check(await store.open(password: 'mesh-qa', createIfMissing: true), 'open');
-    await store.putSetting(yggdrasilSetting, '1');
+    check(
+      await store.open(password: 'mesh-qa', createIfMissing: !restarting),
+      'open',
+    );
+    if (!restarting) await store.putSetting(yggdrasilSetting, '1');
     final mesh = await EmbeddedYggdrasil.start(
       profile: store,
       anonymous: false,
@@ -119,20 +123,29 @@ Future<void> main() async {
       client.embeddedMeshTransport = mesh.describeTransport;
       final self = BootstrapInvite.parse(await client.createInvite());
       mesh.bindDevice(self.nodeId);
-      await until('uplink', () async => mesh.listener.canAdvertise);
-      await report('ready', {
-        'invite': mesh.listener.invitationFor(self, self)!.toUri(),
-        'pid': pid,
-      });
+      if (!restarting) {
+        await until('uplink', () async => mesh.listener.canAdvertise);
+        await report('ready', {
+          'invite': mesh.listener.invitationFor(self, self)!.toUri(),
+          'pid': pid,
+        });
+      }
       final command = File('$dir/peer');
       await until('peer', command.exists);
       final uri = await command.readAsString();
       final remote = BootstrapInvite.parse(uri);
       final peer = remote.nodeId;
       sender = peer.hex;
-      await store.upsertContact(
-        Contact(nodeId: peer, status: ContactStatus.accepted),
-      );
+      if (!restarting) {
+        await store.upsertContact(
+          Contact(nodeId: peer, status: ContactStatus.accepted),
+        );
+      } else {
+        check(
+          (await store.getContact(peer))?.status == ContactStatus.accepted,
+          'saved peer',
+        );
+      }
       cloudMode = await File('$dir/cloud').exists();
       final chat = service = MessagingService(
         client,
@@ -154,23 +167,35 @@ Future<void> main() async {
         );
       }
       chat.start();
-      await mesh.acceptSignedEndpoint(remote, peer, () async => true);
-      late bool phoneDials;
-      try {
-        await mesh.forDial(uri);
-        phoneDials = true;
-      } on StateError {
-        phoneDials = false;
-      }
-      await report('configured', {'dial': phoneDials});
-      if (phoneDials) await client.joinP2PEndpoint(uri);
       Future<bool> admitted() async =>
           (await client.peerPnetStatus(peer.bytes)).admitted;
-      await until('admission', admitted);
+      Future<List<String>> queued() async => [
+        for (final row in await store.pendingOutboxFrames())
+          if (row.peerHex == peer.hex) row.frameId,
+      ];
+      Future<void> connect() async {
+        await mesh.acceptSignedEndpoint(
+          remote,
+          peer,
+          () async => !restarting || await member!.isMyDeviceOrMaster(peer),
+        );
+        late bool phoneDials;
+        try {
+          await mesh.forDial(uri);
+          phoneDials = true;
+        } on StateError {
+          phoneDials = false;
+        }
+        await report('configured', {'dial': phoneDials});
+        if (phoneDials) await client.joinP2PEndpoint(uri);
+        await until('admission', admitted);
+      }
+
+      if (!restarting) await connect();
       Future<void> switchLink({Future<void> Function()? disconnected}) async {
         await until('old session', () async => !await admitted());
         await disconnected?.call();
-        await report('offline');
+        await report('offline', {'frames': await queued()});
         await until('switch', File('$dir/switch').exists);
         bridge = await wifiBridge();
         await report('bridged');
@@ -182,60 +207,100 @@ Future<void> main() async {
 
       if (cloudMode) {
         final group = member!;
-        final command = File('$dir/group');
-        await until('group id', command.exists);
-        final gid = NodeId.fromHex((await command.readAsString()).trim());
-        await until(
-          'signed snapshot',
-          () async => await group.load(gid) != null,
-        );
-        check(
-          await group.adoptDeviceGroup(gid) &&
-              await group.isMyDeviceOrMaster(peer),
-          'adoption',
-        );
+        if (restarting) {
+          check(
+            await group.deviceGroupIdHex() != null &&
+                await group.isMyDeviceOrMaster(peer),
+            'saved membership',
+          );
+        } else {
+          final command = File('$dir/group');
+          await until('group id', command.exists);
+          final gid = NodeId.fromHex((await command.readAsString()).trim());
+          await until(
+            'signed snapshot',
+            () async => await group.load(gid) != null,
+          );
+          check(
+            await group.adoptDeviceGroup(gid) &&
+                await group.isMyDeviceOrMaster(peer),
+            'adoption',
+          );
+        }
         final cloud = standCloudService(group, chat, store);
         try {
           await cloud.start();
-          await report('linked', {'group': gid.hex});
-          await until('note', () async => (await cloud.listItems()).isNotEmpty);
-          final note = (await cloud.listItems()).single;
-          check(await cloud.loadTextNote(note) == 'Mac original', 'note text');
-          await until(
-            'first receipts',
-            () async => (await store.pendingOutboxFrames()).isEmpty,
-          );
-          final down = mesh.connectivity.firstWhere((v) => !v);
-          await report('copied', {'id': note.id, 'cid': note.contentId!});
-          await down.timeout(const Duration(seconds: 35));
+          final body = '0123456789abcdef' * 32768 + 'Android offline';
           late CloudItem edit;
-          await switchLink(
-            disconnected: () async {
-              edit = await cloud.saveTextNote(
-                itemId: note.id,
-                title: note.name,
-                body: '0123456789abcdef' * 32768 + 'Android offline',
-                expectedRevision: note.revision,
-                expectedContentId: note.contentId,
-              );
-              await until(
-                'queued edit',
-                () async => (await store.pendingOutboxFrames()).any(
-                  (row) => row.peerHex == peer.hex,
-                ),
-              );
-              check(
-                !mesh.listener.canAdvertise && !await admitted(),
-                'unexpected route',
-              );
-            },
-          );
+          if (restarting) {
+            edit = (await cloud.listItems()).single;
+            check(
+              !mesh.listener.canAdvertise && !await admitted(),
+              'early link',
+            );
+            check(await cloud.loadTextNote(edit) == body, 'offline body');
+            final pending = await queued();
+            check(pending.isNotEmpty, 'lost queue');
+            bridge = await wifiBridge();
+            await report('bridged', {
+              'pid': pid,
+              'transport': mesh.listener.transport,
+              'device': self.nodeId.hex,
+              'group': (await group.deviceGroupIdHex())!,
+              'id': edit.id,
+              'edit': edit.contentId!,
+              'frames': pending,
+            });
+            await until('wifi', () async => mesh.listener.canAdvertise);
+            await connect();
+          } else {
+            await report('linked', {
+              'group': (await group.deviceGroupIdHex())!,
+            });
+            await until(
+              'note',
+              () async => (await cloud.listItems()).isNotEmpty,
+            );
+            final note = (await cloud.listItems()).single;
+            check(
+              await cloud.loadTextNote(note) == 'Mac original',
+              'note text',
+            );
+            await until(
+              'first receipts',
+              () async => (await store.pendingOutboxFrames()).isEmpty,
+            );
+            final down = mesh.connectivity.firstWhere((v) => !v);
+            await report('copied', {'id': note.id, 'cid': note.contentId!});
+            await down.timeout(const Duration(seconds: 35));
+            await switchLink(
+              disconnected: () async {
+                edit = await cloud.saveTextNote(
+                  itemId: note.id,
+                  title: note.name,
+                  body: body,
+                  expectedRevision: note.revision,
+                  expectedContentId: note.contentId,
+                );
+                await until(
+                  'queued edit',
+                  () async => (await store.pendingOutboxFrames()).any(
+                    (row) => row.peerHex == peer.hex,
+                  ),
+                );
+                check(
+                  !mesh.listener.canAdvertise && !await admitted(),
+                  'unexpected route',
+                );
+              },
+            );
+          }
           await until(
             'file metadata',
             () async => (await cloud.listItems()).length >= 2,
           );
           final items = await cloud.listItems();
-          final file = items.singleWhere((item) => item.id != note.id);
+          final file = items.singleWhere((item) => item.id != edit.id);
           fileId = file.id;
           cid = file.contentId!;
           check(!await store.hasFile(cid), 'unselected');
@@ -244,7 +309,7 @@ Future<void> main() async {
           await until('replica', () => store.hasFile(cid));
           check(await cloud.verifyItem(file), 'file integrity');
           final current = (await cloud.listItems()).singleWhere(
-            (item) => item.id == note.id,
+            (item) => item.id == edit.id,
           );
           check(
             current.contentId == edit.contentId &&
@@ -270,7 +335,11 @@ Future<void> main() async {
           await until('removed', probe.exists);
           final secretId = await probe.readAsString();
           check(
-            await group.requestGroupContent(gid, secretId, peer),
+            await group.requestGroupContent(
+              NodeId.fromHex((await group.deviceGroupIdHex())!),
+              secretId,
+              peer,
+            ),
             'request',
           );
           await until('decision', File('$dir/denied').exists);
@@ -281,7 +350,7 @@ Future<void> main() async {
           final remaining = await cloud.listItems();
           check(
             remaining.length == 2 &&
-                remaining.singleWhere((item) => item.id == note.id).contentId ==
+                remaining.singleWhere((item) => item.id == edit.id).contentId ==
                     edit.contentId &&
                 !await store.hasFile(secretId),
             'revoked revision',

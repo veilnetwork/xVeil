@@ -406,6 +406,22 @@ phone's signed request over the existing session. The phone retains the
 previous revision. QR scanning, Nostr discovery and identity document
 revocation are outside this test.
 
+Use `--cloud-restart --wifi MAC_LAN_IPV4` to force-stop the temporary
+Android package while the edit is queued. Both the app and worker must
+exit. The new processes open the existing encrypted profile without a
+network link. Before restoring Wi-Fi the stand compares the pending frame
+IDs, device and device group IDs, mesh address, note ID and offline text.
+No new device snapshot or edit is supplied. The test reuses the Mac
+invitation from the fixture and checks membership before reconnecting.
+The Mac must receive the saved revision, then finish the file and removal
+checks above. The Mac stays running throughout.
+
+The device group adapter waits for the local journal and outbox enqueue
+attempt before returning from an item save. It does not wait for a live
+peer. The index remains readable when replication is unavailable. The
+force-stop check covers an admitted queue with free space, not a full
+outbox, power loss during a write or an OS-initiated network change.
+
 On macOS, run `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`
 with Docker and a signed app containing the helper. The Flutter widget test
 opens a temporary hidden volume and a real node with an isolated neighbour.
@@ -1288,6 +1304,23 @@ Mac, без связи ставит правку на 512 КиБ + 15 байт �
 Mac должен получить и отклонить подписанный запрос телефона в действующей
 сессии. На телефоне остаётся прежняя версия. Сканирование QR-кода, поиск
 через Nostr и отзыв ключа в документе личности проверка не охватывает.
+
+С параметрами `--cloud-restart --wifi MAC_LAN_IPV4` стенд принудительно
+останавливает временный пакет Android, пока правка находится в очереди.
+После завершения процессов приложения и узла новые процессы открывают
+прежний зашифрованный профиль без связи. До восстановления Wi-Fi стенд
+сверяет идентификаторы записей очереди, устройства, группы и заметки,
+адрес Yggdrasil и текст правки. Повторной привязки и повторного сохранения
+правки нет. Тест использует прежнее приглашение Mac и проверяет членство
+перед подключением. Mac остаётся запущенным, получает сохранённую версию
+и завершает описанные выше проверки файла и исключения устройства.
+
+При сохранении объекта облака адаптер группы устройств дожидается локальной
+попытки записи в журнал и очередь. Ожидания связи с другим устройством нет.
+При недоступности репликации локальный индекс остаётся доступен. Тест
+охватывает остановку после постановки в очередь со свободным местом.
+Переполнение очереди, потеря питания во время записи и выбор сети самой
+ОС в этот сценарий не входят.
 
 На macOS выполните `python3 -B tool/yggdrasil_ng_stand.py --auto --bundle /path/to/xveil.app --lock`.
 Нужны Docker и подписанная сборка со встроенным узлом. Тест виджета Flutter
