@@ -4280,6 +4280,22 @@ class AppL10nEn extends AppL10n {
       'Nostr can carry private texts, receipts and temporary relay invitations. Calls and file transfers need a separate connection.';
 
   @override
+  String get chatRouteGroupsOn =>
+      'You allow group and channel messages over Nostr. Your contact must enable this too.';
+
+  @override
+  String get chatRouteGroupsOff =>
+      'Group and channel messages over Nostr are off for this contact.';
+
+  @override
+  String get chatRouteEndpointsOn =>
+      'You allow address exchange over Nostr. A direct connection needs P2P consent on both sides and a reachable address.';
+
+  @override
+  String get chatRouteEndpointsOff =>
+      'Address exchange over Nostr is off. A direct connection needs another way to find the contact’s address.';
+
+  @override
   String get chatRouteNostrWaiting =>
       'Nostr configured. No successful response in the last minute.';
 

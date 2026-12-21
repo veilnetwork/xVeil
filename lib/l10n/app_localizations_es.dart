@@ -4319,6 +4319,22 @@ class AppL10nEs extends AppL10n {
       'Nostr permite enviar mensajes de texto privados, acuses e invitaciones a relés temporales. Las llamadas y las transferencias de archivos requieren otra conexión.';
 
   @override
+  String get chatRouteGroupsOn =>
+      'Permites mensajes de grupos y canales por Nostr. Tu contacto también debe activar esta opción.';
+
+  @override
+  String get chatRouteGroupsOff =>
+      'Los mensajes de grupos y canales por Nostr están desactivados para este contacto.';
+
+  @override
+  String get chatRouteEndpointsOn =>
+      'Permites intercambiar direcciones por Nostr. La conexión directa requiere que ambos acepten P2P y que haya una dirección accesible.';
+
+  @override
+  String get chatRouteEndpointsOff =>
+      'El intercambio de direcciones por Nostr está desactivado. Para una conexión directa se necesita otra forma de encontrar la dirección del contacto.';
+
+  @override
   String get chatRouteNostrWaiting =>
       'Nostr configurado. No hubo respuesta satisfactoria en el último minuto.';
 

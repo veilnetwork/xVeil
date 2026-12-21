@@ -27,14 +27,18 @@ class ChatRoutes {
     this.direct,
     this.relay,
     this.nostr,
-    this.cached,
-  );
+    this.cached, {
+    this.groups = false,
+    this.endpoints = false,
+  });
 
   final InternetCheck internet;
   final DirectLink direct;
   final RelayLink relay;
   final NostrLink nostr;
   final bool cached;
+  final bool groups;
+  final bool endpoints;
 
   factory ChatRoutes.inspect({
     required NodeId contact,
@@ -44,6 +48,8 @@ class ChatRoutes {
     required bool nostrLoaded,
     required bool responded,
     required bool cached,
+    bool groups = false,
+    bool endpoints = false,
     bool Function(NodeId)? verifiedDevice,
   }) {
     final internet = switch (network) {
@@ -94,6 +100,8 @@ class ChatRoutes {
           ? NostrLink.responded
           : NostrLink.configured,
       cached,
+      groups: groups,
+      endpoints: endpoints,
     );
   }
 
@@ -126,6 +134,8 @@ class ChatRoutes {
     },
     if (nostr == NostrLink.configured || nostr == NostrLink.responded) ...[
       l.chatRouteNostrScope,
+      groups ? l.chatRouteGroupsOn : l.chatRouteGroupsOff,
+      endpoints ? l.chatRouteEndpointsOn : l.chatRouteEndpointsOff,
       if (!cached) l.nostrChatNoCache,
     ],
     if (direct == DirectLink.absent &&
@@ -174,11 +184,14 @@ class _ChatRoutesTileState extends ConsumerState<ChatRoutesTile> {
       _read(() async => chats == null || await chats.ready),
     ).wait;
     final route = chats?.volunteerRoute(widget.peer);
+    final settings = chats?.settings(widget.peer);
     return ChatRoutes.inspect(
       contact: widget.peer,
       network: network,
       peers: peers,
-      alongside: chats?.settings(widget.peer)?.alongsideRelays,
+      alongside: settings?.alongsideRelays,
+      groups: settings?.groups ?? false,
+      endpoints: settings?.endpoints ?? false,
       nostrLoaded: ready == true,
       responded: route?.recentlyResponded == true,
       cached: chats?.hasCheckpoint(widget.peer) == true,

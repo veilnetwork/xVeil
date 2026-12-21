@@ -183,6 +183,35 @@ void main() {
     },
   );
 
+  test(
+    'group delivery and address exchange reflect separate local choices',
+    () async {
+      for (final language in ['en', 'ru', 'es']) {
+        final l = await AppL10n.delegate.load(Locale(language));
+        for (final groups in [true, false]) {
+          for (final endpoints in [true, false]) {
+            final result = ChatRoutes.inspect(
+              contact: contact,
+              network: null,
+              peers: [],
+              alongside: false,
+              nostrLoaded: true,
+              responded: false,
+              cached: true,
+              groups: groups,
+              endpoints: endpoints,
+            );
+            final lines = result.describe(l);
+            expect(lines.contains(l.chatRouteGroupsOn), groups);
+            expect(lines.contains(l.chatRouteGroupsOff), !groups);
+            expect(lines.contains(l.chatRouteEndpointsOn), endpoints);
+            expect(lines.contains(l.chatRouteEndpointsOff), !endpoints);
+          }
+        }
+      }
+    },
+  );
+
   testWidgets(
     'only expand and refresh read local status, no addresses appear',
     (tester) async {

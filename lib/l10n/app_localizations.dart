@@ -7466,6 +7466,30 @@ abstract class AppL10n {
   /// **'Nostr can carry private texts, receipts and temporary relay invitations. Calls and file transfers need a separate connection.'**
   String get chatRouteNostrScope;
 
+  /// No description provided for @chatRouteGroupsOn.
+  ///
+  /// In en, this message translates to:
+  /// **'You allow group and channel messages over Nostr. Your contact must enable this too.'**
+  String get chatRouteGroupsOn;
+
+  /// No description provided for @chatRouteGroupsOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Group and channel messages over Nostr are off for this contact.'**
+  String get chatRouteGroupsOff;
+
+  /// No description provided for @chatRouteEndpointsOn.
+  ///
+  /// In en, this message translates to:
+  /// **'You allow address exchange over Nostr. A direct connection needs P2P consent on both sides and a reachable address.'**
+  String get chatRouteEndpointsOn;
+
+  /// No description provided for @chatRouteEndpointsOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Address exchange over Nostr is off. A direct connection needs another way to find the contact’s address.'**
+  String get chatRouteEndpointsOff;
+
   /// No description provided for @chatRouteNostrWaiting.
   ///
   /// In en, this message translates to:
