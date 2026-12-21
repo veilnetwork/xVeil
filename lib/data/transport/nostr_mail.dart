@@ -430,6 +430,7 @@ class NostrChatRoute {
     required this.crypto,
     required this.allowed,
     required this.accepted,
+    this.groups = false,
     required List<NostrMailRelay> relays,
     required Uint8List incoming,
     required Uint8List outgoing,
@@ -451,6 +452,7 @@ class NostrChatRoute {
   final VeilMailboxCrypto crypto;
   final Future<bool> Function() allowed;
   final Future<bool> Function() accepted;
+  final bool groups;
   final Uint8List _incoming;
   final Uint8List _outgoing;
   final List<NostrMailRelay> _relays;
@@ -462,13 +464,80 @@ class NostrChatRoute {
   void close() => _closed = true;
   Future<bool> _active() async => !_closed && await allowed() && !_closed;
 
-  static bool _chat(Uint8List wire) {
-    if (wire.length > 16384) return false;
-    final envelope = WireEnvelope.decode(wire);
-    if (envelope.id?.isNotEmpty != true) return false;
-    final kind = envelope.kind;
-    return kind == WireKind.message || kind == WireKind.ack;
+  // Allow only the durable group frames belonging to this direction. A
+  // transfer ACK names the original destination, opposite to the ACK path.
+  static final _groupId = RegExp(
+    r'^grp:[0-9a-f]{64}:[0-9a-f]{64}:([0-9a-f]{64})$',
+  );
+  static final _chunkId = RegExp(
+    r'^grpc:grp:[0-9a-f]{64}:[0-9a-f]{64}:([0-9a-f]{64}):[0-9]{1,6}$',
+  );
+
+  static const _communityFrames = {
+    WireKind.spaceInvite: 'space-invite:',
+    WireKind.spaceInviteDecision: 'space-invite-decision:',
+    WireKind.spaceJoinRequest: 'space-join-request:',
+    WireKind.spaceJoinDecision: 'space-join-decision:',
+  };
+  static final _requestId = RegExp(r'^[0-9a-f]{64}$');
+
+  bool _communityId(String id, String prefix) =>
+      groups &&
+      id.length == prefix.length + 64 &&
+      id.startsWith(prefix) &&
+      _requestId.hasMatch(id.substring(prefix.length));
+
+  String? _mailId(WireEnvelope envelope, {required bool sending}) {
+    final id = envelope.id;
+    switch (envelope.kind) {
+      case WireKind.message:
+        return id;
+      case WireKind.ack:
+        if (id == null) return null;
+        for (final prefix in _communityFrames.values) {
+          if (id.startsWith(prefix)) {
+            return _communityId(id, prefix) ? id : null;
+          }
+        }
+        if (!id.startsWith('grp:') &&
+            !id.startsWith('grpc:') &&
+            !id.startsWith('grpa:')) {
+          return id;
+        }
+        if (!groups || id.length > 340) return null;
+        final match = id.startsWith('grpc:')
+            ? _chunkId.firstMatch(id)
+            : _groupId.firstMatch(
+                id.startsWith('grpa:') ? id.substring(5) : id,
+              );
+        return match?.group(1) == (sending ? me : peer).hex ? id : null;
+      case WireKind.groupEntry:
+      case WireKind.groupEntryChunk:
+        final fid = envelope.frameId;
+        if (!groups || fid == null || fid.length > 340 || id != null) {
+          return null;
+        }
+        final pattern = envelope.kind == WireKind.groupEntry
+            ? _groupId
+            : _chunkId;
+        return pattern.firstMatch(fid)?.group(1) == (sending ? peer : me).hex
+            ? fid
+            : null;
+      default:
+        final fid = envelope.frameId;
+        final prefix = _communityFrames[envelope.kind];
+        return prefix != null &&
+                id == null &&
+                fid != null &&
+                _communityId(fid, prefix)
+            ? fid
+            : null;
+    }
   }
+
+  bool _accepts(Uint8List wire) =>
+      wire.length <= 16384 &&
+      _mailId(WireEnvelope.decode(wire), sending: false)?.isNotEmpty == true;
 
   // A policy change recreates the route, but the same mailbox still has
   // the same history. Replaying a full page can crowd out fresh receipts.
@@ -487,7 +556,7 @@ class NostrChatRoute {
   Future<int> deposit(Uint8List wire) async {
     if (_closed || _writing.length >= 4 || wire.length > 16384) return 0;
     final envelope = WireEnvelope.decode(wire);
-    final id = envelope.id;
+    final id = _mailId(envelope, sending: true);
     if (id == null || id.isEmpty) return 0;
     final key = '${envelope.kind.name}:$id';
     // Keep the first retry in a fresh second for relays with capped history.
@@ -500,7 +569,7 @@ class NostrChatRoute {
     if (!_writing.add(key)) return 0;
     try {
       final accepted = await _publish(wire);
-      if (accepted > 0 && id.length <= 128) {
+      if (accepted > 0 && id.length <= 340) {
         _published.remove(key);
         _published[key] =
             _elapsed.elapsed +
@@ -518,8 +587,14 @@ class NostrChatRoute {
   }
 
   Future<int> _publish(Uint8List wire) async {
-    if (!_chat(wire) || !await _active()) return 0;
-    return _send(wire, _outgoing, chatAppIdFor(peer), _active);
+    if (!await _active()) return 0;
+    return _send(
+      wire,
+      _outgoing,
+      chatAppIdFor(peer),
+      _active,
+      guardSocket: groups,
+    );
   }
 
   static Uint8List _offerLabel(Uint8List label) =>
@@ -638,7 +713,7 @@ class NostrChatRoute {
           if (opened.verifiedSender != peer ||
               opened.endpointId != veilChatEndpointId ||
               !_sameBytes(opened.appId, chatAppIdFor(me)) ||
-              !_chat(opened.data)) {
+              !_accepts(opened.data)) {
             continue;
           }
           // The network policy was checked for every subscription. Check

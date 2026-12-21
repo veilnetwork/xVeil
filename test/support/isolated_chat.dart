@@ -1,5 +1,6 @@
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
@@ -11,12 +12,164 @@ import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/group.dart';
+import 'package:xveil/domain/space_channel.dart';
+import 'package:xveil/state/group_epoch_service.dart';
+import 'package:xveil/state/group_service.dart';
 import 'package:xveil/state/messaging.dart';
 
 class IsolatedChatStand {
   const IsolatedChatStand(this.lib, this.hosts);
   final DynamicLibrary lib;
   final List<String> hosts;
+  Future<GroupService> groups(
+    int index,
+    NodeId id,
+    VeilFlutterTransport client,
+    HiddenVolumeStorage store,
+    MessagingService messaging,
+  ) async {
+    final identity = await File(
+      'test/native/fixtures/ratchet_state_identity_$index.toml',
+    ).readAsString();
+    final service = GroupService(
+      store,
+      NativeGroupSigner(
+        identityToml: identity,
+        selfId: id,
+        selfPubKey: EmbeddedNode.signMessage(
+          identity,
+          Uint8List.fromList([1]),
+          lib: lib,
+        ).publicKey,
+        lib: lib,
+      ),
+      epochService: GroupEpochService(client.mailboxCrypto()),
+      sendSpaceInvite: messaging.sendSpaceInvite,
+      sendSpaceInviteDecision: messaging.sendSpaceInviteDecision,
+      sendSpaceJoinRequest: messaging.sendSpaceJoinRequest,
+      sendSpaceJoinDecision: messaging.sendSpaceJoinDecision,
+      sendSyncResponse: (peer, id, json) => messaging.sendGroupSnapshot(
+        peer,
+        id.hex,
+        json,
+        awaitInitialSend: false,
+      ),
+      sendRequiredSnapshot: (peer, id, json) => messaging.sendGroupSnapshot(
+        peer,
+        id.hex,
+        json,
+        awaitInitialSend: false,
+        requireEnqueue: true,
+      ),
+      send: (dst, gid, json) => messaging.sendGroupSnapshot(dst, gid.hex, json),
+    );
+    messaging.onSpaceInvite = (peer, json) async {
+      await service.receiveSpaceInvite(peer, json);
+    };
+    messaging.onSpaceInviteDecision = (peer, json) async {
+      await service.receiveSpaceInviteDecision(peer, json);
+    };
+    messaging.onSpaceJoinRequest = service.receiveSpaceJoinRequest;
+    messaging.onSpaceJoinDecision = service.receiveSpaceJoinDecision;
+    messaging.onGroupEntry = (sender, json) =>
+        service.receiveGroupFrame(sender, json, fromStranger: false);
+    addTearDown(() async {
+      if (!service.isDisposed) await closeGroups(messaging, service);
+    });
+    return service;
+  }
+
+  Future<void> closeGroups(
+    MessagingService messaging,
+    GroupService service,
+  ) async {
+    messaging.onGroupEntry = null;
+    messaging.onSpaceInvite = null;
+    messaging.onSpaceInviteDecision = null;
+    messaging.onSpaceJoinRequest = null;
+    messaging.onSpaceJoinDecision = null;
+    await service.dispose();
+  }
+
+  Future<void> exerciseChannel(
+    GroupService owner,
+    GroupService member,
+    NodeId invitee,
+    Future<void> Function(String, Future<bool> Function()) waitFor,
+  ) async {
+    final space = await owner.createSpace('Isolated community');
+    final channel = await owner.createChannel(
+      space,
+      name: 'Members',
+      kind: SpaceChannelKind.text,
+    );
+    expect(channel, isNotNull);
+    expect(await owner.inviteToSpace(space, invitee), isTrue);
+    await waitFor(
+      'community invitation',
+      () async => (await member.pendingSpaceInvites()).isNotEmpty,
+    );
+    expect(await member.load(space), isNull);
+    expect((await owner.stateOf(space))!.isMember(invitee), isFalse);
+    final invite = (await member.pendingSpaceInvites()).single.invite;
+    expect(
+      await member.decideSpaceInvite(invite.inviteId, accept: true),
+      isTrue,
+    );
+    await waitFor(
+      'community admission',
+      () async => (await member.stateOf(space))?.isMember(invitee) == true,
+    );
+    expect(
+      await owner.postMessage(space, 'channel post', channelId: channel),
+      isTrue,
+    );
+    await waitFor(
+      'channel delivery',
+      () async => (await member.messagesOf(
+        space,
+        channelId: channel,
+      )).any((m) => m.body == 'channel post'),
+    );
+    expect(
+      await member.postMessage(space, 'channel reply', channelId: channel),
+      isTrue,
+    );
+    await waitFor(
+      'channel reply',
+      () async => (await owner.messagesOf(
+        space,
+        channelId: channel,
+      )).any((m) => m.body == 'channel reply'),
+    );
+    for (final service in [owner, member]) {
+      expect(
+        (await service.messagesOf(
+          space,
+          channelId: channel,
+        )).map((m) => m.body),
+        unorderedEquals(['channel post', 'channel reply']),
+      );
+    }
+    // Exchange the link out of band. Both parties are existing contacts.
+    final public = await owner.createSpace(
+      'Public by link',
+      visibility: SpaceVisibility.public,
+    );
+    final link = await owner.createSpaceJoinCode(public);
+    expect(link, isNotNull);
+    expect(await member.requestToJoinSpace(link!), isTrue);
+    await waitFor(
+      'public community join',
+      () async =>
+          (await member.stateOf(public))?.isMember(invitee) == true &&
+          (await member.outgoingSpaceJoinRequests()).isEmpty,
+    );
+    expect((await owner.stateOf(public))!.isMember(invitee), isTrue);
+    expect(await owner.pendingSpaceJoinRequests(public), isEmpty);
+  }
+
   Future<
     ({
       VeilFlutterTransport client,

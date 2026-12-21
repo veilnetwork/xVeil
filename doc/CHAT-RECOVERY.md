@@ -1,10 +1,8 @@
 # Keep chatting during a Veil outage
 
 In development for the native xVeil app. These settings are unavailable in
-0.14.12 and the browser preview. This guide covers one-to-one text messages
-and delivery receipts. A separate Yggdrasil test covered creating a group
-and exchanging text between two online members. Delivery to a whole group
-across outages, calls and files still need separate testing.
+0.14.12 and the browser preview. This guide covers text and receipts.
+Calls, files and device sync require separate testing.
 
 ## If a message is already queued
 
@@ -45,6 +43,11 @@ A change of address or port may require a new invitation.
 3. If Veil relays are available but messages are stuck, both participants
    can enable **Use Nostr even when Veil relays are available**. xVeil pauses
    this route when you have a direct connection to the contact.
+4. For groups and channels, enable **Groups and communities over Nostr**
+   in this chat on both devices. Older settings allow personal chat only.
+   Your choice covers all shared groups and communities with this contact,
+   including invitations and membership updates. Set it separately for
+   each contact.
 
 Nostr relays see your IP, timing, message size and conversation label.
 They can retain encrypted data or discard it before the recipient comes online.
@@ -78,6 +81,13 @@ While the relay is stopped, you can change your choice.
 - Select **Replace relay identity** to change the stable ID. Cancelling
   preparation keeps the previous key. Once the replacement succeeds,
   start the relay and send a new invitation.
+
+## Check a channel
+
+First try a personal chat with the participant. Invite them to the community,
+wait for acceptance, post text in the channel and ask for a reply.
+Enabling Nostr still requires the participant to accept the invitation.
+Reaching one contact does not guarantee delivery to all members.
 
 ## If you cannot find a community
 

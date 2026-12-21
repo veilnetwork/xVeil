@@ -12,6 +12,7 @@ import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_addressing.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/group.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/state/nostr_chat.dart';
 
@@ -274,8 +275,27 @@ void main() {
         code: code,
         urls: 'wss://127.0.0.1:${server.port}',
         alongsideRelays: false,
+        groups: true,
       );
-      final parallel = (code: code, urls: settings.urls, alongsideRelays: true);
+      final parallel = (
+        code: code,
+        urls: settings.urls,
+        alongsideRelays: true,
+        groups: true,
+      );
+      // Existing two- and three-field profiles grant personal chat only.
+      await left.store.putSetting(
+        'chat.nostr.routes.v1',
+        jsonEncode({
+          bob.hex: [code, settings.urls, true],
+        }),
+      );
+      await right.store.putSetting(
+        'chat.nostr.routes.v1',
+        jsonEncode({
+          alice.hex: [code, settings.urls],
+        }),
+      );
       final first = NostrChats(
         alice,
         left.store,
@@ -285,6 +305,9 @@ void main() {
         a.handle,
       );
       addTearDown(first.close);
+      expect(await first.ready, isTrue);
+      expect(first.settings(bob)!.groups, isFalse);
+      expect(first.settings(bob)!.alongsideRelays, isTrue);
       expect(await first.save(bob, parallel), isTrue);
       final other = NostrChats(
         bob,
@@ -295,6 +318,9 @@ void main() {
         b.handle,
       );
       addTearDown(other.close);
+      expect(await other.ready, isTrue);
+      expect(other.settings(alice)!.groups, isFalse);
+      expect(other.settings(alice)!.alongsideRelays, isFalse);
       expect(await other.save(alice, settings), isTrue);
       final checkpoint = a.handle!.nostrCheckpoint(bob.bytes);
       expect(checkpoint, isNotNull);
@@ -363,6 +389,63 @@ void main() {
       final reader = batchRoute(right.service.nostrRouteFor!(alice)!, false);
       addTearDown(writer.close);
       addTearDown(reader.close);
+      // Existing direct-chat routes do not publish group data or their ACKs.
+      final tid = 'grp:${'ab' * 32}:${'cd' * 32}:${bob.hex}';
+      final groupFrame = const WireEnvelope.groupEntry('{}').withFrameId(tid);
+      expect(await writer.deposit(groupFrame.encode()), 0);
+      expect(await reader.deposit(WireEnvelope.ack('grpa:$tid').encode()), 0);
+      final optedIn = left.service.nostrRouteFor!(bob)!;
+      expect(optedIn.groups, isTrue);
+      expect(await optedIn.deposit(WireEnvelope.ack(tid).encode()), 0);
+      expect(
+        await optedIn.deposit(
+          groupFrame.withFrameId(tid.replaceAll(bob.hex, alice.hex)).encode(),
+        ),
+        0,
+      );
+      expect(
+        await optedIn.deposit(
+          WireEnvelope.groupEntry('x' * 16385).withFrameId(tid).encode(),
+        ),
+        0,
+      );
+      expect(
+        await optedIn.deposit(
+          WireEnvelope(
+            WireKind.groupCallSignal,
+            'not group history',
+            id: tid,
+          ).encode(),
+        ),
+        0,
+      );
+      final inviteFrame = const WireEnvelope.spaceInvite(
+        '{}',
+      ).withFrameId('space-invite:${'12' * 32}');
+      expect(await writer.deposit(inviteFrame.encode()), 0);
+      expect(
+        await reader.deposit(WireEnvelope.ack(inviteFrame.frameId!).encode()),
+        0,
+      );
+      // A sealed event on a personal mailbox still needs local consent.
+      final probe = NostrMailRelay(Uri.parse(settings.urls), events);
+      for (final frame in [groupFrame, inviteFrame]) {
+        final sealed = await writer.crypto.seal(
+          recipient: bob,
+          appId: chatAppIdFor(bob),
+          endpointId: veilChatEndpointId,
+          data: frame.encode(),
+        );
+        expect(
+          await probe.publish(events.signSealed(stress.outgoing, sealed)!),
+          isTrue,
+        );
+      }
+      final declined = <WireKind>[];
+      await reader.drain(
+        (msg) async => declined.add(WireEnvelope.decode(msg.payload).kind),
+      );
+      expect(declined, isEmpty);
       final ids = List.generate(44, (i) => 'backlog-$i');
       for (final id in ids) {
         final wire = WireEnvelope(WireKind.message, 'batch', id: id).encode();
@@ -765,6 +848,94 @@ void main() {
             MessageStatus.delivered;
       });
       expect(await direct(), isFalse);
+
+      // Both profiles restored their opt-in. Neither node has a live path.
+      expect((await a.client.mailboxPeers()).where((p) => p.isActive), isEmpty);
+      expect((await b.client.mailboxPeers()).where((p) => p.isActive), isEmpty);
+      final owner = await stand.groups(
+        0,
+        alice,
+        a.client,
+        left.store,
+        left.service,
+      );
+      final member = await stand.groups(
+        1,
+        bob,
+        b.client,
+        right.store,
+        right.service,
+      );
+      final gid = await owner.createGroup('Isolated group');
+      Future<void> groupWait(String stage, Future<bool> Function() check) =>
+          until(stage, () async {
+            await pollBob();
+            await pollAlice();
+            return check();
+          }, timeout: const Duration(seconds: 75));
+      expect(
+        await owner.addControlOp(
+          gid,
+          ControlOp.addMember,
+          target: bob,
+          role: GroupRole.member,
+        ),
+        isTrue,
+      );
+      await groupWait(
+        'group membership',
+        () async => await member.load(gid) != null,
+      );
+      expect(await owner.postMessage(gid, 'owner over Nostr'), isTrue);
+      await groupWait(
+        'group delivery',
+        () async => (await member.messagesOf(
+          gid,
+        )).any((m) => m.body == 'owner over Nostr'),
+      );
+      expect(await member.postMessage(gid, 'member over Nostr'), isTrue);
+      await groupWait('group reply and durable receipts', () async {
+        if (!(await owner.messagesOf(
+          gid,
+        )).any((m) => m.body == 'member over Nostr')) {
+          return false;
+        }
+        for (final store in [left.store, right.store]) {
+          if ((await store.pendingOutboxFrames()).any(
+            (f) =>
+                f.frameId.startsWith('grp:') || f.frameId.startsWith('grpc:'),
+          )) {
+            return false;
+          }
+        }
+        return true;
+      });
+      for (final group in [owner, member]) {
+        expect(
+          (await group.messagesOf(gid)).map((m) => m.body),
+          unorderedEquals(['owner over Nostr', 'member over Nostr']),
+        );
+      }
+      expect(await direct(), isFalse);
+      stdout.writeln('Nostr group membership, posts and receipts passed');
+      await stand.exerciseChannel(owner, member, bob, groupWait);
+      await groupWait('community receipts', () async {
+        for (final store in [left.store, right.store]) {
+          if ((await store.pendingOutboxFrames()).any(
+            (f) =>
+                f.frameId.startsWith('space-') ||
+                f.frameId.startsWith('grp:') ||
+                f.frameId.startsWith('grpc:'),
+          )) {
+            return false;
+          }
+        }
+        return true;
+      });
+      expect(await direct(), isFalse);
+      stdout.writeln('Nostr community admission, channel and receipts passed');
+      await stand.closeGroups(left.service, owner);
+      await stand.closeGroups(right.service, member);
 
       final fromAlice = <String, String>{};
       final fromBob = <String, String>{};

@@ -55,6 +55,7 @@ class _DialogState extends State<_Dialog> {
   late final code = TextEditingController(text: existing?.code);
   late final urls = TextEditingController(text: existing?.urls);
   late bool alongsideRelays = existing?.alongsideRelays ?? false;
+  late bool groups = existing?.groups ?? false;
   bool saving = false;
   String? notice;
   ({VolunteerOffer offer, BootstrapInvite target})? found;
@@ -69,7 +70,8 @@ class _DialogState extends State<_Dialog> {
       existing != null &&
       code.text == existing!.code &&
       urls.text == existing!.urls &&
-      alongsideRelays == existing!.alongsideRelays;
+      alongsideRelays == existing!.alongsideRelays &&
+      groups == existing!.groups;
 
   Future<void> runOffer(
     Future<String> Function(VolunteerSession, AppL10n) action,
@@ -150,6 +152,7 @@ class _DialogState extends State<_Dialog> {
               code: code.text.trim(),
               urls: urls.text.trim(),
               alongsideRelays: alongsideRelays,
+              groups: groups,
             ),
     );
     if (!mounted) return;
@@ -249,6 +252,15 @@ class _DialogState extends State<_Dialog> {
             onChanged: saving
                 ? null
                 : (value) => setState(() => alongsideRelays = value == true),
+          ),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: groups,
+            title: Text(l.nostrChatGroups),
+            subtitle: Text(l.nostrChatGroupsHelp),
+            onChanged: saving
+                ? null
+                : (value) => setState(() => groups = value == true),
           ),
           if (widget.session != null && current()) ...[
             const Divider(),

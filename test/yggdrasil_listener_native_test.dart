@@ -2,13 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:xveil/core/ids.dart';
-import 'package:xveil/data/node/embedded_node.dart'
-    show BootstrapPeerCfg, EmbeddedNode;
+import 'package:xveil/data/node/embedded_node.dart' show BootstrapPeerCfg;
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
@@ -20,9 +17,6 @@ import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/veil_stack.dart' show registerRuntimeBootstrapPeers;
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
-import 'package:xveil/state/group_epoch_service.dart';
-import 'package:xveil/state/group_service.dart';
-import 'package:xveil/state/messaging_core.dart';
 import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 
@@ -245,49 +239,14 @@ void main() {
               MessageStatus.delivered,
         );
         if (!restart) {
-          Future<GroupService> groups(
-            int index,
-            NodeId id,
-            VeilFlutterTransport client,
-            HiddenVolumeStorage store,
-            MessagingService messaging,
-          ) async {
-            final identity = await File(
-              'test/native/fixtures/ratchet_state_identity_$index.toml',
-            ).readAsString();
-            final service = GroupService(
-              store,
-              NativeGroupSigner(
-                identityToml: identity,
-                selfId: id,
-                selfPubKey: EmbeddedNode.signMessage(
-                  identity,
-                  Uint8List.fromList([1]),
-                  lib: stand.lib,
-                ).publicKey,
-                lib: stand.lib,
-              ),
-              epochService: GroupEpochService(client.mailboxCrypto()),
-              send: (dst, gid, json) =>
-                  messaging.sendGroupSnapshot(dst, gid.hex, json),
-            );
-            messaging.onGroupEntry = (sender, json) =>
-                service.receiveGroupFrame(sender, json, fromStranger: false);
-            addTearDown(() async {
-              messaging.onGroupEntry = null;
-              await service.dispose();
-            });
-            return service;
-          }
-
-          final owner = await groups(
+          final owner = await stand.groups(
             0,
             alice,
             a.client,
             left.store,
             left.service,
           );
-          final member = await groups(
+          final member = await stand.groups(
             1,
             bob,
             b.client,
@@ -328,6 +287,7 @@ void main() {
               unorderedEquals(['owner post', 'member reply']),
             );
           }
+          await stand.exerciseChannel(owner, member, bob, waitFor);
         }
         for (final history in [
           await left.store.loadMessages(bob.hex),
@@ -663,6 +623,7 @@ void main() {
           code: NostrChatCode.create(alice, bob),
           urls: mailbox.localUrl.toString(),
           alongsideRelays: false,
+          groups: false,
         );
         sender = NostrChats(
           alice,

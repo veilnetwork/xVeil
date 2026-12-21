@@ -4519,6 +4519,13 @@ class AppL10nEs extends AppL10n {
       'Mientras Veil esté disponible, crea un código y compártelo con tu contacto en un chat seguro. Guarda el mismo código y al menos un relé común en ambos dispositivos. Se necesitan certificados de contacto vigentes.';
 
   @override
+  String get nostrChatGroups => 'Grupos y comunidades por Nostr';
+
+  @override
+  String get nostrChatGroupsHelp =>
+      'Actívalo en ambos dispositivos. Los relés elegidos transmitirán actualizaciones cifradas de grupos y canales para este contacto y verán el tamaño y la hora del intercambio.';
+
+  @override
   String get nostrChatAlongside =>
       'Usar Nostr aunque haya relés de Veil disponibles';
 

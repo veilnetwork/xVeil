@@ -335,6 +335,7 @@ void main() {
             code: prepared['code'] as String,
             urls: relay.localUrl.toString(),
             alongsideRelays: false,
+            groups: false,
           )),
           isTrue,
         );

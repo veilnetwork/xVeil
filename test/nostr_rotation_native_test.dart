@@ -79,6 +79,7 @@ void main() {
           code: NostrChatCode.create(alice, bob),
           urls: 'wss://127.0.0.1:1',
           alongsideRelays: false,
+          groups: false,
         )),
         isTrue,
       );

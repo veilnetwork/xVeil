@@ -4478,6 +4478,13 @@ class AppL10nEn extends AppL10n {
       'While Veil is available, create a code and share it with your contact in a secure chat. Save the same code and at least one common relay on both devices. Valid contact certificates are required.';
 
   @override
+  String get nostrChatGroups => 'Groups and communities over Nostr';
+
+  @override
+  String get nostrChatGroupsHelp =>
+      'Enable on both sides. The selected relays will carry encrypted group and channel updates for this contact and see transfer sizes and timing.';
+
+  @override
   String get nostrChatAlongside =>
       'Use Nostr even when Veil relays are available';
 

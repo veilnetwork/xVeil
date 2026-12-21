@@ -51,7 +51,12 @@ class NostrChatCode {
   }
 }
 
-typedef NostrChatSettings = ({String code, String urls, bool alongsideRelays});
+typedef NostrChatSettings = ({
+  String code,
+  String urls,
+  bool alongsideRelays,
+  bool groups,
+});
 
 /// An active relay can be on the wrong side of a network partition.
 /// Keep the original privacy boundary unless this contact opted in.
@@ -148,6 +153,7 @@ class NostrChats {
         !_closed;
     return NostrChatRoute(
       accepted: accepted,
+      groups: config.groups,
       me: me,
       peer: peer,
       crypto: _transport.mailboxCrypto(),
@@ -262,7 +268,9 @@ class NostrChats {
           final record = (
             code: fields[0] as String,
             urls: fields[1] as String,
-            alongsideRelays: fields.length == 3 && fields[2] == true,
+            alongsideRelays:
+                (fields.length == 3 || fields.length == 4) && fields[2] == true,
+            groups: fields.length == 4 && fields[3] == true,
           );
           _routes[peer.hex] = _route(peer, record);
           _settings[peer.hex] = record;
@@ -298,7 +306,9 @@ class NostrChats {
           e.key: [
             e.value.code,
             e.value.urls,
-            if (e.value.alongsideRelays) true,
+            if (e.value.alongsideRelays || e.value.groups)
+              e.value.alongsideRelays,
+            if (e.value.groups) true,
           ],
       });
       if (utf8.encode(raw).length > 2048) return false;

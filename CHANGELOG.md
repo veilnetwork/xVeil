@@ -10,6 +10,10 @@ bumps may change behaviour a user notices.
 
 ### Added
 
+- Opt into encrypted group and community updates over Nostr separately
+  for each contact. Existing Nostr settings keep this option off.
+- Choose whether to list a new public community in search. Community
+  settings show the choice recorded when it was created.
 - [Native chat recovery](doc/CHAT-RECOVERY.md) with Veil 0.12.14. Reuse
   responsive Mainline DHT contacts after restart, exchange direct messages
   and receipts over Yggdrasil or Nostr, or join a temporary relay by invitation.

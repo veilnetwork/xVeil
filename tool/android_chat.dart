@@ -218,6 +218,7 @@ Future<void> main() async {
               code: code,
               urls: input['wss'] as String,
               alongsideRelays: false,
+              groups: false,
             )),
             'route save',
           );

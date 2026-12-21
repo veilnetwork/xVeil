@@ -325,10 +325,13 @@ Check the pending request, explicit acceptance, greeting, reply and both
 receipts. Both histories must contain the same two IDs exactly once.
 The online case also creates a group, adds the other contact and exchanges
 two posts using native group signatures and epoch keys. Check both group
-histories for exactly one copy of each post. On 2026-12-21 the two isolated
-ygg0 peers completed the reply in 5.54 s from startup with Veil v0.12.14.
-This covers two online members only. It does not exercise offline group
-replay, a third member, channels or the public directory.
+histories for exactly one copy of each post. Next, invite the contact to
+a private community. Verify no membership before explicit acceptance, two
+posts in a new text channel and entry to a separate public community via an
+out-of-band link. On 2026-12-21 the two isolated ygg0 peers completed the
+public join in 7.32 s from startup with Veil v0.12.14. This covers two
+online members. Offline group replay, a third member and the public
+directory require separate tests.
 To isolate these cases, append `--plain-name 'first contact'` to the Python
 command. The adapters substitute only the TCP destination. The stand uses
 the invitation builder and native join, without a camera or clipboard.
@@ -490,9 +493,12 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 В варианте без перезапуска первый участник создаёт группу и добавляет
 второго. Проверяются отправка и ответ с нативными подписями и ключами
 эпохи группы. В обеих историях каждое сообщение встречается ровно один раз.
-На двух изолированных узлах ygg0 с Veil v0.12.14 ответ получен за 5,54 с
-от запуска 21.12.2026. Оба участника онлайн. Доставка после отключения,
-третий участник, каналы и публичный поиск в эту проверку не входят.
+Затем проверяются приглашение в приватное сообщество, отсутствие членства
+до явного принятия, два сообщения в новом текстовом канале и вступление
+в отдельное публичное сообщество по заранее переданной ссылке.
+На двух изолированных узлах ygg0 с Veil v0.12.14 вступление завершилось
+через 7,32 с от запуска 21.12.2026. Оба участника онлайн. Доставка после
+отключения, третий участник и публичный поиск требуют отдельной проверки.
 Для отдельного запуска добавьте к команде Python `--plain-name 'first contact'`.
 Переходники заменяют только адрес TCP. Стенд формирует приглашение и
 подключает узел через нативный API без камеры и буфера обмена.
@@ -755,6 +761,20 @@ with a test-only pinned certificate. The partition exchange uses the
 normal startup and 30-second periodic polls. Other stages poll explicitly
 to shorten waits.
 
+With both contacts isolated after restart, the group stage checks the
+separate per-contact opt-in. Old two- and three-field settings default to
+off. A personal-only route must reject group frames and receipts, including
+sealed inbound events. With consent, check creation, two-way text and
+drained group queues. A private community invitation must wait for acceptance.
+Check the new channel for exactly two posts on each side. The public link
+case uses existing contacts and passes the link outside Nostr. Control
+and data retries use the normal outbox. The stand explicitly polls both
+mailboxes. Do not infer public discovery, file transfer or call support.
+On 2026-12-21 the full scenario passed on macOS in 3 min 48 s on the local
+WSS fixture and 3 min 51 s on nostr-rs-relay with Veil v0.12.14. Both
+profiles restarted before the group was created. No restart occurred
+during the channel exchange. Each group had two members.
+
 For an independent implementation run `tool/nostr_stand.sh` with the same
 libraries, Docker (linux/amd64), curl and OpenSSL. The script starts a pinned
 nostr-rs-relay container with a temporary in-memory database on a random
@@ -771,7 +791,7 @@ message hidden by a crowded timestamp. Further successful publications
 of the same message are spaced by at least 30 seconds. Receipts have
 a separate 30-second interval from the first success. A rejected write
 does not start a timer. The current route tracks at most 256 recent
-entries with IDs up to 128 characters. Switching delivery policy keeps
+entries with IDs up to 340 characters. Switching delivery policy keeps
 the consumed event IDs for the same contact and incoming label. Neither
 mechanism marks the chat message delivered.
 
@@ -981,6 +1001,20 @@ EVENT, OK, REQ и EOSE. Временный сертификат закреплё
 При разделении сети работают штатный опрос при запуске и таймер на 30 секунд.
 На других этапах стенд вызывает опрос вручную для сокращения ожидания.
 
+После перезапуска у обоих контактов нет активных соединений. Старые
+настройки из двух или трёх полей оставляют группы выключенными. Проверяется
+отказ передачи групповых данных и подтверждений, а также приёма зашифрованных
+групповых событий без согласия. После включения проверяются создание группы,
+переписка и освобождение очередей. До принятия приглашения в приватное
+сообщество членства быть не должно. В новом канале у обоих ровно две записи.
+Ссылка на публичное сообщество передаётся отдельно между знакомыми контактами.
+Очереди штатные, стенд явно опрашивает оба ящика. Проверка не охватывает
+публичный поиск, передачу файлов и звонки.
+21.12.2026 полный сценарий прошёл на macOS с Veil v0.12.14 за 3 мин 48 с
+на локальном WSS и за 3 мин 51 с на nostr-rs-relay. Оба профиля перезапускались
+до создания группы. Во время переписки в канале перезапусков не было.
+В каждой группе два участника.
+
 Для проверки независимой реализации запустите `tool/nostr_stand.sh`
 с теми же библиотеками, Docker (linux/amd64), curl и OpenSSL. Скрипт
 запускает закреплённый по хешу образ nostr-rs-relay с временной базой
@@ -995,7 +1029,7 @@ ID возможна через секунду. Это помогает, когд
 событий с одной временной меткой. Между последующими успешными публикациями
 проходит не менее 30 секунд. Для подтверждений действует отдельный интервал
 30 секунд с первой успешной записи. Отказ записи таймер не запускает.
-Маршрут хранит в памяти до 256 последних записей с ID длиной до 128 символов.
+Маршрут хранит в памяти до 256 последних записей с ID длиной до 340 символов.
 При смене режима доставки сохраняются ID обработанных событий того же
 контакта с той же входящей меткой. Статус доставки по-прежнему меняется
 только после подтверждения собеседника.

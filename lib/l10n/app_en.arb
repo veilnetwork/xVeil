@@ -1852,6 +1852,8 @@
   "volConnected": "Connected to the verified temporary relay.",
   "volPending": "Connection unconfirmed. The node may retry until restarted.",
   "nostrChatHelp": "While Veil is available, create a code and share it with your contact in a secure chat. Save the same code and at least one common relay on both devices. Valid contact certificates are required.",
+  "nostrChatGroups": "Groups and communities over Nostr",
+  "nostrChatGroupsHelp": "Enable on both sides. The selected relays will carry encrypted group and channel updates for this contact and see transfer sizes and timing.",
   "nostrChatAlongside": "Use Nostr even when Veil relays are available",
   "nostrChatAlongsideHelp": "Enable on both sides if Veil relays are reachable but messages do not arrive. Until you have a direct connection to your contact, xVeil will also send and receive messages via Nostr.",
   "nostrChatPrivacy": "When using Nostr, the selected relays see your IP address, timing, size and chat label. They may retain encrypted data. The code includes both participants’ IDs.",

@@ -7808,6 +7808,18 @@ abstract class AppL10n {
   /// **'While Veil is available, create a code and share it with your contact in a secure chat. Save the same code and at least one common relay on both devices. Valid contact certificates are required.'**
   String get nostrChatHelp;
 
+  /// No description provided for @nostrChatGroups.
+  ///
+  /// In en, this message translates to:
+  /// **'Groups and communities over Nostr'**
+  String get nostrChatGroups;
+
+  /// No description provided for @nostrChatGroupsHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable on both sides. The selected relays will carry encrypted group and channel updates for this contact and see transfer sizes and timing.'**
+  String get nostrChatGroupsHelp;
+
   /// No description provided for @nostrChatAlongside.
   ///
   /// In en, this message translates to:
