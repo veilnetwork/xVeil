@@ -1749,7 +1749,7 @@
   "volPending": "Conexión sin confirmar. El nodo puede reintentar hasta que se reinicie.",
   "nostrChatHelp": "Mientras Veil esté disponible, crea un código y compártelo con tu contacto en un chat seguro. Guarda el mismo código y al menos un relé común en ambos dispositivos. Se necesitan certificados de contacto vigentes.",
   "nostrChatGroups": "Grupos y comunidades por Nostr",
-  "nostrChatGroupsHelp": "Actívalo en ambos dispositivos. Los relés elegidos transmitirán actualizaciones cifradas de grupos y canales para este contacto y verán el tamaño y la hora del intercambio.",
+  "nostrChatGroupsHelp": "Actívalo en ambos dispositivos. Los relés transmiten actualizaciones de grupos y canales, solicitudes de archivos y avisos de disponibilidad para este contacto. Estos datos se cifran. Los relés ven el tamaño y la hora del intercambio. Los archivos se transfieren por separado.",
   "nostrChatEndpoints": "Acordar P2P por Nostr",
   "nostrChatEndpointsHelp": "Permite P2P y activa esta opción en ambos dispositivos. Tu contacto podrá conocer tus direcciones IP y puertos. El relé recibe una oferta cifrada. Se requiere una dirección accesible.",
   "nostrChatAlongside": "Usar Nostr aunque haya relés de Veil disponibles",

@@ -4482,7 +4482,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get nostrChatGroupsHelp =>
-      'Enable on both sides. The selected relays will carry encrypted group and channel updates for this contact and see transfer sizes and timing.';
+      'Enable on both sides. Relays carry encrypted group and channel updates, attachment requests and availability notices for this contact. Relays see transfer sizes and timing. Files travel separately.';
 
   @override
   String get nostrChatEndpoints => 'Arrange P2P over Nostr';

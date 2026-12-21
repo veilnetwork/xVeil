@@ -13,6 +13,7 @@ import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_addressing.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
+import 'package:xveil/domain/media_object.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/state/nostr_chat.dart';
 
@@ -398,6 +399,27 @@ void main() {
       expect(await reader.deposit(WireEnvelope.ack('grpa:$tid').encode()), 0);
       final optedIn = left.service.nostrRouteFor!(bob)!;
       expect(optedIn.groups, isTrue);
+      final fileId = 'cd' * 32;
+      final nonce = '12' * 12;
+      final requestId = 'gcr:${'ab' * 32}:$fileId:$nonce:${bob.hex}';
+      final request = WireEnvelope.groupContentRequest(jsonEncode({
+        'gid': 'ab' * 32,
+        'cid': fileId,
+        'req': alice.hex,
+        'n': nonce,
+        'ts': DateTime.now().millisecondsSinceEpoch,
+        'sig': base64Encode(Uint8List(64)),
+      })).withFrameId(requestId);
+      expect(await writer.deposit(request.encode()), 0);
+      expect(await reader.deposit(WireEnvelope.ack(requestId).encode()), 0);
+      final wrongPeer = requestId.replaceAll(bob.hex, alice.hex);
+      expect(await optedIn.deposit(request.withFrameId(wrongPeer).encode()), 0);
+      final unsolicited = groupContentManifestEnvelope(
+        jsonEncode({'id': fileId, 'name': 'attachment', 'size': 100}),
+      );
+      expect(await optedIn.deposit(unsolicited.encode()), 0);
+      const receipt = WireEnvelope.groupContentReceipt('{}');
+      expect(await optedIn.deposit(receipt.encode()), 0);
       expect(await optedIn.deposit(WireEnvelope.ack(tid).encode()), 0);
       expect(
         await optedIn.deposit(
@@ -920,6 +942,29 @@ void main() {
       }
       expect(await direct(), isFalse);
       stdout.writeln('Nostr group membership, posts and receipts passed');
+      const name = 'nostr-group.bin';
+      final bytes = Uint8List(180000)..fillRange(0, 180000, 37);
+      final cid = await left.service.registerGroupContent(bytes, name: name);
+      expect(await owner.postMessage(gid, 'attachment', attachment: MediaObject(
+        kind: 'file', cid: cid, name: name, dataB64: 'QQ==', w: bytes.length, h: 1,
+      )), isTrue);
+      await groupWait('group file reference', () async =>
+          (await member.messagesOf(gid)).any((m) => m.attachment?.contentId == cid));
+      final offers = <String>[];
+      final notify = right.service.onGroupContentOffer!;
+      right.service.onGroupContentOffer = (peer, id) {
+        if (peer == alice) offers.add(id);
+        notify(peer, id);
+      };
+      expect(await member.requestGroupContent(gid, cid, alice), isTrue);
+      await groupWait('signed attachment request, holder hint and ACK', () async =>
+          offers.contains(cid) && !(await right.store.pendingOutboxFrames()).any(
+            (row) => row.frameId.startsWith('gcr:'),
+          ));
+      expect(await right.store.hasFile(cid), isFalse);
+      expect((await right.store.loadMessages(alice.hex)).where((m) => m.fileContentId == cid), isEmpty);
+      expect(await direct(), isFalse);
+      stdout.writeln('Nostr signed file request and holder metadata passed');
       await stand.exerciseChannel(owner, member, bob, groupWait);
       await groupWait('community receipts', () async {
         for (final store in [left.store, right.store]) {

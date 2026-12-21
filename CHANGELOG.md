@@ -10,6 +10,10 @@ bumps may change behaviour a user notices.
 
 ### Added
 
+- Exchange signed group attachment requests and availability notices over
+  encrypted Nostr mail when both contacts enable groups. File transfers
+  still require a separate connection.
+
 - Start a cloud or group download as soon as the sole eligible source
   advertises the requested content. Keep the existing wait for multiple
   sources or when no matching reply arrives.

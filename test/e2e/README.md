@@ -1018,6 +1018,10 @@ mail API and OpenSSL on PATH, run
 `flutter test --no-pub test/nostr_mail_native_test.dart`. Check that the
 test actually ran. A skipped case provides no evidence of delivery.
 
+Check for `Nostr signed file request and holder metadata passed`. With
+direct transport down, the request leaves the outbox and the holder replies.
+The requester has neither a stored file nor a new direct-chat file entry.
+
 Save the fallback settings on a live direct connection. Each node stores
 the contact's public identity document, instance registry and certificates
 in its encrypted profile. Veil revalidates the records on use. A different
@@ -1254,6 +1258,10 @@ used the development Veil checkout at 8ab94038 and no optional load phase.
 почты Nostr во встроенном Veil и доступным через PATH OpenSSL запустите
 `flutter test --no-pub test/nostr_mail_native_test.dart`. Убедитесь, что тест
 выполнился. Пропущенный тест не подтверждает доставку.
+
+Проверьте строку `Nostr signed file request and holder metadata passed`.
+Без прямого соединения запрос уходит из очереди, а участник с копией
+отвечает. У получателя нет сохранённого файла и новой записи о файле в личном чате.
 
 Стенд сохраняет настройки при прямой связи. Каждый узел записывает
 публичный документ контакта, реестр устройств и сертификаты в зашифрованный

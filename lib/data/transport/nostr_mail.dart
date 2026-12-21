@@ -10,6 +10,7 @@ import '../../core/ids.dart';
 import '../../crypto/blake3.dart';
 import '../node/volunteer_offer.dart';
 import '../node/veil_library.dart';
+import 'nostr_group_content.dart';
 import 'veil_addressing.dart';
 import 'veil_mailbox.dart';
 import 'veil_transport.dart';
@@ -454,6 +455,8 @@ class NostrChatRoute {
   final Future<bool> Function() allowed;
   final Future<bool> Function() accepted;
   final bool groups;
+  late final _requested = NostrGroupRequests(me, peer);
+  late final _received = NostrGroupRequests(peer, me);
   // Null for a mailbox without explicit address-sharing consent.
   final Future<bool> Function()? allowEndpoints;
   final Uint8List _incoming;
@@ -551,8 +554,20 @@ class NostrChatRoute {
     switch (envelope.kind) {
       case WireKind.message:
         return id;
+      case WireKind.groupContentRequest:
+        if (!groups) return null;
+        return (sending ? _requested : _received).admit(envelope);
+      case WireKind.groupContentManifest:
+        if (!groups || sending) return null;
+        return _requested.reference(envelope, sending: false)?.frameId;
       case WireKind.ack:
         if (id == null) return null;
+        if (id.startsWith('gcr:')) {
+          if (envelope.frameId != null || envelope.body.isNotEmpty) return null;
+          return groups && (sending ? _received : _requested).active(id)
+              ? id
+              : null;
+        }
         for (final prefix in _communityFrames.values) {
           if (id.startsWith(prefix)) {
             return _communityId(id, prefix) ? id : null;
@@ -617,8 +632,18 @@ class NostrChatRoute {
 
   Future<int> deposit(Uint8List wire) async {
     if (_closed || _writing.length >= 4 || wire.length > 16384) return 0;
-    final envelope = WireEnvelope.decode(wire);
-    final id = _mailId(envelope, sending: true);
+    var envelope = WireEnvelope.decode(wire);
+    final String? id;
+    if (envelope.kind == WireKind.groupContentManifest) {
+      if (!groups) return 0;
+      final hint = _received.reference(envelope, sending: true);
+      if (hint == null) return 0;
+      envelope = hint;
+      wire = hint.encode();
+      id = hint.frameId;
+    } else {
+      id = _mailId(envelope, sending: true);
+    }
     if (id == null || id.isEmpty) return 0;
     final key = '${envelope.kind.name}:$id';
     // Keep the first retry in a fresh second for relays with capped history.
@@ -649,8 +674,22 @@ class NostrChatRoute {
   }
 
   Future<int> _publish(Uint8List wire, WireEnvelope envelope) async {
-    Future<bool> permitted() async =>
-        await _active() && await _endpointPermitted(envelope) && !_closed;
+    Future<bool> permitted() async {
+      if (!await _active() || !await _endpointPermitted(envelope) || _closed) {
+        return false;
+      }
+      if (envelope.kind == WireKind.ack &&
+          envelope.id!.startsWith('gcr:')) {
+        return _received.active(envelope.id!);
+      }
+      if (envelope.kind == WireKind.groupContentRequest) {
+        return _requested.active(envelope.frameId!);
+      }
+      if (envelope.kind == WireKind.groupContentManifest) {
+        return _received.active(envelope.frameId!);
+      }
+      return true;
+    }
     if (!await permitted()) return 0;
     return _send(
       wire,

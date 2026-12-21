@@ -77,6 +77,11 @@ no other connection, exchange fresh invitations over a trusted channel.
    including invitations and membership updates. Set it separately for
    each contact.
 
+With this option on, you can ask a group member for an attachment.
+A member with a stored copy can reply with the file ID, name and size.
+Nostr carries this exchange in encrypted form. The file itself needs a
+separate connection. If you restart xVeil, request the file again.
+
 Nostr relays see your IP, timing, message size and conversation label.
 They can retain encrypted data or discard it before the recipient comes online.
 

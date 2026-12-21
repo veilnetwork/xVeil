@@ -110,6 +110,13 @@ verified pieces qualify for completion receipts.
 * A completion receipt travels over live authenticated transport only. It
   does not enter the outbox or mailbox and is not a read receipt.
 
+For accepted contacts who both enable groups over Nostr, the encrypted
+mailbox can carry the signed request, its transport ACK and a reference
+with the CID, file name and size. Each direction tracks up to 128 request
+IDs in memory for the ten-minute request window. A reply must match the
+request and CID. File bytes, previews, piece hashes and completion receipts
+stay out of this exchange. Sharing a direct address requires separate consent.
+
 ### 5. Physical lifetime of a shared CID
 
 A 64-hex content id is not owned by the row that happened to create it. The
