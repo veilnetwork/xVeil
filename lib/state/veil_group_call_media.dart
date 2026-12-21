@@ -64,7 +64,32 @@ abstract interface class GroupMediaChannelTransport {
 }
 
 class VeilGroupMediaChannelTransport implements GroupMediaChannelTransport {
-  VeilGroupMediaChannelTransport(this._transport);
+  VeilGroupMediaChannelTransport(this._transport, {this.allowDirect});
+
+  // Membership alone never initiates a dial or shares an address. Only reuse
+  // a session already admitted by the node for this specific participant.
+  final Future<bool> Function(NodeId)? allowDirect;
+  final _direct = <int>{};
+
+  Future<bool> _canUseDirect(NodeId peer) async {
+    final allowed = allowDirect;
+    if (allowed == null) return false;
+    const deadline = Duration(milliseconds: 600);
+    try {
+      if (!(await _transport.peerPnetStatus(peer.bytes).timeout(deadline))
+          .admitted) {
+        return false;
+      }
+      return await allowed(peer).timeout(deadline);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool isDirect(int channel) => _direct.contains(channel);
+
+  Future<bool> routeChanged(NodeId peer, int channel) async =>
+      await _canUseDirect(peer) != isDirect(channel);
 
   final VeilFlutterTransport _transport;
 
@@ -80,14 +105,40 @@ class VeilGroupMediaChannelTransport implements GroupMediaChannelTransport {
     NodeId peer, {
     required Uint8List txKey,
     required Uint8List rxKey,
-  }) => _transport.openMediaChannel(peer.bytes, txKey: txKey, rxKey: rxKey);
+  }) async {
+    if (await _canUseDirect(peer)) {
+      int? channel;
+      try {
+        channel = await _transport.openMediaChannel(
+          peer.bytes,
+          txKey: txKey,
+          rxKey: rxKey,
+          direct: true,
+        );
+      } catch (_) {
+        // Admission can disappear between the probe and the native open.
+      }
+      if (channel != null) {
+        // Do not hand a handle to the engine after permission was withdrawn.
+        if (await _canUseDirect(peer)) {
+          _direct.add(channel);
+          return channel;
+        }
+        _transport.closeMediaChannel(channel);
+      }
+    }
+    return _transport.openMediaChannel(peer.bytes, txKey: txKey, rxKey: rxKey);
+  }
 
   @override
   int setScreenSharing(int channel, bool on) =>
       _transport.setMediaScreenSharing(channel, on);
 
   @override
-  void close(int channel) => _transport.closeMediaChannel(channel);
+  void close(int channel) {
+    _direct.remove(channel);
+    _transport.closeMediaChannel(channel);
+  }
 
   @override
   bool repair(int channel) {
@@ -435,6 +486,21 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       _injectedCameraFactory?.call() ??
       AndroidCameraCapture(captureLifetime: _cameraLifetime);
   final Map<String, _GroupPeerChannel> _peers = {};
+  final _directPeers = ValueNotifier<Set<NodeId>>(const {});
+  ValueListenable<Set<NodeId>> get directPeers => _directPeers;
+
+  void _reportDirectPeers() {
+    final transport = _transport;
+    if (transport is! VeilGroupMediaChannelTransport) return;
+    final current = {
+      for (final peer in _peers.values)
+        if (transport.isDirect(peer.channel)) peer.nodeId,
+    };
+    if (!setEquals(current, _directPeers.value)) {
+      _directPeers.value = Set.unmodifiable(current);
+    }
+  }
+
   bool _screenSourceSelected = false;
   final Map<String, int> _lastRxPackets = {};
   final Map<String, DateTime> _lastRxAt = {};
@@ -835,17 +901,40 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
           !_openingPeers.contains((request, peer));
     });
 
+    final routes = _transport;
+    final checkRoutes =
+        routes is VeilGroupMediaChannelTransport &&
+        routes.allowDirect != null &&
+        _peers.isNotEmpty;
     if (_engineRequest != request ||
         _peerRetryRequest == request ||
-        !hasMissingPeer()) {
+        (!checkRoutes && !hasMissingPeer())) {
       return;
     }
     _peerRetryRequest = request;
     try {
+      // Probe concurrently outside the engine lock. Never retire a channel
+      // that was replaced while a status or consent read was outstanding.
+      final changed = <_GroupPeerChannel>[];
+      if (checkRoutes) {
+        await Future.wait(
+          _peers.values.toList().map((entry) async {
+            if (await routes.routeChanged(entry.nodeId, entry.channel)) {
+              changed.add(entry);
+            }
+          }),
+        );
+      }
       await _locked(() async {
-        if (_sessionRequestEpoch != request ||
-            _engineRequest != request ||
-            !hasMissingPeer()) {
+        if (_sessionRequestEpoch != request || _engineRequest != request) {
+          return;
+        }
+        for (final entry in changed) {
+          if (identical(_peers[entry.nodeId.hex], entry)) {
+            _removeChannel(entry, _engine);
+          }
+        }
+        if (!hasMissingPeer()) {
           return;
         }
         await _syncPeersLocked(call, retryOnly: true);
@@ -1045,6 +1134,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       for (final key in _peers.keys.toList(growable: false)) {
         if (desired.containsKey(key)) continue;
         final peer = _peers.remove(key)!;
+        _reportDirectPeers();
         _lastRxPackets.remove(key);
         _lastRxAt.remove(key);
         _lastVideoRxAt.remove(key);
@@ -1160,6 +1250,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
             continue;
           }
           _peers[entry.key] = _GroupPeerChannel(peer, channel);
+          _reportDirectPeers();
           _peerVideoFrames.putIfAbsent(entry.key, () => ValueNotifier(null));
           if (!firstReady.isCompleted) firstReady.complete();
         } catch (error) {
@@ -1726,7 +1817,13 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
         // Unsupported or closed channels still require a fresh dial.
       }
     }
+    _removeChannel(cached, engine);
+  });
+
+  void _removeChannel(_GroupPeerChannel cached, GroupAudioEngine? engine) {
+    final peer = cached.nodeId;
     _peers.remove(peer.hex);
+    _reportDirectPeers();
     _sourcePressure.reset();
     _sourcePressured = null;
     _lastRxPackets.remove(peer.hex);
@@ -1747,7 +1844,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
           'xVeil[group-call-media]: invalidated stale channel to '
           '${peer.short} (route reset)',
     );
-  });
+  }
 
   ValueListenable<VeilVideoFrame?> videoFrameFor(NodeId peer) =>
       _peerVideoFrames.putIfAbsent(peer.hex, () => ValueNotifier(null));
@@ -2254,6 +2351,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     _androidScreen = null;
     final peers = _peers.values.toList(growable: false);
     _peers.clear();
+    _reportDirectPeers();
     final videoWasRunning = _videoRunning;
     _videoRunning = false;
     _engine = null;

@@ -7,6 +7,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/storage.dart';
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/p2p_policy.dart';
 import 'package:xveil/state/p2p_policy_controller.dart';
 import 'package:xveil/state/providers.dart';
@@ -31,6 +33,48 @@ void main() {
     await storage.open(password: password, createIfMissing: true);
     return storage;
   }
+
+  test(
+    'room media needs a loaded policy and an accepted, permitted contact',
+    () async {
+      final store = await opened('room');
+      final gate = _GatedStorage(store);
+      final peer = NodeId.fromHex('ab' * 32);
+      final contact = Contact(nodeId: peer, status: ContactStatus.accepted);
+      await store.upsertContact(contact);
+      final policy = _RoomPolicy();
+      final container = ProviderContainer(
+        overrides: [
+          storageProvider.overrideWithValue(gate),
+          p2pPolicyProvider.overrideWith(() => policy),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(p2pPolicyProvider);
+      expect(await policy.allowsGroupMediaPeer(peer), isFalse);
+      gate.release();
+      await Future<void>.delayed(Duration.zero);
+      expect(await policy.allowsGroupMediaPeer(peer), isTrue);
+      policy.anonymous = true;
+      expect(await policy.allowsGroupMediaPeer(peer), isFalse);
+      policy.anonymous = false;
+      await policy.set(P2PGlobalPolicy.denied);
+      expect(await policy.allowsGroupMediaPeer(peer), isFalse);
+      await policy.set(P2PGlobalPolicy.allowAll);
+      expect(
+        await policy.allowsGroupMediaPeer(NodeId.fromHex('cd' * 32)),
+        isFalse,
+      );
+      await store.upsertContact(
+        contact.copyWith(p2pOverride: ContactP2POverride.deny),
+      );
+      expect(await policy.allowsGroupMediaPeer(peer), isFalse);
+      await store.upsertContact(
+        contact.copyWith(status: ContactStatus.blocked),
+      );
+      expect(await policy.allowsGroupMediaPeer(peer), isFalse);
+    },
+  );
 
   test("B's own policy is what B runs under", () async {
     final a = await opened('a');
@@ -267,8 +311,18 @@ class _RefusingWrites implements Storage {
       Function.apply((inner as dynamic).noSuchMethod, [invocation]);
 }
 
+class _RoomPolicy extends P2PPolicyController {
+  bool anonymous = false;
+
+  @override
+  bool get localAnonymous => anonymous;
+}
+
 /// A storage whose settings calls finish when the test says so.
 class _GatedStorage implements Storage {
+  @override
+  Future<Contact?> getContact(NodeId peer) => inner.getContact(peer);
+
   _GatedStorage(this.inner);
 
   final HiddenVolumeStorage inner;

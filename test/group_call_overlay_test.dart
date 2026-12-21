@@ -445,6 +445,38 @@ void main() {
     expect(groupCallTitleFor(l, '   '), l.groupCallTitle);
   });
 
+  testWidgets('a direct badge follows the attached room channel', (
+    tester,
+  ) async {
+    final peers = ValueNotifier<Set<NodeId>>({});
+    addTearDown(peers.dispose);
+    await tester.pumpWidget(
+      _host(
+        GroupCallRoomView(
+          call: _call(status: GroupCallStatus.active),
+          title: 'Private room',
+          selfId: _id(1),
+          directPeers: peers,
+          isAdmin: false,
+          onAccept: null,
+          onDecline: () {},
+          onLeave: () {},
+          onEndEveryone: () {},
+          onMic: () {},
+          onCamera: () {},
+          onScreen: () {},
+        ),
+      ),
+    );
+    expect(find.text('Direct (P2P)'), findsNothing);
+    peers.value = {_id(1), _id(2)};
+    await tester.pump();
+    expect(find.text('Direct (P2P)'), findsOneWidget);
+    peers.value = {};
+    await tester.pump();
+    expect(find.text('Direct (P2P)'), findsNothing);
+  });
+
   testWidgets('ringing group room exposes roster and accept/decline only', (
     tester,
   ) async {

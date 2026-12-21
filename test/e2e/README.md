@@ -325,11 +325,17 @@ Check the pending request, explicit acceptance, greeting, reply and both
 receipts. Both histories must contain the same two IDs exactly once.
 The online case also creates a group, adds the other contact and exchanges
 two posts using native group signatures and epoch keys. Check both group
-histories for exactly one copy of each post. Next, invite the contact to
+histories for exactly one copy of each post. Start a group voice call and
+join on the second client. The stand uses real room signaling and native
+pairwise channels with a test audio engine. Verify authenticated RTP in
+both directions. Withdraw permission via both test callbacks, wait for
+both channels to close, then restore permission and check fresh packets
+in the same room. The fixture accepts direct channels only. Check remote
+departure before leaving on the first client. Next, invite the contact to
 a private community. Verify no membership before explicit acceptance, two
 posts in a new text channel and entry to a separate public community via an
 out-of-band link. On 2026-12-21 the two isolated ygg0 peers completed the
-public join in 7.32 s from startup with Veil v0.12.14. This covers two
+public join in 20.25 s from startup with Veil v0.12.14. This covers two
 online members. Offline group replay, a third member and the public
 directory require separate tests.
 To isolate these cases, append `--plain-name 'first contact'` to the Python
@@ -522,11 +528,18 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 В варианте без перезапуска первый участник создаёт группу и добавляет
 второго. Проверяются отправка и ответ с нативными подписями и ключами
 эпохи группы. В обеих историях каждое сообщение встречается ровно один раз.
+Начните групповой голосовой звонок и войдите со второго клиента. Стенд
+использует штатную сигнализацию и нативные парные каналы с тестовым
+аудиодвижком. Проверьте аутентифицированные пакеты RTP в обе стороны.
+Отзовите разрешение через тестовые функции на обоих клиентах, дождитесь
+закрытия каналов, верните разрешение и проверьте новые пакеты в той же
+комнате. Тестовый движок принимает только прямые каналы. Проверьте выход
+второго участника и завершите звонок на первом клиенте.
 Затем проверяются приглашение в приватное сообщество, отсутствие членства
 до явного принятия, два сообщения в новом текстовом канале и вступление
 в отдельное публичное сообщество по заранее переданной ссылке.
 На двух изолированных узлах ygg0 с Veil v0.12.14 вступление завершилось
-через 7,32 с от запуска 21.12.2026. Оба участника онлайн. Доставка после
+через 20,25 с от запуска 21.12.2026. Оба участника онлайн. Доставка после
 отключения, третий участник и публичный поиск требуют отдельной проверки.
 Для отдельного запуска добавьте к команде Python `--plain-name 'first contact'`.
 Переходники заменяют только адрес TCP. Стенд формирует приглашение и

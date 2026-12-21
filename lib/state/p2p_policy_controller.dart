@@ -23,6 +23,7 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
   /// ladder — so "allow" carried into an identity whose owner had said "never"
   /// hands that identity's peer its real address (report17 XV17-M3).
   bool _userSet = false;
+  bool _loaded = false;
 
   /// The storage THIS build belongs to.
   late Storage _storage;
@@ -34,6 +35,7 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
     // Both reset with it. The choice belongs to an identity, and so does the
     // knowledge that one was made.
     _userSet = false;
+    _loaded = false;
     _load(_storage);
     return kDefaultP2PGlobalPolicy;
   }
@@ -45,6 +47,7 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
       // A's storage must not become B's — and the direction that matters is
       // the permissive one.
       if (!identical(_storage, storage) || _userSet) return;
+      _loaded = true;
       state = p2pGlobalPolicyFromName(raw);
     } catch (_) {
       // Storage may be closed in tests/lock screen; keep the default.
@@ -144,6 +147,28 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
       );
       return false;
     }
+  }
+
+  /// Membership does not confer contact status. A pending policy read
+  /// cannot grant access using the fresh-install default on another profile.
+  Future<bool> allowsGroupMediaPeer(NodeId peer) async {
+    final storage = _storage;
+    final contact = await storage.getContact(peer);
+    if (!ref.mounted ||
+        !identical(storage, _storage) ||
+        (!_loaded && !_userSet) ||
+        contact == null ||
+        contact.status != ContactStatus.accepted) {
+      return false;
+    }
+    return p2pPolicyAllows(
+      global: state,
+      override: contact.p2pOverride,
+      contactKnown: true,
+      contactAccepted: true,
+      contactBlocked: false,
+      localAnonymous: localAnonymous,
+    );
   }
 
   Future<bool> allowsPeer(NodeId peer) async {

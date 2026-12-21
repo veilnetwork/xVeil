@@ -10,6 +10,9 @@ bumps may change behaviour a user notices.
 
 ### Added
 
+- Reuse admitted direct sessions for group call participants who are
+  accepted contacts with P2P enabled. The room shows which participants
+  have a direct media channel and periodically rechecks their routes.
 - Sign automatic Yggdrasil announcements for each recipient and check
   current device delegation for hybrid identities. Older unsigned
   Yggdrasil hints require a fresh exchange after upgrading.

@@ -377,6 +377,7 @@ class _GroupCallOverlayState extends ConsumerState<GroupCallOverlay> {
                 cameraPermission: nativeMedia?.cameraPermission,
                 localVideoFrame: nativeMedia?.localVideoFrame,
                 videoFrameFor: nativeMedia?.videoFrameFor,
+                directPeers: nativeMedia?.directPeers,
               ),
             ),
           );
@@ -427,9 +428,11 @@ class GroupCallRoomView extends StatelessWidget {
     this.cameraPermission,
     this.localVideoFrame,
     this.videoFrameFor,
+    this.directPeers,
   });
 
   final GroupCall call;
+  final ValueListenable<Set<NodeId>>? directPeers;
   final String title;
   final NodeId selfId;
   final bool isAdmin;
@@ -522,9 +525,10 @@ class GroupCallRoomView extends StatelessWidget {
                           screen: call.screenOn,
                         )
                       : participant.media;
-                  return _ParticipantCard(
+                  Widget card(bool direct) => _ParticipantCard(
                     participant: participant,
                     label: isSelf ? l.reactorsYou : participant.nodeId.short,
+                    direct: direct,
                     media: media,
                     videoFrame: isSelf
                         ? localVideoFrame
@@ -536,6 +540,13 @@ class GroupCallRoomView extends StatelessWidget {
                     staleLabel: isSelf ? null : l.callVideoPaused,
                     mirrored:
                         isSelf && selfViewMirrored(screenSharing: media.screen),
+                  );
+                  final routes = directPeers;
+                  if (routes == null || isSelf) return card(false);
+                  return ValueListenableBuilder<Set<NodeId>>(
+                    valueListenable: routes,
+                    builder: (_, peers, _) =>
+                        card(peers.contains(participant.nodeId)),
                   );
                 },
               );
@@ -643,6 +654,7 @@ class _GroupPipView extends StatelessWidget {
 class _ParticipantCard extends StatelessWidget {
   const _ParticipantCard({
     required this.participant,
+    required this.direct,
     required this.label,
     required this.media,
     this.videoFrame,
@@ -651,6 +663,7 @@ class _ParticipantCard extends StatelessWidget {
   });
 
   final GroupCallParticipant participant;
+  final bool direct;
   final String label;
   final CallMedia media;
   final ValueListenable<VeilVideoFrame?>? videoFrame;
@@ -770,6 +783,16 @@ class _ParticipantCard extends StatelessWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (direct)
+                        Text(
+                          l.callPathP2P,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                          ),
+                        ),
                       Text(
                         label,
                         maxLines: 1,

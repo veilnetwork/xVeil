@@ -19,6 +19,7 @@ import 'call_service.dart';
 import 'call_slot.dart';
 import 'incoming_call_policy.dart';
 import 'group_service_providers.dart';
+import 'p2p_policy_controller.dart';
 import 'providers.dart';
 import 'veil_group_call_media.dart';
 
@@ -1166,7 +1167,10 @@ class GroupCallService {
           return false;
         },
       );
-    } catch (_) {
+    } catch (error) {
+      devLog(
+        () => 'xVeil[group-call]: media startup failed (${error.runtimeType})',
+      );
       ready = false;
     }
     final current = _current;
@@ -1749,7 +1753,15 @@ final groupCallServiceProvider = Provider<GroupCallService?>((ref) {
       transport is VeilFlutterTransport &&
           VeilGroupCallMediaController.isSupportedPlatform
       ? VeilGroupCallMediaController(
-          VeilGroupMediaChannelTransport(transport),
+          VeilGroupMediaChannelTransport(
+            transport,
+            allowDirect: (peer) async =>
+                ref.mounted &&
+                await ref
+                    .read(p2pPolicyProvider.notifier)
+                    .allowsGroupMediaPeer(peer) &&
+                ref.mounted,
+          ),
           engineFactory: ref.watch(groupCallEngineFactoryProvider),
           elapsedNow: elapsedNow,
           audioProcessingReady: audioProcessing!.ready,

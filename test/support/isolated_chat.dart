@@ -45,6 +45,7 @@ class IsolatedChatStand {
         lib: lib,
       ),
       epochService: GroupEpochService(client.mailboxCrypto()),
+      sendGroupCallFrame: messaging.sendGroupCallSignal,
       sendSpaceInvite: messaging.sendSpaceInvite,
       sendSpaceInviteDecision: messaging.sendSpaceInviteDecision,
       sendSpaceJoinRequest: messaging.sendSpaceJoinRequest,
@@ -72,6 +73,7 @@ class IsolatedChatStand {
     };
     messaging.onSpaceJoinRequest = service.receiveSpaceJoinRequest;
     messaging.onSpaceJoinDecision = service.receiveSpaceJoinDecision;
+    messaging.onGroupCallSignal = service.ingestGroupCallFrame;
     messaging.onGroupEntry = (sender, json) =>
         service.receiveGroupFrame(sender, json, fromStranger: false);
     addTearDown(() async {
@@ -84,6 +86,7 @@ class IsolatedChatStand {
     MessagingService messaging,
     GroupService service,
   ) async {
+    messaging.onGroupCallSignal = null;
     messaging.onGroupEntry = null;
     messaging.onSpaceInvite = null;
     messaging.onSpaceInviteDecision = null;
@@ -278,6 +281,9 @@ class IsolatedChatStand {
         final client = await VeilFlutterTransport.connect(
           '${dir.path}/app.sock',
         );
+        // These classic fixtures have no separate identity document. Mirror
+        // VeilStack's explicit choice before room media resolves its local ID.
+        client.identityAddress = null;
         transport = client;
         handle = FfiRatchetStateHandle.connect(
           '${dir.path}/app.sock',

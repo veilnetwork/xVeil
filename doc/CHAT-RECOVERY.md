@@ -132,6 +132,20 @@ cannot start the call, check that both contacts allow P2P and that the
 Yggdrasil connection is still available. Nostr does not carry live audio
 or video. Group calls have a separate media path.
 
+### Group calls without Veil relays
+
+Before calling, add each other as contacts, allow P2P and check the direct
+connection in each private chat. Start a call in the group. **Direct (P2P)**
+appears on the participant's tile when a direct media channel is attached.
+It indicates the route and cannot confirm that audio is audible.
+
+Each pair needs a working route. Joining a room alone does not initiate
+address exchange. Anonymous identities do not use P2P. After a permission
+change or disconnection xVeil reassesses the route on the next check,
+normally every five seconds. Without a direct link or Veil relays, a
+participant may be inaudible even when text chat works. Native group
+media is currently unavailable on Windows.
+
 ## If you cannot find a community
 
 In **Communities**, the magnifying glass searches your local list.

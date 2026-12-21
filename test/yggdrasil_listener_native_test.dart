@@ -8,7 +8,13 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/embedded_node.dart' show BootstrapPeerCfg;
 import 'package:xveil/state/yggdrasil_binding.dart';
-import 'package:xveil/state/group_service.dart' show NativeGroupSigner;
+import 'package:xveil/state/group_service.dart'
+    show NativeGroupSigner, GroupService;
+import 'package:xveil/core/ids.dart';
+import 'package:xveil/domain/group_call.dart';
+import 'package:xveil/state/group_call_service.dart';
+import 'package:xveil/state/veil_group_call_media.dart';
+import 'package:xveil/state/call_network_activity.dart';
 import 'package:xveil/data/node/veil_library.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
@@ -86,6 +92,13 @@ class _DirectMedia extends CallMediaController {
       rxKey: keys.rxKey,
       direct: true,
     );
+    if (attach(id)) return true;
+    await stop();
+    return false;
+  }
+
+  bool attach(int id) {
+    channel = id;
     final register = lib
         .lookupFunction<
           Int32 Function(
@@ -102,9 +115,7 @@ class _DirectMedia extends CallMediaController {
     ) {
       received.add(length);
     });
-    if (register(id, receiver.nativeFunction, nullptr) == 0) return true;
-    await stop();
-    return false;
+    return register(id, receiver.nativeFunction, nullptr) == 0;
   }
 
   void send({required bool video}) {
@@ -135,6 +146,164 @@ class _DirectMedia extends CallMediaController {
   }
 }
 
+// The room controller owns the channels. Keep callbacks alive until it has
+// closed every native handle, including one retired by a repeated JOIN.
+class _RoomEngine extends Fake implements GroupAudioEngine {
+  _RoomEngine(this.client, this.lib, this.routes);
+  final VeilFlutterTransport client;
+  final DynamicLibrary lib;
+  final VeilGroupMediaChannelTransport routes;
+  final peers = <NodeId, _DirectMedia>{};
+  final retired = <_DirectMedia>[];
+  @override
+  bool addPeer({required int channel, required NodeId peer}) {
+    final media = _DirectMedia(client, lib);
+    if (!routes.isDirect(channel) || !media.attach(channel)) {
+      retired.add(media);
+      return false;
+    }
+    peers[peer] = media;
+    return true;
+  }
+
+  @override
+  bool removePeer(NodeId peer) {
+    final old = peers.remove(peer);
+    if (old != null) retired.add(old);
+    return old != null;
+  }
+
+  @override
+  void dispose() {}
+  void releaseCallbacks() {
+    for (final media in [...retired, ...peers.values]) {
+      media._receiver?.close();
+    }
+  }
+
+  @override
+  bool startAudio() => true;
+  @override
+  bool stopAudio() => true;
+  @override
+  void setMicMuted(bool muted) {}
+  @override
+  bool get supportsNoiseSuppression => false;
+  @override
+  bool get supportsAudioBudget => false;
+  @override
+  bool get supportsVideoSendPause => false;
+  @override
+  bool get supportsLowRateVideo => false;
+  @override
+  int peerRxPackets(NodeId peer) => peers[peer]?.received.length ?? 0;
+  @override
+  Map<String, dynamic> getStats() => {};
+  @override
+  bool setAudioSourcePressure(
+    bool? pressured, {
+    DateTime? sampledAt,
+    DateTime? growthHoldStartedAt,
+  }) => false;
+}
+
+Future<void> _exerciseRoom(
+  IsolatedChatStand stand,
+  NodeId gid,
+  GroupService owner,
+  GroupService member,
+  VeilFlutterTransport a,
+  VeilFlutterTransport b,
+  Future<void> Function(String, Future<bool> Function()) waitFor,
+) async {
+  final engines = <_RoomEngine>[];
+  var allowed = true;
+  GroupCallService calls(
+    GroupService groups,
+    VeilFlutterTransport client,
+    NodeId other,
+  ) {
+    final routes = VeilGroupMediaChannelTransport(
+      client,
+      allowDirect: (peer) async => allowed && peer == other,
+    );
+    final engine = _RoomEngine(client, stand.lib, routes);
+    engines.add(engine);
+    final media = VeilGroupCallMediaController(
+      routes,
+      engineFactory: (_) => engine,
+      requestMicrophone: () async => true,
+      networkActivity: CallNetworkActivity(setActive: (_) async => false),
+      roomMediaSecret: (call) => groups.groupCallMediaSecret(
+        groupId: call.groupId,
+        channelId: call.channelId,
+        channelEpoch: call.channelEpoch,
+        membershipEpoch: call.membershipEpoch,
+        callId: call.callId,
+      ),
+    );
+    final service = GroupCallService(groups, media: media)..start();
+    addTearDown(() async {
+      await service.dispose();
+      engine.releaseCallbacks();
+    });
+    return service;
+  }
+
+  final x = calls(owner, a, member.selfId);
+  final y = calls(member, b, owner.selfId);
+  expect(await x.startCall(gid, const CallMedia(audio: true)), isTrue);
+  await waitFor(
+    'room ringing',
+    () async => y.current?.status == GroupCallStatus.ringing,
+  );
+  expect(await y.join(), isTrue);
+  await waitFor('room direct channels', () async {
+    expect(x.current, isNotNull);
+    expect(y.current, isNotNull);
+    return engines.every((e) => e.peers.length == 1);
+  });
+  final roomId = x.current!.callId;
+  Future<void> audio(String stage) async {
+    for (final engine in engines) {
+      engine.peers.values.single.send(video: false);
+    }
+    await waitFor(
+      stage,
+      () async => engines.every(
+        (e) => e.peers.values.any((m) => m.received.contains(92)),
+      ),
+    );
+  }
+
+  await audio('room authenticated audio');
+  // Keep the signaling session up but withdraw direct media on both ends.
+  // This fixture accepts only direct handles and has no onion relay.
+  allowed = false;
+  await waitFor(
+    'room direct permission revoked',
+    () async => engines.every((e) => e.peers.isEmpty),
+  );
+  expect(x.current?.callId, roomId);
+  expect(y.current?.callId, roomId);
+  allowed = true;
+  await waitFor(
+    'room direct channels restored',
+    () async => engines.every((e) => e.peers.length == 1),
+  );
+  await audio('room authenticated audio restored');
+  expect(x.current?.callId, roomId);
+  expect(y.current?.callId, roomId);
+  await y.leave();
+  await waitFor(
+    'room participant left',
+    () async => engines.first.peers.isEmpty,
+  );
+  await x.leave();
+  await x.dispose();
+  await y.dispose();
+}
+
 Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
   // Model a five-hour outage with a failed probe one minute ago.
   // A normal offline retry would wait another 29 minutes.
@@ -152,6 +321,7 @@ Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
   test(
@@ -715,6 +885,15 @@ void main() {
               unorderedEquals(['owner post', 'member reply']),
             );
           }
+          await _exerciseRoom(
+            stand,
+            gid,
+            owner,
+            member,
+            a.client,
+            b.client,
+            waitFor,
+          );
           await stand.exerciseChannel(owner, member, bob, waitFor);
         }
         for (final history in [

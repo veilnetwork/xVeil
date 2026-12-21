@@ -1775,6 +1775,71 @@ void main() {
     }
   });
 
+  test('room routes track each admitted contact independently', () async {
+    final self = _id(1), alice = _id(2), bob = _id(3);
+    final sdk = _LinkedSdkTransport(self, self);
+    final allowed = {alice};
+    sdk.admitted.addAll([alice, bob]);
+    final routes = VeilGroupMediaChannelTransport(
+      sdk,
+      allowDirect: (peer) async => allowed.contains(peer),
+    );
+    final engine = _FakeEngine();
+    final controller = VeilGroupCallMediaController(
+      routes,
+      networkActivity: CallNetworkActivity(setActive: (_) async => false),
+      roomMediaSecret: _room(),
+      engineFactory: (_) => engine,
+      requestMicrophone: () async => true,
+      requestCamera: () async => true,
+    );
+    addTearDown(controller.stop);
+    final call = _call(self, [alice, bob]);
+    expect(await controller.start(call), isTrue);
+    await controller.update(call);
+    expect(sdk.direct, {alice: true, bob: false});
+    expect(controller.directPeers.value, {alice});
+    allowed.clear();
+    await controller.retryMissingPeers(call);
+    expect(sdk.direct, {alice: false, bob: false});
+    expect(engine.removed, [alice]);
+    expect(controller.directPeers.value, isEmpty);
+    allowed.add(bob);
+    await controller.retryMissingPeers(call);
+    expect(sdk.direct, {alice: false, bob: true});
+    expect(controller.directPeers.value, {bob});
+    sdk.admitted.remove(bob);
+    await controller.retryMissingPeers(call);
+    expect(sdk.direct, {alice: false, bob: false});
+    expect(engine.removed, [alice, bob, bob]);
+    await controller.retryMissingPeers(call);
+    expect(sdk.opened.length, 5);
+  });
+
+  test(
+    'revocation while opening retires the direct channel before capture',
+    () async {
+      final sdk = _LinkedSdkTransport(_id(1), _id(1));
+      final peer = _id(2);
+      sdk.admitted.add(peer);
+      var checks = 0;
+      final routes = VeilGroupMediaChannelTransport(
+        sdk,
+        allowDirect: (_) async => ++checks == 1,
+      );
+      final channel = await routes.open(
+        peer,
+        txKey: _secret(1),
+        rxKey: _secret(2),
+      );
+      expect(sdk.closed, [1]);
+      expect(routes.isDirect(channel), isFalse);
+      expect(sdk.direct[peer], isFalse);
+      routes.close(channel);
+      expect(sdk.closed, [1, 2]);
+    },
+  );
+
   test(
     'linked device uses its room identity for peers and media keys',
     () async {
@@ -6292,6 +6357,14 @@ class _LinkedSdkTransport implements VeilFlutterTransport {
   final NodeId identity;
   final NodeId device;
   final List<NodeId> opened = [];
+  final admitted = <NodeId>{};
+  final closed = <int>[];
+  final direct = <NodeId, bool>{};
+
+  @override
+  Future<({bool admitted, bool hasCert})> peerPnetStatus(
+    Uint8List peerNode,
+  ) async => (admitted: admitted.contains(NodeId(peerNode)), hasCert: true);
   final Map<String, Uint8List> txKeys = {};
   final Map<String, Uint8List> rxKeys = {};
 
@@ -6314,13 +6387,14 @@ class _LinkedSdkTransport implements VeilFlutterTransport {
   }) async {
     final peer = NodeId(dstNode);
     opened.add(peer);
+    this.direct[peer] = direct;
     txKeys[peer.hex] = Uint8List.fromList(txKey);
     rxKeys[peer.hex] = Uint8List.fromList(rxKey);
     return opened.length;
   }
 
   @override
-  void closeMediaChannel(int channel) {}
+  void closeMediaChannel(int channel) => closed.add(channel);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
