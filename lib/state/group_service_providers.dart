@@ -36,6 +36,7 @@ import 'group_crypto.dart';
 import 'group_service.dart';
 import 'messaging_core.dart';
 import 'messaging_providers.dart';
+import 'nostr_chat.dart';
 import 'providers.dart';
 
 export 'group_service.dart';
@@ -312,6 +313,13 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
         ContentDownloadResult.noOffer,
     startPublicContentPullFromAny: (holders, contentId) async {
       await messaging.downloadPublicSpaceContentFromAny(holders, contentId);
+    },
+    groupFallbackPeers: () {
+      if (!ref.mounted || !ref.exists(nostrChatsProvider)) return const {};
+      final chats = ref.read(nostrChatsProvider);
+      return chats != null && chats.me == selfId
+          ? chats.groupFallbackPeers
+          : const {};
     },
     activePeers: () async => {
       for (final peer in await transport.peers())

@@ -474,7 +474,21 @@ class NostrChatRoute {
     }
     _waitingChunks.clear();
   }
-  Future<bool> _active() async => !_closed && await allowed() && !_closed;
+  // Selection hint only. Every actual deposit still checks current policy.
+  bool _lastPermitted = false;
+  int _check = 0;
+  bool get groupRelayResponded => groups && _lastPermitted && recentlyResponded;
+
+  Future<bool> _active() async {
+    final check = ++_check;
+    var permitted = false;
+    try {
+      permitted = !_closed && await allowed() && !_closed;
+      return permitted;
+    } finally {
+      if (_check == check) _lastPermitted = permitted;
+    }
+  }
 
   // Allow only the durable group frames belonging to this direction. A
   // transfer ACK names the original destination, opposite to the ACK path.

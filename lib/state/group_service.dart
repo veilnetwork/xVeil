@@ -183,6 +183,7 @@ List<NodeId> nearestGroupNodesByXor(
   Iterable<NodeId> members, {
   int k = GroupService.kGroupSyncNeighbors,
   Set<String>? reachable,
+  Set<String> fallback = const {},
 }) {
   if (k <= 0) return const [];
   // No self-filter here, and its absence is deliberate. `self` is the SORT
@@ -199,7 +200,7 @@ List<NodeId> nearestGroupNodesByXor(
   }.values.toList();
   unique.sort((left, right) => _compareXorDistance(self, left, right));
   if (unique.length <= k) return unique;
-  // Reachable members first, XOR order kept INSIDE each half.
+  // Live sessions first, then fallback routes, preserving XOR order per tier.
   //
   // The set is deterministic on identity and knows nothing about who is up, so
   // a neighbour that goes away takes its slot with it: the overlay keeps
@@ -210,13 +211,22 @@ List<NodeId> nearestGroupNodesByXor(
   // A PREFERENCE, not a filter. The list is still filled to `k` from the
   // nearest of the rest, so a stale or empty liveness view can only reorder
   // this, never shrink it — with no view at all the result is what it was.
-  if (reachable == null || reachable.isEmpty) return unique.sublist(0, k);
+  if ((reachable == null || reachable.isEmpty) && fallback.isEmpty) {
+    return unique.sublist(0, k);
+  }
   final live = <NodeId>[];
+  final alternate = <NodeId>[];
   final rest = <NodeId>[];
   for (final member in unique) {
-    (reachable.contains(member.hex) ? live : rest).add(member);
+    if (reachable?.contains(member.hex) == true) {
+      live.add(member);
+    } else if (fallback.contains(member.hex)) {
+      alternate.add(member);
+    } else {
+      rest.add(member);
+    }
   }
-  final out = <NodeId>[...live, ...rest];
+  final out = <NodeId>[...live, ...alternate, ...rest];
   return out.sublist(0, k);
 }
 
@@ -237,6 +247,7 @@ List<NodeId> groupOverlayPeers(
   Iterable<NodeId> members, {
   int k = GroupService.kGroupSyncNeighbors,
   Set<String>? reachable,
+  Set<String> fallback = const {},
 }) {
   if (k <= 0) return const [];
   final ordered = <String, NodeId>{
@@ -265,6 +276,7 @@ List<NodeId> groupOverlayPeers(
     ordered,
     k: k,
     reachable: reachable,
+    fallback: fallback,
   )) {
     if (chosen.length == k) break;
     chosen.add(peer);
@@ -745,6 +757,7 @@ class GroupService implements ArchiveGroups {
     this.startContentPullFromAny,
     this.startPublicContentPullFromAny,
     this._activePeers,
+    this._groupFallbackPeers,
     this._spaceDiscoveryTransport,
     this.contentRequestFanoutTimeout = const Duration(seconds: 8),
     this.contentGrantDelay = const Duration(seconds: 4),
@@ -880,6 +893,17 @@ class GroupService implements ArchiveGroups {
   final GroupEpochService? _epochService;
   final SpaceObservability _observability;
   final ActivePeerSnapshotReader? _activePeers;
+  final Set<String> Function()? _groupFallbackPeers;
+
+  // Keep mailbox hints out of live replication and availability counters.
+  // Read after any async peer lookup so opt-out affects the next selection.
+  Set<String> _fallbackNow() {
+    try {
+      return _groupFallbackPeers?.call() ?? const {};
+    } catch (_) {
+      return const {};
+    }
+  }
   final SpaceDiscoveryTransport? _spaceDiscoveryTransport;
   final int ourCertVersion;
 
@@ -18454,6 +18478,9 @@ class GroupService implements ArchiveGroups {
     // Own devices are appended after selection. Inserting private transport
     // addresses here gives each identity a different ring roster.
     final reachable = await _reachableNow();
+    final fallback = bundle.manifest.name == kDeviceGroupName
+        ? const <String>{}
+        : _fallbackNow();
     final basePeers = bundle.manifest.name == kDeviceGroupName
         ? others
         : groupOverlayPeers(
@@ -18461,6 +18488,7 @@ class GroupService implements ArchiveGroups {
             others,
             k: await readNeighborCount(),
             reachable: reachable,
+            fallback: fallback,
           );
     final peersById = <String, NodeId>{
       for (final peer in basePeers) peer.hex: peer,
@@ -18474,6 +18502,7 @@ class GroupService implements ArchiveGroups {
           clear.recipients,
           k: k,
           reachable: reachable,
+          fallback: fallback,
         )) {
           peersById[peer.hex] = peer;
         }
@@ -27402,6 +27431,9 @@ class GroupService implements ArchiveGroups {
               reachable: candidates.length > neighborCount
                   ? await _reachableNow()
                   : null,
+              fallback: candidates.length > neighborCount
+                  ? _fallbackNow()
+                  : const {},
             )
           : candidates;
       // My own devices always, whatever the neighbour pick: they are not

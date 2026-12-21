@@ -140,6 +140,13 @@ class NostrChats {
   late final ready = _restore();
   bool hasCheckpoint(NodeId peer) =>
       !_closed && (_saved[peer.hex]?.window.current(_clock.elapsed) ?? false);
+
+  /// Local observations only. A relay response is not a live peer or an ACK.
+  Set<String> get groupFallbackPeers => {
+    for (final route in _routes.values)
+      if (route.groupRelayResponded && hasCheckpoint(route.peer)) route.peer.hex,
+  };
+
   NostrChatSettings? settings(NodeId peer) => _settings[peer.hex];
 
   NostrChatRoute _route(NodeId peer, NostrChatSettings config) {

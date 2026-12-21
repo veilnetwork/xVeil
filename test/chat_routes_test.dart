@@ -10,9 +10,31 @@ import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/features/chat/chat_routes.dart';
+import 'package:xveil/features/groups/group_routes.dart';
+import 'package:xveil/state/group_service_providers.dart';
+import 'package:xveil/state/messaging.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/network_observation.dart';
 import 'package:xveil/state/providers.dart';
+
+class _Groups extends Fake implements GroupService {
+  _Groups(this.selfId, this.members);
+  @override
+  final NodeId selfId;
+  final List<NodeId> members;
+  @override
+  bool get isDisposed => false;
+  @override
+  Future<List<NodeId>?> channelMembersOf(NodeId group, NodeId channel) async =>
+      members;
+}
+
+class _Messaging extends Fake implements MessagingService {
+  @override
+  bool get isAnonymousIdentity => false;
+  @override
+  NodeId? identityOfDevice(NodeId device) => null;
+}
 
 class _Local implements VeilFlutterTransport {
   int reads = 0;
@@ -209,6 +231,113 @@ void main() {
           }
         }
       }
+    },
+  );
+
+  final self = NodeId.fromHex('cc' * 32);
+  final outside = NodeId.fromHex('dd' * 32);
+  final device = NodeId.fromHex('ee' * 32);
+  test(
+    'group routes count each eligible identity once and keep relay policy',
+    () async {
+      GroupRoutes? read({
+        bool member = true,
+        bool parallel = false,
+        bool? relay = true,
+      }) => GroupRoutes.inspect(
+        self: self,
+        members: [if (member) self, contact, other, other],
+        peers: [
+          peer(contact, uri: 'tcp://127.0.0.1:1234'),
+          peer(device),
+          peer(other, state: PeerState.closed),
+          peer(outside, relay: relay),
+        ],
+        verifiedIdentity: (id) => id == device ? contact : null,
+        fallback: {contact.hex, other.hex, outside.hex, self.hex},
+        alongside: (_) => parallel,
+      );
+      expect(read(member: false), isNull);
+      expect(read()!.direct, 1);
+      expect(read()!.yggdrasil, 1);
+      expect(read()!.mailboxes, 0);
+      expect(read(relay: null)!.mailboxes, 0);
+      expect(read(relay: false)!.mailboxes, 1);
+      expect(read(parallel: true)!.mailboxes, 1);
+      for (final language in ['en', 'ru', 'es']) {
+        final l = await AppL10n.delegate.load(Locale(language));
+        final lines = const GroupRoutes(0, 0, false, 1).describe(l);
+        expect(
+          lines,
+          containsAll([
+            l.groupRouteNostr(1),
+            l.groupRouteLimit,
+            l.chatRouteNoRelay,
+          ]),
+        );
+        expect(read()!.describe(l), isNot(contains(l.groupRouteLimit)));
+        expect(
+          const GroupRoutes(0, 0, null, null).describe(l),
+          containsAll([l.chatRouteNostrUnknown, l.chatRouteRelayUnknown]),
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'channel route check uses only its roster and drops a retired profile',
+    (tester) async {
+      final client = _Local()..active = [peer(contact), peer(outside)];
+      final groups = _Groups(self, [self, contact]);
+      final stack = RealVeilStack.overParts(
+        controller: StaticNodeController(NodeStatus.stopped),
+        myInvite: BootstrapInvite(
+          publicKey: Uint8List(32),
+          nonce: Uint8List(4),
+        ),
+        transport: client,
+      );
+      final container = ProviderContainer(
+        overrides: [
+          realStackProvider.overrideWith((ref) => stack),
+          groupServiceProvider.overrideWithValue(groups),
+          messagingServiceProvider.overrideWithValue(_Messaging()),
+        ],
+      );
+      addTearDown(container.dispose);
+      final l = await AppL10n.delegate.load(const Locale('en'));
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: GroupRoutesTile(
+                  service: groups,
+                  group: other,
+                  channel: device,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(client.reads, 0);
+      await tester.tap(find.text(l.groupRouteCheck));
+      await tester.pumpAndSettle();
+      expect(find.textContaining(l.groupRouteDirect(1, 1)), findsOneWidget);
+      expect(find.textContaining(contact.hex), findsNothing);
+      expect(find.textContaining('201::1'), findsNothing);
+      client.active = [];
+      await tester.tap(find.text(l.chatRouteRefresh));
+      await tester.pumpAndSettle();
+      expect(client.reads, 2);
+      expect(find.textContaining(l.groupRouteLimit), findsOneWidget);
+      container.read(realStackProvider.notifier).state = null;
+      await tester.pumpAndSettle();
+      expect(find.textContaining(l.groupRouteLimit), findsNothing);
     },
   );
 

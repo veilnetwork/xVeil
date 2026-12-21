@@ -9,7 +9,10 @@ import 'package:xveil/data/transport/wire_envelope.dart';
 
 class _UnusedCrypto extends Fake implements VeilMailboxCrypto {}
 
-class _UnusedRelay extends Fake implements NostrMailRelay {}
+class _UnusedRelay extends Fake implements NostrMailRelay {
+  @override
+  bool get recentlyResponded => true;
+}
 
 void main() {
   final peer = NodeId.fromHex('ab' * 32);
@@ -38,6 +41,28 @@ void main() {
       relays: [_UnusedRelay()],
     );
     addTearDown(route.close);
+  });
+
+  test('late permission cannot restore a revoked group route hint', () async {
+    Future<void> check() async {
+      var pending = true;
+      final lookup = route.findOffer(() => pending);
+      pending = false;
+      await lookup;
+    }
+
+    final initial = check();
+    gates.single.complete(true);
+    await initial;
+    expect(route.groupRelayResponded, isTrue);
+    final slow = check();
+    final newer = check();
+    gates.last.complete(false);
+    await newer;
+    expect(route.groupRelayResponded, isFalse);
+    gates[1].complete(true);
+    await slow;
+    expect(route.groupRelayResponded, isFalse);
   });
 
   test('tail chunks wait for capacity and recheck consent in order', () async {

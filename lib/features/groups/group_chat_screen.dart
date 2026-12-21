@@ -34,6 +34,7 @@ import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/group_service_providers.dart';
 import 'shared_membership.dart';
+import 'group_routes.dart';
 import '../../state/app_controller.dart';
 import '../../state/hosted_calls.dart';
 import '../../state/unified_inbox.dart';
@@ -1800,11 +1801,12 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
   Future<void> _showSyncSettings(GroupService svc) async {
     final l = AppL10n.of(context);
     var selected = await svc.groupSyncNeighborCount(_gid);
-    if (!mounted) return;
+    if (!mounted || !identical(ref.read(groupServiceProvider), svc)) return;
     final saved = await showDialog<int>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
+          scrollable: true,
           title: Text(l.groupSyncNeighborsTitle),
           content: SizedBox(
             width: 420,
@@ -1829,6 +1831,7 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
                   l.groupSyncNeighborsHint,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
+                GroupRoutesTile(service: svc, group: _gid, channel: _channelId),
               ],
             ),
           ),
@@ -1845,7 +1848,11 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
         ),
       ),
     );
-    if (saved == null) return;
+    if (saved == null ||
+        !mounted ||
+        !identical(ref.read(groupServiceProvider), svc)) {
+      return;
+    }
     await svc.setGroupSyncNeighborCount(_gid, saved);
     unawaited(svc.nudgeGroupSync(_gid));
   }

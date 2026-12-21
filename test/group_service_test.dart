@@ -1645,6 +1645,108 @@ void main() {
     );
   });
 
+  test(
+    'sparse group posts and sync requests prefer fallback over offline members',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final targets = <NodeId>[];
+      final successor = _id(2);
+      final distant = _id(128);
+      var fallback = {distant.hex, stranger.hex};
+      final service = GroupService(
+        storage,
+        _FakeSigner(owner),
+        activePeers: () async => <NodeId>{},
+        groupFallbackPeers: () => fallback,
+        send: (peer, groupId, json) async => targets.add(peer),
+      );
+      addTearDown(storage.close);
+      addTearDown(service.dispose);
+      final gid = await service.createGroup('Fallback');
+      for (final peer in [successor, bob, carol, distant]) {
+        expect(
+          await service.addControlOp(
+            gid,
+            ControlOp.addMember,
+            target: peer,
+            role: GroupRole.member,
+          ),
+          isTrue,
+        );
+      }
+      await service.setGroupSyncNeighborCount(gid, 2);
+      await pumpEventQueue();
+      targets.clear();
+      expect(await service.postMessage(gid, 'offline'), isTrue);
+      await pumpEventQueue();
+      expect(targets, unorderedEquals([successor, distant]));
+      targets.clear();
+      expect(await service.nudgeGroupSync(gid), 2);
+      await pumpEventQueue();
+      expect(targets, unorderedEquals([successor, distant]));
+
+      // Withdrawal takes effect even inside the cached direct peer window.
+      fallback = {};
+      targets.clear();
+      expect(await service.postMessage(gid, 'withdrawn'), isTrue);
+      await pumpEventQueue();
+      expect(targets, unorderedEquals([successor, bob]));
+    },
+  );
+
+  test(
+    'protected channel fallback selection only considers current recipients',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final targets = <NodeId>[];
+      final successor = _id(2), distant = _id(128);
+      final service = GroupService(
+        storage,
+        _FakeSigner(owner),
+        epochService: GroupEpochService(
+          LoopbackMailboxCrypto(senderForOpen: owner),
+        ),
+        groupFallbackPeers: () => {carol.hex, distant.hex},
+        send: (peer, groupId, json) async => targets.add(peer),
+      );
+      addTearDown(service.dispose);
+      final space = await service.createSpace('Fallback');
+      for (final peer in [successor, bob, carol, distant]) {
+        expect(
+          await service.addControlOp(
+            space,
+            ControlOp.addMember,
+            target: peer,
+            role: GroupRole.member,
+          ),
+          isTrue,
+        );
+      }
+      final channel = await service.createChannel(
+        space,
+        name: 'Restricted',
+        kind: SpaceChannelKind.text,
+        access: SpaceChannelAccess.restricted,
+        members: [successor, bob, distant],
+      );
+      expect(channel, isNotNull);
+      await service.setGroupSyncNeighborCount(space, 2);
+      await pumpEventQueue();
+      targets.clear();
+      expect(
+        await service.postMessage(space, 'private', channelId: channel),
+        isTrue,
+      );
+      await pumpEventQueue();
+      expect(targets, unorderedEquals([successor, distant]));
+      // Carol is closer by XOR and has a fallback, but no channel access.
+      expect(targets, isNot(contains(carol)));
+    },
+  );
+
   /// The liveness probe must not land on the send path.
   ///
   /// `_reachableNow` crosses into the node and materialises the whole peer

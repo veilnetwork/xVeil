@@ -1009,6 +1009,28 @@
       }
     }
   },
+  "groupRouteCheck": "Check group connections",
+  "groupRouteDirect": "Members connected directly — {count}. Connected via Yggdrasil — {ygg}.",
+  "@groupRouteDirect": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "ygg": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteNostr": "Other members with a recent Nostr relay response — {count}. Only recipients can confirm delivery.",
+  "@groupRouteNostr": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteNostrNone": "No recent Nostr replies for eligible group routes. Both contacts must enable group updates in their chat.",
+  "groupRouteLimit": "Nostr can carry group messages and channel updates. Calls and files need a separate connection. Queued messages retry automatically.",
   "groupSyncNeighborsHint": "How many members this device exchanges chat history with. More neighbours improve redundancy but use more traffic. This setting is local to this device.",
   "groupRenameTitle": "Rename group",
   "groupRenameAction": "Rename",

@@ -2453,6 +2453,27 @@ class AppL10nRu extends AppL10n {
   }
 
   @override
+  String get groupRouteCheck => 'Проверить связь с участниками';
+
+  @override
+  String groupRouteDirect(int count, int ygg) {
+    return 'Участников на прямой связи — $count, из них через Yggdrasil — $ygg.';
+  }
+
+  @override
+  String groupRouteNostr(int count) {
+    return 'Остальных участников с недавним ответом реле Nostr — $count. Доставку подтверждают сами получатели.';
+  }
+
+  @override
+  String get groupRouteNostrNone =>
+      'Нет недавних ответов реле Nostr для доступных групповых маршрутов. Оба контакта должны включить обмен группами в личном чате.';
+
+  @override
+  String get groupRouteLimit =>
+      'Nostr может передать сообщения групп и обновления каналов. Для звонков и файлов нужна отдельная связь. xVeil повторит отправку из очереди автоматически.';
+
+  @override
   String get groupSyncNeighborsHint =>
       'Со сколькими участниками это устройство обменивается историей чата. Больше соседей повышает надёжность, но расходует больше трафика. Настройка локальна для этого устройства.';
 

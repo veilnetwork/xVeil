@@ -2430,6 +2430,27 @@ class AppL10nEn extends AppL10n {
   }
 
   @override
+  String get groupRouteCheck => 'Check group connections';
+
+  @override
+  String groupRouteDirect(int count, int ygg) {
+    return 'Members connected directly — $count. Connected via Yggdrasil — $ygg.';
+  }
+
+  @override
+  String groupRouteNostr(int count) {
+    return 'Other members with a recent Nostr relay response — $count. Only recipients can confirm delivery.';
+  }
+
+  @override
+  String get groupRouteNostrNone =>
+      'No recent Nostr replies for eligible group routes. Both contacts must enable group updates in their chat.';
+
+  @override
+  String get groupRouteLimit =>
+      'Nostr can carry group messages and channel updates. Calls and files need a separate connection. Queued messages retry automatically.';
+
+  @override
   String get groupSyncNeighborsHint =>
       'How many members this device exchanges chat history with. More neighbours improve redundancy but use more traffic. This setting is local to this device.';
 

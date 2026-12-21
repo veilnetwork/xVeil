@@ -135,6 +135,25 @@ void main() {
     }
   });
 
+  test(
+    'mailbox hints preserve the ring, live routes and the eligible roster',
+    () {
+      final roster = [id(2), id(3), id(4), id(128), id(129)];
+      List<NodeId> select(int k) => groupOverlayPeers(
+        id(1),
+        roster,
+        k: k,
+        reachable: {id(128).hex},
+        fallback: {id(129).hex, id(1).hex, id(8).hex},
+      );
+      expect(select(1), [id(2)]);
+      expect(select(2), [id(2), id(128)]);
+      expect(select(3), [id(2), id(128), id(129)]);
+      expect(select(4), [id(2), id(128), id(129), id(3)]);
+      expect(select(10), unorderedEquals(roster));
+    },
+  );
+
   test('empty, singleton, duplicate, and disabled selections are bounded', () {
     final self = id(1);
     expect(groupOverlayPeers(self, const []), isEmpty);

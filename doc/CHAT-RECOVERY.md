@@ -77,6 +77,16 @@ no other connection, exchange fresh invitations over a trusted channel.
    including invitations and membership updates. Set it separately for
    each contact.
 
+In a group or channel, open **Chat synchronization → Check group connections**.
+This local check counts each member once. It shows direct connections,
+including Yggdrasil, the Veil relay status and recent Nostr relay responses
+for other members. A relay response does not confirm delivery.
+
+The next member in the ring always takes the first neighbor slot. With a
+limit of one, this is the only slot. For remaining slots, xVeil prefers
+direct connections, then permitted routes with recent Nostr responses.
+xVeil checks permission again before sending over Nostr.
+
 With this option on, you can ask a group member for an attachment.
 A member with a stored copy can reply with the file ID, name and size.
 Nostr carries this exchange in encrypted form. The file itself needs a

@@ -4196,6 +4196,36 @@ abstract class AppL10n {
   /// **'Neighbours: {count}'**
   String groupSyncNeighborsLabel(int count);
 
+  /// No description provided for @groupRouteCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Check group connections'**
+  String get groupRouteCheck;
+
+  /// No description provided for @groupRouteDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Members connected directly — {count}. Connected via Yggdrasil — {ygg}.'**
+  String groupRouteDirect(int count, int ygg);
+
+  /// No description provided for @groupRouteNostr.
+  ///
+  /// In en, this message translates to:
+  /// **'Other members with a recent Nostr relay response — {count}. Only recipients can confirm delivery.'**
+  String groupRouteNostr(int count);
+
+  /// No description provided for @groupRouteNostrNone.
+  ///
+  /// In en, this message translates to:
+  /// **'No recent Nostr replies for eligible group routes. Both contacts must enable group updates in their chat.'**
+  String get groupRouteNostrNone;
+
+  /// No description provided for @groupRouteLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr can carry group messages and channel updates. Calls and files need a separate connection. Queued messages retry automatically.'**
+  String get groupRouteLimit;
+
   /// No description provided for @groupSyncNeighborsHint.
   ///
   /// In en, this message translates to:
