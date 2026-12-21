@@ -6522,6 +6522,69 @@ void main() {
     }
   }
 
+  for (final lateHint in [true, false]) {
+    test('a partial group file skips verified pieces after a '
+        '${lateHint ? "late offer" : "manifest probe"}', () async {
+      const name = 'interrupted.bin';
+      final bytes = _rnd(700000, 59);
+      final manifest = ContentManifest.fromBytes(name, bytes);
+      final reads = <(int, int)>[];
+      final cid = await mA.registerGroupContentStreaming(
+        name,
+        bytes.length,
+        (offset, length) async {
+          reads.add((offset, length));
+          return Uint8List.sublistView(bytes, offset, offset + length);
+        },
+        close: () async {},
+      );
+      expect(cid, manifest.contentId);
+      reads.clear();
+      await sB.storeFilePiece(
+        cid,
+        0,
+        manifest.pieceCount,
+        manifest.pieceSize,
+        bytes.length,
+        Uint8List.sublistView(bytes, 0, manifest.pieceSize),
+        name: name,
+      );
+      final probing = Completer<void>();
+      var closed = false;
+      if (lateHint) {
+        // Only a stored blob can trigger the live holder announcement.
+        await sA.storeFile(cid, bytes, name: name);
+        tB.openStreamWrappers.add(
+          (stream) => _OnCloseStream(
+            _BlackholeWriteStream(
+              stream,
+              passBytes: 0,
+              onCut: () => probing.complete(),
+            ),
+            onClose: () => closed = true,
+          ),
+        );
+      } else {
+        // A live streaming source without a stored copy serves the probe.
+        mA.grantGroupContentServe(b, cid);
+      }
+      final download = mB.downloadGroupContentFromAny([a], cid);
+      if (lateHint) {
+        await probing.future.timeout(const Duration(seconds: 3));
+        mA.grantGroupContentServe(b, cid);
+      }
+      expect(
+        await download.timeout(const Duration(seconds: 5)),
+        ContentDownloadResult.started,
+      );
+      if (lateHint) expect(closed, isTrue);
+      expect(await sB.loadFile(cid), bytes);
+      expect(await sB.loadMessages(a.hex), isEmpty);
+      expect(reads.where((r) => r.$1 == 0 && r.$2 > 1), isEmpty);
+      expect(reads.any((r) => r.$1 == manifest.pieceSize), isTrue);
+    });
+  }
+
   test(
     'GROUP holder hint stays out of an accepted contact chat and warms pull',
     () async {

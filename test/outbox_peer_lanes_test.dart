@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,7 @@ import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/chat.dart';
+import 'package:xveil/domain/group_content.dart';
 import 'package:xveil/state/messaging.dart';
 
 NodeId _id(int seed) => NodeId(Uint8List.fromList(List.filled(32, seed)));
@@ -142,6 +144,51 @@ void main() {
   }
 
   void flush() => runs.add(service.debugFlushOutboxFrames());
+
+  test('a direct session wakes only its pending group content request', () async {
+    var clock = DateTime.now();
+    service = MessagingService(transport, storage, now: () => clock);
+    final peer = _id(2), other = _id(3);
+    service.isOwnDevice = (candidate) async =>
+        candidate == peer || candidate == other;
+    final request = GroupContentRequest(
+      groupId: _id(9),
+      contentId: _id(4).hex,
+      requester: _id(1),
+      nonce: 'one-request',
+      tsMs: clock.millisecondsSinceEpoch,
+      signature: Uint8List(0),
+    );
+    for (final destination in [peer, other]) {
+      await service.sendGroupContentRequest(
+        destination,
+        jsonEncode(request.toJson()),
+      );
+    }
+    await _until(() => transport.sent.length == 2);
+    final first = transport.sent.singleWhere((f) => f.peer == peer);
+    service.onDirectSessionUp(peer);
+    await service.debugFlushOutboxFrames();
+    expect(transport.sent, hasLength(2));
+    clock = clock.add(const Duration(seconds: 2));
+    // The first hint arrived during ACK grace. The next periodic pass
+    // should already pick up the request even without a further redial.
+    await service.debugFlushOutboxFrames();
+    for (var i = 0; i < 10; i++) {
+      service.onDirectSessionUp(peer);
+    }
+    await _until(() => transport.sent.length == 3);
+    await pumpEventQueue();
+    expect(transport.sent, hasLength(3));
+    expect(transport.sent.last, first);
+    await service.deliverInbound(
+      InboundMessage(src: peer, payload: WireEnvelope.ack(first.id).encode()),
+    );
+    clock = clock.add(const Duration(seconds: 4));
+    service.onDirectSessionUp(peer);
+    await pumpEventQueue();
+    expect(transport.sent, hasLength(3));
+  });
 
   test('silent invitations leave workers for a due recipient', () async {
     var clock = DateTime.now();

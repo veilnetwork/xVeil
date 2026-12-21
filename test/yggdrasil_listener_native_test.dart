@@ -342,9 +342,11 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
-  test(
-    'personal cloud sync via Yggdrasil without Veil relays',
-    () async {
+  Future<void> Function() cloudCase({
+    required bool interrupt,
+    bool restartReceiver = false,
+  }) {
+    return () async {
       final env = Platform.environment;
       final stand = IsolatedChatStand(
         verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
@@ -425,7 +427,9 @@ void main() {
         return service;
       }
 
-      final port = env['XV_YGG_BRIDGE'] ?? b.port.toString();
+      final destination = int.tryParse(env['XV_YGG_BRIDGE'] ?? '') ?? b.port;
+      final gate = interrupt ? await StandGate.open(destination) : null;
+      final port = gate?.port ?? destination;
       final invite = BootstrapInvite(
         publicKey: b.invite.publicKey,
         nonce: b.invite.nonce,
@@ -463,6 +467,118 @@ void main() {
       expect(await secondary.isMyDeviceOrMaster(alice), isTrue);
       final first = await cloud(primary, left.service, left.store);
       final second = await cloud(secondary, right.service, right.store);
+      if (gate != null) {
+        const size = 6 * 1024 * 1024 + 17;
+        final bytes = Uint8List.fromList(
+          List.generate(size, (i) => (i * 31 + (i >> 16)) & 255),
+        );
+        final item = await first.importContent(
+          name: 'interrupted.bin',
+          size: size,
+          readRange: (offset, length) async =>
+              Uint8List.sublistView(bytes, offset, offset + length),
+        );
+        final cid = item.contentId!;
+        await waitFor(
+          'file metadata',
+          () async => (await second.listItems()).any((i) => i.contentId == cid),
+        );
+        final remote = (await second.listItems()).single;
+        final cut = Completer<void>();
+        final sub = right.service.contentProgress.listen((event) {
+          if (event.contentId != cid ||
+              event.done < 2 * 1024 * 1024 ||
+              cut.isCompleted) {
+            return;
+          }
+          gate.cut();
+          mark('cut at ${event.done}/${event.total}');
+          cut.complete();
+        });
+        addTearDown(sub.cancel);
+        if (restartReceiver) {
+          await second.setItemSelectedForReplication(item.id, selected: true);
+          await second.setReplicationMode(CloudReplicationMode.selected);
+        }
+        final download = restartReceiver ? null : second.ensureLocal(remote);
+        await cut.future.timeout(const Duration(seconds: 30));
+        await waitFor(
+          'direct route lost',
+          () async =>
+              !(await b.client.peerPnetStatus(alice.bytes)).admitted &&
+              !(await a.client.peerPnetStatus(bob.bytes)).admitted,
+        );
+        expect(await right.store.hasFile(cid), isFalse);
+        const piece = 256 * 1024;
+        final prefix = await right.store.readFileRange(cid, 0, piece);
+        expect(prefix, isNotNull);
+        expect(prefix, Uint8List.sublistView(bytes, 0, piece));
+        mark('verified partial file');
+        var receiver = b;
+        var chat = right;
+        var replica = second;
+        if (restartReceiver) {
+          await sub.cancel();
+          await second.close();
+          await stand.closeGroups(right.service, secondary);
+          await right.close();
+          await b.stop();
+          receiver = await stand.start(1, listenPort: b.port);
+          chat = await stand.chatWithId(
+            receiver.client,
+            b.path,
+            null,
+            reopen: true,
+            p2pStreamAllowed: (_) async => false,
+          );
+          final group = await stand.groups(
+            1,
+            bob,
+            receiver.client,
+            chat.store,
+            chat.service,
+          );
+          expect(await group.deviceGroupIdHex(), gid.hex);
+          expect(await chat.store.hasFile(cid), isFalse);
+          expect(await chat.store.readFileRange(cid, 0, piece), prefix);
+          replica = await cloud(group, chat.service, chat.store);
+          expect(replica.profile.wants(remote), isTrue);
+          mark('partial file reopened');
+        }
+        final before = gate.forwardedBytes;
+        gate.resume();
+        await a.client.joinP2PEndpoint(invite.toUri());
+        await waitFor(
+          'direct session restored',
+          () async =>
+              (await a.client.peerPnetStatus(bob.bytes)).admitted &&
+              (await receiver.client.peerPnetStatus(alice.bytes)).admitted,
+        );
+        left.service.onDirectSessionUp(bob);
+        chat.service.onDirectSessionUp(alice);
+        if (download != null) {
+          expect(await download.timeout(const Duration(seconds: 55)), isTrue);
+        } else {
+          await waitFor(
+            'selected file replicated automatically',
+            () => chat.store.hasFile(cid),
+          );
+        }
+        expect(await replica.verifyItem(remote), isTrue);
+        expect((await replica.listItems()).single.id, item.id);
+        expect(await chat.store.loadMessages(alice.hex), isEmpty);
+        final resumed = gate.forwardedBytes - before;
+        expect(resumed, greaterThan(0));
+        expect(
+          resumed,
+          lessThan(size),
+          reason: 'the full file crossed the restored route again',
+        );
+        mark(
+          'file verified after interruption, $resumed bytes on restored link',
+        );
+        return;
+      }
       Future<CloudItem> verify(
         CloudService target,
         CloudItem note,
@@ -642,7 +758,24 @@ void main() {
       expect((await replica.listItems()).single.contentId, offline.contentId);
       expect(await recipient.store.hasFile(privateEdit.contentId!), isFalse);
       mark('revoked device excluded');
-    },
+    };
+  }
+
+  test(
+    'personal cloud sync via Yggdrasil without Veil relays',
+    cloudCase(interrupt: false),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+  test(
+    'interrupted cloud file transfer via Yggdrasil without Veil relays',
+    cloudCase(interrupt: true),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+  test(
+    'interrupted cloud file with recipient restart via Yggdrasil without Veil relays',
+    cloudCase(interrupt: true, restartReceiver: true),
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 3)),
   );

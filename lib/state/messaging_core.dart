@@ -4296,7 +4296,12 @@ class MessagingService {
       // content-addressed manifest, and closes; the first real holder wins.
       final earlyOffer = Completer<void>();
       void onHolder(NodeId peer) {
-        if (sources.contains(peer) && !earlyOffer.isCompleted) {
+        if (earlyOffer.isCompleted || !sources.contains(peer)) return;
+        final manifest = _offered[contentId]?[peer];
+        if (manifest == null) return;
+        // A late reply from the only candidate supersedes its own stalled
+        // header probe. Keep racing independent stream sources in a swarm.
+        if (_datagramOnlyHolders[manifest] == peer || sources.length == 1) {
           earlyOffer.complete();
         }
       }
@@ -4314,10 +4319,27 @@ class MessagingService {
               _waitingForHolder.remove(contentId);
             }
           });
-      // A linked browser can answer the signed request while the native
-      // stream probe is in flight. Recheck before another stream attempt.
+      // Re-read the scoped offer after the race. A device can answer a
+      // redelivered request after the first stream already stalled.
       if (discovered == null && await tryDatagrams(siblingsOnly: true)) {
         return ContentDownloadResult.started;
+      }
+      // An existing offer already had its range attempts above. Only a
+      // new probe result or a late offer justifies another range pull.
+      if (sources.length == 1 &&
+          _streamRangeEnabled &&
+          (discovered != null || earlyOffer.isCompleted)) {
+        final peer = sources.single;
+        final manifest = discovered?.$2 ?? _offered[contentId]?[peer];
+        if (manifest != null &&
+            manifest.pieceCount > 1 &&
+            (earlyOffer.isCompleted ||
+                await preparation.wait(() => _hasStoredPiece(manifest))) &&
+            await preparation.wait(
+              () => _pullSwarmPiecesToCompletion([peer], manifest),
+            )) {
+          return ContentDownloadResult.started;
+        }
       }
       if (discovered != null) {
         seen.add(discovered.$1.hex);

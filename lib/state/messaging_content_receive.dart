@@ -251,9 +251,7 @@ extension _MessagingContentReceive on MessagingService {
     }
     _rememberOfferedManifest(peer, manifest);
     onGroupContentOffer?.call(peer, manifest.contentId);
-    if (_datagramOnlyHolders[manifest] == peer) {
-      _waitingForHolder[manifest.contentId]?.call(peer);
-    }
+    _waitingForHolder[manifest.contentId]?.call(peer);
     devLog(
       () =>
           'xVeil[content]: group holder manifest '

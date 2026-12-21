@@ -35,6 +35,9 @@ bumps may change behaviour a user notices.
 
 ### Fixed
 
+- Resume interrupted cloud downloads from verified pieces when a linked
+  device replies after a restart. Stop waiting on a stalled stream once
+  the sole source advertises the file.
 - Allow a temporary relay to finish starting its local control socket.
 - Complete local device pairing after the node restarts, including when
   the old overlay connection is no longer available.

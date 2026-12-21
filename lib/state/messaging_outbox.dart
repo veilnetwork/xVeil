@@ -1167,7 +1167,7 @@ class _MessagingOutbox {
 
   void onDirectSessionUp(NodeId peer) {
     _wakeWaitingCalls(directPeer: peer);
-    _wakeWaitingContactFrames(peer);
+    _wakeWaitingRequestsAndAcceptances(peer);
   }
 
   // Give the last copy time to be acknowledged and slow down repeated
@@ -1190,7 +1190,7 @@ class _MessagingOutbox {
         (_owner.routeFor?.call(peer) ?? peer) == route;
   }
 
-  void _wakeWaitingContactFrames(NodeId directPeer) {
+  void _wakeWaitingRequestsAndAcceptances(NodeId directPeer) {
     if (_owner._anonymous || _owner._disposed || !_owner._storage.isOpen) {
       return;
     }
@@ -1200,7 +1200,11 @@ class _MessagingOutbox {
       final backoff = entry.value;
       final peerHex = backoff.peer;
       final frameId = entry.key.substring(peerHex.length + 1);
-      final request = frameId.startsWith('request:');
+      // A linked device can request a cloud file on startup just before
+      // the session is admitted. Re-drive that exact signed request through
+      // the ordinary outbox, including its original expiry and peer checks.
+      final request =
+          frameId.startsWith('request:') || frameId.startsWith('gcr:');
       if ((!request && !frameId.startsWith('accept:')) ||
           !_pendingKeys.contains(entry.key)) {
         continue;

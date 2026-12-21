@@ -11,6 +11,8 @@ class StandGate {
   final InternetAddress targetHost;
   final InternetAddress? sourceHost;
   int refused = 0;
+  // Includes protocol overhead and retries in the dialer → listener direction.
+  int forwardedBytes = 0;
   final links = <Socket>{};
   bool _closed = false;
   int get port => server.port;
@@ -69,7 +71,16 @@ class StandGate {
         if (_closed) return;
         Future<void> forward(Socket src, Socket dst) async {
           try {
-            await dst.addStream(src);
+            if (identical(src, source)) {
+              await dst.addStream(
+                src.map((bytes) {
+                  forwardedBytes += bytes.length;
+                  return bytes;
+                }),
+              );
+            } else {
+              await dst.addStream(src);
+            }
           } finally {
             src.destroy();
             dst.destroy();

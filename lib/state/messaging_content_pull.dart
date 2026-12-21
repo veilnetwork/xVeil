@@ -844,9 +844,12 @@ extension _MessagingContentPull on MessagingService {
     if (opened == null) return null;
     ReliableStream stream = opened;
     var reading = true;
-    if (selectionFinished != null) {
+    if (selectionFinished != null || stop != null) {
       unawaited(
-        selectionFinished.future.then((_) async {
+        Future.any<void>([
+          if (selectionFinished != null) selectionFinished.future,
+          if (stop != null) stop.future,
+        ]).then((_) async {
           if (reading) await _MessagingContentStreamLifecycle._abort(opened);
         }),
       );

@@ -341,8 +341,27 @@ small notes took 0.38 s and 0.42 s from index observation to verified
 read. The older fixed wait took about 4.3 s each. After reconnection the
 third revision was readable in 1.34 s. Queues drained at 20.41 s from
 startup and the revoked request was denied at 20.99 s. These measurements
-include polling on one Mac. They do not cover interrupted piece transfers,
-concurrent edits or synchronization between physical devices.
+include polling on one Mac. Concurrent edits and synchronization between
+physical devices require separate checks.
+
+Run `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'interrupted cloud'`
+to interrupt two transfers of a 6 MiB + 17 byte file. The TCP adapter cuts
+the route after at least 2 MiB of progress. Both nodes must lose the direct
+session. Check that the first piece is readable and the whole file is
+still incomplete. The first case keeps the on-demand download open.
+The second enables **Selected** replication, stops the receiving node,
+reopens its original storage and checks the partial bytes before reconnecting.
+The stand redials the known endpoint and signals session recovery. No second
+download request is issued by the test. Verify all pieces, a single cloud
+entry, no private chat entries and fewer bytes on the restored link than
+the full file size, even including protocol overhead.
+
+On 2026-12-21 the restarted receiver retained eight of 25 pieces. The
+sender served bytes starting at offset 2,097,152. Before the fix a late
+holder manifest left the client waiting on a stalled header probe past the
+25 s test deadline. The fixed client completed the automatic download
+about 7 s after the direct session returned, including the retry of the
+pending signed request when that session came up.
 
 The three first-contact cases start two empty profiles with no relay or preaccepted
 contact. One peer imports a single Yggdrasil invitation from the other.

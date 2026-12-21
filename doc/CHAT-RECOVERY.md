@@ -165,6 +165,18 @@ need to recreate the note. To download the text, a linked device with
 a copy must be reachable. Removing a device can leave previously
 downloaded copies on it.
 
+### Resume a file download
+
+On the receiving device, open **Personal cloud → Keep on this device →
+Selected**. In the file menu, enable **Auto-download to this device**.
+After a disconnection, keep the device with the complete copy online.
+When you reopen xVeil on the receiving device, it checks the saved pieces
+and requests the missing ones once the connection returns.
+
+In **Index only** mode, choose **Download to this device** to fetch a file
+on demand. A name in the list does not guarantee that the whole file is
+available offline.
+
 ## If you cannot find a community
 
 In **Communities**, the magnifying glass searches your local list.
