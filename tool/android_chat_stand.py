@@ -255,6 +255,13 @@ def run():
     if (os.environ.get("XV_ANDROID_RELAY_FREEZE") == "1"
             and os.environ.get("XV_ANDROID_RELAY_BACKGROUND") != "1"):
         raise SystemExit("Set XV_ANDROID_RELAY_BACKGROUND=1 for the freeze test")
+    if os.environ.get("XV_ANDROID_RELAY_DOZE") == "1":
+        if (os.environ.get("XV_ANDROID_RELAY_BACKGROUND") != "1"
+                or os.environ.get("XV_ANDROID_RELAY_FREEZE") == "1"):
+            raise SystemExit("Use background mode without freeze for Doze")
+        for key, value in [("force", "false"), ("deep", "ACTIVE"), ("charging", "true")]:
+            if output("adb", "shell", "cmd", "deviceidle", "get", key) != value:
+                raise SystemExit("Requires a powered, active Android test device")
     if os.environ.get("XV_ANDROID_RELAY_REUSE") == "1" and (
         not duration or os.environ.get("XV_ANDROID_RELAY_BACKGROUND") == "1"
     ):

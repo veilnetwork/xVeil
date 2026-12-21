@@ -134,6 +134,59 @@ void main() {
           debugPrint('Android volunteer paused. Starting background traffic.');
         }
 
+        Future<void> idle(Future<void> Function() traffic) async {
+          expect(background && !freeze && !reuse, isTrue);
+          final pid = await shell('pidof $package');
+          expect(pid, matches(RegExp(r'^[1-9][0-9]*$')));
+          expect(await shell('cmd deviceidle get force'), 'false');
+          expect(await shell('cmd deviceidle get deep'), 'ACTIVE');
+          expect(await shell('cmd deviceidle get charging'), 'true');
+          Future<bool> inDoze() async =>
+              await shell('cmd deviceidle get deep') == 'IDLE' &&
+              await shell('cmd deviceidle get force') == 'true' &&
+              (await shell('dumpsys power')).contains('mDeviceIdleMode=true');
+
+          // The device shell also releases forced idle if the host goes away.
+          final watchdog = Process.run('adb', [
+            'shell',
+            "trap 'cmd deviceidle unforce' EXIT; "
+                'cmd deviceidle force-idle deep && sleep 25',
+          ]);
+          try {
+            await until('Android never entered deep idle', inDoze, seconds: 8);
+            debugPrint(
+              'Android DeviceIdleController and PowerManager report deep idle',
+            );
+            await traffic();
+            expect(await inDoze(), isTrue);
+            expect(await shell('pidof $package'), pid);
+          } finally {
+            try {
+              final result = await watchdog.timeout(
+                const Duration(seconds: 35),
+              );
+              expect(result.exitCode, 0);
+            } finally {
+              if (await shell('cmd deviceidle get force') == 'true') {
+                await shell('cmd deviceidle unforce');
+              }
+              await until(
+                'Android stayed idle',
+                () async =>
+                    await shell('cmd deviceidle get force') == 'false' &&
+                    await shell('cmd deviceidle get deep') == 'ACTIVE' &&
+                    (await shell(
+                      'dumpsys power',
+                    )).contains('mDeviceIdleMode=false'),
+                seconds: 10,
+              );
+            }
+          }
+          expect(await shell('pidof $package'), pid);
+          expect(await shell('cmd deviceidle get charging'), 'true');
+          debugPrint('Android is active again with the same relay process');
+        }
+
         await exercisePhoneRelay(
           stand,
           phone,
@@ -170,6 +223,7 @@ void main() {
             }
           },
           background ? pause : null,
+          env['XV_ANDROID_RELAY_DOZE'] == '1' ? idle : null,
           freeze,
           reuse
               ? (port) async {
@@ -613,6 +667,7 @@ Future<void> exercisePhoneRelay(
   Future<Map> Function(String) status,
   Future<void> Function() finish,
   Future<void> Function()? pause,
+  Future<void> Function(Future<void> Function())? doze,
   bool freeze,
   Future<void> Function(int)? restart,
 ) async {
@@ -729,6 +784,31 @@ Future<void> exercisePhoneRelay(
       nextReport += 60;
     }
   }
+  final idleIds = <String, String>{};
+  if (doze != null) {
+    await doze(() async {
+      for (final (chat, peer, body) in [
+        (left, bob, 'A during Android Doze'),
+        (right, alice, 'B during Android Doze'),
+      ]) {
+        sent.add(body);
+        await chat.service.sendText(peer, body);
+        final row = (await chat.store.loadMessages(
+          peer.hex,
+        )).singleWhere((m) => m.body == body);
+        idleIds[body] = row.id;
+      }
+      await Future<void>.delayed(const Duration(seconds: 15));
+      for (final (chat, peer, body) in [
+        (left, bob, 'A during Android Doze'),
+        (right, alice, 'B during Android Doze'),
+      ]) {
+        final row = await chat.store.loadMessageById(peer.hex, idleIds[body]!);
+        debugPrint('$body after 15s: ${row!.status.name}');
+      }
+    });
+    await until('Relay did not recover after Doze', connected);
+  }
   await until('Missing receipts through Android', () async {
     for (final (store, peer) in [(left.store, bob), (right.store, alice)]) {
       final rows = await store.loadMessages(peer.hex);
@@ -798,6 +878,9 @@ Future<void> exercisePhoneRelay(
   }
   expect(ids.values.toSet().length, sent.length);
   expect(ids[offline], pending.id);
+  for (final entry in idleIds.entries) {
+    expect(ids[entry.key], entry.value);
+  }
   debugPrint(
     'Phone relay confirmed ${sent.length} messages, ${stopped['checks']} power checks, port released',
   );

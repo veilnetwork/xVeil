@@ -1539,6 +1539,38 @@ The host saw the first invitation after 1,692 seconds including one-time
 key preparation. The run took 29 min 45 s excluding build and install.
 It did not use the subsequent reusable identity feature.
 
+##### Deep Doze on a powered Android relay
+
+```sh
+XV_ANDROID_RELAY_DOZE=1 XV_ANDROID_RELAY_BACKGROUND=1 XV_ANDROID_RELAY_SECONDS=30 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+Use a dedicated phone on a trusted Wi-Fi LAN. This temporarily forces
+deep idle for the **whole device**. Other apps can lose network access.
+Keep external power and ADB connected. Start with the device active
+and no forced idle. Run this separately from freeze and reuse tests.
+
+After 30 seconds of background traffic the device shell requests deep
+idle for 25 seconds. An exit trap releases it, with a second cleanup
+check on the host. The test checks both DeviceIdleController and
+PowerManager before sending one text in each direction and again after
+15 seconds. It records the two statuses, waits for active mode with
+the same relay PID, then requires receipts and both original IDs in
+the reopened histories. The final shutdown uses the QA power callback.
+This exercises forced idle with the phone plugged in. It does not
+simulate a physical unplug or prove that the CPU slept.
+
+On 2026-12-21 the BV6600Pro hosted the only relay for two Mac clients
+over Wi-Fi with Veil `27166364` and hidden-volume `580232b`. Both texts
+sent in deep idle still showed `sent` after 15 seconds. After idle ended,
+both clients reconnected without a new invitation. All 61 texts had
+receipts and both histories contained the same 61 IDs exactly once.
+The relay made 171 successful power checks, including 12 while paused.
+The longest observed background gap was 5,002 ms. The simulated power
+loss stopped the relay and released its port. The test lasted 14 min
+35 s including 771 s until the invitation. After cleanup Android reported
+`ACTIVE` with forced idle off and the QA package was absent.
+
 #### Android and Mac via Nostr only
 
 Use the Android prerequisites above plus Docker and OpenSSL. Run from
@@ -2122,6 +2154,38 @@ XV_ANDROID_RELAY_FREEZE=1 XV_ANDROID_RELAY_BACKGROUND=1 XV_ANDROID_RELAY_SECONDS
 Приглашение получено через 1 692 секунды с учётом подготовки одноразовой
 личности. Прогон занял 29 мин 45 с без сборки и установки. Многоразовая
 личность добавлена позже и в этом прогоне не использовалась.
+
+##### Глубокий Doze на реле Android с внешним питанием
+
+```sh
+XV_ANDROID_RELAY_DOZE=1 XV_ANDROID_RELAY_BACKGROUND=1 XV_ANDROID_RELAY_SECONDS=30 python3 tool/android_chat_stand.py "$(ipconfig getifaddr en0)" ../veil-p0-mainline -r expanded
+```
+
+Используйте выделенный телефон в доверенной сети Wi-Fi. Тест временно
+включает глубокий Doze **для всего устройства**. Другие приложения могут
+потерять связь. Оставьте питание и ADB подключёнными. В начале телефон
+должен быть активен, принудительный Doze выключен. Проверки остановки
+процесса и повторного использования ключа запускайте отдельно.
+
+После 30 секунд фоновой нагрузки оболочка телефона включает глубокий
+Doze на 25 секунд. При выходе она отменяет принудительный режим.
+Mac дополнительно проверяет отмену. Стенд сверяет DeviceIdleController
+и PowerManager перед отправкой сообщения в каждую сторону и через
+15 секунд. Он записывает оба статуса и ждёт активного режима с тем же
+PID реле. Затем проверяет подтверждения и исходные ID в обеих заново
+открытых историях. В конце тестовая функция сообщает об отключении
+питания. Физическое отключение кабеля и сон процессора здесь не проверяются.
+
+21.12.2026 на BV6600Pro работало единственное реле для двух клиентов
+на Mac по Wi-Fi. Veil `27166364`, hidden-volume `580232b`. Через 15 секунд
+оба текста, отправленных в глубоком Doze, оставались в статусе `sent`.
+После выхода из Doze оба клиента подключились без нового приглашения.
+Подтверждены все 61 сообщение. В обеих историях совпал 61 ID без повторов.
+Из 171 успешной проверки питания 12 прошли в фоне. Наибольший наблюдаемый
+интервал в фоне составил 5 002 мс. Имитация потери питания остановила реле,
+порт освободился. Прогон занял 14 мин 35 с, включая 771 с до получения
+приглашения. После очистки Android показал `ACTIVE`, принудительный режим
+отключён, тестовый пакет удалён.
 
 #### Android и Mac только через Nostr
 
