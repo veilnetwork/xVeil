@@ -309,8 +309,12 @@ class DevicePairingLanClient {
     DevicePairingCode code,
     String request, {
     PairingChannel? channel,
+    PairingChannel Function()? fallback,
   }) async {
-    if (!code.supportsOverlay || channel == null) return _local(code, request);
+    assert(channel == null || fallback == null);
+    if (!code.supportsOverlay || (channel == null && fallback == null)) {
+      return _local(code, request);
+    }
     if (code.hosts.isNotEmpty) {
       try {
         return await _local(code, request).timeout(const Duration(seconds: 3));
@@ -319,7 +323,9 @@ class DevicePairingLanClient {
         // authenticated response counts. The source handles retries idempotently.
       }
     }
-    return channel.exchange(code, request);
+    // A restart may retire the original provider scope. Resolve the live
+    // overlay only when the authenticated LAN exchange actually needs it.
+    return (channel ?? fallback!()).exchange(code, request);
   }
 
   static Future<String> _local(DevicePairingCode code, String request) async {

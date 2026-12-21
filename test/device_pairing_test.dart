@@ -49,6 +49,32 @@ void main() {
     }
   });
 
+  test('post-restart LAN readiness needs no retired overlay session', () async {
+    final seed = DevicePairingCode.fresh(
+      _invite(1),
+      _invite(2),
+      hosts: ['127.0.0.1'],
+      port: 1,
+      supportsOverlay: true,
+    );
+    final server = await DevicePairingLanServer.start(
+      seed.ticket,
+      (request) async => request == 'ready' ? 'ack' : 'rejected',
+      bindAddress: InternetAddress.loopbackIPv4,
+    );
+    addTearDown(server.close);
+    final code = seed.atEndpoint(hosts: seed.hosts, port: server.port);
+    expect(code.supportsOverlay, isTrue);
+    expect(
+      await DevicePairingLanClient.exchange(
+        code,
+        'ready',
+        fallback: () => throw StateError('retired overlay'),
+      ),
+      'ack',
+    );
+  });
+
   test('a v2 response fits only the request that elicited it', () async {
     final seed = DevicePairingCode.fresh(
       _invite(1),

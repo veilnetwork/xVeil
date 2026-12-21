@@ -2298,9 +2298,8 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
   // The target sheet closes before the node restarts. Resolve the new
   // session on each ready attempt instead of retaining the retired transport.
   late final _scope = ProviderScope.containerOf(context, listen: false);
-  PairingChannel? _channel(DevicePairingCode code) => code.supportsOverlay
-      ? _scope.read(messagingServiceProvider).devicePairingOverlay.pairing
-      : null;
+  PairingChannel _channel() =>
+      _scope.read(messagingServiceProvider).devicePairingOverlay.pairing;
   bool _requestSending = false;
   String? _pairSafetyCode;
 
@@ -2414,7 +2413,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
     try {
       final reply = await DevicePairingLanClient.requestLink(
         code,
-        channel: _channel(code),
+        channel: code.supportsOverlay ? _channel() : null,
         identity: NodeId.fromHex(requester),
         invite: DeviceLinkInvite(device: device, supportsOnlineFreshness: true),
       );
@@ -2465,7 +2464,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
         final reply = await DevicePairingLanClient.exchange(
           code,
           ready,
-          channel: _channel(code),
+          fallback: _channel,
         );
         if ((jsonDecode(reply) as Map<String, dynamic>)['k'] == 'ack') return;
       } catch (_) {
@@ -2486,7 +2485,7 @@ class _TargetLinkSheetState extends ConsumerState<_TargetLinkSheet> {
       await DevicePairingLanClient.exchange(
         code,
         jsonEncode({'k': 'failed', 'id': requesterId, 'device': myDevice.hex}),
-        channel: _channel(code),
+        fallback: _channel,
       );
     } catch (_) {
       // The source also has a bounded timeout for a lost LAN response.

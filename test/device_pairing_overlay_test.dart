@@ -347,7 +347,7 @@ void main() {
         await DevicePairingLanClient.exchange(
           code,
           raw,
-          channel: target.pairing,
+          fallback: () => target.pairing,
         ),
         'answer1',
       );
