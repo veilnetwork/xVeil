@@ -6,16 +6,41 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 if __package__:
-    from .yggdrasil_stand import QueueDiagnostics, trace_participant
+    from .yggdrasil_stand import QueueDiagnostics, sustained_calls, trace_participant, webrtc_room
 else:
-    from yggdrasil_stand import QueueDiagnostics, trace_participant
+    from yggdrasil_stand import QueueDiagnostics, sustained_calls, trace_participant, webrtc_room
 
 
 def observation(via, kind=6, dst="aaaaaaaa"):
     return (f"Shell: [INFO veil::frame_metadata] via={via} dst={dst} "
             f"family=4 type={kind} frame=1234567890abcdef")
+
+
+class SustainedTest(unittest.TestCase):
+    @patch.dict(os.environ, {"XV_WEBRTC_ROOM": "1"})
+    def test_native_room_keeps_outage_and_enables_sustained_timeout(self):
+        args = ["--triangle-video", "--sustain", "--room-outage"]
+        sustained_calls(args, True)
+        self.assertEqual(args, ["--triangle-video", "--room-outage"])
+        self.assertEqual(os.environ["XV_SUSTAIN_CALLS"], "1")
+
+    @patch.dict(os.environ, {"XV_WEBRTC_ROOM": "1", "XV_SUSTAIN_CALLS": "1"})
+    def test_inherited_flags_do_not_enable_media(self):
+        args = ["--triangle-video", "--sustain"]
+        webrtc_room(args, {"--triangle-video"})
+        with self.assertRaises(SystemExit):
+            sustained_calls(args, True)
+        self.assertNotIn("XV_WEBRTC_ROOM", os.environ)
+        self.assertNotIn("XV_SUSTAIN_CALLS", os.environ)
+
+    @patch.dict(os.environ, {})
+    def test_native_and_fixture_codecs_are_exclusive(self):
+        with self.assertRaises(SystemExit):
+            webrtc_room(["--three", "--auto", "--webrtc", "--codecs", "--sustain"],
+                        {"--three", "--auto"})
 
 
 class QueueTest(unittest.TestCase):
@@ -34,6 +59,13 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(result["4/6"], {"attempts": 2, "matched": 1})
         self.assertEqual(result["4/7"], {"attempts": 1, "matched": 0})
         self.assertEqual(result["records"], 6)
+
+    def test_waiting_sealed_send_requires_distinct_writer_admission(self):
+        stats = QueueDiagnostics(sustained=True)
+        for via in ("source_wait", "writer_admitted", "source_wait"):
+            stats.consume(observation(via, 7))
+        self.assertEqual(stats.summary()["4/7"], {"attempts": 2, "matched": 1})
+        self.assertEqual(stats.summary()["source_wait_attempts"], 2)
 
     def test_sparse_cumulative_warning_and_record_limit(self):
         stats = QueueDiagnostics()

@@ -51,8 +51,8 @@ def counters(container):
 def sustained_calls(args, supported):
     os.environ.pop("XV_SUSTAIN_CALLS", None)
     if "--sustain" in args:
-        if not supported or "--codecs" not in args:
-            raise SystemExit("--sustain requires --codecs with --call, --triangle-video or --ng --auto [--three]")
+        if not supported or ("--codecs" not in args and "XV_WEBRTC_ROOM" not in os.environ):
+            raise SystemExit("--sustain requires --codecs for calls or --webrtc for video rooms")
         args.remove("--sustain")
         os.environ["XV_SUSTAIN_CALLS"] = "1"
 
@@ -83,6 +83,7 @@ class QueueDiagnostics:
         self.kinds = ("7",) if sustained else ("6", "7")
         self.attempts = Counter()
         self.admissions = Counter()
+        self.source_waits = 0
         self.drops_floor = 0
         self.records = 0
         self.invalid = 0
@@ -104,8 +105,10 @@ class QueueDiagnostics:
                     or not re.fullmatch(r"[a-f0-9]{8}", key[1])
                     or not re.fullmatch(r"[a-f0-9]{16}", key[2])):
                 raise ValueError()
-            if via == "tx_registry":
+            if via in ("tx_registry", "source_wait"):
                 self.attempts[key] += 1
+                if via == "source_wait":
+                    self.source_waits += 1
             elif via == "writer_admitted":
                 self.admissions[key] += 1
         except (KeyError, ValueError):
@@ -116,6 +119,7 @@ class QueueDiagnostics:
         # Repeated identical submissions need distinct writer observations.
         matched = self.attempts & self.admissions
         result = dict(drops_at_least=self.drops_floor, records=self.records,
+                      source_wait_attempts=self.source_waits,
                       invalid=self.invalid, limit_reached=self.records >= self.RECORD_LIMIT)
         for kind in self.kinds:
             result["4/" + kind] = {
@@ -175,7 +179,7 @@ def webrtc_room(args, required):
     if "--webrtc" not in args:
         return
     args.remove("--webrtc")
-    if not required.issubset(args) or {"--codecs", "--sustain"}.intersection(args):
+    if not required.issubset(args) or "--codecs" in args:
         raise SystemExit("--webrtc requires a standalone three-profile video room")
     lib = Path(os.environ.get("VEIL_MEDIA_DYLIB", ""))
     if sys.platform != "darwin" or not lib.is_absolute() or not lib.is_file():
@@ -300,6 +304,9 @@ def run():
                         time.sleep(0.5)
             nodes.append((c, third))
         before = [counters(node) for node, _ in nodes]
+        # Sustained Flutter tests have a six-minute deadline. A three-minute
+        # bridge lifetime would cut every link during the last media window.
+        bridge_timeout = 360 if os.environ.get("XV_SUSTAIN_CALLS") == "1" else 180
         bridge_failed = threading.Event()
         connections = []
 
@@ -355,7 +362,7 @@ def run():
                                 ) as sender:
                                     connected.set()
                                     try:
-                                        sender.wait(timeout=180)
+                                        sender.wait(timeout=bridge_timeout)
                                     finally:
                                         if sender.poll() is None:
                                             sender.terminate()

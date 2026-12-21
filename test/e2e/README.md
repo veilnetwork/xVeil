@@ -759,6 +759,18 @@ After reconnection all six directions must recover in the original call
 and media epoch. A and B check again after C leaves. These short runs
 can still log `LIMIT tx_queue` and do not establish sustained quality.
 
+Add `--sustain` to either WebRTC command for three one-minute windows
+before the optional outage. All six directions remain active throughout.
+The profiles take turns posting one group message per window. Each profile
+checks delivery during the call and the exact message list after leaving.
+A ten-second gap in video notifications or in observed audio packet and
+playout progress fails the test. This threshold catches stalled streams.
+`maxGapMs` measures application video notifications within each window.
+`maxProgressGapMs` includes the native stats polling interval. For audio
+interruptions use WebRTC's `interruptions` and `interruptedMs`. Opus can
+suppress transmission during silence. These counters do not measure
+perceived quality or time spent offline during the later outage.
+
 To disconnect participant C during the same video call, run either command.
 
 ```sh
@@ -872,6 +884,36 @@ can leave unmatched attempts. Verify delivery separately using the room
 and chat assertions. `drops_at_least` is the highest cumulative
 `LIMIT tx_queue` warning across all traffic in that process. Warnings are
 sparse and do not identify the dropped frame.
+
+Veil builds with `source_wait` metadata count a submission before waiting
+for local source credit. The summary includes these in `attempts` and
+reports the subset as `source_wait_attempts`. A submission can acquire
+credit immediately. The count does not measure time spent waiting.
+
+A diagnostic build of Veil 27166364 recorded the local lane, family,
+type and length at the full-queue return. In two short WebRTC calls
+all 8 system and 13 embedded refusals were sealed application frames
+on local lane 4. The queue length sampled after refusal was zero.
+The source has four credits. Each 1,536 bytes or fraction costs one,
+up to four per frame. Credits can remain held after dequeue. A 3,650-byte
+update and a 2,719-byte receipt therefore cannot both hold credit at once.
+The warning prints the session capacity (4,096), not this credit limit.
+These observations do not classify losses in other runs.
+
+On 2026-12-21, with `--webrtc --sustain --room-outage` and queue
+diagnostics, the pinned Veil 27166364 reported at least 192 drops on
+embedded nodes and 160 on system nodes. A local macOS Debug build of
+Veil de3b4f40 allows bounded sends on a proven session to wait for credit
+for up to 250 ms within the original deadline. The corresponding lower
+bounds were 16 and 5, with 313/509 and 294/469 sealed attempts matched.
+These single runs used different builds. The counters include all
+traffic and cannot establish a loss rate. In both local runs WebRTC
+reported zero audio interruptions during the three windows, with some
+concealed samples. Maximum video gaps were 957 and 1,057 ms. The subsequent
+outage checks took 17.078 and 2.964 s including isolation. All three group
+posts were present exactly once per profile. A separate system codec run
+delivered 36,000 counted frames without duplicates and logged at least
+two queue drops. The local Veil change is pending a dependency release.
 
 On 2026-12-21 the receiver began waiting for a local channel and one
 heartbeat (5 s) before requesting audio or video repair. Both sustained
@@ -1950,6 +1992,18 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --webrtc --room-outage -r ex
 снова проверяет звук и видео. В коротких прогонах встречается
 `LIMIT tx_queue`. Качество длительного разговора требует отдельной проверки.
 
+Добавьте `--sustain` к любой из команд WebRTC для трёх минутных интервалов
+до возможного отключения. Все шесть направлений остаются активными.
+Участники по очереди публикуют по сообщению в группе. Каждый профиль
+проверяет доставку во время разговора и точный список сообщений после
+выхода. Если кадры видео или прирост счётчиков приёма и воспроизведения
+аудио отсутствуют десять секунд, проверка завершается ошибкой.
+`maxGapMs` измеряет интервалы между кадрами в приложении в пределах минуты.
+В `maxProgressGapMs` входит период опроса статистики. Прерывания звука
+показывают счётчики WebRTC `interruptions` и `interruptedMs`. Во время
+тишины Opus может сокращать передачу. Эти показатели не измеряют качество
+на слух и длительность последующего обрыва сети.
+
 Для отключения участника C в том же видеозвонке выполните одну из команд.
 
 ```sh
@@ -2068,6 +2122,36 @@ A и B пишет B, после восстановления пишет C. Ка�
 `drops_at_least` показывает наибольшее значение общего счётчика из
 предупреждений `LIMIT tx_queue` процесса. Предупреждения выходят
 периодически и не указывают, какой именно кадр отброшен.
+
+В сборках Veil с меткой `source_wait` попытка учитывается перед ожиданием
+места в очереди. Она входит в `attempts` и отдельно в `source_wait_attempts`.
+Свободное место может найтись сразу. Счётчик не измеряет время ожидания.
+
+Диагностическая сборка Veil 27166364 при отказе фиксировала локальную
+очередь, семейство, тип и размер кадра. В двух коротких звонках WebRTC
+все 8 отказов на системном и 13 на встроенном узле пришлись на зашифрованные
+кадры приложения в очереди 4. После отказа длина очереди была нулевой.
+На отправку доступны четыре единицы. Каждые начатые 1 536 байт занимают
+одну единицу, максимум четыре на кадр. Место может оставаться занятым
+после извлечения кадра из очереди. Сообщение в 3 650 байт и подтверждение
+в 2 719 байт одновременно не помещаются. В предупреждении указана общая
+ёмкость сессии 4 096. Причины потерь в других прогонах могут отличаться.
+
+21.12.2026 в режиме `--webrtc --sustain --room-outage` с диагностикой
+очередей Veil 27166364 показал минимум 192 отказа на встроенных узлах
+и 160 на системных. В локальной сборке Debug Veil de3b4f40 на macOS
+отправка по подтверждённой сессии может ждать до 250 мс в пределах
+исходного срока. Нижние границы составили 16 и 5. Для 313 из 509 и
+294 из 469 попыток отправки зашифрованных кадров найдена передача на
+запись. Это отдельные прогоны разных сборок. Счётчик охватывает весь
+трафик и не позволяет вычислить долю потерь. В трёх минутных интервалах
+обоих прогонов локальной сборки WebRTC не зарегистрировал прерываний
+звука, часть сэмплов была восстановлена. Максимальные интервалы между
+кадрами видео составили 957 и 1 057 мс. Последующая проверка обрыва
+с учётом отключения заняла 17,078 и 2,964 с. Все три сообщения доставлены
+по одному разу в каждый профиль. Отдельный системный прогон с кодеками
+доставил 36 000 контрольных кадров без дублей при минимуме в два отказа
+очереди. Изменение Veil ожидает выпуска зависимости.
 
 21.12.2026 перед запросом восстановления аудио или видео получатель
 стал ждать открытия локального канала и ещё 5 секунд. На одном Mac

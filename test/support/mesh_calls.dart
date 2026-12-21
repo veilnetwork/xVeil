@@ -526,6 +526,78 @@ Future<void> _sustainRoom({
 
 /// Each participant has its own controller, policy, channels and IDs.
 /// The barrier exchanges only progress between the three stand participants.
+// Video gaps use the controller's actual delivery notifications. Audio
+// interruptions come from WebRTC, whose counters are sampled once a second.
+Future<void> _observeWebRtcPeer(
+  VeilGroupCallMediaController media,
+  NodeId peer,
+  String label,
+  Duration duration,
+  bool Function() stillConnected,
+) async {
+  final frames = media.videoFrameFor(peer);
+  final watch = Stopwatch()..start();
+  var lastFrame = 0;
+  var maxGap = 0;
+  var count = 0;
+  void sampleGap() {
+    final gap = watch.elapsedMilliseconds - lastFrame;
+    if (gap > maxGap) maxGap = gap;
+  }
+
+  void delivered() {
+    if (frames.value == null) return;
+    sampleGap();
+    lastFrame = watch.elapsedMilliseconds;
+    count++;
+  }
+
+  Map? receiver() =>
+      (media.debugNativeStats['audio_receivers'] as Map?)?[peer.hex] as Map?;
+  final start = receiver()!;
+  var last = start;
+  var maxAge = 0;
+  var lastProgress = 0;
+  var maxStall = 0;
+  frames.addListener(delivered);
+  try {
+    while (watch.elapsed < duration) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      if (!stillConnected()) fail('WebRTC $label lost active direct room');
+      final now = watch.elapsedMilliseconds;
+      final stall = now - lastProgress;
+      if (stall > maxStall) maxStall = stall;
+      final current = receiver();
+      if (current == null) continue;
+      final age = current['audio_rx_native_age_ms'] as int;
+      if (age > maxAge) maxAge = age;
+      if (current['audio_output_emitted_samples'] >
+              last['audio_output_emitted_samples'] &&
+          current['audio_rx_pkts'] > last['audio_rx_pkts']) {
+        lastProgress = now;
+        last = current;
+      }
+    }
+    sampleGap();
+    int delta(String key) => (last[key] as int) - (start[key] as int);
+    stdout.writeln(
+      'WebRTC window $label video=$count maxGapMs=$maxGap '
+      'audio=${delta("audio_rx_pkts")} maxSampleAgeMs=$maxAge maxProgressGapMs=$maxStall '
+      'interruptions=${delta("audio_interruption_count")} '
+      'interruptedMs=${delta("audio_interruption_duration_ms")} '
+      'concealed=${delta("audio_concealed_samples")} emitted=${delta("audio_output_emitted_samples")}',
+    );
+    expect(count, isPositive);
+    expect(delta('audio_rx_pkts'), isPositive);
+    // Catch a stalled stream even if a final keyframe arrives before
+    // the end of the window. This is a liveness bound, not a QoE target.
+    expect(maxGap, lessThan(10000), reason: 'Video stalled $label');
+    expect(maxStall, lessThan(10000), reason: 'Audio stalled $label');
+  } finally {
+    frames.removeListener(delivered);
+  }
+}
+
 Future<void> exerciseMeshParticipant({
   Future<void> Function(bool offline)? setThirdPathOffline,
   required IsolatedChatStand stand,
@@ -612,6 +684,18 @@ Future<void> exerciseMeshParticipant({
       return true;
     });
     await barrier(offline ? 'isolated' : 'readmitted');
+  }
+
+  Future<void> verifyRoomPosts() async {
+    if (!sustainCalls) return;
+    final rows = await group.messagesOf(gid);
+    expect(
+      rows.map((row) => (row.author, row.body)),
+      unorderedEquals([
+        for (final entry in _roomWriters.entries)
+          (ids[entry.value], 'During room ${entry.key}'),
+      ]),
+    );
   }
 
   if (native != null) {
@@ -701,7 +785,39 @@ Future<void> exerciseMeshParticipant({
 
     await check('triangle', peers);
     await barrier('triangle-live');
-    await Future<void>.delayed(const Duration(seconds: 5));
+    if (sustainCalls) {
+      const window = Duration(minutes: 1);
+      for (final entry in _roomWriters.entries) {
+        final stage = entry.key;
+        await barrier('live-$stage');
+        await Future.wait([
+          _roomPost(
+            group,
+            gid,
+            ids,
+            index,
+            stage,
+            Stopwatch()..start(),
+            window.inSeconds,
+          ),
+          for (final peer in peers)
+            _observeWebRtcPeer(
+              media,
+              peer,
+              '$stage ${ids.indexOf(peer)}->$index',
+              window,
+              () =>
+                  calls.current?.callId == roomId &&
+                  calls.current?.status == GroupCallStatus.active &&
+                  media.debugMediaEpoch == epoch &&
+                  media.directPeers.value.contains(peer),
+            ),
+        ]);
+        await check('live-$stage', peers);
+      }
+    } else {
+      await Future<void>.delayed(const Duration(seconds: 5));
+    }
     await check('steady', peers);
     await barrier('steady-live');
     if (setThirdPathOffline != null) {
@@ -738,6 +854,7 @@ Future<void> exerciseMeshParticipant({
       await calls.leave();
     }
     await barrier('finished');
+    await verifyRoomPosts();
     return;
   }
   final engine = engines.single;
@@ -894,15 +1011,6 @@ Future<void> exerciseMeshParticipant({
     await calls.leave();
   }
   await barrier('finished');
-  if (sustainCalls) {
-    final rows = await group.messagesOf(gid);
-    expect(
-      rows.map((row) => (row.author, row.body)),
-      unorderedEquals([
-        for (final entry in _roomWriters.entries)
-          (ids[entry.value], 'During room ${entry.key}'),
-      ]),
-    );
-  }
+  await verifyRoomPosts();
   await calls.dispose();
 }
