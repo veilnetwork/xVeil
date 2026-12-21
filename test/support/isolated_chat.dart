@@ -45,6 +45,15 @@ class IsolatedChatStand {
         lib: lib,
       ),
       epochService: GroupEpochService(client.mailboxCrypto()),
+      sendContentRequest: messaging.sendGroupContentRequest,
+      sendContentReceipt: messaging.sendGroupContentReceipt,
+      grantContentServe: messaging.grantGroupContentServe,
+      startContentPull: (peer, id) async =>
+          await messaging.downloadContent(peer, id) !=
+          ContentDownloadResult.noOffer,
+      startContentPullFromAny: (peers, id) async =>
+          await messaging.downloadGroupContentFromAny(peers, id) !=
+          ContentDownloadResult.noOffer,
       sendGroupCallFrame: messaging.sendGroupCallSignal,
       sendSpaceInvite: messaging.sendSpaceInvite,
       sendSpaceInviteDecision: messaging.sendSpaceInviteDecision,
@@ -73,6 +82,12 @@ class IsolatedChatStand {
     };
     messaging.onSpaceJoinRequest = service.receiveSpaceJoinRequest;
     messaging.onSpaceJoinDecision = service.receiveSpaceJoinDecision;
+    messaging.onGroupContentRequest = (peer, json) =>
+        service.handleContentRequest(json);
+    messaging.onGroupContentReceipt = service.handleContentReceipt;
+    messaging.onGroupContentOffer = service.noteContentOffer;
+    messaging.onGroupContentVerifiedSources =
+        service.handleVerifiedContentSources;
     messaging.onGroupCallSignal = service.ingestGroupCallFrame;
     messaging.onGroupEntry = (sender, json) =>
         service.receiveGroupFrame(sender, json, fromStranger: false);
@@ -86,6 +101,10 @@ class IsolatedChatStand {
     MessagingService messaging,
     GroupService service,
   ) async {
+    messaging.onGroupContentRequest = null;
+    messaging.onGroupContentReceipt = null;
+    messaging.onGroupContentOffer = null;
+    messaging.onGroupContentVerifiedSources = null;
     messaging.onGroupCallSignal = null;
     messaging.onGroupEntry = null;
     messaging.onSpaceInvite = null;
@@ -332,6 +351,7 @@ class IsolatedChatStand {
     String path,
     NodeId? peer, {
     bool reopen = false,
+    Future<bool> Function(NodeId)? p2pStreamAllowed,
   }) async {
     final store = HiddenVolumeStorage.async(workerSpaceOpener(path));
     expect(
@@ -356,7 +376,12 @@ class IsolatedChatStand {
         Contact(nodeId: peer, status: ContactStatus.accepted),
       );
     }
-    service = MessagingService(client, store, anonymous: false)..start();
+    service = MessagingService(
+      client,
+      store,
+      anonymous: false,
+      p2pStreamAllowed: p2pStreamAllowed,
+    )..start();
     return (service: service, store: store, close: close);
   }
 }

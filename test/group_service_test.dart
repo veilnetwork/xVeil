@@ -6370,6 +6370,70 @@ void main() {
     },
   );
 
+  test('only a matching holder offer wakes pending single-source pulls', () async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    addTearDown(storage.close);
+    var requests = 0;
+    var pulls = 0;
+    final both = Completer<void>();
+    final third = Completer<void>();
+    final service = GroupService(
+      storage,
+      _FakeSigner(bob),
+      sendContentRequest: (holder, json) async {
+        expect(holder, owner);
+        requests++;
+        if (requests == 2) both.complete();
+        if (requests == 3) third.complete();
+      },
+      startContentPullFromAny: (holders, cid) async {
+        expect(holders, [owner]);
+        expect(cid, 'c0ffee');
+        pulls++;
+        return true;
+      },
+      contentGrantDelay: const Duration(minutes: 1),
+    );
+    addTearDown(service.dispose);
+    final gid = await service.createGroup('G');
+    await service.addControlOp(
+      gid,
+      ControlOp.addMember,
+      target: owner,
+      role: GroupRole.member,
+    );
+    await service.postMessage(
+      gid,
+      '',
+      attachment: const GroupAttachment(
+        kind: 'file',
+        dataB64: 'QQ==',
+        w: 10,
+        h: 1,
+        cid: 'c0ffee',
+      ),
+    );
+    Future<bool> fetch() => service.fetchGroupContent(gid, 'c0ffee', owner);
+    service.noteContentOffer(owner, 'c0ffee');
+    final pending = Future.wait([fetch(), fetch()]);
+    await both.future;
+    service.noteContentOffer(carol, 'c0ffee');
+    service.noteContentOffer(owner, 'wrong');
+    await Future<void>.delayed(Duration.zero);
+    expect(pulls, 0);
+    service.noteContentOffer(owner, 'c0ffee');
+    service.noteContentOffer(owner, 'c0ffee');
+    expect(await pending.timeout(const Duration(seconds: 2)), [true, true]);
+    expect(pulls, 2);
+    final closing = fetch();
+    await third.future;
+    await Future<void>.delayed(Duration.zero);
+    service.beginShutdown();
+    expect(await closing.timeout(const Duration(seconds: 2)), isFalse);
+    expect(pulls, 2);
+  });
+
   test(
     'fetchGroupContent authorizes every current member and pulls from any',
     () async {

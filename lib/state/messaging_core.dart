@@ -680,6 +680,10 @@ class MessagingService {
   Future<void> Function(NodeId peer, String requestJson)?
   onSpacePublicMediaGrantRequest;
 
+  /// A scoped holder hint can shorten a pending fetch delay. It never
+  /// authorizes a pull or substitutes for verification of the bytes.
+  void Function(NodeId peer, String contentId)? onGroupContentOffer;
+
   /// Fired only after a membership-scoped blob is fully hash-verified and
   /// durably stored. [sources] contains the actual stream sources that supplied
   /// verified bytes, not every member that was merely eligible.

@@ -1,8 +1,8 @@
 # Keep chatting during a Veil outage
 
 In development for the native xVeil app. These settings are unavailable in
-0.14.12 and the browser preview. This guide covers messaging, files
-and one-to-one calls. Device sync requires separate testing.
+0.14.12 and the browser preview. This guide covers messaging, files,
+calls and note sync between linked devices.
 
 ## If a message is already queued
 
@@ -150,6 +150,20 @@ If you can hear only one other person in a three-way call, check that
 you and the missing participant both allow direct connections to each
 other. The third participant does not forward audio between you. Once
 the connection is back, stay in the call and wait for the next check.
+
+## Check note sync
+
+Open xVeil on two devices already linked to the same identity. Check
+that they have a direct Yggdrasil connection. On the first device,
+select **Personal cloud → New note**, enter some text and choose **Save**.
+Open the note on the second device and compare the text. The title can
+appear before the contents arrive.
+
+If the second device is offline, save your edit on the first. Once the
+devices can reach each other again, keep xVeil open on both. You do not
+need to recreate the note. To download the text, a linked device with
+a copy must be reachable. Removing a device can leave previously
+downloaded copies on it.
 
 ## If you cannot find a community
 

@@ -371,6 +371,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
   messaging.onSpacePublicFeedChunk = service.handlePublicFeedObjectChunk;
   messaging.onSpacePublicMediaGrantRequest = (a, b) =>
       tasks.runRequired(() => service.handlePublicMediaGrantRequest(a, b));
+  messaging.onGroupContentOffer = service.noteContentOffer;
   messaging.onGroupContentVerifiedSources = (a, b) =>
       tasks.runRequired(() => service.handleVerifiedContentSources(a, b));
   messaging.onGroupCallSignal = (a, b) =>
@@ -1042,6 +1043,7 @@ void _detachGroupBindings(MessagingService messaging, GroupService service) {
   messaging.onSpacePublicFeedRequest = null;
   messaging.onSpacePublicFeedChunk = null;
   messaging.onSpacePublicMediaGrantRequest = null;
+  messaging.onGroupContentOffer = null;
   messaging.onGroupContentVerifiedSources = null;
   messaging.onGroupCallSignal = null;
   messaging.onGroupEntryFromStranger = null;

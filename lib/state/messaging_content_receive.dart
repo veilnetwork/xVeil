@@ -223,6 +223,7 @@ extension _MessagingContentReceive on MessagingService {
       if (!_groupPullSourceAllowed(peer, cid)) return;
       final fresh = _contentAvailability.isNewOfferSource(peer, cid, null);
       _contentAvailability.rememberRef(peer, ref);
+      onGroupContentOffer?.call(peer, cid);
       _warmStreamPeer(peer, contentId: cid);
       devLog(
         () =>
@@ -249,6 +250,7 @@ extension _MessagingContentReceive on MessagingService {
       _warmStreamPeer(peer, contentId: manifest.contentId);
     }
     _rememberOfferedManifest(peer, manifest);
+    onGroupContentOffer?.call(peer, manifest.contentId);
     if (_datagramOnlyHolders[manifest] == peer) {
       _waitingForHolder[manifest.contentId]?.call(peer);
     }

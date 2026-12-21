@@ -19685,6 +19685,19 @@ class GroupService implements ArchiveGroups {
   void _devicesRefused(String why) =>
       devLog(() => 'xVeil[devices]: pending adoption REFUSED — $why');
 
+  // Wait only for a hint from the sole authorized candidate. In a swarm,
+  // keep the grant window for slower members so the first reply cannot
+  // cut off other sources. Each concurrent fetch owns its own deadline.
+  final _contentOfferWaits = <(NodeId, String), Set<Completer<void>>>{};
+
+  void noteContentOffer(NodeId peer, String cid) {
+    final waits = _contentOfferWaits.remove((peer, cid));
+    if (waits == null) return;
+    for (final wait in waits) {
+      wait.complete();
+    }
+  }
+
   /// Fetch [cid] of [groupId], preferring [holder] (normally the message
   /// author) but authorizing EVERY other current member as a candidate seeder.
   /// Thus a member that downloaded and verified the blob can keep serving it
@@ -19742,41 +19755,61 @@ class GroupService implements ArchiveGroups {
       for (final candidate in candidates.skip(1)) candidate,
       candidates.first,
     ];
-    await Future.wait<bool>([
-      // Launch fallback members before the preferred author: the pull still
-      // prefers the author, but its dead route cannot queue every grant behind
-      // it inside a serialized transport.
-      for (final candidate in requestTargets)
-        requestGroupContent(
-          groupId,
-          cid,
-          candidate,
-          channelId: fetchScope.channelId,
-          channelEpoch: fetchScope.channelEpoch,
-        ).catchError((Object e) {
+    if (_disposed) return false;
+    final key = (candidates.first, cid);
+    final offer = candidates.length == 1 && contentGrantDelay > Duration.zero
+        ? Completer<void>()
+        : null;
+    if (offer != null) {
+      (_contentOfferWaits[key] ??= {}).add(offer);
+    }
+    try {
+      await Future.wait<bool>([
+        // Launch fallback members before the preferred author: the pull still
+        // prefers the author, but its dead route cannot queue every grant behind
+        // it inside a serialized transport.
+        for (final candidate in requestTargets)
+          requestGroupContent(
+            groupId,
+            cid,
+            candidate,
+            channelId: fetchScope.channelId,
+            channelEpoch: fetchScope.channelEpoch,
+          ).catchError((Object e) {
+            devLog(
+              () =>
+                  'xVeil[groups]: content request to '
+                  '${candidate.short} failed locally: $e',
+            );
+            return false;
+          }),
+      ]).timeout(
+        contentRequestFanoutTimeout,
+        onTimeout: () {
           devLog(
             () =>
-                'xVeil[groups]: content request to '
-                '${candidate.short} failed locally: $e',
+                'xVeil[groups]: content request fanout deadline reached; '
+                'starting scoped pull',
           );
-          return false;
-        }),
-    ]).timeout(
-      contentRequestFanoutTimeout,
-      onTimeout: () {
-        devLog(
-          () =>
-              'xVeil[groups]: content request fanout deadline reached; '
-              'starting scoped pull',
-        );
-        return const <bool>[];
-      },
-    );
-    // Durable requests need a wire round-trip before grants exist. Pull retries
-    // preserve correctness; this delay avoids burning the first open on DENIED.
-    if (contentGrantDelay > Duration.zero) {
-      await Future<void>.delayed(contentGrantDelay);
+          return const <bool>[];
+        },
+      );
+      if (_disposed) return false;
+      if (offer != null) {
+        await offer.future.timeout(contentGrantDelay, onTimeout: () {});
+      } else if (contentGrantDelay > Duration.zero) {
+        await Future<void>.delayed(contentGrantDelay);
+      }
+    } finally {
+      final waits = _contentOfferWaits[key];
+      if (offer != null &&
+          waits != null &&
+          waits.remove(offer) &&
+          waits.isEmpty) {
+        _contentOfferWaits.remove(key);
+      }
     }
+    if (_disposed) return false;
     if (pullAny != null) {
       return pullAny(candidates, cid);
     }
@@ -27756,6 +27789,9 @@ class GroupService implements ArchiveGroups {
   /// event surfaces that already-admitted work may still use.
   void beginShutdown() {
     if (_disposed) return;
+    for (final (peer, cid) in _contentOfferWaits.keys.toList()) {
+      noteContentOffer(peer, cid);
+    }
     _syncBundleReads.close();
     _syncBundleDeferred.clear();
     _notificationDeadlines.clear();

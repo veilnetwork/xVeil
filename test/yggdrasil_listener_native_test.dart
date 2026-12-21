@@ -9,7 +9,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/embedded_node.dart' show BootstrapPeerCfg;
 import 'package:xveil/state/yggdrasil_binding.dart';
 import 'package:xveil/state/group_service.dart'
-    show NativeGroupSigner, GroupService;
+    show NativeGroupSigner, GroupService, NativeSovereignGroupSigner;
+import 'package:veil_flutter/veil_flutter.dart' as veil;
+import 'package:xveil/state/cloud_service.dart';
+import 'package:xveil/state/messaging.dart';
+import 'package:xveil/domain/cloud.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/domain/group_call.dart';
 import 'package:xveil/state/group_call_service.dart';
@@ -338,6 +342,310 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final dylib = Platform.environment['VEIL_FFI_DYLIB'];
   final hv = Platform.environment['HIDDEN_VOLUME_FFI_DYLIB'];
+  test(
+    'personal cloud sync via Yggdrasil without Veil relays',
+    () async {
+      final env = Platform.environment;
+      final stand = IsolatedChatStand(
+        verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
+        [env['XV_YGG_A'] ?? '201::1', env['XV_YGG_B'] ?? '201::2'],
+      );
+      final clock = Stopwatch()..start();
+      void mark(String stage) => stdout.writeln(
+        'Cloud stand $stage at ${clock.elapsedMilliseconds} ms',
+      );
+      Future<void> waitFor(String stage, Future<bool> Function() ready) async {
+        final deadline = clock.elapsed + const Duration(seconds: 25);
+        while (clock.elapsed < deadline) {
+          if (await ready()) {
+            mark(stage);
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 200));
+        }
+        fail(stage);
+      }
+
+      final a = await stand.start(0);
+      final b = await stand.start(
+        1,
+        listenPort: int.tryParse(env['XV_YGG_PORT'] ?? '') ?? 0,
+      );
+      final alice = a.invite.nodeId, bob = b.invite.nodeId;
+      expect(await a.client.peers(), isEmpty);
+      expect(await b.client.peers(), isEmpty);
+      // Attach the app's inbound stream listener, but deny contact P2P.
+      // Only verified device membership may open a direct content stream.
+      final left = await stand.chatWithId(
+        a.client,
+        a.path,
+        bob,
+        p2pStreamAllowed: (_) async => false,
+      );
+      final right = await stand.chatWithId(
+        b.client,
+        b.path,
+        alice,
+        p2pStreamAllowed: (_) async => false,
+      );
+      final primary = await stand.groups(
+        0,
+        alice,
+        a.client,
+        left.store,
+        left.service,
+      );
+      final secondary = await stand.groups(
+        1,
+        bob,
+        b.client,
+        right.store,
+        right.service,
+      );
+      Future<CloudService> cloud(
+        GroupService group,
+        MessagingService messaging,
+        HiddenVolumeStorage storage,
+      ) async {
+        messaging.isOwnDevice = group.isMyDeviceOrMaster;
+        messaging.myOtherDevices = group.addressableOwnDevices;
+        final service = CloudService(
+          storage,
+          GroupCloudSyncPort(group),
+          contentReceived: messaging.contentReceived
+              .where((event) => event.savedToPath == null)
+              .map((event) => event.contentId),
+          contentProgress: messaging.contentProgress,
+          contentFailed: messaging.contentDownloadFailed,
+          contentCancelled: messaging.contentDownloadCancelled,
+          shareStoredContent: messaging.shareStoredContent,
+        );
+        addTearDown(service.close);
+        await service.start();
+        return service;
+      }
+
+      final port = env['XV_YGG_BRIDGE'] ?? b.port.toString();
+      final invite = BootstrapInvite(
+        publicKey: b.invite.publicKey,
+        nonce: b.invite.nonce,
+        algo: b.invite.algo,
+        transport: 'tcp://[::1]:$port',
+      );
+      await a.client.joinP2PEndpoint(invite.toUri());
+      await waitFor(
+        'connected',
+        () async =>
+            (await a.client.peerPnetStatus(bob.bytes)).admitted &&
+            (await b.client.peerPnetStatus(alice.bytes)).admitted,
+      );
+      final phrase = veil.generateMasterPhrase();
+      final encrypted = veil.createHybrid512SovereignBundle(phrase);
+      await left.store.storeFile(
+        GroupService.kSovereignBundleSetting,
+        encrypted,
+      );
+      final signer = NativeSovereignGroupSigner.openBundle(encrypted, phrase);
+      try {
+        expect(await primary.linkDevice(bob, sovereign: signer), isTrue);
+      } finally {
+        signer.close();
+      }
+      final gid = NodeId.fromHex((await primary.deviceGroupIdHex())!);
+      await waitFor(
+        'device snapshot',
+        () async => await secondary.load(gid) != null,
+      );
+      expect(await secondary.deviceGroupIdHex(), isNull);
+      expect(await secondary.adoptDeviceGroup(gid), isTrue);
+      expect(await secondary.localSovereignBundle(), encrypted);
+      expect(await primary.isMyDeviceOrMaster(bob), isTrue);
+      expect(await secondary.isMyDeviceOrMaster(alice), isTrue);
+      final first = await cloud(primary, left.service, left.store);
+      final second = await cloud(secondary, right.service, right.store);
+      Future<CloudItem> verify(
+        CloudService target,
+        CloudItem note,
+        String body,
+      ) async {
+        await waitFor(
+          'index revision ${note.revision}',
+          () async => (await target.listItems()).any(
+            (item) => item.id == note.id && item.contentId == note.contentId,
+          ),
+        );
+        final row = (await target.listItems()).single;
+        expect(row.revision, note.revision);
+        expect(
+          await target.loadTextNote(row).timeout(const Duration(seconds: 25)),
+          body,
+        );
+        mark('body revision ${note.revision}');
+        return row;
+      }
+
+      final note = await first.saveTextNote(title: 'Personal', body: 'first');
+      final received = await verify(second, note, 'first');
+      final edited = await second.saveTextNote(
+        itemId: received.id,
+        title: received.name,
+        body: 'second',
+        expectedRevision: received.revision,
+        expectedContentId: received.contentId,
+      );
+      final current = await verify(first, edited, 'second');
+      Future<bool> drained(HiddenVolumeStorage store, NodeId peer) async =>
+          !(await store.pendingOutboxFrames()).any(
+            (row) => row.peerHex == peer.hex,
+          );
+      await waitFor(
+        'initial queues empty',
+        () async =>
+            await drained(left.store, bob) && await drained(right.store, alice),
+      );
+
+      await second.close();
+      await stand.closeGroups(right.service, secondary);
+      await right.close();
+      await b.stop();
+      await waitFor(
+        'sibling offline',
+        () async => !(await a.client.peerPnetStatus(bob.bytes)).admitted,
+      );
+      // Cross two 256 KiB boundaries with a short final piece.
+      final offlineBody = '0123456789abcdef' * 32768 + 'offline edit tail';
+      final offline = await first.saveTextNote(
+        itemId: current.id,
+        title: current.name,
+        body: offlineBody,
+        expectedRevision: current.revision,
+        expectedContentId: current.contentId,
+      );
+      await waitFor(
+        'offline queue',
+        () async => !await drained(left.store, bob),
+      );
+      await first.close();
+      await stand.closeGroups(left.service, primary);
+      await left.close();
+      await a.stop();
+
+      final source = await stand.start(0);
+      final target = await stand.start(1, listenPort: b.port);
+      expect(source.invite.nodeId, alice);
+      expect(target.invite.nodeId, bob);
+      final sender = await stand.chatWithId(
+        source.client,
+        a.path,
+        null,
+        reopen: true,
+        p2pStreamAllowed: (_) async => false,
+      );
+      final recipient = await stand.chatWithId(
+        target.client,
+        b.path,
+        null,
+        reopen: true,
+        p2pStreamAllowed: (_) async => false,
+      );
+      expect(await drained(sender.store, bob), isFalse);
+      final master = await stand.groups(
+        0,
+        alice,
+        source.client,
+        sender.store,
+        sender.service,
+      );
+      final sibling = await stand.groups(
+        1,
+        bob,
+        target.client,
+        recipient.store,
+        recipient.service,
+      );
+      expect(await master.deviceGroupIdHex(), gid.hex);
+      expect(await sibling.deviceGroupIdHex(), gid.hex);
+      final origin = await cloud(master, sender.service, sender.store);
+      final replica = await cloud(sibling, recipient.service, recipient.store);
+      expect((await origin.listItems()).single.contentId, offline.contentId);
+      expect((await replica.listItems()).single.contentId, edited.contentId);
+      await source.client.joinP2PEndpoint(invite.toUri());
+      await waitFor(
+        'reconnected after cold start',
+        () async =>
+            (await source.client.peerPnetStatus(bob.bytes)).admitted &&
+            (await target.client.peerPnetStatus(alice.bytes)).admitted,
+      );
+      sender.service.onDirectSessionUp(bob);
+      recipient.service.onDirectSessionUp(alice);
+      // Mirror the sibling recovery hook in p2p_endpoint_service.dart.
+      await Future.wait([
+        master.pullFromMyDevices(),
+        sibling.pullFromMyDevices(),
+      ]);
+      final result = await verify(replica, offline, offlineBody);
+      await waitFor(
+        'queues empty after recovery',
+        () async =>
+            await drained(sender.store, bob) &&
+            await drained(recipient.store, alice),
+      );
+      expect(replica.noteHeads(result), hasLength(1));
+      expect((await origin.listItems()).single.contentId, result.contentId);
+      expect(await sender.store.loadMessages(bob.hex), isEmpty);
+      expect(await recipient.store.loadMessages(alice.hex), isEmpty);
+
+      // As in the app, retire outstanding frames on a signed removal.
+      master.onMemberRevoked = (peer) async {
+        await sender.service.dropPendingFramesFor(peer);
+      };
+      final authority = NativeSovereignGroupSigner.openBundle(
+        encrypted,
+        phrase,
+      );
+      try {
+        expect(await master.revokeDevice(bob, sovereign: authority), isTrue);
+      } finally {
+        authority.close();
+      }
+      expect(await master.isMyDeviceOrMaster(bob), isFalse);
+      expect(await master.addressableOwnDevices(), isNot(contains(bob)));
+      final privateEdit = await origin.saveTextNote(
+        itemId: offline.id,
+        title: offline.name,
+        body: 'after removal',
+        expectedRevision: offline.revision,
+        expectedContentId: offline.contentId,
+      );
+      expect(await origin.loadTextNote(privateEdit), 'after removal');
+      await master.pullFromMyDevices();
+      // Even knowing the new content ID out of band, the removed sibling
+      // must not obtain a new grant. Observe the holder's local decision.
+      final decision = Completer<bool>();
+      sender.service.onGroupContentRequest = (peer, json) async {
+        final accepted = await master.handleContentRequest(json);
+        if (peer == bob &&
+            json.contains(privateEdit.contentId!) &&
+            !decision.isCompleted) {
+          decision.complete(accepted);
+        }
+      };
+      expect(
+        await sibling.requestGroupContent(gid, privateEdit.contentId!, alice),
+        isTrue,
+      );
+      expect(
+        await decision.future.timeout(const Duration(seconds: 15)),
+        isFalse,
+      );
+      expect(await drained(sender.store, bob), isTrue);
+      expect((await replica.listItems()).single.contentId, offline.contentId);
+      expect(await recipient.store.hasFile(privateEdit.contentId!), isFalse);
+      mark('revoked device excluded');
+    },
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
   test(
     'three-way Yggdrasil room keeps unrelated pairs live without Veil relays',
     () async {

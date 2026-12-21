@@ -319,7 +319,32 @@ connect the macOS runners to the container sockets. The runner checks traffic
 in both directions on both ygg0 interfaces after the initial ping and removes
 the containers and network on exit.
 
-The first three cases start two empty profiles with no relay or preaccepted
+Run `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'personal cloud'`
+to check linked devices without Veil relays. Two native nodes in one Flutter
+process use separate hidden volumes. They start as accepted contacts with
+contact P2P streams denied. The stand dials a known endpoint, links a device
+using a fresh hybrid group signer and explicitly adopts the signed snapshot.
+It exercises the device journal and content transport. It skips the pairing
+UI, automatic endpoint discovery and provisioning of a full identity document.
+
+Open a note on the second device, edit it and read the edit on the first.
+Stop the second node, save a 512 KiB + 17 byte revision on the first, check
+the durable queue, then stop the first node too. Reopen both stores. Confirm
+the old revision on the recipient before dialing again. Invoke the same
+direct-session and sibling sync hooks as the endpoint service. Check the
+complete text, one note head, empty queues and no chat entries. Remove the
+sibling and edit again. Give it the new content ID out of band and verify
+that the holder denies its signed request.
+
+On 2026-12-21 with Veil v0.12.14 and hidden-volume v2.8.0 the first two
+small notes took 0.38 s and 0.42 s from index observation to verified
+read. The older fixed wait took about 4.3 s each. After reconnection the
+third revision was readable in 1.34 s. Queues drained at 20.41 s from
+startup and the revoked request was denied at 20.99 s. These measurements
+include polling on one Mac. They do not cover interrupted piece transfers,
+concurrent edits or synchronization between physical devices.
+
+The three first-contact cases start two empty profiles with no relay or preaccepted
 contact. One peer imports a single Yggdrasil invitation from the other.
 Check the pending request, explicit acceptance, greeting, reply and both
 receipts. Both histories must contain the same two IDs exactly once.

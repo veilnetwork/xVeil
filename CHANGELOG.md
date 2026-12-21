@@ -10,6 +10,9 @@ bumps may change behaviour a user notices.
 
 ### Added
 
+- Start a cloud or group download as soon as the sole eligible source
+  advertises the requested content. Keep the existing wait for multiple
+  sources or when no matching reply arrives.
 - Reuse admitted direct sessions for group call participants who are
   accepted contacts with P2P enabled. The room shows which participants
   have a direct media channel and periodically rechecks their routes.
