@@ -2218,6 +2218,7 @@ void main() {
     'Nostr negotiates a direct Yggdrasil session after both profiles restart',
     () async {
       final env = Platform.environment;
+      final coldCall = env['XV_NOSTR_COLD_CALL'] == '1';
       final relay = await AndroidNostrStand.start(
         InternetAddress.loopbackIPv4,
         loopbackPort: int.parse(env['XVEIL_NOSTR_STAND_PORT']!),
@@ -2231,7 +2232,10 @@ void main() {
       ]);
       Future<void> waitFor(String stage, Future<bool> Function() ready) async {
         final watch = Stopwatch()..start();
-        while (watch.elapsed < const Duration(seconds: 45)) {
+        final timeout = coldCall && stage == 'video ringing'
+            ? const Duration(seconds: 12)
+            : const Duration(seconds: 45);
+        while (watch.elapsed < timeout) {
           if (await ready()) {
             stdout.writeln('P2P stand passed $stage');
             return;
@@ -2261,7 +2265,7 @@ void main() {
         code: NostrChatCode.create(alice, bob),
         urls: relay.localUrl.toString(),
         alongsideRelays: false,
-        groups: true,
+        groups: !coldCall,
         endpoints: true,
       );
       final initialA = NostrChats(
@@ -2423,6 +2427,46 @@ void main() {
       await poll();
       expect(receiver.knownEndpoints(bob), isEmpty);
       expect(await direct(), isFalse);
+      Future<void> calls(
+        Future<void> Function(String, Future<bool> Function()) wait,
+      ) => _exerciseDirectCalls(
+        _DirectMedia(a.client, lib),
+        _DirectMedia(b.client, lib),
+        left.service,
+        right.service,
+        alice,
+        bob,
+        receiver,
+        sender,
+        () => permitAlice,
+        () => permitBob,
+        wait,
+      );
+      if (coldCall) {
+        // No endpoint cache or live session. Neither side polls manually
+        // after enabling consent. The normal mailbox period is 30 seconds.
+        expect(sender.knownEndpoints(alice), isEmpty);
+        expect((await a.client.peers()).where((p) => p.isActive), isEmpty);
+        expect((await b.client.peers()).where((p) => p.isActive), isEmpty);
+        permitAlice = true;
+        final started = Stopwatch()..start();
+        await calls((stage, ready) async {
+          if (stage == 'video ringing') {
+            await waitFor(stage, ready);
+            expect(started.elapsed, lessThan(const Duration(seconds: 12)));
+            expect(receiver.knownEndpoints(bob), contains(offer.toUri()));
+            expect(await direct(), isTrue);
+            relay.online = false;
+            stdout.writeln(
+              'Cold Nostr ring in ${started.elapsedMilliseconds} ms',
+            );
+          } else {
+            await waitFor(stage, ready);
+          }
+        });
+        expect(await direct(), isTrue);
+        return;
+      }
       // While Alice still declines endpoint exchange, Nostr can carry a
       // group post and a holder hint. Start exactly one user download.
       final owner = await stand.groups(
@@ -2499,7 +2543,8 @@ void main() {
       final download = member.fetchGroupContent(gid, groupCid, alice);
       await groupWait(
         'Nostr holder reply and receipt before consent',
-        () async => offered &&
+        () async =>
+            offered &&
             !(await right.store.pendingOutboxFrames()).any(
               (row) => row.frameId.startsWith('gcr:'),
             ),
@@ -2570,19 +2615,7 @@ void main() {
         )).where((m) => m.fileName == 'reverse.bin'),
         hasLength(1),
       );
-      await _exerciseDirectCalls(
-        _DirectMedia(a.client, lib),
-        _DirectMedia(b.client, lib),
-        left.service,
-        right.service,
-        alice,
-        bob,
-        receiver,
-        sender,
-        () => permitAlice,
-        () => permitBob,
-        waitFor,
-      );
+      await calls(waitFor);
       expect(await direct(), isTrue);
     },
     skip:

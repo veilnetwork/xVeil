@@ -160,11 +160,15 @@ Disabling address exchange cannot recall addresses already received.
 
 ### One-to-one calls without Veil relays
 
-Wait for the direct connection before starting a voice or video call in
-the chat. Both devices must stay online. If you can exchange text but
-cannot start the call, check that both contacts allow P2P and that the
-Yggdrasil connection is still available. Nostr does not carry live audio
-or video. Group calls have a separate media path.
+Select **Audio call** or **Video call** in the chat. If both contacts
+allow P2P and have enabled **Arrange P2P over Nostr**, xVeil can look
+for a fresh address as soon as you call. You can start before the next
+30-second mailbox poll. Nostr relays can observe the timing of the extra
+request. The ringing signal, audio and video require a live connection.
+
+Keep both devices online. If messages arrive but calls fail, open the chat
+on both devices to refresh addresses and check Yggdrasil connectivity.
+A reachable address is still required.
 
 ### Group calls without Veil relays
 

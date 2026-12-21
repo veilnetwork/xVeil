@@ -13,6 +13,7 @@ import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/kv_log_store.dart';
 import 'package:xveil/data/translation_model_store.dart';
+import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/browser_call_signal.dart';
@@ -23,6 +24,28 @@ import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/model_exchange_service.dart';
 
 NodeId _id(int seed) => NodeId(Uint8List.fromList(List.filled(32, seed)));
+
+class _CallRoute extends Fake implements NostrChatRoute {
+  _CallRoute(this.peer);
+
+  @override
+  final NodeId peer;
+  @override
+  Future<bool> Function()? allowEndpoints = () async => true;
+
+  final pending = <bool Function()>[];
+
+  @override
+  Future<void> lookupCallEndpoints(
+    Future<void> Function(InboundMessage) deliver, {
+    required bool Function() callPending,
+  }) async {
+    pending.add(callPending);
+  }
+
+  @override
+  Future<int> deposit(Uint8List wire) async => 0;
+}
 
 class _RealtimeProbe
     implements
@@ -390,6 +413,39 @@ void main() {
       expect(transport.normalSends, count);
     },
   );
+
+  for (final mode in ['direct', 'anonymous', 'relay', 'disabled']) {
+    test('Nostr endpoint lookup follows the live offer only: $mode', () async {
+      final service = MessagingService(
+        transport,
+        storage,
+        anonymous: mode == 'anonymous',
+      );
+      addTearDown(service.dispose);
+      final route = _CallRoute(peer);
+      if (mode == 'disabled') route.allowEndpoints = null;
+      service.nostrRouteFor = (_) => route;
+      const id = 'pending-direct-offer';
+      await service.sendCallSignal(
+        peer,
+        CallSignal(
+          callId: id,
+          type: CallSignalType.offer,
+          posture: CallPosture.direct,
+          transport: CallTransportProposal(
+            mode == 'relay' ? CallTransportKind.relay : CallTransportKind.p2p,
+          ),
+        ),
+      );
+      expect(route.pending, hasLength(mode == 'direct' ? 1 : 0));
+      if (mode == 'direct') expect(route.pending.single(), isTrue);
+      await service.sendCallSignal(
+        peer,
+        const CallSignal(callId: id, type: CallSignalType.cancel),
+      );
+      expect(route.pending.where((pending) => pending()), isEmpty);
+    });
+  }
 
   test('cancelling while the offer is writing retires its late row', () async {
     final blocked = _BlockingOutboxStorage(onlyOffer: true);

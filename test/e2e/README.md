@@ -614,6 +614,17 @@ exercise codecs, microphone, camera, speaker or video rendering.
 Local TCP adapters connect the clients to two Docker ygg0 interfaces.
 This covers neither WAN NAT traversal nor the device permission UI.
 
+#### Call before the first scheduled mailbox poll
+
+Run `bash tool/nostr_stand.sh --call -r expanded`. After both profiles
+restart, the callee posts a sealed endpoint while the caller still denies
+endpoint exchange. Check that the caller has no cached address and both
+peer lists are inactive. Grant consent and place a video call without a
+manual poll. Require ringing within 12 seconds and verify the callee's
+address and direct session. Disable Nostr before answering. Check synthetic
+RTP and hangup in both directions, including a return voice call.
+This scenario requires a fresh, reachable address in the mailbox.
+
 #### Veil → Yggdrasil → Nostr → Veil
 
 After building the Yggdrasil image above, run the combined case from
@@ -929,6 +940,17 @@ P2PEndpointService.ensureReady. Стенд проверяет входящий �
 Клиенты подключаются к двум интерфейсам ygg0
 в Docker через локальные TCP-адаптеры. Прохождение NAT и интерфейс
 настройки разрешений на устройствах требуют отдельной проверки.
+
+#### Звонок до первого планового опроса почты
+
+Выполните `bash tool/nostr_stand.sh --call -r expanded`. После перезапуска
+обоих профилей получатель публикует зашифрованный адрес. У звонящего обмен
+адресами пока запрещён. Стенд проверяет отсутствие адреса и активных
+соединений. После разрешения стенд начинает видеозвонок без ручного опроса
+и ждёт входящий вызов до 12 секунд. Он сверяет адрес получателя, проверяет
+прямое соединение и отключает Nostr до ответа. Проверяются тестовые пакеты
+RTP и отбой в обе стороны, включая обратный голосовой вызов. Для сценария
+нужен свежий доступный адрес в почте.
 
 #### Veil → Yggdrasil → Nostr → Veil на двух профилях
 

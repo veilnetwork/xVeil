@@ -820,6 +820,55 @@ class NostrChatRoute {
     return results.where((ok) => ok).length;
   }
 
+  final _delivering = <String>{};
+  Duration _nextCallLookup = Duration.zero;
+  bool _lookingUpCall = false;
+
+  /// A pending direct call can use fresh endpoints before the next mailbox
+  /// tick. A single head page leaves history and unrelated mail untouched.
+  Future<void> lookupCallEndpoints(
+    Future<void> Function(InboundMessage) deliver, {
+    required bool Function() callPending,
+  }) async {
+    final consent = allowEndpoints;
+    if (consent == null ||
+        _closed ||
+        _lookingUpCall ||
+        !callPending() ||
+        _elapsed.elapsed < _nextCallLookup) {
+      return;
+    }
+    _lookingUpCall = true;
+    _nextCallLookup = _elapsed.elapsed + const Duration(seconds: 5);
+    Future<bool> permitted() async {
+      if (!callPending() || !await _active() || !callPending()) return false;
+      return await consent().timeout(const Duration(seconds: 2)) &&
+          !_closed &&
+          callPending();
+    }
+
+    try {
+      // Deliver each response as it arrives. A silent relay can otherwise
+      // hold a working address until after the direct setup window.
+      await Future.wait(
+        _relays.map((relay) async {
+          try {
+            final rows = await relay.fetch(
+              _incoming,
+              allowed: permitted,
+              latestOffers: true,
+            );
+            await _deliverRows(rows, deliver, callPending: callPending);
+          } catch (_) {
+            // Other relays and the normal mailbox poll remain independent.
+          }
+        }),
+      );
+    } finally {
+      _lookingUpCall = false;
+    }
+  }
+
   Future<void> drain(Future<void> Function(InboundMessage) deliver) async {
     if (_reading || _closed) return;
     _reading = true;
@@ -834,21 +883,42 @@ class NostrChatRoute {
         }),
       );
       final rows = {for (final batch in batches) ...batch};
-      for (final MapEntry(key: eventId, value: blob) in rows.entries) {
-        if (_consumed.contains(eventId)) continue;
-        if (_closed) return;
+      await _deliverRows(rows, deliver);
+    } finally {
+      _reading = false;
+    }
+  }
+
+  Future<void> _deliverRows(
+    Map<String, Uint8List> rows,
+    Future<void> Function(InboundMessage) deliver, {
+    bool Function()? callPending,
+  }) async {
+    for (final MapEntry(key: eventId, value: blob) in rows.entries) {
+      if (_consumed.contains(eventId)) continue;
+      if (_closed || callPending?.call() == false) return;
+      try {
+        final opened = await crypto.open(blob: blob, ourCertVersion: 0);
+        if (opened.verifiedSender != peer ||
+            opened.endpointId != veilChatEndpointId ||
+            !_sameBytes(opened.appId, chatAppIdFor(me))) {
+          continue;
+        }
+        if (callPending != null &&
+            (opened.data.length > 16384 ||
+                WireEnvelope.decode(opened.data).kind !=
+                    WireKind.p2pEndpoints)) {
+          continue;
+        }
+        // The network policy was checked for every subscription. Check
+        // local consent again for each delivery, without another peers
+        // query. Any outbound receipt goes through its own send gate.
+        if (_closed || !await accepted() || _closed) return;
+        if (!await _accepts(opened.data) || _closed) continue;
+        if (callPending?.call() == false) return;
+        // A normal poll and several relays can return the same endpoint.
+        if (_consumed.contains(eventId) || !_delivering.add(eventId)) continue;
         try {
-          final opened = await crypto.open(blob: blob, ourCertVersion: 0);
-          if (opened.verifiedSender != peer ||
-              opened.endpointId != veilChatEndpointId ||
-              !_sameBytes(opened.appId, chatAppIdFor(me))) {
-            continue;
-          }
-          // The network policy was checked for every subscription. Check
-          // local consent again for each delivery, without another peers
-          // query. Any outbound receipt goes through its own send gate.
-          if (_closed || !await accepted() || _closed) return;
-          if (!await _accepts(opened.data) || _closed) continue;
           var declined = false;
           await deliver(
             InboundMessage(
@@ -862,12 +932,12 @@ class NostrChatRoute {
             _consumed.add(eventId);
             if (_consumed.length > 1024) _consumed.remove(_consumed.first);
           }
-        } catch (_) {
-          // A failed open cannot consume another event or acknowledge it.
+        } finally {
+          _delivering.remove(eventId);
         }
+      } catch (_) {
+        // A failed open cannot consume another event or acknowledge it.
       }
-    } finally {
-      _reading = false;
     }
   }
 }

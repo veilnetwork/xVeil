@@ -1147,6 +1147,21 @@ class _MessagingRealtimeControl {
         ? () =>
               !_owner._disposed && !outbox._isWithdrawnCallOffer(peer.hex, frameId)
         : null;
+    if (canPublish != null &&
+        contactIdentity &&
+        !_owner._anonymous &&
+        stamped.posture == CallPosture.direct &&
+        stamped.transport?.kind == CallTransportKind.p2p) {
+      final route = _owner.nostrRouteFor?.call(peer);
+      if (route != null && route.peer == peer && route.allowEndpoints != null) {
+        unawaited(
+          route.lookupCallEndpoints(
+            (msg) => _owner.deliverInbound(msg, waitForReceipts: false),
+            callPending: canPublish,
+          ),
+        );
+      }
+    }
     await outbox.send(
       peer,
       frameId,
