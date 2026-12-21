@@ -1965,6 +1965,7 @@ dependencies = [
  "rand",
  "tokio",
  "xveil-yggdrasil",
+ "zeroize",
 ]
 
 [[package]]

@@ -9,3 +9,8 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand = "0.8"
 tokio = { version = "1", features = ["full"] }
 xveil-yggdrasil = { path = "../../native/yggdrasil" }
+zeroize = "1"
+
+[[bin]]
+name = "xveil-yggdrasil"
+path = "../../native/yggdrasil/src/worker.rs"

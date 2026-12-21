@@ -32,7 +32,28 @@ bool isCanonicalYggdrasilEndpoint(String transport) {
 }
 
 class YggdrasilListener {
-  const YggdrasilListener._(this.transport);
+  const YggdrasilListener._(this.transport, [this._local, this._connected]);
+
+  factory YggdrasilListener.embedded(
+    String host,
+    int port,
+    bool Function() connected,
+  ) {
+    if (yggdrasilHost(host) != host || port < 1024 || port >= 65535) {
+      throw ArgumentError('Invalid Yggdrasil node endpoint');
+    }
+    // This port belongs to the private IPv6 stack. The host bind may
+    // change on every unlock without invalidating signed announcements.
+    return YggdrasilListener._(
+      'tcp://[$host]:9000',
+      'tcp://[::1]:$port',
+      connected,
+    );
+  }
+
+  final String? _local;
+  final bool Function()? _connected;
+  bool get canAdvertise => _connected?.call() ?? true;
   final String transport;
 
   /// The proof belongs to the live node key. A distinct device key
@@ -55,6 +76,7 @@ class YggdrasilListener {
   /// Save only the port after successful node boot. The interface must
   /// always come from the current host, even when a profile is moved.
   Future<void> rememberPort(Storage profile) async {
+    if (_local != null) return;
     try {
       await profile
           .putSetting(yggdrasilPortSetting, port.toString())
@@ -66,7 +88,7 @@ class YggdrasilListener {
 
   String get config =>
       '\n[[listen]]\nid = "0x00000002"\n'
-      'transport = "$transport"\nvisibility = "trusted"\n';
+      'transport = "${_local ?? transport}"\nvisibility = "trusted"\n';
 
   static Future<List<String>> _addresses() async => [
     for (final interface in await NetworkInterface.list(

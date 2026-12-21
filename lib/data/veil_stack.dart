@@ -35,6 +35,7 @@ import 'node/mainline_checkpoint.dart';
 import 'node/mainline_seeds.dart';
 import 'node/remembered_peers.dart';
 import 'node/yggdrasil.dart';
+import 'node/embedded_yggdrasil.dart';
 import 'node/embedded_node.dart';
 import 'node/identity_config_fields.dart';
 import 'node/mlkem_epoch_checkpoint.dart';
@@ -1839,6 +1840,7 @@ class RealVeilStack {
     this._runtimeLease,
     this.listenPort = 0,
     this.lanListen = false,
+    this.embeddedYggdrasil,
     this.yggdrasilListener,
     this.yggdrasilContactInvite,
     this.listenScheme = 'tcp',
@@ -2012,6 +2014,7 @@ class RealVeilStack {
   /// [lanListen] is false it shares nothing (nobody could dial us anyway).
   final int listenPort;
   final bool lanListen;
+  final EmbeddedYggdrasil? embeddedYggdrasil;
   final YggdrasilListener? yggdrasilListener;
   final BootstrapInvite? yggdrasilContactInvite;
 
@@ -3575,6 +3578,7 @@ class RealVeilStack {
   static Future<RealVeilStack> startDeniable({
     required Storage storage,
     required String runtimeDirBase,
+    @visibleForTesting String? yggdrasilWorkerForTest,
 
     /// Where this space's rollback anchor is kept, OUTSIDE its container.
     ///
@@ -3731,8 +3735,20 @@ class RealVeilStack {
     lease.startHeartbeat();
     EmbeddedNodeController? bootController;
     MlKemEpochCheckpoint? bootEpochCheckpoint;
+    EmbeddedYggdrasil? mesh;
     try {
+      final worker = const bool.fromEnvironment('dart.vm.product')
+          ? EmbeddedYggdrasil.bundledWorker()
+          : yggdrasilWorkerForTest ?? EmbeddedYggdrasil.bundledWorker();
+      mesh = await EmbeddedYggdrasil.start(
+        profile: storage,
+        anonymous: anonymous,
+        lanListen: lanListen,
+        executable: worker,
+      );
       return await _startDeniableIn(
+        workerPresent: worker != null,
+        mesh: mesh,
         rollbackAnchor: rollbackAnchor,
         lease,
         identityToml: identityToml,
@@ -3763,6 +3779,7 @@ class RealVeilStack {
       );
     } catch (error, stack) {
       await runCleanupLegs('veil-stack-boot', [
+        ('embedded Yggdrasil', () async => mesh?.close()),
         ('mailbox epoch checkpoint', () async => bootEpochCheckpoint?.close()),
       ]);
       final controller = bootController;
@@ -3813,6 +3830,8 @@ class RealVeilStack {
     required int Function() lap,
     required DynamicLibrary? lib,
     required int listenPort,
+    required bool workerPresent,
+    required EmbeddedYggdrasil? mesh,
     required void Function(EmbeddedNodeController) ownController,
     required void Function(MlKemEpochCheckpoint) ownEpochCheckpoint,
     required bool lanListen,
@@ -3931,13 +3950,18 @@ class RealVeilStack {
     if (!anonymous) {
       fullConfig = withPublicationTime(fullConfig, publicationRoutes);
     }
-    final yggdrasilListener = await YggdrasilListener.discover(
-      anonymous: anonymous,
-      lanListen: lanListen,
-      port: listenPort,
-      setting: () => storage.getSetting(yggdrasilSetting),
-      profile: storage,
-    );
+    final yggdrasilListener =
+        mesh?.listener ??
+        await YggdrasilListener.discover(
+          anonymous: anonymous,
+          lanListen: lanListen,
+          port: listenPort,
+          setting: () => EmbeddedYggdrasil.systemPermission(
+            storage,
+            workerPresent: workerPresent,
+          ),
+          profile: storage,
+        );
     if (yggdrasilListener != null) fullConfig += yggdrasilListener.config;
     // THE ADDRESSES THIS DEVICE REACHED BEFORE.
     //
@@ -4277,7 +4301,10 @@ class RealVeilStack {
     // way out, so a failure here cannot leave a live node behind the way the
     // readiness check used to.
     try {
+      transport.embeddedMeshDial = mesh?.forDial;
+      transport.embeddedMeshTransport = mesh?.describeTransport;
       return await _finishDeniableBoot(
+        mesh: mesh,
         storage: storage,
         rememberedScope: rememberedScope,
         mainline: mainline,
@@ -4337,6 +4364,7 @@ class RealVeilStack {
     required RuntimeDirLease runtimeLease,
     required int listenPort,
     required bool lanListen,
+    required EmbeddedYggdrasil? mesh,
     required YggdrasilListener? yggdrasilListener,
     required String listenScheme,
     required bool anonymous,
@@ -4481,6 +4509,7 @@ class RealVeilStack {
       listenPort: listenPort,
       lanListen: lanListen,
       yggdrasilListener: yggdrasilListener,
+      embeddedYggdrasil: mesh,
       yggdrasilContactInvite: yggdrasilListener?.invitationFor(invite, veilInvite),
       listenScheme: listenScheme,
       allowsDirectPublicationTime: !anonymous && publicationRoutes.isNotEmpty,
@@ -4726,6 +4755,7 @@ class RealVeilStack {
     _rememberPeers?.cancel();
     _rememberPeers = null;
     final failure = await runCleanupLegs('veil-stack', [
+      ('embedded Yggdrasil', () async => embeddedYggdrasil?.close()),
       ('Mainline checkpoint', () async => await _mainline?.close()),
       ('remembered peer write', () async => await _rememberWrite),
       ('transport', transport.dispose),

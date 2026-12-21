@@ -19,7 +19,7 @@ import '../../l10n/app_localizations.dart';
 import '../../routing/back_affordance.dart';
 import '../../state/identity_guard.dart';
 import '../../state/providers.dart'
-    show activeIdentityProvider, storageProvider;
+    show activeIdentityProvider, realStackProvider, storageProvider;
 import '../../state/incoming_call_policy.dart';
 import '../../state/api_server.dart';
 import '../../state/p2p_policy_controller.dart';
@@ -908,9 +908,13 @@ class _YggdrasilSwitchState extends ConsumerState<_YggdrasilSwitch> {
           ? null
           : (value) async {
               final storage = ref.read(storageProvider);
+              final mesh = ref.read(realStackProvider)?.embeddedYggdrasil;
               setState(() => saving = true);
               try {
-                await storage.putSetting(yggdrasilSetting, value ? '1' : '0');
+                await Future.wait([
+                  storage.putSetting(yggdrasilSetting, value ? '1' : '0'),
+                  if (!value && mesh != null) mesh.close(),
+                ]);
                 if (mounted) ref.invalidate(_yggdrasilEnabled);
               } catch (_) {
                 if (context.mounted &&

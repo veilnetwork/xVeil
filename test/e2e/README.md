@@ -344,6 +344,19 @@ either direction. The fixture supplies the Flutter stream. Neither the
 address nor the port of a host service comes from an incoming packet.
 The system node in the mixed test has its own networking policy.
 
+For profile lifecycle coverage use
+`python3 -B tool/yggdrasil_ng_stand.py --profiles` on macOS with
+`VEIL_FFI_DYLIB` and `XVEIL_HV_DYLIB` set to the matching libraries.
+This case boots two RealVeilStack instances with separate hidden volumes.
+Each stack starts its own child and passes a profile-specific seed through
+stdin. Local storage protection follows the profile's storage mode.
+The test pairs the two workers over loopback, checks authenticated payloads
+before and after reopening both profiles using the original mesh endpoint,
+and verifies process exit on shutdown. It also checks denial, malformed
+startup and address isolation. Pairing is test-controlled and limited to
+one session. Automatic peering across devices, app bundle packaging and
+mobile lifecycle are still pending.
+
 The same runner supports `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Use `--call` or `--room` instead of `--p2p` to test lookup before the first
 scheduled poll, or `--yggdrasil` for offline chat and relay recovery. In
@@ -843,6 +856,18 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 Локальный поток Flutter предоставляет стенд. Входящий пакет не задаёт
 адрес или порт службы на компьютере. Сетевые правила системного узла
 в смешанном тесте настраиваются отдельно.
+
+Для проверки профилей на macOS задайте пути к совместимым библиотекам
+в `VEIL_FFI_DYLIB` и `XVEIL_HV_DYLIB`, затем запустите
+`python3 -B tool/yggdrasil_ng_stand.py --profiles`. Два экземпляра
+RealVeilStack открывают разные скрытые тома и запускают отдельные процессы.
+Ключ каждого узла передаётся по stdin. Защита ключа при хранении зависит
+от режима профиля. Стенд соединяет пару локально и проверяет отправителя
+и содержимое сообщений до и после повторного открытия обоих профилей
+по прежнему адресу. Проверяются запрет запуска, сбой при старте,
+изоляция адресов и завершение процессов. Пока доступен один сеанс.
+Автоматическое соединение разных устройств, включение в комплект приложения
+и запуск на телефоне требуют отдельной работы.
 
 Для согласования P2P запустите `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Вместо `--p2p` используйте `--call` или `--room` для поиска до первого

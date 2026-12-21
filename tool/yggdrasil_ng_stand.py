@@ -25,7 +25,7 @@ def build(*, test_policy=False):
     if not disk.is_mount() or disk.stat().st_dev == Path("/").stat().st_dev:
         raise RuntimeError("External Rust target volume unavailable")
     checkout = hashlib.sha256(os.fsencode(work)).hexdigest()[:16]
-    target = disk / "target" / ("xveil-ng-" + checkout)
+    target = disk / "target" / ("xveil-ng-profile-" + checkout)
     target.mkdir(exist_ok=True)
     if test_policy:
         guarded_build(work, target, ["cargo", "test", "--locked", "-p", "xveil-yggdrasil"])
@@ -42,13 +42,23 @@ def main(args):
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
         codec_probe(args, scratch)
         built = build()
+        profiles = args == ["--profiles"]
+        if profiles:
+            built = built.with_name("xveil-yggdrasil")
         # Never execute from a shared Cargo target while a later build may
         # replace the binary on the external volume.
         binary = Path(scratch) / built.name
         shutil.copy(built, binary)
         if not filecmp.cmp(built, binary, shallow=False):
             raise RuntimeError("Stand executable changed during staging")
-        run(binary, args)
+        if profiles:
+            if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
+                raise RuntimeError("Profile stand requires VEIL_FFI_DYLIB and XVEIL_HV_DYLIB")
+            env = dict(os.environ, XV_YGG_WORKER_TEST=str(binary))
+            subprocess.run(["flutter", "test", "--no-pub", "-r", "expanded",
+                            "test/embedded_yggdrasil_native_test.dart"], env=env, check=True)
+        else:
+            run(binary, args)
 
 
 def receive(bridge, expected):

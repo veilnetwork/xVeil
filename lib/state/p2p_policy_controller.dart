@@ -65,6 +65,9 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
   /// one that refuses to change (report20 XV20-M2).
   Future<bool> set(P2PGlobalPolicy value) async {
     final storage = _storage;
+    final mesh = value == P2PGlobalPolicy.denied
+        ? ref.read(realStackProvider)?.embeddedYggdrasil
+        : null;
     _userSet = true;
     state = value;
     try {
@@ -73,7 +76,10 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
       // the two resolve to the same handle — and it stays correct if anything
       // ever does await in between, which is exactly how the load above came
       // to land on the wrong identity.
-      await storage.putSetting(kP2PGlobalPolicySettingKey, value.name);
+      await Future.wait([
+        storage.putSetting(kP2PGlobalPolicySettingKey, value.name),
+        if (mesh != null) mesh.close(),
+      ]);
       return true;
     } catch (e) {
       // The live state KEEPS the answer the person gave: it applies for this

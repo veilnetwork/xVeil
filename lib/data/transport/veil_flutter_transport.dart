@@ -593,6 +593,10 @@ class VeilFlutterTransport
   final _callControlSenders =
       <bool, Future<({VeilClient client, AppHandle app})>>{};
   bool _disposing = false;
+
+  /// Bound only for profiles with a private userspace Yggdrasil stack.
+  Future<String> Function(String uri)? embeddedMeshDial;
+  String Function(String transport)? embeddedMeshTransport;
   final _streamRetirement = StreamController<void>.broadcast();
   final _configuredControlChannels = <int>{};
   bool hasCallControl(int chan) =>
@@ -1265,7 +1269,10 @@ class VeilFlutterTransport
     final client = await VeilClient.connect(_socketPath);
     try {
       if (_disposing) throw StateError('transport is closing');
-      final r = await client.joinBootstrapUri(uri: uri);
+      final translate = embeddedMeshDial;
+      final target = translate == null ? uri : await translate(uri);
+      if (_disposing) throw StateError('transport is closing');
+      final r = await client.joinBootstrapUri(uri: target);
       if (r.status != JoinBootstrapStatus.ok &&
           r.status != JoinBootstrapStatus.alreadyRegistered) {
         throw StateError('p2p join failed: ${r.status.name} ${r.detail ?? ''}');
@@ -2093,7 +2100,8 @@ class VeilFlutterTransport
     final raw = await client.peers();
     return raw.map((p) => PeerInfo(
       nodeId: NodeId(p.nodeId), state: _mapState(p.state),
-      direction: _mapDir(p.direction), transport: p.transport,
+      direction: _mapDir(p.direction),
+      transport: embeddedMeshTransport?.call(p.transport) ?? p.transport,
       relayCapable: p.anonymityRelay,
     )).toList(growable: false);
   }

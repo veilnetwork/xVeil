@@ -1758,7 +1758,8 @@ class P2PEndpointService {
     final srflx = sources[1].where((ip) => !addrs.contains(ip)).toList();
 
     // Reserve a place for the externally reachable candidate when one exists.
-    final ygg = yggdrasilListener?.transport;
+    final mesh = yggdrasilListener;
+    final ygg = mesh != null && mesh.canAdvertise ? mesh.transport : null;
     final localBudget =
         _maxEndpointsPerFrame - (srflx.isEmpty ? 0 : 1) - (ygg == null ? 0 : 1);
     final transports = [

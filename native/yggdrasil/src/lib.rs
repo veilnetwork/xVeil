@@ -110,6 +110,10 @@ impl Node {
         }
     }
 
+    pub fn address_for(key: &[u8; 32]) -> Ipv6Addr {
+        Ipv6Addr::from(addr_for_key(key).0)
+    }
+
     pub fn address(&self) -> Ipv6Addr {
         Ipv6Addr::from(self.core.address().0)
     }
@@ -129,7 +133,10 @@ impl Node {
     }
 
     pub async fn link_local(&self, port: u16) -> Result<(), String> {
-        self.core.add_peer(&format!("tcp://[::1]:{port}")).await
+        let pin: String = self.link_key.iter().map(|b| format!("{b:02x}")).collect();
+        self.core
+            .add_peer(&format!("tcp://[::1]:{port}?key={pin}"))
+            .await
     }
 
     pub async fn close(self) -> Result<(), String> {

@@ -422,7 +422,7 @@ Future<void> showAddContactSheet(BuildContext context, WidgetRef ref) async {
   final listener = stack?.yggdrasilListener;
   final offer = stack?.yggdrasilContactInvite;
   Future<bool> yggEnabled() async {
-    if (listener == null) return false;
+    if (listener == null || !listener.canAdvertise) return false;
     try {
       return await storage.getSetting(yggdrasilSetting) == '1' &&
           context.mounted &&
