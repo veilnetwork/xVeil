@@ -4185,8 +4185,19 @@ class AppL10nRu extends AppL10n {
       'Собеседник увидит ваш адрес Yggdrasil. Продолжайте, только если доверяете источнику приглашения. Пока запрос не принят, xVeil может повторять подключение по этому адресу до семи дней.';
 
   @override
+  String get yggdrasilSystemOnly => 'Использовать системный Yggdrasil';
+
+  @override
+  String get yggdrasilEmbeddedHint =>
+      'Встроенный узел запускается вместе с профилем при разрешённом P2P. Соседний узел видит ваш IP-адрес. Контакты с разрешением P2P видят адрес Yggdrasil этого профиля. После изменения режима перезапустите xVeil.';
+
+  @override
+  String get yggdrasilEmbeddedMissing =>
+      'В этой сборке встроенный узел недоступен. Можно выбрать системный Yggdrasil, тогда контактам будет виден адрес системного узла.';
+
+  @override
   String get inviteYggUnavailable =>
-      'Проверьте приглашение, системный Yggdrasil и разрешение P2P для этого контакта.';
+      'Проверьте приглашение, Yggdrasil и разрешение P2P для этого контакта.';
 
   @override
   String get yggdrasilHint =>

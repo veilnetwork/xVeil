@@ -42,21 +42,38 @@ def main(args):
         return build(test_policy=True)
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
         codec_probe(args, scratch)
-        built = build()
-        auto = args == ["--auto"]
+        bundle = len(args) == 3 and args[:2] == ["--auto", "--bundle"]
+        auto = bundle or args == ["--auto"]
         profiles = auto or args == ["--profiles"]
-        if profiles:
-            built = built.with_name("xveil-yggdrasil")
-        # Never execute from a shared Cargo target while a later build may
-        # replace the binary on the external volume.
-        binary = Path(scratch) / built.name
-        shutil.copy(built, binary)
-        if not filecmp.cmp(built, binary, shallow=False):
-            raise RuntimeError("Stand executable changed during staging")
+        if bundle:
+            app = Path(args[2]).resolve(strict=True)
+            if app.name != "xveil.app":
+                raise ValueError("Expected a signed xveil.app")
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+            binary = app / "Contents/Helpers/xveil-yggdrasil"
+            if binary.resolve(strict=True) != binary or not os.access(binary, os.X_OK):
+                raise ValueError("Missing or redirected worker")
+            subprocess.run([sys.executable, "-B", "scripts/check_macos_native_load.py", app],
+                           check=True)
+            libs = app / "Contents/Frameworks"
+            os.environ.update(VEIL_FFI_DYLIB=str(libs / "libveilclient_ffi.dylib"),
+                              XVEIL_HV_DYLIB=str(libs / "libhidden_volume_ffi.dylib"))
+        else:
+            built = build()
+            if profiles:
+                built = built.with_name("xveil-yggdrasil")
+            # Never execute from a shared Cargo target while a later build may
+            # replace the binary on the external volume.
+            binary = Path(scratch) / built.name
+            shutil.copy(built, binary)
+            if not filecmp.cmp(built, binary, shallow=False):
+                raise RuntimeError("Stand executable changed during staging")
         if profiles:
             if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
                 raise RuntimeError("Profile stand requires VEIL_FFI_DYLIB and XVEIL_HV_DYLIB")
             env = dict(os.environ, XV_YGG_WORKER_TEST=str(binary))
+            if bundle:
+                env["XV_YGG_BUNDLE_HOST"] = str(app / "Contents/MacOS/xveil")
             with contextlib.ExitStack() as stack:
                 command = ["flutter", "test", "--no-pub", "-r", "expanded"]
                 if auto:

@@ -4184,8 +4184,19 @@ class AppL10nEs extends AppL10n {
       'El contacto verá tu dirección de Yggdrasil. Continúa solo si confías en el origen de la invitación. Mientras la solicitud siga pendiente, xVeil podrá volver a usar esta dirección durante siete días.';
 
   @override
+  String get yggdrasilSystemOnly => 'Usar Yggdrasil del sistema';
+
+  @override
+  String get yggdrasilEmbeddedHint =>
+      'El nodo integrado se inicia con este perfil si se permite P2P. El nodo vecino ve tu dirección IP. Los contactos autorizados ven la dirección Yggdrasil del perfil. Reinicia xVeil después de cambiar de modo.';
+
+  @override
+  String get yggdrasilEmbeddedMissing =>
+      'El nodo integrado no está disponible en esta versión. Puedes elegir Yggdrasil del sistema para compartir la dirección del nodo del sistema.';
+
+  @override
   String get inviteYggUnavailable =>
-      'Comprueba la invitación, Yggdrasil en el sistema y los permisos P2P para este contacto.';
+      'Comprueba la invitación, Yggdrasil y los permisos P2P de este contacto.';
 
   @override
   String get yggdrasilHint =>

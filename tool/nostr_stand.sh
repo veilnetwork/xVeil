@@ -2,6 +2,10 @@
 # Run only against a disposable loopback relay. No public mailbox is used.
 set -euo pipefail
 export TMPDIR=/private/tmp/
+if [[ $# == 4 && "$1" == --ng && "$2" == --auto && "$3" == --bundle ]]; then
+  export VEIL_FFI_DYLIB="$4/Contents/Frameworks/libveilclient_ffi.dylib"
+  export HIDDEN_VOLUME_FFI_DYLIB="$4/Contents/Frameworks/libhidden_volume_ffi.dylib"
+fi
 : "${VEIL_FFI_DYLIB:?Set VEIL_FFI_DYLIB to the matching embedded Veil library}"
 : "${HIDDEN_VOLUME_FFI_DYLIB:?Set HIDDEN_VOLUME_FFI_DYLIB to the hidden-volume library}"
 export XVEIL_HV_DYLIB="$HIDDEN_VOLUME_FFI_DYLIB"

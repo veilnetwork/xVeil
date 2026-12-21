@@ -291,6 +291,26 @@ that is absent and the feature that goes with it. That last check is the
 reason to prefer it: a bundle can be built successfully and still be missing
 the library a feature needs.
 
+**Embedded Yggdrasil on macOS**
+
+To include the worker, set `XVEIL_YGG_UPLINK` before invoking the builder.
+Use a trusted neighbour's IPv4 address, TCP port and 64 lowercase hex
+characters for its public key, in the form `IPv4:port#publickey`.
+The neighbour sees the connecting IP address. No public peer is preselected.
+If building by hand, also pass
+`"--dart-define=XVEIL_YGG_UPLINK=$XVEIL_YGG_UPLINK"` to Flutter.
+The bundler checks the Flutter configuration, builds the locked Rust worker
+for each app architecture, installs it under `Contents/Helpers` and signs it
+before the app. A release worker inherits the app sandbox. For the launch
+test run `TMPDIR=/private/tmp/ XV_YGG_SANDBOX_TEST=1 python3 -B scripts/test_macos_yggdrasil.py`.
+
+In a configured build, enabling Yggdrasil in Privacy selects the embedded
+node by default. Unlock the profile again to start it. The system node is
+a separate selection. Without the build setting the bundler removes stale
+workers. Legacy system installations still work. A profile that selected
+the embedded node keeps its address private until a worker is available
+or the user selects system mode.
+
 Note that the profile check is a heuristic — it asks whether that directory has
 anything in it, not whether any profile matches this app. A machine holding
 unrelated profiles from some other project will take the signed path and fail
@@ -1072,6 +1092,25 @@ dylib'ы и в конце проверяет РЕЗУЛЬТАТ: что обе �
 функцией, которая с ней пропала. Ради этой проверки его и стоит предпочесть:
 бандл может собраться успешно и всё равно остаться без библиотеки, которой
 нужна функция.
+
+**Встроенный Yggdrasil на macOS**
+
+Перед сборкой укажите доверенного соседа в `XVEIL_YGG_UPLINK`. Формат
+`IPv4:порт#публичный_ключ`, ключ состоит из 64 строчных шестнадцатеричных
+символов. Сосед видит IP-адрес подключения. Публичный узел по умолчанию
+не задан. При ручной сборке передайте Flutter также
+`"--dart-define=XVEIL_YGG_UPLINK=$XVEIL_YGG_UPLINK"`. Упаковщик сверит
+параметр с конфигурацией Flutter, соберёт процесс для каждой архитектуры
+приложения и подпишет его в `Contents/Helpers`. В релизе процесс наследует
+песочницу приложения. Проверка запуска выполняется командой
+`TMPDIR=/private/tmp/ XV_YGG_SANDBOX_TEST=1 python3 -B scripts/test_macos_yggdrasil.py`.
+
+В такой сборке при включении Yggdrasil в настройках приватности выбран
+встроенный узел. Для запуска снова откройте профиль. Системный узел
+выбирается отдельно. Если параметр сборки не указан, упаковщик удаляет
+старый вспомогательный процесс из комплекта. Прежние установки с
+системным узлом продолжат работать. После выбора встроенного узла
+приложение не перейдёт на системный адрес без разрешения пользователя.
 
 Проверка профилей — эвристика: спрашивается, есть ли хоть что-то в том
 каталоге, а не подходит ли профиль этому приложению. Машина с чужими профилями

@@ -1,0 +1,96 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../data/node/embedded_yggdrasil.dart';
+import '../../data/node/yggdrasil.dart';
+import '../../l10n/app_localizations.dart';
+import '../../state/providers.dart' show realStackProvider, storageProvider;
+
+final _mode =
+    FutureProvider.autoDispose<({bool enabled, bool embedded, bool choice})>((
+      ref,
+    ) async {
+      final storage = ref.watch(storageProvider);
+      final mode = await EmbeddedYggdrasil.readMode(storage);
+      return (
+        enabled: await storage.getSetting(yggdrasilSetting) == '1',
+        embedded: mode.embedded,
+        choice: mode.choice,
+      );
+    });
+
+class YggdrasilSettings extends ConsumerStatefulWidget {
+  const YggdrasilSettings({super.key});
+
+  @override
+  ConsumerState<YggdrasilSettings> createState() => _YggdrasilSettingsState();
+}
+
+class _YggdrasilSettingsState extends ConsumerState<YggdrasilSettings> {
+  bool saving = false;
+
+  Future<void> _save(String key, bool value) async {
+    final storage = ref.read(storageProvider);
+    final mesh = ref.read(realStackProvider)?.embeddedYggdrasil;
+    setState(() => saving = true);
+    try {
+      if (key == yggdrasilSetting &&
+          value &&
+          ref.read(_mode).asData?.value.embedded == true) {
+        // Remember the choice even if a later build lacks the helper and
+        // this profile has never generated a mesh identity.
+        await storage.putSetting(yggdrasilSystemOnlySetting, '0');
+      }
+      await Future.wait([
+        storage.putSetting(key, value ? '1' : '0'),
+        if (mesh != null && (key == yggdrasilSystemOnlySetting || !value))
+          mesh.close(),
+      ]);
+    } catch (_) {
+      if (mounted && identical(storage, ref.read(storageProvider))) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(AppL10n.of(context).yggdrasilError)),
+        );
+      }
+    } finally {
+      if (mounted) {
+        ref.invalidate(_mode);
+        setState(() => saving = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppL10n.of(context);
+    final state = ref.watch(_mode);
+    final mode = state.asData?.value;
+    final embedded = mode?.embedded ?? EmbeddedYggdrasil.configured;
+    final missing = embedded && EmbeddedYggdrasil.bundledWorker() == null;
+    final hint = switch ((embedded, missing)) {
+      (true, true) => l.yggdrasilEmbeddedMissing,
+      (true, false) => l.yggdrasilEmbeddedHint,
+      _ => l.yggdrasilHint,
+    };
+    return Column(
+      children: [
+        SwitchListTile(
+          title: const Text('Yggdrasil'),
+          subtitle: Text(state.hasError ? l.yggdrasilError : hint),
+          value: mode?.enabled ?? false,
+          onChanged: saving || mode == null || (missing && !mode.enabled)
+              ? null
+              : (value) => _save(yggdrasilSetting, value),
+        ),
+        if (mode != null && mode.choice)
+          SwitchListTile(
+            title: Text(l.yggdrasilSystemOnly),
+            value: !embedded,
+            onChanged: saving
+                ? null
+                : (value) => _save(yggdrasilSystemOnlySetting, value),
+          ),
+      ],
+    );
+  }
+}

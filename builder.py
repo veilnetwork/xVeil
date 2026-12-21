@@ -1143,6 +1143,9 @@ def _check_macos_bundle(config: str) -> None:
             '    The bundle was not produced, or was produced somewhere else.'
         )
 
+    from pathlib import Path
+    import macos_yggdrasil
+    macos_yggdrasil.verify(Path(frameworks).parents[1])
     present = set(os.listdir(frameworks))
     missing = [name for name in _MACOS_REQUIRED_DYLIBS if name not in present]
     if missing:
@@ -1165,6 +1168,8 @@ def _check_macos_bundle(config: str) -> None:
 
 
 def _macos(release: bool) -> list[Step]:
+    import macos_yggdrasil
+    uplink = macos_yggdrasil.uplink()
     _diagnostic_report_define(release)  # Validate the ad-hoc branch too.
     _publication_time_define()
     config = "release" if release else "debug"
@@ -1204,6 +1209,7 @@ def _macos(release: bool) -> list[Step]:
                     # already had this.
                     f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                     *_native_version_defines(),
+                    *([f"--dart-define=XVEIL_YGG_UPLINK={uplink}"] if uplink else []),
                     *_network_define(),
                     *_publication_time_define(),
                     *_debug_hook_define(),

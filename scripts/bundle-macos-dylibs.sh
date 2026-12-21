@@ -191,6 +191,7 @@ ls -la "$APP/Contents/Frameworks/" | grep -E 'hidden_volume|veilclient|veil_medi
 # Apple Development identity avoids that local-development regression. Keep
 # release behaviour unchanged unless the caller explicitly supplies the real
 # distribution identity.
+python3 -B "$ROOT/scripts/macos_yggdrasil.py" "$APP" "$PROFILE"
 SIGN_IDENTITY="${XVEIL_CODESIGN_IDENTITY:--}"
 if [[ "$PROFILE" == "release" ]]; then
   # The linker can retain the builder's source/toolchain paths in native SO/
@@ -231,6 +232,7 @@ done < <(find "$FRAMEWORKS_DIR" -type f -name '*.dylib' -print0)
 while IFS= read -r -d '' framework; do
   codesign --force --sign "$SIGN_IDENTITY" "$framework"
 done < <(find "$FRAMEWORKS_DIR" -depth -type d -name '*.framework' -print0)
+python3 -B "$ROOT/scripts/macos_yggdrasil.py" --sign "$APP" "$PROFILE" "$SIGN_IDENTITY"
 PACKET_TUNNEL_APP="$APP/Contents/PlugIns/PacketTunnel.appex"
 if [[ -d "$PACKET_TUNNEL_APP" ]]; then
   codesign --force --sign "$SIGN_IDENTITY" \

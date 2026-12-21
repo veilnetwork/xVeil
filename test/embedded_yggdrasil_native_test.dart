@@ -134,6 +134,10 @@ echo INVALID
     () async {
       expect(ensureVeilClientLoaded(dylibPath: veil!), isTrue);
       expect(ensureHiddenVolumeLoaded(), isTrue);
+      final host = Platform.environment['XV_YGG_BUNDLE_HOST'];
+      if (host != null) {
+        expect(EmbeddedYggdrasil.workerInBundle(host), worker);
+      }
       final lib = DynamicLibrary.open(veil!);
       final root = await Directory.systemTemp.createTemp('xv-ng-profile-');
       addTearDown(() => root.delete(recursive: true));

@@ -365,8 +365,8 @@ exchange two more posts. After reopening, the owner reconnects to the same
 listeners, syncs twice and posts again. All three histories must contain
 exactly the same four messages. A final cold restart verifies the original
 endpoint and process cleanup. The stand also covers denied P2P, malformed
-startup and address isolation. Pairing across physical devices, bundle
-packaging and mobile lifecycle remain open.
+startup and address isolation. Physical-device pairing and mobile lifecycle
+remain open.
 
 Run `bash tool/nostr_stand.sh --ng --auto` with the local
 `xveil-ygg-stand:local` image and matching Veil and hidden-volume libraries.
@@ -378,8 +378,18 @@ two workers discover each other through signed Nostr offers. The test checks
 denied consent, both mesh addresses, delivery with Nostr offline and contact
 revocation. The neighbour has no application route. Only the local parent
 sets the xVeil loopback destination at startup. An offer can name only
-an individual mesh address on TCP port 9000. This test covers a local
-router, not Internet availability or release packaging.
+an individual mesh address on TCP port 9000. Internet reachability
+depends on the provisioned neighbour.
+
+To exercise an existing development bundle, run
+`bash tool/nostr_stand.sh --ng --auto --bundle /path/to/xveil.app`.
+The runner checks the signature, loads the bundled libraries and uses
+the worker in `Contents/Helpers` with the disposable neighbour. It does
+not launch the user interface or contact the neighbour in the app build.
+On 2026-12-21 the arm64 Debug bundle passed this check. Separately, a
+minimal signed host using the release sandbox entitlements launched the
+release worker, opened a loopback peering connection and exited on EOF.
+See BUILDING.md for the two build paths and the sandbox command.
 
 The same runner supports `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Use `--call` or `--room` instead of `--p2p` to test lookup before the first
@@ -904,8 +914,7 @@ RealVeilStack открывают разные скрытые тома и зап�
 должны быть одни и те же четыре сообщения без дублей. Проверяются
 повторный запуск по прежнему адресу, остановка процессов, запрет P2P,
 сбой при старте и изоляция адресов. Автоматическое соединение разных
-устройств, включение в комплект приложения и запуск на телефоне
-требуют отдельной работы.
+физических устройств и запуск на телефоне требуют отдельной проверки.
 
 Для автоматического соединения двух профилей запустите
 `bash tool/nostr_stand.sh --ng --auto`. Нужны образ `xveil-ygg-stand:local`
@@ -919,6 +928,16 @@ Nostr и отзыв разрешения у контакта. Сосед не п
 Локальный порт xVeil задаётся при запуске. Из объявления принимается
 только адрес отдельного узла с портом TCP 9000. Проверка ограничена
 локальным стендом.
+
+Для проверки собранного приложения выполните
+`bash tool/nostr_stand.sh --ng --auto --bundle /путь/к/xveil.app`.
+Стенд проверяет подпись, загружает библиотеки из приложения и запускает
+процесс из `Contents/Helpers` с адресом временного соседа. Интерфейс xVeil
+не запускается, обращения к соседу из настроек сборки нет. 21.12.2026
+проверка прошла на macOS arm64 в сборке Debug. Отдельное тестовое
+приложение с правами релизной песочницы запустило релизный процесс,
+проверило локальное соединение с соседом и завершение по закрытию stdin.
+Инструкции по сборке и проверке песочницы приведены в BUILDING.md.
 
 Для согласования P2P запустите `bash tool/nostr_stand.sh --ng --p2p -r expanded`.
 Вместо `--p2p` используйте `--call` или `--room` для поиска до первого

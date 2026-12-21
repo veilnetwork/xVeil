@@ -4149,8 +4149,19 @@ class AppL10nEn extends AppL10n {
       'The recipient will see your Yggdrasil address. Only continue with an invitation you trust. For a pending greeting, xVeil can retry this address for up to seven days.';
 
   @override
+  String get yggdrasilSystemOnly => 'Use system Yggdrasil';
+
+  @override
+  String get yggdrasilEmbeddedHint =>
+      'The built-in node starts with this profile when P2P is allowed. Its routing neighbour sees your IP address. Permitted contacts see this profile’s Yggdrasil address. Restart xVeil after changing modes.';
+
+  @override
+  String get yggdrasilEmbeddedMissing =>
+      'The built-in node is unavailable in this build. You can explicitly select system Yggdrasil to share the system node address.';
+
+  @override
   String get inviteYggUnavailable =>
-      'Check the invitation, system Yggdrasil and P2P permissions for this contact.';
+      'Check the invitation, Yggdrasil and P2P permissions for this contact.';
 
   @override
   String get yggdrasilHint =>

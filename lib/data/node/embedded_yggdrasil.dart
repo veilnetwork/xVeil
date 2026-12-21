@@ -60,19 +60,29 @@ final class EmbeddedYggdrasil {
   int get pid => _child.pid;
 
   static String? bundledWorker() {
-    if (!Platform.isMacOS) return null;
-    final mac = p.dirname(Platform.resolvedExecutable);
+    if (!configured || !Platform.isMacOS) return null;
+    return workerInBundle(Platform.resolvedExecutable);
+  }
+
+  @visibleForTesting
+  static String? workerInBundle(String executable) {
+    if (!p.isAbsolute(executable)) return null;
+    final mac = p.dirname(executable);
     final contents = p.dirname(mac);
     if (p.basename(mac) != 'MacOS' ||
         p.basename(contents) != 'Contents' ||
         !p.dirname(contents).endsWith('.app')) {
       return null;
     }
-    final path = p.join(contents, 'Helpers', 'xveil-yggdrasil');
-    return FileSystemEntity.typeSync(path, followLinks: false) ==
-            FileSystemEntityType.notFound
-        ? null
-        : path;
+    final helpers = p.join(contents, 'Helpers');
+    final path = p.join(helpers, 'xveil-yggdrasil');
+    if (FileSystemEntity.typeSync(helpers, followLinks: false) !=
+            FileSystemEntityType.directory ||
+        FileSystemEntity.typeSync(path, followLinks: false) !=
+            FileSystemEntityType.file) {
+      return null;
+    }
+    return path;
   }
 
   /// Legacy installations have only the system interface. Once an embedded
@@ -82,7 +92,9 @@ final class EmbeddedYggdrasil {
     required bool workerPresent,
   }) async {
     if (await profile.getSetting(yggdrasilSetting) != '1') return null;
-    if (await profile.getSetting(yggdrasilSystemOnlySetting) == '1') return '1';
+    final system = await profile.getSetting(yggdrasilSystemOnlySetting);
+    if (system == '1') return '1';
+    if (system != null) return null;
     if (_uplink.isNotEmpty ||
         workerPresent ||
         await profile.getSetting(_seedKey) != null) {
@@ -94,13 +106,28 @@ final class EmbeddedYggdrasil {
   // Public routing neighbour supplied by the build. Never parse host
   // destinations from a peer, an invitation or a restored profile.
   static const _uplink = String.fromEnvironment('XVEIL_YGG_UPLINK');
+  static bool get configured => _uplink.isNotEmpty;
+
+  static Future<({bool embedded, bool choice})> readMode(
+    Storage profile,
+  ) async {
+    final system = await profile.getSetting(yggdrasilSystemOnlySetting);
+    if (system != null && system != '1' && system != '0') {
+      throw StateError('Invalid Yggdrasil mode');
+    }
+    final choice =
+        configured ||
+        system != null ||
+        await profile.getSetting(_seedKey) != null;
+    return (embedded: choice && system != '1', choice: choice);
+  }
+
   static const _seedKey = 'node.yggdrasil.seed.v1';
 
   static Future<bool> _permitted(Storage profile) async {
-    if (await profile.getSetting(yggdrasilSetting) != '1' ||
-        await profile.getSetting(yggdrasilSystemOnlySetting) == '1') {
-      return false;
-    }
+    if (await profile.getSetting(yggdrasilSetting) != '1') return false;
+    final system = await profile.getSetting(yggdrasilSystemOnlySetting);
+    if (system != null && system != '0') return false;
     final policy = await profile.getSetting(kP2PGlobalPolicySettingKey);
     return policy == null ||
         P2PGlobalPolicy.values.any(

@@ -7214,10 +7214,28 @@ abstract class AppL10n {
   /// **'The recipient will see your Yggdrasil address. Only continue with an invitation you trust. For a pending greeting, xVeil can retry this address for up to seven days.'**
   String get inviteYggConnectHint;
 
+  /// No description provided for @yggdrasilSystemOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Use system Yggdrasil'**
+  String get yggdrasilSystemOnly;
+
+  /// No description provided for @yggdrasilEmbeddedHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The built-in node starts with this profile when P2P is allowed. Its routing neighbour sees your IP address. Permitted contacts see this profile’s Yggdrasil address. Restart xVeil after changing modes.'**
+  String get yggdrasilEmbeddedHint;
+
+  /// No description provided for @yggdrasilEmbeddedMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'The built-in node is unavailable in this build. You can explicitly select system Yggdrasil to share the system node address.'**
+  String get yggdrasilEmbeddedMissing;
+
   /// No description provided for @inviteYggUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'Check the invitation, system Yggdrasil and P2P permissions for this contact.'**
+  /// **'Check the invitation, Yggdrasil and P2P permissions for this contact.'**
   String get inviteYggUnavailable;
 
   /// No description provided for @yggdrasilHint.
