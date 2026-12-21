@@ -30,6 +30,40 @@ class GroupRoutes {
   final bool? relay;
   final int? mailboxes;
 
+  /// Read the local roster, mailbox peer table and existing Nostr state.
+  static Future<GroupRoutes?> read({
+    required GroupService service,
+    required NodeId group,
+    required NodeId? channel,
+    required VeilFlutterTransport client,
+    required MessagingService messaging,
+    required NostrChats? chats,
+  }) async {
+    final (members, peers, ready) = await (
+      channel == null
+          ? service
+                .stateOf(group)
+                .then((s) => s?.members.values.map((m) => m.nodeId))
+          : service.channelMembersOf(group, channel),
+      client.mailboxPeers(),
+      chats?.ready ?? Future.value(false),
+    ).wait;
+    if (members == null || service.isDisposed) return null;
+    return GroupRoutes.inspect(
+      self: service.selfId,
+      members: members,
+      peers: peers,
+      verifiedIdentity: messaging.verifiedGroupIdentity,
+      fallbackOnly: (member) {
+        final settings = chats?.settings(member);
+        return settings != null && settings.groups && !settings.alongsideRelays;
+      },
+      fallback: ready && chats?.me == service.selfId
+          ? chats!.groupFallbackPolicy
+          : null,
+    );
+  }
+
   static GroupRoutes? inspect({
     required NodeId self,
     required Iterable<NodeId> members,
@@ -108,36 +142,14 @@ class _GroupRoutesTileState extends ConsumerState<GroupRoutesTile> {
   late final stack = ref.read(realStackProvider);
   Future<GroupRoutes?>? snapshot;
 
-  Future<GroupRoutes?> load(VeilFlutterTransport client) async {
-    final service = widget.service;
-    final channel = widget.channel;
-    final messaging = ref.read(messagingServiceProvider);
-    final chats = ref.exists(nostrChatsProvider)
-        ? ref.read(nostrChatsProvider)
-        : null;
-    final (members, peers, ready) = await (
-      channel == null
-          ? service
-                .stateOf(widget.group)
-                .then((s) => s?.members.values.map((m) => m.nodeId))
-          : service.channelMembersOf(widget.group, channel),
-      client.mailboxPeers(),
-      chats?.ready ?? Future.value(false),
-    ).wait;
-    if (!mounted || members == null || service.isDisposed) return null;
-    return GroupRoutes.inspect(
-      self: service.selfId,
-      members: members,
-      peers: peers,
-      verifiedIdentity: messaging.verifiedGroupIdentity,
-      fallbackOnly: (member) {
-        final settings = chats?.settings(member);
-        return settings != null && settings.groups && !settings.alongsideRelays;
-      },
-      fallback: ready && chats?.me == service.selfId
-          ? chats!.groupFallbackPolicy
-          : null,
-    );
+  @override
+  void didUpdateWidget(GroupRoutesTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.group != oldWidget.group ||
+        widget.channel != oldWidget.channel ||
+        !identical(widget.service, oldWidget.service)) {
+      snapshot = null;
+    }
   }
 
   @override
@@ -173,7 +185,16 @@ class _GroupRoutesTileState extends ConsumerState<GroupRoutesTile> {
             snapshot == null ? l.groupRouteCheck : l.chatRouteRefresh,
           ),
           onPressed: () => setState(() {
-            snapshot = load(client).timeout(const Duration(seconds: 4));
+            snapshot = GroupRoutes.read(
+              service: widget.service,
+              group: widget.group,
+              channel: widget.channel,
+              client: client,
+              messaging: ref.read(messagingServiceProvider),
+              chats: ref.exists(nostrChatsProvider)
+                  ? ref.read(nostrChatsProvider)
+                  : null,
+            ).timeout(const Duration(seconds: 4));
           }),
         ),
       ],

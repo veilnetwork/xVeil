@@ -557,6 +557,40 @@ The test compares message IDs, checks for duplicate rows, requests the file
 if needed and compares every byte. Neither profile restarts during this
 second outage. The final contact veto must still terminate the session.
 
+Run `bash tool/nostr_stand.sh --ng --auto --handover` for a group and a
+community text channel shared by two profiles. After the same signed address
+exchange, both profiles post to both conversations at each stage.
+
+1. With Nostr offline each profile must have exactly one active contact
+   session over embedded Yggdrasil. Check membership, invitation acceptance,
+   a public join by link, the posts and both outboxes.
+2. Disconnect the routing neighbour, wait for both peer tables to empty
+   and restore only the disposable Nostr relay. Check relay acceptance and
+   let the normal mailbox poller deliver the messages and receipts.
+3. Disable Nostr. Confirm queued group and channel frames on both profiles
+   before adding a temporary volunteer relay. Wait for delivery, verify the
+   relay identity on both sides and stop it.
+4. Refuse both initial connections to a different regular Veil relay.
+   Check the new queued frames and restore only the two relay paths.
+   Native retries must recover both sessions without a manual flush.
+5. Stop both workers. Reopen each encrypted store without networking and
+   compare the exact message references, authors and bodies, including
+   the two initial channel posts. Expect eight group and ten channel rows
+   per profile, with both outboxes empty.
+
+At each connected stage check the group and channel settings reader on
+both sides. It must distinguish direct mesh, recent Nostr replies and
+Nostr paused under the saved relay policy. The harness changes link
+availability and supplies local relay invitations. It does not test relay
+discovery, screen gestures, mobile network changes or neighbour selection
+in a larger group.
+
+On 2026-12-21 three local runs took 94–95 s each. In the final run with
+the settings reader, both histories matched and the queues drained at
+10 s on the mesh, 56 s over Nostr, 70 s via the volunteer and 83 s via
+the regular relay. These are cumulative times from the start of the group
+scenario. The Nostr stage includes scheduled polling.
+
 To exercise an existing development bundle, run
 `bash tool/nostr_stand.sh --ng --auto --bundle /path/to/xveil.app`.
 The runner checks the signature, loads the bundled libraries and uses
@@ -1533,6 +1567,40 @@ Nostr и отзыв разрешения у контакта. Сосед не п
 подтверждения и идентификаторы сообщений, отсутствие дублей в истории.
 При необходимости стенд запрашивает загрузку файла и сверяет все байты.
 В конце проверяется разрыв связи при отзыве разрешения контакта.
+
+Для сквозной проверки группы и текстового канала сообщества запустите
+`bash tool/nostr_stand.sh --ng --auto --handover`. После обмена подписанными
+адресами оба профиля пишут в группу и канал на каждом этапе.
+
+1. При отключённом Nostr у каждого профиля должна быть одна активная
+   сессия через встроенный Yggdrasil. Проверяются членство, принятие
+   приглашения, вступление по публичной ссылке, записи и очереди.
+2. Стенд отключает соседа Yggdrasil и ждёт опустошения обеих таблиц
+   активных соединений. Возвращается только локальное реле Nostr.
+   Проверяются приём событий реле, доставка и квитанции при штатном опросе.
+3. При отключённом Nostr новые записи группы и канала должны остаться
+   в обеих очередях. Затем стенд подключает временное реле добровольца,
+   проверяет его идентификатор с обеих сторон и останавливает после доставки.
+4. Первые попытки обоих профилей подключиться к другому, штатному реле
+   Veil завершаются отказом. После проверки новых записей в очередях
+   стенд открывает только пути к этому реле. Повторные подключения и
+   отправка должны пройти автоматически.
+5. После остановки обоих узлов зашифрованные хранилища открываются без
+   сети. Сверяются идентификаторы, авторы и тексты. В каждом профиле
+   ожидаются восемь записей группы и десять записей канала, включая две
+   начальные публикации. Обе очереди должны быть пусты.
+
+На каждом этапе со связью стенд читает данные экрана группы и канала для
+обоих участников. Проверяются прямой путь через Yggdrasil, недавние ответы
+Nostr и приостановка Nostr по настройкам чата. Доступность путей и адреса
+реле задаёт стенд. Обнаружение реле, нажатия в интерфейсе, смена сети
+телефоном и выбор соседей большой группы в этот сценарий не входят.
+
+21.12.2026 три локальных прогона заняли по 94–95 секунд.
+В последнем прогоне с проверкой экрана связи истории совпали и очереди
+опустели на 10-й секунде через Yggdrasil, на 56-й через Nostr,
+на 70-й через временное реле и на 83-й через штатное. Время отсчитывается
+от начала группового сценария и включает ожидание планового опроса Nostr.
 
 Для проверки собранного приложения выполните
 `bash tool/nostr_stand.sh --ng --auto --bundle /путь/к/xveil.app`.

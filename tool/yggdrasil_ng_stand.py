@@ -42,6 +42,11 @@ def main(args):
     if args == ["--test-policy"]:
         return build(test_policy=True)
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
+        handover = "--handover" in args
+        if handover:
+            args.remove("--handover")
+            if args != ["--auto"] and not (len(args) == 3 and args[:2] == ["--auto", "--bundle"]):
+                raise ValueError("--handover requires --auto with optional --bundle PATH")
         lock = "--lock" in args
         if lock:
             args.remove("--lock")
@@ -103,6 +108,10 @@ def main(args):
             if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
                 raise RuntimeError("Profile stand requires VEIL_FFI_DYLIB and XVEIL_HV_DYLIB")
             env = dict(os.environ, XV_YGG_WORKER_TEST=str(binary))
+            # A stale room or device role must not select a different test.
+            env.pop("XV_NG_ROOM", None)
+            env.pop("XV_NG_DEVICES", None)
+            env["XV_NG_HANDOVER"] = "1" if handover else "0"
             env["XV_NG_FILE"] = "1" if cold_file else "0"
             if bundle:
                 env["XV_YGG_BUNDLE_HOST"] = str(app / "Contents/MacOS/xveil")

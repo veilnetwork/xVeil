@@ -486,7 +486,7 @@ void main() {
       );
       addTearDown(container.dispose);
       final l = await AppL10n.delegate.load(const Locale('en'));
-      await tester.pumpWidget(
+      Future<void> showChannel(NodeId channel) => tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
           child: MaterialApp(
@@ -497,27 +497,37 @@ void main() {
                 child: GroupRoutesTile(
                   service: groups,
                   group: other,
-                  channel: device,
+                  channel: channel,
                 ),
               ),
             ),
           ),
         ),
       );
+      await showChannel(device);
       expect(client.reads, 0);
       await tester.tap(find.text(l.groupRouteCheck));
       await tester.pumpAndSettle();
       expect(find.textContaining(l.groupRouteDirect(1, 1)), findsOneWidget);
       expect(find.textContaining(contact.hex), findsNothing);
       expect(find.textContaining('201::1'), findsNothing);
+      await showChannel(outside);
+      await tester.pumpAndSettle();
+      expect(find.textContaining(l.groupRouteDirect(1, 1)), findsNothing);
+      expect(client.reads, 1);
       client.active = [];
-      await tester.tap(find.text(l.chatRouteRefresh));
+      await tester.tap(find.text(l.groupRouteCheck));
       await tester.pumpAndSettle();
       expect(client.reads, 2);
       expect(find.textContaining(l.groupRouteLimit), findsOneWidget);
+      client.active = [peer(contact)];
+      await tester.tap(find.text(l.chatRouteRefresh));
+      await tester.pumpAndSettle();
+      expect(client.reads, 3);
+      expect(find.textContaining(l.groupRouteDirect(1, 1)), findsOneWidget);
       container.read(realStackProvider.notifier).state = null;
       await tester.pumpAndSettle();
-      expect(find.textContaining(l.groupRouteLimit), findsNothing);
+      expect(find.textContaining(l.groupRouteDirect(1, 1)), findsNothing);
     },
   );
 

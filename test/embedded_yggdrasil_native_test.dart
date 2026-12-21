@@ -43,6 +43,7 @@ import 'support/device_cloud.dart';
 import 'support/isolated_chat.dart';
 import 'support/mesh_calls.dart';
 import 'support/embedded_room.dart';
+import 'support/embedded_handover.dart';
 import 'support/fake_setting_storage.dart';
 
 final worker = Platform.environment['XV_YGG_WORKER_TEST'];
@@ -146,6 +147,7 @@ echo INVALID
   final auto = Platform.environment['XV_YGG_AUTO'] == '1';
   final linked = Platform.environment['XV_NG_DEVICES'] == 'linked';
   final devices = linked || Platform.environment['XV_NG_DEVICES'] == '1';
+  final handover = Platform.environment['XV_NG_HANDOVER'] == '1';
   final coldFile = Platform.environment['XV_NG_FILE'] == '1';
   final triangle = Platform.environment['XV_NG_ROOM'];
   test(
@@ -153,6 +155,8 @@ echo INVALID
         ? 'three independent embedded profiles in a video room'
         : devices
         ? "linked devices restore cloud sync over signed embedded routes"
+        : handover
+        ? 'groups and channels move from embedded Yggdrasil to Nostr and Veil'
         : coldFile
         ? 'a group download connects two embedded workers before the next poll'
         : auto
@@ -704,6 +708,61 @@ echo INVALID
                 !(await client(0).mailboxPeers()).any((p) => p.isActive) &&
                 !(await client(1).mailboxPeers()).any((p) => p.isActive),
           );
+        }
+
+        if (handover) {
+          await exerciseEmbeddedHandover(
+            stand: stand,
+            groups: [await openGroup(0), await openGroup(1)],
+            clients: [client(0), client(1)],
+            stores: [stores[0]!, stores[1]!],
+            chats: [chats[0]!, chats[1]!],
+            nostr: relay,
+            mail: restoredMail,
+            disconnect: disconnect,
+            meshUp: () => advertised(0) || advertised(1),
+            verifyOffline: (verify) async {
+              for (final service in services) {
+                service.dispose();
+              }
+              for (final mail in restoredMail) {
+                mail.close();
+              }
+              await stop(0);
+              await stop(1);
+              for (final i in [0, 1]) {
+                final storage = HiddenVolumeStorage.async(
+                  workerSpaceOpener('${root.path}/$i.hv'),
+                );
+                try {
+                  expect(
+                    await storage.open(
+                      password: 'mesh-profile-fixture',
+                      createIfMissing: false,
+                    ),
+                    isTrue,
+                  );
+                  final group = GroupService(
+                    storage,
+                    NativeGroupSigner(
+                      identityToml: (await storage.loadNodeConfig())!,
+                      selfId: ids[i],
+                      selfPubKey: [local, remote][i].publicKey,
+                      lib: lib,
+                    ),
+                  );
+                  try {
+                    await verify(group, storage);
+                  } finally {
+                    await group.dispose();
+                  }
+                } finally {
+                  await storage.close();
+                }
+              }
+            },
+          );
+          return;
         }
 
         if (devices) {
@@ -1343,6 +1402,6 @@ echo INVALID
       await stop(1);
     },
     skip: worker == null || veil == null,
-    timeout: Timeout(Duration(minutes: sustainCalls ? 6 : 3)),
+    timeout: Timeout(Duration(minutes: handover || sustainCalls ? 6 : 3)),
   );
 }
