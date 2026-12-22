@@ -7277,7 +7277,7 @@ abstract class AppL10n {
   /// No description provided for @yggdrasilConnected.
   ///
   /// In en, this message translates to:
-  /// **'Connected to a Yggdrasil neighbour.'**
+  /// **'Connected to a Yggdrasil neighbour. Reconnecting to a contact after their device restarts can take over a minute.'**
   String get yggdrasilConnected;
 
   /// No description provided for @yggdrasilWaiting.

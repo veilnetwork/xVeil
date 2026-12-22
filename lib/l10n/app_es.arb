@@ -1711,7 +1711,7 @@
   "yggdrasilSystemRestart": "Vuelve a abrir el perfil para cerrar el puerto de xVeil en la dirección de Yggdrasil del sistema y finalizar las conexiones actuales.",
   "yggdrasilSystemOnly": "Usar Yggdrasil del sistema",
   "yggdrasilEmbeddedHint": "El nodo integrado se inicia con este perfil si se permite P2P. El nodo vecino ve tu dirección IP. Los contactos autorizados ven la dirección Yggdrasil del perfil. Reinicia xVeil después de cambiar de modo.",
-  "yggdrasilConnected": "Conexión establecida con un nodo vecino de Yggdrasil.",
+  "yggdrasilConnected": "Conexión establecida con un vecino de Yggdrasil. Si tu contacto reinicia su dispositivo, la reconexión puede tardar más de un minuto.",
   "yggdrasilWaiting": "Esperando conexión con un nodo vecino de Yggdrasil. La dirección del nodo no se envía hasta que se conecte.",
   "yggdrasilStopped": "El nodo integrado está detenido. Comprueba los permisos P2P y vuelve a abrir el perfil.",
   "yggdrasilEmbeddedMissing": "El nodo integrado no está disponible en esta versión. Puedes elegir Yggdrasil del sistema para compartir la dirección del nodo del sistema.",

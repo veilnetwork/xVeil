@@ -1815,7 +1815,7 @@
   "yggdrasilSystemRestart": "Reopen this profile to close the xVeil port on the system Yggdrasil address and end existing connections.",
   "yggdrasilSystemOnly": "Use system Yggdrasil",
   "yggdrasilEmbeddedHint": "The built-in node starts with this profile when P2P is allowed. Its routing neighbour sees your IP address. Permitted contacts see this profile’s Yggdrasil address. Restart xVeil after changing modes.",
-  "yggdrasilConnected": "Connected to a Yggdrasil neighbour.",
+  "yggdrasilConnected": "Connected to a Yggdrasil neighbour. Reconnecting to a contact after their device restarts can take over a minute.",
   "yggdrasilWaiting": "Waiting for a Yggdrasil neighbour. The mesh address is hidden until connected.",
   "yggdrasilStopped": "The built-in node is stopped. Check P2P permissions and reopen the profile.",
   "yggdrasilEmbeddedMissing": "The built-in node is unavailable in this build. You can explicitly select system Yggdrasil to share the system node address.",

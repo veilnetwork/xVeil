@@ -620,6 +620,13 @@ In four isolated runs, four restarts took 1.46–2.16 s and four took
 did not prevent long stalls and were removed. Allow for a delay of over a
 minute after a peer restart when interpreting the connection status.
 
+In another isolated run on 2026-12-22, a one-time router refresh on
+the first stalled outbound TCP handshake gave 63.19 s and 2.16 s after
+restart. The slower case needed six retries. Only the current token
+arrived in both cases. We removed the experimental refresh. The embedded
+status in Privacy reports the routing neighbour and warns about the delay
+when reconnecting to a contact.
+
 On 2026-12-21 five of six restarts across three isolated runs recovered
 in 1.45–3.16 seconds. One took 73.19 seconds and seven timeouts. Only the
 current attempt's token arrived. The BV6600Pro history run with macOS
@@ -2060,6 +2067,13 @@ Android проверяет, что непрочитанным осталось �
 пришла только метка актуальной попытки. Дополнительные запросы убрали,
 поскольку они не устранили задержку. После перезапуска собеседника связь
 может восстанавливаться дольше минуты.
+
+22.12.2026 на изолированном стенде попробовали однократное обновление
+маршрутов при первой задержке исходящего TCP-соединения. Восстановление
+заняло 63,19 и 2,16 секунды. В первом случае потребовалось шесть повторов.
+Оба раза пришла только актуальная метка. Экспериментальное обновление
+убрали. В настройках конфиденциальности статус встроенного узла показывает
+связь с соседом и предупреждает о возможной задержке связи с собеседником.
 
 21.12.2026 в трёх изолированных прогонах пять из шести перезапусков
 заняли 1,45–3,16 секунды. Один занял 73,19 секунды после семи тайм-аутов.

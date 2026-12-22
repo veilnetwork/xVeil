@@ -4193,7 +4193,8 @@ class AppL10nEn extends AppL10n {
       'The built-in node starts with this profile when P2P is allowed. Its routing neighbour sees your IP address. Permitted contacts see this profile’s Yggdrasil address. Restart xVeil after changing modes.';
 
   @override
-  String get yggdrasilConnected => 'Connected to a Yggdrasil neighbour.';
+  String get yggdrasilConnected =>
+      'Connected to a Yggdrasil neighbour. Reconnecting to a contact after their device restarts can take over a minute.';
 
   @override
   String get yggdrasilWaiting =>

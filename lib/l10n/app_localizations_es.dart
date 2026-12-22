@@ -4229,7 +4229,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get yggdrasilConnected =>
-      'Conexión establecida con un nodo vecino de Yggdrasil.';
+      'Conexión establecida con un vecino de Yggdrasil. Si tu contacto reinicia su dispositivo, la reconexión puede tardar más de un minuto.';
 
   @override
   String get yggdrasilWaiting =>
