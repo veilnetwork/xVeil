@@ -1523,6 +1523,14 @@ to confirm a native session with the invited peer. This uses only the
 unexpired invitation, respects both P2P permissions and does not trigger
 general discovery or change the normal probe schedule.
 
+In Privacy settings, enable system Yggdrasil. With no listener, check
+that xVeil asks you to check the system node and reopen the profile.
+Once the listener is available, the status describes address sharing.
+It does not probe the network. Deny P2P while the screen is open and
+check that the status changes immediately. Reopen the profile to close
+the existing port. Run `flutter test test/yggdrasil_settings_test.dart`
+to check these transitions with a simulated system listener.
+
 For a manual check use two trusted test profiles with system Yggdrasil
 enabled, restart xVeil and check that P2P allows the other peer. For
 strangers this requires the global **Allow everyone** setting, which also
@@ -2934,6 +2942,15 @@ P2P и не имитирует аварийную остановку посре�
 На подтверждение соединения с адресатом нативным клиентом даётся пять
 секунд. Используется только действующее приглашение с учётом обоих разрешений
 P2P. Общий поиск не запускается, расписание плановых проверок сохраняется.
+
+В настройках конфиденциальности включите системный Yggdrasil. Если
+адрес недоступен, проверьте, что xVeil предлагает проверить системный узел
+и заново открыть профиль. При наличии адреса статус объясняет, кому он
+виден. Сетевых запросов для проверки доступности нет. Запретите P2P
+на этом экране и проверьте, что статус изменился сразу. Для закрытия
+уже открытого порта повторно откройте профиль. Команда
+`flutter test test/yggdrasil_settings_test.dart` проверяет эти переходы
+с имитацией системного узла.
 
 Для ручной проверки включите системный Yggdrasil и поддержку Yggdrasil
 в двух тестовых профилях, перезапустите xVeil и проверьте разрешения P2P.

@@ -4206,6 +4206,18 @@ class AppL10nRu extends AppL10n {
       'Собеседник увидит ваш адрес Yggdrasil. Продолжайте, только если доверяете источнику приглашения. Пока запрос не принят, xVeil может повторять подключение по этому адресу до семи дней.';
 
   @override
+  String get yggdrasilP2PDenied =>
+      'В этом профиле запрещён P2P. xVeil не сообщает адрес Yggdrasil.';
+
+  @override
+  String get yggdrasilSystemReady =>
+      'xVeil может сообщить системный адрес Yggdrasil контактам с разрешением P2P. Этот адрес общий для всех личностей на узле. Доступность соединения не проверялась.';
+
+  @override
+  String get yggdrasilSystemUnavailable =>
+      'Нет активного системного адреса Yggdrasil в xVeil. Проверьте системный узел и заново откройте профиль.';
+
+  @override
   String get yggdrasilSystemRestart =>
       'Чтобы закрыть порт xVeil на системном адресе Yggdrasil и завершить текущие соединения, перезапустите профиль.';
 

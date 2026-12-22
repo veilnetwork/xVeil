@@ -7238,6 +7238,24 @@ abstract class AppL10n {
   /// **'The recipient will see your Yggdrasil address. Only continue with an invitation you trust. For a pending greeting, xVeil can retry this address for up to seven days.'**
   String get inviteYggConnectHint;
 
+  /// No description provided for @yggdrasilP2PDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'This profile blocks P2P. xVeil will not share a Yggdrasil address.'**
+  String get yggdrasilP2PDenied;
+
+  /// No description provided for @yggdrasilSystemReady.
+  ///
+  /// In en, this message translates to:
+  /// **'xVeil can share the system Yggdrasil address with contacts allowed to use P2P. All identities on this node share that address. Reachability has not been tested.'**
+  String get yggdrasilSystemReady;
+
+  /// No description provided for @yggdrasilSystemUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No system Yggdrasil address is active in xVeil. Check the system node and reopen this profile.'**
+  String get yggdrasilSystemUnavailable;
+
   /// No description provided for @yggdrasilSystemRestart.
   ///
   /// In en, this message translates to:

@@ -4205,6 +4205,18 @@ class AppL10nEs extends AppL10n {
       'El contacto verá tu dirección de Yggdrasil. Continúa solo si confías en el origen de la invitación. Mientras la solicitud siga pendiente, xVeil podrá volver a usar esta dirección durante siete días.';
 
   @override
+  String get yggdrasilP2PDenied =>
+      'Este perfil bloquea P2P. xVeil no comparte la dirección de Yggdrasil.';
+
+  @override
+  String get yggdrasilSystemReady =>
+      'xVeil puede compartir la dirección de Yggdrasil del sistema con los contactos con permiso P2P. Todas las identidades de este nodo usan la misma dirección. No se ha comprobado si se puede conectar.';
+
+  @override
+  String get yggdrasilSystemUnavailable =>
+      'No hay una dirección de Yggdrasil del sistema activa en xVeil. Comprueba el nodo del sistema y vuelve a abrir este perfil.';
+
+  @override
   String get yggdrasilSystemRestart =>
       'Vuelve a abrir el perfil para cerrar el puerto de xVeil en la dirección de Yggdrasil del sistema y finalizar las conexiones actuales.';
 

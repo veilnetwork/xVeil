@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/node/embedded_yggdrasil.dart';
 import '../../data/node/yggdrasil.dart';
+import '../../domain/p2p_policy.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/p2p_policy_controller.dart';
 import '../../state/providers.dart' show realStackProvider, storageProvider;
@@ -74,10 +75,10 @@ class _YggdrasilSettingsState extends ConsumerState<YggdrasilSettings> {
     final missing = mode?.missing ?? true;
     final stack = ref.watch(realStackProvider);
     final mesh = stack?.embeddedYggdrasil;
-    // The global policy can also revoke the live listener.
-    if (mesh == null && stack?.yggdrasilListener != null) {
-      ref.watch(p2pPolicyProvider);
-    }
+    final denied = ref.watch(p2pPolicyProvider) == P2PGlobalPolicy.denied;
+    final enabled = mode?.enabled == true;
+    final systemReady =
+        mesh == null && stack?.yggdrasilListener?.canAdvertise == true;
     final hint = switch ((embedded, missing)) {
       (true, true) => l.yggdrasilEmbeddedMissing,
       (true, false) => l.yggdrasilEmbeddedHint,
@@ -89,7 +90,15 @@ class _YggdrasilSettingsState extends ConsumerState<YggdrasilSettings> {
           title: const Text('Yggdrasil'),
           subtitle: state.hasError
               ? Text(l.yggdrasilError)
-              : embedded && !missing && mode?.enabled == true
+              : enabled && denied
+              ? Text(l.yggdrasilP2PDenied)
+              : enabled && !embedded
+              ? Text(
+                  systemReady
+                      ? l.yggdrasilSystemReady
+                      : l.yggdrasilSystemUnavailable,
+                )
+              : enabled && !missing
               ? StreamBuilder<bool>(
                   stream: mesh?.connectivity,
                   builder: (context, _) {

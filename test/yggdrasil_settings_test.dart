@@ -9,6 +9,7 @@ import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/features/settings/yggdrasil_settings.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/providers.dart';
+import 'package:xveil/state/p2p_policy_controller.dart';
 import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/domain/p2p_policy.dart';
 
@@ -107,10 +108,8 @@ void main() {
     expect(await permission(), isNull);
   });
 
-  for (final changeMode in [false, true]) {
-    testWidgets('revoke active system discovery on mode change: $changeMode', (
-      tester,
-    ) async {
+  for (final action in ['disable', 'mode', 'policy']) {
+    testWidgets('revoke active system discovery on $action', (tester) async {
       final store = FakeSettingStorage();
       store.settings[yggdrasilSetting] = '1';
       store.settings[yggdrasilSystemOnlySetting] = '1';
@@ -139,12 +138,31 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(listener.canAdvertise, isTrue);
-      await tester.tap(
-        find.text(
-          changeMode ? 'Использовать системный Yggdrasil' : 'Yggdrasil',
-        ),
-      );
+      final ready = find.textContaining('может сообщить системный адрес');
+      expect(ready, findsOneWidget);
+      if (action == 'policy') {
+        final container = ProviderScope.containerOf(tester.element(ready));
+        expect(
+          await container
+              .read(p2pPolicyProvider.notifier)
+              .set(P2PGlobalPolicy.denied),
+          isTrue,
+        );
+      } else {
+        await tester.tap(
+          find.text(
+            action == 'mode' ? 'Использовать системный Yggdrasil' : 'Yggdrasil',
+          ),
+        );
+      }
       await tester.pumpAndSettle();
+      expect(ready, findsNothing);
+      if (action == 'policy') {
+        expect(
+          find.textContaining('В этом профиле запрещён P2P'),
+          findsOneWidget,
+        );
+      }
       expect(listener.canAdvertise, isFalse);
       expect(find.textContaining('закрыть порт xVeil'), findsOneWidget);
       expect(
@@ -189,6 +207,10 @@ void main() {
         expect(store.settings[yggdrasilSetting], isNull);
         await tester.tap(power);
         await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Нет активного системного адреса'),
+          findsOneWidget,
+        );
         expect(
           await EmbeddedYggdrasil.systemPermission(store, workerPresent: false),
           '1',

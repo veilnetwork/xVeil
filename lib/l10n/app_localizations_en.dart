@@ -4170,6 +4170,18 @@ class AppL10nEn extends AppL10n {
       'The recipient will see your Yggdrasil address. Only continue with an invitation you trust. For a pending greeting, xVeil can retry this address for up to seven days.';
 
   @override
+  String get yggdrasilP2PDenied =>
+      'This profile blocks P2P. xVeil will not share a Yggdrasil address.';
+
+  @override
+  String get yggdrasilSystemReady =>
+      'xVeil can share the system Yggdrasil address with contacts allowed to use P2P. All identities on this node share that address. Reachability has not been tested.';
+
+  @override
+  String get yggdrasilSystemUnavailable =>
+      'No system Yggdrasil address is active in xVeil. Check the system node and reopen this profile.';
+
+  @override
   String get yggdrasilSystemRestart =>
       'Reopen this profile to close the xVeil port on the system Yggdrasil address and end existing connections.';
 
