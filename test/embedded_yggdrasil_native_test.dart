@@ -32,6 +32,7 @@ import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/transport/veil_native.dart';
+import 'package:xveil/data/storage/storage_acl_approval.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/p2p_policy.dart';
 
@@ -70,6 +71,36 @@ class _StandNetwork extends Fake implements NetworkObservationSource {
   @override
   Future<NetworkObservation> current() async =>
       const NetworkObservation(NetworkAttachment.wifi, validated: true);
+}
+
+Future<Directory> _profileRoot() async {
+  if (!Platform.isWindows) {
+    return Directory.systemTemp.createTemp('xv-ng-profile-');
+  }
+  Future<String> claim() => claimRuntimeDirUnder(
+    Directory.systemTemp.path,
+    uniqueSuffix: 'ng-profile-$pid',
+    windowsRequireUnredirectedBase: true,
+    windowsOfferAccessReview: true,
+  );
+  try {
+    return Directory(await claim());
+  } on RuntimeDirNotPrivate catch (error) {
+    final review = error.accessReview;
+    if (review == null) rethrow;
+    final fingerprint = review.approval.fingerprint;
+    if (Platform.environment['XV_YGG_WINDOWS_RUNTIME_APPROVAL'] !=
+        fingerprint) {
+      fail('Review Windows runtime ACL for ${review.base} ($fingerprint)');
+    }
+    final previous = storageAclApprovalsForWorker();
+    try {
+      approveStorageAcl(fingerprint);
+      return Directory(await claim());
+    } finally {
+      restoreStorageAclApprovals(previous);
+    }
+  }
 }
 
 void main() {
@@ -248,11 +279,18 @@ done
       expect(ensureHiddenVolumeLoaded(), isTrue);
       final host = Platform.environment['XV_YGG_BUNDLE_HOST'];
       if (host != null) {
-        expect(EmbeddedYggdrasil.workerInBundle(host), worker);
+        expect(
+          Platform.isWindows
+              ? EmbeddedYggdrasil.windowsWorkerInBundle(host)
+              : EmbeddedYggdrasil.workerInBundle(host),
+          worker,
+        );
       }
       final lib = DynamicLibrary.open(veil!);
-      final root = await Directory.systemTemp.createTemp('xv-ng-profile-');
-      addTearDown(() => root.delete(recursive: true));
+      final root = await _profileRoot();
+      if (runtimeCleanupAllowed(root.path)) {
+        addTearDown(() => root.delete(recursive: true));
+      }
       final stores = <int, HiddenVolumeStorage>{};
       final stacks = <int, RealVeilStack>{};
       final stand = IsolatedChatStand(lib, const []);
@@ -282,6 +320,22 @@ done
         }
         if (mesh != null) {
           expect(mesh.running, isFalse);
+          if (Platform.isWindows) {
+            final status = await Process.run('powershell.exe', [
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              r"$ErrorActionPreference = 'Stop'; "
+                  'if (Get-Process | Where-Object { \$_.Id -eq ${mesh.pid} }) '
+                  '{ exit 1 }; exit 0',
+            ]);
+            expect(
+              status.exitCode,
+              0,
+              reason: 'worker ${mesh.pid} still alive',
+            );
+            return;
+          }
           final status = await Process.run('/bin/ps', [
             '-p',
             '${mesh.pid}',
@@ -640,6 +694,9 @@ done
             final container = secondary = ProviderContainer(
               overrides: [
                 storageProvider.overrideWithValue(stores[i]!),
+                deniableBootProvider.overrideWithValue(
+                  DeniableBootConfig(runtimeDir: '${root.path}/rt$i'),
+                ),
                 realStackProvider.overrideWith((_) => stack),
                 messagingServiceProvider.overrideWithValue(chats[i]!),
                 groupServiceProvider.overrideWithValue(group),

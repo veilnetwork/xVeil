@@ -49,7 +49,12 @@ import 'device_settings_sync.dart';
 import 'device_delegation_health.dart';
 import 'device_sync_appliers.dart';
 import 'device_sync_deferred_replay.dart';
-import 'providers.dart' show prefsProvider, realStackProvider, storageProvider;
+import 'providers.dart'
+    show
+        deniableBootProvider,
+        prefsProvider,
+        realStackProvider,
+        storageProvider;
 import 'group_service_providers.dart';
 import 'locale_controller.dart';
 import 'messaging.dart';
@@ -1401,7 +1406,11 @@ final deviceSyncBridgeProvider = Provider<void>((ref) {
               adoption = await RealVeilStack.adoptSovereignDocument(
                 svc.storage,
                 document: doc,
-                stagingBase: Directory.systemTemp.path,
+                // Use the same verified base as boot. On Windows the
+                // system temp directory may have been rejected at startup.
+                stagingBase:
+                    ref.read(deniableBootProvider)?.runtimeDir ??
+                    Directory.systemTemp.path,
                 publicationTimeConfig: ref.read(
                   delegationPublicationTimeProvider,
                 ),

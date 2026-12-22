@@ -739,8 +739,39 @@ mesh addresses on TCP 9000. The Mac sent 262,161 random bytes and
 verified the reversed reply byte for byte. Both sides closed their
 routes and exited on pipe closure. The initial PowerShell helper blocked
 on stdin. The successful runs used a local file for the test role.
-These checks cover the worker. A full Windows client, ARM64 and media
-capture require separate runs.
+
+On Windows 11 x64 the three-profile Flutter test initially failed to
+launch the worker or open a mesh listener with an empty environment.
+Passing only `SystemRoot` to the worker gave three consecutive passes.
+All six directed chat paths worked. The two remaining members kept
+posting while the owner was offline. All three profiles had exactly
+four posts after two sync requests. A cold unlock restored the saved
+endpoint and delivered an authenticated reply. Two Unix helper tests
+were skipped. The packaged UI, ARM64 and media capture need separate runs.
+
+The Windows 11 two-profile run used a disposable Nostr relay and pinned
+Yggdrasil neighbour on a Mac via SSH loopback forwards. After signed
+discovery the test disabled Nostr, cut both mesh links and simulated a
+network change. Both queues drained without duplicate texts. The file
+matched byte for byte. Voice, video and room calls passed with synthetic
+packets, including room permission revocation and restoration. Group,
+channel and community checks passed, including queued removals after
+another outage. Veil 0.12.14 logged eight `LIMIT tx_queue` warnings.
+They indicate dropped frames and do not measure call quality.
+
+On the same stand a linked device journaled a delegation but failed
+to adopt it when the merge used the rejected system temporary directory.
+Using the startup runtime base for private staging fixed the failure.
+The 48 s rerun applied and echoed both delegation and revocation, synced
+an offline note edit, replicated 1,048,593 bytes exactly, disconnected
+the revoked device and reopened the saved document offline. The test
+used two profiles on one PC with a locally supplied initial document.
+
+Use a private temporary directory. If Windows flags an ancestor, review
+the directory permissions before supplying the exact fingerprint printed
+by the test as `XV_YGG_WINDOWS_RUNTIME_APPROVAL` for that run only.
+The test restores process approvals immediately after claiming a fresh
+child. Reviewed trees are left for separate cleanup.
 
 Run `bash tool/nostr_stand.sh --ng --auto` with the local
 `xveil-ygg-stand:local` image and matching Veil and hidden-volume libraries.
@@ -2310,8 +2341,42 @@ RealVeilStack открывают разные скрытые тома и зап�
 Обе стороны закрыли маршруты и завершили процессы при закрытии каналов.
 В первых попытках вспомогательный процесс PowerShell зависал на чтении
 stdin. В успешных прогонах он получал свою роль из локального файла.
-Проверен сам узел. Полный клиент Windows, ARM64 и захват звука и видео
-требуют отдельной проверки.
+
+На Windows 11 x64 в тесте Flutter с тремя профилями при пустом окружении
+иногда не запускался узел или не открывался порт. После передачи узлу
+только `SystemRoot` прошли три прогона подряд. Чаты работали во всех
+шести направлениях. Пока владелец был отключён, два участника продолжали
+переписку. После двух запросов синхронизации у всех было ровно четыре
+сообщения. После полного перезапуска по сохранённому адресу пришёл
+аутентифицированный ответ. Два теста с Unix-скриптами пропущены.
+Интерфейс собранного приложения, ARM64 и захват звука и видео требуют
+отдельной проверки.
+
+В прогоне с двумя профилями на Windows 11 стенд подключался к одноразовому
+реле Nostr и закреплённому соседу Yggdrasil на Mac через локальные порты
+SSH. После обмена подписанными адресами стенд отключил Nostr, разорвал
+обе связи Yggdrasil и имитировал смену сети. Обе очереди опустели без
+дублей сообщений. Файл совпал побайтно. Прошли проверки голосового,
+видео- и группового звонков с синтетическими пакетами, включая отзыв
+и возврат разрешения в комнате. Проверены группы, каналы, сообщества
+и отложенное исключение участников после повторного обрыва. Veil 0.12.14
+выдал восемь предупреждений `LIMIT tx_queue`. Они указывают на потерю
+кадров и не позволяют оценить качество звонка.
+
+На этом же стенде связанное устройство записало делегирование в журнал,
+но не смогло применить его из-за прав системной временной папки.
+После переноса подготовки документа в каталог, проверенный при запуске,
+прогон прошёл за 48 с. Оба профиля подтвердили делегирование и отзыв.
+Синхронизировалась офлайн-правка заметки, копия файла из 1 048 593 байтов
+совпала побайтно. Устройство с отозванным доступом отключилось. Повторное
+открытие хранилища без сети подтвердило сохранение документа. Начальный
+документ для двух профилей на одном ПК стенд предоставил локально.
+
+Используйте закрытый временный каталог. Если Windows сообщает о правах
+родительского каталога, проверьте их перед передачей точного отпечатка
+из сообщения теста в `XV_YGG_WINDOWS_RUNTIME_APPROVAL` на один запуск.
+Тест восстанавливает прежние разрешения процесса сразу после создания
+подкаталога. Каталоги с таким подтверждением требуют отдельной очистки.
 
 Для автоматического соединения двух профилей запустите
 `bash tool/nostr_stand.sh --ng --auto`. Нужны образ `xveil-ygg-stand:local`

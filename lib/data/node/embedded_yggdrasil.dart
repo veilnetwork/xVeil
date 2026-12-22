@@ -261,9 +261,20 @@ final class EmbeddedYggdrasil {
       final port = local.port;
       await local.close();
       if (port < 1024 || port >= 65535) return null;
-      final child = await Process.start(executable, [
-        if (_uplink.isNotEmpty) _uplink,
-      ], includeParentEnvironment: false);
+      // Windows needs SystemRoot for reliable process and socket startup.
+      // Keep the rest of the parent's environment out of the worker.
+      final environment = <String, String>{};
+      if (Platform.isWindows) {
+        final root = Platform.environment['SystemRoot'];
+        if (root == null || root.isEmpty) return null;
+        environment['SystemRoot'] = root;
+      }
+      final child = await Process.start(
+        executable,
+        [if (_uplink.isNotEmpty) _uplink],
+        environment: environment,
+        includeParentEnvironment: false,
+      );
       final lines = StreamIterator(
         child.stdout.transform(utf8.decoder).transform(const LineSplitter()),
       );
