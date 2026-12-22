@@ -166,7 +166,7 @@ class _MessagingContacts {
       if (!isCurrent()) return;
     }
     if (status != ContactStatus.accepted) {
-      _owner.nostrRouteFor?.call(peer)?.stopEndpointReplies();
+      _owner.nostrRouteFor?.call(peer)?.stopReplies();
     }
     unawaited(_owner.onP2PPolicyChanged?.call(peer));
     _owner._contactStatusChanges.add((peer: peer, status: status));

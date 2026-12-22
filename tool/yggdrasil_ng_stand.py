@@ -92,7 +92,8 @@ def main(args):
         if (room or devices) and not auto:
             raise ValueError("--three, --devices and --linked require --auto with optional --bundle PATH")
         restart = args == ["--restart-dialer"]
-        retry = args == ["--retry-uplink"]
+        backoff = args == ["--retry-backoff"]
+        retry = backoff or args == ["--retry-uplink"]
         profiles = auto or restart or retry or args == ["--profiles"]
         if bundle:
             app = Path(args[2]).resolve(strict=True)
@@ -118,7 +119,7 @@ def main(args):
             if not filecmp.cmp(built, binary, shallow=False):
                 raise RuntimeError("Stand executable changed during staging")
         if retry:
-            retry_uplink(binary, Path(scratch) / "disconnect")
+            retry_uplink(binary, Path(scratch) / "disconnect", backoff=backoff)
             return
         if restart:
             with router(Path(scratch) / "pause") as neighbour:
@@ -173,8 +174,8 @@ def receive(bridge, expected):
     return line[1:]
 
 
-def retry_uplink(binary, pause):
-    """Observe three refused attempts before waking the sleeping worker."""
+def retry_uplink(binary, pause, *, backoff=False):
+    """Restore the neighbour with or without a local network change."""
     refused = threading.Semaphore(0)
     pause.touch()
     with router(pause, on_refused=refused.release) as neighbour, subprocess.Popen(
@@ -183,9 +184,19 @@ def retry_uplink(binary, pause):
     ) as child, contextlib.closing(child.stdin):
         child.stdin.write(secrets.token_bytes(32) + (9000).to_bytes(2, "big"))
         receive(child, b"XVEIL4")
-        for _ in range(3):
-            if not refused.acquire(timeout=12):
+        # Before the sixth connection, uncapped backoff would sleep 32 s.
+        for _ in range(5 if backoff else 3):
+            if not refused.acquire(timeout=25 if backoff else 12):
                 raise RuntimeError("Missing neighbour retry")
+        if backoff:
+            started = time.monotonic()
+            pause.unlink()
+            if (not select.select([child.stderr], [], [], 25)[0]
+                    or child.stderr.readline() != b"UPLINK 1\n"):
+                raise RuntimeError("Missing automatic recovery after five refusals")
+            elapsed = time.monotonic() - started
+            print(f"Uplink after five refusals without wake: {elapsed:.2f}s", flush=True)
+            return
         # Give the failed handshake time to return to its reconnect loop.
         time.sleep(0.25)
         hint = bytes(32) + bytes([4, 0, 0])

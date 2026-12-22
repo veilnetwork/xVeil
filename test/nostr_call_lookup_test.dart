@@ -119,6 +119,10 @@ void main() {
     delivered = [];
   });
 
+  Future<void> receive(InboundMessage m) async {
+    delivered.add(WireEnvelope.decode(m.payload).kind);
+  }
+
   NostrChatRoute create({
     bool enabled = true,
     bool groups = false,
@@ -131,6 +135,7 @@ void main() {
       crypto: _Crypto(),
       groups: groups,
       onEndpointReply: replies,
+      onGroupReply: groups ? receive : null,
       allowed: () async => active,
       accepted: () async => true,
       allowEndpoints: enabled ? () async => consent : null,
@@ -140,10 +145,6 @@ void main() {
     );
     addTearDown(route.close);
     return route;
-  }
-
-  Future<void> receive(InboundMessage m) async {
-    delivered.add(WireEnvelope.decode(m.payload).kind);
   }
 
   Uint8List endpoint(
@@ -286,6 +287,102 @@ void main() {
     expect(relay.watches, 1);
     await tester.pump(const Duration(seconds: 30));
     expect(relay.stopped, isTrue);
+    expect(delivered, isEmpty);
+  });
+
+  final group = '01' * 32;
+  String transfer(NodeId to, {String? gid}) =>
+      'grp:${gid ?? group}:${'02' * 32}:${to.hex}';
+  Uint8List snapshot(NodeId to, {String? gid}) => const WireEnvelope.groupEntry(
+    '{}',
+  ).withFrameId(transfer(to, gid: gid)).encode();
+
+  test(
+    'group subscription handles only replies for this group and direction',
+    () async {
+      final second = _Relay();
+      final route = create(groups: true, enabled: false, second: second);
+      relay.acceptWrites = second.acceptWrites = false;
+      expect(await route.deposit(snapshot(_peer)), 0);
+      expect(relay.watches, 0);
+      relay.acceptWrites = second.acceptWrites = true;
+      expect(await route.deposit(snapshot(_peer)), 2);
+      await pumpEventQueue();
+      expect(relay.watches, 1);
+      expect(second.watches, 1);
+      final push = relay.push!;
+      await push('chat', const WireEnvelope.message('later', id: 'm').encode());
+      await push('endpoint', endpoint(DateTime.now().millisecondsSinceEpoch));
+      await push('different', snapshot(_me, gid: '04' * 32));
+      await push('outbound', snapshot(_peer));
+      await push('wrongAck', WireEnvelope.ack(transfer(_me)).encode());
+      await push(
+        'otherAck',
+        WireEnvelope.ack(transfer(_peer, gid: '03' * 32)).encode(),
+      );
+      expect(delivered, isEmpty);
+      await Future.wait([
+        push('item', snapshot(_me)),
+        second.push!('item', snapshot(_me)),
+      ]);
+      await push('receipt', WireEnvelope.ack(transfer(_peer)).encode());
+      expect(delivered, [WireKind.groupEntry, WireKind.ack]);
+      active = false;
+      await push('revoked', snapshot(_me));
+      await pumpEventQueue();
+      expect(relay.stopped && second.stopped, isTrue);
+      expect(delivered, hasLength(2));
+    },
+  );
+
+  test(
+    'one window follows at most 16 published groups on this route',
+    () async {
+      final route = create(groups: true);
+      for (var i = 1; i <= 17; i++) {
+        final gid = i.toRadixString(16).padLeft(64, '0');
+        expect(await route.deposit(snapshot(_peer, gid: gid)), 1);
+        await pumpEventQueue();
+        await relay.push!('item $i', snapshot(_me, gid: gid));
+        expect(delivered, hasLength(i > 16 ? 16 : i));
+      }
+      expect(relay.watches, 1);
+      route.close();
+      await pumpEventQueue();
+      expect(relay.stopped, isTrue);
+    },
+  );
+
+  testWidgets('chunks share a single fixed group reply window', (tester) async {
+    final route = create(groups: true);
+    Uint8List chunk(int i) => const WireEnvelope.groupEntryChunk(
+      '{}',
+    ).withFrameId('grpc:${transfer(_peer)}:$i').encode();
+    expect(await route.deposit(chunk(0)), 1);
+    await tester.pump(const Duration(seconds: 28));
+    expect(await route.deposit(chunk(1)), 1);
+    await tester.pump();
+    expect(relay.watches, 1);
+    expect(relay.stopped, isFalse);
+    await relay.push!(
+      'committed',
+      WireEnvelope.ack('grpa:${transfer(_peer)}').encode(),
+    );
+    expect(delivered, [WireKind.ack]);
+    await tester.pump(const Duration(seconds: 2));
+    expect(relay.stopped, isTrue);
+    await relay.push!('late', snapshot(_me));
+    expect(delivered, hasLength(1));
+  });
+
+  test('a contact veto stops group replies even before any response', () async {
+    final route = create(groups: true);
+    expect(await route.deposit(snapshot(_peer)), 1);
+    await pumpEventQueue();
+    route.stopReplies();
+    await pumpEventQueue();
+    expect(relay.stopped, isTrue);
+    await relay.push!('late', snapshot(_me));
     expect(delivered, isEmpty);
   });
 

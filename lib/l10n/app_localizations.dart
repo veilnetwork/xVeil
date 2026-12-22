@@ -8069,7 +8069,7 @@ abstract class AppL10n {
   /// No description provided for @nostrChatGroupsHelp.
   ///
   /// In en, this message translates to:
-  /// **'Enable on both sides. Relays carry encrypted group and channel updates, attachment requests and availability notices. Between your linked devices they also carry encrypted cloud metadata. Relays see sizes and timing. Files travel separately.'**
+  /// **'Enable on both sides. Relays carry encrypted group and channel updates, attachment requests and availability notices. Between your linked devices they also carry encrypted cloud metadata. Relays see sizes and timing. Files travel separately. xVeil can keep an extra connection to each relay open for up to 30 seconds to receive replies.'**
   String get nostrChatGroupsHelp;
 
   /// No description provided for @nostrChatEndpoints.

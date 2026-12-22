@@ -265,6 +265,9 @@ class NostrChats {
     return NostrChatRoute(
       accepted: accepted,
       groups: !paired && config.groups,
+      onGroupReply: paired || !config.groups
+          ? null
+          : (msg) => _service.deliverInbound(msg, waitForReceipts: false),
       onEndpointReply: paired || !config.endpoints || endpointPolicy == null
           ? null
           : (msg) => _service.deliverInbound(msg, waitForReceipts: false),

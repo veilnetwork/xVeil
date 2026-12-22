@@ -161,8 +161,8 @@ class NostrMailRelay {
     }
   }
 
-  /// Keep one reply subscription open past EOSE. A reciprocal signed
-  /// address can arrive after this relay returns the stored head page.
+  /// Keep a bounded reply subscription open past EOSE for new events.
+  /// The calling route filters endpoint and group replies separately.
   Future<void> watchReplies(
     Uint8List label, {
     required Future<bool> Function() allowed,
@@ -503,6 +503,7 @@ class NostrChatRoute {
     this.groups = false,
     this.allowEndpoints,
     this.onEndpointReply,
+    this.onGroupReply,
     this.deviceRoute,
     this.deviceCode,
     required List<NostrMailRelay> relays,
@@ -534,6 +535,7 @@ class NostrChatRoute {
   final Future<bool> Function() accepted;
   final bool groups;
   final Future<void> Function(InboundMessage)? onEndpointReply;
+  final Future<void> Function(InboundMessage)? onGroupReply;
   late final _requested = NostrGroupRequests(me, peer);
   late final _received = NostrGroupRequests(peer, me);
   // Null for a mailbox without explicit address-sharing consent.
@@ -554,7 +556,7 @@ class NostrChatRoute {
   final _consumed = <String>{};
   void close() {
     _closed = true;
-    stopEndpointReplies();
+    stopReplies();
     for (final waiter in _waitingChunks.values) {
       waiter.complete(false);
     }
@@ -841,6 +843,11 @@ class NostrChatRoute {
       }
       if (accepted > 0 && envelope.kind == WireKind.p2pEndpoints) {
         _watchReplies(envelope);
+      } else if (accepted > 0 &&
+          next == null &&
+          (envelope.kind == WireKind.groupEntry ||
+              envelope.kind == WireKind.groupEntryChunk)) {
+        _watchGroupReplies(id);
       }
       return accepted;
     } finally {
@@ -1011,7 +1018,14 @@ class NostrChatRoute {
   Completer<void>? _replies;
   Duration _nextWatch = Duration.zero;
 
-  /// Cancel an outstanding exchange on contact or profile policy changes.
+  /// Losing contact consent also stops group delivery on the open socket.
+  void stopReplies() {
+    stopEndpointReplies();
+    final group = _groupReplies;
+    if (group != null && !group.isCompleted) group.complete();
+  }
+
+  /// A P2P preference change only affects endpoint exchanges.
   void stopEndpointReplies() {
     final active = _replies;
     if (active != null && !active.isCompleted) active.complete();
@@ -1035,12 +1049,75 @@ class NostrChatRoute {
     final done = _replies = Completer<void>();
     const window = Duration(seconds: 30);
     _nextWatch = _elapsed.elapsed + window;
-    final deadline = Timer(window, stopEndpointReplies);
-    bool pending() => !_closed && !done.isCompleted && _freshEndpoint(request);
+    _watchMailbox(
+      done,
+      window,
+      deliver,
+      current: () => _freshEndpoint(request),
+      consent: () => _endpointPermitted(request),
+      clear: () => _replies = null,
+    );
+  }
+
+  Completer<void>? _groupReplies;
+  Duration _nextGroupWatch = Duration.zero;
+  final _watchedGroups = <String>{};
+
+  // The full ID and the intended recipient are validated by _mailId.
+  static final _groupPrefix = RegExp(r'^(?:grpc:|grpa:)?grp:([0-9a-f]{64}):');
+
+  // A committed snapshot can trigger a reciprocal snapshot and its receipt.
+  // Avoid a full poll interval per leg. Only a new accepted group publication
+  // starts a window. Chunks and retries cannot prolong it.
+  void _watchGroupReplies(String id) {
+    final deliver = onGroupReply;
+    if (_closed || !groups || deviceRoute != null || deliver == null) return;
+    final group = _groupPrefix.firstMatch(id)?.group(1);
+    if (group == null) return;
+    final active = _groupReplies;
+    if (active != null) {
+      // A burst across several conversations still uses one subscription.
+      if (!active.isCompleted && _watchedGroups.length < 16) {
+        _watchedGroups.add(group);
+      }
+      return;
+    }
+    if (_elapsed.elapsed < _nextGroupWatch) return;
+    _watchedGroups.add(group);
+    final done = _groupReplies = Completer<void>();
+    _nextGroupWatch = _elapsed.elapsed + const Duration(minutes: 1);
+    _watchMailbox(
+      done,
+      const Duration(seconds: 30),
+      deliver,
+      groupReplies: true,
+      clear: () {
+        _watchedGroups.clear();
+        _groupReplies = null;
+      },
+    );
+  }
+
+  void _watchMailbox(
+    Completer<void> done,
+    Duration window,
+    Future<void> Function(InboundMessage) deliver, {
+    bool groupReplies = false,
+    bool Function()? current,
+    Future<bool> Function()? consent,
+    required void Function() clear,
+  }) {
+    void stop() {
+      if (!done.isCompleted) done.complete();
+    }
+
+    final deadline = Timer(window, stop);
+    bool pending() =>
+        !_closed && !done.isCompleted && (current?.call() ?? true);
     Future<bool> permitted() async =>
         pending() &&
         await _active() &&
-        await _endpointPermitted(request) &&
+        (consent == null || await consent()) &&
         pending();
     Future<void> watch(NostrMailRelay relay) async {
       try {
@@ -1054,6 +1131,7 @@ class NostrChatRoute {
               {id: blob},
               deliver,
               lookupPending: pending,
+              groupReplies: groupReplies,
               allowDelivery: () async {
                 if (await permitted()) return true;
                 if (!done.isCompleted) done.complete();
@@ -1070,8 +1148,8 @@ class NostrChatRoute {
     unawaited(
       Future.wait(_relays.map(watch)).whenComplete(() {
         deadline.cancel();
-        stopEndpointReplies();
-        _replies = null;
+        stop();
+        clear();
       }),
     );
   }
@@ -1209,6 +1287,7 @@ class NostrChatRoute {
     Map<String, Uint8List> rows,
     Future<void> Function(InboundMessage) deliver, {
     bool Function()? lookupPending,
+    bool groupReplies = false,
     Future<bool> Function()? allowDelivery,
   }) async {
     for (final MapEntry(key: eventId, value: blob) in rows.entries) {
@@ -1230,13 +1309,25 @@ class NostrChatRoute {
           }
           data = opened.data;
         }
-        if ((lookupPending != null || device != null) &&
+        if (groupReplies) {
+          if (device != null || !groups || data.length > 16384) continue;
+          final reply = WireEnvelope.decode(data);
+          final id = switch (reply.kind) {
+            WireKind.groupEntry || WireKind.groupEntryChunk => reply.frameId,
+            WireKind.ack => reply.id,
+            _ => null,
+          };
+          if (id == null ||
+              !_watchedGroups.contains(_groupPrefix.firstMatch(id)?.group(1))) {
+            continue;
+          }
+        } else if ((lookupPending != null || device != null) &&
             (data.length > 16384 ||
                 WireEnvelope.decode(data).kind != WireKind.p2pEndpoints)) {
           continue;
         }
         // Check local consent again for each delivery. A live subscription
-        // also renews the route decision before handing off an endpoint.
+        // also renews the route decision before handing off each reply.
         // Outbound receipts go through their own send gate.
         if (_closed || !await accepted() || _closed) return;
         if (allowDelivery != null &&
@@ -1245,7 +1336,7 @@ class NostrChatRoute {
         }
         if (!await _accepts(data) || _closed) continue;
         if (lookupPending?.call() == false) return;
-        // A normal poll and several relays can return the same endpoint.
+        // A normal poll and several relays can return the same event.
         if (_consumed.contains(eventId) || !_delivering.add(eventId)) continue;
         try {
           if (device != null) {

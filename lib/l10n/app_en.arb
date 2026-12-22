@@ -1947,7 +1947,7 @@
   "volPending": "Connection unconfirmed. The node may retry until restarted.",
   "nostrChatHelp": "While Veil is available, create a code and share it with your contact in a secure chat. Save the same code and at least one common relay on both devices. Valid contact certificates are required.",
   "nostrChatGroups": "Groups and communities over Nostr",
-  "nostrChatGroupsHelp": "Enable on both sides. Relays carry encrypted group and channel updates, attachment requests and availability notices. Between your linked devices they also carry encrypted cloud metadata. Relays see sizes and timing. Files travel separately.",
+  "nostrChatGroupsHelp": "Enable on both sides. Relays carry encrypted group and channel updates, attachment requests and availability notices. Between your linked devices they also carry encrypted cloud metadata. Relays see sizes and timing. Files travel separately. xVeil can keep an extra connection to each relay open for up to 30 seconds to receive replies.",
   "nostrChatEndpoints": "Arrange P2P over Nostr",
   "nostrChatEndpointsHelp": "Allow P2P and enable this setting on both sides. Your contact can learn your IP addresses and ports. The relay receives a sealed offer. A reachable address is required.",
   "nostrChatAlongside": "Use Nostr even when Veil relays are available",

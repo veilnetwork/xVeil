@@ -1468,12 +1468,21 @@ void main() {
           () async =>
               (await replica.listItems()).single.contentId == offline.contentId,
         );
-        await waitFor(
-          'Nostr receipt',
-          () async =>
-              await drained(sender.store, bob) &&
-              await drained(recipient.store, alice),
-        );
+        // Applying a snapshot may queue a reciprocal update just after
+        // the first receipt. Keep Veil disconnected until both outboxes
+        // and the relay have stayed quiet across multiple observations.
+        int? lastCount;
+        Duration? quietSince;
+        await waitFor('Nostr receipts settled', () async {
+          final empty = await drained(sender.store, bob) &&
+              await drained(recipient.store, alice);
+          final count = relay.accepted.values.expand((ids) => ids).length;
+          if (!empty || count != lastCount) quietSince = null;
+          lastCount = count;
+          if (!empty || count < 2) return false;
+          quietSince ??= clock.elapsed;
+          return clock.elapsed - quietSince! >= const Duration(seconds: 2);
+        });
         final metadata = (await replica.listItems()).single;
         expect(metadata.id, offline.id);
         expect(metadata.revision, offline.revision);

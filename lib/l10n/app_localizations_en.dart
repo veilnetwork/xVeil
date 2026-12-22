@@ -4649,7 +4649,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get nostrChatGroupsHelp =>
-      'Enable on both sides. Relays carry encrypted group and channel updates, attachment requests and availability notices. Between your linked devices they also carry encrypted cloud metadata. Relays see sizes and timing. Files travel separately.';
+      'Enable on both sides. Relays carry encrypted group and channel updates, attachment requests and availability notices. Between your linked devices they also carry encrypted cloud metadata. Relays see sizes and timing. Files travel separately. xVeil can keep an extra connection to each relay open for up to 30 seconds to receive replies.';
 
   @override
   String get nostrChatEndpoints => 'Arrange P2P over Nostr';

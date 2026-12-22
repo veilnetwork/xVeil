@@ -549,6 +549,10 @@ The embedded worker caps exponential backoff at 20 seconds for its
 single pinned uplink while running. This limits the sleep between
 attempts. Dial, handshake and session recovery take additional time.
 On 2026-12-22 the explicit wake after three refusals took 0.75 s.
+Run `python3 -B tool/yggdrasil_ng_stand.py --retry-backoff` to restore
+the neighbour after five refused connections without a wake. The next
+connection must succeed within 25 s, including the handshake. It took
+20.06 s on the same host.
 
 On 2026-12-21 two runs with network notifications preserved the original
 call and channel. Times are in milliseconds. Uplink and session admission
@@ -850,6 +854,14 @@ Nostr paused under the saved relay policy. The harness changes link
 availability and supplies local relay invitations. It does not test relay
 discovery, screen gestures, mobile network changes or neighbour selection
 in a larger group.
+
+With the bounded group reply subscription on 2026-12-22, two runs reached
+matching histories and empty queues via Nostr at 14 s in both cases.
+The temporary and regular relays delivered at 21/22 s and 34/35 s.
+After both relays stopped, Yggdrasil delivered at 50/49 s. Both offline
+checks passed at 52/51 s. The first mesh exchange took 10 s in each run.
+The neighbour outage is now shorter. Test longer retry intervals with
+`--retry-backoff` separately.
 
 On 2026-12-22, before capping uplink backoff, one run failed to regain
 direct admission in 100 s. A second missed the 35 s deadline for both
@@ -1468,7 +1480,7 @@ metadata case, or use `--ng --cloud` for the embedded pair. Both variants
 use a disposable Docker Nostr relay. While connected, enable group
 exchange on both contacts and leave endpoint sharing off. After an offline
 edit restart both profiles. With no direct connection, wait for the
-encrypted revision and both queues to drain through normal Nostr polling.
+encrypted revision and both queues to drain without a manual poll.
 Verify a single head and no local copy of its body. Disable Nostr before
 restoring the known direct route and checking the full text and revocation.
 On 2026-12-21 with Docker ygg0, the revision appeared at 39.8 s, queues
@@ -1478,6 +1490,30 @@ On 2026-12-22 a repeat with Docker ygg0 reached the same checkpoints at
 41.6, 130.9 and 131.9 s. The revision was visible for about 89 s before
 both queues drained. The test explicitly rejoins the known address after
 disabling Nostr. It does not measure automatic route recovery.
+
+The trace showed three consecutive 30 s polling intervals for the
+reciprocal snapshots and receipts. After a relay accepts a new snapshot
+or chunk, xVeil can now subscribe to replies for up to 30 s, once per
+minute per route. Up to 16 groups with accepted publications can share
+that window on a route. This opens one extra WebSocket to each
+configured relay, exposing connection timing and the existing incoming
+mailbox label to it. The group ID stays inside the sealed message.
+A rejected write does not start a subscription. Retries do not extend
+the deadline. The route checks consent before subscribing and delivering.
+Other groups and ordinary chat still use the scheduled poll. Test with
+`flutter test --no-pub test/nostr_call_lookup_test.dart`.
+
+On 2026-12-22 after this change, the revision, empty queues and body
+checks took 40.56, 41.39 and 42.40 s with system Yggdrasil, and 40.01,
+40.83 and 42.02 s with embedded Yggdrasil. Both checks passed revocation.
+These are local timings. The first update still waited for a regular poll.
+
+An empty queue can precede a reciprocal update. The stand now requires
+two seconds of empty outboxes and an unchanged accepted event count
+before enabling Yggdrasil. In the repeat with this check, metadata,
+settled receipts and content arrived at 40.455, 43.291 and 44.328 s on
+system Yggdrasil and 39.709, 42.802 and 43.994 s on embedded Yggdrasil.
+
 One earlier helper stalled during a concurrent rebuild on the external
 volume. The runner now stages a separate executable per run. The cause
 of that stall has not been confirmed.
@@ -2207,6 +2243,9 @@ CallService и нативный зашифрованный канал с тес�
 единственному настроенному соседу растёт до 20 секунд. Установление
 соединения и восстановление сессии занимают дополнительное время.
 22.12.2026 после трёх отказов подключение по команде заняло 0,75 с.
+Команда `python3 -B tool/yggdrasil_ng_stand.py --retry-backoff` возвращает
+соседа после пяти отказов без сигнала ОС. На подключение вместе с
+рукопожатием отводится 25 с. На том же стенде оно заняло 20,06 с.
 
 21.12.2026 в двух прогонах с уведомлениями о смене сети сохранились
 исходный звонок и медиаканал. Время указано в миллисекундах. Подключение
@@ -2523,6 +2562,14 @@ Yggdrasil и обрыв TCP реальные. Проверяются исход�
 Nostr и приостановка Nostr по настройкам чата. Доступность путей и адреса
 реле задаёт стенд. Обнаружение реле, нажатия в интерфейсе, смена сети
 телефоном и выбор соседей большой группы в этот сценарий не входят.
+
+22.12.2026 после добавления кратковременной подписки на ответы групп в
+двух прогонах первая сверка через Yggdrasil прошла на 10-й секунде,
+через Nostr на 14-й. Через временное реле сверка прошла на 21-й и 22-й,
+через штатное на 34-й и 35-й секундах. После отключения обоих реле
+Yggdrasil доставил сообщения на 50-й и 49-й секундах. Сверка без сети
+прошла на 52-й и 51-й. Обрыв связи с соседом стал короче. Длительные
+интервалы повторного подключения проверяются отдельно в `--retry-backoff`.
 
 22.12.2026 до ограничения паузы в первом прогоне прямая сессия не
 восстановилась за 100 с. Во втором за 35 с не удалось дождаться обоих
@@ -3172,7 +3219,7 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 При первой связи включите обмен группами у обоих контактов, оставив
 обмен адресами выключенным. После правки без сети перезапустите оба
 профиля. Без прямой связи дождитесь новой версии и опустошения очередей
-при штатном опросе Nostr. Проверьте одну версию и отсутствие файла на
+без ручного опроса Nostr. Проверьте одну версию и отсутствие файла на
 получателе. Отключите Nostr, верните прямой маршрут по известному адресу,
 проверьте текст и отзыв доступа. 21.12.2026 с ygg0 в Docker метаданные
 пришли на 39,8 с, очереди опустели на 129,1 с, текст проверен на 130,3 с.
@@ -3181,6 +3228,32 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 130,9 и 131,9 с. От появления версии до опустошения очередей прошло
 около 89 с. После отключения Nostr стенд сам запрашивает соединение
 по известному адресу. Автоматический возврат маршрута здесь не измеряется.
+
+На встречные обновления и квитанции уходило три интервала опроса по 30 с.
+Теперь, когда реле Nostr принимает новый снимок группы или его часть,
+клиент может подписаться на ответы на срок до 30 с. Одну подписку делят
+до 16 групп, публикации которых приняло реле. На одном маршруте подписка
+открывается не чаще раза в минуту. Каждое настроенное
+реле видит время дополнительного подключения WebSocket и прежнюю метку
+входящего ящика. Идентификатор группы остаётся внутри зашифрованного
+сообщения. Отказ записи не запускает подписку, повторы не продлевают её.
+Перед подпиской и доставкой повторно проверяются разрешения. Остальные
+группы и личные сообщения забираются при обычном опросе. Проверка
+выполняется командой `flutter test --no-pub test/nostr_call_lookup_test.dart`.
+
+22.12.2026 после изменения с системным Yggdrasil версия появилась на
+40,56 с, очереди опустели на 41,39 с, текст проверен на 42,40 с.
+Со встроенным узлом те же этапы прошли на 40,01, 40,83 и 42,02 с.
+В обоих случаях проверен отзыв доступа. Замеры локальные. Первая
+версия по-прежнему поступила при очередном опросе.
+
+После опустошения очереди может появиться встречное обновление. Теперь
+перед включением Yggdrasil стенд две секунды проверяет, что обе очереди
+пусты и число событий, принятых реле, не меняется. При повторе с этой
+проверкой метаданные, завершение обмена квитанциями и текст зафиксированы
+для системного узла на 40,455, 43,291 и 44,328 с, для встроенного
+на 39,709, 42,802 и 43,994 с.
+
 В одном из ранних запусков во время пересборки на внешнем диске процесс
 перестал отвечать. Теперь каждый запуск использует отдельную копию
 программы. Точную причину зависания установить не удалось.
