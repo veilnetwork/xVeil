@@ -107,6 +107,9 @@ final class EmbeddedYggdrasil {
   static Future<String?> bundledWorker() async {
     if (!configured) return null;
     if (Platform.isMacOS) return workerInBundle(Platform.resolvedExecutable);
+    if (Platform.isWindows) {
+      return windowsWorkerInBundle(Platform.resolvedExecutable);
+    }
     if (!Platform.isAndroid) return null;
     // The package manager owns the executable. Never copy it to a writable
     // profile directory or accept a path supplied by a peer.
@@ -117,6 +120,20 @@ final class EmbeddedYggdrasil {
     } catch (_) {
       return null;
     }
+  }
+
+  @visibleForTesting
+  static String? windowsWorkerInBundle(String executable) {
+    if (!p.isAbsolute(executable) ||
+        p.basename(executable).toLowerCase() != 'xveil.exe') {
+      return null;
+    }
+    final worker = p.join(p.dirname(executable), 'xveil-yggdrasil.exe');
+    if (FileSystemEntity.typeSync(worker, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return null;
+    }
+    return worker;
   }
 
   @visibleForTesting

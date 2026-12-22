@@ -719,6 +719,29 @@ endpoint and process cleanup. The stand also covers denied P2P, malformed
 startup and address isolation. Physical-device pairing and mobile lifecycle
 remain open.
 
+For Windows set `XVEIL_YGG_UPLINK` to an approved neighbour
+(`IPv4:port#64-lowercase-hex-public-key`) in the build environment. Run
+`python builder.py windows --debug`. The builder passes that setting to
+Flutter and stages `xveil-yggdrasil.exe` and `xveil-yggdrasil-LICENSE.txt`
+beside `xveil.exe`. The worker and runner PE architectures must match.
+Building without the setting removes both staged files. A bare Flutter
+build does not perform this packaging step. The app only looks beside
+its own executable. Profile opt-in and peer permission still apply.
+
+On 22 December the Windows 11 x64 MSVC build passed all ten native
+tests. The staging check used an existing runner as the architecture
+fixture. The staged worker matched the new locked build byte for byte.
+Both Windows 10 and 11 x64 ran that same worker and a separate MinGW
+build. Each paired with a Mac via a pinned isolated LAN neighbour.
+The test parent supplied random seeds and a loopback service port over
+stdin, checked rejection of an unknown route, then admitted the two
+mesh addresses on TCP 9000. The Mac sent 262,161 random bytes and
+verified the reversed reply byte for byte. Both sides closed their
+routes and exited on pipe closure. The initial PowerShell helper blocked
+on stdin. The successful runs used a local file for the test role.
+These checks cover the worker. A full Windows client, ARM64 and media
+capture require separate runs.
+
 Run `bash tool/nostr_stand.sh --ng --auto` with the local
 `xveil-ygg-stand:local` image and matching Veil and hidden-volume libraries.
 The stand supplies a disposable Yggdrasil neighbour via
@@ -2264,6 +2287,31 @@ RealVeilStack открывают разные скрытые тома и зап�
 повторный запуск по прежнему адресу, остановка процессов, запрет P2P,
 сбой при старте и изоляция адресов. Автоматическое соединение разных
 физических устройств и запуск на телефоне требуют отдельной проверки.
+
+Для Windows задайте в окружении сборки `XVEIL_YGG_UPLINK` с адресом
+разрешённого соседа в формате `IPv4:порт#ключ`. Публичный ключ содержит
+64 шестнадцатеричные цифры в нижнем регистре. Команда
+`python builder.py windows --debug` передаёт настройку Flutter и помещает
+`xveil-yggdrasil.exe` и `xveil-yggdrasil-LICENSE.txt` рядом с `xveil.exe`.
+Сборщик сверяет архитектуру обоих исполняемых файлов. При сборке без
+настройки он убирает оба файла узла. Прямой вызов Flutter пропускает
+эту операцию. xVeil ищет узел только рядом со своим исполняемым файлом.
+Для работы нужны разрешения профиля и участников.
+
+22 декабря сборка MSVC на Windows 11 x64 прошла 10 нативных тестов.
+Для проверки архитектуры при упаковке использован готовый исполняемый
+файл клиента. Упакованный узел побайтно совпал с новой сборкой Cargo.
+На Windows 10 и 11 x64 проверены этот узел и отдельная сборка MinGW.
+Каждый ПК соединялся с Mac через изолированного соседа в локальной сети
+с закреплённым ключом. Стенд передавал случайные ключевые данные и порт
+локальной службы через stdin, проверял отказ для неизвестного маршрута
+и разрешал обмен между двумя адресами сети на TCP 9000. Mac передавал
+262 161 случайный байт и побайтно проверял ответ в обратном порядке.
+Обе стороны закрыли маршруты и завершили процессы при закрытии каналов.
+В первых попытках вспомогательный процесс PowerShell зависал на чтении
+stdin. В успешных прогонах он получал свою роль из локального файла.
+Проверен сам узел. Полный клиент Windows, ARM64 и захват звука и видео
+требуют отдельной проверки.
 
 Для автоматического соединения двух профилей запустите
 `bash tool/nostr_stand.sh --ng --auto`. Нужны образ `xveil-ygg-stand:local`

@@ -1484,6 +1484,8 @@ def _arm64_windows_cmake_env() -> None:
 
 
 def _windows(release: bool) -> list[Step]:
+    import macos_yggdrasil
+    neighbour = macos_yggdrasil.uplink()
     _arm64_windows_cmake_env()
     profile = "--release" if release else ""
     out = "release" if release else "debug"
@@ -1551,6 +1553,7 @@ def _windows(release: bool) -> list[Step]:
                 f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                 *_native_version_defines(),
                 *_network_define(),
+                *([f"--dart-define=XVEIL_YGG_UPLINK={neighbour}"] if neighbour else []),
                 *_publication_time_define(),
                 # The FOURTH platform to be missed by this, after Android,
                 # Linux and macOS — see _debug_hook_define. Without it a
@@ -1562,6 +1565,12 @@ def _windows(release: bool) -> list[Step]:
                 *_diagnostic_report_define(release),
             ],
             env=_build_env(msvc=True, **_engine_policy_env(release)),
+        ),
+        Step(
+            "stage embedded Windows Yggdrasil",
+            argv=[sys.executable, os.path.join(ROOT, "scripts", "windows_yggdrasil.py"),
+                  runner, _flutter_host_arch(), out, "1" if neighbour else "0"],
+            env=_build_env(msvc=True, XVEIL_YGG_UPLINK=neighbour),
         ),
         # Staged after the Flutter build, which creates the runner directory.
         Step(

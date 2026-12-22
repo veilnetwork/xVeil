@@ -16,6 +16,25 @@ import 'package:xveil/domain/p2p_policy.dart';
 import 'support/fake_setting_storage.dart';
 
 void main() {
+  test('Windows mesh worker must be beside the xVeil runner', () async {
+    final root = await Directory.systemTemp.createTemp('xv-win-worker-');
+    addTearDown(() => root.delete(recursive: true));
+    final runner = File.fromUri(root.uri.resolve('xveil.exe'));
+    final worker = File.fromUri(root.uri.resolve('xveil-yggdrasil.exe'));
+    final lookup = EmbeddedYggdrasil.windowsWorkerInBundle;
+    expect(lookup(runner.path), isNull);
+    await worker.create();
+    expect(lookup('xveil.exe'), isNull);
+    expect(lookup(worker.path), isNull);
+    expect(lookup(runner.path), worker.path);
+    if (!Platform.isWindows) {
+      await runner.create();
+      await worker.delete();
+      await Link(worker.path).create(runner.path);
+      expect(lookup(runner.path), isNull);
+    }
+  });
+
   test(
     'bundle lookup rejects redirects and missing helpers',
     () async {
