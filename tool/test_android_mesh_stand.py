@@ -42,6 +42,67 @@ class CellularStandTest(unittest.TestCase):
                     run.assert_not_called()
                 self.assertEqual(poll.call_count, int(wait))
 
+    def test_one_install_for_multiple_fresh_profiles_and_relays(self):
+        package = "network.veil.xveil.qa.p012345"
+        seen = []
+
+        def attempt(work):
+            self.assertTrue(work.is_dir())
+            if seen:
+                self.assertFalse(seen[-1][0].exists())
+            seen.append((work, chat.os.environ["XV_CELLULAR_WSS"]))
+            return 1 if len(seen) == 1 else 0
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(chat.os.environ, XV_ANDROID_SESSION="1", XV_CELLULAR_WSS="wss://a.example"),
+            patch.object(chat, "install_qa") as install,
+            patch.object(chat, "stop_qa") as stop,
+            patch.object(chat, "output", return_value="Success") as clear,
+            patch.object(chat.subprocess, "run") as remove,
+            patch.object(chat.select, "select", return_value=([1], [], [])),
+            patch.object(chat.sys, "stdin") as stream,
+            patch("builtins.print"),
+        ):
+            stream.readline.side_effect = ["again", "wss://b.example/", "done"]
+            with self.assertRaises(SystemExit) as result:
+                chat.test_session(package, "qa.apk", root, attempt, cellular=True)
+            self.assertEqual(result.exception.code, 1)
+            self.assertEqual([url for _, url in seen], [
+                "wss://a.example", "wss://a.example", "wss://b.example"
+            ])
+            install.assert_called_once_with("qa.apk")
+            self.assertEqual(stop.call_count, 3)
+            self.assertEqual(clear.call_count, 3)
+            clear.assert_called_with("adb", "shell", "pm", "clear", package)
+            remove.assert_called_once_with(["adb", "uninstall", package], check=True)
+
+    def test_no_session_cleanup_of_an_existing_or_personal_app(self):
+        with patch.object(chat, "install_qa", side_effect=RuntimeError), patch.object(
+            chat.subprocess, "run"
+        ) as adb:
+            with self.assertRaises(ValueError):
+                chat.test_session("network.veil.xveil", "qa.apk", None, None, cellular=True)
+            with self.assertRaises(RuntimeError):
+                chat.test_session("network.veil.xveil.qa.p0123", "qa.apk", None, None, cellular=True)
+            adb.assert_not_called()
+
+    def test_session_never_reuses_a_profile_after_clear_failure(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.dict(chat.os.environ, XV_ANDROID_SESSION="1"),
+            patch.object(chat, "install_qa"),
+            patch.object(chat, "stop_qa"),
+            patch.object(chat, "output", return_value="Failed"),
+            patch.object(chat, "next_endpoint") as again,
+            patch.object(chat.subprocess, "run") as remove,
+        ):
+            package = "network.veil.xveil.qa.p0123"
+            with self.assertRaisesRegex(RuntimeError, "Cannot clear"):
+                chat.test_session(package, "qa.apk", root, lambda _: 0, cellular=True)
+            again.assert_not_called()
+            remove.assert_called_once_with(["adb", "uninstall", package], check=True)
+
     def test_requires_mobile_route_and_wifi_off(self):
         for route, wifi in [("dev wlan0", "0"), ("dev rmnet_data3", "1"), ("dev tun0", "0")]:
             with patch.object(chat, "output", side_effect=["1.1.1.1 " + route, wifi]):

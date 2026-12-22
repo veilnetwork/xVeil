@@ -101,7 +101,13 @@ void main() {
             progress?.call(values);
             return values['phase'] == phase;
           },
-          seconds: phase == 'serving' ? 45 * 60 : 125,
+          seconds: phase == 'serving'
+              ? 45 * 60
+              : cellular != null && phase == 'group'
+              ? 490
+              : cellular != null && phase == 'received'
+              ? 245
+              : 125,
           interval: phase == 'serving'
               ? const Duration(seconds: 2)
               : const Duration(milliseconds: 350),
@@ -459,6 +465,7 @@ void main() {
             );
           };
         }
+        final receiptBudget = cellular == null ? 125 : 245;
         await until('queued message missing on Mac', () async {
           final data = await shell(
             'run-as $package cat files/result',
@@ -471,7 +478,7 @@ void main() {
           }
           return (await resumed.store.loadMessageById(phone.hex, id))?.body ==
               'Android offline';
-        });
+        }, seconds: receiptBudget);
         debugPrint('Mac received the queued message. Sending reply.');
         await resumed.service.sendText(phone, 'Mac reply');
         final reply = (await resumed.store.loadMessages(
@@ -489,6 +496,7 @@ void main() {
                 reply.id,
               ))?.status ==
               MessageStatus.delivered,
+          seconds: receiptBudget,
         );
         expect((await fresh.client.peers()).where((p) => p.isActive), isEmpty);
         if (groups) {
@@ -517,6 +525,7 @@ void main() {
           await until(
             'group outbox',
             () async => (await resumed.store.pendingOutboxFrames()).isEmpty,
+            seconds: receiptBudget,
           );
           final posts = await owner.messagesOf(gid);
           expect(posts, hasLength(2));
@@ -788,7 +797,15 @@ void main() {
         lan == null ||
         path == null ||
         env['HIDDEN_VOLUME_FFI_DYLIB'] == null,
-    timeout: Timeout(Duration(minutes: seconds > 0 ? 65 : 15)),
+    timeout: Timeout(
+      Duration(
+        minutes: seconds > 0
+            ? 65
+            : env['XV_CELLULAR_WSS'] != null
+            ? 25
+            : 15,
+      ),
+    ),
   );
 }
 

@@ -176,7 +176,9 @@ Future<void> main() async {
       result['before'] = before.relay.name;
       Future<void> waitFor(String reason, Future<bool> Function() ready) async {
         final elapsed = Stopwatch()..start();
-        while (elapsed.elapsed < const Duration(seconds: 120)) {
+        // LTE may lose multiple 30-second polls after a successful deposit.
+        final budget = Duration(seconds: cellular && resume ? 240 : 120);
+        while (elapsed.elapsed < budget) {
           if (await ready()) return;
           await Future<void>.delayed(const Duration(milliseconds: 250));
         }

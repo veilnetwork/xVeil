@@ -4238,6 +4238,13 @@ on 2026-12-22 in 3 min 18 s, including the group reply and empty queues.
 
 #### Android on mobile data and Mac via a public Nostr relay
 
+For several cellular runs with one installation add `XV_ANDROID_SESSION=1`.
+After each run the stand stops the QA app, verifies process exit and clears
+only its disposable package. Enter `again` or another approved WSS URL
+to run with fresh identities. Enter `done` to uninstall. EOF or ten minutes
+of inactivity also ends the session. A failed trial still causes a nonzero
+exit even if a later trial succeeds. Changes to the APK require a new install.
+
 For phones with a short installation prompt, set `XV_ANDROID_WAIT_INSTALL=1`
 in the command below. After verifying the APK the runner waits up to ten
 minutes. Unlock the phone, type `install` and press Enter in the terminal,
@@ -4927,6 +4934,14 @@ Veil 0.12.14 прошла за 3 мин 38 с с учётом создания �
 прошёл за 3 мин 18 с, включая ответ в группе и проверку пустых очередей.
 
 #### Android через сотовую сеть и Mac через публичное реле Nostr
+
+Для нескольких прогонов с одной установкой добавьте `XV_ANDROID_SESSION=1`.
+После каждого прогона стенд останавливает приложение, проверяет завершение
+процесса и очищает данные только своего тестового пакета. Введите `again`
+или другой согласованный адрес WSS для запуска с новыми личностями.
+Команда `done`, закрытие ввода или десять минут бездействия завершают сеанс
+и удаляют пакет. Если хотя бы один прогон упал, итоговый код возврата
+ненулевой. При изменении APK нужна новая установка.
 
 Если окно установки на телефоне быстро закрывается, добавьте в команду
 ниже `XV_ANDROID_WAIT_INSTALL=1`. После проверки APK стенд ждёт до десяти

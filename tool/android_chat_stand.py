@@ -291,6 +291,51 @@ def fresh_identity():
         lib.veil_free_string(ptr)
 
 
+def next_endpoint(current):
+    print("QA ready: enter again, a new wss://hostname, or done (10 min timeout)", flush=True)
+    if not select.select([sys.stdin], [], [], 600)[0]:
+        return None
+    answer = sys.stdin.readline().strip()
+    if not answer or answer == "done":
+        return None
+    return current if answer == "again" else cellular_endpoint(answer)
+
+
+def stop_qa(package):
+    subprocess.run(["adb", "shell", "am", "force-stop", package], check=True)
+    if subprocess.run(["adb", "shell", "pidof", package], check=False).returncode != 1:
+        raise RuntimeError(f"Cannot confirm shutdown of {package}")
+
+
+def test_session(package, apk, root, attempt, *, cellular):
+    # Only a fresh random QA package installed here may be cleared or removed.
+    if not re.fullmatch(r"network[.]veil[.]xveil[.]qa[.]p0[0-9]+", package):
+        raise ValueError("Expected disposable QA package")
+    repeat = cellular and os.environ.get("XV_ANDROID_SESSION") == "1"
+    failed = 0
+    install_qa(apk)
+    try:
+        while True:
+            try:
+                with tempfile.TemporaryDirectory(dir=root) as work:
+                    code = attempt(Path(work))
+                    failed = failed or code
+            finally:
+                stop_qa(package)
+            if not repeat:
+                break
+            if output("adb", "shell", "pm", "clear", package) != "Success":
+                raise RuntimeError("Cannot clear disposable QA profile")
+            endpoint = next_endpoint(os.environ["XV_CELLULAR_WSS"])
+            if endpoint is None:
+                break
+            os.environ["XV_CELLULAR_WSS"] = endpoint
+    finally:
+        subprocess.run(["adb", "uninstall", package], check=True)
+    if failed:
+        raise SystemExit(failed)
+
+
 def run():
     if len(sys.argv) < 3:
         raise SystemExit(
@@ -366,18 +411,18 @@ def run():
     package = "network.veil.xveil.qa.p0" + str(secrets.randbits(64))
     with tempfile.TemporaryDirectory(dir="/private/tmp/", prefix="xvp0-") as tmp:
         apk = build(Path(tmp), veil, package)
-        install_qa(apk)
-        try:
+
+        def attempt(work):
             if cellular:
                 check_cellular()
-                mac = Path(tmp) / "mac.toml"
+                mac = work / "mac.toml"
                 mac.write_bytes(fresh_identity())
                 os.environ["XV_CELLULAR_IDENTITY"] = str(mac)
                 subprocess.run(["adb", "shell", "run-as", package, "mkdir", "-p", "files"], check=True)
                 subprocess.run(["adb", "shell", "-T", "run-as", package, "tee", "files/identity"],
                                input=fresh_identity(), stdout=subprocess.DEVNULL, check=True)
             with host_packages(veil) as selected, local_relay():
-                subprocess.run(
+                test = subprocess.run(
                     [
                         "flutter",
                         "test",
@@ -387,23 +432,18 @@ def run():
                         "test/android_volunteer_native_test.dart",
                     ],
                     env=dict(os.environ, XV_ANDROID_QA=package, XV_MAC_LAN=str(host)),
-                    check=True,
+                    check=False,
                 )
+            if test.returncode:
+                return test.returncode
             if cellular:
                 check_cellular()
             result = output("adb", "shell", "run-as", package, "cat", "files/result")
             if json.loads(result).get("phase") != "passed":
                 raise RuntimeError("Android did not complete the exchange")
-        finally:
-            subprocess.run(["adb", "shell", "am", "force-stop", package], check=True)
-            if (
-                subprocess.run(
-                    ["adb", "shell", "pidof", package], check=False
-                ).returncode
-                != 1
-            ):
-                raise RuntimeError(f"Cannot confirm shutdown of {package}")
-            subprocess.run(["adb", "uninstall", package], check=True)
+            return 0
+
+        test_session(package, apk, Path(tmp), attempt, cellular=cellular)
 
 
 if __name__ == "__main__":
