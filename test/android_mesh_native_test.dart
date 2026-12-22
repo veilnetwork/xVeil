@@ -33,6 +33,7 @@ void main() {
   final env = Platform.environment;
   final package = env['XV_MESH_QA'];
   final discoveryHost = env['XV_MESH_DISCOVERY'] ?? '';
+  final physical = env['XV_MESH_PHYSICAL'] == '1';
   final live = env['XV_MESH_CALLS'] == 'live';
   final calls = live || env['XV_MESH_CALLS'] == '1';
   final history = env['XV_MESH_CLOUD'] == 'history';
@@ -56,6 +57,8 @@ void main() {
         ? 'Android keeps the active direct video call across USB to Wi-Fi handover'
         : calls
         ? 'Android receives video and calls back over Wi-Fi after Nostr discovery'
+        : physical
+        ? 'Android resumes an attachment after physical Wi-Fi to cellular to Wi-Fi'
         : discoveryHost.isNotEmpty
         ? 'Android discovers signed mesh addresses over Nostr and resumes an attachment over Wi-Fi'
         : 'Android resumes a Veil attachment after embedded mesh handover',
@@ -276,6 +279,37 @@ void main() {
         String? note,
         Future<void> Function()? onPaused,
       }) async {
+        if (physical) {
+          expect(usb, 0);
+          expect(discoveryHost, isNotEmpty);
+          try {
+            await adb(['shell', 'svc', 'wifi', 'disable']);
+            final offline = await status('offline');
+            expect(offline['mobile'], isTrue);
+            expect(
+              await adb(['shell', 'ip', '-4', 'route', 'get', '1.1.1.1']),
+              contains('dev rmnet'),
+            );
+            expect(mesh.listener.canAdvertise, isTrue);
+            await onPaused?.call();
+          } finally {
+            await adb(['shell', 'svc', 'wifi', 'enable']);
+          }
+          await waitFor('physical Wi-Fi return', () async {
+            final route = await adb([
+              'shell',
+              'ip',
+              '-4',
+              'route',
+              'get',
+              discoveryHost,
+            ]);
+            return route.contains('dev wlan') &&
+                route.contains('src ${env['XV_ANDROID_IP']} ');
+          });
+          await put('switch', '1');
+          return;
+        }
         final pause = await File(env['XV_MESH_PAUSE']!).create();
         final offline = await status('offline');
         await adb(['reverse', '--remove', 'tcp:$usb']);

@@ -186,6 +186,39 @@ class WifiStandTest(unittest.TestCase):
                 stand.messenger_inputs(Path("app"), Path("fixtures"), ("other", revision))
             archive.assert_not_called()
 
+    def test_physical_handover_uses_no_reverse_and_restores_wifi_on_failure(self):
+        wifi = stand.WifiRoute("192.168.1.10", "192.168.1.20", usb_port=15001)
+        neighbour = "127.0.0.1:15002#" + "b" * 64
+        calls = []
+
+        def run(*args, **kwargs):
+            calls.append(args)
+            if args[:2] == ("flutter", "test"):
+                self.assertEqual(kwargs["env"]["XV_MESH_PHYSICAL"], "1")
+                self.assertEqual(kwargs["env"]["XV_MESH_USB"], "0")
+                raise RuntimeError("test failed during handover")
+
+        with (
+            patch.dict(stand.os.environ),
+            patch.object(sys, "argv", ["stand", "--physical", "--wifi", wifi.local]),
+            patch.object(stand, "output", side_effect=["test-phone", stand.ABI]) as outputs,
+            patch.object(stand, "wifi_route", return_value=wifi),
+            patch.object(stand, "compile_worker", return_value=(Path(__file__), None)),
+            patch.object(stand, "router", return_value=contextlib.nullcontext(neighbour)),
+            patch.object(chat, "local_relay", return_value=contextlib.nullcontext()),
+            patch.object(stand, "phone", return_value=contextlib.nullcontext()),
+            patch.object(stand, "build") as build,
+            patch.object(stand, "run", side_effect=run),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "during handover"):
+                stand.main()
+            self.assertEqual(outputs.call_count, 2)
+            self.assertEqual(build.call_args.args[2], f"{wifi.local}:15001#" + "b" * 64)
+            self.assertTrue(build.call_args.kwargs["physical"])
+            self.assertTrue(build.call_args.kwargs["discover"])
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[-1], ("adb", "shell", "svc", "wifi", "enable"))
+
     def test_only_direct_wifi(self):
         with patch.object(stand, "output") as output:
             for local in ("0.0.0.0", "127.0.0.1", "224.0.0.1", "203.0.113.1", "::1"):

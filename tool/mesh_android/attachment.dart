@@ -6,6 +6,11 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/state/network_reconnect.dart';
+import 'package:xveil/state/providers.dart'
+    show realStackProvider, sessionProvider;
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/embedded_yggdrasil.dart';
 import 'package:xveil/data/node/ratchet_ffi.dart';
@@ -111,6 +116,10 @@ Future<void> main() async {
     MessagingService? service;
     MeshDiscovery? discovery;
     MeshPeerCalls? calls;
+    const physical = bool.fromEnvironment('PROBE_PHYSICAL');
+    ProviderContainer? network;
+    StreamSubscription<NetworkAttachment>? receipt;
+    final path = <NetworkAttachment>[];
     var live = false;
     var roomDone = false;
     const discover = bool.fromEnvironment('PROBE_DISCOVERY');
@@ -145,6 +154,32 @@ Future<void> main() async {
       client.embeddedMeshTransport = mesh.describeTransport;
       final self = BootstrapInvite.parse(await client.createInvite());
       mesh.bindDevice(self.nodeId);
+      if (physical) {
+        final stack = RealVeilStack.overParts(
+          controller: StaticNodeController(
+            const NodeStatus(phase: NodePhase.connected),
+          ),
+          transport: client,
+          embeddedNode: node,
+          myInvite: self,
+        );
+        network = ProviderContainer(
+          overrides: [
+            realStackProvider.overrideWith((_) => stack),
+            sessionProvider.overrideWith((_) => null),
+          ],
+        );
+        receipt = client.networkAttachments.listen(path.add);
+        network.read(networkReconnectProvider);
+        await until(
+          'Wi-Fi baseline',
+          () async => client.networkChangeGeneration >= 2,
+        );
+        final baseline = await const MethodChannel(
+          'xveil/default_network',
+        ).invokeMapMethod<String, dynamic>('current');
+        check(baseline?['kind'] == 'wifi', 'native Wi-Fi baseline');
+      }
       if (const bool.fromEnvironment('PROBE_ROOM')) {
         final chat = service = MessagingService(client, store, anonymous: false)
           ..start();
@@ -348,10 +383,33 @@ Future<void> main() async {
         );
         if (live) await client.networkChanged(NetworkAttachment.offline);
         await disconnected?.call();
-        await report('offline', {'frames': await queued()});
+        if (physical) {
+          await until(
+            'mobile IPC',
+            () async => path.contains(NetworkAttachment.cellular),
+          );
+          check(
+            (await chat.pendingAutoResumeContentIds()).contains(cid),
+            'lost resume on LTE',
+          );
+        }
+        await report('offline', {
+          'frames': await queued(),
+          if (physical) 'mobile': true,
+        });
         await until('switch', File('$dir/switch').exists);
-        bridge = await wifiBridge();
-        await report('bridged');
+        if (physical) {
+          await until(
+            'Wi-Fi IPC',
+            () async => path
+                .skip(path.lastIndexOf(NetworkAttachment.cellular) + 1)
+                .contains(NetworkAttachment.wifi),
+          );
+          stdout.writeln('Physical Wi-Fi restored');
+        } else {
+          bridge = await wifiBridge();
+        }
+        if (!physical) await report('bridged');
         if (live) {
           await until('Wi-Fi ready', File('$dir/wifi-ready').exists);
         }
@@ -517,7 +575,7 @@ Future<void> main() async {
             await waitHistory(2);
             final down = mesh.connectivity.firstWhere((v) => !v);
             await report('copied', {'id': note.id, 'cid': note.contentId!});
-            await down.timeout(const Duration(seconds: 35));
+            await down.timeout(Duration(seconds: physical ? 90 : 35));
             await switchLink(
               disconnected: () async {
                 if (pressure) {
@@ -680,8 +738,9 @@ Future<void> main() async {
         final down = mesh.connectivity.firstWhere((v) => !v);
         await chat.downloadContent(peer, cid);
         await part.timeout(const Duration(seconds: 90));
+        if (physical) path.clear();
         await report('partial', {'cid': cid, 'id': fileId});
-        await down.timeout(const Duration(seconds: 35));
+        await down.timeout(Duration(seconds: physical ? 90 : 35));
         check(!await store.hasFile(cid), 'already complete');
         check(
           (await chat.pendingAutoResumeContentIds()).contains(cid),
@@ -719,6 +778,8 @@ Future<void> main() async {
         await sub.cancel();
       }
     } finally {
+      network?.dispose();
+      await receipt?.cancel();
       if (projection == null) await member?.dispose();
       projection?.scope.dispose();
       await calls?.close();

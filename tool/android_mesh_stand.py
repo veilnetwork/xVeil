@@ -120,7 +120,7 @@ def messenger_inputs(app, fixtures, probe=None):
     return inputs
 
 
-def build(work, package, neighbour, host, wifi_target, *, discover=False, room=False, stress=False, probe=None):
+def build(work, package, neighbour, host, wifi_target, *, discover=False, physical=False, room=False, stress=False, probe=None):
     app = work / "app"
     run("flutter", "create", "--no-pub", "--platforms", "android",
         "--project-name", "meshprobe", "--org", "network.veil.qa", app)
@@ -159,6 +159,8 @@ dependencies:
     src = module / "src/main/kotlin/network/veil"
     shutil.copy(fixtures / "MainActivity.kt", src / "qa/meshprobe")
     shutil.copy(ROOT / "android/app/src/main/kotlin/network/veil/xveil/MeshWorker.kt", src)
+    for name in ("DefaultNetworkObserver.kt", "DefaultNetworkState.kt"):
+        shutil.copy(ROOT / "android/app/src/main/kotlin/network/veil/xveil" / name, src)
     gradle = module / "build.gradle.kts"
     # Exercise the same source-set and extraction settings as the app.
     config = (ROOT / "android/app/build.gradle.kts").read_text()
@@ -194,6 +196,7 @@ dependencies {
         "--no-pub", "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
         *([f"--dart-define=PROBE_PEER=tcp://[{host}]:9000"] if host else []),
         f"--dart-define=PROBE_WIFI={wifi_target}",
+        f"--dart-define=PROBE_PHYSICAL={str(physical).lower()}",
         f"--dart-define=PROBE_ROOM={str(room).lower()}",
         f"--dart-define=PROBE_STRESS={str(stress).lower()}",
         f"--dart-define=PROBE_DISCOVERY={str(discover).lower()}", cwd=app)
@@ -396,6 +399,8 @@ def main():
                           help="Force-stop Android with a queued cloud edit and restart offline")
     scenario.add_argument("--cloud", dest="cloud", action="store_const", const="1", help="Run linked device cloud sync")
     scenario.add_argument("--attachment", action="store_true", help="Run the Veil attachment queue")
+    scenario.add_argument("--physical", action="store_true",
+                          help="Toggle phone Wi-Fi off and on during a Nostr-discovered attachment (requires SIM)")
     scenario.add_argument("--discover", action="store_true", help="Negotiate the attachment path over Nostr")
     scenario.add_argument("--calls", action="store_true", help="Discover via Nostr, video over USB and reverse voice over Wi-Fi")
     scenario.add_argument("--live-call", action="store_true", help="Switch to Wi-Fi during the active video call")
@@ -404,7 +409,7 @@ def main():
     args = parser.parse_args()
     if args.room_stress and not args.room:
         parser.error("--room-stress requires --room")
-    discover = args.discover or args.calls or args.live_call
+    discover = args.discover or args.physical or args.calls or args.live_call
     messenger = args.attachment or discover or args.cloud or args.room
     if args.veil_probe:
         if not messenger:
@@ -435,16 +440,21 @@ def main():
                 if not wifi.observed.is_set():
                     raise RuntimeError("Missing Wi-Fi uplink from the phone")
             return
-        remote = int(output("adb", "reverse", "tcp:0", f"tcp:{port}"))
+        remote = 0 if args.physical else int(output("adb", "reverse", "tcp:0", f"tcp:{port}"))
         usb = resources.enter_context(contextlib.ExitStack())
         def remove_reverse():
             if any(row.split()[-2:] == [f"tcp:{remote}", f"tcp:{port}"]
                    for row in output("adb", "reverse", "--list").splitlines()):
                 run("adb", "reverse", "--remove", f"tcp:{remote}")
-        usb.callback(remove_reverse)
+        if not args.physical:
+            usb.callback(remove_reverse)
         if messenger:
-            apk = build(work, package, f"127.0.0.1:{remote}#{pin}", None, f"{wifi.local}:{port}",
-                        discover=discover, probe=args.veil_probe)
+            address = f"{wifi.local}:{port}" if args.physical else f"127.0.0.1:{remote}"
+            apk = build(work, package, f"{address}#{pin}", None, f"{wifi.local}:{port}",
+                        discover=discover, physical=args.physical, probe=args.veil_probe)
+            if args.physical:
+                # The scenario starts on Wi-Fi. Restore it even on a Flutter crash.
+                resources.callback(run, "adb", "shell", "svc", "wifi", "enable")
             if discover:
                 from android_chat_stand import local_relay
                 os.environ.update(XV_ANDROID_NOSTR="1", XV_ANDROID_IP=wifi.phone)
@@ -454,6 +464,7 @@ def main():
                     "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
                     "test/android_mesh_native_test.dart", cwd=ROOT,
                     env=dict(os.environ, XV_MESH_QA=package, XV_MESH_WORKER=str(binary),
+                             XV_MESH_PHYSICAL="1" if args.physical else "0",
                              XV_MESH_CLOUD=args.cloud or "0",
                              XV_MESH_CALLS="live" if args.live_call else "1" if args.calls else "0",
                              XV_MESH_DISCOVERY=wifi.local if discover else "",

@@ -407,6 +407,26 @@ then forces the USB to Wi-Fi switch. This uses the app services in a test
 APK and a Mac test process. UI and automatic OS network selection are outside
 this test.
 
+Use `python3 -B tool/android_mesh_stand.py --physical --wifi MAC_LAN_IPV4`
+only with permission to switch Wi-Fi off and back on for the entire phone.
+Start with a working SIM, cellular data and a direct Wi-Fi route to the Mac.
+The same phone LAN address must be available after reconnection. This mode
+uses the signed discovery flow above. Both mesh legs use Wi-Fi directly
+with no adb port forwarding. During the download the runner disables Wi-Fi
+and checks the mobile route and the saved resume intent. The isolated
+neighbour is reachable only over Wi-Fi. Android's default-network plugin
+and the app's reconnect provider must deliver both transitions to Veil.
+The runner enables Wi-Fi again even on a failed transfer. This tests the
+app services in a disposable APK. It does not exercise the full UI or
+carry the file over cellular data.
+
+On 2026-12-22 a Poco and Mac completed this test in 1 min 25 s with
+Veil 0.12.14. The initial Nostr negotiation took 2.693 s. Android dialed
+the signed address. With Nostr disabled and no Veil relay, the 8 MiB + 17
+byte download paused on LTE and resumed at byte 3,145,728 after Wi-Fi
+returned. Both queues drained. The phone verified one completion, the
+original message and content IDs and every byte after reopening storage.
+
 Run `python3 -B tool/android_mesh_stand.py --calls --wifi MAC_LAN_IPV4`
 for calls between the Mac and Android. The same discovery flow disables
 Nostr before the Mac places a video call. After hangup, the fixture cuts
@@ -1866,6 +1886,27 @@ Mac сохраняет связь с соседом. Тестовый адапт
 путь с USB на Wi-Fi во время загрузки. Сервисы приложения работают в
 тестовом APK и тестовом процессе Mac. Интерфейс и автоматический выбор
 сети средствами ОС проверяются отдельно.
+
+Команда `python3 -B tool/android_mesh_stand.py --physical --wifi MAC_LAN_IPV4`
+требует разрешения выключить и снова включить Wi-Fi на всём телефоне.
+Нужны SIM с мобильным интернетом, прямой маршрут к Mac через Wi-Fi
+и тот же локальный адрес телефона при повторном подключении. После
+согласования подписанных адресов стенд передаёт файл через Wi-Fi без
+проброса портов ADB. Во время загрузки стенд выключает Wi-Fi, проверяет
+переход на мобильную сеть и сохранение задания на продолжение загрузки.
+Изолированный сосед доступен только по Wi-Fi. Штатный наблюдатель сети
+Android и обработчик xVeil передают оба события узлу Veil. Стенд снова
+включает Wi-Fi и при ошибке передачи. Проверяются службы приложения
+в одноразовом APK. Полный интерфейс и передача файла через мобильную
+сеть в эту проверку не входят.
+
+22.12.2026 на Poco и Mac с Veil 0.12.14 тест занял 1 минуту 25 секунд.
+Согласование через Nostr заняло 2,693 секунды. Android подключился по
+подписанному адресу. После отключения Nostr, без реле Veil, загрузка
+файла размером 8 МиБ + 17 байт приостановилась на LTE и возобновилась
+со смещения 3 МиБ при возврате Wi-Fi. Обе очереди опустели. После
+повторного открытия хранилища проверены все байты, исходные
+идентификаторы сообщения и файла и единственное завершение загрузки.
 
 Команда `python3 -B tool/android_mesh_stand.py --calls --wifi MAC_LAN_IPV4`
 проверяет вызовы между Mac и Android. После согласования адресов стенд
