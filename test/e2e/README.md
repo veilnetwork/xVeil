@@ -4233,6 +4233,9 @@ arm64 and Veil 0.12.14 in 3 min 38 s including identity generation.
 This confirms delivery during that run only. Mobile connectivity and
 direct endpoint exchange were outside this test.
 
+The same two-profile test with fresh identities on `wss://nos.lol` passed
+on 2026-12-22 in 3 min 18 s, including the group reply and empty queues.
+
 #### Android on mobile data and Mac via a public Nostr relay
 
 For phones with a short installation prompt, set `XV_ANDROID_WAIT_INSTALL=1`
@@ -4254,6 +4257,13 @@ This covers the Nostr path only. It does not establish inbound reachability.
 ```sh
 XV_ANDROID_NOSTR_GROUPS=1 python3 tool/android_chat_stand.py "$RELAY_WSS" third_party/veil -r expanded
 ```
+
+On 2026-12-22 three Poco to Mac delivery runs with Veil 0.12.14 and
+`wss://relay.primal.net` timed out after 120 s. Both contact certificates
+survived restart. There were no Veil peers or ADB forwarding and Wi-Fi was
+off. In the final run the phone reported successful reads but publication
+timeouts at 40, 70 and 100 s. The Mac never received the queued message.
+The group phase was not reached. The cause of the timeout remains unknown.
 
 #### Android and Mac via Nostr only
 
@@ -4913,6 +4923,9 @@ Veil 0.12.14 прошла за 3 мин 38 с с учётом создания �
 относится к этому прогону. Сотовая сеть и обмен адресами для прямой связи
 здесь не проверялись.
 
+22.12.2026 тот же тест двух профилей с новыми личностями через `wss://nos.lol`
+прошёл за 3 мин 18 с, включая ответ в группе и проверку пустых очередей.
+
 #### Android через сотовую сеть и Mac через публичное реле Nostr
 
 Если окно установки на телефоне быстро закрывается, добавьте в команду
@@ -4934,6 +4947,14 @@ Veil 0.12.14 прошла за 3 мин 38 с с учётом создания �
 ```sh
 XV_ANDROID_NOSTR_GROUPS=1 python3 tool/android_chat_stand.py "$RELAY_WSS" third_party/veil -r expanded
 ```
+
+22.12.2026 на Poco и Mac с Veil 0.12.14 через `wss://relay.primal.net`
+три проверки доставки завершились без квитанции за 120 секунд. Сертификаты
+обоих контактов сохранились. После перезапуска не было ни соседей Veil,
+ни перенаправления ADB, Wi-Fi выключен. В последнем прогоне на 40-й, 70-й
+и 100-й секундах реле отвечало на чтение, но время ожидания подтверждения
+публикации истекло. Mac не получил исходное сообщение. До групповой
+переписки стенд не дошёл. Причина тайм-аута не установлена.
 
 #### Android и Mac только через Nostr
 
