@@ -1621,7 +1621,7 @@ class MessagingService {
     return true;
   }
 
-  final _pendingRoomReceipts =
+  final _pendingCallReceipts =
       <({String peer, String dst, String id, Object epoch}), Future<void>>{};
 
   /// Send a delivery ACK for [id] back to the sender of inbound [m]. When [m]
@@ -1643,7 +1643,7 @@ class MessagingService {
     bool repeat = false,
     bool storedPost = false,
     bool endpoint = false,
-    bool groupCall = false,
+    bool callControl = false,
     List<NodeId>? ownDeviceTargets,
     bool Function()? admitTransport,
   }) async {
@@ -1652,7 +1652,7 @@ class MessagingService {
     // The endpoint exchange already tries to establish the direct route.
     // Its receipt should not start another exchange on the receiving device.
     Future<void> sendAck(NodeId destination, {bool retryViaRelay = false}) {
-      final bounded = (groupCall || endpoint) && m.provenance.isAuthenticated;
+      final bounded = (callControl || endpoint) && m.provenance.isAuthenticated;
       Future<void> submit() => _send(
         destination,
         ack,
@@ -1664,7 +1664,7 @@ class MessagingService {
       // Realtime and ordinary copies can arrive together. Share only the
       // pending contact send to this device under the same consent decision.
       // A later duplicate still repairs a lost or expired receipt.
-      if (!groupCall ||
+      if (!callControl ||
           !bounded ||
           m.replyId != 0 ||
           retryViaRelay ||
@@ -1677,9 +1677,9 @@ class MessagingService {
         id: id,
         epoch: _realtimeControl._consentEpoch(m.src),
       );
-      return _pendingRoomReceipts.putIfAbsent(key, () {
+      return _pendingCallReceipts.putIfAbsent(key, () {
         return submit().whenComplete(() {
-          _pendingRoomReceipts.remove(key);
+          _pendingCallReceipts.remove(key);
         });
       });
     }
@@ -2984,13 +2984,13 @@ class MessagingService {
     InboundMessage message,
     String frameId, {
     bool direct = false,
-    bool groupCall = false,
+    bool callControl = false,
     bool Function()? admitTransport,
   }) => _outbox.ackFrame(
     message,
     frameId,
     direct: direct,
-    groupCall: groupCall,
+    callControl: callControl,
     admitTransport: admitTransport,
   );
 

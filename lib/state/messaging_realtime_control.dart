@@ -99,7 +99,7 @@ class _MessagingRealtimeControl {
 
   // The pending submission map allows one fallback per peer and frame.
   // Retirement removes this token even when the ACK beats persistence.
-  final _waitingRoomFallbacks = <String>{};
+  final _waitingCallFallbacks = <String>{};
 
   bool get _racesCallPaths =>
       !_owner._anonymous && _owner._transport is RealtimeTransport;
@@ -479,13 +479,21 @@ class _MessagingRealtimeControl {
     String? frameId,
     bool realtime = false,
   }) {
+    Future<void> acknowledge(String id) => _owner._ackFrame(
+      message,
+      id,
+      callControl: id.startsWith('call:') &&
+          id.length <= 512 &&
+          message.replyId == 0 &&
+          !_owner._anonymous,
+    );
     final handler = onCallSignal;
     if (handler == null) {
       // A missing consumer did not accept this frame. Keep its ID available
       // for the sender's durable retry after CallService attaches. A copy
       // already dispatched earlier still owes an ACK, even during teardown.
       if (frameId != null && _owner._outbox.hasSeen(message.src.hex, frameId)) {
-        unawaited(_owner._ackFrame(message, frameId));
+        unawaited(acknowledge(frameId));
         recordCallDecision(
           signal,
           _CallSignalDecision.duplicate,
@@ -505,7 +513,7 @@ class _MessagingRealtimeControl {
       final fresh = _owner._outbox.remember(message.src.hex, frameId);
       // Snapshot the consumer above; no await separates admission from the
       // synchronous handoff. ACK work must not block the call FSM.
-      unawaited(_owner._ackFrame(message, frameId));
+      unawaited(acknowledge(frameId));
       if (!fresh) {
         recordCallDecision(
           signal,
@@ -956,13 +964,14 @@ class _MessagingRealtimeControl {
     }
   }
 
-  /// Race admitted realtime and ordinary contact lanes for call control. Both
-  /// copies share one durable frame id, so receiver dedup makes this safe.
+  /// Start realtime control immediately. A deferred contact copy shares
+  /// the same durable ID and can be cancelled by an authenticated ACK.
   Future<void> _sendCallLive(
     NodeId peer,
     Uint8List wire, {
     required bool contactIdentity,
     String? callFrameId,
+    bool preferRealtime = false,
     bool Function()? admitTransport,
   }) async {
     if (admitTransport?.call() == false) return;
@@ -995,11 +1004,11 @@ class _MessagingRealtimeControl {
       final key = _MessagingOutbox._key(peer.hex, callFrameId!);
       final epoch = _consentEpoch(peer);
       bool current() =>
-          _waitingRoomFallbacks.contains(key) &&
+          _waitingCallFallbacks.contains(key) &&
           _consentCurrent(peer, epoch) &&
           admitTransport?.call() != false;
 
-      _waitingRoomFallbacks.add(key);
+      _waitingCallFallbacks.add(key);
       try {
         final rejected = realtimeRejected = Completer<void>();
         await rejected.future.timeout(
@@ -1007,15 +1016,15 @@ class _MessagingRealtimeControl {
           onTimeout: () {},
         );
         if (!current()) {
-          devLog(() => 'xVeil[call-sig]: room fallback cancelled');
+          devLog(() => 'xVeil[call-sig]: fallback cancelled');
           return;
         }
         devLog(() => rejected.isCompleted
-            ? 'xVeil[call-sig]: room fallback on rejection'
-            : 'xVeil[call-sig]: room fallback after grace');
+            ? 'xVeil[call-sig]: fallback on rejection'
+            : 'xVeil[call-sig]: fallback after grace');
         await contact(current);
       } finally {
-        _waitingRoomFallbacks.remove(key);
+        _waitingCallFallbacks.remove(key);
       }
     }
 
@@ -1024,7 +1033,8 @@ class _MessagingRealtimeControl {
     // substitute for the identity, so keep both paths immediate there.
     final routeFor = _owner.routeFor;
     final waitForReceipt = callFrameId != null &&
-        callFrameId.startsWith('gcall:') &&
+        (callFrameId.startsWith('gcall:') ||
+            (contactIdentity && preferRealtime)) &&
         routeFor != null &&
         (routeFor(peer) ?? peer) == peer;
     final reliable = _attempt(
@@ -1260,17 +1270,28 @@ class _MessagingRealtimeControl {
         stamped.transport?.kind == CallTransportKind.p2p) {
       unawaited(_lookupCallEndpoints(peer, canPublish, group: false));
     }
+    // The outbox reuses this callback for fast retries. Only the first
+    // attempt at a state change gets a grace period.
+    var waitForStateReceipt = stamped.onBehalfOf == null &&
+        (stamped.type == CallSignalType.answer ||
+            stamped.type == CallSignalType.transportInfo ||
+            stamped.type == CallSignalType.renegotiate);
     await outbox.send(
       peer,
       frameId,
       envelope,
-      liveSender: (wire) => _sendCallLive(
-        peer,
-        wire,
-        contactIdentity: contactIdentity,
-        callFrameId: frameId,
-        admitTransport: canPublish,
-      ),
+      liveSender: (wire) {
+        final wait = waitForStateReceipt;
+        waitForStateReceipt = false;
+        return _sendCallLive(
+          peer,
+          wire,
+          contactIdentity: contactIdentity,
+          callFrameId: frameId,
+          preferRealtime: wait,
+          admitTransport: canPublish,
+        );
+      },
       awaitLive: false,
       startLiveBeforeEnqueue: true,
       waitForFastRetry: !_racesCallPaths,

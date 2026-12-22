@@ -1666,6 +1666,34 @@ void main() {
   });
 
   test(
+    'admitted calls share only identical recent mutual offers',
+    () async {
+      final h = _Harness(addresses: ['10.0.0.1'])..admitted = true;
+      addTearDown(h.svc.dispose);
+      final peer = _peer(8);
+      Future<void> check(int count) async {
+        expect(await h.svc.ensureReady(peer), isTrue);
+        await pumpEventQueue();
+        expect(h.messaging.sentEndpoints, hasLength(count));
+        expect(jsonDecode(h.messaging.sentEndpoints.last.$2)['r'], 1);
+      }
+
+      await check(1);
+      await check(1);
+      h.addresses = ['10.0.0.2'];
+      await check(2);
+      h.now = h.now.add(const Duration(seconds: 3));
+      await check(3);
+      h.admitted = false;
+      await h.svc.ensureReady(peer, budget: Duration.zero);
+      await pumpEventQueue();
+      expect(h.messaging.sentEndpoints, hasLength(4));
+      h.admitted = true;
+      await check(4);
+    },
+  );
+
+  test(
     'ensureReady force-reshares at call time even inside the throttle',
     () async {
       final h = _Harness(injectPunch: true);

@@ -77,7 +77,7 @@ extension _MessagingInboundDispatch on MessagingService {
         message,
         fid,
         direct: contactEpoch != null && direct,
-        groupCall: groupCall,
+        callControl: groupCall,
         admitTransport: contactEpoch == null
             ? null
             : () => _realtimeControl._consentCurrent(message.src, contactEpoch),
@@ -559,7 +559,7 @@ extension _MessagingInboundDispatch on MessagingService {
         _outbox.hasSeen(m.src.hex, fid)) {
       // This exact frame passed membership+AEAD+signature once already. A
       // re-drive means our prior ACK was lost; re-ACK without reprocessing.
-      await _ackFrame(m, fid, groupCall: true);
+      await _ackFrame(m, fid, callControl: true);
       return;
     }
     // MY OWN DEVICE acks and dedups like an accepted contact. Without this a
@@ -1685,7 +1685,7 @@ extension _MessagingInboundDispatch on MessagingService {
         final accepted =
             await onGroupCallSignal?.call(m.src, env.body) ?? false;
         if (accepted && fid != null) {
-          await _ackFrame(m, fid, groupCall: true);
+          await _ackFrame(m, fid, callControl: true);
           _outbox.remember(m.src.hex, fid);
         }
         return;

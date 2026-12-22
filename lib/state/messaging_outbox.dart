@@ -664,7 +664,7 @@ class _MessagingOutbox {
     InboundMessage message,
     String frameId, {
     bool direct = false,
-    bool groupCall = false,
+    bool callControl = false,
     bool Function()? admitTransport,
   }) async {
     if (admitTransport?.call() == false) return;
@@ -676,7 +676,7 @@ class _MessagingOutbox {
         message,
         frameId,
         direct: direct,
-        groupCall: groupCall,
+        callControl: callControl,
         repeat: _seenFrames.contains(_key(message.src.hex, frameId)),
         admitTransport: admitTransport,
       );
@@ -2777,7 +2777,7 @@ class _MessagingOutbox {
   void _forgetRetiredFrame(String peerHex, String frameId) {
     final key = _key(peerHex, frameId);
     _groupSetupPublications.remove(key);
-    _owner._realtimeControl._waitingRoomFallbacks.remove(key);
+    _owner._realtimeControl._waitingCallFallbacks.remove(key);
     _acceptanceRoutesToRetry.remove(key);
     _owner._contacts.retireAcceptance(peerHex, frameId);
     _callReceiptKeys.remove(key);

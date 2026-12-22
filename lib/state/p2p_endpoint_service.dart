@@ -132,7 +132,8 @@ class P2PEndpointService {
       _sharesByBoot[boot] ??= {};
 
   // The UI can replace this service while the same node is coming online.
-  // Boot announcements and automatic chat warm-ups share the mutual offer.
+  // Boot announcements, automatic warm-ups and calls on an admitted route
+  // can share the same mutual offer. A call lacking admission must try anew.
   final Map<String, _AutomaticEndpointShare> _automaticShares;
   static const _automaticShareWindow = Duration(seconds: 2);
 
@@ -615,7 +616,7 @@ class P2PEndpointService {
     Future<bool> send() => _messaging
         .sendP2PEndpoints(peer, body, sentAtMs: ts)
         .timeout(_shareDeadline, onTimeout: () => false);
-    if (!coalesceAutomatic) {
+    if (!requestReshare) {
       if (await send()) markShared();
       return;
     }
@@ -628,7 +629,10 @@ class P2PEndpointService {
                 _automaticShareWindow,
       );
       final previous = _automaticShares[peer.hex];
-      if (previous == null ||
+      // A cold call must send even after a recent warm-up. Once admitted,
+      // it can reuse that new request during the answer handshake.
+      if (!coalesceAutomatic ||
+          previous == null ||
           previous.device != myDevice ||
           !listEquals(previous.uris, uris)) {
         final share = _AutomaticEndpointShare(uris, myDevice);
@@ -917,12 +921,12 @@ class P2PEndpointService {
     }
     if (_disposed) return false;
 
-    Future<void> share() =>
+    Future<void> share({bool admitted = false}) =>
         _shareEndpoints(
           peer,
           force: true,
           requestReshare: true,
-          coalesceAutomatic: automatic,
+          coalesceAutomatic: automatic || admitted,
         ).catchError((Object error) {
           devLog(() => 'xVeil[p2p]: endpoint preparation failed: $error');
         });
@@ -931,7 +935,7 @@ class P2PEndpointService {
     // At call time, refresh the peer's endpoints for its side of the ladder.
     if (await _contactAdmitted(peer)) {
       _fallbackReason.remove(peer.hex);
-      if (!automatic) unawaited(share());
+      if (!automatic) unawaited(share(admitted: true));
       return true;
     }
 

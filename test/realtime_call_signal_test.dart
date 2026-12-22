@@ -1540,6 +1540,87 @@ void main() {
         authorPubKey: Uint8List(32),
       );
 
+  for (final type in [
+    CallSignalType.answer,
+    CallSignalType.transportInfo,
+    CallSignalType.renegotiate,
+  ]) {
+    for (final outcome in ['early', 'ack', 'claimed', 'lost', 'rejected', 'device']) {
+      test('direct $type fallback respects $outcome', () {
+        fakeAsync((time) {
+          final probe = _BoundedFallbackProbe(me, failures: 0)
+            ..failRealtimeSends = outcome == 'rejected';
+          final store = HiddenVolumeStorage(_memOpener());
+          final clock = time.getClock(DateTime(2026));
+          final service = MessagingService(probe, store, now: clock.now)
+            ..routeFor = (_) => outcome == 'device' ? _id(3) : null;
+          try {
+            late String id;
+            final acknowledged = outcome == 'ack' || outcome == 'early';
+            if (outcome == 'early') {
+              probe.onRealtimeSend = (dst, wire) {
+                id = WireEnvelope.decode(wire).frameId!;
+                probe.realtimeInbound.add(InboundMessage(
+                  src: dst,
+                  payload: WireEnvelope.ack(id).encode(),
+                  provenance: SenderProvenance.sessionPeer,
+                ));
+              };
+            }
+            unawaited(() async {
+              await store.open(password: 'pw', createIfMissing: true);
+              await store.upsertContact(
+                Contact(nodeId: peer, status: ContactStatus.accepted),
+              );
+              service.start();
+              await service.sendCallSignal(
+                peer,
+                CallSignal(
+                  callId: 'changing-route',
+                  type: type,
+                  sentAtMs: clock.now().millisecondsSinceEpoch,
+                  transport: const CallTransportProposal(CallTransportKind.p2p),
+                ),
+              );
+              if (outcome != 'early') {
+                id = (await store.pendingOutboxFrames()).single.frameId;
+              }
+            }());
+            time.flushMicrotasks();
+            expect(probe.realtimeSends, 1);
+            expect(probe.relayRealtimeSends, 1);
+            final immediate = outcome == 'rejected' || outcome == 'device';
+            expect(probe.fallbackIds, immediate ? [id] : isEmpty);
+            if (outcome == 'ack' || outcome == 'claimed') {
+              probe.realtimeInbound.add(InboundMessage(
+                src: peer,
+                payload: WireEnvelope.ack(id).encode(),
+                provenance: outcome == 'ack'
+                    ? SenderProvenance.sessionPeer
+                    : SenderProvenance.claimed,
+              ));
+            }
+            time.elapse(const Duration(milliseconds: 150));
+            expect(probe.fallbackIds, acknowledged ? isEmpty : [id]);
+            late bool empty;
+            unawaited(store.pendingOutboxFrames().then((rows) {
+              empty = rows.isEmpty;
+            }));
+            time.flushMicrotasks();
+            expect(empty, acknowledged);
+            time.elapse(const Duration(milliseconds: 110));
+            expect(probe.fallbackIds, acknowledged ? isEmpty : [id, id]);
+          } finally {
+            unawaited(service.dispose());
+            unawaited(probe.dispose());
+            unawaited(store.close());
+            time.flushMicrotasks();
+          }
+        });
+      });
+    }
+  }
+
   for (final outcome in ['cancelled setup', 'missing receipt', 'rejection']) {
     test('direct room fallback respects $outcome', () {
       fakeAsync((time) {
@@ -1677,6 +1758,37 @@ void main() {
     expect(probe.normalSends, 1);
     expect(probe.lastNormalDestination, peer);
     expect(await storage.pendingOutboxFrames(), isEmpty);
+  });
+
+  test('direct call duplicates share an outstanding contact receipt', () async {
+    final probe = _BoundedFallbackProbe(me, failures: 0);
+    final service = MessagingService(probe, storage)..start();
+    addTearDown(probe.dispose);
+    addTearDown(service.dispose);
+    var dispatched = 0;
+    service.onCallSignal = (_, _) => dispatched++;
+    final held = probe.holdReceipt = Completer<void>();
+    const id = 'call:ongoing:answer';
+    final signal = InboundMessage(
+      src: peer,
+      provenance: SenderProvenance.sessionPeer,
+      payload: WireEnvelope.callSignal(
+        const CallSignal(callId: 'ongoing', type: CallSignalType.answer).encode(),
+      ).withFrameId(id).encode(),
+    );
+    probe.realtimeInbound.add(signal);
+    await pumpEventQueue();
+    probe.inbound.add(signal);
+    await pumpEventQueue();
+    final pending = List.of(probe.boundedReceipts);
+    held.complete();
+    await pumpEventQueue();
+    expect(pending, [id]);
+    expect(probe.realtimeSends, 2);
+    probe.inbound.add(signal);
+    await pumpEventQueue();
+    expect(probe.boundedReceipts, [id, id]);
+    expect(dispatched, 1);
   });
 
   test(

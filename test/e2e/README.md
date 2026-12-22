@@ -995,6 +995,26 @@ durable row pending. With a sibling route or no endpoint resolver both
 paths still start immediately. Run both test files to cover receipt races
 and the fallback timer.
 
+The same 120 ms window applies to the first direct contact answer,
+transport update or media renegotiation when endpoint routing selects
+the identity itself. Forwarded signals, initial offers, endings and
+retries keep both paths immediate. Concurrent authenticated copies of
+a call signal share a pending ordinary receipt to the same destination
+in the same consent epoch. A later retry can still repair a lost receipt.
+An admitted call reuses an identical mutual endpoint request for up to
+two seconds after submission. A changed address or device, a failed
+submission or a call without admission triggers a fresh attempt.
+
+On 22 December 2026 four system `--call` runs on one Mac with Veil
+0.12.14 passed video and reverse voice with synthetic packets. With
+`XVEIL_LOG_STDOUT=1`, the first logged ten outbound endpoint offers.
+The three runs with request reuse logged six, five and six respectively.
+The last two also enabled the answer grace period. All four logged six
+`LIMIT tx_queue` warnings. The counts do not establish a lower loss rate.
+The separate embedded `--ng --auto` run passed in 53 s with one warning.
+It also checked offline queues, file integrity, the two-participant
+room, channel and community delivery, and membership removal.
+
 ```bash
 TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_signal_test.dart test/realtime_call_ack_test.dart
 ```
@@ -2620,6 +2640,28 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 запись в очереди. Если выбрано другое устройство или механизм выбора
 не подключён, оба пути начинают отправку сразу. Проверка таймера и
 подтверждения во время отправки охватывает два файла.
+
+Первые отправки ответа на прямой звонок, обновления транспорта и смены
+медиа используют те же 120 мс, если маршрут ведёт на сам контакт.
+При ретрансляции от имени другого абонента, приглашении, завершении
+или повторе оба пути запускаются сразу. Для одновременных проверенных
+копий сигнала действует одна обычная квитанция, пока её отправка тому же
+получателю при том же разрешении не завершилась. Поздний повтор снова
+вызывает квитанцию. В установленном соединении одинаковый запрос обмена
+адресами можно использовать повторно две секунды после отправки. При
+смене адреса или устройства, ошибке отправки или отсутствии соединения
+звонок сразу инициирует новый запрос.
+
+22 декабря 2026 года на одном Mac с Veil 0.12.14 прошли четыре системных
+прогона `--call` с видео и обратным голосовым звонком на тестовых пакетах.
+При `XVEIL_LOG_STDOUT=1` первый прогон показал десять отправок адресов.
+В трёх следующих с повторным использованием запроса их было шесть, пять
+и шесть. В двух последних также действовало ожидание квитанции на ответ.
+Во всех четырёх прогонах было по шесть предупреждений `LIMIT tx_queue`.
+Снижение потерь по этим данным подтвердить нельзя.
+Отдельный прогон встроенного узла `--ng --auto` прошёл за 53 с с одним
+предупреждением. Он также проверил очереди после обрыва, целостность
+файла, комнату для двоих, каналы, сообщества и исключение участников.
 
 ```bash
 TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_signal_test.dart test/realtime_call_ack_test.dart
