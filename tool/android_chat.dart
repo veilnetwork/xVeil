@@ -240,7 +240,12 @@ Future<void> main() async {
             'route save',
           );
         }
-        require(config.hasCheckpoint(peer), 'phone checkpoint');
+        // Saving the route can finish before the first certificate refresh.
+        // Keep the pairing link open for the normal NostrChats retry.
+        await waitFor(
+          'phone checkpoint',
+          () async => config.hasCheckpoint(peer),
+        );
         if (input['prime'] == 'live') {
           final original = await storedCert();
           require(original != null, 'initial certificate missing');
@@ -329,8 +334,27 @@ Future<void> main() async {
           result['after'] = after.relay.name;
           await chat.reconcileOnConnect();
         }
+        final progress = Stopwatch()..start();
+        var nextReport = 10;
         await waitFor('receipt or reply missing', () async {
           final rows = await store.loadMessages(peer.hex);
+          if (cellular && progress.elapsed.inSeconds >= nextReport) {
+            nextReport += 30;
+            final route = chat.nostrRouteFor!(peer)!;
+            await report({
+              'phase': 'waiting_nostr',
+              'seconds': progress.elapsed.inSeconds,
+              'permitted': await route.allowed(),
+              'checkpoint': routes!.hasCheckpoint(peer),
+              'relayResponse': route.recentlyResponded,
+              'acceptedDeposit': route.hasAcceptedDeposit,
+              'receipt': rows.any(
+                (m) =>
+                    m.id == pending.id && m.status == MessageStatus.delivered,
+              ),
+              'reply': rows.any((m) => m.body == 'Mac reply'),
+            });
+          }
           return rows.length == 2 &&
               rows.any(
                 (m) =>

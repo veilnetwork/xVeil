@@ -708,6 +708,9 @@ class NostrChatRoute {
   final _elapsed = Stopwatch()..start();
   final _published = <String, Duration>{};
 
+  /// Stand diagnostic for a fresh route. This says nothing about delivery.
+  bool get hasAcceptedDeposit => _published.isNotEmpty;
+
   // Check routing fields on our outbound frame. The receiving endpoint
   // service verifies the actual device signature and identity binding.
   bool _targetsPeer(Object? proof, NodeId owner) =>

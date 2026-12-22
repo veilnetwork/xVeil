@@ -381,7 +381,11 @@ void main() {
           )),
           isTrue,
         );
-        expect(contacts.hasCheckpoint(phone), isTrue);
+        await until(
+          'Mac checkpoint',
+          () async => contacts.hasCheckpoint(phone),
+          seconds: 75,
+        );
         debugPrint('Both checkpoints prepared. Closing the direct path.');
         await cut();
         final queued = await status('open');
@@ -432,13 +436,26 @@ void main() {
         debugPrint(
           'Both nodes restarted without peers. Waiting for Nostr delivery.',
         );
+        int? lastReport;
         await until('queued message missing on Mac', () async {
           final data = await shell(
             'run-as $package cat files/result',
             optional: true,
           );
-          if (data.startsWith('{') && jsonDecode(data)['phase'] == 'failed') {
-            fail(data);
+          if (data.startsWith('{')) {
+            final state = jsonDecode(data) as Map;
+            if (state['phase'] == 'failed') fail(data);
+            if (cellular != null &&
+                state['phase'] == 'waiting_nostr' &&
+                state['seconds'] != lastReport) {
+              lastReport = state['seconds'] as int;
+              final route = resumed.service.nostrRouteFor!(phone)!;
+              debugPrint(
+                'Nostr at ${lastReport}s phone allowed=${state['permitted']} '
+                'checkpoint=${state['checkpoint']} response=${state['relayResponse']} '
+                'deposit=${state['acceptedDeposit']} Mac response=${route.recentlyResponded}',
+              );
+            }
           }
           return (await resumed.store.loadMessageById(phone.hex, id))?.body ==
               'Android offline';

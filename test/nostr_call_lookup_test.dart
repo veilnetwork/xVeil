@@ -158,6 +158,17 @@ void main() {
     }),
   ).withFrameId('p2p:ep:$time').encode();
 
+  test('a rejected write does not count as an accepted deposit', () async {
+    final route = create(replies: receive);
+    final wire = endpoint(DateTime.now().millisecondsSinceEpoch, request: false);
+    relay.acceptWrites = false;
+    expect(await route.deposit(wire), 0);
+    expect(route.hasAcceptedDeposit, isFalse);
+    relay.acceptWrites = true;
+    expect(await route.deposit(wire), 1);
+    expect(route.hasAcceptedDeposit, isTrue);
+  });
+
   test(
     'only an accepted reciprocal mesh request starts a bounded watch',
     () async {
