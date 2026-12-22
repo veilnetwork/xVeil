@@ -97,6 +97,10 @@ class _MessagingRealtimeControl {
   final _pendingCallSubmissions =
       <({String peer, String frameId, String lane}), Future<bool>>{};
 
+  // The pending submission map allows one fallback per peer and frame.
+  // Retirement removes this token even when the ACK beats persistence.
+  final _waitingRoomFallbacks = <String>{};
+
   bool get _racesCallPaths =>
       !_owner._anonymous && _owner._transport is RealtimeTransport;
 
@@ -976,39 +980,84 @@ class _MessagingRealtimeControl {
       );
       return;
     }
-    final attempts = [
-      _attempt(
-        _RealtimeControlKind.call,
-        'call-sig',
-        'contact',
-        peer,
-        () => _owner._send(
+    Future<void> contact(bool Function()? allow) => _owner._send(
           peer,
           wire,
           requireIdentityAddress: contactIdentity,
           // Group heartbeats are superseded by the next update. A slow
           // first hop must not queue stale presence ahead of room changes.
           boundedReliable: true,
-          admitTransport: admitTransport,
-        ),
-        callFrameId: callFrameId,
-      ),
-      // The realtime endpoint is bound under the identity. A physical device
-      // id cannot receive this frame without a device-scoped binding there.
-      ..._realtimeAttempts(
-        _RealtimeControlKind.call,
-        'call-sig',
-        peer,
-        wire,
-        admitTransport: admitTransport,
-        callFrameId: callFrameId,
-      ),
-    ];
+          admitTransport: allow,
+        );
+
+    Completer<void>? realtimeRejected;
+    Future<void> fallback() async {
+      final key = _MessagingOutbox._key(peer.hex, callFrameId!);
+      final epoch = _consentEpoch(peer);
+      bool current() =>
+          _waitingRoomFallbacks.contains(key) &&
+          _consentCurrent(peer, epoch) &&
+          admitTransport?.call() != false;
+
+      _waitingRoomFallbacks.add(key);
+      try {
+        final rejected = realtimeRejected = Completer<void>();
+        await rejected.future.timeout(
+          const Duration(milliseconds: 120),
+          onTimeout: () {},
+        );
+        if (!current()) {
+          devLog(() => 'xVeil[call-sig]: room fallback cancelled');
+          return;
+        }
+        devLog(() => rejected.isCompleted
+            ? 'xVeil[call-sig]: room fallback on rejection'
+            : 'xVeil[call-sig]: room fallback after grace');
+        await contact(current);
+      } finally {
+        _waitingRoomFallbacks.remove(key);
+      }
+    }
+
+    // With endpoint routing enabled, a null mapping addresses the identity
+    // itself (including single-device peers). A sibling device cannot
+    // substitute for the identity, so keep both paths immediate there.
+    final routeFor = _owner.routeFor;
+    final waitForReceipt = callFrameId != null &&
+        callFrameId.startsWith('gcall:') &&
+        routeFor != null &&
+        (routeFor(peer) ?? peer) == peer;
+    final reliable = _attempt(
+      _RealtimeControlKind.call,
+      'call-sig',
+      'contact',
+      peer,
+      waitForReceipt ? fallback : () => contact(admitTransport),
+      callFrameId: callFrameId,
+    );
+    // The realtime endpoint is bound under the identity. A physical device
+    // id cannot receive this frame without a device-scoped binding there.
+    final realtime = _realtimeAttempts(
+      _RealtimeControlKind.call,
+      'call-sig',
+      peer,
+      wire,
+      admitTransport: admitTransport,
+      callFrameId: callFrameId,
+    );
     if (callFrameId == null) {
-      await Future.wait(attempts);
+      await Future.wait([reliable, ...realtime]);
       return;
     }
-    if (!await _firstSubmission(attempts)) {
+    // If every realtime path rejects the frame, there is no receipt to
+    // wait for. Only the owner of the contact attempt has a timer.
+    final rejected = realtimeRejected;
+    if (rejected != null) {
+      unawaited(_firstSubmission(realtime).then((accepted) {
+        if (!accepted) rejected.complete();
+      }));
+    }
+    if (!await _firstSubmission([reliable, ...realtime])) {
       throw StateError('All live call signaling paths rejected the frame');
     }
   }

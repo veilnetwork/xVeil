@@ -903,6 +903,30 @@ ACK confirms delivery of a pending room transition. Heartbeats remain
 best effort. Run `TMPDIR=/private/tmp/ flutter test --no-pub --plain-name room test/realtime_call_signal_test.dart`
 to check stalled paths, restart, size limits and duplicate receipts.
 
+For a durable room transition with endpoint routing enabled and no
+different device selected, xVeil starts realtime signaling immediately.
+It gives the recipient up to 120 ms to acknowledge before sending the
+ordinary contact copy. Rejection by all realtime paths ends the wait
+early. Cancellation, contact blocking or a verified receipt can stop
+the copy until transport handoff. A local send success alone leaves the
+durable row pending. With a sibling route or no endpoint resolver both
+paths still start immediately. Run both test files to cover receipt races
+and the fallback timer.
+
+```bash
+TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_signal_test.dart test/realtime_call_ack_test.dart
+```
+
+On 22 December the three-profile WebRTC outage and backlog runs on
+Veil 0.12.14 passed on one Mac with synthetic media. The embedded run
+cancelled 11 pending contact copies and reached the timer on five more.
+Cancellation counts include invalidated sends. The system fixture
+without endpoint selection kept immediate delivery. Recovery including
+isolation took up to 18,056 ms embedded and 5,991 ms system. The isolation
+periods differed. Sparse queue warnings still indicated at least 48 and
+9 dropped submissions respectively across all traffic. Both runs drained
+the backlog and verified histories after hangup.
+
 On 2026-12-21 the maximum logged `ipc.send_turn_wait` with bounded
 room sends was 4,534 and 4,497 ms on two system runs (previously 24,844 ms)
 and 4,732 ms on the embedded run (previously 36,332 ms). Each run delivered
@@ -2399,6 +2423,31 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 повторов. Проверка зависших отправок, перезапуска, размеров и повторных
 подтверждений выполняется командой
 `TMPDIR=/private/tmp/ flutter test --no-pub --plain-name room test/realtime_call_signal_test.dart`.
+
+Если настроен выбор устройства и маршрут не указывает на другое
+устройство, xVeil сразу отправляет сигнал изменения состояния комнаты
+по каналам реального времени. Перед обычной отправкой контакту он ждёт
+подтверждения до 120 мс. Если все каналы реального времени отклонили
+сигнал, ожидание заканчивается досрочно. До передачи транспорту копию
+можно отменить при завершении вызова, блокировке контакта или получении
+проверенной квитанции. Успешная локальная отправка сама по себе оставляет
+запись в очереди. Если выбрано другое устройство или механизм выбора
+не подключён, оба пути начинают отправку сразу. Проверка таймера и
+подтверждения во время отправки охватывает два файла.
+
+```bash
+TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_signal_test.dart test/realtime_call_ack_test.dart
+```
+
+22.12.2026 на одном Mac с Veil 0.12.14 прошли два прогона WebRTC на трёх
+профилях с синтетическими звуком и видео, разрывом сети и очередью сообщений.
+Во встроенном режиме отменено 11 резервных копий сигналов, ещё у пяти истёк
+таймер. Счётчик отмен включает отправки, потерявшие актуальность. На системном
+стенде без выбора устройства оба пути запускались сразу. Восстановление
+заняло до 18 056 и 5 991 мс соответственно с учётом разной длительности
+изоляции. По редким предупреждениям очередей за весь прогон отброшено
+не менее 48 и 9 попыток отправки по всем типам трафика. В обоих случаях
+очередь сообщений опустела, история прошла проверку после завершения звонка.
 
 21.12.2026 после ограничения ожидания для сигналов комнаты максимальное
 значение `ipc.send_turn_wait` составило 4 534 и 4 497 мс в двух системных

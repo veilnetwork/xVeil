@@ -1540,6 +1540,52 @@ void main() {
         authorPubKey: Uint8List(32),
       );
 
+  for (final outcome in ['cancelled setup', 'missing receipt', 'rejection']) {
+    test('direct room fallback respects $outcome', () {
+      fakeAsync((time) {
+        final probe = _BoundedFallbackProbe(me, failures: 0)
+          ..failRealtimeSends = outcome == 'rejection';
+        final store = HiddenVolumeStorage(_memOpener());
+        final clock = time.getClock(DateTime(2026));
+        final service = MessagingService(probe, store, now: clock.now)
+          ..routeFor = (_) => null;
+        try {
+          var current = true;
+          String? id;
+          unawaited(() async {
+            await store.open(password: 'pw', createIfMissing: true);
+            await store.upsertContact(
+              Contact(nodeId: peer, status: ContactStatus.accepted),
+            );
+            await service.sendGroupCallSignal(
+              peer,
+              roomSignal(GroupCallSignalType.join, clock.now()),
+              'room join',
+              canPublish: () => current,
+            );
+            id = (await store.pendingOutboxFrames()).single.frameId;
+          }());
+          time.flushMicrotasks();
+          expect(id, startsWith('gcall:'));
+          expect(probe.realtimeSends, 1);
+          if (outcome == 'rejection') {
+            expect(probe.fallbackIds, [id]);
+          } else {
+            expect(probe.fallbackIds, isEmpty);
+          }
+          current = outcome != 'cancelled setup';
+          time.elapse(const Duration(milliseconds: 150));
+          expect(probe.fallbackIds, current ? [id] : isEmpty);
+        } finally {
+          unawaited(service.dispose());
+          unawaited(probe.dispose());
+          unawaited(store.close());
+          time.flushMicrotasks();
+        }
+      });
+    });
+  }
+
   test('room re-drives retry expired fallback without stacking a stalled lane', () {
     fakeAsync((time) {
       final probe = _BoundedFallbackProbe(me, failures: 2)

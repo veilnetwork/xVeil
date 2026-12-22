@@ -45,6 +45,7 @@ class _Transport
   final receipts = <WireEnvelope>[];
   _Transport? other;
   bool blockOrdinaryAck = false;
+  int ordinaryRoomSignals = 0;
   final ackEntered = Completer<void>(), ackReleased = Completer<void>();
   NodeId? receiptDevice;
   @override
@@ -55,7 +56,9 @@ class _Transport
     Uint8List wire, {
     bool anonymous = false,
   }) async {
-    if (WireEnvelope.decode(wire).kind == WireKind.ack && blockOrdinaryAck) {
+    final envelope = WireEnvelope.decode(wire);
+    if (envelope.kind == WireKind.groupCallSignal) ordinaryRoomSignals++;
+    if (envelope.kind == WireKind.ack && blockOrdinaryAck) {
       if (!ackEntered.isCompleted) ackEntered.complete();
       await ackReleased.future;
     }
@@ -169,6 +172,7 @@ void main() {
     },
   );
   test('verified room signal retires while ordinary ACK is blocked', () async {
+    sender.routeFor = (id) => id == peer ? peer : null;
     a.other = b;
     b.other = a;
     b.blockOrdinaryAck = true;
@@ -195,6 +199,8 @@ void main() {
     expect(b.receipts, isNotEmpty);
     expect(b.receipts.map((r) => r.id), everyElement(startsWith('gcall:')));
     expect(await aStore.pendingOutboxFrames(), isEmpty);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(a.ordinaryRoomSignals, 0);
     expect(b.ackReleased.isCompleted, isFalse);
   });
 
