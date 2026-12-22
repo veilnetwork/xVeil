@@ -7,7 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
-import 'package:xveil/data/transport/nostr_mail.dart' show NostrWriteFailure;
+import 'package:xveil/data/transport/nostr_mail.dart'
+    show NostrChatRoute, NostrWriteFailure;
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/veil_stack.dart';
@@ -56,6 +57,33 @@ class _Local implements VeilFlutterTransport {
 
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+class _Route extends Fake implements NostrChatRoute {
+  @override
+  Future<bool> Function()? allowEndpoints;
+  @override
+  bool get recentlyResponded => true;
+  @override
+  NostrWriteFailure? get writeFailure => null;
+}
+
+class _Routes extends Fake implements NostrChats {
+  _Route route = _Route();
+  @override
+  Future<bool> get ready async => true;
+  @override
+  NostrChatRoute? volunteerRoute(NodeId peer) => route;
+  @override
+  bool hasCheckpoint(NodeId peer) => true;
+  @override
+  NostrChatSettings? settings(NodeId peer) => (
+    code: '',
+    urls: '',
+    groups: true,
+    endpoints: true,
+    alongsideRelays: false,
+  );
 }
 
 class _Network implements NetworkObservationSource {
@@ -263,6 +291,7 @@ void main() {
               cached: true,
               groups: groups,
               endpoints: endpoints,
+              endpointAllowed: true,
             );
             final lines = result.describe(l);
             expect(lines.contains(l.chatRouteGroupsOn), groups);
@@ -614,6 +643,75 @@ void main() {
       container.read(realStackProvider.notifier).state = null;
       await tester.pumpAndSettle();
       expect(find.textContaining(l.groupRouteDirect(1, 1)), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'address exchange follows live P2P consent and route replacement',
+    (tester) async {
+      final client = _Local();
+      final chats = _Routes();
+      final stack = RealVeilStack.overParts(
+        controller: StaticNodeController(NodeStatus.stopped),
+        myInvite: BootstrapInvite(
+          publicKey: Uint8List(32),
+          nonce: Uint8List(4),
+        ),
+        transport: client,
+      );
+      final l = await AppL10n.delegate.load(const Locale('en'));
+      var checks = 0;
+      chats.route.allowEndpoints = () async {
+        checks++;
+        return false;
+      };
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            realStackProvider.overrideWith((_) => stack),
+            networkObservationSourceProvider.overrideWithValue(_Network()),
+          ],
+          child: MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: ChatRoutesTile(peer: contact, chats: chats),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(checks, 0);
+      await tester.tap(find.text(l.chatRouteTitle));
+      await tester.pumpAndSettle();
+      expect(checks, 1);
+      expect(find.text(l.deviceRouteDenied), findsOneWidget);
+      expect(find.text(l.chatRouteEndpointsOn), findsNothing);
+      expect(find.text(l.chatRouteGroupsOn), findsOneWidget);
+      Future<void> refresh() async {
+        final button = find.text(l.chatRouteRefresh);
+        await tester.ensureVisible(button);
+        await tester.tap(button);
+        await tester.pump();
+      }
+
+      chats.route.allowEndpoints = () async => true;
+      await refresh();
+      await tester.pumpAndSettle();
+      expect(find.text(l.chatRouteEndpointsOn), findsOneWidget);
+      final gate = Completer<bool>();
+      chats.route.allowEndpoints = () => gate.future;
+      await refresh();
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text(l.chatRouteEndpointUnknown), findsOneWidget);
+      await refresh();
+      chats.route = _Route();
+      gate.complete(true);
+      await tester.pumpAndSettle();
+      expect(find.text(l.chatRouteNostrUnknown), findsOneWidget);
+      expect(find.text(l.chatRouteEndpointsOn), findsNothing);
     },
   );
 

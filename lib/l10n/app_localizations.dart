@@ -7592,6 +7592,12 @@ abstract class AppL10n {
   /// **'Group and channel messages over Nostr are off for this contact.'**
   String get chatRouteGroupsOff;
 
+  /// No description provided for @chatRouteEndpointUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not check P2P permission for address exchange over Nostr.'**
+  String get chatRouteEndpointUnknown;
+
   /// No description provided for @chatRouteEndpointsOn.
   ///
   /// In en, this message translates to:

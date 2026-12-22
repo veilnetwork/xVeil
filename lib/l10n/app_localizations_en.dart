@@ -4369,6 +4369,10 @@ class AppL10nEn extends AppL10n {
       'Group and channel messages over Nostr are off for this contact.';
 
   @override
+  String get chatRouteEndpointUnknown =>
+      'Could not check P2P permission for address exchange over Nostr.';
+
+  @override
   String get chatRouteEndpointsOn =>
       'You allow address exchange over Nostr. A direct connection needs P2P consent on both sides and a reachable address.';
 

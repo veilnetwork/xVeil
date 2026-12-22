@@ -1868,6 +1868,7 @@
   "chatRouteNostrScope": "Nostr can carry private texts, receipts and temporary relay invitations. Calls and file transfers need a separate connection.",
   "chatRouteGroupsOn": "You allow group and channel messages over Nostr. Your contact must enable this too.",
   "chatRouteGroupsOff": "Group and channel messages over Nostr are off for this contact.",
+  "chatRouteEndpointUnknown": "Could not check P2P permission for address exchange over Nostr.",
   "chatRouteEndpointsOn": "You allow address exchange over Nostr. A direct connection needs P2P consent on both sides and a reachable address.",
   "chatRouteEndpointsOff": "Address exchange over Nostr is off. A direct connection needs another way to find the contact’s address.",
   "chatRouteNostrWaiting": "Nostr configured. No successful response in the last minute.",

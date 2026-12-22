@@ -3427,7 +3427,13 @@ event on this route within the preceding minute counts as a relay response.
 A response cannot substitute for a recipient receipt. No endpoint, relay
 URL or contact ID is shown in this snapshot.
 
-Run `flutter test --no-pub test/chat_routes_test.dart test/network_observation_test.dart test/network_reconnect_test.dart`.
+When Nostr address exchange is enabled, expanding or refreshing the
+snapshot reads the sender's current local P2P policy. Denial and an
+unavailable policy are distinct. A changed route invalidates a delayed
+answer. A relay response cannot grant permission. The check does not
+publish an address or change the independent group setting.
+
+Run `TMPDIR=/private/tmp/ flutter test --no-pub test/chat_routes_test.dart test/network_observation_test.dart test/network_reconnect_test.dart`.
 The Android state smoke test is `test/native/DefaultNetworkStateSmoke.kt`.
 A change in validation alone must leave the network revision unchanged.
 
@@ -3493,7 +3499,13 @@ These timings cover a single local run and include connection setup work.
 или проверенное событие этого маршрута. Доставку подтверждает получатель.
 Адреса, URL и ID в разделе не показываются.
 
-Запустите `flutter test --no-pub test/chat_routes_test.dart test/network_observation_test.dart test/network_reconnect_test.dart`.
+Если включён обмен адресами через Nostr, при открытии или обновлении
+сведений о связи xVeil проверяет локальное разрешение P2P тем же способом,
+что при отправке. Отказ и ошибка проверки показаны отдельно. После смены
+маршрута запоздавший ответ не учитывается. Ответ реле не даёт разрешения
+на P2P. Проверка не публикует адрес и не меняет настройки групп.
+
+Запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/chat_routes_test.dart test/network_observation_test.dart test/network_reconnect_test.dart`.
 Проверка состояния Android находится в `test/native/DefaultNetworkStateSmoke.kt`.
 Изменение только статуса проверки интернета не должно менять поколение сети.
 

@@ -65,6 +65,7 @@ class ChatRoutes {
     this.cached, {
     this.groups = false,
     this.endpoints = false,
+    this.endpointAllowed,
   });
 
   final InternetCheck internet;
@@ -74,6 +75,7 @@ class ChatRoutes {
   final bool cached;
   final bool groups;
   final bool endpoints;
+  final bool? endpointAllowed;
 
   factory ChatRoutes.inspect({
     required NodeId contact,
@@ -86,6 +88,7 @@ class ChatRoutes {
     required bool cached,
     bool groups = false,
     bool endpoints = false,
+    bool? endpointAllowed,
     bool Function(NodeId)? verifiedDevice,
   }) {
     final internet = switch (network) {
@@ -130,6 +133,7 @@ class ChatRoutes {
       cached,
       groups: groups,
       endpoints: endpoints,
+      endpointAllowed: endpointAllowed,
     );
   }
 
@@ -168,7 +172,14 @@ class ChatRoutes {
         nostr == NostrLink.unconfirmed) ...[
       l.chatRouteNostrScope,
       groups ? l.chatRouteGroupsOn : l.chatRouteGroupsOff,
-      endpoints ? l.chatRouteEndpointsOn : l.chatRouteEndpointsOff,
+      if (!endpoints)
+        l.chatRouteEndpointsOff
+      else
+        switch (endpointAllowed) {
+          true => l.chatRouteEndpointsOn,
+          false => l.deviceRouteDenied,
+          null => l.chatRouteEndpointUnknown,
+        },
       if (!cached) l.nostrChatNoCache,
     ],
     if (direct == DirectLink.absent &&
@@ -208,7 +219,18 @@ class _ChatRoutesTileState extends ConsumerState<ChatRoutesTile> {
   late final stack = ref.read(realStackProvider);
   Future<ChatRoutes>? snapshot;
 
+  @override
+  void didUpdateWidget(ChatRoutesTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.peer != oldWidget.peer ||
+        !identical(widget.chats, oldWidget.chats)) {
+      snapshot = null;
+    }
+  }
+
   Future<ChatRoutes> load(VeilFlutterTransport client) async {
+    final peer = widget.peer;
+    final verifiedDevice = widget.verifiedDevice;
     final source = ref.read(networkObservationSourceProvider);
     final chats = widget.chats;
     final (network, peers, ready) = await (
@@ -216,20 +238,31 @@ class _ChatRoutesTileState extends ConsumerState<ChatRoutesTile> {
       _read(client.mailboxPeers),
       _read(() async => chats == null || await chats.ready),
     ).wait;
-    final route = chats?.volunteerRoute(widget.peer);
-    final settings = chats?.settings(widget.peer);
+    final route = chats?.volunteerRoute(peer);
+    final settings = chats?.settings(peer);
+    // The address-sharing toggle alone cannot override the local P2P
+    // policy. Ask the same gate as the sender without publishing an offer.
+    final consent = route?.allowEndpoints;
+    final allowed =
+        ready == true && settings?.endpoints == true && consent != null
+        ? await _read(consent)
+        : null;
+    final current =
+        identical(route, chats?.volunteerRoute(peer)) &&
+        settings == chats?.settings(peer);
     return ChatRoutes.inspect(
-      contact: widget.peer,
+      contact: peer,
       network: network,
       peers: peers,
       alongside: settings?.alongsideRelays,
       groups: settings?.groups ?? false,
       endpoints: settings?.endpoints ?? false,
-      nostrLoaded: ready == true,
+      endpointAllowed: current ? allowed : null,
+      nostrLoaded: ready == true && current,
       responded: route?.recentlyResponded == true,
       writeFailure: route?.writeFailure,
-      cached: chats?.hasCheckpoint(widget.peer) == true,
-      verifiedDevice: widget.verifiedDevice,
+      cached: chats?.hasCheckpoint(peer) == true,
+      verifiedDevice: verifiedDevice,
     );
   }
 
@@ -243,6 +276,7 @@ class _ChatRoutesTileState extends ConsumerState<ChatRoutesTile> {
     }
     final l = AppL10n.of(context);
     return ExpansionTile(
+      key: ValueKey((widget.peer, widget.chats)),
       leading: const Icon(Icons.route_outlined),
       title: Text(l.chatRouteTitle),
       onExpansionChanged: (open) => setState(() {

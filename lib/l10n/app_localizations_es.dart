@@ -4408,6 +4408,10 @@ class AppL10nEs extends AppL10n {
       'Los mensajes de grupos y canales por Nostr están desactivados para este contacto.';
 
   @override
+  String get chatRouteEndpointUnknown =>
+      'No se pudo comprobar el permiso P2P para intercambiar direcciones por Nostr.';
+
+  @override
   String get chatRouteEndpointsOn =>
       'Permites intercambiar direcciones por Nostr. La conexión directa requiere que ambos acepten P2P y que haya una dirección accesible.';
 

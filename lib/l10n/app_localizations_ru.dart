@@ -4407,6 +4407,10 @@ class AppL10nRu extends AppL10n {
       'Для этого контакта вы отключили обмен сообщениями групп и каналов через Nostr.';
 
   @override
+  String get chatRouteEndpointUnknown =>
+      'Не удалось проверить разрешение P2P для обмена адресами через Nostr.';
+
+  @override
   String get chatRouteEndpointsOn =>
       'Вы разрешили обмен адресами через Nostr. Для прямого соединения нужны согласие обеих сторон на P2P и доступный адрес.';
 
