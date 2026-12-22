@@ -4286,6 +4286,15 @@ once, including the oldest verified second, without moving the normal
 cursor. The test checks delivery of an earlier message and no duplicates
 after replay. This change was not in the APK used for the two LTE trials.
 
+With the updated APK (`7e6f57c61`), the same Poco and Mac completed one
+LTE trial via `wss://nos.lol` in 5 min 15 s on 2026-12-22. Both private
+receipts arrived and each reopened store contained two unique message IDs.
+The phone received all five snapshot chunks, some repeatedly. Both group
+histories matched and both queues emptied. The stand removed its QA package
+and left no ADB forwarding. The local WSS suite passed in 3 min 35 s.
+This single LTE pass does not establish reliability across carriers or
+prove which relay requests stalled.
+
 #### Android and Mac via Nostr only
 
 Use the Android prerequisites above plus Docker and OpenSSL. Run from
@@ -4999,6 +5008,16 @@ XV_ANDROID_NOSTR_GROUPS=1 python3 tool/android_chat_stand.py "$RELAY_WSS" third_
 Основной курсор остаётся на месте. Тест проверяет доставку более раннего
 сообщения и отсутствие дублей при повторной выдаче. В APK для этих двух
 прогонов по LTE этого изменения ещё не было.
+
+22.12.2026 с обновлённым APK (`7e6f57c61`) те же Poco и Mac успешно
+завершили один прогон через `wss://nos.lol` по LTE за 5 минут 15 секунд.
+Обе квитанции дошли. После повторного открытия в каждом хранилище было
+два уникальных идентификатора личных сообщений. Телефон получил все пять
+фрагментов снимка группы, некоторые повторно. Истории группы совпали,
+обе очереди опустели. Стенд удалил тестовое приложение, пробросов ADB
+не осталось. Локальный тест WSS прошёл за 3 минуты 35 секунд. По одному
+прогону нельзя судить о стабильности на других операторах или установить,
+какие именно запросы к реле зависали.
 
 #### Android и Mac только через Nostr
 
