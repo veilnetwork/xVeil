@@ -200,6 +200,7 @@ class NostrMailRelay {
   // independent of history so a backlog cannot hide a new receipt.
   _History? _history;
   String? _lastHead;
+  String? _stalledHead;
   int _rescanAt = 0;
 
   Future<Map<String, Uint8List>> fetch(
@@ -226,9 +227,10 @@ class NostrMailRelay {
       int? until,
       _Range? range,
       bool secondary = false,
+      _Page? partial,
     }) async {
       const sub = 'inbox';
-      final result = _Page();
+      final result = partial ?? _Page();
       final start = range == null ? since : until!;
       final buckets = range == null
           ? null
@@ -306,13 +308,25 @@ class NostrMailRelay {
       await page(8);
       return rows;
     }
-    final _Page head;
+    final head = _Page();
     try {
-      head = await page(32);
+      await page(32, partial: head);
+      _stalledHead = null;
     } on TimeoutException {
-      // The relay can stall after returning verified events but before EOSE.
-      // Leave the history cursor untouched so the next poll can fill gaps.
       if (rows.isEmpty) rethrow;
+      // Deliver a partial head promptly. If the same prefix keeps arriving
+      // without EOSE, try one inclusive history read. Neither incomplete
+      // page can advance the normal cursor or skip the boundary second.
+      final key = '$hex:${(head.ids.toList()..sort()).join()}';
+      final repeated = _stalledHead == key;
+      _stalledHead = key;
+      if (repeated) {
+        try {
+          await page(64, until: head.oldest!);
+        } on Exception {
+          // Keep the verified rows from either request.
+        }
+      }
       return rows;
     }
     if (_history?.label != hex || (_history?.until ?? 0) < since) {

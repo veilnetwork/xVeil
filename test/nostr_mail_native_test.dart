@@ -160,7 +160,8 @@ void main() {
       var refusedReads = 0;
       String? withheldLabel;
       Map<String, dynamic>? stalledEvent;
-      var stallHead = true;
+      Map<String, dynamic>? behindStall;
+      var stalledHeads = 0;
       server.listen((request) async {
         final ws = await WebSocketTransformer.upgrade(request);
         await for (final frame in ws) {
@@ -169,10 +170,12 @@ void main() {
           if (msg.first == 'REQ' &&
               stalled != null &&
               msg[2]['#d'][0] == stalled['tags'][0][1]) {
-            ws.add(jsonEncode(['EVENT', msg[1], stalled]));
-            // Replay on the next poll, this time including EOSE.
-            if (!stallHead) ws.add(jsonEncode(['EOSE', msg[1]]));
-            stallHead = false;
+            final history = msg[2].containsKey('until');
+            ws.add(
+              jsonEncode(['EVENT', msg[1], history ? behindStall : stalled]),
+            );
+            if (!history && ++stalledHeads <= 2) continue;
+            ws.add(jsonEncode(['EOSE', msg[1]]));
             continue;
           }
           if (outage && msg.first == 'REQ') {
@@ -483,6 +486,13 @@ void main() {
         (msg) async => declined.add(WireEnvelope.decode(msg.payload).kind),
       );
       expect(declined, isEmpty);
+      final earlierWire = await writer.crypto.seal(
+        recipient: bob,
+        appId: chatAppIdFor(bob),
+        endpointId: veilChatEndpointId,
+        data: const WireEnvelope.message('earlier', id: 'hidden').encode(),
+      );
+      behindStall = events.signSealed(stress.outgoing, earlierWire)!;
       final stalledWire = await writer.crypto.seal(
         recipient: bob,
         appId: chatAppIdFor(bob),
@@ -497,7 +507,9 @@ void main() {
       await readStalled();
       expect(partialInbox, ['stalled']);
       await readStalled();
-      expect(partialInbox, ['stalled']);
+      expect(partialInbox, ['stalled', 'hidden']);
+      await readStalled();
+      expect(partialInbox, ['stalled', 'hidden']);
       stalledEvent = null;
       final ids = List.generate(44, (i) => 'backlog-$i');
       for (final id in ids) {

@@ -4272,6 +4272,20 @@ off. In the final run the phone reported successful reads but publication
 timeouts at 40, 70 and 100 s. The Mac never received the queued message.
 The group phase was not reached. The cause of the timeout remains unknown.
 
+On the same day two LTE trials with `wss://nos.lol` used one Poco install
+and separate disposable profiles. The second trial started with `again`
+without another MIUI prompt. Both trials exchanged the queued private
+message, reply and receipts after restart with ADB forwarding removed.
+In both trials the Poco received only part of the group snapshot within
+240 seconds. The second trial logged chunk 1 twice. The stand removed
+the QA package on exit.
+
+A separate local WSS test simulates two polls that stall after the same
+verified event before EOSE. On the second stall the client probes history
+once, including the oldest verified second, without moving the normal
+cursor. The test checks delivery of an earlier message and no duplicates
+after replay. This change was not in the APK used for the two LTE trials.
+
 #### Android and Mac via Nostr only
 
 Use the Android prerequisites above plus Docker and OpenSSL. Run from
@@ -4970,6 +4984,21 @@ XV_ANDROID_NOSTR_GROUPS=1 python3 tool/android_chat_stand.py "$RELAY_WSS" third_
 и 100-й секундах реле отвечало на чтение, но время ожидания подтверждения
 публикации истекло. Mac не получил исходное сообщение. До групповой
 переписки стенд не дошёл. Причина тайм-аута не установлена.
+
+В тот же день два прогона через `wss://nos.lol` по LTE прошли с одной
+установкой на Poco и разными одноразовыми профилями. Команда `again`
+запустила второй прогон без повторного запроса MIUI. После перезапуска
+и снятия проброса ADB в обоих случаях дошли личное сообщение из очереди,
+ответ и квитанции. В обоих прогонах за 240 секунд Poco получил только
+часть снимка группы. Во втором прогоне фрагмент 1 пришёл дважды. При
+выходе стенд удалил тестовое приложение.
+
+На локальном стенде WSS два запроса подряд зависают после одного и того
+же проверенного события до EOSE. При повторном зависании клиент один раз
+запрашивает историю, включая секунду самого раннего проверенного события.
+Основной курсор остаётся на месте. Тест проверяет доставку более раннего
+сообщения и отсутствие дублей при повторной выдаче. В APK для этих двух
+прогонов по LTE этого изменения ещё не было.
 
 #### Android и Mac только через Nostr
 
