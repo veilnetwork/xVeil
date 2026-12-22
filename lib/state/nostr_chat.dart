@@ -561,7 +561,7 @@ Future<bool> canDiscoverDevices(
   try {
     return await store.getSetting(yggdrasilSetting) == '1' &&
         (await EmbeddedYggdrasil.readMode(store)).embedded == embedded &&
-        listener.canAdvertise;
+        await listener.hasLocalAddress();
   } catch (_) {
     return false;
   }

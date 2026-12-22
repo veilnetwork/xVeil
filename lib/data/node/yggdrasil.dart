@@ -32,7 +32,12 @@ bool isCanonicalYggdrasilEndpoint(String transport) {
 }
 
 class YggdrasilListener {
-  YggdrasilListener._(this.transport, [this._local, this._connected]);
+  YggdrasilListener._(this.transport, [this._local, this._connected])
+    : _systemAddresses = null;
+
+  YggdrasilListener._system(this.transport, this._systemAddresses)
+    : _local = null,
+      _connected = null;
 
   factory YggdrasilListener.embedded(
     String host,
@@ -53,6 +58,29 @@ class YggdrasilListener {
 
   final String? _local;
   final bool Function()? _connected;
+  final Future<List<String>> Function()? _systemAddresses;
+  Future<bool>? _checking;
+
+  /// The system interface can disappear independently of the default
+  /// network. A different address cannot replace a live native bind.
+  Future<bool> hasLocalAddress() {
+    final read = _systemAddresses;
+    if (read == null || _revoked) return Future.value(canAdvertise);
+    return _checking ??= _checkAddress(
+      read,
+    ).whenComplete(() => _checking = null);
+  }
+
+  Future<bool> _checkAddress(Future<List<String>> Function() read) async {
+    try {
+      final addresses = await read().timeout(const Duration(milliseconds: 500));
+      final host = Uri.parse(transport).host;
+      return !_revoked && addresses.map(yggdrasilHost).contains(host);
+    } catch (_) {
+      return false;
+    }
+  }
+
   // The host listener is configured at native node boot. Stop sharing and
   // initiating connections immediately, even while the old bind still exists.
   // Only reopening the profile can establish a new listener after revocation.
@@ -151,7 +179,10 @@ class YggdrasilListener {
         for (final host in hosts.take(2)) {
           try {
             if (await available(host, candidate).timeout(deadline)) {
-              return YggdrasilListener._('tcp://[$host]:$candidate');
+              return YggdrasilListener._system(
+                'tcp://[$host]:$candidate',
+                addresses,
+              );
             }
           } catch (_) {
             // A previous listener can still be closing during a profile switch.

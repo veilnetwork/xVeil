@@ -584,7 +584,7 @@ class P2PEndpointService {
       } catch (_) {
         // Preserve LAN and public candidates when signing is unavailable.
       }
-      if (proof == null || !yggdrasilListener!.canAdvertise) {
+      if (proof == null || !await yggdrasilListener!.hasLocalAddress()) {
         proof = null;
         uris = uris.where((u) => !YggdrasilBinding.isAddress(u)).toList();
         if (uris.isEmpty) return;
@@ -774,6 +774,7 @@ class P2PEndpointService {
       if (hint == null || !active()) return false;
       if (!await _admitted(peer)) {
         if (!active() || _warming.contains(peer.hex)) return false;
+        if (!await yggdrasilListener!.hasLocalAddress()) return false;
         final latest = await permitted();
         if (!active() || latest?.toUri() != hint.toUri()) return false;
         await _joinUnlessListening(hint);
@@ -957,7 +958,8 @@ class P2PEndpointService {
                 .timeout(_endpointReadDeadline, onTimeout: () => null)
           : null;
       if (_disposed) return false;
-      if (saved != null || request != null) {
+      if ((saved != null || request != null) &&
+          await yggdrasilListener!.hasLocalAddress()) {
         if (!await _localAllowsP2P(
               peer,
             ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
@@ -1753,7 +1755,9 @@ class P2PEndpointService {
         if (mesh &&
             (yggdrasilListener?.canAdvertise != true ||
                 !_lanListenEnabled() ||
-                !transport.startsWith('tcp://'))) {
+                !transport.startsWith('tcp://') ||
+                !await yggdrasilListener!.hasLocalAddress() ||
+                !current())) {
           continue;
         }
         if (mesh &&

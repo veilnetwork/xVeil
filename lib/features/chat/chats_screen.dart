@@ -425,6 +425,7 @@ Future<void> showAddContactSheet(BuildContext context, WidgetRef ref) async {
     if (listener == null || !listener.canAdvertise) return false;
     try {
       return await storage.getSetting(yggdrasilSetting) == '1' &&
+          await listener.hasLocalAddress() &&
           context.mounted &&
           app.holdsIdentity(lease) &&
           identical(stack, ref.read(realStackProvider)) &&

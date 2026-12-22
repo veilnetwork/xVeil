@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:xveil/data/transport/bootstrap_invite.dart';
@@ -8,6 +9,33 @@ import 'package:xveil/data/node/yggdrasil.dart';
 import 'support/fake_setting_storage.dart';
 
 void main() {
+  test('address checks share a probe and cannot undo revocation', () async {
+    final pending = Completer<List<String>>();
+    var reads = 0;
+    final listener = (await YggdrasilListener.discover(
+      anonymous: false,
+      lanListen: true,
+      setting: () async => '1',
+      port: 9000,
+      addresses: () async {
+        if (++reads == 1) return ['201::5'];
+        if (reads == 2) throw StateError('interface enumeration failed');
+        return pending.future;
+      },
+      available: (_, _) async => true,
+    ))!;
+    expect(await listener.hasLocalAddress(), isFalse);
+    final one = listener.hasLocalAddress();
+    final two = listener.hasLocalAddress();
+    expect(reads, 3);
+    listener.revoke();
+    pending.complete(['201::5']);
+    expect(await one, isFalse);
+    expect(await two, isFalse);
+    expect(await listener.hasLocalAddress(), isFalse);
+    expect(reads, 3);
+  });
+
   test('restore only a usable profile port on a current interface', () async {
     final profile = FakeSettingStorage();
     final probes = <int>[];

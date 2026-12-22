@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -7,6 +9,16 @@ import '../../domain/p2p_policy.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/p2p_policy_controller.dart';
 import '../../state/providers.dart' show realStackProvider, storageProvider;
+
+final _systemReady = FutureProvider.autoDispose<bool>((ref) async {
+  final stack = ref.watch(realStackProvider);
+  final listener = stack?.yggdrasilListener;
+  if (stack?.embeddedYggdrasil != null || listener == null) return false;
+  // Toggling the system tunnel need not change the default network.
+  final refresh = Timer(const Duration(seconds: 5), ref.invalidateSelf);
+  ref.onDispose(refresh.cancel);
+  return listener.hasLocalAddress();
+});
 
 final _mode =
     FutureProvider.autoDispose<
@@ -78,7 +90,11 @@ class _YggdrasilSettingsState extends ConsumerState<YggdrasilSettings> {
     final denied = ref.watch(p2pPolicyProvider) == P2PGlobalPolicy.denied;
     final enabled = mode?.enabled == true;
     final systemReady =
-        mesh == null && stack?.yggdrasilListener?.canAdvertise == true;
+        enabled &&
+        !embedded &&
+        !denied &&
+        stack?.yggdrasilListener?.canAdvertise == true &&
+        ref.watch(_systemReady).value == true;
     final hint = switch ((embedded, missing)) {
       (true, true) => l.yggdrasilEmbeddedMissing,
       (true, false) => l.yggdrasilEmbeddedHint,

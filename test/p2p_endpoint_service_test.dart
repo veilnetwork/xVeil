@@ -264,14 +264,15 @@ class _RequestStore extends FakeSettingStorage {
 }
 
 void main() {
-  Future<YggdrasilListener?> listener() => YggdrasilListener.discover(
-    anonymous: false,
-    lanListen: true,
-    setting: () async => '1',
-    port: 9000,
-    addresses: () async => ['0201::1'],
-    available: (_, _) async => true,
-  );
+  Future<YggdrasilListener?> listener({String Function()? address}) =>
+      YggdrasilListener.discover(
+        anonymous: false,
+        lanListen: true,
+        setting: () async => '1',
+        port: 9000,
+        addresses: () async => [address?.call() ?? '0201::1'],
+        available: (_, _) async => true,
+      );
 
   test('device mailbox requires membership, matching device, target and signed mesh address', () async {
     final h = _Harness(ygg: await listener());
@@ -316,7 +317,8 @@ void main() {
     final cache = YggdrasilContacts(store);
     final peer = _peer(1);
     final uri = _inviteUri(1, host: '[201::2]');
-    final h = _Harness(ygg: await listener(), cache: cache);
+    var ip = '201::1';
+    final h = _Harness(ygg: await listener(address: () => ip), cache: cache);
     addTearDown(h.svc.dispose);
     store.contact = Contact(
       nodeId: peer,
@@ -330,6 +332,10 @@ void main() {
     expect(await restore(), isFalse);
     h.messagingAllows = true;
     expect(await restore('obsolete'), isFalse);
+    ip = '201::3';
+    expect(await restore(), isFalse);
+    expect(h.joined, isEmpty);
+    ip = '201::1';
     h.allows = false;
     expect(await restore(), isFalse);
     expect(h.joined, isEmpty);
@@ -538,6 +544,26 @@ void main() {
     expect(h.joined, isEmpty);
     await h.svc.maybeShare(peer, force: true);
     expect(h.messaging.sentEndpoints, isEmpty);
+  });
+
+  test('system address changes suppress only the old mesh offer', () async {
+    var ip = '201::1';
+    final system = await listener(address: () => ip);
+    final h = _Harness(ygg: system!, addresses: ['10.0.0.1']);
+    addTearDown(h.svc.dispose);
+    final peer = _peer(1);
+    h.duringBinding = () => ip = '201::2';
+    await h.svc.maybeShare(peer, force: true);
+    final frame = jsonDecode(h.messaging.sentEndpoints.single.$2) as Map;
+    expect(frame.containsKey('y'), isFalse);
+    final uri = (frame['e'] as List).single as String;
+    expect(BootstrapInvite.parse(uri).transport, 'tcp://10.0.0.1:9000');
+    h.duringBinding = null;
+    ip = '0201::1';
+    await h.svc.maybeShare(peer, force: true);
+    final restored = jsonDecode(h.messaging.sentEndpoints.last.$2) as Map;
+    expect(restored.containsKey('y'), isTrue);
+    expect(restored['e'], hasLength(2));
   });
 
   test('a lost mesh link during signing keeps only the LAN offer', () async {

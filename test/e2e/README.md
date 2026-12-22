@@ -1685,6 +1685,21 @@ check that the status changes immediately. Reopen the profile to close
 the existing port. Run `flutter test test/yggdrasil_settings_test.dart`
 to check these transitions with a simulated system listener.
 
+While the settings page is open, remove the bound system address and
+leave another Yggdrasil address on the host. Within the next five-second
+refresh, the original address should show as unavailable. Restore it and
+check that the status recovers. The check enumerates local interfaces
+without probing a peer. To use a different address, reopen the profile.
+Simulated interface tests also check that the unavailable address is
+omitted from a signed offer, LAN remains usable and linked devices stop
+Nostr discovery until the original address returns.
+
+On 22 December 2026 the separate `--p2p` run with two system nodes
+passed in 39 s. After Nostr shutdown the group attachment, both direct
+file transfers and synthetic video and voice calls succeeded. The two
+`ygg0` interfaces transmitted 1,368,616 and 2,322,501 bytes respectively.
+Their addresses stayed fixed throughout this run.
+
 For a manual check use two trusted test profiles with system Yggdrasil
 enabled, restart xVeil and check that P2P allows the other peer. For
 strangers this requires the global **Allow everyone** setting, which also
@@ -3269,6 +3284,21 @@ P2P. Общий поиск не запускается, расписание п�
 уже открытого порта повторно откройте профиль. Команда
 `flutter test test/yggdrasil_settings_test.dart` проверяет эти переходы
 с имитацией системного узла.
+
+Оставьте настройки открытыми и уберите системный адрес, на котором xVeil
+открыл порт. Оставьте на компьютере другой адрес Yggdrasil. При следующей
+проверке исходный адрес должен стать недоступным. Верните его и проверьте
+восстановление статуса. Проверка раз в пять секунд читает список локальных
+интерфейсов без обращения к собеседнику. Для перехода на другой адрес
+заново откройте профиль. Тесты с имитацией интерфейса также проверяют,
+что из предложения исчезает старый адрес, остаётся адрес локальной сети,
+а поиск связанных устройств через Nostr ждёт возврата исходного адреса.
+
+22 декабря 2026 года отдельный прогон `--p2p` с двумя системными узлами
+прошёл за 39 с. После отключения Nostr доставлены групповое вложение и
+файлы в обоих направлениях, прошли видео- и голосовой звонки с тестовыми
+пакетами. Интерфейсы `ygg0` отправили 1 368 616 и 2 322 501 байт
+соответственно. Адреса в этом прогоне оставались постоянными.
 
 Для ручной проверки включите системный Yggdrasil и поддержку Yggdrasil
 в двух тестовых профилях, перезапустите xVeil и проверьте разрешения P2P.

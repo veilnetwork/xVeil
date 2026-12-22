@@ -127,17 +127,42 @@ void main() {
     expect(await permission(), isNull);
   });
 
-  for (final action in ['disable', 'mode', 'policy']) {
+  test('device discovery requires the original system interface', () async {
+    final store = FakeSettingStorage();
+    store.settings[yggdrasilSetting] = '1';
+    store.settings[yggdrasilSystemOnlySetting] = '1';
+    var addresses = <String>['201::5'];
+    final listener = await YggdrasilListener.discover(
+      anonymous: false,
+      lanListen: true,
+      setting: () async => '1',
+      port: 9000,
+      addresses: () async => addresses,
+      available: (_, _) async => true,
+    );
+    Future<bool> permitted() =>
+        canDiscoverDevices(store, listener, embedded: false);
+    expect(await permitted(), isTrue);
+    addresses = [];
+    expect(await permitted(), isFalse);
+    addresses = ['201::6'];
+    expect(await permitted(), isFalse);
+    addresses = ['201::5'];
+    expect(await permitted(), isTrue);
+  });
+
+  for (final action in ['disable', 'mode', 'policy', 'interface']) {
     testWidgets('revoke active system discovery on $action', (tester) async {
       final store = FakeSettingStorage();
       store.settings[yggdrasilSetting] = '1';
       store.settings[yggdrasilSystemOnlySetting] = '1';
+      var addresses = ['201::5'];
       final listener = (await YggdrasilListener.discover(
         anonymous: false,
         lanListen: true,
         setting: () async => '1',
         port: 9000,
-        addresses: () async => ['201::5'],
+        addresses: () async => addresses,
         available: (_, _) async => true,
       ))!;
       final stack = _SystemStack(listener);
@@ -159,6 +184,23 @@ void main() {
       expect(listener.canAdvertise, isTrue);
       final ready = find.textContaining('может сообщить системный адрес');
       expect(ready, findsOneWidget);
+      if (action == 'interface') {
+        addresses = ['201::6'];
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        expect(ready, findsNothing);
+        expect(
+          find.textContaining('Нет активного системного адреса'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('закрыть порт xVeil'), findsNothing);
+        addresses = ['201::5'];
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpAndSettle();
+        expect(ready, findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        return;
+      }
       if (action == 'policy') {
         final container = ProviderScope.containerOf(tester.element(ready));
         expect(
