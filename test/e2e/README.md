@@ -424,7 +424,25 @@ before and after delivery, the same ID on the Mac and the phone's reopened
 history. It skips onboarding, manual input and pixel checks. No file data
 is expected over cellular.
 
-On 22 December the chat run took 80 s on Poco and Mac with Veil 0.12.14.
+After a network revision, a direct stream that saved verified pieces
+before timing out can reopen once against the same source. The opener
+checks direct consent again. A repeated short stall or a timeout on an
+unchanged path still selects the alternate route. Both sequential and
+range downloads re-arm this retry only after sustained verified progress.
+The widget test checks rendered text with a loopback transport.
+
+```bash
+TMPDIR=/private/tmp/ flutter test --no-pub test/mesh_physical_app_test.dart
+TMPDIR=/private/tmp/ flutter test --no-pub test/content_stream_transfer_test.dart --plain-name 'productive direct'
+```
+
+With the change installed on the same Poco on 22 December, the run
+took 54 s. After 20 s of payload inactivity the direct stream reopened
+in 79 ms at byte 3,145,728 without an anonymous attempt. There was one
+completion, one copy of the queued text and no pending frames after
+reopening the profile. These are individual runs with different offsets.
+
+Before the change the chat run took 80 s on Poco and Mac with Veil 0.12.14.
 The message remained local on LTE and reached the Mac once over Wi-Fi.
 The file resumed at byte 2,359,296. After the direct stream stalled, the
 phone tried an anonymous stream despite having no Veil relay. A subsequent
@@ -1937,7 +1955,27 @@ Android и обработчик xVeil передают оба события у�
 на телефоне после повторного открытия. Первичная настройка, ручной ввод,
 отрисовка текста и передача файла по мобильной сети не проверяются.
 
-22 декабря прогон с экраном чата на Poco и Mac с Veil 0.12.14 занял 80 с.
+После смены сети при истечении времени ожидания прямого потока xVeil
+может повторно открыть его у того же источника, если уже сохранил
+проверенные части файла. Разрешение на прямую связь проверяется заново.
+При повторном обрыве после небольшого продвижения или тайм-ауте без
+смены сети выбирается запасной путь. При последовательной загрузке
+и загрузке диапазонами следующая такая попытка разрешена только после
+сохранения существенного объёма новых данных. Отдельный тест виджета
+проверяет отображение текста на локальном тестовом транспорте.
+
+```bash
+TMPDIR=/private/tmp/ flutter test --no-pub test/mesh_physical_app_test.dart
+TMPDIR=/private/tmp/ flutter test --no-pub test/content_stream_transfer_test.dart --plain-name 'productive direct'
+```
+
+22 декабря после исправления прогон на том же Poco занял 54 с. После
+20 с без поступления данных прямой поток открылся заново за 79 мс
+со смещения 3 145 728 байт без попытки анонимного соединения. Проверены
+одно завершение, одна копия текста и пустая очередь после открытия
+профиля. Это отдельные прогоны с разными смещениями.
+
+До исправления прогон с экраном чата на Poco и Mac с Veil 0.12.14 занял 80 с.
 На LTE сообщение осталось на телефоне, а после возврата Wi-Fi дошло до Mac
 один раз. Файл продолжил загружаться с байта 2 359 296. После зависания
 прямого потока телефон попытался открыть анонимный поток при отсутствии

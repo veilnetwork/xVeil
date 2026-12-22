@@ -497,10 +497,13 @@ class _GateWriteStream implements ReliableStream {
 class _StreamLink
     implements
         VeilTransport,
+        NetworkPathRevision,
         StreamTransport,
         P2PStreamTransport,
         PeerDeviceAuthorizationHandle {
   _StreamLink(this._me);
+  @override
+  int networkChangeGeneration = 0;
   bool deviceProofActive = true;
   bool refuseDeviceProofCheck = false;
   @override
@@ -2409,6 +2412,10 @@ void main() {
       'second reset',
       'substantial second reset',
       'consent revoked',
+      'idle unchanged',
+      'idle handover',
+      'idle handover revoked',
+      'idle handover second reset',
     ]) {
       test(
         'productive direct ${range ? 'range' : 'sequential'} reset: $scenario',
@@ -2445,9 +2452,10 @@ void main() {
             return _BlackholeWriteStream(
               stream,
               passBytes: substantial ? 5 * 1024 * 1024 : 350 * 1024,
-              closeOnCut: true,
+              closeOnCut: !scenario.startsWith('idle'),
               onCut: () {
-                if (scenario == 'consent revoked') allowed = false;
+                if (scenario.contains('handover')) tB.networkChangeGeneration++;
+                if (scenario.endsWith('revoked')) allowed = false;
               },
             );
           };
@@ -2465,11 +2473,15 @@ void main() {
           expect(await sB.loadFile(cid), bytes);
           expect(
             tB.p2pOpenedStreamCount,
-            scenario == 'consent revoked' ? 1 : (substantial ? 3 : 2),
+            scenario.endsWith('revoked') || scenario == 'idle unchanged'
+                ? 1
+                : (substantial ? 3 : 2),
           );
           expect(
             tB.openStreamAttemptCount,
-            scenario == 'recovered' || substantial ? 0 : 1,
+            scenario == 'recovered' || scenario == 'idle handover' || substantial
+                ? 0
+                : 1,
           );
         },
       );

@@ -193,6 +193,12 @@ abstract interface class NetworkChangeTransport {
   Future<void> networkChanged(NetworkAttachment attachment);
 }
 
+/// Optional revision of the local network path. A change invalidates a
+/// previous stream's reachability result, but never grants direct consent.
+abstract interface class NetworkPathRevision {
+  int get networkChangeGeneration;
+}
+
 /// Local notifications that an authenticated overlay session can carry data.
 /// A session may be admitted while the visible peer count stays positive.
 abstract interface class OverlaySessionAdmissionTransport {

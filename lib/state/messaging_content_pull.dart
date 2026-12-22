@@ -13,6 +13,18 @@ const _productiveDirectRetryRearmBytes =
 /// configuration remain owned by [MessagingService]; this extension only
 /// isolates the pull state machine without changing its wire or storage API.
 extension _MessagingContentPull on MessagingService {
+  int? get _pullNetworkRevision => switch (_transport) {
+    NetworkPathRevision path => path.networkChangeGeneration,
+    _ => null,
+  };
+
+  // After a handover an idle stream describes the old path. Allow the
+  // same bounded retry as an abrupt reset, only after verified progress.
+  // The new opener still checks consent and can fall back if unavailable.
+  bool _retryProductiveStream(Object error, int? revision) =>
+      error is! TimeoutException ||
+      (revision != null && revision != _pullNetworkRevision);
+
   Future<void> _writeContentStreamRequest(
     ReliableStream stream,
     Uint8List request,
@@ -2158,6 +2170,7 @@ extension _MessagingContentPull on MessagingService {
     ) {
       final startGot = got;
       final startPieceIndex = pieceIndex;
+      final revision = _pullNetworkRevision;
       final alternate = retryAnonymously;
       final sameRoute = retrySameDirect;
       retryAnonymously = false;
@@ -2321,13 +2334,13 @@ extension _MessagingContentPull on MessagingService {
           // An abrupt reset of a productive direct stream can leave its
           // authenticated peer session usable. Try one fresh stream before
           // spending a manifest/connection deadline on the alternate route.
-          // Silence and short repeated resets still switch routes immediately.
+          // Silence on an unchanged path and short repeated resets switch routes.
           // A sustained new verified flight earns another recovery attempt.
           // The opener rechecks direct consent.
           final verifiedBytes =
               (pieceIndex - startPieceIndex) * expected.pieceSize;
           if (readingPayload &&
-              e is! TimeoutException &&
+              _retryProductiveStream(e, revision) &&
               verifiedBytes > 0 &&
               (!retriedProductiveDirect ||
                   verifiedBytes >= _productiveDirectRetryRearmBytes)) {
@@ -2586,6 +2599,7 @@ extension _MessagingContentPull on MessagingService {
             storedExportFailed = true;
           }
         }
+        final revision = _pullNetworkRevision;
         var payloadStarted = false;
         var readBytes = 0;
         var committedPieces = 0;
@@ -3026,7 +3040,7 @@ extension _MessagingContentPull on MessagingService {
                 (resumePiece - previousResumePiece) *
                 (resumeManifest?.pieceSize ?? 0);
             if (newVerifiedBytes > 0 &&
-                e is! TimeoutException &&
+                _retryProductiveStream(e, revision) &&
                 (retriedProductiveDirectPeers.add(attemptPeer) ||
                     newVerifiedBytes >= _productiveDirectRetryRearmBytes)) {
               immediateDirectRetry = attemptPeer;

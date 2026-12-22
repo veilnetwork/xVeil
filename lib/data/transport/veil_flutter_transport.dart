@@ -395,6 +395,7 @@ class VeilFlutterTransport
         P2PStreamTransport,
         CallMediaChannelOpener,
         NetworkChangeTransport,
+        NetworkPathRevision,
         OverlaySessionAdmissionTransport,
         LocalIpcHealthTransport {
   VeilFlutterTransport._(
@@ -486,6 +487,7 @@ class VeilFlutterTransport
   int _networkChangeGeneration = 0;
 
   /// Invalidates media candidates when a new attachment is observed or sent.
+  @override
   int get networkChangeGeneration => _networkChangeGeneration;
 
   /// Wakes pending media checks before notification IPC can block.
