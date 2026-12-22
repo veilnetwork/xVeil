@@ -14,6 +14,34 @@ import yggdrasil_ng_stand as ng
 
 
 class CellularStandTest(unittest.TestCase):
+    def test_wait_for_install_before_adb(self):
+        for wait, ready, reply, send in [
+            ("1", [], "install\n", False),
+            ("1", [1], "", False),
+            ("1", [1], "cancel\n", False),
+            ("1", [1], "install\n", True),
+            ("0", [], "", True),
+        ]:
+            with (
+                self.subTest(wait=wait, ready=ready, reply=reply),
+                patch.dict(chat.os.environ, XV_ANDROID_WAIT_INSTALL=wait),
+                patch.object(chat.select, "select", return_value=(ready, [], [])) as poll,
+                patch.object(chat.sys, "stdin") as stream,
+                patch.object(chat.subprocess, "run") as run,
+                patch("builtins.print"),
+            ):
+                stream.readline.return_value = reply
+                if send:
+                    chat.install_qa("test.apk")
+                    run.assert_called_once_with(
+                        ["adb", "install", "-R", "--no-incremental", "test.apk"], check=True
+                    )
+                else:
+                    with self.assertRaises(SystemExit):
+                        chat.install_qa("test.apk")
+                    run.assert_not_called()
+                self.assertEqual(poll.call_count, int(wait))
+
     def test_requires_mobile_route_and_wifi_off(self):
         for route, wifi in [("dev wlan0", "0"), ("dev rmnet_data3", "1"), ("dev tun0", "0")]:
             with patch.object(chat, "output", side_effect=["1.1.1.1 " + route, wifi]):
@@ -32,7 +60,8 @@ class CellularStandTest(unittest.TestCase):
 
 class WifiStandTest(unittest.TestCase):
     def test_attachment_build_rejects_wrong_checkout_and_target(self):
-        with tempfile.TemporaryDirectory() as work, patch.object(
+        # The host TMPDIR may be under DISK, which this test must exclude.
+        with tempfile.TemporaryDirectory(dir="/private/tmp" if sys.platform == "darwin" else None) as work, patch.object(
             chat.subprocess, "run"
         ) as build, patch.object(chat, "output", return_value="") as git:
             base = Path(work).resolve()

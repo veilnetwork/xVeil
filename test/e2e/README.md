@@ -353,6 +353,8 @@ to release a system listener and end existing native sessions.
 
 For the Android transport test on Apple Silicon, connect one ARM64 phone
 over USB with adb enabled. Run `TMPDIR=/private/tmp/ python3 -B tool/android_mesh_stand.py`.
+For a short installation prompt, set `XV_ANDROID_WAIT_INSTALL=1` and type
+`install` in the terminal when the phone is unlocked.
 Use a separate Cargo target directory for this checkout, Flutter with cached
 dependencies, Android build tools 36.0.0, `ANDROID_HOME`, `ANDROID_NDK_HOME`,
 cargo-ndk, the Android ARM64 Rust target and Docker image `xveil-ygg-stand:local`.
@@ -1772,6 +1774,8 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 
 Для проверки Android на Mac с Apple Silicon подключите по USB один телефон
 ARM64 с доступом через adb. Выполните `TMPDIR=/private/tmp/ python3 -B tool/android_mesh_stand.py`.
+Если запрос установки быстро исчезает, задайте `XV_ANDROID_WAIT_INSTALL=1`
+и введите `install` в терминале после разблокировки телефона.
 Нужны отдельный каталог сборки Cargo для этой копии проекта, Flutter с
 кэшированными зависимостями, Android Build Tools 36.0.0, `ANDROID_HOME`,
 `ANDROID_NDK_HOME`, cargo-ndk, цель Rust для Android ARM64 и образ Docker
@@ -4231,6 +4235,12 @@ direct endpoint exchange were outside this test.
 
 #### Android on mobile data and Mac via a public Nostr relay
 
+For phones with a short installation prompt, set `XV_ANDROID_WAIT_INSTALL=1`
+in the command below. After verifying the APK the runner waits up to ten
+minutes. Unlock the phone, type `install` and press Enter in the terminal,
+then confirm on the phone. Any other input or timeout cancels the run before
+the APK is sent.
+
 Use a test phone with USB debugging, mobile data on and Wi-Fi off.
 Set `RELAY_WSS` to an approved `wss://hostname`. The relay can observe
 IP addresses, message sizes and timing and can retain encrypted events.
@@ -4904,6 +4914,12 @@ Veil 0.12.14 прошла за 3 мин 38 с с учётом создания �
 здесь не проверялись.
 
 #### Android через сотовую сеть и Mac через публичное реле Nostr
+
+Если окно установки на телефоне быстро закрывается, добавьте в команду
+ниже `XV_ANDROID_WAIT_INSTALL=1`. После проверки APK стенд ждёт до десяти
+минут. Разблокируйте телефон, введите `install` в терминале, нажмите Enter
+и подтвердите установку на телефоне. При другом вводе или по истечении
+времени стенд завершится до отправки APK.
 
 На тестовом телефоне включите отладку по USB и мобильные данные,
 отключите Wi-Fi. Укажите в `RELAY_WSS` согласованный адрес `wss://имя-узла`.

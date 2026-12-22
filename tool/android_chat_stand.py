@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
 import subprocess
 import sys
@@ -264,6 +265,16 @@ def check_cellular():
         raise RuntimeError("Expected mobile data with Wi-Fi off")
 
 
+def install_qa(apk):
+    # Keep the verified build in its private directory while the operator
+    # unlocks the phone. The normal device-side approval still applies.
+    if os.environ.get("XV_ANDROID_WAIT_INSTALL") == "1":
+        print("QA APK ready. Type install within 10 minutes to send it to the phone.", flush=True)
+        if not select.select([sys.stdin], [], [], 600)[0] or sys.stdin.readline().strip() != "install":
+            raise SystemExit("Install cancelled before sending the APK")
+    subprocess.run(["adb", "install", "-R", "--no-incremental", apk], check=True)
+
+
 def fresh_identity():
     lib = ctypes.CDLL(os.environ["VEIL_FFI_DYLIB"])
     lib.veil_config_init.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_char_p)]
@@ -355,7 +366,7 @@ def run():
     package = "network.veil.xveil.qa.p0" + str(secrets.randbits(64))
     with tempfile.TemporaryDirectory(dir="/private/tmp/", prefix="xvp0-") as tmp:
         apk = build(Path(tmp), veil, package)
-        subprocess.run(["adb", "install", "-R", "--no-incremental", apk], check=True)
+        install_qa(apk)
         try:
             if cellular:
                 check_cellular()

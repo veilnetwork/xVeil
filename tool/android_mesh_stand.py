@@ -21,6 +21,7 @@ import threading
 import time
 import zipfile
 
+from android_chat_stand import install_qa
 from yggdrasil_ng_stand import router, receive
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -212,7 +213,7 @@ dependencies {
 
 @contextlib.contextmanager
 def phone(package, apk):
-    run("adb", "install", "-R", "--no-incremental", apk)
+    install_qa(apk)
     try:
         run("adb", "shell", "am", "start", "-n", package + "/network.veil.qa.meshprobe.MainActivity")
         yield
@@ -377,6 +378,7 @@ def main():
     os.environ.update(TMPDIR="/private/tmp/", CARGO_PROFILE_DEV_DEBUG="0",
                       CARGO_PROFILE_DEV_INCREMENTAL="false", CARGO_PROFILE_DEV_STRIP="symbols",
                       CARGO_PROFILE_RELEASE_STRIP="symbols")
+    os.environ["ANDROID_SERIAL"] = output("adb", "get-serialno")
     if output("adb", "shell", "getprop", "ro.product.cpu.abi") != ABI:
         raise RuntimeError("Select one Android ARM64 test phone")
     parser = argparse.ArgumentParser()
