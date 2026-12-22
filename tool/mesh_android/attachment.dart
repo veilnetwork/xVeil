@@ -6,11 +6,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'physical_app.dart';
 import 'package:xveil/data/node/node_controller.dart';
-import 'package:xveil/state/network_reconnect.dart';
-import 'package:xveil/state/providers.dart'
-    show realStackProvider, sessionProvider;
 import 'package:xveil/data/node/embedded_node.dart';
 import 'package:xveil/data/node/embedded_yggdrasil.dart';
 import 'package:xveil/data/node/ratchet_ffi.dart';
@@ -117,7 +114,9 @@ Future<void> main() async {
     MeshDiscovery? discovery;
     MeshPeerCalls? calls;
     const physical = bool.fromEnvironment('PROBE_PHYSICAL');
-    ProviderContainer? network;
+    PhysicalApp? app;
+    String? queuedId;
+    const queuedText = 'Queued on LTE';
     StreamSubscription<NetworkAttachment>? receipt;
     final path = <NetworkAttachment>[];
     var live = false;
@@ -154,32 +153,6 @@ Future<void> main() async {
       client.embeddedMeshTransport = mesh.describeTransport;
       final self = BootstrapInvite.parse(await client.createInvite());
       mesh.bindDevice(self.nodeId);
-      if (physical) {
-        final stack = RealVeilStack.overParts(
-          controller: StaticNodeController(
-            const NodeStatus(phase: NodePhase.connected),
-          ),
-          transport: client,
-          embeddedNode: node,
-          myInvite: self,
-        );
-        network = ProviderContainer(
-          overrides: [
-            realStackProvider.overrideWith((_) => stack),
-            sessionProvider.overrideWith((_) => null),
-          ],
-        );
-        receipt = client.networkAttachments.listen(path.add);
-        network.read(networkReconnectProvider);
-        await until(
-          'Wi-Fi baseline',
-          () async => client.networkChangeGeneration >= 2,
-        );
-        final baseline = await const MethodChannel(
-          'xveil/default_network',
-        ).invokeMapMethod<String, dynamic>('current');
-        check(baseline?['kind'] == 'wifi', 'native Wi-Fi baseline');
-      }
       if (const bool.fromEnvironment('PROBE_ROOM')) {
         final chat = service = MessagingService(client, store, anonymous: false)
           ..start();
@@ -370,6 +343,35 @@ Future<void> main() async {
             probe.endpoints,
           );
         }
+        if (physical) {
+          receipt = client.networkAttachments.listen(path.add);
+          final ui = app = PhysicalApp(
+            stack: RealVeilStack.overParts(
+              controller: StaticNodeController(
+                const NodeStatus(phase: NodePhase.connected),
+              ),
+              transport: client,
+              embeddedNode: node,
+              myInvite: self,
+            ),
+            self: self.nodeId,
+            peer: peer,
+            store: store,
+            service: chat,
+            mail: probe.mail,
+            endpoints: probe.endpoints,
+          );
+          await ui.open();
+          await until('chat screen', () async => ui.inChat, seconds: 15);
+          await until(
+            'Wi-Fi baseline',
+            () async => client.networkChangeGeneration >= 2,
+          );
+          final baseline = await const MethodChannel(
+            'xveil/default_network',
+          ).invokeMapMethod<String, dynamic>('current');
+          check(baseline?['kind'] == 'wifi', 'native Wi-Fi baseline');
+        }
         await report('discovered');
       } else if (!restarting) {
         await connect();
@@ -392,10 +394,20 @@ Future<void> main() async {
             (await chat.pendingAutoResumeContentIds()).contains(cid),
             'lost resume on LTE',
           );
+          final ui = app!;
+          await ui.queueText(queuedText);
+          await until('queued text visible', () async {
+            final row = ui.visible(queuedText);
+            if (row == null) return false;
+            check(row.status != MessageStatus.delivered, 'early delivery');
+            queuedId = row.id;
+            return true;
+          }, seconds: 15);
         }
         await report('offline', {
           'frames': await queued(),
           if (physical) 'mobile': true,
+          if (physical) 'queuedId': queuedId!,
         });
         await until('switch', File('$dir/switch').exists);
         if (physical) {
@@ -764,6 +776,13 @@ Future<void> main() async {
               remote.transport,
           'path',
         );
+        if (physical) {
+          await until('queued text delivered in chat', () async {
+            final row = app!.visible(queuedText);
+            return row?.id == queuedId &&
+                row?.status == MessageStatus.delivered;
+          });
+        }
         await chat.sendText(peer, 'Android verified');
         await until(
           'receipt',
@@ -778,7 +797,7 @@ Future<void> main() async {
         await sub.cancel();
       }
     } finally {
-      network?.dispose();
+      await app?.close();
       await receipt?.cancel();
       if (projection == null) await member?.dispose();
       projection?.scope.dispose();
@@ -814,7 +833,10 @@ Future<void> main() async {
       check(
         cloudMode
             ? rows.isEmpty
-            : rows.length == 2 &&
+            : rows.length == (physical ? 3 : 2) &&
+                  (!physical ||
+                      rows.singleWhere((m) => m.body == queuedText).id ==
+                          queuedId) &&
                   rows.singleWhere((m) => m.fileContentId == cid).id == fileId,
         'duplicate',
       );

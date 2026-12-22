@@ -100,6 +100,7 @@ def messenger_inputs(app, fixtures, probe=None):
     for fixture in ("mesh_call_media.dart", "mesh_peer_calls.dart", "mesh_room_engine.dart", "phone_room.dart"):
         shutil.copy(ROOT / "test/support" / fixture, app / "lib")
     shutil.copy(fixtures / "discovery.dart", app / "lib")
+    shutil.copy(fixtures / "physical_app.dart", app / "lib")
     shutil.copy(ROOT / "tool/stand_tls.dart", app / "lib")
     receiver = (fixtures / "attachment.dart").read_text().replace("../stand_tls.dart", "stand_tls.dart")
     (app / "lib/main.dart").write_text(receiver.replace("../../test/support/", ""))

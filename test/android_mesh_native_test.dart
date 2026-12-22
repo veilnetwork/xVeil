@@ -271,6 +271,7 @@ void main() {
       }
 
       var worker = ready['pid'] as int;
+      String? queuedId;
       String? offlineCid;
       Future<List<String>> processes() async =>
           (await adb(['shell', 'ps', '-A', '-o', 'PID'])).split(RegExp(r'\s+'));
@@ -286,6 +287,14 @@ void main() {
             await adb(['shell', 'svc', 'wifi', 'disable']);
             final offline = await status('offline');
             expect(offline['mobile'], isTrue);
+            queuedId = offline['queuedId'] as String;
+            expect(queuedId, isNotEmpty);
+            expect(
+              (await chat.store.loadMessages(
+                peer.hex,
+              )).where((m) => m.body == 'Queued on LTE'),
+              isEmpty,
+            );
             expect(
               await adb(['shell', 'ip', '-4', 'route', 'get', '1.1.1.1']),
               contains('dev rmnet'),
@@ -729,7 +738,13 @@ void main() {
       if (cloudMode) {
         expect(rows, isEmpty);
       } else {
-        expect(rows, hasLength(2));
+        expect(rows, hasLength(physical ? 3 : 2));
+        if (physical) {
+          expect(
+            rows.singleWhere((m) => m.body == 'Queued on LTE').id,
+            queuedId,
+          );
+        }
         expect(rows.singleWhere((m) => m.fileId == cid).id, done['id']);
         expect(
           rows.singleWhere((m) => m.body == 'Android verified').body,

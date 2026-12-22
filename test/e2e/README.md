@@ -416,9 +416,19 @@ with no adb port forwarding. During the download the runner disables Wi-Fi
 and checks the mobile route and the saved resume intent. The isolated
 neighbour is reachable only over Wi-Fi. Android's default-network plugin
 and the app's reconnect provider must deliver both transitions to Veil.
-The runner enables Wi-Fi again even on a failed transfer. This tests the
-app services in a disposable APK. It does not exercise the full UI or
-carry the file over cellular data.
+The runner enables Wi-Fi again even on a failed transfer. The disposable
+APK opens XVeilApp and the peer's ChatScreen with a pre-unlocked test
+profile and the services used for discovery. The stand submits text through
+the messaging service on LTE. It checks the open chat's message provider
+before and after delivery, the same ID on the Mac and the phone's reopened
+history. It skips onboarding, manual input and pixel checks. No file data
+is expected over cellular.
+
+On 22 December the chat run took 80 s on Poco and Mac with Veil 0.12.14.
+The message remained local on LTE and reached the Mac once over Wi-Fi.
+The file resumed at byte 2,359,296. After the direct stream stalled, the
+phone tried an anonymous stream despite having no Veil relay. A subsequent
+direct retry completed the file. The earlier service-only run follows.
 
 On 2026-12-22 a Poco and Mac completed this test in 1 min 25 s with
 Veil 0.12.14. The initial Nostr negotiation took 2.693 s. Android dialed
@@ -1920,9 +1930,19 @@ Mac сохраняет связь с соседом. Тестовый адапт
 переход на мобильную сеть и сохранение задания на продолжение загрузки.
 Изолированный сосед доступен только по Wi-Fi. Штатный наблюдатель сети
 Android и обработчик xVeil передают оба события узлу Veil. Стенд снова
-включает Wi-Fi и при ошибке передачи. Проверяются службы приложения
-в одноразовом APK. Полный интерфейс и передача файла через мобильную
-сеть в эту проверку не входят.
+включает Wi-Fi и при ошибке передачи. Одноразовый APK открывает XVeilApp
+и ChatScreen с разблокированным тестовым профилем и службами обнаружения.
+На LTE стенд отправляет текст через службу сообщений. Он проверяет данные
+открытого чата до и после доставки, тот же идентификатор на Mac и историю
+на телефоне после повторного открытия. Первичная настройка, ручной ввод,
+отрисовка текста и передача файла по мобильной сети не проверяются.
+
+22 декабря прогон с экраном чата на Poco и Mac с Veil 0.12.14 занял 80 с.
+На LTE сообщение осталось на телефоне, а после возврата Wi-Fi дошло до Mac
+один раз. Файл продолжил загружаться с байта 2 359 296. После зависания
+прямого потока телефон попытался открыть анонимный поток при отсутствии
+реле Veil. Повторный прямой запрос завершил загрузку. Ниже приведён
+предыдущий прогон без экрана чата.
 
 22.12.2026 на Poco и Mac с Veil 0.12.14 тест занял 1 минуту 25 секунд.
 Согласование через Nostr заняло 2,693 секунды. Android подключился по
