@@ -657,6 +657,22 @@ attempt sends a distinct token. The stand allows nine 10-second attempts
 per connection and fails on stale data or a missing reply. This checks
 TCP recovery separately from Veil admission and application retries.
 
+Append `--probe` to `--restart-dialer` for a separately built worker.
+Only this build accepts a local status query for its sole approved peer.
+After a timeout or successful round trip, it reports whether Yggdrasil
+lists a path and a session, plus the session's TX and RX byte counters.
+These are separate observations. Neither flag proves delivery. No keys,
+addresses or application data are logged. The default worker must reject
+the query in `--retry-uplink`.
+
+On 2026-12-22 the default worker recovered in 1.46 and 62.18 s. Two
+instrumented runs took 1.46 s for the first restart and 74.19 or 73.25 s
+for the second. During repeated ten-second timeouts the dialer reported
+both flags but zero bytes in both directions. The listener's RX count
+stayed unchanged. Asking for a return path using the full known routing
+key still left waits of 59.98 and 74.19 s. That experiment was removed.
+The cause of the long wait is unresolved.
+
 After an established inbound connection ends, the listener checks for a
 missing return path to that authorized peer at most 12 times, three seconds
 apart. Recovery stops when the path is known or the peer is revoked.
@@ -1280,6 +1296,25 @@ again after everyone leaves. The recovery log separates the interval
 before the stand restores C's path (`isolatedMs`), time to mutual admission
 (`readmitMs`) and time until all media checks finish (`mediaMs`). These
 times include synchronization between the three processes.
+
+A late native admission can arrive while a different peer has kept the
+session count positive. For pending group snapshots and chunks xVeil
+reads the local peer list and advances the retry deadline for active
+Yggdrasil destinations, including a contact's selected device. It keeps
+a ten-second receipt grace since the previous send. A failed read leaves
+ordinary retry deadlines intact. No connection is opened by the check.
+Run `flutter test --no-pub test/outbox_peer_lanes_test.dart` for the
+delayed admission, coalesced reads and chunk receipt cases.
+
+On 2026-12-22 both three-process Mac runs with Veil 0.12.14 and
+synthetic WebRTC media passed. With system Yggdrasil all six directions
+recovered within 13.204 s including isolation. With embedded Yggdrasil
+and the QUIC pair the corresponding interval was 26.494 s, including
+14.056 s of isolation on that participant. Both posts arrived before the
+relay phase. The mixed run also checked new posts when Veil returned
+and after it left. The logs contained 12 and 15 `LIMIT tx_queue` warnings
+respectively. The isolation intervals differed, so these timings do not
+measure relative transport performance.
 
 On 22 December one run with local Veil 1a1097af delivered A's post to B
 on the third attempt after 33 seconds. For a single-frame group update,
@@ -2355,6 +2390,23 @@ Android проверяет, что непрочитанным осталось �
 до девяти попыток по десять секунд. У каждой попытки своя метка. Получение
 устаревших данных или отсутствие ответа означает ошибку.
 
+С параметром `--restart-dialer --probe` стенд отдельно собирает процесс
+с диагностикой. Только эта сборка принимает локальный запрос о состоянии
+единственного разрешённого собеседника. После тайм-аута или успешного
+обмена стенд показывает наличие маршрута и сессии по данным Yggdrasil,
+а также счётчики отправленных и полученных байтов. Показания снимаются
+по отдельности. Наличие маршрута и сессии не гарантирует доставку.
+Ключи, адреса и данные приложения в журнал не выводятся. Отказ обычной
+сборки от диагностической команды проверяется в `--retry-uplink`.
+
+22.12.2026 обычная сборка восстановила обмен за 1,46 и 62,18 с. В двух
+прогонах с диагностикой первый перезапуск занял 1,46 с, второй 74,19 и
+73,25 с. Во время повторных десятисекундных тайм-аутов инициатор видел
+маршрут и сессию, но оба счётчика оставались нулевыми. Счётчик приёма
+у собеседника не менялся. Запрос обратного пути по полному известному
+ключу маршрутизации оставил задержки в 59,98 и 74,19 с. Экспериментальную
+правку убрали. Причина долгого ожидания остаётся открытой.
+
 После разрыва установленного входящего соединения узел проверяет обратный
 маршрут к разрешённому собеседнику до 12 раз с интервалом в три секунды.
 Проверки прекращаются при появлении маршрута или отзыве доступа.
@@ -3007,6 +3059,26 @@ WebRTC. Пока C изолирован, A и C пишут в группу. Ст
 показаны время до восстановления пути C стендом (`isolatedMs`), ожидание
 взаимного допуска (`readmitMs`) и ожидание всех медиапотоков (`mediaMs`).
 Время включает синхронизацию трёх процессов.
+
+При позднем подключении участника число активных сессий может всё время
+оставаться положительным за счёт других участников. Для ожидающих снимков
+групп и их частей xVeil читает локальный список соединений и приближает
+повтор для активных адресатов Yggdrasil, включая выбранное устройство
+контакта. После прошлой отправки остаётся десять секунд на квитанцию.
+Ошибка чтения сохраняет прежний график повторов. Сама проверка не
+открывает соединений. Запустите
+`flutter test --no-pub test/outbox_peer_lanes_test.dart` для проверки
+позднего подключения, объединения запросов и ожидания квитанций на части.
+
+22.12.2026 оба прогона на трёх процессах Mac с Veil 0.12.14 и
+синтетическими потоками WebRTC прошли. С системным Yggdrasil все шесть
+направлений восстановились за 13,204 с, включая изоляцию. Со встроенным
+Yggdrasil и парой QUIC полный интервал составил 26,494 с, из них 14,056 с
+этот участник был изолирован. Обе записи дошли до подключения реле.
+В смешанном прогоне проверены новые сообщения при возврате Veil и после
+его отключения. В журналах осталось 12 и 15 предупреждений
+`LIMIT tx_queue` соответственно. Длительность изоляции различалась,
+поэтому напрямую сравнивать скорость транспортов по этим замерам нельзя.
 
 22 декабря в одном прогоне с локальной сборкой Veil 1a1097af сообщение A
 дошло до B с третьей попытки через 33 секунды. Теперь для обновления

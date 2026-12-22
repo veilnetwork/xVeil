@@ -1174,6 +1174,9 @@ class _MessagingOutbox {
   void onOverlayRestored({required bool afterOutage}) {
     _wakeWaitingCalls(requireGrace: !afterOutage);
     if (_owner._disposed || !_owner._storage.isOpen) return;
+    if (!afterOutage && !_owner._anonymous) {
+      unawaited(_wakeMeshSnapshots());
+    }
     // A replacement relay can carry an acceptance without a direct session.
     // After losing all sessions, earlier failures also say little about the
     // restored route for other frames. Keep one ACK grace and the retry count.
@@ -1184,6 +1187,58 @@ class _MessagingOutbox {
               (afterOutage && !_callReceiptKeys.contains(key))),
       afterOutage: afterOutage,
     );
+  }
+
+  bool _checkingMesh = false;
+  bool _meshChanged = false;
+
+  // Admission events carry no peer ID. A third participant can keep the
+  // count positive throughout a restart. Shorten only the backoff for
+  // snapshots addressed to an active mesh leg. The normal flush still
+  // checks membership, expiry and lane ownership before it can send.
+  Future<void> _wakeMeshSnapshots() async {
+    if (_checkingMesh) {
+      _meshChanged = true;
+      return;
+    }
+    bool queued(String key, String peer) =>
+        _pendingKeys.contains(key) &&
+        (key.startsWith('grp:', peer.length + 1) ||
+            key.startsWith('grpc:', peer.length + 1));
+
+    _checkingMesh = true;
+    try {
+      do {
+        _meshChanged = false;
+        if (!_liveBackoff.entries.any((e) => queued(e.key, e.value.peer))) {
+          return;
+        }
+        final peers = await _flushReads.read(
+          'mesh-snapshot-peers',
+          _owner._transport.peers,
+          const Duration(seconds: 2),
+          onClosed: () => const <PeerInfo>[],
+        );
+        if (_owner._disposed || !_owner._storage.isOpen) return;
+        final active = {
+          for (final p in peers)
+            if (p.isActive && isYggdrasilTransport(p.transport)) p.nodeId.hex,
+        };
+        if (active.isEmpty) continue;
+        final targets = <String, bool>{};
+        _nudgeRetries(
+          (key, peer) => queued(key, peer) && targets.putIfAbsent(peer, () {
+            final device = _owner.routeFor?.call(NodeId.fromHex(peer));
+            return active.contains(device?.hex ?? peer);
+          }),
+          afterOutage: true,
+        );
+      } while (_meshChanged);
+    } catch (_) {
+      // A missed local hint leaves the normal retry schedule in place.
+    } finally {
+      _checkingMesh = false;
+    }
   }
 
   void onDirectSessionUp(NodeId peer) {

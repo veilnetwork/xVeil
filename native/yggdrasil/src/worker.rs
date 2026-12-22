@@ -117,6 +117,11 @@ async fn attach(
     const MESH_PORT: u16 = 9000;
     let host = Ipv6Addr::LOCALHOST;
     let (remote, dial) = match (routed, record[32]) {
+        #[cfg(feature = "stand-probe")]
+        (true, 5) if peer == [0; 32] && port == 0 => {
+            let (path, session, tx, rx) = node.probe().await?;
+            return reply(&format!("STATUS {path} {session} {tx} {rx}"));
+        }
         (true, 4) if port == 0 && peer == [0; 32] => {
             node.retry_uplink().await?;
             return reply("RETRY 0");

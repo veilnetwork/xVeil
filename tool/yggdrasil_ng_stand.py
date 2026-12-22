@@ -21,18 +21,21 @@ from stand_build import guarded_build
 from yggdrasil_stand import address, codec_probe, counters, docker, sustained_calls, three_participants, webrtc_room
 
 
-def build(*, test_policy=False):
+def build(*, test_policy=False, probe=False):
     work = Path(__file__).resolve().parent / "yggdrasil_ng"
     disk = Path("/Volumes/cfb")
     if not disk.is_mount() or disk.stat().st_dev == Path("/").stat().st_dev:
         raise RuntimeError("External Rust target volume unavailable")
     checkout = hashlib.sha256(os.fsencode(work)).hexdigest()[:16]
     target = disk / "target" / ("xveil-ng-profile-" + checkout)
+    if probe:
+        target = target.with_name(target.name + "-probe")
     target.mkdir(exist_ok=True)
     if test_policy:
         guarded_build(work, target, ["cargo", "test", "--locked", "-p", "xveil-yggdrasil"])
         return
-    guarded_build(work, target, ["cargo", "build", "--locked"])
+    flags = ["--features", "stand-probe"] if probe else []
+    guarded_build(work, target, ["cargo", "build", "--locked", *flags])
     return target / "debug" / "xveil-yggdrasil-stand"
 
 
@@ -91,7 +94,8 @@ def main(args):
         auto = bundle or args == ["--auto"]
         if (room or devices) and not auto:
             raise ValueError("--three, --devices and --linked require --auto with optional --bundle PATH")
-        restart = args == ["--restart-dialer"]
+        probe = args == ["--restart-dialer", "--probe"]
+        restart = probe or args == ["--restart-dialer"]
         backoff = args == ["--retry-backoff"]
         retry = backoff or args == ["--retry-uplink"]
         profiles = auto or restart or retry or args == ["--profiles"]
@@ -109,7 +113,7 @@ def main(args):
             os.environ.update(VEIL_FFI_DYLIB=str(libs / "libveilclient_ffi.dylib"),
                               XVEIL_HV_DYLIB=str(libs / "libhidden_volume_ffi.dylib"))
         else:
-            built = build()
+            built = build(probe=probe)
             if profiles:
                 built = built.with_name("xveil-yggdrasil")
             # Never execute from a shared Cargo target while a later build may
@@ -123,7 +127,7 @@ def main(args):
             return
         if restart:
             with router(Path(scratch) / "pause") as neighbour:
-                restart_dialer(binary, neighbour)
+                restart_dialer(binary, neighbour, probe=probe)
             return
         if profiles:
             if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
@@ -200,7 +204,9 @@ def retry_uplink(binary, pause, *, backoff=False):
         # Give the failed handshake time to return to its reconnect loop.
         time.sleep(0.25)
         hint = bytes(32) + bytes([4, 0, 0])
-        for bad in [bytes([1]) + hint[1:], hint[:-1] + bytes([1])]:
+        # A normal worker must not expose the diagnostic build's query.
+        for bad in [bytes([1]) + hint[1:], hint[:-1] + bytes([1]),
+                    bytes(32) + bytes([5, 0, 0])]:
             child.stdin.write(bad)
             if receive(child, b"REJECT") != [b"0"]:
                 raise RuntimeError("Unexpected retry payload accepted")
@@ -218,7 +224,7 @@ def retry_uplink(binary, pause, *, backoff=False):
         print(f"Uplink after three refusals: {elapsed:.2f}s", flush=True)
 
 
-def restart_dialer(binary, neighbour):
+def restart_dialer(binary, neighbour, *, probe=False):
     """Leave the passive worker online while the dialer loses its process."""
     with contextlib.ExitStack() as stack:
         server = stack.enter_context(socket.socket(socket.AF_INET6))
@@ -243,6 +249,15 @@ def restart_dialer(binary, neighbour):
             port, = receive(child, expected)
             return int(port)
 
+        def status():
+            if not probe:
+                return
+            for role, worker in (("dial", child), ("listen", stable)):
+                worker.stdin.write(bytes(32) + bytes([5, 0, 0]))
+                path, session, tx, rx = receive(worker, b"STATUS")
+                print(f"{role} path={path.decode()} session={session.decode()} "
+                      f"tx={int(tx)} rx={int(rx)}", flush=True)
+
         # Select the actual dial side, without changing production address ordering.
         dial, listen = sorted((start(secrets.token_bytes(32)) for _ in range(2)),
                               key=lambda row: row[0])
@@ -259,6 +274,7 @@ def restart_dialer(binary, neighbour):
                 with socket.create_connection(("::1", port), timeout=10) as client:
                     client.sendall(token)
                     if not select.select([server], [], [], 10)[0]:
+                        status()
                         print(f"Dial {iteration + 1} attempt {attempt} timed out", flush=True)
                         continue
                     with server.accept()[0] as incoming:
@@ -269,6 +285,7 @@ def restart_dialer(binary, neighbour):
                         if client.recv(5, socket.MSG_WAITALL) != b"world":
                             raise RuntimeError("Unexpected listener reply")
                         elapsed = time.monotonic() - started
+                        status()
                         print(f"Dial {iteration + 1} round trip: {elapsed:.2f}s", flush=True)
                         if iteration == 2:
                             return

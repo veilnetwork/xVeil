@@ -20,6 +20,7 @@ import '../core/error_journal.dart';
 import '../crypto/blake3.dart';
 import '../data/node/embedded_node.dart' show BootstrapPeerCfg, EmbeddedNode;
 import '../data/node/device_delegation_health.dart';
+import '../data/node/yggdrasil.dart' show isYggdrasilTransport;
 import '../data/node/yggdrasil_contacts.dart';
 import '../data/transport/bootstrap_invite.dart';
 import '../data/storage/file_store.dart'

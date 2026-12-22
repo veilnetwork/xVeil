@@ -203,6 +203,35 @@ impl Node {
         self.core.get_peer_keys().await.contains(&key)
     }
 
+    /// Restart stand only. Report aggregate state for its single approved
+    /// peer, never keys, packet bytes, addresses or the neighbour's traffic.
+    #[cfg(feature = "stand-probe")]
+    pub async fn probe(&self) -> io::Result<(bool, bool, u64, u64)> {
+        let addr = {
+            let routes = self.routes.lock().map_err(|_| io::ErrorKind::Other)?;
+            if routes.len() != 1 {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            *routes.keys().next().unwrap()
+        };
+        let path = self
+            .core
+            .get_paths()
+            .await
+            .iter()
+            .any(|entry| Self::address_for(&entry.key) == addr);
+        let session = self
+            .core
+            .get_sessions()
+            .await
+            .into_iter()
+            .find(|entry| Self::address_for(&entry.key) == addr);
+        Ok(match session {
+            Some(entry) => (path, true, entry.bytes_sent, entry.bytes_recvd),
+            None => (path, false, 0, 0),
+        })
+    }
+
     pub fn authorize_mesh(&self, peer: Ipv6Addr) -> io::Result<Peer> {
         let key = self.uplink.ok_or(io::ErrorKind::NotConnected)?;
         if peer.octets()[0] != 2 || peer == self.address() || peer == Self::address_for(&key) {

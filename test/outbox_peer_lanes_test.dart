@@ -90,7 +90,16 @@ class _Transport implements VeilTransport, OverlaySessionAdmissionTransport {
   @override
   Stream<void> get overlaySessionAdmissions => admissions.stream;
   @override
-  Future<List<PeerInfo>> peers() async => const [];
+  Future<List<PeerInfo>> peers() async {
+    reads++;
+    final view = snapshot;
+    await readGate?.future;
+    return view;
+  }
+
+  int reads = 0;
+  Completer<void>? readGate;
+  List<PeerInfo> snapshot = [];
   @override
   Future<void> dispose() async {
     await inbound.close();
@@ -521,6 +530,120 @@ void main() {
       expect(transport.peakByPeer[peer.hex], 1);
     });
   }
+
+  test('late mesh admission wakes only the returning group member', () async {
+    final peer = _id(2), offline = _id(3);
+    var clock = DateTime.now();
+    service = MessagingService(transport, storage, now: () => clock)..start();
+    transport.peerCounts.add(1);
+    for (final who in [peer, offline]) {
+      await storage.upsertContact(
+        Contact(nodeId: who, status: ContactStatus.accepted),
+      );
+      await service.sendGroupSnapshot(who, _id(7).hex, '{}');
+    }
+    await _until(() => transport.sent.length == 2);
+    final first = transport.sent.singleWhere((f) => f.peer == peer);
+    for (var attempt = 1; attempt < 4; attempt++) {
+      clock = clock.add(const Duration(seconds: 100));
+      await service.debugFlushOutboxFrames();
+    }
+    expect(transport.sent, hasLength(8));
+    clock = clock.add(const Duration(seconds: 11));
+    transport.snapshot = [
+      PeerInfo(
+        nodeId: peer,
+        state: PeerState.active,
+        direction: PeerDirection.inbound,
+        transport: 'tcp://[201::2]:9000',
+      ),
+      PeerInfo(
+        nodeId: offline,
+        state: PeerState.closed,
+        direction: PeerDirection.outbound,
+        transport: 'tcp://[201::3]:9000',
+      ),
+    ];
+    transport.admissions.add(null);
+    await pumpEventQueue(times: 100);
+    expect(transport.sent, hasLength(9));
+    expect(transport.sent.last, first);
+    transport.admissions.add(null);
+    await pumpEventQueue();
+    expect(transport.sent, hasLength(9));
+    expect(await storage.pendingOutboxFrames(), hasLength(2));
+  });
+
+  test(
+    'an admission burst rechecks the routed device after a slow read',
+    () async {
+      final peer = _id(2), device = _id(4);
+      var clock = DateTime.now();
+      service = MessagingService(transport, storage, now: () => clock)..start();
+      await storage.upsertContact(
+        Contact(nodeId: peer, status: ContactStatus.accepted),
+      );
+      await service.sendGroupSnapshot(peer, _id(7).hex, '{}');
+      await _until(() => transport.sent.length == 1);
+      service.routeFor = (id) => id == peer ? device : null;
+      clock = clock.add(const Duration(seconds: 11));
+      final gate = transport.readGate = Completer<void>();
+      final reads = transport.reads;
+      transport.admissions.add(null);
+      await _until(() => transport.reads > reads);
+      transport.snapshot = [
+        PeerInfo(
+          nodeId: device,
+          state: PeerState.active,
+          direction: PeerDirection.inbound,
+          transport: 'tcp://[201::4]:9000',
+        ),
+      ];
+      for (var i = 0; i < 10; i++) {
+        transport.admissions.add(null);
+      }
+      await pumpEventQueue();
+      expect(transport.reads, reads + 1);
+      gate.complete();
+      await _until(() => transport.sent.length == 2);
+      expect(transport.reads, reads + 2);
+      expect(transport.sent.last.id, transport.sent.first.id);
+      expect(transport.sent.last.peer, device);
+    },
+  );
+
+  test(
+    'mesh recovery respects the receipt grace for chunked snapshots',
+    () async {
+      final peer = _id(2);
+      var clock = DateTime.now();
+      service = MessagingService(transport, storage, now: () => clock)..start();
+      await storage.upsertContact(
+        Contact(nodeId: peer, status: ContactStatus.accepted),
+      );
+      await service.sendGroupSnapshot(peer, _id(7).hex, jsonEncode('x' * 2000));
+      await _until(() => transport.sent.length == 2);
+      final first = transport.sent.map((f) => f.id).toSet();
+      expect(first, hasLength(2));
+      expect(first, everyElement(startsWith('grpc:')));
+      transport.snapshot = [
+        PeerInfo(
+          nodeId: peer,
+          state: PeerState.active,
+          direction: PeerDirection.inbound,
+          transport: 'tcp://[201::2]:9000',
+        ),
+      ];
+      clock = clock.add(const Duration(seconds: 9));
+      transport.admissions.add(null);
+      await pumpEventQueue();
+      await service.debugFlushOutboxFrames();
+      expect(transport.sent, hasLength(2));
+      clock = clock.add(const Duration(seconds: 1));
+      await service.debugFlushOutboxFrames();
+      expect(transport.sent.skip(2).map((f) => f.id), unorderedEquals(first));
+    },
+  );
 
   for (final nativeAdmission in [false, true]) {
     test('overlay recovery retries a contact acceptance without a direct '
