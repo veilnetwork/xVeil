@@ -44,7 +44,10 @@ class _Events extends Fake implements NostrMailEvents {
 class _Relay extends Fake implements NostrMailRelay {
   @override
   final events = _Events();
+  @override
+  bool get recentlyResponded => true;
   bool acceptWrites = true;
+  Future<bool> Function()? delayedWrite;
   int watches = 0;
   bool stopped = false;
   Future<void> Function(String, Uint8List)? push;
@@ -67,7 +70,13 @@ class _Relay extends Fake implements NostrMailRelay {
   Future<bool> publish(
     Map<String, dynamic> event, {
     Future<bool> Function()? allowed,
-  }) async => acceptWrites && (allowed == null || await allowed());
+    void Function()? onRejected,
+  }) async {
+    if (allowed != null && !await allowed()) return false;
+    final accepted = await delayedWrite?.call() ?? acceptWrites;
+    if (!accepted) onRejected?.call();
+    return accepted;
+  }
 
   final sent = Completer<void>();
   final release = Completer<void>();
@@ -158,15 +167,54 @@ void main() {
     }),
   ).withFrameId('p2p:ep:$time').encode();
 
+  test(
+    'one accepting relay suffices and late refusals cannot override it',
+    () async {
+      final second = _Relay()..acceptWrites = false;
+      final route = create(groups: true, second: second);
+      final first = Completer<bool>();
+      final sent = Completer<void>();
+      relay.delayedWrite = () {
+        sent.complete();
+        return first.future;
+      };
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final older = route.deposit(endpoint(now, request: false));
+      await sent.future;
+      relay.delayedWrite = null;
+      expect(await route.deposit(endpoint(now + 1, request: false)), 1);
+      first.complete(false);
+      expect(await older, 0);
+      expect(route.writeFailure, isNull);
+      expect(route.groupRelayResponded, isTrue);
+    },
+  );
+
+  test('an unacknowledged write is not an explicit relay rejection', () async {
+    final route = create(groups: true);
+    relay.delayedWrite = () => throw TimeoutException('test timeout');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    expect(await route.deposit(endpoint(now, request: false)), 0);
+    expect(route.writeFailure, NostrWriteFailure.timeout);
+    expect(route.groupRelayResponded, isFalse);
+  });
+
   test('a rejected write does not count as an accepted deposit', () async {
-    final route = create(replies: receive);
-    final wire = endpoint(DateTime.now().millisecondsSinceEpoch, request: false);
+    final route = create(replies: receive, groups: true);
+    final wire = endpoint(
+      DateTime.now().millisecondsSinceEpoch,
+      request: false,
+    );
     relay.acceptWrites = false;
     expect(await route.deposit(wire), 0);
     expect(route.hasAcceptedDeposit, isFalse);
+    expect(route.writeFailure, NostrWriteFailure.rejected);
+    expect(route.groupRelayResponded, isFalse);
     relay.acceptWrites = true;
     expect(await route.deposit(wire), 1);
     expect(route.hasAcceptedDeposit, isTrue);
+    expect(route.writeFailure, isNull);
+    expect(route.groupRelayResponded, isTrue);
   });
 
   test(

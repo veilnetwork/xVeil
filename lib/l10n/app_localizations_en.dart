@@ -2454,7 +2454,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String groupRouteWaiting(int count) {
-    return 'Members without a recent Nostr relay response — $count.';
+    return 'Members without a recent Nostr response or with an unconfirmed publication — $count.';
   }
 
   @override
@@ -4366,6 +4366,14 @@ class AppL10nEn extends AppL10n {
   @override
   String get chatRouteNostrWaiting =>
       'Nostr configured. No successful response in the last minute.';
+
+  @override
+  String get chatRouteNostrRejected =>
+      'All selected Nostr relays rejected the last publication. Check the relay settings in this chat.';
+
+  @override
+  String get chatRouteNostrUnconfirmed =>
+      'No Nostr relay confirmed the last publication. Queued messages will retry automatically.';
 
   @override
   String get chatRouteNostrReply =>

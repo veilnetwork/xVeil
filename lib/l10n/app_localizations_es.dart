@@ -2475,7 +2475,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String groupRouteWaiting(int count) {
-    return 'Miembros sin respuesta reciente desde un relé de Nostr — $count.';
+    return 'Miembros sin respuesta reciente de Nostr o con una publicación sin confirmar — $count.';
   }
 
   @override
@@ -4406,6 +4406,14 @@ class AppL10nEs extends AppL10n {
   @override
   String get chatRouteNostrWaiting =>
       'Nostr configurado. No hubo respuesta satisfactoria en el último minuto.';
+
+  @override
+  String get chatRouteNostrRejected =>
+      'Todos los relés de Nostr seleccionados rechazaron la última publicación. Revisa los ajustes de los relés en este chat.';
+
+  @override
+  String get chatRouteNostrUnconfirmed =>
+      'Ningún relé de Nostr confirmó la última publicación. Los mensajes en cola se volverán a enviar automáticamente.';
 
   @override
   String get chatRouteNostrReply =>

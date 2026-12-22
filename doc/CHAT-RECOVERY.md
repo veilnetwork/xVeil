@@ -88,6 +88,12 @@ no other connection, exchange fresh invitations over a trusted channel.
    including invitations and membership updates. Set it separately for
    each contact.
 
+A relay may answer reads while refusing new events. The chat distinguishes
+an explicit rejection by all selected relays from a missing confirmation.
+For one minute after a failed publication, read responses alone do not
+give this route priority for group delivery. A newer successful publication
+clears the warning immediately. Only the recipient can confirm delivery.
+
 In a group or channel, open **Chat synchronization → Check group connections**.
 This local check counts each member once. It shows direct connections,
 including Yggdrasil, the Veil relay status and recent Nostr relay responses

@@ -2477,7 +2477,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String groupRouteWaiting(int count) {
-    return 'Участников без недавнего ответа реле Nostr — $count.';
+    return 'Участников без недавнего ответа Nostr или без подтверждения публикации — $count.';
   }
 
   @override
@@ -4404,6 +4404,14 @@ class AppL10nRu extends AppL10n {
   @override
   String get chatRouteNostrWaiting =>
       'Nostr настроен. За последнюю минуту успешных ответов не было.';
+
+  @override
+  String get chatRouteNostrRejected =>
+      'Все выбранные реле Nostr отклонили последнюю публикацию. Проверьте настройки реле в этом чате.';
+
+  @override
+  String get chatRouteNostrUnconfirmed =>
+      'Ни одно реле Nostr не подтвердило последнюю публикацию. xVeil автоматически повторит отправку сообщений из очереди.';
 
   @override
   String get chatRouteNostrReply =>

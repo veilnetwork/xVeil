@@ -453,7 +453,7 @@ void main() {
               debugPrint(
                 'Nostr at ${lastReport}s phone allowed=${state['permitted']} '
                 'checkpoint=${state['checkpoint']} response=${state['relayResponse']} '
-                'deposit=${state['acceptedDeposit']} Mac response=${route.recentlyResponded}',
+                'deposit=${state['acceptedDeposit']} failure=${state['writeFailure']} Mac response=${route.recentlyResponded}',
               );
             }
           }

@@ -4229,7 +4229,7 @@ abstract class AppL10n {
   /// No description provided for @groupRouteWaiting.
   ///
   /// In en, this message translates to:
-  /// **'Members without a recent Nostr relay response — {count}.'**
+  /// **'Members without a recent Nostr response or with an unconfirmed publication — {count}.'**
   String groupRouteWaiting(int count);
 
   /// No description provided for @groupRoutePaused.
@@ -7591,6 +7591,18 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'Nostr configured. No successful response in the last minute.'**
   String get chatRouteNostrWaiting;
+
+  /// No description provided for @chatRouteNostrRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'All selected Nostr relays rejected the last publication. Check the relay settings in this chat.'**
+  String get chatRouteNostrRejected;
+
+  /// No description provided for @chatRouteNostrUnconfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'No Nostr relay confirmed the last publication. Queued messages will retry automatically.'**
+  String get chatRouteNostrUnconfirmed;
 
   /// No description provided for @chatRouteNostrReply.
   ///

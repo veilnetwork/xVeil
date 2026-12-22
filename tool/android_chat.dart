@@ -348,6 +348,7 @@ Future<void> main() async {
               'checkpoint': routes!.hasCheckpoint(peer),
               'relayResponse': route.recentlyResponded,
               'acceptedDeposit': route.hasAcceptedDeposit,
+              'writeFailure': route.writeFailure?.name ?? 'none',
               'receipt': rows.any(
                 (m) =>
                     m.id == pending.id && m.status == MessageStatus.delivered,

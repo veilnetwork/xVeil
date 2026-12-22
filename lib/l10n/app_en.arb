@@ -1045,7 +1045,7 @@
       }
     }
   },
-  "groupRouteWaiting": "Members without a recent Nostr relay response — {count}.",
+  "groupRouteWaiting": "Members without a recent Nostr response or with an unconfirmed publication — {count}.",
   "@groupRouteWaiting": {
     "placeholders": {
       "count": {
@@ -1868,6 +1868,8 @@
   "chatRouteEndpointsOn": "You allow address exchange over Nostr. A direct connection needs P2P consent on both sides and a reachable address.",
   "chatRouteEndpointsOff": "Address exchange over Nostr is off. A direct connection needs another way to find the contact’s address.",
   "chatRouteNostrWaiting": "Nostr configured. No successful response in the last minute.",
+  "chatRouteNostrRejected": "All selected Nostr relays rejected the last publication. Check the relay settings in this chat.",
+  "chatRouteNostrUnconfirmed": "No Nostr relay confirmed the last publication. Queued messages will retry automatically.",
   "chatRouteNostrReply": "A Nostr relay responded successfully in the last minute.",
   "chatRouteNostrPaused": "Nostr is paused by this chat’s connection settings.",
   "chatRouteNostrUnknown": "Could not check Nostr fallback.",

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/ids.dart';
 import '../../data/node/yggdrasil.dart';
+import '../../data/transport/nostr_mail.dart' show NostrWriteFailure;
 import '../../data/transport/veil_flutter_transport.dart';
 import '../../data/transport/veil_transport.dart';
 import '../../l10n/app_localizations.dart';
@@ -18,7 +19,15 @@ enum DirectLink { yggdrasil, direct, absent, unknown }
 
 enum RelayLink { connected, absent, unknown }
 
-enum NostrLink { off, suspended, configured, responded, unknown }
+enum NostrLink {
+  off,
+  suspended,
+  configured,
+  responded,
+  rejected,
+  unconfirmed,
+  unknown,
+}
 
 /// A device check matches a single physical key. A chat may also use
 /// authenticated devices belonging to the contact.
@@ -73,6 +82,7 @@ class ChatRoutes {
     required bool? alongside,
     required bool nostrLoaded,
     required bool responded,
+    NostrWriteFailure? writeFailure,
     required bool cached,
     bool groups = false,
     bool endpoints = false,
@@ -110,6 +120,10 @@ class ChatRoutes {
               verifiedDevice: devices.contains,
             )
           ? NostrLink.suspended
+          : writeFailure == NostrWriteFailure.rejected
+          ? NostrLink.rejected
+          : writeFailure != null
+          ? NostrLink.unconfirmed
           : responded
           ? NostrLink.responded
           : NostrLink.configured,
@@ -143,10 +157,15 @@ class ChatRoutes {
       NostrLink.off => l.chatRouteNostrOff,
       NostrLink.configured => l.chatRouteNostrWaiting,
       NostrLink.responded => l.chatRouteNostrReply,
+      NostrLink.rejected => l.chatRouteNostrRejected,
+      NostrLink.unconfirmed => l.chatRouteNostrUnconfirmed,
       NostrLink.suspended => l.chatRouteNostrPaused,
       NostrLink.unknown => l.chatRouteNostrUnknown,
     },
-    if (nostr == NostrLink.configured || nostr == NostrLink.responded) ...[
+    if (nostr == NostrLink.configured ||
+        nostr == NostrLink.responded ||
+        nostr == NostrLink.rejected ||
+        nostr == NostrLink.unconfirmed) ...[
       l.chatRouteNostrScope,
       groups ? l.chatRouteGroupsOn : l.chatRouteGroupsOff,
       endpoints ? l.chatRouteEndpointsOn : l.chatRouteEndpointsOff,
@@ -208,6 +227,7 @@ class _ChatRoutesTileState extends ConsumerState<ChatRoutesTile> {
       endpoints: settings?.endpoints ?? false,
       nostrLoaded: ready == true,
       responded: route?.recentlyResponded == true,
+      writeFailure: route?.writeFailure,
       cached: chats?.hasCheckpoint(widget.peer) == true,
       verifiedDevice: widget.verifiedDevice,
     );

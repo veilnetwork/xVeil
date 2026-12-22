@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/node_controller.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
+import 'package:xveil/data/transport/nostr_mail.dart' show NostrWriteFailure;
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/veil_stack.dart';
@@ -89,6 +90,7 @@ void main() {
     NetworkObservation? network,
     bool? alongside = false,
     bool responded = true,
+    NostrWriteFailure? failure,
     bool loaded = true,
   }) => ChatRoutes.inspect(
     contact: contact,
@@ -97,7 +99,38 @@ void main() {
     alongside: alongside,
     nostrLoaded: loaded,
     responded: responded,
+    writeFailure: failure,
     cached: true,
+  );
+
+  test(
+    'read responses do not hide failed writes or override consent',
+    () async {
+      for (final failure in NostrWriteFailure.values) {
+        final result = inspect([], failure: failure);
+        expect(
+          inspect([], alongside: null, failure: failure).nostr,
+          NostrLink.off,
+        );
+        expect(
+          inspect([peer(contact)], failure: failure).nostr,
+          NostrLink.suspended,
+        );
+        for (final language in ['en', 'ru', 'es']) {
+          final l = await AppL10n.delegate.load(Locale(language));
+          final lines = result.describe(l);
+          expect(lines, isNot(contains(l.chatRouteNostrReply)));
+          expect(
+            lines,
+            contains(
+              failure == NostrWriteFailure.rejected
+                  ? l.chatRouteNostrRejected
+                  : l.chatRouteNostrUnconfirmed,
+            ),
+          );
+        }
+      }
+    },
   );
 
   test(

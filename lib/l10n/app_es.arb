@@ -1007,7 +1007,7 @@
       }
     }
   },
-  "groupRouteWaiting": "Miembros sin respuesta reciente desde un relé de Nostr — {count}.",
+  "groupRouteWaiting": "Miembros sin respuesta reciente de Nostr o con una publicación sin confirmar — {count}.",
   "@groupRouteWaiting": {
     "placeholders": {
       "count": {
@@ -1764,6 +1764,8 @@
   "chatRouteEndpointsOn": "Permites intercambiar direcciones por Nostr. La conexión directa requiere que ambos acepten P2P y que haya una dirección accesible.",
   "chatRouteEndpointsOff": "El intercambio de direcciones por Nostr está desactivado. Para una conexión directa se necesita otra forma de encontrar la dirección del contacto.",
   "chatRouteNostrWaiting": "Nostr configurado. No hubo respuesta satisfactoria en el último minuto.",
+  "chatRouteNostrRejected": "Todos los relés de Nostr seleccionados rechazaron la última publicación. Revisa los ajustes de los relés en este chat.",
+  "chatRouteNostrUnconfirmed": "Ningún relé de Nostr confirmó la última publicación. Los mensajes en cola se volverán a enviar automáticamente.",
   "chatRouteNostrReply": "Un relé Nostr respondió correctamente en el último minuto.",
   "chatRouteNostrPaused": "La configuración del chat ha pausado Nostr.",
   "chatRouteNostrUnknown": "No se pudo comprobar Nostr.",

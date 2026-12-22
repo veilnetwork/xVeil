@@ -181,6 +181,7 @@ class NostrMailRelay {
   Future<bool> publish(
     Map<String, dynamic> event, {
     Future<bool> Function()? allowed,
+    void Function()? onRejected,
   }) async {
     var accepted = false;
     await _exchange(['EVENT', event], (msg) {
@@ -188,6 +189,7 @@ class NostrMailRelay {
         return false;
       }
       accepted = msg[2] == true;
+      if (msg[2] == false) onRejected?.call();
       if (accepted) _responded();
       return true;
     }, allowed: allowed);
@@ -459,6 +461,14 @@ class _History {
   }
 }
 
+enum NostrWriteFailure {
+  rejected,
+  unconfirmed,
+  timeout,
+  transport,
+  preparation,
+}
+
 /// A directed, explicitly enabled route. Labels are random per contact and
 /// direction and must be exchanged over an authenticated channel in advance.
 class NostrChatRoute {
@@ -532,7 +542,27 @@ class NostrChatRoute {
   // Selection hint only. Every actual deposit still checks current policy.
   bool _lastPermitted = false;
   int _check = 0;
-  bool get groupRelayResponded => groups && _lastPermitted && recentlyResponded;
+  bool get groupRelayResponded =>
+      groups && _lastPermitted && recentlyResponded && writeFailure == null;
+
+  // A read response cannot clear a failed publication. Keep the same
+  // observation window as the relay, without retaining its free-form text.
+  final _failureAge = Stopwatch();
+  NostrWriteFailure? _failure;
+  int _startedWrite = 0, _completedWrite = 0;
+  NostrWriteFailure? get writeFailure =>
+      !_closed && _failureAge.elapsed < const Duration(minutes: 1)
+      ? _failure
+      : null;
+
+  void _observeWrite(int sequence, NostrWriteFailure? failure) {
+    if (_closed || sequence < _completedWrite) return;
+    _completedWrite = sequence;
+    _failure = failure;
+    _failureAge
+      ..reset()
+      ..start();
+  }
 
   Future<bool> _active() async {
     final check = ++_check;
@@ -898,30 +928,59 @@ class NostrChatRoute {
     Future<bool> Function() permitted, {
     bool guardSocket = false,
   }) async {
-    final code = deviceCode;
-    final sealed = code != null
-        ? await code.seal(wire)
-        : await crypto.seal(
-            recipient: peer,
-            appId: app,
-            endpointId: veilChatEndpointId,
-            data: wire,
-          );
-    final event = _relays.first.events.signSealed(label, sealed);
-    if (event == null || !await permitted()) return 0;
+    final sequence = ++_startedWrite;
+    final Map<String, dynamic>? event;
+    try {
+      final code = deviceCode;
+      final sealed = code != null
+          ? await code.seal(wire)
+          : await crypto.seal(
+              recipient: peer,
+              appId: app,
+              endpointId: veilChatEndpointId,
+              data: wire,
+            );
+      event = _relays.first.events.signSealed(label, sealed);
+    } catch (_) {
+      _observeWrite(sequence, NostrWriteFailure.preparation);
+      rethrow;
+    }
+    final signed = event;
+    if (signed == null) {
+      _observeWrite(sequence, NostrWriteFailure.preparation);
+      return 0;
+    }
+    if (!await permitted()) return 0;
     final results = await Future.wait(
       _relays.map((relay) async {
+        var rejected = false;
         try {
-          return await relay.publish(
-            event,
+          final ok = await relay.publish(
+            signed,
             allowed: guardSocket ? permitted : null,
+            onRejected: () => rejected = true,
           );
+          if (ok) return null;
+          return rejected
+              ? NostrWriteFailure.rejected
+              : NostrWriteFailure.unconfirmed;
+        } on TimeoutException {
+          return NostrWriteFailure.timeout;
         } catch (_) {
-          return false;
+          return NostrWriteFailure.transport;
         }
       }),
     );
-    return results.where((ok) => ok).length;
+    final accepted = results.where((failure) => failure == null).length;
+    _observeWrite(
+      sequence,
+      accepted > 0
+          ? null
+          : results.toSet().length == 1
+          ? results.first
+          : NostrWriteFailure.unconfirmed,
+    );
+    return accepted;
   }
 
   Completer<void>? _replies;

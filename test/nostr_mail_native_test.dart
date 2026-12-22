@@ -714,9 +714,11 @@ void main() {
       reject = true;
       final beforeReject = rejected;
       expect(await writer.deposit(retryWire), 0);
+      expect(writer.writeFailure, NostrWriteFailure.rejected);
       expect(rejected, greaterThan(beforeReject));
       reject = false;
       expect(await writer.deposit(retryWire), 1);
+      expect(writer.writeFailure, isNull);
       expect(await writer.deposit(WireEnvelope.ack(id).encode()), 1);
       expect(await writer.deposit(WireEnvelope.ack(id).encode()), 0);
       stored.clear();
