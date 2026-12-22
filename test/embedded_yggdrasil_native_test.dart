@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/state/device_sync_bridge.dart'
+    show deviceSyncBridgeProvider;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xveil/state/providers.dart';
@@ -13,6 +17,7 @@ import 'package:xveil/state/group_service_providers.dart'
     show groupServiceProvider;
 import 'package:xveil/state/p2p_policy_controller.dart';
 import 'package:xveil/core/ids.dart';
+import 'package:xveil/crypto/blake3.dart';
 import 'package:xveil/data/node/embedded_node.dart' show EmbeddedNode;
 import 'package:xveil/state/group_crypto.dart'
     show setIdentityDocumentLookup, debugClearVerdicts;
@@ -288,6 +293,37 @@ done
         }
       }
 
+      Uint8List? adoptedOnSibling;
+      if (linked) {
+        // Registered before the stop callbacks so no running service can
+        // repair a lost write or satisfy this check from a memory cache.
+        addTearDown(() async {
+          final expected = adoptedOnSibling;
+          if (expected == null) return;
+          expect(stacks, isEmpty);
+          expect(stores, isEmpty);
+          final storage = HiddenVolumeStorage.async(
+            workerSpaceOpener('${root.path}/1.hv'),
+          );
+          try {
+            expect(
+              await storage.open(
+                password: 'mesh-profile-fixture',
+                createIfMissing: false,
+              ),
+              isTrue,
+            );
+            final saved = await RealVeilStack.storedSovereignDocument(
+              storage,
+              strict: true,
+            );
+            expect(listEquals(saved, expected), isTrue);
+            stdout.writeln('Embedded stand passed offline document reopen');
+          } finally {
+            await storage.close();
+          }
+        });
+      }
       addTearDown(() => stop(0));
       addTearDown(() => stop(1));
       addTearDown(() => stop(2));
@@ -607,6 +643,10 @@ done
                 realStackProvider.overrideWith((_) => stack),
                 messagingServiceProvider.overrideWithValue(chats[i]!),
                 groupServiceProvider.overrideWithValue(group),
+                prefsProvider.overrideWith(
+                  (_) => SharedPreferences.getInstance(),
+                ),
+                veilTransportProvider.overrideWithValue(client(i)),
               ],
             );
             addTearDown(container.dispose);
@@ -871,6 +911,100 @@ done
             BootstrapInvite.parse(saved).transport,
             stacks[1]!.yggdrasilListener!.transport,
           );
+          late Uint8List updatedDocument;
+          late Uint8List extraKey;
+          final originalRecipients = <List<NodeId>>[];
+          bool authorizes(Uint8List doc, Uint8List key) =>
+              EmbeddedNode.identityDocumentAuthorizes(
+                document: doc,
+                nodeId: master!.bytes,
+                publicKey: key,
+                lib: lib,
+              );
+
+          Future<void> announceDocument() async {
+            updatedDocument = (await RealVeilStack.storedSovereignDocument(
+              stores[0]!,
+            ))!;
+            expect(
+              await groups[0]!.announceCurrentIdentityDocument(
+                stacks[0]!,
+                isCurrent: () => !groups[0]!.isDisposed,
+              ),
+              isTrue,
+            );
+          }
+
+          Future<void> verifyDocument({required bool revoked}) async {
+            Future<bool> announced(int receiver, Uint8List doc) async {
+              final encoded = base64Encode(doc);
+              return (await groups[receiver]!.deviceDocumentAnnouncements())
+                  .any(
+                    (event) =>
+                        event.key == ids[1 - receiver].hex &&
+                        event.payload['d'] == encoded,
+                  );
+            }
+
+            final change = revoked ? 'revocation' : 'delegation';
+            final unlinked = NodeId(blake3Hash(extraKey));
+            await wait(
+              '$change in sibling journal',
+              () => announced(1, updatedDocument),
+            );
+            // Native adoption can re-sign the merged document. Match
+            // exact wire bytes on each leg and verify all delegations
+            // against the same identity across the merge.
+            late Uint8List adopted;
+            await wait('$change adopted', () async {
+              adopted = (await RealVeilStack.storedSovereignDocument(
+                stores[1]!,
+              ))!;
+              return authorizes(adopted, extraKey) == !revoked &&
+                  EmbeddedNode.identityDocumentDeviceRevoked(
+                        document: adopted,
+                        nodeId: master!.bytes,
+                        deviceId: unlinked.bytes,
+                        localDocument: true,
+                        lib: lib,
+                      ) ==
+                      revoked;
+            });
+            for (final key in [local.publicKey, remote.publicKey]) {
+              expect(authorizes(adopted, key), isTrue);
+            }
+            await wait('$change echoed', () => announced(0, adopted));
+            if (revoked) adoptedOnSibling = adopted;
+            for (final i in [0, 1]) {
+              expect(await groups[i]!.isMyDeviceOrMaster(unlinked), isFalse);
+              expect(
+                await groups[i]!.addressableOwnDevices(),
+                unorderedEquals(originalRecipients[i]),
+              );
+            }
+          }
+
+          if (secondary != null) {
+            // This stand linked both physical IDs before provisioning the
+            // shared document. With no named owner device the identity is
+            // also a fallback address. Record it before the extra delegation.
+            for (final i in [0, 1]) {
+              final recipients = await groups[i]!.addressableOwnDevices();
+              expect(recipients, contains(ids[1 - i]));
+              expect(
+                recipients.every((id) => id == ids[1 - i] || id == master),
+                isTrue,
+              );
+              originalRecipients.add(recipients);
+            }
+            secondary.read(deviceSyncBridgeProvider);
+            await wait(
+              'initial sibling document',
+              () async => (await groups[0]!.deviceDocumentAnnouncements()).any(
+                (event) => event.key == ids[1].hex,
+              ),
+            );
+          }
           await exerciseDeviceCloud(
             primary: groups[0]!,
             secondary: groups[1]!,
@@ -881,6 +1015,22 @@ done
             phrase: phrase,
             wait: wait,
             retireKey: () async {
+              if (secondary != null) {
+                expect(
+                  await RealVeilStack.revokeDeviceFromDocument(
+                    stores[0]!,
+                    secret: phrase,
+                    deviceId: blake3Hash(extraKey),
+                    stagingBase: root.path,
+                    lib: lib,
+                  ),
+                  DocumentRevocation.tombstoned,
+                );
+                await announceDocument();
+                expect(authorizes(updatedDocument, extraKey), isFalse);
+                await verifyDocument(revoked: true);
+                expect(relay.online, isFalse);
+              }
               final result = await RealVeilStack.revokeDeviceFromDocument(
                 stores[0]!,
                 secret: phrase,
@@ -896,6 +1046,37 @@ done
             },
             disconnect: () async {
               await disconnect('device link lost');
+              if (secondary != null) {
+                // Add a test-only device key while both transports are down.
+                // Keep the receiver's verifier on the previous document.
+                final fixture = await File(
+                  'test/native/fixtures/ratchet_state_identity_2.toml',
+                ).readAsString();
+                extraKey = EmbeddedNode.signMessage(
+                  fixture,
+                  Uint8List.fromList([1]),
+                  lib: lib,
+                ).publicKey;
+                expect(
+                  await RealVeilStack.delegateDeviceIntoDocument(
+                    stores[0]!,
+                    secret: phrase,
+                    devicePubkey: extraKey,
+                    stagingBase: root.path,
+                    lib: lib,
+                  ),
+                  DeviceDelegation.delegated,
+                );
+                await announceDocument();
+                expect(authorizes(updatedDocument, extraKey), isTrue);
+                expect(
+                  authorizes(
+                    (await RealVeilStack.storedSovereignDocument(stores[1]!))!,
+                    extraKey,
+                  ),
+                  isFalse,
+                );
+              }
               await checkDeviceRoute(
                 0,
                 DirectLink.absent,
@@ -905,6 +1086,10 @@ done
             reconnect: () async {
               await pause.delete();
               await wait('device link restored', direct);
+              if (secondary != null) {
+                await verifyDocument(revoked: false);
+                expect(relay.online, isFalse);
+              }
               await checkDeviceRoute(
                 0,
                 DirectLink.yggdrasil,
@@ -929,6 +1114,7 @@ done
           expect(await direct(), isFalse);
           expect(relay.online, isFalse);
           if (secondary != null) {
+            expect(adoptedOnSibling, isNotNull);
             final policy = secondary.read(p2pPolicyProvider.notifier);
             expect(await policy.set(P2PGlobalPolicy.denied), isTrue);
             expect(stacks[1]!.embeddedYggdrasil!.running, isFalse);

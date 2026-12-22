@@ -1201,6 +1201,27 @@ A device-only poll must not open a connection while the neighbour is
 unreachable or consent is absent. After the cloud checks, denying P2P
 on the second profile must stop its worker and prevent another lookup.
 
+To test document propagation on macOS, run
+`bash tool/nostr_stand.sh --ng --auto --linked` with the native libraries
+above. The initial identity document is provisioned locally. After Nostr
+discovery the proxy goes offline. While the embedded link is down, one
+profile delegates a third fixture key and queues the updated document.
+The other queues a cloud edit. On recovery the second profile's device
+sync bridge adopts the update and announces its stored version back.
+The stand compares the exact announcement on each leg and checks native
+authorization of all three keys under the same identity after the merge.
+A delegation alone must leave group membership and recipients unchanged.
+This fixture links both physical devices before provisioning the shared
+identity, so the shared address can also appear as a fallback.
+
+After file replication the first profile revokes the third key. The second
+must record the revocation, reject that key, keep both linked keys valid
+and announce its updated document back. The separate removal of the
+second device still uses the stand's local verifier update. Once both
+workers exit, the stand reopens the second volume offline and checks the
+document containing the third key's revocation byte for byte. This passed
+on 2026-12-22 in 54 s on one Mac with Veil 0.12.14 and embedded workers.
+
 In Devices, open a linked device’s menu and choose **Sync connection**.
 The on-demand check reads local session and policy state. It matches the
 physical device key, so another online device under the same identity
@@ -2671,6 +2692,28 @@ Nostr открытой до 30 секунд. Через неё на штатну
 устройств без согласия или без связи с соседом не должен открывать
 соединение. После проверки облака запрет P2P на втором профиле должен
 остановить узел и исключить новый запрос к реле.
+
+Для проверки распространения документа на macOS выполните
+`bash tool/nostr_stand.sh --ng --auto --linked` с указанными выше
+библиотеками. Исходный документ устанавливается локально. После обмена
+адресами стенд отключает прокси Nostr. При обрыве связи между встроенными
+узлами один профиль добавляет в документ третий тестовый ключ и ставит
+обновление в очередь. Второй профиль сохраняет правку заметки. После
+восстановления связи штатная синхронизация второго профиля применяет
+документ и отправляет сохранённую версию обратно. Стенд сверяет байты
+в каждом направлении и проверяет полномочия трёх ключей одной личности
+после объединения. Состав группы и список получателей должны сохраниться.
+Оба устройства привязаны до создания общего документа, поэтому в списке
+может быть и запасной адрес личности.
+
+После копирования файла первый профиль отзывает третий ключ. Второй
+должен сохранить отзыв, отклонить этот ключ, подтвердить полномочия двух
+привязанных устройств и отправить обновлённый документ обратно. При
+отдельном удалении второго устройства стенд по-прежнему обновляет
+документ для проверки подписей локально. После остановки обоих узлов
+стенд открывает второе хранилище без сети и побайтно сверяет документ
+с отзывом третьего ключа. 22.12.2026 проверка прошла за 54 секунды на
+одном Mac с Veil 0.12.14 и встроенными узлами.
 
 В разделе «Устройства» выберите «Связь для синхронизации» в меню
 нужного устройства. Проверка читает локальные данные о соединениях
