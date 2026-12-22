@@ -1474,6 +1474,10 @@ restoring the known direct route and checking the full text and revocation.
 On 2026-12-21 with Docker ygg0, the revision appeared at 39.8 s, queues
 drained at 129.1 s and text was verified at 130.3 s from test start.
 With Yggdrasil-ng these checkpoints took 39.1, 128.4 and 129.6 s.
+On 2026-12-22 a repeat with Docker ygg0 reached the same checkpoints at
+41.6, 130.9 and 131.9 s. The revision was visible for about 89 s before
+both queues drained. The test explicitly rejoins the known address after
+disabling Nostr. It does not measure automatic route recovery.
 One earlier helper stalled during a concurrent rebuild on the external
 volume. The runner now stages a separate executable per run. The cause
 of that stall has not been confirmed.
@@ -3173,6 +3177,10 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 проверьте текст и отзыв доступа. 21.12.2026 с ygg0 в Docker метаданные
 пришли на 39,8 с, очереди опустели на 129,1 с, текст проверен на 130,3 с.
 С Yggdrasil-ng те же этапы заняли 39,1, 128,4 и 129,6 с от начала теста.
+22.12.2026 при повторе с ygg0 в Docker те же этапы завершились на 41,6,
+130,9 и 131,9 с. От появления версии до опустошения очередей прошло
+около 89 с. После отключения Nostr стенд сам запрашивает соединение
+по известному адресу. Автоматический возврат маршрута здесь не измеряется.
 В одном из ранних запусков во время пересборки на внешнем диске процесс
 перестал отвечать. Теперь каждый запуск использует отдельную копию
 программы. Точную причину зависания установить не удалось.
