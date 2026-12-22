@@ -1334,6 +1334,7 @@ class MessagingService {
     bool background = false,
     bool cancelOnDispose = false,
     bool boundedReliable = false,
+    bool paceControl = false,
     bool retryViaRelay = false,
     bool warmDirectRoute = true,
     Future<void>? Function()? prepareTransport,
@@ -1341,6 +1342,22 @@ class MessagingService {
   }) async {
     if (cancelOnDispose && _disposed) {
       throw StateError('messaging is disposing');
+    }
+    if (paceControl &&
+        _realtimeControl._racesCallPaths &&
+        _transport is BoundedReliableTransport) {
+      final epoch = _realtimeControl._consentEpoch(dst);
+      final allowed = admitTransport;
+      final prepare = prepareTransport;
+      prepareTransport = prepare == null
+          ? () => _realtimeControl._paceControl(dst)
+          : () async {
+              await prepare();
+              await _realtimeControl._paceControl(dst);
+            };
+      admitTransport = () =>
+          _realtimeControl._consentCurrent(dst, epoch) &&
+          allowed?.call() != false;
     }
     if (_anonymous && payload.length > kLargeFrameMaxBytes) {
       throw ArgumentError(
@@ -1658,6 +1675,7 @@ class MessagingService {
         destination,
         ack,
         boundedReliable: bounded,
+        paceControl: bounded && !retryViaRelay,
         warmDirectRoute: !endpoint && !id.startsWith(_kP2PEndpointFramePrefix),
         retryViaRelay: retryViaRelay,
         admitTransport: admitTransport,

@@ -173,12 +173,21 @@ class _BoundedFallbackProbe extends _RealtimeProbe
   final boundedReceipts = <String?>[];
   final receiptDestinations = <NodeId>[];
   Completer<void>? holdReceipt;
+  var _receipt = Completer<void>();
+
+  Future<void> waitForReceipts(int count) async {
+    while (boundedReceipts.length < count) {
+      await _receipt.future.timeout(const Duration(seconds: 2));
+    }
+  }
 
   @override
   Future<void> sendBoundedReliable(NodeId dst, Uint8List payload) async {
     final envelope = WireEnvelope.decode(payload);
     if (envelope.kind == WireKind.ack) {
       boundedReceipts.add(envelope.id);
+      _receipt.complete();
+      _receipt = Completer<void>();
       receiptDestinations.add(dst);
       if (holdReceipt != null) await holdReceipt!.future;
     }
@@ -1787,6 +1796,7 @@ void main() {
     expect(probe.realtimeSends, 2);
     probe.inbound.add(signal);
     await pumpEventQueue();
+    await probe.waitForReceipts(2);
     expect(probe.boundedReceipts, [id, id]);
     expect(dispatched, 1);
   });
@@ -1819,6 +1829,7 @@ void main() {
       // Once the first attempt settles, a retry may be repairing a lost ACK.
       probe.inbound.add(signal);
       await pumpEventQueue();
+      await probe.waitForReceipts(2);
       expect(probe.boundedReceipts, ['gcall:room', 'gcall:room']);
     },
   );
@@ -1846,6 +1857,34 @@ void main() {
     held.complete();
     await pumpEventQueue();
     expect(pending, ['gcall:room', 'gcall:room']);
+  });
+
+  test('revocation cancels a spaced receipt without delaying dispatch', () async {
+    final probe = _BoundedFallbackProbe(me, failures: 0);
+    final service = MessagingService(probe, storage, retryNow: () => DateTime.utc(2026))
+      ..start();
+    addTearDown(probe.dispose);
+    addTearDown(service.dispose);
+    final verified = <String>[];
+    service.onGroupCallSignal = (_, body) async {
+      verified.add(body);
+      return true;
+    };
+    for (final body in ['first', 'second']) {
+      probe.realtimeInbound.add(InboundMessage(
+        src: peer,
+        provenance: SenderProvenance.sessionPeer,
+        payload: WireEnvelope.groupCallSignal(body)
+            .withFrameId('gcall:$body')
+            .encode(),
+      ));
+      await pumpEventQueue();
+    }
+    expect(verified, ['first', 'second']);
+    expect(probe.boundedReceipts, ['gcall:first']);
+    await service.blockContact(peer);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(probe.boundedReceipts, ['gcall:first']);
   });
 
   test('room receipts keep their bounded fallback across both inbound paths', () async {
@@ -1876,6 +1915,7 @@ void main() {
     probe.realtimeInbound.add(signal('live'));
     await pumpEventQueue();
     expect(verified, ['invalid', 'room', 'live']);
+    await probe.waitForReceipts(3);
     expect(probe.boundedReceipts, ['gcall:room', 'gcall:room', 'gcall:live']);
 
     final ordinary = <String?>[];
@@ -2850,6 +2890,7 @@ void main() {
         expect(probe.boundedReceipts, ['p2p:ep:456']);
         held.complete();
         await pumpEventQueue();
+        await probe.waitForReceipts(2);
         expect(probe.boundedReceipts, List.filled(2, 'p2p:ep:456'));
         await service.deliverInbound(first);
         expect(probe.boundedReceipts, List.filled(3, 'p2p:ep:456'));

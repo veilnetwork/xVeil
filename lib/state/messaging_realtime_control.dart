@@ -101,6 +101,23 @@ class _MessagingRealtimeControl {
   // Retirement removes this token even when the ACK beats persistence.
   final _waitingCallFallbacks = <String>{};
 
+  // Veil 0.12.14 has four reliable credits per session. A sealed control
+  // frame can use three. Space ordinary copies without blocking realtime
+  // or waiting on network I/O. Under overload leave admission to Veil
+  // instead of building an unbounded queue of timers.
+  final _nextControl = <String, DateTime>{};
+
+  Future<void>? _paceControl(NodeId peer) {
+    const interval = Duration(milliseconds: 140);
+    final now = _owner._retryNow();
+    _nextControl.removeWhere((_, next) => !next.isAfter(now));
+    final next = _nextControl[peer.hex] ?? now;
+    final delay = next.difference(now);
+    if (_nextControl.length >= 64 || delay > interval * 4) return null;
+    _nextControl[peer.hex] = next.add(interval);
+    return delay == Duration.zero ? null : Future<void>.delayed(delay);
+  }
+
   bool get _racesCallPaths =>
       !_owner._anonymous && _owner._transport is RealtimeTransport;
 
@@ -996,6 +1013,7 @@ class _MessagingRealtimeControl {
           // Group heartbeats are superseded by the next update. A slow
           // first hop must not queue stale presence ahead of room changes.
           boundedReliable: true,
+          paceControl: true,
           admitTransport: allow,
         );
 
@@ -1110,6 +1128,7 @@ class _MessagingRealtimeControl {
       peer,
       wire,
       warmDirectRoute: false,
+      paceControl: true,
       admitTransport: admitTransport,
     );
     if (_owner._transport is! RealtimeTransport) {

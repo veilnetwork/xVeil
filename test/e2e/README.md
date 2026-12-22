@@ -1053,7 +1053,7 @@ and the fallback timer.
 The same 120 ms window applies to the first direct contact answer,
 transport update or media renegotiation when endpoint routing selects
 the identity itself. Forwarded signals, initial offers, endings and
-retries keep both paths immediate. Concurrent authenticated copies of
+retries skip this receipt window. Concurrent authenticated copies of
 a call signal share a pending ordinary receipt to the same destination
 in the same consent epoch. A later retry can still repair a lost receipt.
 An admitted call reuses an identical mutual endpoint request for up to
@@ -1069,6 +1069,22 @@ The last two also enabled the answer grace period. All four logged six
 The separate embedded `--ng --auto` run passed in 53 s with one warning.
 It also checked offline queues, file integrity, the two-participant
 room, channel and community delivery, and membership removal.
+
+The subsequent change spaces ordinary call and endpoint submissions
+and their authenticated receipts by 140 ms per destination. The first
+submission and realtime paths do not wait for a slot. The scheduler
+tracks up to 64 destinations and defers by at most 560 ms. Excess work
+goes directly to transport admission. Consent is checked again at handoff.
+Veil 0.12.14 has four reliable credits per session. A large sealed frame
+can consume several even when the channel has fewer than 4096 entries.
+
+With `VEIL_DIAG_FRAME_METADATA=4/6,4/7` the system `--call` control and
+40 ms trial each logged six warnings. Two 140 ms trials logged none.
+The writer admitted 24/24 and 22/22 type 7 frames respectively.
+The three-party synthetic WebRTC test with outage and backlog recovery
+passed on system Yggdrasil with nine warnings. The embedded run with
+`--quic-pair --return-relay` also passed, with 14 warnings. The log
+samples rejections and does not give a total dropped frame count.
 
 ```bash
 TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_signal_test.dart test/realtime_call_ack_test.dart
@@ -2803,7 +2819,7 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 Первые отправки ответа на прямой звонок, обновления транспорта и смены
 медиа используют те же 120 мс, если маршрут ведёт на сам контакт.
 При ретрансляции от имени другого абонента, приглашении, завершении
-или повторе оба пути запускаются сразу. Для одновременных проверенных
+или повторе квитанцию заранее не ждём. Для одновременных проверенных
 копий сигнала действует одна обычная квитанция, пока её отправка тому же
 получателю при том же разрешении не завершилась. Поздний повтор снова
 вызывает квитанцию. В установленном соединении одинаковый запрос обмена
@@ -2821,6 +2837,24 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 Отдельный прогон встроенного узла `--ng --auto` прошёл за 53 с с одним
 предупреждением. Он также проверил очереди после обрыва, целостность
 файла, комнату для двоих, каналы, сообщества и исключение участников.
+
+В следующей версии обычные копии сигналов звонка, адресов и подтверждений
+проверенных кадров отправляются с интервалом 140 мс для каждого адресата.
+Первая отправка и путь реального времени не ждут своей очереди. Учитывается
+до 64 адресатов, задержка до 560 мс. Сверх этого предела решение сразу
+принимает транспорт. Перед передачей повторно проверяется согласие.
+В Veil 0.12.14 у сессии четыре единицы лимита надёжной отправки. Один
+крупный зашифрованный кадр может занять несколько единиц задолго до
+заполнения 4096 мест в канале.
+
+При `VEIL_DIAG_FRAME_METADATA=4/6,4/7` контрольный системный прогон
+`--call` и опыт с 40 мс дали по шесть предупреждений. Два прогона
+с 140 мс прошли без предупреждений. На запись приняты 24 из 24 и 22 из
+22 кадров типа 7. На системном Yggdrasil тестовый звонок WebRTC на троих
+с обрывом и разбором очереди прошёл с девятью предупреждениями. Прогон
+встроенных узлов с `--quic-pair --return-relay` также прошёл, с 14
+предупреждениями. Журнал отмечает только часть отказов, по нему нельзя
+подсчитать все потери.
 
 ```bash
 TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_signal_test.dart test/realtime_call_ack_test.dart
