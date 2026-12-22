@@ -28,6 +28,7 @@ Future<void> exerciseEmbeddedHandover({
   required AndroidNostrStand nostr,
   required List<NostrChats> mail,
   required Future<void> Function(String) disconnect,
+  required Future<void> Function() restoreMesh,
   required bool Function() meshUp,
   required Future<void> Function(
     Future<void> Function(GroupService, HiddenVolumeStorage) verify,
@@ -185,10 +186,11 @@ Future<void> exerciseEmbeddedHandover({
   await checkPanel(mesh: false, relay: false);
   nostr.online = false;
 
-  // No usable path during either outage. Keep the two batches distinct
-  // so stale confirmations cannot satisfy the second recovery.
+  // No usable path during each outage. Keep the batches distinct
+  // so stale confirmations cannot satisfy a later recovery.
   Future<void> queue(String stage) async {
     await noPeers();
+    expect(nostr.online, isFalse);
     await post(stage);
     await until('$stage queued on both profiles', () async {
       for (final i in [0, 1]) {
@@ -206,6 +208,21 @@ Future<void> exerciseEmbeddedHandover({
       return true;
     });
     await noPeers();
+    for (final entry in streams.entries) {
+      for (final i in [0, 1]) {
+        final rows = await groups[i].messagesOf(
+          entry.key,
+          channelId: entry.value,
+        );
+        final visible = expected[entry.key]!.where(
+          (m) => m.$3 == ids[i] || !m.$2.startsWith('$stage '),
+        );
+        expect(
+          rows.map((m) => (m.ref, m.body, m.author)),
+          unorderedEquals(visible),
+        );
+      }
+    }
   }
 
   final parent = await Directory.systemTemp.createTemp('xv-temporary-');
@@ -240,12 +257,14 @@ Future<void> exerciseEmbeddedHandover({
     path.cut();
   }
   await temporary.stop();
-  await until('temporary relay gone', () async {
+  Future<bool> disconnected() async {
     for (final client in clients) {
       if ((await client.mailboxPeers()).any((p) => p.isActive)) return false;
     }
     return true;
-  });
+  }
+
+  await until('temporary relay gone', disconnected);
 
   final regular =
       await IsolatedChatStand(stand.lib, const [
@@ -281,9 +300,33 @@ Future<void> exerciseEmbeddedHandover({
   expect(meshUp(), isFalse);
   expect(nostr.online, isFalse);
   await checkPanel(mesh: false, relay: true);
-  expect(expected[gid], hasLength(8));
-  expect(expected[room.space], hasLength(10));
+  for (final path in paths) {
+    path.cut();
+  }
   await regular.stop();
+  await until('regular relay gone', disconnected);
+  final deposits = accepted();
+  await queue('return');
+  await restoreMesh();
+  stdout.writeln(
+    'Handover ${clock.elapsed.inSeconds}s both neighbours restored',
+  );
+  await until('mesh readmitted without relays', () async {
+    if (!meshUp()) return false;
+    for (final i in [0, 1]) {
+      if (!(await clients[i].peerPnetStatus(ids[1 - i].bytes)).admitted) {
+        return false;
+      }
+    }
+    return true;
+  });
+  await meshOnly();
+  await until('restored mesh histories and receipts', converged);
+  await meshOnly();
+  await checkPanel(mesh: true, relay: false);
+  expect(accepted(), deposits);
+  expect(expected[gid], hasLength(10));
+  expect(expected[room.space], hasLength(12));
   await verifyOffline((group, store) async {
     expect(await matchesHistory(group, store), isTrue);
   });

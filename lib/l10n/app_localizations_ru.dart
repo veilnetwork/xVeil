@@ -4234,7 +4234,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get yggdrasilWaiting =>
-      'Ожидаем подключения к соседу Yggdrasil. До подключения адрес узла не отправляется.';
+      'xVeil автоматически повторяет попытки подключения к соседу Yggdrasil. До подключения адрес узла не отправляется.';
 
   @override
   String get yggdrasilStopped =>

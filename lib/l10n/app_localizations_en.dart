@@ -4198,7 +4198,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get yggdrasilWaiting =>
-      'Waiting for a Yggdrasil neighbour. The mesh address is hidden until connected.';
+      'xVeil automatically retries the connection to the Yggdrasil neighbour. Your mesh address stays hidden until connected.';
 
   @override
   String get yggdrasilStopped =>

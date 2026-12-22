@@ -175,8 +175,11 @@ impl Node {
         if verifying.is_weak() || Self::address_for(&key) == self.address() {
             return Err(invalid.into());
         }
+        // The neighbour can recover without a local OS network change.
+        // Keep exponential retries, but avoid the upstream 4096 s ceiling
+        // for the single pinned uplink while the profile is running.
         self.core
-            .add_peer(&format!("tcp://{addr}?key={pin}"))
+            .add_peer(&format!("tcp://{addr}?key={pin}&maxbackoff=20s"))
             .await
             .map_err(io::Error::other)?;
         self.uplink = Some(key);

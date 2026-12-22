@@ -4233,7 +4233,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get yggdrasilWaiting =>
-      'Esperando conexión con un nodo vecino de Yggdrasil. La dirección del nodo no se envía hasta que se conecte.';
+      'xVeil reintenta automáticamente la conexión con el nodo vecino de Yggdrasil. La dirección del nodo no se envía hasta que se conecte.';
 
   @override
   String get yggdrasilStopped =>

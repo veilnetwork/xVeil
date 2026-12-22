@@ -910,6 +910,13 @@ done
             nostr: relay,
             mail: restoredMail,
             disconnect: disconnect,
+            restoreMesh: () async {
+              await pause.delete();
+              await wait(
+                'both neighbours after relay loss',
+                () async => advertised(0) && advertised(1),
+              );
+            },
             meshUp: () => advertised(0) || advertised(1),
             verifyOffline: (verify) async {
               for (final service in services) {

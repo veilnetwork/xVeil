@@ -544,6 +544,12 @@ record and retain their normal reconnect schedule. Run
 attempts, reject nonempty address and port fields, then verify the worker
 reconnects within three seconds of the wake.
 
+When the neighbour alone goes offline, the OS may report no change.
+The embedded worker caps exponential backoff at 20 seconds for its
+single pinned uplink while running. This limits the sleep between
+attempts. Dial, handshake and session recovery take additional time.
+On 2026-12-22 the explicit wake after three refusals took 0.75 s.
+
 On 2026-12-21 two runs with network notifications preserved the original
 call and channel. Times are in milliseconds. Uplink and session admission
 are measured from the Wi-Fi event on Android. Packet gaps include the
@@ -825,10 +831,18 @@ exchange, both profiles post to both conversations at each stage.
 4. Refuse both initial connections to a different regular Veil relay.
    Check the new queued frames and restore only the two relay paths.
    Native retries must recover both sessions without a manual flush.
-5. Stop both workers. Reopen each encrypted store without networking and
+5. Cut both regular relay connections and stop the relay. Queue another
+   exchange in both directions. Restore only the pinned Yggdrasil neighbour.
+   Wait for direct admission on both sides without dialing or polling Nostr
+   manually. Verify the only active peer on each side, the settings panel,
+   unchanged Nostr deposit count and delivery of the queued messages.
+6. Stop both workers. Reopen each encrypted store without networking and
    compare the exact message references, authors and bodies, including
-   the two initial channel posts. Expect eight group and ten channel rows
+   the two initial channel posts. Expect ten group and twelve channel rows
    per profile, with both outboxes empty.
+
+During each complete outage verify that each profile sees all earlier
+posts and only its own new posts, with pending frames for both streams.
 
 At each connected stage check the group and channel settings reader on
 both sides. It must distinguish direct mesh, recent Nostr replies and
@@ -837,7 +851,20 @@ availability and supplies local relay invitations. It does not test relay
 discovery, screen gestures, mobile network changes or neighbour selection
 in a larger group.
 
-On 2026-12-22 both profiles converged at 10 s over the mesh, 56 s over
+On 2026-12-22, before capping uplink backoff, one run failed to regain
+direct admission in 100 s. A second missed the 35 s deadline for both
+workers to reconnect to the neighbour. With the 20 s cap, histories
+matched at 10 s via Yggdrasil, 55 s via Nostr, 61 s via the volunteer
+and 73 s via the regular relay. The relay went offline at 74 s. Both
+workers reached the neighbour by 80 s without an OS network event.
+Direct admission followed at 88 s, delivery at 89 s and offline
+verification at 91 s. A repeat with the same cutoff at 74 s reached
+the neighbour at 80 s, regained admission at 90 s, delivered at 91 s
+and passed offline verification at 93 s. Times are cumulative, rounded
+down to seconds.
+
+In the earlier run ending at the regular relay on 2026-12-22, both
+profiles converged at 10 s over the mesh, 56 s over
 Nostr, 61 s through the temporary relay and 74 s through the regular relay.
 Offline verification passed at 76 s. A separate mixed-roster test in
 `test/chat_routes_test.dart` checks the counts for disabled updates,
@@ -2171,6 +2198,12 @@ CallService и нативный зашифрованный канал с тес�
 подряд, отклонение команд с заполненными полями адреса и порта и
 подключение в течение трёх секунд после корректной команды.
 
+Если отключается только сосед, ОС может не сообщить о смене сети.
+У работающего встроенного узла пауза между попытками подключения к
+единственному настроенному соседу растёт до 20 секунд. Установление
+соединения и восстановление сессии занимают дополнительное время.
+22.12.2026 после трёх отказов подключение по команде заняло 0,75 с.
+
 21.12.2026 в двух прогонах с уведомлениями о смене сети сохранились
 исходный звонок и медиаканал. Время указано в миллисекундах. Подключение
 к соседу и допуск сессии отсчитываются от события Wi-Fi на Android.
@@ -2466,10 +2499,20 @@ Yggdrasil и обрыв TCP реальные. Проверяются исход�
    Veil завершаются отказом. После проверки новых записей в очередях
    стенд открывает только пути к этому реле. Повторные подключения и
    отправка должны пройти автоматически.
-5. После остановки обоих узлов зашифрованные хранилища открываются без
+5. Стенд обрывает оба соединения со штатным реле и останавливает его.
+   После новых публикаций в обе стороны возвращается только сосед
+   Yggdrasil. Оба профиля должны восстановить прямое соединение без
+   ручного подключения и опроса Nostr. Проверяются единственный активный
+   собеседник, статус в настройках, неизменное число принятых событий
+   Nostr и доставка отложенных сообщений.
+6. После остановки обоих узлов зашифрованные хранилища открываются без
    сети. Сверяются идентификаторы, авторы и тексты. В каждом профиле
-   ожидаются восемь записей группы и десять записей канала, включая две
+   ожидаются десять записей группы и двенадцать записей канала, включая две
    начальные публикации. Обе очереди должны быть пусты.
+
+При каждом полном обрыве связи в профиле должны быть видны все прежние
+записи и только собственные новые публикации. Для группы и канала
+проверяются отложенные отправки.
 
 На каждом этапе со связью стенд читает данные экрана группы и канала для
 обоих участников. Проверяются прямой путь через Yggdrasil, недавние ответы
@@ -2477,7 +2520,20 @@ Nostr и приостановка Nostr по настройкам чата. До
 реле задаёт стенд. Обнаружение реле, нажатия в интерфейсе, смена сети
 телефоном и выбор соседей большой группы в этот сценарий не входят.
 
-22.12.2026 истории совпали на 10-й секунде через Yggdrasil, на 56-й через
+22.12.2026 до ограничения паузы в первом прогоне прямая сессия не
+восстановилась за 100 с. Во втором за 35 с не удалось дождаться обоих
+подключений к соседу. С ограничением паузы до 20 с истории совпали
+на 10-й секунде через Yggdrasil, на 55-й через Nostr, на 61-й через
+временное реле и на 73-й через штатное. На 74-й секунде штатное реле
+отключили. На 80-й оба узла подключились к соседу без уведомления ОС
+о смене сети. На 88-й восстановилась прямая сессия, на 89-й прошла
+доставка, на 91-й завершилась сверка без сети. В повторном прогоне
+после отключения на 74-й секунде те же этапы завершились на 80-й,
+90-й, 91-й и 93-й секундах. Время отсчитывается от начала сценария,
+дробная часть отброшена.
+
+22.12.2026 в предыдущем прогоне с завершением на штатном реле истории
+совпали на 10-й секунде через Yggdrasil, на 56-й через
 Nostr, на 61-й через временное реле и на 74-й через штатное. На 76-й
 секунде прошла сверка без сети. Отдельный тест в `test/chat_routes_test.dart`
 проверяет подсчёт участников с разными настройками, состояниями сертификатов
