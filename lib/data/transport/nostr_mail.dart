@@ -306,7 +306,15 @@ class NostrMailRelay {
       await page(8);
       return rows;
     }
-    final head = await page(32);
+    final _Page head;
+    try {
+      head = await page(32);
+    } on TimeoutException {
+      // The relay can stall after returning verified events but before EOSE.
+      // Leave the history cursor untouched so the next poll can fill gaps.
+      if (rows.isEmpty) rethrow;
+      return rows;
+    }
     if (_history?.label != hex || (_history?.until ?? 0) < since) {
       _history = null;
     }
@@ -741,6 +749,9 @@ class NostrChatRoute {
   /// Stand diagnostic for a fresh route. This says nothing about delivery.
   bool get hasAcceptedDeposit => _published.isNotEmpty;
 
+  /// Stand observation of ordinary polling. No labels or payloads are kept.
+  void Function(int verified, int timeouts, int errors)? onPollForTest;
+
   // Check routing fields on our outbound frame. The receiving endpoint
   // service verifies the actual device signature and identity binding.
   bool _targetsPeer(Object? proof, NodeId owner) =>
@@ -1140,6 +1151,7 @@ class NostrChatRoute {
     if (_reading || _closed) return;
     _reading = true;
     try {
+      var timeouts = 0, errors = 0;
       final batches = await Future.wait(
         _relays.map((relay) async {
           try {
@@ -1159,13 +1171,21 @@ class NostrChatRoute {
                           !_closed;
                     },
             );
+          } on TimeoutException {
+            timeouts++;
+            return <String, Uint8List>{};
           } catch (_) {
+            errors++;
             return <String, Uint8List>{};
           }
         }),
       );
       final rows = {for (final batch in batches) ...batch};
       await _deliverRows(rows, deliver);
+      assert(() {
+        onPollForTest?.call(rows.length, timeouts, errors);
+        return true;
+      }());
     } finally {
       _reading = false;
     }

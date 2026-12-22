@@ -85,6 +85,7 @@ void main() {
         await shell('am start -W -n $package/network.veil.xveil.MainActivity');
       }
 
+      void Function(Map)? progress;
       Future<Map> status(String phase) async {
         Map values = {};
         await until(
@@ -97,6 +98,7 @@ void main() {
             if (!data.startsWith('{')) return false;
             values = jsonDecode(data) as Map;
             if (values['phase'] == 'failed') fail('Android: $values');
+            progress?.call(values);
             return values['phase'] == phase;
           },
           seconds: phase == 'serving' ? 45 * 60 : 125,
@@ -436,7 +438,27 @@ void main() {
         debugPrint(
           'Both nodes restarted without peers. Waiting for Nostr delivery.',
         );
-        int? lastReport;
+        if (cellular != null) {
+          int? lastReport;
+          final route = resumed.service.nostrRouteFor!(phone)!;
+          progress = (state) {
+            if (state['phase'] != 'waiting_nostr' ||
+                state['seconds'] == lastReport) {
+              return;
+            }
+            lastReport = state['seconds'] as int;
+            debugPrint(
+              'Nostr at ${lastReport}s phone allowed=${state['permitted']} '
+              'checkpoint=${state['checkpoint']} response=${state['relayResponse']} '
+              'deposit=${state['acceptedDeposit']} failure=${state['writeFailure']} '
+              'polls=${state['polls']} verified=${state['verified']} '
+              'timeouts=${state['timeouts']} errors=${state['errors']} '
+              'receipt=${state['receipt']} reply=${state['reply']} '
+              'Mac response=${route.recentlyResponded} deposit=${route.hasAcceptedDeposit} '
+              'failure=${route.writeFailure?.name}',
+            );
+          };
+        }
         await until('queued message missing on Mac', () async {
           final data = await shell(
             'run-as $package cat files/result',
@@ -445,21 +467,12 @@ void main() {
           if (data.startsWith('{')) {
             final state = jsonDecode(data) as Map;
             if (state['phase'] == 'failed') fail(data);
-            if (cellular != null &&
-                state['phase'] == 'waiting_nostr' &&
-                state['seconds'] != lastReport) {
-              lastReport = state['seconds'] as int;
-              final route = resumed.service.nostrRouteFor!(phone)!;
-              debugPrint(
-                'Nostr at ${lastReport}s phone allowed=${state['permitted']} '
-                'checkpoint=${state['checkpoint']} response=${state['relayResponse']} '
-                'deposit=${state['acceptedDeposit']} failure=${state['writeFailure']} Mac response=${route.recentlyResponded}',
-              );
-            }
+            progress?.call(state);
           }
           return (await resumed.store.loadMessageById(phone.hex, id))?.body ==
               'Android offline';
         });
+        debugPrint('Mac received the queued message. Sending reply.');
         await resumed.service.sendText(phone, 'Mac reply');
         final reply = (await resumed.store.loadMessages(
           phone.hex,

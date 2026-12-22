@@ -336,6 +336,16 @@ Future<void> main() async {
         }
         final progress = Stopwatch()..start();
         var nextReport = 10;
+        var polls = 0, events = 0, timeouts = 0, errors = 0;
+        if (cellular) {
+          chat.nostrRouteFor!(peer)!.onPollForTest =
+              (verified, stalled, failed) {
+                polls++;
+                events += verified;
+                timeouts += stalled;
+                errors += failed;
+              };
+        }
         await waitFor('receipt or reply missing', () async {
           final rows = await store.loadMessages(peer.hex);
           if (cellular && progress.elapsed.inSeconds >= nextReport) {
@@ -344,6 +354,10 @@ Future<void> main() async {
             await report({
               'phase': 'waiting_nostr',
               'seconds': progress.elapsed.inSeconds,
+              'polls': polls,
+              'verified': events,
+              'timeouts': timeouts,
+              'errors': errors,
               'permitted': await route.allowed(),
               'checkpoint': routes!.hasCheckpoint(peer),
               'relayResponse': route.recentlyResponded,

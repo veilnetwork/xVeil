@@ -159,10 +159,22 @@ void main() {
       var outage = false;
       var refusedReads = 0;
       String? withheldLabel;
+      Map<String, dynamic>? stalledEvent;
+      var stallHead = true;
       server.listen((request) async {
         final ws = await WebSocketTransformer.upgrade(request);
         await for (final frame in ws) {
           final msg = jsonDecode(frame as String) as List;
+          final stalled = stalledEvent;
+          if (msg.first == 'REQ' &&
+              stalled != null &&
+              msg[2]['#d'][0] == stalled['tags'][0][1]) {
+            ws.add(jsonEncode(['EVENT', msg[1], stalled]));
+            // Replay on the next poll, this time including EOSE.
+            if (!stallHead) ws.add(jsonEncode(['EOSE', msg[1]]));
+            stallHead = false;
+            continue;
+          }
           if (outage && msg.first == 'REQ') {
             refusedReads++;
             ws.add(jsonEncode(['CLOSED', msg[1], 'error: offline']));
@@ -471,6 +483,22 @@ void main() {
         (msg) async => declined.add(WireEnvelope.decode(msg.payload).kind),
       );
       expect(declined, isEmpty);
+      final stalledWire = await writer.crypto.seal(
+        recipient: bob,
+        appId: chatAppIdFor(bob),
+        endpointId: veilChatEndpointId,
+        data: const WireEnvelope.message('partial', id: 'stalled').encode(),
+      );
+      stalledEvent = events.signSealed(stress.outgoing, stalledWire)!;
+      final partialInbox = <String>[];
+      Future<void> readStalled() => reader.drain((msg) async {
+        partialInbox.add(WireEnvelope.decode(msg.payload).id!);
+      });
+      await readStalled();
+      expect(partialInbox, ['stalled']);
+      await readStalled();
+      expect(partialInbox, ['stalled']);
+      stalledEvent = null;
       final ids = List.generate(44, (i) => 'backlog-$i');
       for (final id in ids) {
         final wire = WireEnvelope(WireKind.message, 'batch', id: id).encode();
