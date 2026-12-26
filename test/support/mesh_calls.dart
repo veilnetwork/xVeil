@@ -995,11 +995,37 @@ Future<void> exerciseMeshParticipant({
       await barrier('backlog-drained');
     }
     if (setRoomRelay != null) {
+      // B changes only its synthetic microphone. All three profiles
+      // must retain the muted roster across removal, before B resumes.
+      bool micMatches(bool enabled) {
+        final call = calls.current;
+        final tracks = call?.participants[ids[1].hex]?.media;
+        return call?.callId == roomId &&
+            call?.status == GroupCallStatus.active &&
+            call?.micOn == (index != 1 || enabled) &&
+            tracks?.audio == enabled &&
+            tracks?.video == true &&
+            media.debugMediaEpoch == epoch;
+      }
+
+      Future<void> changeMic(bool enabled) async {
+        final stage = enabled ? 'resumed-without-relay' : 'muted-with-relay';
+        if (index == 1) await calls.setMicEnabled(enabled);
+        await waitFor(stage, () async => micMatches(enabled));
+        await barrier(stage);
+        stdout.writeln('WebRTC microphone $index $stage');
+      }
+
       stdout.writeln('WebRTC phase relay');
       for (final online in [true, false]) {
         final stage = online ? 'with-relay' : 'relay-gone';
         await setRoomRelay(online);
-        if (!online) stdout.writeln('WebRTC phase relay-gone');
+        if (!online) {
+          stdout.writeln('WebRTC phase relay-gone');
+          expect(micMatches(false), isTrue);
+          await barrier('still-muted-without-relay');
+          await changeMic(true);
+        }
         await _roomPost(
           group,
           gid,
@@ -1016,6 +1042,7 @@ Future<void> exerciseMeshParticipant({
         );
         await check(stage, peers);
         await barrier(stage);
+        if (online) await changeMic(false);
       }
     }
     stdout.writeln('WebRTC phase leaving');

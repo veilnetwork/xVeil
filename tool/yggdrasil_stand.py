@@ -99,6 +99,7 @@ class QueueDiagnostics:
         self.direct_windows = Counter()
         self.credit_fallbacks = Counter()
         self.phase = "startup"
+        self.shared_room_receipts = Counter()
         self.phase_outcomes = {}
         self.phase_timeouts = {}
         self.late_admissions = 0
@@ -126,6 +127,10 @@ class QueueDiagnostics:
             if marker:
                 self.phase = marker[1]
                 return False
+        # _CallSignalDecision.roomReceiptShared, from the Dart event log.
+        if line.rstrip().endswith("xVeil[call-ack]: decision=18"):
+            self.shared_room_receipts[self.phase] += 1
+            return False
         if "veil::credit_fallback" in line:
             # One result per fallback. A resumed direct submission has
             # its own direct_admission row; never count it twice there.
@@ -234,6 +239,7 @@ class QueueDiagnostics:
             phase = self.attempt_phase[key]
             unmatched.setdefault(phase, Counter())["4/" + key[0]] += count
         result = dict(drops_at_least=self.drops_floor, records=self.records,
+                      shared_room_receipts=dict(self.shared_room_receipts),
                       attempts_by_phase=self.phase_attempts,
                       unmatched_by_phase=unmatched,
                       cumulative_drop_reports=self.drop_reports,

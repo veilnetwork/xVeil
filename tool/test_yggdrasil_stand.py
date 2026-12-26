@@ -91,6 +91,16 @@ class SustainedTest(unittest.TestCase):
 
 
 class QueueTest(unittest.TestCase):
+    def test_only_shared_room_receipts_count_under_the_local_phase(self):
+        stats = QueueDiagnostics(False)
+        stats.consume("Shell: Packet room phase leaving")
+        for code in (10, 14, 18, 180):
+            self.assertFalse(stats.consume(f"Shell: xVeil[call-ack]: decision={code}\n"))
+        stats.consume("Shell: WebRTC phase draining")
+        stats.consume("Shell: xVeil[call-ack]: decision=18")
+        stats.consume("Shell: xVeil[call-ack]: decision=18")
+        self.assertEqual(stats.summary()["shared_room_receipts"], {"leaving": 1, "draining": 2})
+
     def test_credit_fallback_reports_only_the_actual_route_transition(self):
         stats = QueueDiagnostics()
         prefix = "Shell: [INFO veil::credit_fallback] "

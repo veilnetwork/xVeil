@@ -1476,6 +1476,22 @@ AppSendSealed attempts rose from 125 to 149 and departure checks took
 longer. Single trials with different traffic volumes do not demonstrate
 a general latency or congestion improvement.
 
+Authenticated realtime copies of an accepted room frame up to 4,096 bytes
+share one round of receipts within 100 ms of the first copy. The key
+includes sender, device, provenance, frame ID and the fast-only hint.
+A duplicate cannot extend this interval. A consent change clears the
+peer's entries. At 128 entries new keys get normal replies. Anonymous
+and one-time replies, ordinary inbound delivery and later retries keep
+their existing paths. A failed reply can therefore need a later retry.
+
+With `XVEIL_LOG_STDOUT=1` and queue diagnostics, `shared_room_receipts`
+counts these duplicates per local phase (decision 18). It does not count
+packets saved. On 26 December 2026 with Veil 0.12.14 the embedded
+`--room-repair` trial shared two receipts, one each during drain and
+follow-up. The system WebRTC outage/backlog trial shared none. Both
+passed the departure and chat checks. Queue drop floors were 40 and 10
+respectively. This overlap accounts for few replies in these trials.
+
 Use `XV_YGG_QUEUE_DIAGNOSTICS=1 python3 -B tool/yggdrasil_stand.py --triangle-video --room-repair -r expanded`
 to compare local submissions during the one-way audio gap. The stand counts
 `attempts_by_phase` when a frame is submitted. It computes
@@ -1761,6 +1777,20 @@ a new group post, cuts all relay paths and repeats with another author.
 It checks both direct media peers in the same call and waits for pending
 group updates to drain in each phase. This tests explicit registration.
 It does not exercise discovery of a public relay.
+
+In both three-profile WebRTC runs with `--return-relay`, B mutes its
+synthetic microphone while the relay is active. Each profile checks B's
+audio-off/video-on roster state both before and after relay removal.
+Only then may B unmute. All three profiles must see the update and
+receive advancing audio samples and video frames from both peers in
+the original call and media epoch. This checks signaling and recovery.
+It does not measure microphone capture or silence during the mute.
+
+On 26 December 2026 both runs passed on one Mac with Veil 0.12.14.
+The final media checks after the second post took at most 1,833 ms
+(system) and 1,728 ms (embedded with QUIC). This excludes relay removal
+and roster convergence. The respective queue drop floors were 13 and 24.
+Neither run reported a shared realtime room receipt.
 
 A separate regression in `test/group_call_test.dart` holds a live presence
 send across exit and reentry into the same group or restricted voice room.
@@ -3940,6 +3970,26 @@ A и B пишет B, после восстановления пишет C. Ка�
 с разным объёмом трафика нельзя заключить, что задержка или нагрузка
 на очереди стабильно уменьшилась.
 
+Для проверенных копий одного принятого сигнала комнаты размером до
+4 096 байт, пришедших по быстрым путям в течение 100 мс, достаточно
+одного набора ответов. Учитываются отправитель, устройство, подтверждение
+источника, идентификатор кадра и признак быстрой квитанции. Дубли
+не продлевают интервал. При отзыве согласия записи собеседника удаляются.
+При заполнении 128 записей новые сигналы обрабатываются как обычно.
+Анонимные и одноразовые ответы, обычный входящий канал и более поздние
+повторы работают по прежним правилам. При потере ответа может
+потребоваться следующий повтор.
+
+При `XVEIL_LOG_STDOUT=1` и диагностике очередей `shared_room_receipts`
+считает такие дубли по локальным этапам (решение 18). По этому счётчику
+нельзя определить число сэкономленных пакетов. 26 декабря 2026 года на
+Veil 0.12.14 во встроенном режиме с `--room-repair` зафиксированы два
+совпадения, по одному на этапах опустошения очереди и проверки сообщения.
+В системном WebRTC с обрывом связи и накоплением сообщений совпадений
+не было. Оба прогона прошли проверки выхода и чата. Нижние границы
+сбросов составили 40 и 10 соответственно. Совпадениями объясняется
+лишь малая часть ответов в этих прогонах.
+
 Для сравнения отправок во время одностороннего обрыва звука запустите
 `XV_YGG_QUEUE_DIAGNOSTICS=1 python3 -B tool/yggdrasil_stand.py --triangle-video --room-repair -r expanded`.
 Стенд относит попытки в `attempts_by_phase` к этапу отправки по локальному
@@ -4238,6 +4288,22 @@ WebRTC не зарегистрировал прерываний звука. Ис
 и повторяет проверку с другим автором. На каждом этапе проверяются
 два прямых медиаканала в том же звонке и опустошение очереди обновлений
 группы. Обнаружение публичного реле здесь не проверяется.
+
+В обоих сценариях WebRTC с тремя профилями и `--return-relay` участник B
+отключает синтетический микрофон при работающем реле. До и после удаления
+реле каждый профиль должен видеть в списке участников выключенный звук
+и включённое видео B. Только после этого B включает микрофон. Все три
+профиля должны увидеть обновление и снова принимать звуковые отсчёты
+и видеокадры от обоих собеседников без смены звонка и медиасеанса.
+Проверяются сигнализация и восстановление. Захват реального микрофона
+и уровень звука при отключении здесь не измеряются.
+
+26 декабря 2026 года оба прогона на одном Mac с Veil 0.12.14 прошли.
+Заключительные проверки медиа после второй публикации при смене маршрута
+заняли до 1 833 мс в системном режиме и 1 728 мс во встроенном с QUIC.
+В это время не входят удаление реле и обновление списка участников.
+Нижние границы сбросов очередей составили 13 и 24 соответственно.
+В обоих прогонах счётчик объединённых быстрых ответов остался нулевым.
 
 Отдельный тест в `test/group_call_test.dart` задерживает отправку обновления
 присутствия до повторного входа в тот же звонок группы или закрытого

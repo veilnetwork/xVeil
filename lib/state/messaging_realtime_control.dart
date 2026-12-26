@@ -29,6 +29,7 @@ enum _CallSignalDecision {
   receiptRejectedConsent,
   receiptAccepted,
   receiptSendIneligible,
+  roomReceiptShared,
 }
 
 /// Outbox key prefix for a direct-endpoint share. One place, because the code
@@ -107,6 +108,29 @@ class _MessagingRealtimeControl {
   static const _roomReceiptLimit = BoundedReliableTransport.maxPayloadBytes;
   final _roomReceipts = <(NodeId, String), Completer<bool>>{};
 
+  // Two realtime paths can deliver the same accepted room frame together.
+  // Share one round of receipts only within that burst. Never extend the
+  // window on a duplicate, or let a marked copy suppress an ordinary retry.
+  final _roomReceiptBursts =
+      <(NodeId, NodeId?, SenderProvenance, String, bool), DateTime>{};
+
+  bool _sharesRoomReceipt(InboundMessage message, String id, bool fastOnly) {
+    if (!_racesCallPaths ||
+        message.replyId != 0 ||
+        message.payload.length > _roomReceiptLimit) {
+      return false;
+    }
+    final now = _owner._retryNow();
+    final key = (message.src, message.srcDevice, message.provenance, id, fastOnly);
+    final until = _roomReceiptBursts[key];
+    if (until != null && now.isBefore(until)) return true;
+    _roomReceiptBursts.removeWhere((_, expiry) => !now.isBefore(expiry));
+    if (_roomReceiptBursts.length < 128) {
+      _roomReceiptBursts[key] = now.add(const Duration(milliseconds: 100));
+    }
+    return false;
+  }
+
   // Veil 0.12.14 has four reliable credits per session. A sealed control
   // frame can use three. Space ordinary copies without blocking realtime
   // or waiting on network I/O. Under overload leave admission to Veil
@@ -164,6 +188,7 @@ class _MessagingRealtimeControl {
 
   void revoke(NodeId peer) {
     _acceptedPeers.remove(peer.hex);
+    _roomReceiptBursts.removeWhere((key, _) => key.$1 == peer);
     _consentEpochs[peer.hex] = Object();
     _owner._endpointReceipts.cancelPendingWhere(
       (key) => key is _EndpointReceiptKey && key.$1 == peer.hex,
@@ -479,6 +504,10 @@ class _MessagingRealtimeControl {
       );
     }
     if (id != null) {
+      if (_sharesRoomReceipt(message, id, envelope.realtimeRoomAckOnly)) {
+        _receiptDecision(_CallSignalDecision.roomReceiptShared, outgoing: true);
+        return;
+      }
       // Only a verified room event or its accepted duplicate may trigger
       // this receipt. Keep the ordinary fallback for older clients.
       unawaited(sendCallReceipt(message, id, group: true));

@@ -193,6 +193,64 @@ void main() {
   }
 
   test(
+    'simultaneous room copies share receipts until the next retry',
+    () async {
+      var verified = 0;
+      receiver.onGroupCallSignal = (_, _) async {
+        verified++;
+        return true;
+      };
+      final frame = ordinaryRoom('leave');
+      b.rt.add(frame);
+      b.rt.add(frame);
+      await pumpEventQueue();
+      expect(verified, 1);
+      // One direct and one relay ACK, plus one ordinary fallback.
+      expect(b.receipts, hasLength(2));
+      expect(b.ordinaryReceipts, ['gcall:leave']);
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      b.rt.add(frame);
+      await pumpEventQueue();
+      expect(verified, 1);
+      expect(b.receipts, hasLength(4));
+      expect(b.ordinaryReceipts, ['gcall:leave', 'gcall:leave']);
+    },
+  );
+
+  test(
+    'a fast room copy cannot suppress an unmarked retry or sibling ACK',
+    () async {
+      receiver.onGroupCallSignal = (_, _) async => true;
+      final frame = ordinaryRoom('leave');
+      final marked = WireEnvelope.groupCallSignal(
+        'leave',
+      ).withFrameId('gcall:leave', realtimeRoomAckOnly: true).encode();
+      void deliverMarked(NodeId? device) {
+        b.rt.add(
+          InboundMessage(
+            src: me,
+            srcDevice: device,
+            provenance: SenderProvenance.sessionPeer,
+            payload: marked,
+          ),
+        );
+      }
+
+      deliverMarked(null);
+      deliverMarked(null);
+      b.rt.add(frame);
+      await pumpEventQueue();
+      expect(b.receipts, hasLength(4));
+      expect(b.ordinaryReceipts, ['gcall:leave']);
+      deliverMarked(_id(7));
+      await pumpEventQueue();
+      expect(b.receiptDevice, _id(7));
+      expect(b.receipts, hasLength(6));
+      expect(b.ordinaryReceipts, ['gcall:leave', 'gcall:leave']);
+    },
+  );
+
+  test(
     'a parked ordinary room ACK leaves dispatch free and merges retries',
     () async {
       b.blockOrdinaryAck = true;
