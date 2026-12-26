@@ -107,6 +107,8 @@ def main(args):
                 ("--probe", "--repeat"): "repeat",
                 ("--probe", "--live"): "live",
                 ("--probe", "--reroute"): "reroute",
+                ("--probe", "--move"): "move",
+                ("--probe", "--move", "--late"): "late-move",
             }
             if not restart_listener:
                 modes.update({
@@ -253,7 +255,13 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
     """Restart one worker while preserving the other worker and its adapter."""
     live = probe_mode == "live"
     cold_map = probe_mode == "cold-map"
-    reroute = probe_mode == "reroute"
+    late = probe_mode == "late-move"
+    move = late or probe_mode == "move"
+    reroute = move or probe_mode == "reroute"
+
+    def expected_depth(index):
+        return 2 if not move and index == 1 else 1
+
     maximum = probe_mode in ("maximum", "live")
     with contextlib.ExitStack() as stack:
         server = stack.enter_context(socket.socket(socket.AF_INET6))
@@ -279,22 +287,28 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
             port, = receive(child, expected)
             return int(port)
 
-        def status():
+        def status(*, timed_out=False):
             if probe_mode is None:
                 return
             dialer, listener = (stable, child) if restart_listener else (child, stable)
             for role, worker in (("dial", dialer), ("listen", listener)):
                 worker.stdin.write(bytes(32) + bytes([5, 0, 0]))
                 path, age, tx, rx, sent, accepted, depth = receive(worker, b"STATUS")
-                if reroute and worker is stable and int(depth) != (2 if iteration == 1 else 1):
-                    raise RuntimeError("Surviving peer path does not match the selected tree")
                 print(f"{role} path={path.decode()} depth={int(depth)} session_s={age.decode()} "
                       f"tx={int(tx)} rx={int(rx)} submitted={int(sent)} accepted={int(accepted)}",
                       flush=True)
 
+                if timed_out:
+                    continue
+                if reroute and (worker is stable or move) and int(depth) != expected_depth(iteration):
+                    raise RuntimeError("Peer path does not match the selected tree")
+                if late and iteration and worker is stable and path != b"changed":
+                    raise RuntimeError("Surviving peer did not learn the new route")
+
         if reroute:
-            # Elect the pinned neighbour first, then a leaf with a smaller
-            # public key. Both endpoints retain their original identities.
+            # Keep the neighbour as root in move mode. The extra leaf
+            # takes the departed worker's slot without changing tree depth.
+            # In reroute mode the extra leaf becomes the new root.
             from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
             pin = bytes.fromhex(neighbour.split("#")[1])
 
@@ -307,7 +321,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                 raise RuntimeError("Could not provision isolated routing topology")
 
             seeds = [fresh_seed(False), fresh_seed(False)]
-            extra = fresh_seed(True)
+            extra = fresh_seed(not move)
         else:
             seeds = [secrets.token_bytes(32) for _ in range(2)]
         # Select the actual dial side, without changing production address ordering.
@@ -378,7 +392,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                 with socket.create_connection(("::1", port), timeout=10) as client:
                     client.sendall(token)
                     if not select.select([server], [], [], 10)[0]:
-                        status()
+                        status(timed_out=True)
                         if cold_map:
                             raise RuntimeError("Cold IPv6 mapping exceeded the first handshake window")
                         if reroute:
@@ -407,6 +421,8 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                             samples.append((elapsed, finished - launched))
                         status()
                         print(f"Dial {iteration + 1} round trip: {elapsed:.2f}s", flush=True)
+                        if reroute and elapsed > 10:
+                            raise RuntimeError("Rerouted round trip exceeded ten seconds")
                         if iteration == restarts:
                             if repeat:
                                 # Keep collecting evidence after a slow recovery,
@@ -437,12 +453,14 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                 else:
                     leaf.stdin.close()
                     leaf.wait(timeout=5)
-            time.sleep(1 if live else 7)
+            # Leave the peer down for at least 55 seconds in late mode.
+            # Do not wait for a route before the first connection attempt.
+            time.sleep(40 if late else (1 if live else 7))
             launched = time.monotonic()
             restored, child, _ = start(seed)
             if restored != addr or stable.poll() is not None:
                 raise RuntimeError("Worker identity or stable process changed")
-            if reroute:
+            if reroute and not late:
                 # The replacement has no TCP adapter yet. Require the
                 # surviving peer to learn the new tree depth before any dial.
                 began = time.monotonic()
@@ -456,7 +474,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                               f"at {time.monotonic() - began:.2f}s", flush=True)
                         previous = (path, depth)
                     changed |= path == b"changed"
-                    if changed and int(depth) == (2 if iteration == 0 else 1):
+                    if changed and int(depth) == expected_depth(iteration + 1):
                         print(f"Passive reroute in {time.monotonic() - began:.2f}s", flush=True)
                         break
                     time.sleep(.25)

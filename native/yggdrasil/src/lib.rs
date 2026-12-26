@@ -89,6 +89,16 @@ pub const MAX_PEERS: usize = 32;
 const IDLE_PATH_ATTEMPTS: u8 = 12;
 const IDLE_PATH_INTERVAL: Duration = Duration::from_secs(3);
 
+// A passive adapter cannot initiate a new TCP handshake. Keep its early
+// checks fast, then spread the remaining budget over a longer peer outage.
+fn passive_path_interval(remaining: u8) -> Duration {
+    if remaining <= IDLE_PATH_ATTEMPTS / 2 {
+        IDLE_PATH_INTERVAL * 2
+    } else {
+        IDLE_PATH_INTERVAL
+    }
+}
+
 // Veil 0.12.14 sends one framed hello before waiting for a response.
 // veil_proto::header::HEADER_SIZE + veil_session::handshake::MAX_HANDSHAKE_FRAME_BODY.
 const MAX_PREFACE: usize = 24 + 64 * 1024;
@@ -491,7 +501,7 @@ impl Peer {
         while *attempts > 0 {
             tokio::select! {
                 packet = self.packets.incoming.recv() => return packet,
-                _ = tokio::time::sleep(IDLE_PATH_INTERVAL) => {}
+                _ = tokio::time::sleep(passive_path_interval(*attempts)) => {}
             }
             *attempts -= 1;
             if self.path_ready_or_request().await {
@@ -913,6 +923,23 @@ mod tests {
         .unwrap();
         assert!(first.linked().await);
         tokio::try_join!(one.close(), two.close(), local.close()).unwrap();
+    }
+
+    #[test]
+    fn passive_recovery_spreads_twelve_checks_without_extending_dial_retries() {
+        let mut elapsed = Duration::ZERO;
+        let checks: Vec<_> = (1..=IDLE_PATH_ATTEMPTS)
+            .rev()
+            .map(|remaining| {
+                elapsed += passive_path_interval(remaining);
+                elapsed.as_secs()
+            })
+            .collect();
+        assert_eq!(checks, [3, 6, 9, 12, 15, 18, 24, 30, 36, 42, 48, 54]);
+        assert_eq!(
+            IDLE_PATH_INTERVAL * u32::from(IDLE_PATH_ATTEMPTS),
+            Duration::from_secs(36)
+        );
     }
 
     #[test]

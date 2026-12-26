@@ -855,6 +855,30 @@ On 2026-12-26 the listener observed the changes after 0.52 and 1.03 s.
 Each subsequent round trip took 2.16 s. This run does not explain the
 intermittent delay when a known route has no session.
 
+Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --move`
+and repeat with `--restart-listener` instead. Both endpoints stay one hop
+from the same tree root. An extra isolated leaf joins during the first
+outage and leaves during the second. The survivor must observe a different
+route at the same depth before each dial. Each request and reply must
+match the current attempt and complete within ten seconds. On 2026-12-26
+the passive changes took 0–1.03 s and the four round trips took 1.45–2.17 s.
+
+Append `--late` after `--move` to leave the worker down for at least 55 s
+instead of 22 s. Dial immediately after reattaching the returning worker.
+There is no separate wait for a path change. Check the survivor's new
+route after the round trip, with the same ten-second limit.
+
+On 2026-12-26 two late dialer runs with the original 36 s passive window
+took 9.75 and 9.62 s on the first restart. Both second attempts to restart
+exceeded ten seconds. Each dialer submitted ten packets without a session.
+The surviving listener reported a changed path in one case and no path
+in the other. With the 54 s passive schedule, three pairs completed all
+six restarts in 0.76–2.16 s. Another pair exchanged the right data but
+reported the same path, so the topology check failed and that run does
+not count. Four late listener restarts took 3.17–4.16 s before the change.
+These results cover the isolated topology only. The intermittent minute-long
+wait on a cached path has not been ruled out.
+
 After the repair all six default-worker restarts took 1.46–2.16 s.
 Seven of eight `--short` restarts took 1.45–2.19 s. One took 70.12 s.
 For six ten-second samples the dialer reported a path but no session,
@@ -912,8 +936,11 @@ each after listener restarts. The three-profile embedded WebRTC outage
 run without a Veil relay passed the media, mute, leave and chat checks.
 
 After an established routed connection ends, either side can check for
-a missing path to that authorized peer at most 12 times, three seconds
-apart. Recovery stops when the path is known or the peer is revoked.
+a missing path to that authorized peer at most 12 times. The dialer
+checks every three seconds. The listener checks every three seconds for
+the first six attempts and every six seconds for the last six. This extends
+the passive window from 36 to 54 seconds without additional requests.
+Recovery stops when the path is known or the peer is revoked.
 The next local client takes priority over the dialer's recovery loop.
 No additional service socket is opened. This does not resolve stalls
 when a route exists but the Yggdrasil session is unavailable.
@@ -3440,6 +3467,31 @@ Android проверяет, что непрочитанным осталось �
 Каждый последующий обмен занял 2,16 с. Редкую задержку при известном
 маршруте без сессии этот прогон не объясняет.
 
+Выполните `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --move`,
+затем повторите с `--restart-listener` вместо `--restart-dialer`.
+Оба узла остаются на расстоянии одного перехода от корня дерева. При
+первом отключении к сети присоединяется дополнительный узел, при втором
+он уходит. До каждого соединения работающая сторона должна увидеть смену
+маршрута при той же глубине. На запрос и ответ с метками текущей попытки
+отводится десять секунд. 26.12.2026 смена пути заняла от 0 до 1,03 с,
+четыре обмена заняли от 1,45 до 2,17 с.
+
+С параметром `--late` после `--move` простой длится не менее 55 с вместо
+22 с. Попытка соединения начинается сразу после подключения адаптера
+перезапущенного узла. Отдельного ожидания смены пути нет. Новый маршрут
+у работающей стороны проверяется после обмена с тем же лимитом в десять секунд.
+
+26.12.2026 в двух прогонах с длительным простоем и прежним периодом
+проверок 36 с первый перезапуск инициатора дал 9,75 и 9,62 с. Второй
+в обоих случаях превысил десять секунд. Инициаторы передали по десять
+пакетов без установления сессии. Один принимающий узел видел изменённый
+путь, второй не видел маршрута. При периоде проверок 54 с три пары прошли
+все шесть перезапусков за 0,76–2,16 с на обмен. Ещё одна пара доставила
+верные данные, но путь остался прежним. Этот прогон не прошёл проверку
+смены маршрута и в результат не включён. До изменения четыре перезапуска
+принимающей стороны после длительного простоя дали 3,17–4,16 с.
+На других маршрутах минутная задержка по-прежнему возможна.
+
 После исправления все шесть перезапусков штатной сборки заняли 1,46–2,16 с.
 С параметром `--short` семь из восьми перезапусков заняли 1,45–2,19 с.
 Один занял 70,12 с. На шести замерах с шагом в десять секунд инициатор
@@ -3501,8 +3553,11 @@ Android проверяет, что непрочитанным осталось �
 отключением микрофона, выходом из звонка и обменом сообщениями.
 
 После разрыва установленного соединения через соседа обе стороны могут
-проверять наличие пути к разрешённому собеседнику до 12 раз с интервалом
-в три секунды. Проверки прекращаются при появлении маршрута или отзыве
+проверять наличие пути к разрешённому собеседнику до 12 раз. Инициатор
+проверяет путь каждые три секунды. На принимающей стороне первые шесть
+проверок идут через три секунды, остальные шесть — через шесть секунд.
+Это увеличивает период ожидания с 36 до 54 секунд при том же числе запросов.
+Проверки прекращаются при появлении маршрута или отзыве
 доступа. На стороне инициатора новый локальный клиент имеет приоритет
 перед поиском пути. Дополнительное подключение к службе не открывается.
 При наличии маршрута сессия Yggdrasil всё ещё может задержаться.
