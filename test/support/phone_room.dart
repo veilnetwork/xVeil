@@ -18,10 +18,16 @@ import 'package:xveil/state/group_service.dart';
 
 import 'mesh_room_engine.dart';
 
-Future<void> roomWait(String stage, Future<bool> Function() ready) async {
+Future<void> roomWait(
+  String stage,
+  Future<bool> Function() ready, {
+  int seconds = 75,
+}) async {
   final watch = Stopwatch()..start();
   while (!await ready()) {
-    if (watch.elapsed.inSeconds >= 75) throw StateError('timeout at $stage');
+    if (watch.elapsed.inSeconds >= seconds) {
+      throw StateError('timeout at $stage');
+    }
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }
 }

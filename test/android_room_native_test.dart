@@ -88,7 +88,11 @@ void main() {
         if (index == 1) {
           final mobile = await phone(stage);
           final second = File('$dir/$stage-2');
-          await roomWait('second $stage', second.exists);
+          await roomWait(
+            'second $stage',
+            second.exists,
+            seconds: stage == 'invites' ? 125 : 75,
+          );
           final message = jsonEncode([
             mobile,
             value,

@@ -47,7 +47,9 @@ def publish(path, value):
 
 
 def wait_marker(path, child):
-    deadline = time.monotonic() + 75
+    # Only the first remote invitation includes cold Flutter compilation.
+    # Stay below the phone's 135 s startup barrier.
+    deadline = time.monotonic() + (120 if path.name == "invites-2" else 75)
     # On Windows the final name may be visible before the publishing
     # rename has released its handle. Retry opening the same marker.
     denied = 0
@@ -82,7 +84,10 @@ def coordinate(work, launcher, package, neighbour, *, diagnostics=None):
         reader.start()
         try:
             for stage in STAGES:
-                data = messages.get(timeout=90)
+                try:
+                    data = messages.get(timeout=125 if stage == "invites" else 90)
+                except queue.Empty as error:
+                    raise TimeoutError(f"Remote room peer timed out at {stage}") from error
                 if isinstance(data, Exception):
                     raise data
                 publish(work / f"{stage}-2", data)

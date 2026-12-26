@@ -473,7 +473,11 @@ For a native Veil change before release, append
 clean checkout at the exact 40-character revision. Both Flutter plugin
 trees must match the xVeil pin. Leave `XV_ANDROID_NATIVE_ROOT` unset.
 Each probe builds Veil in a fresh external Cargo target, removes it after
-staging the JNI library and verifies packaged library bytes. This flag only selects the
+staging the JNI library and verifies packaged library bytes. The messenger stand
+prints the SHA-256 of the arm64 Veil library in the signed APK. Set
+`XV_ANDROID_VEIL_SHA256` to the full lowercase digest from a verified
+build with the same build settings to reject a mismatch before install.
+This flag only selects the
 Android library. Verify the Mac `VEIL_FFI_DYLIB` against the same source
 and run the recovery ABI check before comparing both ends. Without this
 flag the Android stand still requires the xVeil dependency pins.
@@ -592,6 +596,15 @@ a 250 ms budget and five times with a two-second budget. These count
 attempts, not missing messages. Packet totals differ because the burst
 continues until all three histories and queues pass. These individual
 trials do not establish a latency improvement.
+
+Cold Flutter startup on Windows can exceed 75 s. The remote helper allows
+120 s for its first invitation. The coordinator waits up to 125 s for
+that invitation, within the phone's 135 s stage budget when started
+together. Later marker deadlines remain 75 s. These are harness timeouts,
+not call setup or media latency targets. On 26 December two APKs
+matched the verified 3ac07cf7 digest. The first run exceeded the previous
+invitation deadline. The SSH link closed before the first remote invitation
+on the second run, so the longer startup window remains unverified on Windows.
 
 For a third physical machine add `--room-peer /absolute/path/to/launcher`.
 The Mac remains the caller and runs ADB. The executable receives the
@@ -2106,6 +2119,15 @@ and a new chat post on both transitions. Add `--soak` for 30 one-minute
 windows with rotating writers before the outage. The final history check
 includes every author and rejects duplicates.
 
+On 26 December 2026 the short mixed run above with `--room-backlog`
+and `XV_YGG_QUEUE_DIAGNOSTICS=strict` passed on one Mac with local Veil
+3ac07cf7 and synthetic WebRTC media. All three profiles drained the
+isolated posts before Veil returned. Recovery took up to 16.371 s
+including isolation. B stayed muted when Veil disappeared and resumed
+afterwards. All histories passed the duplicate check including the
+post-call message. No TX drops were logged. C recorded two submissions
+accepted after more than one second. This is an unpublished dependency.
+
 On 22 December 2026 the full mixed run with Veil 0.12.14 passed on a
 single Mac with synthetic media. All 180 one-minute direction checks
 passed with zero reported audio interruptions and a maximum video gap
@@ -3314,7 +3336,11 @@ Android перезванивает голосом. На обоих устрой�
 Оба плагина Flutter должны совпадать с версиями, закреплёнными в xVeil.
 Оставьте `XV_ANDROID_NATIVE_ROOT` незаданным. Для каждого запуска стенд
 собирает Veil в новом внешнем каталоге Cargo, удаляет его после копирования
-библиотеки JNI и сверяет библиотеки в APK побайтно. Параметр выбирает только библиотеку Android. Перед
+библиотеки JNI и сверяет библиотеки в APK побайтно. Стенд мессенджера выводит SHA-256
+библиотеки Veil для arm64 из подписанного APK. Чтобы отклонить несовпадение
+до установки, задайте в `XV_ANDROID_VEIL_SHA256` полный хеш проверенной
+сборки с теми же параметрами в нижнем регистре.
+Параметр выбирает только библиотеку Android. Перед
 сравнением убедитесь, что `VEIL_FFI_DYLIB` для Mac собрана из того же
 коммита и проходит проверку ABI восстановления. Без этого параметра
 Android использует закреплённые зависимости xVeil.
@@ -3434,6 +3460,15 @@ Veil 0.12.14 и общим изолированным соседом без по
 в прогонах различается, поскольку передача продолжается до проверки
 истории и очередей на всех трёх устройствах. По одной серии на версию
 нельзя установить, насколько изменилась задержка.
+
+Первый запуск Flutter на Windows может занять больше 75 с. Удалённый
+скрипт ждёт первое приглашение до 120 с, координатор до 125 с. При
+одновременном запуске это укладывается в 135 с ожидания на телефоне.
+Для следующих меток лимит остаётся 75 с. Эти сроки относятся только
+к работе стенда и не задают допустимую задержку звонка. 26 декабря в обоих
+APK хеш библиотеки совпал с проверенной сборкой 3ac07cf7. В первом прогоне
+истёк прежний срок ожидания приглашения. Во втором SSH отключился до первого
+приглашения Windows. Увеличенный срок на Windows пока не подтверждён.
 
 Для третьего физического устройства добавьте `--room-peer /путь/к/скрипту`.
 Mac остаётся инициатором и работает с ADB. Скрипт получает имя временного
@@ -5024,6 +5059,16 @@ WebRTC не зарегистрировал прерываний звука. Ис
 звонка и новое сообщение. Ключ `--soak` добавляет до обрыва 30 минутных
 интервалов со сменой автора. Итоговая проверка истории сверяет авторов
 и исключает дубли.
+
+26.12.2026 короткий смешанный прогон с `--room-backlog` и
+`XV_YGG_QUEUE_DIAGNOSTICS=strict` прошёл на одном Mac с локальной Veil
+3ac07cf7 и синтетическими потоками WebRTC. Все три профиля получили
+сообщения периода изоляции и опустошили очереди до возврата Veil.
+Восстановление заняло до 16,371 с с учётом изоляции. После отключения
+Veil микрофон B остался выключенным, затем передачу аудио возобновили.
+Во всех историях проверено отсутствие дублей, включая сообщение после
+звонка. Сбросов в журналах нет. На C две отправки ждали принятия больше
+секунды. Эта версия зависимости пока не опубликована.
 
 22 декабря 2026 года полный смешанный прогон на одном Mac с Veil 0.12.14
 и синтетическими звуком и видео прошёл все 180 минутных проверок по

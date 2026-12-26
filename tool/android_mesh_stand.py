@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import contextlib
 import filecmp
+import hashlib
 from dataclasses import dataclass, field
 import ipaddress
 import json
@@ -124,6 +125,20 @@ def messenger_inputs(app, fixtures, probe=None):
     return inputs
 
 
+def verify_android_veil(bundle, expected):
+    name = f"lib/{ABI}/libveilclient_ffi.so"
+    if bundle.namelist().count(name) != 1:
+        raise RuntimeError("Expected one Android Veil library")
+    with bundle.open(name) as stream:
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    actual = digest.hexdigest()
+    print(f"Android Veil SHA256 {actual}", flush=True)
+    if expected is not None and actual != expected:
+        raise RuntimeError("Android Veil differs from the expected SHA256")
+
+
 def build(work, package, neighbour, host, wifi_target, *, discover=False, physical=False, room=False, stress=False, probe=None):
     app = work / "app"
     run("flutter", "create", "--no-pub", "--platforms", "android",
@@ -211,6 +226,9 @@ dependencies {
     run(tools / "apksigner", "verify", apk)
     mesh.verify(apk, module / "mesh", [ABI])
     with zipfile.ZipFile(apk) as bundle:
+        expected = os.environ.get("XV_ANDROID_VEIL_SHA256")
+        if host is None or expected is not None:
+            verify_android_veil(bundle, expected)
         for lib in inputs:
             name = f"lib/{ABI}/{lib.name}"
             if bundle.namelist().count(name) != 1 or bundle.read(name) != lib.read_bytes():

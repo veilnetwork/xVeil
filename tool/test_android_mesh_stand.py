@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -237,6 +238,20 @@ class WifiStandTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "checkout pin"):
                     stand.messenger_inputs(Path("app"), Path("fixtures"))
                 archive.assert_not_called()
+
+    def test_android_veil_digest_checks_packaged_library(self):
+        digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        with zipfile.ZipFile(io.BytesIO(), "w") as apk, contextlib.redirect_stdout(io.StringIO()) as log:
+            apk.writestr("lib/other/libveilclient_ffi.so", b"abc")
+            with self.assertRaisesRegex(RuntimeError, "Expected one"):
+                stand.verify_android_veil(apk, digest)
+            apk.writestr(f"lib/{stand.ABI}/libveilclient_ffi.so", b"abc")
+            stand.verify_android_veil(apk, None)
+            self.assertIn(digest, log.getvalue())
+            stand.verify_android_veil(apk, digest)
+            for wrong in ("", "f" * 64, digest[:8]):
+                with self.assertRaisesRegex(RuntimeError, "expected SHA256"):
+                    stand.verify_android_veil(apk, wrong)
 
     def test_probe_builds_in_fresh_targets_and_cleans_up_on_failure(self):
         revision = "a" * 40

@@ -46,6 +46,36 @@ class RoomPeerTest(unittest.TestCase):
             peer.wait_marker(path, child)
         self.assertEqual(sleep.call_count, 22)
 
+    def test_only_first_remote_invite_allows_cold_compilation(self):
+        for marker in ("invites-2", "invites-ready", "active-2", "verified-2"):
+            with self.subTest(marker=marker), patch.object(peer.time, "sleep"), \
+                    patch.object(peer.time, "monotonic", side_effect=[0, 80]):
+                path = Mock()
+                path.name = marker
+                path.read_text.side_effect = [FileNotFoundError(), "ready"]
+                child = Mock()
+                child.poll.return_value = None
+                if marker == "invites-2":
+                    self.assertEqual(peer.wait_marker(path, child), "ready")
+                else:
+                    with self.assertRaisesRegex(RuntimeError, marker):
+                        peer.wait_marker(path, child)
+
+    def test_remote_startup_budget_ends_after_invites(self):
+        with tempfile.TemporaryDirectory() as work, \
+                patch.dict(peer.os.environ, XV_ROOM_STRESS="true"), \
+                patch.object(peer.subprocess, "Popen") as launch, \
+                patch.object(peer.threading, "Thread"), \
+                patch.object(peer.queue, "Queue") as messages:
+            peer.publish(Path(work) / "invites-ready", '["a","b","c"]')
+            receive = messages.return_value.get
+            receive.side_effect = ["c", peer.queue.Empty()]
+            with self.assertRaisesRegex(TimeoutError, "configured"):
+                peer.coordinate(Path(work), "launcher", "package", "neighbour")
+            self.assertEqual([call.kwargs["timeout"] for call in receive.call_args_list],
+                             [125, 90])
+            launch.return_value.__enter__.return_value.stdin.close.assert_called_once()
+
     def test_no_partial_data_on_eof(self):
         with self.assertRaises(ValueError):
             peer.receive(io.BytesIO(b'["ring", ""]'), "ring", combined=False)
