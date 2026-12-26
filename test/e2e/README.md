@@ -300,6 +300,22 @@ Veil (проверен `124a1cb5`), собирает тестовую библи
 
 ### Direct IPv6 transport for Yggdrasil
 
+**P0.2 cross-transport checks, 2026-12-26.** Six separate runs on macOS
+used Veil 0.12.14, two system Yggdrasil interfaces and a disposable local
+Nostr relay. Run `bash tool/nostr_stand.sh FLAG -r expanded` once per row
+after the setup below. The times are observations from this series.
+Nostr supplied control messages and metadata. Media and attachment bytes
+used the permitted direct connection.
+
+| Flag | Verified outcome |
+| --- | --- |
+| `--cloud` | Only metadata was present before reconnection. The body then arrived, queues drained and the revoked device was excluded. |
+| `--room-request` | A room invitation rang in 3.365 s with an initially empty mailbox. Both authenticated audio and video resumed after the outage. |
+| `--call-handover` | Address subscriptions paused for a temporary Veil relay and resumed when it stopped. Both direct video and the return voice call completed. |
+| `--group-handover` | Replay after a lost direct receipt produced no duplicate. Both group and community removals persisted offline. |
+| `--file-resume` | After 4,194,304 bytes, the receiver read only the remaining 12,582,929 bytes without Nostr and confirmed the attachment. |
+| `--yggdrasil` | Both clients reconnected automatically 68 s after Veil paths opened. The queued ID settled, Nostr paused and each reopened history held seven unique IDs. |
+
 Set `VEIL_FFI_DYLIB` to an embedded Veil library matching the Dart bindings.
 Set `HIDDEN_VOLUME_FFI_DYLIB` and `XVEIL_HV_DYLIB` to the same storage
 library. On macOS use `TMPDIR=/private/tmp/`. The standalone Flutter test
@@ -3525,6 +3541,23 @@ It requires a non-anonymous profile with P2P listening allowed. A verified
 contact address is eligible for restore for seven days after local recording.
 
 ### Прямой транспорт IPv6 для Yggdrasil
+
+**Проверки P0.2 на разных маршрутах, 26.12.2026.** Шесть отдельных прогонов
+на macOS с Veil 0.12.14, двумя системными интерфейсами Yggdrasil и
+одноразовым локальным реле Nostr. После настройки окружения выполните
+`bash tool/nostr_stand.sh ФЛАГ -r expanded` для каждой строки. Время
+приведено для этой серии. Через Nostr согласовывались соединения и
+передавались метаданные. Звук, видео и содержимое вложений передавались
+по разрешённому прямому соединению.
+
+| Флаг | Что проверили |
+| --- | --- |
+| `--cloud` | До восстановления связи пришли только метаданные. Затем устройство получило содержимое, очереди опустели, отозванное устройство осталось исключённым. |
+| `--room-request` | При пустом почтовом ящике приглашение в комнату пришло за 3,365 с. После обрыва снова прошли проверку пакеты звука и видео. |
+| `--call-handover` | Подписки на адреса приостановились при появлении временного реле Veil и возобновились после его отключения. Прошли прямой видеозвонок и обратный голосовой вызов. |
+| `--group-handover` | После потери прямого подтверждения повторная доставка не создала дубля. Исключение из группы и сообщества сохранилось после перезапуска без сети. |
+| `--file-resume` | После первых 4 194 304 байт получатель без Nostr дочитал только оставшиеся 12 582 929 байт и подтвердил вложение. |
+| `--yggdrasil` | Оба клиента автоматически вернулись к Veil через 68 с после открытия маршрутов. Последнее сообщение подтверждено, Nostr приостановлен. В каждой истории после перезапуска семь уникальных ID. |
 
 Укажите в `VEIL_FFI_DYLIB` библиотеку встроенного узла Veil, соответствующую
 Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` задайте путь
