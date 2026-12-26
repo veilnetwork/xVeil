@@ -6035,7 +6035,7 @@ abstract class AppL10n {
   /// No description provided for @cloudSyncRouteHint.
   ///
   /// In en, this message translates to:
-  /// **'Files and notes need a direct connection or a Veil relay. Nostr only exchanges addresses between your devices. To check a connection, open the other device’s menu.'**
+  /// **'File and note contents need a direct connection or a Veil relay. Nostr can help linked devices find each other. To check a connection, open the other device’s menu.'**
   String get cloudSyncRouteHint;
 
   /// No description provided for @cloudSort.

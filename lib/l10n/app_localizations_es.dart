@@ -3532,7 +3532,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get cloudSyncRouteHint =>
-      'Los archivos y las notas necesitan una conexión directa o un relé de Veil. Tus dispositivos solo intercambian direcciones a través de Nostr. Para comprobar la conexión, abre el menú del otro dispositivo.';
+      'El contenido de los archivos y las notas requiere una conexión directa o un relé de Veil. Nostr ayuda a los dispositivos vinculados a encontrarse. Para comprobar la conexión, abre el menú del otro dispositivo.';
 
   @override
   String get cloudSort => 'Ordenar';
