@@ -4229,8 +4229,26 @@ abstract class AppL10n {
   /// No description provided for @groupRouteWaiting.
   ///
   /// In en, this message translates to:
-  /// **'Members without a recent Nostr response or with an unconfirmed publication — {count}.'**
+  /// **'Members without a recent Nostr relay response — {count}.'**
   String groupRouteWaiting(int count);
+
+  /// No description provided for @groupRouteRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Chats where all responding Nostr relays rejected the latest publication — {count}. Check the relays selected in those private chats.'**
+  String groupRouteRejected(int count);
+
+  /// No description provided for @groupRouteUnconfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Chats where no Nostr relay confirmed the latest publication — {count}.'**
+  String groupRouteUnconfirmed(int count);
+
+  /// No description provided for @groupRoutePreparationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Chats where xVeil could not prepare the latest Nostr publication — {count}.'**
+  String groupRoutePreparationFailed(int count);
 
   /// No description provided for @groupRoutePaused.
   ///
@@ -4247,7 +4265,7 @@ abstract class AppL10n {
   /// No description provided for @groupRouteLimit.
   ///
   /// In en, this message translates to:
-  /// **'Nostr can carry group and channel updates, attachment requests and availability notices. Calls and file transfers need a separate connection. Queued messages retry automatically.'**
+  /// **'Nostr can carry group and channel updates, attachment requests and availability notices. Calls and file transfers need a separate connection. To find a direct route through Nostr, both contacts must allow P2P and address sharing. A reachable address is still required. Queued messages retry automatically.'**
   String get groupRouteLimit;
 
   /// No description provided for @groupSyncNeighborsHint.
@@ -7621,6 +7639,12 @@ abstract class AppL10n {
   /// In en, this message translates to:
   /// **'All selected Nostr relays rejected the last publication. Check the relay settings in this chat.'**
   String get chatRouteNostrRejected;
+
+  /// No description provided for @chatRouteNostrPreparationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'xVeil could not prepare the latest publication for Nostr. It did not reach the relays.'**
+  String get chatRouteNostrPreparationFailed;
 
   /// No description provided for @chatRouteNostrUnconfirmed.
   ///

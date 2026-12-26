@@ -846,6 +846,13 @@ void main() {
         'relay did not reject initial deposit',
         () async => rejected > 0,
       );
+      await until(
+        'contact route did not report the rejected publication',
+        () async =>
+            first.volunteerRoute(bob)?.writeFailure ==
+            NostrWriteFailure.rejected,
+      );
+      expect(first.groupFallbackPolicy, isEmpty);
       first.close();
       other.close();
       final queued = (await left.store.loadMessages(bob.hex)).single;
@@ -895,6 +902,7 @@ void main() {
         'successful deposit not observed',
         () async => outbound.recentlyResponded,
       );
+      expect(outbound.writeFailure, isNull);
       expect(sender.groupFallbackPolicy, {bob.hex: true});
       // Keep Bob stopped after the relay accepts the first event. Only
       // the normal sender timer can create a fresh copy in a later second.

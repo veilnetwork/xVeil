@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/ids.dart';
 import '../../data/node/yggdrasil.dart';
+import '../../data/transport/nostr_mail.dart' show NostrWriteFailure;
 import '../../data/transport/veil_flutter_transport.dart';
 import '../../data/transport/veil_transport.dart';
 import '../../l10n/app_localizations.dart';
@@ -24,11 +25,17 @@ class GroupRoutes {
     this.disabled = 0,
     this.refreshNeeded = 0,
     this.waiting = 0,
+    this.rejected = 0,
+    this.unconfirmed = 0,
+    this.preparationFailed = 0,
   });
 
   final int disabled;
   final int refreshNeeded;
   final int waiting;
+  final int rejected;
+  final int unconfirmed;
+  final int preparationFailed;
   final int paused;
   final int withoutDirect;
   final int direct;
@@ -66,6 +73,7 @@ class GroupRoutes {
         return (
           alongside: settings.alongsideRelays,
           cached: chats!.hasCheckpoint(member),
+          failure: chats.volunteerRoute(member)?.writeFailure,
         );
       },
       fallback: ready && chats?.me == service.selfId
@@ -80,7 +88,9 @@ class GroupRoutes {
     required List<PeerInfo> peers,
     required NodeId? Function(NodeId) verifiedIdentity,
     required Map<String, bool>? fallback,
-    required ({bool alongside, bool cached})? Function(NodeId) configuration,
+    required ({bool alongside, bool cached, NostrWriteFailure? failure})?
+    Function(NodeId)
+    configuration,
   }) {
     final roster = members.toSet();
     if (!roster.remove(self)) return null;
@@ -96,6 +106,7 @@ class GroupRoutes {
     final snapshot = GroupPeerSnapshot.fromPeers(active);
     final remaining = roster.difference(live);
     var count = 0, disabled = 0, refreshNeeded = 0, paused = 0, waiting = 0;
+    var rejected = 0, unconfirmed = 0, preparationFailed = 0;
     if (fallback != null) {
       for (final member in remaining) {
         final config = configuration(member);
@@ -105,6 +116,18 @@ class GroupRoutes {
           refreshNeeded++;
         } else if (!snapshot.allowsFallback(config.alongside)) {
           paused++;
+        } else if (config.failure case final failure?) {
+          // A recent read alone cannot establish publication readiness.
+          switch (failure) {
+            case NostrWriteFailure.rejected:
+              rejected++;
+            case NostrWriteFailure.preparation:
+              preparationFailed++;
+            case NostrWriteFailure.transport ||
+                NostrWriteFailure.timeout ||
+                NostrWriteFailure.unconfirmed:
+              unconfirmed++;
+          }
         } else if (snapshot.allowsFallback(fallback[member.hex])) {
           count++;
         } else {
@@ -122,6 +145,9 @@ class GroupRoutes {
       disabled: disabled,
       refreshNeeded: refreshNeeded,
       waiting: waiting,
+      rejected: rejected,
+      unconfirmed: unconfirmed,
+      preparationFailed: preparationFailed,
     );
   }
 
@@ -137,6 +163,9 @@ class GroupRoutes {
     else if (mailboxes! > 0)
       l.groupRouteNostr(mailboxes!),
     if (waiting > 0) l.groupRouteWaiting(waiting),
+    if (rejected > 0) l.groupRouteRejected(rejected),
+    if (unconfirmed > 0) l.groupRouteUnconfirmed(unconfirmed),
+    if (preparationFailed > 0) l.groupRoutePreparationFailed(preparationFailed),
     if (refreshNeeded > 0) l.groupRouteRefreshNeeded(refreshNeeded),
     if (disabled > 0) l.groupRouteDisabled(disabled),
     if (paused > 0) l.groupRoutePaused(paused),

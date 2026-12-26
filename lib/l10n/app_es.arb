@@ -1007,8 +1007,32 @@
       }
     }
   },
-  "groupRouteWaiting": "Miembros sin respuesta reciente de Nostr o con una publicación sin confirmar — {count}.",
+  "groupRouteWaiting": "Miembros sin respuesta reciente de los relés de Nostr — {count}.",
   "@groupRouteWaiting": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteRejected": "Chats en los que todos los relés de Nostr que respondieron rechazaron la última publicación — {count}. Revisa los relés elegidos en esos chats privados.",
+  "@groupRouteRejected": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteUnconfirmed": "Chats en los que ningún relé de Nostr confirmó la última publicación — {count}.",
+  "@groupRouteUnconfirmed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRoutePreparationFailed": "Chats en los que xVeil no pudo preparar la última publicación para Nostr — {count}.",
+  "@groupRoutePreparationFailed": {
     "placeholders": {
       "count": {
         "type": "int"
@@ -1031,7 +1055,7 @@
       }
     }
   },
-  "groupRouteLimit": "Nostr permite enviar mensajes de grupos y canales, solicitudes de adjuntos y avisos de disponibilidad. Las llamadas y los archivos requieren otra conexión. Los mensajes en cola se reintentan automáticamente.",
+  "groupRouteLimit": "Nostr permite enviar mensajes de grupos y canales, solicitudes de adjuntos y avisos de disponibilidad. Las llamadas y los archivos requieren otra conexión. Para encontrar una ruta directa mediante Nostr, ambos contactos deben permitir P2P y el intercambio de direcciones. También hace falta una dirección accesible. Los mensajes en cola se reintentan automáticamente.",
   "groupSyncNeighborsHint": "Con cuántos miembros intercambia este dispositivo el historial del chat. Más vecinos mejoran la redundancia, pero gastan más tráfico. Este ajuste es local de este dispositivo.",
   "groupRenameTitle": "Cambiar el nombre del grupo",
   "groupRenameAction": "Cambiar el nombre",
@@ -1769,6 +1793,7 @@
   "chatRouteEndpointsOff": "El intercambio de direcciones por Nostr está desactivado. Para una conexión directa se necesita otra forma de encontrar la dirección del contacto.",
   "chatRouteNostrWaiting": "Nostr configurado. No hubo respuesta satisfactoria en el último minuto.",
   "chatRouteNostrRejected": "Todos los relés de Nostr seleccionados rechazaron la última publicación. Revisa los ajustes de los relés en este chat.",
+  "chatRouteNostrPreparationFailed": "xVeil no pudo preparar la última publicación para Nostr. No se envió a los relés.",
   "chatRouteNostrUnconfirmed": "Ningún relé de Nostr confirmó la última publicación. Los mensajes en cola se volverán a enviar automáticamente.",
   "chatRouteNostrReply": "Un relé Nostr respondió correctamente en el último minuto.",
   "chatRouteNostrPausedDirect": "Nostr está en pausa mientras haya una conexión directa con este contacto.",

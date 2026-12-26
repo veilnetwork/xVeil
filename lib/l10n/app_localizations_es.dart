@@ -2475,7 +2475,22 @@ class AppL10nEs extends AppL10n {
 
   @override
   String groupRouteWaiting(int count) {
-    return 'Miembros sin respuesta reciente de Nostr o con una publicación sin confirmar — $count.';
+    return 'Miembros sin respuesta reciente de los relés de Nostr — $count.';
+  }
+
+  @override
+  String groupRouteRejected(int count) {
+    return 'Chats en los que todos los relés de Nostr que respondieron rechazaron la última publicación — $count. Revisa los relés elegidos en esos chats privados.';
+  }
+
+  @override
+  String groupRouteUnconfirmed(int count) {
+    return 'Chats en los que ningún relé de Nostr confirmó la última publicación — $count.';
+  }
+
+  @override
+  String groupRoutePreparationFailed(int count) {
+    return 'Chats en los que xVeil no pudo preparar la última publicación para Nostr — $count.';
   }
 
   @override
@@ -2490,7 +2505,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get groupRouteLimit =>
-      'Nostr permite enviar mensajes de grupos y canales, solicitudes de adjuntos y avisos de disponibilidad. Las llamadas y los archivos requieren otra conexión. Los mensajes en cola se reintentan automáticamente.';
+      'Nostr permite enviar mensajes de grupos y canales, solicitudes de adjuntos y avisos de disponibilidad. Las llamadas y los archivos requieren otra conexión. Para encontrar una ruta directa mediante Nostr, ambos contactos deben permitir P2P y el intercambio de direcciones. También hace falta una dirección accesible. Los mensajes en cola se reintentan automáticamente.';
 
   @override
   String get groupSyncNeighborsHint =>
@@ -4426,6 +4441,10 @@ class AppL10nEs extends AppL10n {
   @override
   String get chatRouteNostrRejected =>
       'Todos los relés de Nostr seleccionados rechazaron la última publicación. Revisa los ajustes de los relés en este chat.';
+
+  @override
+  String get chatRouteNostrPreparationFailed =>
+      'xVeil no pudo preparar la última publicación para Nostr. No se envió a los relés.';
 
   @override
   String get chatRouteNostrUnconfirmed =>

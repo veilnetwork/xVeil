@@ -1045,8 +1045,32 @@
       }
     }
   },
-  "groupRouteWaiting": "Members without a recent Nostr response or with an unconfirmed publication — {count}.",
+  "groupRouteWaiting": "Members without a recent Nostr relay response — {count}.",
   "@groupRouteWaiting": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteRejected": "Chats where all responding Nostr relays rejected the latest publication — {count}. Check the relays selected in those private chats.",
+  "@groupRouteRejected": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteUnconfirmed": "Chats where no Nostr relay confirmed the latest publication — {count}.",
+  "@groupRouteUnconfirmed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRoutePreparationFailed": "Chats where xVeil could not prepare the latest Nostr publication — {count}.",
+  "@groupRoutePreparationFailed": {
     "placeholders": {
       "count": {
         "type": "int"
@@ -1069,7 +1093,7 @@
       }
     }
   },
-  "groupRouteLimit": "Nostr can carry group and channel updates, attachment requests and availability notices. Calls and file transfers need a separate connection. Queued messages retry automatically.",
+  "groupRouteLimit": "Nostr can carry group and channel updates, attachment requests and availability notices. Calls and file transfers need a separate connection. To find a direct route through Nostr, both contacts must allow P2P and address sharing. A reachable address is still required. Queued messages retry automatically.",
   "groupSyncNeighborsHint": "How many members this device exchanges chat history with. More neighbours improve redundancy but use more traffic. This setting is local to this device.",
   "groupRenameTitle": "Rename group",
   "groupRenameAction": "Rename",
@@ -1873,6 +1897,7 @@
   "chatRouteEndpointsOff": "Address exchange over Nostr is off. A direct connection needs another way to find the contact’s address.",
   "chatRouteNostrWaiting": "Nostr configured. No successful response in the last minute.",
   "chatRouteNostrRejected": "All selected Nostr relays rejected the last publication. Check the relay settings in this chat.",
+  "chatRouteNostrPreparationFailed": "xVeil could not prepare the latest publication for Nostr. It did not reach the relays.",
   "chatRouteNostrUnconfirmed": "No Nostr relay confirmed the last publication. Queued messages will retry automatically.",
   "chatRouteNostrReply": "A Nostr relay responded successfully in the last minute.",
   "chatRouteNostrPausedDirect": "Nostr is paused while this contact is connected directly.",

@@ -2477,7 +2477,22 @@ class AppL10nRu extends AppL10n {
 
   @override
   String groupRouteWaiting(int count) {
-    return 'Участников без недавнего ответа Nostr или без подтверждения публикации — $count.';
+    return 'Участников без недавнего ответа реле Nostr — $count.';
+  }
+
+  @override
+  String groupRouteRejected(int count) {
+    return 'Чатов, где все ответившие реле Nostr отклонили последнюю публикацию, — $count. Проверьте выбор реле в этих личных чатах.';
+  }
+
+  @override
+  String groupRouteUnconfirmed(int count) {
+    return 'Чатов, где ни одно реле Nostr не подтвердило последнюю публикацию, — $count.';
+  }
+
+  @override
+  String groupRoutePreparationFailed(int count) {
+    return 'Чатов, где xVeil не удалось подготовить последнюю публикацию для Nostr, — $count.';
   }
 
   @override
@@ -2492,7 +2507,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get groupRouteLimit =>
-      'Через Nostr можно передавать сообщения групп и каналов, запросы вложений и сведения об их доступности. Для звонков и передачи файлов нужно отдельное соединение. xVeil повторит отправку сообщений из очереди автоматически.';
+      'Через Nostr можно передавать сообщения групп и каналов, запросы вложений и сведения об их доступности. Для звонков и передачи файлов нужно отдельное соединение. Чтобы найти прямой путь через Nostr, оба контакта должны разрешить P2P и обмен адресами. Нужен также доступный адрес. xVeil автоматически повторит отправку сообщений из очереди.';
 
   @override
   String get groupSyncNeighborsHint =>
@@ -4425,6 +4440,10 @@ class AppL10nRu extends AppL10n {
   @override
   String get chatRouteNostrRejected =>
       'Все выбранные реле Nostr отклонили последнюю публикацию. Проверьте настройки реле в этом чате.';
+
+  @override
+  String get chatRouteNostrPreparationFailed =>
+      'xVeil не удалось подготовить последнюю публикацию для Nostr. Она не отправлена на реле.';
 
   @override
   String get chatRouteNostrUnconfirmed =>

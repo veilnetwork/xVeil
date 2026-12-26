@@ -65,11 +65,15 @@ class _Route extends Fake implements NostrChatRoute {
   @override
   bool get recentlyResponded => true;
   @override
-  NostrWriteFailure? get writeFailure => null;
+  NostrWriteFailure? writeFailure;
 }
 
 class _Routes extends Fake implements NostrChats {
   _Route route = _Route();
+  @override
+  late NodeId me;
+  @override
+  Map<String, bool> groupFallbackPolicy = {};
   @override
   Future<bool> get ready async => true;
   @override
@@ -148,13 +152,15 @@ void main() {
           final l = await AppL10n.delegate.load(Locale(language));
           final lines = result.describe(l);
           expect(lines, isNot(contains(l.chatRouteNostrReply)));
+          expect(lines, contains(l.chatRouteNostrScope));
           expect(
             lines,
-            contains(
-              failure == NostrWriteFailure.rejected
-                  ? l.chatRouteNostrRejected
-                  : l.chatRouteNostrUnconfirmed,
-            ),
+            contains(switch (failure) {
+              NostrWriteFailure.rejected => l.chatRouteNostrRejected,
+              NostrWriteFailure.preparation =>
+                l.chatRouteNostrPreparationFailed,
+              _ => l.chatRouteNostrUnconfirmed,
+            }),
           );
         }
       }
@@ -390,7 +396,8 @@ void main() {
           peer(outside, relay: relay),
         ],
         verifiedIdentity: (id) => id == device ? contact : null,
-        configuration: (_) => (alongside: parallel, cached: true),
+        configuration: (_) =>
+            (alongside: parallel, cached: true, failure: null),
         fallback: {
           for (final id in [contact, other, outside, self]) id.hex: parallel,
         },
@@ -442,6 +449,57 @@ void main() {
     },
   );
 
+  test(
+    'channel snapshots distinguish recent Nostr write failures locally',
+    () async {
+      final client = _Local();
+      final chats = _Routes()..me = self;
+      final service = _Groups(self, [self, contact, contact]);
+      Future<GroupRoutes> read() async => (await GroupRoutes.read(
+        service: service,
+        group: outside,
+        channel: other,
+        client: client,
+        messaging: _Messaging(),
+        chats: chats,
+      ))!;
+      for (final language in ['en', 'ru', 'es']) {
+        final l = await AppL10n.delegate.load(Locale(language));
+        chats.groupFallbackPolicy.clear();
+        for (final failure in NostrWriteFailure.values) {
+          chats.route.writeFailure = failure;
+          final expected = switch (failure) {
+            NostrWriteFailure.rejected => l.groupRouteRejected(1),
+            NostrWriteFailure.preparation => l.groupRoutePreparationFailed(1),
+            _ => l.groupRouteUnconfirmed(1),
+          };
+          expect((await read()).describe(l), [
+            l.groupRouteDirect(0, 0),
+            l.chatRouteNoRelay,
+            expected,
+            l.groupRouteLimit,
+          ]);
+        }
+        client.active = [peer(other, relay: true)];
+        expect((await read()).describe(l), [
+          l.groupRouteDirect(0, 0),
+          l.chatRouteRelay,
+          l.groupRoutePaused(1),
+        ]);
+        client.active = [peer(contact)];
+        expect((await read()).describe(l), [
+          l.groupRouteDirect(1, 1),
+          l.chatRouteNoRelay,
+        ]);
+        client.active = [];
+        chats.route.writeFailure = null;
+        expect((await read()).describe(l), contains(l.groupRouteWaiting(1)));
+        chats.groupFallbackPolicy[contact.hex] = false;
+        expect((await read()).describe(l), contains(l.groupRouteNostr(1)));
+      }
+    },
+  );
+
   test('mixed group reports one reason per indirect identity', () async {
     final expired = NodeId.fromHex('ab' * 32);
     final waiting = NodeId.fromHex('bc' * 32);
@@ -468,6 +526,9 @@ void main() {
         return (
           alongside: id != paused && id != expired,
           cached: id != expired,
+          failure: id == expired || id == paused
+              ? NostrWriteFailure.rejected
+              : null,
         );
       },
     )!;

@@ -90,6 +90,7 @@ no other connection, exchange fresh invitations over a trusted channel.
 
 A relay may answer reads while refusing new events. The chat distinguishes
 an explicit rejection by all selected relays from a missing confirmation.
+If preparation failed, xVeil did not send that publication to any relay.
 For one minute after a failed publication, read responses alone do not
 give this route priority for group delivery. A newer successful publication
 clears the warning immediately. Only the recipient can confirm delivery.
@@ -101,6 +102,12 @@ for other members. A relay response does not confirm delivery.
 For members without a direct connection, the panel counts chats with group
 updates disabled locally, contacts whose certificates need refreshing,
 routes paused by relay settings and routes without recent replies separately.
+For eligible chats, the panel also distinguishes a failure to prepare a
+publication, rejection by all selected relays and missing confirmation.
+These counts concern the latest publication to each contact in the past
+minute. It may have been a private message. Check the relay settings in
+the private chat after a rejection. A missing confirmation alone cannot
+tell you whether a relay stored the message.
 To refresh certificates, connect directly in Veil. If xVeil cannot read
 the Nostr settings, it reports an unknown status.
 

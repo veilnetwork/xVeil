@@ -2454,7 +2454,22 @@ class AppL10nEn extends AppL10n {
 
   @override
   String groupRouteWaiting(int count) {
-    return 'Members without a recent Nostr response or with an unconfirmed publication — $count.';
+    return 'Members without a recent Nostr relay response — $count.';
+  }
+
+  @override
+  String groupRouteRejected(int count) {
+    return 'Chats where all responding Nostr relays rejected the latest publication — $count. Check the relays selected in those private chats.';
+  }
+
+  @override
+  String groupRouteUnconfirmed(int count) {
+    return 'Chats where no Nostr relay confirmed the latest publication — $count.';
+  }
+
+  @override
+  String groupRoutePreparationFailed(int count) {
+    return 'Chats where xVeil could not prepare the latest Nostr publication — $count.';
   }
 
   @override
@@ -2469,7 +2484,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get groupRouteLimit =>
-      'Nostr can carry group and channel updates, attachment requests and availability notices. Calls and file transfers need a separate connection. Queued messages retry automatically.';
+      'Nostr can carry group and channel updates, attachment requests and availability notices. Calls and file transfers need a separate connection. To find a direct route through Nostr, both contacts must allow P2P and address sharing. A reachable address is still required. Queued messages retry automatically.';
 
   @override
   String get groupSyncNeighborsHint =>
@@ -4387,6 +4402,10 @@ class AppL10nEn extends AppL10n {
   @override
   String get chatRouteNostrRejected =>
       'All selected Nostr relays rejected the last publication. Check the relay settings in this chat.';
+
+  @override
+  String get chatRouteNostrPreparationFailed =>
+      'xVeil could not prepare the latest publication for Nostr. It did not reach the relays.';
 
   @override
   String get chatRouteNostrUnconfirmed =>

@@ -4659,6 +4659,11 @@ current roster. For partial connectivity without a confirmed Veil relay, check t
 number lacking a direct path and the call and file limitations. A chat that
 allows Nostr only without Veil relays is shown as paused when a relay is
 connected or its capability is unknown. The panel does not probe the network.
+Check the latest contact publication separately for preparation errors,
+explicit rejection and missing confirmation. A timeout or transport error
+must never count as a rejection. Run `bash tool/nostr_stand.sh` to check
+that a local WSS rejection removes group route preference and that a
+successful deposit after restart restores it.
 The selector caches physical sessions for three seconds and rechecks device
 proofs and settings on each selection. Sending still requires a separate
 transport permission check. The tests simulate route changes. Use the native
@@ -4734,7 +4739,12 @@ These timings cover a single local run and include connection setup work.
 участников, проверьте число остальных и пояснение об ограничениях звонков и файлов. Если в чате
 Nostr разрешён только при отсутствии реле Veil, при подключённом реле или
 неизвестных возможностях узла отображается пауза. Проверка не создаёт
-сетевых запросов. При выборе получателей таблица соединений хранится три
+сетевых запросов. Для последней публикации контакту отдельно проверьте
+ошибку подготовки, явный отказ и отсутствие подтверждения. Тайм-аут и
+ошибка транспорта не должны учитываться как отказ. Команда
+`bash tool/nostr_stand.sh` проверяет потерю приоритета после отказа
+локального реле WSS и его возврат после перезапуска и успешной публикации.
+При выборе получателей таблица соединений хранится три
 секунды. Подтверждения устройств и настройки проверяются при каждом выборе.
 Перед отправкой транспорт отдельно проверяет разрешение. В этих тестах
 смена маршрутов имитируется. Доставку через реле проверяет нативный стенд

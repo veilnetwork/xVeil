@@ -25,6 +25,7 @@ enum NostrLink {
   configured,
   responded,
   rejected,
+  preparationFailed,
   unconfirmed,
   unknown,
 }
@@ -165,6 +166,8 @@ class ChatRoutes {
           ? NostrLink.suspended
           : writeFailure == NostrWriteFailure.rejected
           ? NostrLink.rejected
+          : writeFailure == NostrWriteFailure.preparation
+          ? NostrLink.preparationFailed
           : writeFailure != null
           ? NostrLink.unconfirmed
           : responded
@@ -202,6 +205,7 @@ class ChatRoutes {
       NostrLink.configured => l.chatRouteNostrWaiting,
       NostrLink.responded => l.chatRouteNostrReply,
       NostrLink.rejected => l.chatRouteNostrRejected,
+      NostrLink.preparationFailed => l.chatRouteNostrPreparationFailed,
       NostrLink.unconfirmed => l.chatRouteNostrUnconfirmed,
       NostrLink.suspended => switch ((direct, relay)) {
         (DirectLink.direct || DirectLink.yggdrasil, _) =>
@@ -214,6 +218,7 @@ class ChatRoutes {
     if (nostr == NostrLink.configured ||
         nostr == NostrLink.responded ||
         nostr == NostrLink.rejected ||
+        nostr == NostrLink.preparationFailed ||
         nostr == NostrLink.unconfirmed) ...[
       l.chatRouteNostrScope,
       groups ? l.chatRouteGroupsOn : l.chatRouteGroupsOff,
