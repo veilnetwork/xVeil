@@ -3281,7 +3281,10 @@ The receiver checks every byte, a single group entry and the receipt.
 On 2026-12-26 with Veil 0.12.14 the route opened in 5.32 s on system
 Yggdrasil and 5.06 s on embedded nodes. In both tests the source resumed
 at byte 4,194,304 and read the remaining 12,582,929 bytes exactly once.
-This measures source reads within a running process, not wire traffic.
+The local Veil 0.12.15 candidate `d95a37e5` opened the routes in 5.31 s
+and 5.06 s respectively. Both runs matched the same offset, byte count,
+file contents and receipt. These counts measure source reads within a
+running process and exclude packet retransmissions.
 
 Run `bash tool/nostr_stand.sh --room -r expanded` for two group members.
 Deliver membership through Nostr while the caller still denies endpoint
@@ -6417,6 +6420,9 @@ Veil, но закрывается при прямом соединении с э
 26.12.2026 с Veil 0.12.14 маршрут установился за 5,32 с на системном
 Yggdrasil и за 5,06 с на встроенном. В обоих случаях источник продолжил
 со смещения 4 194 304 и однократно прочитал оставшиеся 12 582 929 байт.
+С локальным кандидатом Veil 0.12.15 `d95a37e5` маршрут установился
+за 5,31 с и 5,06 с соответственно. В обоих случаях совпали смещение,
+число прочитанных байтов, содержимое файла и квитанция.
 Измеряли чтение файла без перезапуска процесса. Повторные отправки
 сетевых пакетов в этот счётчик не входят.
 
