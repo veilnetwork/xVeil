@@ -1403,6 +1403,30 @@ and chat assertions. `drops_at_least` is the highest cumulative
 debug records and sparse warnings share a counter. The stand takes the
 maximum and rejects malformed records. It cannot identify the dropped frame.
 
+Use `XV_YGG_QUEUE_DIAGNOSTICS=1 python3 -B tool/yggdrasil_stand.py --triangle-video --room-repair -r expanded`
+to compare local submissions during the one-way audio gap. The stand counts
+`attempts_by_phase` when a frame is submitted. It computes
+`unmatched_by_phase` after the process exits, so late writer events still
+match. If identical attempts span phases, the unmatched remainder goes
+under `multiple`. Neither metric proves end-to-end delivery. The phase
+boundaries come from each process's own log.
+
+Room track updates retain their durable retry only while that announcement
+is current. Later mic, camera or screen updates supersede it even when the
+same combination returns. Heartbeats and audio repair requests also check
+the current tracks at handoff. The outbox drops guarded updates on restart.
+Already submitted traffic cannot be recalled.
+
+On 26 December 2026 one system trial before and one after this change
+both recovered audio. On Veil 0.12.14 the gap had 52 then 45 AppSendSealed
+attempts, with 44 then 34 unmatched. All 2,359 then 2,350 AppRtData attempts
+in that phase matched locally. The cumulative drop floor across all phases
+remained 48 in both runs. With unpublished Veil ae21db12, gap AppSendSealed
+attempts were 48 then 40, with 16 then 11 unmatched. Both runs reported
+zero registry rejections, but direct admission timeouts across all phases
+rose from 20 to 27. The runs have different durations and traffic volumes.
+They do not establish an improvement in congestion or loss rate.
+
 With a supporting local Veil build the stand enables
 `VEIL_DIAG_QUEUE_FULL=1`. The `registry_full_by_phase` summary groups
 rejected single and broadcast submissions at the session registry by
@@ -3763,6 +3787,31 @@ A и B пишет B, после восстановления пишет C. Ка�
 и периодические предупреждения используют один счётчик. Стенд берёт
 максимум и отклоняет повреждённые записи. Определить конкретный
 отброшенный кадр по счётчику нельзя.
+
+Для сравнения отправок во время одностороннего обрыва звука запустите
+`XV_YGG_QUEUE_DIAGNOSTICS=1 python3 -B tool/yggdrasil_stand.py --triangle-video --room-repair -r expanded`.
+Стенд относит попытки в `attempts_by_phase` к этапу отправки по локальному
+журналу каждого процесса. Он считает `unmatched_by_phase` после завершения
+процесса, учитывая поздний приём в очередь записи. Если одинаковая попытка
+повторялась на разных этапах, остаток без пары попадает в `multiple`.
+По этим метрикам нельзя судить о доставке получателю.
+
+При смене состояния микрофона, камеры или экрана отменяются повторы
+предыдущего обновления даже при возврате к той же комбинации. Перед
+отправкой периодических сигналов и запросов восстановления звука сервис
+тоже сверяет текущее состояние. После перезапуска очередь удаляет такие
+устаревшие обновления. Уже переданные транспорту пакеты отозвать нельзя.
+
+26 декабря 2026 года на системном Yggdrasil звук восстановился в прогонах
+до и после изменения. На Veil 0.12.14 за время обрыва было 52 и 45 попыток
+AppSendSealed, из них 44 и 34 без пары. Все 2 359 и 2 350 попыток AppRtData
+на этом этапе дошли до локальной очереди записи. Нижняя граница общего числа
+сбросов за все этапы осталась равна 48 в обоих прогонах. На неопубликованной
+сборке Veil ae21db12 было 48 и 40 попыток AppSendSealed за время обрыва,
+из них 16 и 11 без пары. В обоих прогонах реестр сессий не зафиксировал
+отказов, но число тайм-аутов при постановке в очередь прямого соединения
+за все этапы выросло с 20 до 27. Длительность и объём трафика различались.
+Этого недостаточно для вывода о снижении нагрузки или потерь.
 
 Для локальных сборок Veil с поддержкой `VEIL_DIAG_QUEUE_FULL=1` стенд
 группирует отказы очереди сессии в `registry_full_by_phase` по этапу

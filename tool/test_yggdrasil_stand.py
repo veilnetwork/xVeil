@@ -190,6 +190,26 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(result["4/7"], {"attempts": 1, "matched": 0})
         self.assertEqual(result["records"], 6)
 
+    def test_packet_room_attributes_only_unambiguous_attempts(self):
+        stats = QueueDiagnostics()
+        stats.consume("Shell: Packet room phase listener-setup")
+        stats.consume(observation("tx_registry"))
+        stats.consume(observation("tx_registry", 7))
+        stats.consume("Packet room phase audio-gap")
+        stats.consume("unrelated log Packet room phase leaving")
+        stats.consume(observation("source_wait", 7))
+        stats.consume(observation("tx_registry", 7, dst="bbbbbbbb"))
+        stats.consume("Packet room phase after-repair")
+        stats.consume(observation("writer_admitted"))
+        stats.consume(observation("writer_admitted", 7))
+        result = stats.summary()
+        self.assertEqual(result["attempts_by_phase"], {
+            "listener-setup": {"4/6": 1, "4/7": 1}, "audio-gap": {"4/7": 2}})
+        self.assertEqual(result["unmatched_by_phase"], {
+            "multiple": {"4/7": 1}, "audio-gap": {"4/7": 1}})
+        self.assertNotIn("1234567890abcdef", str(result))
+        self.assertNotIn("bbbbbbbb", str(result))
+
     def test_waiting_sealed_send_requires_distinct_writer_admission(self):
         stats = QueueDiagnostics(sustained=True)
         for via in ("source_wait", "writer_admitted", "source_wait"):

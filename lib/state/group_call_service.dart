@@ -202,6 +202,7 @@ class GroupCallService {
   StreamSubscription<void>? _screenShareStoppedSubscription;
   StreamSubscription<GroupCallCameraFailure>? _cameraUnavailableSubscription;
   int _cameraOperationEpoch = 0;
+  int _mediaRevision = 0;
   int _callAttemptEpoch = 0;
   Completer<GroupCallSignal?>? _pendingSetup;
   int _membershipCheckEpoch = 0;
@@ -750,10 +751,31 @@ class GroupCallService {
   bool requestScreenCaptureAccess() =>
       _media?.requestScreenCaptureAccess() ?? true;
 
+  // A later track announcement supersedes pending copies on every path.
+  // Merely comparing the flags would revive an old mute after two toggles.
+  bool Function() _mediaCurrent(GroupCall call, CallMedia media) {
+    final attempt = _callAttemptEpoch;
+    final revision = _mediaRevision;
+    return () {
+      final current = _stillCurrent(call, attempt);
+      if (revision != _mediaRevision ||
+          current == null ||
+          !current.isJoined(_groups.selfId)) {
+        return false;
+      }
+      final capture = _localMedia(current);
+      return capture.audio == media.audio &&
+          capture.video == media.video &&
+          capture.screen == media.screen;
+    };
+  }
+
   Future<void> _announceMedia() async {
     var call = _current;
     if (call == null || !call.isLive || !call.isJoined(_groups.selfId)) return;
     final media = _localMedia(call);
+    _mediaRevision++;
+    final current = _mediaCurrent(call, media);
     final now = _now();
     final participants = Map<String, GroupCallParticipant>.from(
       call.participants,
@@ -773,6 +795,7 @@ class GroupCallService {
       callId: call.callId,
       type: GroupCallSignalType.renegotiate,
       media: media,
+      canPublish: current,
     );
   }
 
@@ -1251,6 +1274,7 @@ class GroupCallService {
   }) {
     final attempt = _callAttemptEpoch;
     final video = joinMedia == null;
+    final posture = joinMedia == null ? null : _mediaCurrent(call, joinMedia);
     final requests = video ? _videoRepairAt : _audioRepairAt;
     final expectations = video ? _videoExpectedSince : _audioExpectedSince;
     final expected = expectations[peer.hex];
@@ -1288,11 +1312,7 @@ class GroupCallService {
               requestedAt.difference(latest) <= kGroupCallMediaRepairSilence)) {
         return false;
       }
-      final capture = _localMedia(current);
-      return remote.audio &&
-          capture.audio == joinMedia.audio &&
-          capture.video == joinMedia.video &&
-          capture.screen == joinMedia.screen;
+      return remote.audio && posture!();
     }
 
     // The transport can check several paths independently. Once cancelled,
@@ -1427,7 +1447,7 @@ class GroupCallService {
   Future<void> _heartbeat() async {
     final call = _current;
     if (call == null || !call.isLive || !call.isJoined(_groups.selfId)) return;
-    final attempt = _callAttemptEpoch;
+    final media = _localMedia(call);
     // Outbound notification and local receive deadlines are independent.
     // The group service coalesces overlapping best-effort heartbeats.
     unawaited(
@@ -1437,8 +1457,8 @@ class GroupCallService {
         callId: call.callId,
         type: GroupCallSignalType.heartbeat,
         // Repeat capture posture even if the last renegotiation was lost.
-        media: _localMedia(call),
-        canPublish: () => _stillCurrent(call, attempt) != null,
+        media: media,
+        canPublish: _mediaCurrent(call, media),
       ),
     );
     _maybeRequestMediaRepair(call);

@@ -265,6 +265,7 @@ class _CallEgressFixture {
   final frames = <({NodeId peer, GroupCallSignal signal, String json})>[];
   final entered = Completer<void>(), release = Completer<void>();
   Completer<void>? holdBob;
+  final updates = <bool Function()>[];
   bool holdNext = true;
   bool throwSync = false, throwAsync = false;
   int active = 0, maxActive = 0;
@@ -281,6 +282,9 @@ class _CallEgressFixture {
         if (throwSync) {
           throwSync = false;
           throw StateError('synthetic sender failure');
+        }
+        if (peer == bob && signal.type == GroupCallSignalType.renegotiate) {
+          updates.add(canPublish ?? () => true);
         }
         return send(peer, signal, json);
       },
@@ -1223,6 +1227,29 @@ void main() {
       },
     );
   }
+
+  test('retire queued room posture after toggles and departure', () async {
+    final stand = _CallEgressFixture()..holdNext = false;
+    await stand.open('group');
+    final calls = GroupCallService(stand.groups, media: _Media())..start();
+    addTearDown(() async {
+      await calls.dispose();
+      await stand.close();
+    });
+    expect(
+      await calls.startCall(stand.gid, const CallMedia(audio: true, video: true)),
+      isTrue,
+    );
+    await calls.setMicEnabled(false);
+    expect(stand.updates.single(), isTrue);
+    await calls.setCameraEnabled(false);
+    await calls.setCameraEnabled(true);
+    // No handoff occurred between toggles. The old update must stay retired
+    // even though the same track combination is current again.
+    expect(stand.updates.map((current) => current()), [false, false, true]);
+    await calls.leave();
+    expect(stand.updates.last(), isFalse);
+  });
 
   test('retired call fanouts skip pending recipients and release their turn', () async {
     final stand = _CallEgressFixture();

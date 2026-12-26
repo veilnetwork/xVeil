@@ -90,6 +90,8 @@ class QueueDiagnostics:
         # per participant, each observed at least twice on a healthy path.
         self.kinds = ("7",) if sustained else ("6", "7")
         self.attempts = Counter()
+        self.attempt_phase = {}
+        self.phase_attempts = {}
         self.admissions = Counter()
         self.source_waits = Counter()
         self.source_admissions = Counter()
@@ -110,6 +112,13 @@ class QueueDiagnostics:
         self.invalid = 0
 
     def consume(self, line):
+        if "Packet room phase " in line:
+            marker = re.fullmatch(
+                r"(?:Shell: )?Packet room phase (full|partial|restored|idle|resumed|listener-setup|"
+                r"audio-gap|after-repair|isolating|reconnecting|rejoined|leaving)", line.strip())
+            if marker:
+                self.phase = marker[1]
+                return False
         if "WebRTC phase " in line:
             marker = re.fullmatch(
                 r"(?:Shell: )?WebRTC phase (connected|isolating|reconnecting|recovered|relay|relay-gone|leaving)",
@@ -202,6 +211,9 @@ class QueueDiagnostics:
                 raise ValueError()
             if via in ("tx_registry", "source_wait"):
                 self.attempts[key] += 1
+                self.phase_attempts.setdefault(self.phase, Counter())["4/" + key[0]] += 1
+                if self.attempt_phase.setdefault(key, self.phase) != self.phase:
+                    self.attempt_phase[key] = "multiple"
                 if via == "source_wait":
                     self.source_waits[key] += 1
             elif via == "source_admitted":
@@ -215,7 +227,15 @@ class QueueDiagnostics:
     def summary(self):
         # Repeated identical submissions need distinct writer observations.
         matched = self.attempts & self.admissions
+        # A writer can admit after a phase boundary. Attribute unmatched
+        # attempts only if all identical submissions share a phase.
+        unmatched = {}
+        for key, count in (self.attempts - matched).items():
+            phase = self.attempt_phase[key]
+            unmatched.setdefault(phase, Counter())["4/" + key[0]] += count
         result = dict(drops_at_least=self.drops_floor, records=self.records,
+                      attempts_by_phase=self.phase_attempts,
+                      unmatched_by_phase=unmatched,
                       cumulative_drop_reports=self.drop_reports,
                       registry_full_by_phase=self.full_by_phase,
                       source_wait_attempts=sum(self.source_waits.values()),

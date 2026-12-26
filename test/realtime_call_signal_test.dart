@@ -2039,8 +2039,14 @@ void main() {
     expect(transport.releaseAck.isCompleted, isFalse);
   });
 
-  for (final restart in [false, true]) {
-    test('a retired group invitation cannot publish (restart=$restart)', () async {
+  for (final (type, restart) in [
+    for (final signal in [
+      GroupCallSignalType.announce,
+      GroupCallSignalType.renegotiate,
+    ])
+      for (final restart in [false, true]) (signal, restart),
+  ]) {
+    test('retired room update cannot publish ($type, restart=$restart)', () async {
       final store = _BlockingOutboxStorage();
       await store.open(password: 'pw', createIfMissing: true);
       addTearDown(store.close);
@@ -2058,7 +2064,7 @@ void main() {
         callId: 'group-retiring',
         author: me,
         membershipEpoch: 1,
-        type: GroupCallSignalType.announce,
+        type: type,
         media: const CallMedia(audio: true),
         sentAtMs: DateTime.now().millisecondsSinceEpoch,
         nonce: '000000000000000000000001',

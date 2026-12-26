@@ -975,7 +975,14 @@ Future<void> exerciseMeshParticipant({
   }
   final engine = engines.single;
   final unaffected = <NodeId, MeshCallMedia>{};
+  void packetPhase(String phase) {
+    if (Platform.environment['XV_YGG_QUEUE_DIAGNOSTICS'] == '1') {
+      stdout.writeln('Packet room phase $phase');
+    }
+  }
+
   Future<void> packets(String stage, int size) async {
+    packetPhase(stage);
     final expected = allowed || index == 2 ? peers : {ids.last};
     await waitFor(
       '$stage channels',
@@ -1075,6 +1082,7 @@ Future<void> exerciseMeshParticipant({
   allowed = true;
   await packets('restored', 108);
   if (Platform.environment['XV_ROOM_IDLE'] == '1') {
+    packetPhase('idle');
     expect(video, isTrue);
     final original = Map.of(engine.peers);
     await calls.setMicEnabled(false);
@@ -1114,6 +1122,7 @@ Future<void> exerciseMeshParticipant({
     stdout.writeln('Triangle $index resumed on original channels after silence');
   }
   if (engine.reportPacketTracks) {
+    packetPhase('listener-setup');
     // A only listens. B withholds audio on its original channel to A,
     // but keeps sending video. C continues to reach both peers.
     const picture = 924;
@@ -1137,6 +1146,7 @@ Future<void> exerciseMeshParticipant({
         }),
       );
       await barrier('listener-ready');
+      packetPhase('audio-gap');
       final gap = Stopwatch()..start();
       final stream = Timer.periodic(const Duration(milliseconds: 20), (timer) {
         if (index == 0) return;
@@ -1204,6 +1214,7 @@ Future<void> exerciseMeshParticipant({
     await packets('after-repair', 140);
   }
   if (setThirdPathOffline != null) {
+    packetPhase('isolating');
     // A and B keep sending while C loses its only neighbour. C's channels
     // may be repaired, but neither end of A–B should have to reopen.
     unaffected.clear();
@@ -1233,6 +1244,7 @@ Future<void> exerciseMeshParticipant({
       stdout.writeln(
         'Room $index isolated C at ${elapsed.elapsedMilliseconds}ms',
       );
+      packetPhase('reconnecting');
       await isolateThird(false);
       await packets('rejoined', 132);
     } finally {
@@ -1240,6 +1252,7 @@ Future<void> exerciseMeshParticipant({
     }
     stdout.writeln('Room $index recovered at ${elapsed.elapsedMilliseconds}ms');
   }
+  packetPhase('leaving');
   if (index == 2) {
     await calls.leave();
   } else {
