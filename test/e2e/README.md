@@ -2114,6 +2114,24 @@ run on any observed TX queue rejection, including during reconnect and
 shutdown. Mode `1` still reports drops without failing a successful delivery.
 Neither mode can detect drops invisible to the build's logging.
 
+Each queue summary includes the Flutter process exit code in `runner_exit`.
+Zero means the application checks passed. The strict queue check runs
+separately. After all three runners have opened their nodes, the stand
+reports queue and test failures together by role.
+
+On 27 December 2026 we ran the following comparison once per Veil build
+on one Mac using three isolated system Yggdrasil nodes without Veil relays.
+
+```sh
+XV_YGG_QUEUE_DIAGNOSTICS=strict XVEIL_LOG_STDOUT=1 python3 -B tool/yggdrasil_stand.py --triangle-video --webrtc --room-outage --room-backlog --sustain -r expanded
+```
+
+Both runs passed three minutes of synthetic WebRTC media, isolation and
+reconnection of C, exact chat history and a post after leaving the room.
+On pinned 0.12.14, C reported at least one TX rejection during reconnection,
+failing the strict check. The local 0.12.15 candidate `d95a37e5` passed
+with zero observed rejections across the three profiles.
+
 On 2026-12-26 another system Yggdrasil run with `--triangle-video --webrtc
 --room-outage --room-backlog` delivered the queued messages and restored
 synthetic audio and video on Veil 0.12.14. Two participants each reported
@@ -5543,6 +5561,25 @@ A и B пишет B, после восстановления пишет C. Ка�
 переподключение и выход. Режим `1` по-прежнему сообщает о сбросах и
 допускает успешный результат при доставке. Оба режима видят только те
 сбросы, которые сборка записывает в журнал.
+
+В сводке очереди каждого участника `runner_exit` содержит код завершения
+Flutter. Ноль означает, что прикладные проверки прошли. Строгая проверка
+очереди выполняется отдельно. После запуска всех трёх узлов стенд выводит
+ошибки очередей и тестов вместе с обозначением участника.
+
+27.12.2026 на одном Mac сравнили две сборки Veil, по одному запуску
+на трёх изолированных системных узлах Yggdrasil без реле Veil.
+
+```sh
+XV_YGG_QUEUE_DIAGNOSTICS=strict XVEIL_LOG_STDOUT=1 python3 -B tool/yggdrasil_stand.py --triangle-video --webrtc --room-outage --room-backlog --sustain -r expanded
+```
+
+Обе сборки прошли три минуты синтетического звонка WebRTC, изоляцию
+и возврат C, сверку истории без дублей и отправку после выхода из комнаты.
+На закреплённой версии 0.12.14 при переподключении C зарегистрирован
+как минимум один отказ очереди отправки. Строгая проверка завершилась
+ошибкой. На локальном кандидате 0.12.15 `d95a37e5` она прошла без
+зарегистрированных отказов у всех трёх участников.
 
 26.12.2026 в повторном прогоне через системный Yggdrasil с
 `--triangle-video --webrtc --room-outage --room-backlog` на Veil 0.12.14

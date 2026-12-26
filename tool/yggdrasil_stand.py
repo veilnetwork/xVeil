@@ -283,6 +283,7 @@ def trace_participant(command, settings, role):
             if not stats.consume(line):
                 print(line, end="", flush=True)
     summary = stats.summary()
+    summary["runner_exit"] = child.returncode
     print(f"Queue {role} {json.dumps(summary)}", flush=True)
     if child.returncode:
         raise subprocess.CalledProcessError(child.returncode, command)
@@ -306,10 +307,10 @@ def three_participants(command, env, directory, *, third_command=None):
         # Flutter assembles native assets in a shared build
         # directory. Start the next compiler only once the
         # preceding runner has loaded them and opened its node.
-        jobs = []
+        jobs = {}
         for role in "ABC":
             job = pool.submit(participant, role)
-            jobs.append(job)
+            jobs[role] = job
             deadline = time.monotonic() + 60
             while not (Path(directory) / f"invite-{role}").exists():
                 if job.done():
@@ -318,8 +319,18 @@ def three_participants(command, env, directory, *, third_command=None):
                 if time.monotonic() > deadline:
                     raise TimeoutError(f"Runner {role} did not start")
                 time.sleep(0.1)
-        for job in jobs:
-            job.result()
+        # A strict queue failure can coexist with a failed application test
+        # on another peer. Keep each role visible without logging its command.
+        failures = []
+        for role, job in jobs.items():
+            try:
+                job.result()
+            except subprocess.CalledProcessError as error:
+                failures.append(f"{role}: exit {error.returncode}")
+            except RuntimeError as error:
+                failures.append(f"{role}: {error}")
+        if failures:
+            raise RuntimeError("Room failures: " + ", ".join(failures))
 
 
 def webrtc_room(args, required):

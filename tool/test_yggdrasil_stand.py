@@ -5,13 +5,15 @@ import io
 import os
 import subprocess
 import sys
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
 if __package__:
-    from .yggdrasil_stand import QueueDiagnostics, sustained_calls, system_room_relay, trace_participant, webrtc_room
+    from .yggdrasil_stand import QueueDiagnostics, sustained_calls, system_room_relay, three_participants, trace_participant, webrtc_room
 else:
-    from yggdrasil_stand import QueueDiagnostics, sustained_calls, system_room_relay, trace_participant, webrtc_room
+    from yggdrasil_stand import QueueDiagnostics, sustained_calls, system_room_relay, three_participants, trace_participant, webrtc_room
 
 
 def observation(via, kind=6, dst="aaaaaaaa"):
@@ -336,8 +338,30 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(error.exception.returncode, 3)
         self.assertIn("stage", output.getvalue())
         self.assertIn("Queue B", output.getvalue())
+        self.assertIn('"runner_exit": 3', output.getvalue())
         self.assertNotIn("aaaaaaaa", output.getvalue())
         self.assertNotIn("1234567890abcdef", output.getvalue())
+
+    def test_room_reports_queue_and_runner_failures_together(self):
+        command = [sys.executable, "-c", f"""
+import os
+role = os.environ["XV_YGG_ROLE"]
+print({observation("tx_registry", 7)!r})
+if role == "A":
+    print("LIMIT tx_queue: 1 frames dropped")
+if role == "C":
+    raise SystemExit(3)
+""", "private-command"]
+        env = dict(os.environ, XV_YGG_QUEUE_DIAGNOSTICS="strict", XV_SUSTAIN_CALLS="1")
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, contextlib.redirect_stdout(output):
+            for role in "ABC":
+                (Path(directory) / f"invite-{role}").touch()
+            with self.assertRaisesRegex(RuntimeError, "A: TX queue rejected.*C: exit 3") as error:
+                three_participants(command, env, directory)
+        self.assertNotIn("private-command", str(error.exception))
+        self.assertEqual(output.getvalue().count('"runner_exit": 0'), 2)
+        self.assertEqual(output.getvalue().count('"runner_exit": 3'), 1)
 
     def test_strict_queue_gate_rejects_either_source_after_successful_exit(self):
         def run(mode, events):
