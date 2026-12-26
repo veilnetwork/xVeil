@@ -17950,7 +17950,8 @@ class GroupService implements ArchiveGroups {
   /// [ingestSnapshot] directly.
   /// Receipt boundary for messaging. A snapshot must actually land before its
   /// frames retire. Sync/clear requests are terminal even when the authorized
-  /// answer is "nothing to send/change"; denial and missing state retry.
+  /// answer is "nothing to send/change". Denials retry except for stale
+  /// Space receipts from a known contact whose membership already ended.
   Future<bool> receiveGroupFrame(
     NodeId peer,
     String json, {
@@ -17967,7 +17968,31 @@ class GroupService implements ArchiveGroups {
         return false;
       }
       final gid = request['gid'];
-      return gid is String && await allowStrangerGroupSync(peer, gid);
+      if (gid is! String) return false;
+      if (await allowStrangerGroupSync(peer, gid)) return true;
+      // Replaying an older mailbox delta before its removal notice can
+      // regenerate a holder receipt. Retire only that transport frame.
+      // The sync handler above still denies backfill and holder credit.
+      final token = request['rack'];
+      if (fromStranger ||
+          request['sreq'] != 1 ||
+          request.containsKey('creq') ||
+          token is! String ||
+          !_spaceReceiptPattern.hasMatch(token) ||
+          !(await _index()).contains(gid)) {
+        return false;
+      }
+      final bundle = await load(NodeId.fromHex(gid));
+      if (bundle == null || !bundle.manifest.isSpace) return false;
+      final log = foldControlLog(
+        owner: bundle.manifest.owner,
+        entries: bundle.control,
+        verify: (entry) => _validControlFor(bundle.manifest, entry),
+      );
+      return !log.state.isMember(peer) &&
+          log.accepted.any(
+            (entry) => entry.op == ControlOp.addMember && entry.target == peer,
+          );
     } catch (_) {
       return false;
     }

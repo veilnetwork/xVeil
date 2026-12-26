@@ -2877,7 +2877,28 @@ to include the retry backoff. Without flushing manually, require events for
 both labels, identical histories and empty queues while the direct path
 remains closed. Redial the saved Yggdrasil invitation with Nostr still
 online. Two new posts must arrive without another accepted Nostr write.
-Then disable Nostr and repeat the lost receipt and removal checks.
+Disable Nostr and replay a committed channel post over Yggdrasil after
+losing its receipt. Repeat with a different post, but keep the direct
+path closed after both profiles restart. Require the exact committed
+update to arrive through Nostr and the receipt to drain the queue.
+Verify a single copy by reference after another offline restart. Remove
+the recipient from both conversations offline, restart again, then
+restore only Nostr. Require new events on both mailbox labels for each
+recovery and no live peers. After restarting offline, check that the
+removed member cannot post or see the owner's later posts.
+
+A retained community update replayed before the removal notice can
+generate another holder receipt. Before the fix three such receipts
+remained queued on the former member after the owner had drained both
+removal notices. A known contact with a previous admission in the accepted
+control log can now receive a transport ACK for this stale receipt. No
+history is served and the sender gets no holder credit. Ordinary sync
+requests, malformed tokens and stranger requests remain denied.
+
+The stand logs pending frame types, accepted writes per label and unanswered
+upstream reads and writes. After eight seconds without a response it
+closes the exchange without synthesizing success or an empty mailbox.
+The deliberate dropped write has a separate counter.
 
 For accepted contacts with group mail enabled, the periodic outbox can
 offer a queued group entry or chunk to Nostr while a live probe is deferred.
@@ -2886,7 +2907,13 @@ time unchanged. A direct session returning before a receipt opens a 10 s
 window for one live attempt per pending mail-only frame within normal
 queue limits. Relay acceptance alone never retires the frame.
 
-On Veil 0.12.14 the injected loss run drained both queues 27.8 s after
+On 26 December 2026 the expanded test passed with system Yggdrasil and
+a local Nostr relay on pinned Veil 0.12.14 and local candidate d95a37e5.
+Both queues drained 33.2 s and 33.0 s after queuing the removals,
+respectively. Offline verification finished at 100.2 s and 99.4 s.
+One upstream read timed out on 0.12.14 and the client recovered.
+
+In the earlier, shorter Veil 0.12.14 test the injected loss run drained both queues 27.8 s after
 enabling Nostr. Direct delivery, replay without duplication and persisted
 removals passed in the same run (55.6 s total). An earlier run had an
 unplanned upstream timeout and missed the 60 s convergence deadline.
@@ -6065,8 +6092,31 @@ ygg0. После ещё одного перезапуска без сети у �
 должны совпасть, а очереди опустеть при отключённом прямом пути. Стенд
 повторно подключает Yggdrasil по сохранённому приглашению. Две новые записи
 должны дойти без дополнительных публикаций на доступном реле Nostr. Затем
-стенд отключает Nostr и повторяет проверки потери подтверждения и исключения
-участника.
+стенд отключает Nostr и проверяет повторную доставку записи канала через
+Yggdrasil при потере подтверждения. Для другой записи после перезапуска
+обоих профилей прямой путь остаётся закрытым. Через Nostr должна прийти
+точная копия сохранённых данных, а подтверждение должно очистить очередь.
+После нового запуска без сети в истории должна быть ровно одна запись
+с исходным идентификатором. Владелец без сети исключает участника из обеих
+бесед. После перезапуска доступен только Nostr. Для каждого восстановления
+проверяются новые события по обеим меткам при отсутствии активных соседей.
+После очередного запуска без сети исключённый участник не может писать
+и не видит более поздних записей владельца.
+
+Если старая запись сообщества приходит раньше уведомления об исключении,
+клиент повторно отправляет квитанцию о хранении. До исправления три такие
+квитанции оставались у бывшего участника после очистки очереди владельца.
+Теперь транспорт подтверждает получение такой квитанции от знакомого
+контакта, если принятый журнал управления подтверждает его прежнее
+членство. История остаётся закрытой, бывший участник не учитывается как
+хранитель данных. Обычные запросы синхронизации, неверный формат квитанции
+и запросы посторонних по-прежнему отклоняются.
+
+В журнале стенда указаны типы кадров в очередях, число принятых записей по каждой
+метке и число запросов чтения и записи без ответа. Через восемь секунд
+ожидания ответа реле стенд закрывает соединение. Клиент не получает
+ложного подтверждения или сообщения о пустом ящике. Намеренно потерянный
+запрос учитывается отдельно.
 
 Если принятый контакт разрешил групповую почту, очередь может отправить
 запись группы или её фрагмент через Nostr во время ожидания прямой связи.
@@ -6076,7 +6126,15 @@ ygg0. После ещё одного перезапуска без сети у �
 кадр напрямую с обычными ограничениями очереди. Приём события реле сам по
 себе не удаляет кадр из очереди.
 
-На Veil 0.12.14 при намеренной потере ответа обе очереди опустели за 27,8 с
+26 декабря 2026 года расширенная проверка прошла с системным Yggdrasil
+и локальным реле Nostr на закреплённой версии Veil 0.12.14 и локальной
+сборке d95a37e5. Обе очереди опустели через 33,2 и 33,0 с после постановки
+уведомлений об исключении в очередь соответственно. Проверка без сети
+завершилась через 100,2 и 99,4 с от начала теста. На 0.12.14 клиент
+восстановился после одного тайм-аута чтения с реле.
+
+В прежнем коротком тесте на Veil 0.12.14 при намеренной потере ответа
+обе очереди опустели за 27,8 с
 после включения Nostr. В том же прогоне проверены прямая доставка, повтор
 без дублей и сохранение исключений участников после перезапуска. Весь
 сценарий занял 55,6 с. В одном предыдущем прогоне локальное реле неожиданно

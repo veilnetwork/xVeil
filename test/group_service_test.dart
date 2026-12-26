@@ -3053,6 +3053,40 @@ void main() {
         0,
         reason: 'the original retention interval still expires',
       );
+
+      // A retained mailbox can redeliver the old challenge just before
+      // removal arrives. Only the transport receipt is terminal.
+      expect(
+        await ownerSvc.addControlOp(spaceId, ControlOp.removeMember, target: bob),
+        isTrue,
+      );
+      ownerOutbound.clear();
+      final stale = jsonEncode(wrongSource);
+      expect(await ownerSvc.handleGroupSyncRequest(bob, wrongSource), isFalse);
+      expect(await ownerSvc.receiveGroupFrame(bob, stale), isTrue);
+      expect(await ownerSvc.receiveGroupFrame(_id(9), stale), isFalse);
+      expect(
+        await ownerSvc.receiveGroupFrame(bob, stale, fromStranger: true),
+        isFalse,
+      );
+      expect(
+        await ownerSvc.receiveGroupFrame(bob, jsonEncode(currentVector)),
+        isFalse,
+      );
+      expect(
+        await ownerSvc.receiveGroupFrame(
+          bob,
+          jsonEncode({...currentVector, 'rack': 'bad'}),
+        ),
+        isFalse,
+      );
+      expect(ownerOutbound, isEmpty);
+      expect(
+        (await ownerSvc.spaceObservabilitySnapshot())
+            .replication
+            .confirmedRemoteHolderSlots,
+        0,
+      );
     },
   );
 

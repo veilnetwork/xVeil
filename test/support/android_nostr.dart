@@ -36,6 +36,8 @@ class AndroidNostrStand {
 
   bool stallNextWrite = false;
   int stalledWrites = 0;
+  int unansweredReads = 0;
+  int unansweredWrites = 0;
   int refused = 0;
   final refusedByLabel = <String, int>{};
   final acceptedByLabel = <String, int>{};
@@ -211,7 +213,20 @@ class AndroidNostrStand {
         }
         return;
       }
-      await for (final reply in relay.timeout(const Duration(seconds: 8))) {
+      // A stalled upstream must look like an interrupted connection to the
+      // client. Never fabricate EOSE or a successful write, or let a timeout
+      // escape the asynchronous HTTP handler after the client disconnects.
+      await for (final reply in relay.timeout(
+        const Duration(seconds: 8),
+        onTimeout: (sink) {
+          if (msg.first == 'EVENT') {
+            unansweredWrites++;
+          } else {
+            unansweredReads++;
+          }
+          sink.close();
+        },
+      )) {
         final packet = jsonDecode(reply as String) as List;
         if (packet.first == 'OK' && packet[2] == true) {
           expect(packet[1], msg[1]['id']);

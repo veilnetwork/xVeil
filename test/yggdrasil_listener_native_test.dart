@@ -816,7 +816,7 @@ void main() {
               loopbackPort: int.parse(env['XVEIL_NOSTR_STAND_PORT']!),
             )
           : null;
-      void openMail() {
+      Future<void> openMail() async {
         final crypto = NostrMailEvents.load(
           library: DynamicLibrary.open(dylib),
         )!;
@@ -841,11 +841,16 @@ void main() {
         for (final m in mail) {
           addTearDown(m.close);
         }
+        // Route restoration is lazy. Reopen both subscriptions after
+        // every profile restart, even if no settings are being edited.
+        for (final m in mail) {
+          expect(await m.ready, isTrue);
+        }
       }
 
       if (mailbox != null) {
         mailbox.online = false;
-        openMail();
+        await openMail();
         final settings = (
           code: NostrChatCode.create(alice, bob),
           urls: mailbox.localUrl.toString(),
@@ -952,10 +957,7 @@ void main() {
         mark('both clients recovered via Veil alone');
       } else if (mailbox != null) {
         final refused = Map.of(mailbox.refusedByLabel);
-        openMail();
-        for (final m in mail) {
-          expect(await m.ready, isTrue);
-        }
+        await openMail();
         await waitFor(
           'both restored mailboxes refused writes',
           () async =>
@@ -994,7 +996,43 @@ void main() {
         return await drained();
       }
 
-      await waitFor('histories match and queues empty', converged);
+      String queuedKind(Uint8List wire) {
+        final envelope = WireEnvelope.decode(wire);
+        if (envelope.kind != WireKind.groupEntry) return envelope.kind.name;
+        final data = jsonDecode(envelope.body);
+        if (data is Map && data['sreq'] == 1) {
+          return data.containsKey('rack') ? 'receipt' : 'sync';
+        }
+        return 'snapshot';
+      }
+
+      Future<void> waitForRecovery(
+        String stage,
+        Future<bool> Function() condition,
+      ) async {
+        if (mailbox == null) return waitFor(stage, condition);
+        var next = clock.elapsed + const Duration(seconds: 15);
+        await waitFor(stage, () async {
+          final ready = await condition();
+          if (ready || clock.elapsed >= next) {
+            final pending = [
+              for (final store in [left.store, right.store])
+                [
+                  for (final row in await store.pendingOutboxFrames())
+                    queuedKind(row.wire),
+                ],
+            ];
+            mark(
+              'Nostr pending=$pending accepted=${mailbox.acceptedByLabel.values.toList()} '
+              'unanswered reads=${mailbox.unansweredReads} writes=${mailbox.unansweredWrites}',
+            );
+            next = clock.elapsed + const Duration(seconds: 15);
+          }
+          return ready;
+        });
+      }
+
+      await waitForRecovery('histories match and queues empty', converged);
       if (mailbox != null) {
         for (final client in [a.client, b.client]) {
           expect((await client.peers()).where((p) => p.isActive), isEmpty);
@@ -1028,7 +1066,19 @@ void main() {
         expect(mailbox.acceptedByLabel, deposits);
         mailbox.online = false;
       }
-      Future<void> replayAfterLostReceipt() async {
+      Future<void> verifyMailboxOnly(Map<String, int> before) async {
+        for (final client in [a.client, b.client]) {
+          expect((await client.peers()).where((p) => p.isActive), isEmpty);
+        }
+        // Both directions must carry new events: the saved update and
+        // the acknowledgement. Earlier accepted events do not count.
+        expect(before, hasLength(2));
+        for (final entry in before.entries) {
+          expect(mailbox!.acceptedByLabel[entry.key], greaterThan(entry.value));
+        }
+      }
+
+      Future<void> replayAfterLostReceipt({bool throughMail = false}) async {
         if (relay != null) {
           await verifyRelay();
         } else {
@@ -1039,7 +1089,9 @@ void main() {
         final route = relay == null ? 'direct' : 'relay';
         // Cut the receiver's sole link after the real group handler has
         // committed the post, before ingestGroupFrame can send its ACK.
-        final body = 'channel post before $route loss';
+        final body = throughMail
+            ? 'direct channel post before Nostr replay'
+            : 'channel post before $route loss';
         final ingest = right.service.onGroupEntry!;
         String? committed;
         right.service.onGroupEntry = (peer, json) async {
@@ -1105,16 +1157,32 @@ void main() {
           }
           return applied;
         };
-        gate.resume();
-        await reconnect();
-        await waitFor(
-          'same post replayed via Yggdrasil',
-          () async => receivedAgain,
-        );
-        await waitFor('no duplicates on direct return', converged);
+        if (throughMail) {
+          final before = Map.of(mailbox!.acceptedByLabel);
+          mailbox.online = true;
+          await openMail();
+          await waitForRecovery(
+            'committed direct post replayed via Nostr',
+            () async => receivedAgain,
+          );
+          await waitForRecovery('Nostr receipt and no duplicate', converged);
+          await verifyMailboxOnly(before);
+          mailbox.online = false;
+        } else {
+          gate.resume();
+          await reconnect();
+          await waitFor(
+            'same post replayed via Yggdrasil',
+            () async => receivedAgain,
+          );
+          await waitFor('no duplicates on direct return', converged);
+        }
       }
 
       await replayAfterLostReceipt();
+      if (mailbox != null) {
+        await replayAfterLostReceipt(throughMail: true);
+      }
       await close();
       await reopen();
       expect(await converged(), isTrue);
@@ -1147,16 +1215,39 @@ void main() {
       await close();
       await reopen();
       expect(await noticesQueued(), isTrue);
-      await reconnect();
-
-      Future<bool> revoked() async {
-        for (final id in streams.keys) {
-          if ((await member.stateOf(id))?.isMember(bob) != false) return false;
-        }
-        return await drained();
+      final beforeRemoval = mailbox == null
+          ? null
+          : Map.of(mailbox.acceptedByLabel);
+      if (mailbox == null) {
+        await reconnect();
+      } else {
+        mailbox.online = true;
+        await openMail();
       }
 
-      await waitFor('both removals applied and acknowledged', revoked);
+      final removed = <NodeId>{};
+      Future<bool> revoked() async {
+        var complete = true;
+        for (final id in streams.keys) {
+          if ((await member.stateOf(id))?.isMember(bob) != false) {
+            complete = false;
+          } else if (removed.add(id)) {
+            mark(
+              id == gid
+                  ? 'group removal received'
+                  : 'community removal received',
+            );
+          }
+        }
+        return complete && await drained();
+      }
+
+      await waitForRecovery('both removals applied and acknowledged', revoked);
+      if (mailbox != null) {
+        await verifyMailboxOnly(beforeRemoval!);
+        mailbox.online = false;
+        mark('removals and receipts via Nostr alone');
+      }
       await close();
       await reopen();
       expect(await revoked(), isTrue);
