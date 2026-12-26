@@ -1046,6 +1046,22 @@ restarts and 1.77–5.16 s for five listener restarts. The survivor reported
 the original coordinates after each reply. This does not explain the
 earlier 73.19 s delay or measure recovery of the Veil send queue.
 
+Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --pending`
+and repeat with `--restart-listener`. After each worker exits, the surviving
+application writes 14,336 bytes to its old stream. Check that the adapter
+submits at least two packets in the first second and that the stream is
+still open without a reply at the end of the 22-second outage. The new
+service must receive only the current token. The series fails if any of
+five replies takes over ten seconds from relaunch, including time spent
+retiring the old stream. This isolates TCP from the durable Veil queue.
+
+On 2026-12-26 all ten restarts with a pending write returned the current
+token on the first attempt. Each survivor submitted eight packets in the
+first second. The maximum from launch was 9.38 s for a dialer restart
+and 8.77 s for a listener restart. In the latter series, retiring the
+old dial stream took 3.99–6.99 s and the new exchange took at most 0.77 s.
+These delays do not account for the earlier 73.19 s observation.
+
 Run `python3 -B tool/yggdrasil_ng_stand.py --restart-listener` to kill
 the receiving worker instead. The surviving dialer retains its original
 loopback port, mesh address and peer authorization. Only the listener
@@ -4316,6 +4332,23 @@ Android проверяет, что непрочитанным осталось �
 перезапусках принимающей стороны. После каждого ответа второй узел видел
 прежние координаты. Причина задержки в 73,19 с остаётся неизвестной.
 Время восстановления очереди отправки Veil здесь не измерялось.
+
+Выполните `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --pending`,
+затем повторите с `--restart-listener`. После завершения процесса на одной
+стороне вторая записывает 14 336 байт в прежний поток. За первую секунду
+адаптер должен передать узлу минимум два пакета. Перед запуском через
+22 секунды старый поток должен оставаться открытым без ответа.
+Новая служба должна получить только метку текущей попытки. Для каждого
+из пяти перезапусков допускается до десяти секунд от запуска до ответа,
+включая ожидание закрытия старого потока. Тест проверяет TCP отдельно
+от сохранённой очереди Veil.
+
+26.12.2026 после каждого из десяти перезапусков с неподтверждённой
+записью пришла метка первой попытки. За первую секунду каждого обрыва
+адаптер передал узлу восемь пакетов. От запуска до ответа прошло до 9,38 с
+у инициатора и до 8,77 с у принимающей стороны. Во второй серии закрытие
+старого потока заняло 3,99–6,99 с, а новый обмен не более 0,77 с. Эти
+замеры не объясняют прежнюю задержку в 73,19 с.
 
 Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-listener`
 перезапускает принимающий процесс. Инициатор сохраняет исходный локальный

@@ -1,6 +1,7 @@
 """Local checks for the embedded worker restart stand."""
 
 from pathlib import Path
+import socket
 import sys
 import unittest
 
@@ -9,6 +10,21 @@ import yggdrasil_ng_stand as stand
 
 
 class RestartWindowTest(unittest.TestCase):
+    def test_pending_requires_multiple_packets_and_a_live_old_stream(self):
+        old, remote = socket.socketpair()
+        with old, remote:
+            for current in (0, 40, 41):
+                with self.assertRaisesRegex(RuntimeError, "multi-packet"):
+                    stand.require_pending_write(40, current, old)
+            stand.require_pending_write(40, 42, old)
+            remote.sendall(b"x")
+            with self.assertRaisesRegex(RuntimeError, "before relaunch"):
+                stand.require_pending_write(40, 42, old)
+            self.assertEqual(old.recv(1), b"x")
+            remote.shutdown(socket.SHUT_WR)
+            with self.assertRaisesRegex(RuntimeError, "before relaunch"):
+                stand.require_pending_write(40, 42, old)
+
     def test_slow_launch_is_visible_even_with_a_fast_dial(self):
         samples = [(1, 10.01)] + [(1, 2)] * 4
         stand.check_restarts(samples, include_launch=False)

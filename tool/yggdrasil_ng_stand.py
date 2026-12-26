@@ -111,6 +111,7 @@ def main(args):
                 ("--probe", "--repeat"): "repeat",
                 ("--probe", "--cached"): "cached",
                 ("--probe", "--abrupt"): "abrupt",
+                ("--probe", "--pending"): "pending",
                 ("--probe", "--live"): "live",
                 ("--probe", "--live", "--move"): "live-move",
                 ("--probe", "--live", "--late"): "live-late",
@@ -274,6 +275,15 @@ def require_cached(path, age, minimum_age, *, initial=False, allow_absent=False)
     return current
 
 
+def require_pending_write(previous, current, stream):
+    # A keepalive alone, or a connection retired before relaunch, would
+    # exercise a different recovery path.
+    if current - previous < 2:
+        raise RuntimeError("No outstanding multi-packet transfer")
+    if select.select([stream], [], [], 0)[0]:
+        raise RuntimeError("Old stream readable or closed before relaunch")
+
+
 def check_restarts(samples, *, include_launch):
     """Report the full series before failing on any slow recovery."""
     if len(samples) != 5:
@@ -291,6 +301,7 @@ def check_restarts(samples, *, include_launch):
 
 def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_plain=False):
     """Restart one worker while preserving the other worker and its adapter."""
+    pending_write = probe_mode == "pending"
     cached = probe_mode == "cached"
     abrupt = probe_mode == "abrupt"
     track_session = cached or abrupt
@@ -389,7 +400,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
             attach(stable, addr, b"LISTEN")
         old = None
         # Exercise the same surviving peer beyond the first minute.
-        repeat = repeat_plain or probe_mode == "repeat" or track_session
+        repeat = repeat_plain or probe_mode == "repeat" or track_session or pending_write
         restarts = 5 if repeat else 2
         samples = []
         for iteration in range(restarts + 1):
@@ -402,7 +413,8 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
                 # adapter after its remote service and worker have vanished.
                 # A probe on that stream must not reach the new service.
                 retired = time.monotonic()
-                old.sendall(b"expired")
+                if not pending_write:
+                    old.sendall(b"expired")
                 ready = select.select([server, old], [], [], 10)[0]
                 if server in ready or old not in ready or old.recv(1):
                     raise RuntimeError("Stale dial stream did not retire cleanly")
@@ -482,7 +494,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
                             raise RuntimeError("Rerouted round trip exceeded ten seconds")
                         if iteration == restarts:
                             if repeat:
-                                check_restarts(samples, include_launch=repeat_plain)
+                                check_restarts(samples, include_launch=repeat_plain or pending_write)
                             return
                         if cached:
                             # Close the application first. Keepalive probes to
@@ -494,7 +506,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
                                 raise RuntimeError("Unexpected data while closing the old stream")
                         child.kill()
                         child.wait(timeout=5)
-                        if live:
+                        if live or pending_write:
                             # Keep the surviving application socket across the crash.
                             survivor = client if restart_listener else incoming
                             old = stack.enter_context(survivor.dup())
@@ -514,7 +526,20 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
             # Cached mode closes the old stream before the outage, so
             # it did not spend the first 15 s waiting for keepalive failure.
             # Do not wait for a route before the first connection attempt.
-            if live_late or track_session:
+            if pending_write:
+                # The worker is dead, but its TCP peer can still have an
+                # established connection when the application writes again.
+                resume_at = time.monotonic() + 22
+                stable.stdin.write(bytes(32) + bytes([5, 0, 0]))
+                before = int(receive(stable, b"STATUS")[4])
+                old.sendall(b"expired" * 2048)
+                time.sleep(1)
+                stable.stdin.write(bytes(32) + bytes([5, 0, 0]))
+                after = int(receive(stable, b"STATUS")[4])
+                time.sleep(max(0, resume_at - time.monotonic()))
+                require_pending_write(before, after, old)
+                print(f"Submitted {after - before} packets during outage", flush=True)
+            elif live_late or track_session:
                 time.sleep(55 if live_late else (7 if abrupt else 22))
                 stable.stdin.write(bytes(32) + bytes([5, 0, 0]))
                 path, age, *_ = receive(stable, b"STATUS")
