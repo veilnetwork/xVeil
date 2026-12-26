@@ -1075,25 +1075,24 @@ void main() {
           mailbox.accepted.values.expand((events) => events).toSet().length,
           greaterThanOrEqualTo(4),
         );
-        final deposits = Map.of(mailbox.acceptedByLabel);
-        gate.resume();
-        await reconnect();
+      }
+
+      Future<void> postBoth(GroupService writer, String stage) async {
         for (final entry in streams.entries) {
-          final body = 'direct return ${entry.key.hex}';
+          final body = '$stage ${entry.key.hex}';
           expect(
-            await member.postMessage(entry.key, body, channelId: entry.value),
+            await writer.postMessage(entry.key, body, channelId: entry.value),
             isTrue,
           );
-          final post = (await member.messagesOf(
+          final post = (await writer.messagesOf(
             entry.key,
             channelId: entry.value,
           )).singleWhere((m) => m.body == body);
+          expect(post.author, writer.selfId);
           expect(expected[entry.key]!.add((post.ref, body)), isTrue);
         }
-        await waitFor('direct posts after Nostr recovery', converged);
-        expect(mailbox.acceptedByLabel, deposits);
-        mailbox.online = false;
       }
+
       Future<void> verifyMailboxOnly(Map<String, int> before) async {
         for (final client in [a.client, b.client]) {
           expect((await client.peers()).where((p) => p.isActive), isEmpty);
@@ -1104,6 +1103,53 @@ void main() {
         for (final entry in before.entries) {
           expect(mailbox!.acceptedByLabel[entry.key], greaterThan(entry.value));
         }
+      }
+
+      if (mailbox != null) {
+        final deposits = Map.of(mailbox.acceptedByLabel);
+        gate.resume();
+        await reconnect();
+        await postBoth(member, 'direct return');
+        await waitFor('direct posts after Nostr recovery', converged);
+        expect(mailbox.acceptedByLabel, deposits);
+        if (env['XV_YGG_LONG_OUTAGE'] == '1') {
+          // Keep the processes, system interfaces and saved endpoint alive.
+          // Only the path fails. No explicit join or session-up callback.
+          final refused = gate.refused;
+          gate.cut();
+          await waitFor('both system sessions retired', () async {
+            for (final client in [a.client, b.client]) {
+              if ((await client.peers()).any((p) => p.isActive)) return false;
+            }
+            return true;
+          });
+          final outage = Stopwatch()..start();
+          for (final second in [0, 85]) {
+            final wait = Duration(seconds: second) - outage.elapsed;
+            if (wait > Duration.zero) await Future<void>.delayed(wait);
+            final before = Map.of(mailbox.acceptedByLabel);
+            await postBoth(owner, 'outage $second owner');
+            await postBoth(member, 'outage $second member');
+            await waitForRecovery('Nostr after ${second}s of path loss', converged);
+            await verifyMailboxOnly(before);
+          }
+          expect(gate.refused, greaterThan(refused));
+          final beforeReturn = Map.of(mailbox.acceptedByLabel);
+          final bytes = gate.forwardedBytes;
+          mark('reopening system path');
+          gate.resume();
+          await waitFor(
+            'system path readmitted automatically',
+            () async =>
+                gate.forwardedBytes > bytes &&
+                (await a.client.peerPnetStatus(bob.bytes)).admitted &&
+                (await b.client.peerPnetStatus(alice.bytes)).admitted,
+          );
+          await postBoth(owner, 'automatic return');
+          await waitFor('automatic return receipts', converged);
+          expect(mailbox.acceptedByLabel, beforeReturn);
+        }
+        mailbox.online = false;
       }
 
       Future<void> replayAfterLostReceipt({
@@ -1364,7 +1410,9 @@ void main() {
         dylib == null ||
         hv == null ||
         Platform.environment['XVEIL_NOSTR_STAND_PORT'] == null,
-    timeout: const Timeout(Duration(minutes: 5)),
+    timeout: Timeout(
+      Duration(minutes: Platform.environment['XV_YGG_LONG_OUTAGE'] == '1' ? 10 : 5),
+    ),
   );
   test(
     'group recovery through a returning Veil relay after Yggdrasil loss',

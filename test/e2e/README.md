@@ -3110,6 +3110,25 @@ restore only Nostr. Require new events on both mailbox labels for each
 recovery and no live peers. After restarting offline, check that the
 removed member cannot post or see the owner's later posts.
 
+Run `bash tool/nostr_stand.sh --group-handover --long-outage -r expanded`
+to insert a second path failure after the first direct recovery. Both
+profiles and both system Yggdrasil interfaces stay running. The TCP gate
+refuses retries. Immediately after disconnect and again at least 85 s
+later each profile writes to both conversations. Require fresh deposits
+on both Nostr labels, exact histories and empty queues each time.
+Reopen only the gate. Require new traffic through it and admission on
+both clients without a manual join or session notification. The next
+group and channel posts must settle without another Nostr deposit.
+The normal replay, offline restart and removal checks still run.
+
+On 2026-12-27 with Veil 0.12.14 on macOS, the two Nostr batches settled
+in 1.7 s and 1.9 s. Direct admission returned 33.1 s after reopening the
+gate. Later, after a lost direct receipt, Nostr replayed the committed
+post once and the remaining queues drained 84.9 s after that replay.
+Both removals survived the final restart. This 333 s run used two
+isolated system interfaces and a local Nostr relay. The timings include
+polling and retry delays and are observations from this run only.
+
 A retained community update replayed before the removal notice can
 generate another holder receipt. Before the fix three such receipts
 remained queued on the former member after the owner had drained both
@@ -6606,6 +6625,27 @@ Yggdrasil при потере подтверждения. Для другой з
 проверяются новые события по обеим меткам при отсутствии активных соседей.
 После очередного запуска без сети исключённый участник не может писать
 и не видит более поздних записей владельца.
+
+Команда `bash tool/nostr_stand.sh --group-handover --long-outage -r expanded`
+добавляет второй обрыв после первого возврата прямой связи. Оба профиля
+и системные интерфейсы Yggdrasil продолжают работать. Прокси TCP отклоняет
+повторные подключения. Сразу после обрыва и ещё раз спустя минимум 85 с
+оба профиля пишут в обе беседы. Каждый раз нужны новые события по обеим
+меткам Nostr, совпадение историй и пустые очереди. Стенд открывает только
+прокси и ждёт нового трафика и допуска на обеих сторонах без ручного
+подключения или уведомления о готовности сессии. Следующие записи группы
+и канала должны получить подтверждения без новых публикаций в Nostr.
+Далее выполняются обычные проверки повторной доставки, перезапуска без
+сети и исключения участника.
+
+27.12.2026 на macOS с Veil 0.12.14 обе партии через Nostr прошли
+за 1,7 и 1,9 с. Прямая связь вернулась через 33,1 с после открытия
+прокси. Позже при потере прямого подтверждения уже сохранённая запись
+пришла повторно через Nostr без дубля в истории. Оставшиеся очереди
+опустели через 84,9 с после повтора. Оба исключения сохранились после
+перезапуска. Время включает ожидание опросов и повторных попыток.
+Это один прогон за 333 с на двух изолированных системных интерфейсах
+с локальным реле Nostr.
 
 Если старая запись сообщества приходит раньше уведомления об исключении,
 клиент повторно отправляет квитанцию о хранении. До исправления три такие

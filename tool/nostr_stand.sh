@@ -51,6 +51,11 @@ esac
 if [[ "${1:-}" == --group-handover ]]; then
   [[ "$runner" == tool/yggdrasil_stand.py ]] || exit 2
   shift
+  export XV_YGG_LONG_OUTAGE=0
+  if [[ "${1:-}" == --long-outage ]]; then
+    export XV_YGG_LONG_OUTAGE=1
+    shift
+  fi
   python3 -B "$runner" --plain-name 'group recovery through Nostr' "$@"
   exit
 fi
