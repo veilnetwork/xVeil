@@ -699,6 +699,23 @@ attempt sends a distinct token. The stand allows nine 10-second attempts
 per connection and fails on stale data or a missing reply. This checks
 TCP recovery separately from Veil admission and application retries.
 
+Use `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --repeat`
+for five 22-second outages with one surviving listener. Each seven-byte
+request identifies the restart and attempt. A stale token fails immediately.
+A slow recovery stays in the sample even if a later attempt succeeds.
+The command fails after the series if any restart round trip exceeded
+ten seconds. It reports the longest dial and the longest interval from
+worker launch to reply separately. Both exclude the intentional outage
+and the initial connection. Route depth counts the destination's tree
+coordinates. Depth zero can mean the root when a path exists. Check
+the path field for absence.
+
+On 2026-12-26 four isolated pairs completed 20 such restarts in
+1.45–2.16 s per dial without a retry. Two listeners saw depth one and two
+saw depth two. All four kept their sessions past one minute. A separate
+five-restart CLI run peaked at 2.16 s from dial and 3.18 s from launch.
+This does not rule out the longer delays observed in earlier trials.
+
 Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --live`
 to restart after one second while keeping the original service socket open.
 The first restart also completes and cancels an empty TCP connection.
@@ -2903,6 +2920,24 @@ Android проверяет, что непрочитанным осталось �
 Принимающий узел продолжает работать. На каждое подключение отводится
 до девяти попыток по десять секунд. У каждой попытки своя метка. Получение
 устаревших данных или отсутствие ответа означает ошибку.
+
+Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --repeat`
+проверяет пять отключений по 22 секунды с одним работающим принимающим
+узлом. В семи байтах запроса указаны номера перезапуска и попытки.
+Устаревший запрос сразу прерывает тест. Медленное восстановление остаётся
+в выборке даже после успешного повтора. Если хоть одна отправка после
+перезапуска заняла более десяти секунд, серия заканчивается ошибкой.
+Отдельно выводятся максимумы от начала подключения и от запуска процесса
+до ответа. Первичное подключение и заданная пауза в замер не входят.
+Поле depth показывает глубину адресата в дереве маршрутизации.
+У корня глубина нулевая. Отсутствие пути обозначается полем path=absent.
+
+26.12.2026 четыре изолированные пары прошли 20 таких перезапусков
+за 1,45–2,16 с на подключение без повторов. Два принимающих узла видели
+глубину один, два других — два. На всех четырёх сессии прожили больше
+минуты. В отдельной серии из пяти перезапусков максимальное время от
+начала подключения составило 2,16 с, от запуска процесса — 3,18 с.
+Этот результат не исключает редких задержек из прежних прогонов.
 
 Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --live`
 перезапускает инициатора через секунду. Старый сокет службы остаётся

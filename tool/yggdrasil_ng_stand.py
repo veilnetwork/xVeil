@@ -97,6 +97,7 @@ def main(args):
         probe_mode = {
             ("--probe",): "maximum",
             ("--probe", "--short"): "short",
+            ("--probe", "--repeat"): "repeat",
             ("--probe", "--live"): "live",
             ("--probe", "--cold-map"): "cold-map",
             ("--probe", "--reroute"): "reroute",
@@ -271,7 +272,7 @@ def restart_dialer(binary, neighbour, probe_mode=None):
                 path, age, tx, rx, sent, accepted, depth = receive(worker, b"STATUS")
                 if reroute and role == "listen" and int(depth) != (2 if iteration == 1 else 1):
                     raise RuntimeError("Return path does not match the selected tree")
-                print(f"{role} path={path.decode()} session_s={age.decode()} "
+                print(f"{role} path={path.decode()} depth={int(depth)} session_s={age.decode()} "
                       f"tx={int(tx)} rx={int(rx)} submitted={int(sent)} accepted={int(accepted)}",
                       flush=True)
 
@@ -302,7 +303,11 @@ def restart_dialer(binary, neighbour, probe_mode=None):
         if not maximum:
             attach(stable, addr, b"LISTEN")
         old = None
-        for iteration in range(3):
+        # Exercise the same surviving listener beyond the first minute.
+        repeat = probe_mode == "repeat"
+        restarts = 5 if repeat else 2
+        samples = []
+        for iteration in range(restarts + 1):
             port = attach(child, other, b"DIAL")
             if maximum and iteration == 0:
                 # The remote worker has no listener yet. Require the local
@@ -360,10 +365,23 @@ def restart_dialer(binary, neighbour, probe_mode=None):
                         incoming.sendall(b"world")
                         if client.recv(5, socket.MSG_WAITALL) != b"world":
                             raise RuntimeError("Unexpected listener reply")
-                        elapsed = time.monotonic() - started
+                        finished = time.monotonic()
+                        elapsed = finished - started
+                        if repeat and iteration:
+                            samples.append((elapsed, finished - launched))
                         status()
                         print(f"Dial {iteration + 1} round trip: {elapsed:.2f}s", flush=True)
-                        if iteration == 2:
+                        if iteration == restarts:
+                            if repeat:
+                                # Keep collecting evidence after a slow recovery,
+                                # but do not report eventual delivery as timely.
+                                slow = sum(seconds > 10 for seconds, _ in samples)
+                                print(f"Restarts {len(samples)}, over 10s: {slow}, "
+                                      f"max dial {max(t for t, _ in samples):.2f}s, "
+                                      f"max from launch {max(t for _, t in samples):.2f}s",
+                                      flush=True)
+                                if slow:
+                                    raise RuntimeError("Restart exceeded the handshake window")
                             return
                         child.kill()
                         child.wait(timeout=5)
@@ -383,6 +401,7 @@ def restart_dialer(binary, neighbour, probe_mode=None):
                     leaf.stdin.close()
                     leaf.wait(timeout=5)
             time.sleep(1 if live else 7)
+            launched = time.monotonic()
             restored, child, _ = start(seed)
             if restored != addr or stable.poll() is not None:
                 raise RuntimeError("Worker identity or stable process changed")
