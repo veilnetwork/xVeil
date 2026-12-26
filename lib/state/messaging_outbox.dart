@@ -2084,9 +2084,17 @@ class _MessagingOutbox {
       try {
         final mailbox = entry.groupMailbox;
         if (mailbox != null) {
+          final replication = _owner._replication;
+          replication._refreshGroupHandlers();
+          final epoch = replication._groupEpoch;
           if (!await mailbox.allowed() ||
               attempt.invalidated ||
               !inSnapshot() ||
+              !replication._canSendGroupFrame(
+                entry.peer,
+                entry.frame.frameId,
+                epoch,
+              ) ||
               !identical(mailbox, _owner.nostrRouteFor?.call(entry.peer))) {
             return;
           }

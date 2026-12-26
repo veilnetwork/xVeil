@@ -786,6 +786,7 @@ class NostrChatRoute {
 
   Future<int> deposit(
     Uint8List wire, {
+    bool Function(String frameId)? groupCurrent,
     void Function(String frameId)? onGroupRefused,
   }) async {
     if (_closed || wire.length > 16384) return 0;
@@ -823,10 +824,16 @@ class NostrChatRoute {
     // A revoke followed by a new grant must not authorize old work.
     final contact = _contactRevision;
     final endpoint = _isEndpoint(envelope) ? _endpointRevision : null;
+    // Both queued chunks and relay connection setup can outlive the
+    // group binding under which the outbox admitted this snapshot.
+    final snapshot =
+        envelope.kind == WireKind.groupEntry ||
+        envelope.kind == WireKind.groupEntryChunk;
     bool current() =>
         !_closed &&
         contact == _contactRevision &&
-        (endpoint == null || endpoint == _endpointRevision);
+        (endpoint == null || endpoint == _endpointRevision) &&
+        (!snapshot || groupCurrent == null || groupCurrent(id!));
     final key = '${envelope.kind.name}:$id';
     // Keep the first retry in a fresh second for relays with capped history.
     // After that, at most one successful deposit per normal mailbox poll.
@@ -845,10 +852,7 @@ class NostrChatRoute {
     }
     try {
       final fallback = _fallbackRevision;
-      final freshGroup =
-          next == null &&
-          (envelope.kind == WireKind.groupEntry ||
-              envelope.kind == WireKind.groupEntryChunk);
+      final freshGroup = next == null && snapshot;
       final window = _groupWindow;
       final results = freshGroup && window != null
           ? <NostrMailRelay, bool>{}

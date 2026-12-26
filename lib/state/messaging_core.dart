@@ -1476,8 +1476,14 @@ class MessagingService {
     try {
       final route = nostrRouteFor?.call(peer);
       if (route != null && route.peer == peer && !_disposed) {
+        final epoch = _replication._groupEpoch;
         final published = await route.deposit(
           payload,
+          groupCurrent: (id) =>
+              !_disposed &&
+              identical(nostrRouteFor?.call(peer), route) &&
+              !_expiryLifecycle.pending &&
+              _replication._canSendGroupFrame(peer, id, epoch),
           onGroupRefused: (id) {
             if (!_disposed && identical(nostrRouteFor?.call(peer), route)) {
               _outbox._retryRefusedGroup(peer, id);

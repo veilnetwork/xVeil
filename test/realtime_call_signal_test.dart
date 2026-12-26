@@ -48,6 +48,7 @@ class _CallRoute extends Fake implements NostrChatRoute {
   @override
   Future<int> deposit(
     Uint8List wire, {
+    bool Function(String frameId)? groupCurrent,
     void Function(String frameId)? onGroupRefused,
   }) async => 0;
 }

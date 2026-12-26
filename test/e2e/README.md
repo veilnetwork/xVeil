@@ -1546,6 +1546,12 @@ four recent inbox reads across both profiles. These are local WSS timings
 starting at relay restoration. Public relay availability and later returns
 outside the subscription window can still require ordinary polling.
 
+After adding the group binding check, the 2026-12-26 run with embedded
+0.3.3 and Veil 0.12.14 recovered the refused writes in 5.231 s. From
+the start of handover, both profiles matched through the temporary relay
+at 36 s and through the regular relay at 42 s. Direct sessions returned
+without relays at 50 s. Offline histories and empty queues passed at 63 s.
+
 During each complete outage verify that each profile sees all earlier
 posts and only its own new posts, with pending frames for both streams.
 
@@ -3439,6 +3445,13 @@ failure. An event already submitted can still be accepted, but its late
 acknowledgement must not reopen a cancelled subscription. A new poll can
 deliver previously deferred mail once.
 
+Include `test/group_source_queue_test.dart` to check a stalled live send.
+An authorized Nostr attempt starts while the direct send is still pending.
+Replace the group handler during consent, while a chunk waits for capacity,
+or just before the relay write. The old attempt must not publish. The
+durable row remains available for a fresh attempt. Replacing the Nostr
+route must also stop the old write. These tests use simulated transports.
+
 On 2026-12-26 the system Yggdrasil stand with two Docker peers and local
 WSS passed `--p2p` in 40 s. After Nostr shutdown the group attachment,
 bidirectional file transfers and synthetic video and voice calls completed.
@@ -4894,6 +4907,12 @@ Yggdrasil без повторной рассылки адресов. Обычн�
 зафиксированы четыре запроса последних событий на два профиля. Замеры
 начинаются с возврата локального реле WSS. На публичных реле и после
 закрытия подписки может потребоваться плановый опрос.
+
+После добавления проверки обработчика группы 26.12.2026 на встроенном
+узле 0.3.3 с Veil 0.12.14 отклонённые записи дошли за 5,231 с. От начала
+теста истории обоих профилей совпали через временное реле на 36-й секунде
+и через обычное на 42-й. Прямые соединения без реле восстановились на
+50-й секунде. На 63-й проверены обе истории без сети и пустые очереди.
 
 При каждом полном обрыве связи в профиле должны быть видны все прежние
 записи и только собственные новые публикации. Для группы и канала
@@ -6842,6 +6861,14 @@ Yggdrasil на одном Mac с двумя узлами Docker соединен
 Реле может принять уже отправленное событие, но его позднее подтверждение
 не должно возобновить отменённую подписку. При новом опросе отложенные
 сообщения должны дойти один раз.
+
+Добавьте `test/group_source_queue_test.dart` для проверки зависшей отправки.
+При наличии разрешения отправка через Nostr начинается, пока прямое
+соединение ещё ждёт ответа. Если обработчик группы сменился во время
+проверки разрешения, ожидания места в очереди или перед записью на реле,
+старая попытка не должна публиковать данные. Запись в очереди сохраняется
+для новой попытки. Смена маршрута Nostr также отменяет старую запись.
+Эти сценарии используют имитацию транспорта.
 
 26.12.2026 на двух системных узлах Yggdrasil в Docker с локальным WSS
 прошёл тест `--p2p` за 40 с. После отключения Nostr удалось получить

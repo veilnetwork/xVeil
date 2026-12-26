@@ -522,6 +522,32 @@ void main() {
     '{}',
   ).withFrameId(transfer(to, gid: gid)).encode();
 
+  test(
+    'group rebinding during relay setup withholds the old snapshot',
+    () async {
+      final route = create(groups: true, replies: receive);
+      final wire = snapshot(_peer);
+      var current = true;
+      relay.beforeWrite = () => current = false;
+      expect(
+        await route.deposit(
+          wire,
+          groupCurrent: (id) {
+            expect(id, transfer(_peer));
+            return current;
+          },
+        ),
+        0,
+      );
+      expect(current, isFalse);
+      expect(relay.submissions, 0);
+      expect(relay.watches, 0);
+      relay.beforeWrite = null;
+      expect(await route.deposit(wire, groupCurrent: (_) => true), 1);
+      expect(relay.submissions, 1);
+    },
+  );
+
   test('return of Veil cancels group replies and a queued renewal', () async {
     final route = create(groups: true, replies: receive);
     expect(await route.deposit(snapshot(_peer)), 1);

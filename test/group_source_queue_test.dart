@@ -82,13 +82,17 @@ class _RefusingRoute extends Fake implements NostrChatRoute {
   Future<bool> Function() allowed = () async => true;
 
   final refusals = <void Function()>[];
+  bool Function()? stillCurrent;
 
   @override
   Future<int> deposit(
     Uint8List wire, {
+    bool Function(String frameId)? groupCurrent,
     void Function(String frameId)? onGroupRefused,
   }) async {
     final id = WireEnvelope.decode(wire).frameId!;
+    if (groupCurrent != null) stillCurrent = () => groupCurrent(id);
+    if (groupCurrent?.call(id) == false) return 0;
     refusals.add(() => onGroupRefused!(id));
     return 0;
   }
@@ -164,6 +168,67 @@ _rig({
 }
 
 void main() {
+  for (final replaceRoute in [false, true]) {
+    test(
+      'Nostr starts during a stalled live send and rechecks '
+      '${replaceRoute ? "the route" : "the group binding"} before writing',
+      () async {
+        final r = await _rig();
+        final route = _RefusingRoute();
+        r.service.nostrRouteFor = (_) => route;
+        final send = r.service.sendGroupSnapshot(_id(2), 'ab' * 32, '{}');
+        await r.link.entered.future.timeout(const Duration(seconds: 2));
+        expect(route.refusals, hasLength(1));
+        expect(route.stillCurrent!(), isTrue);
+        if (replaceRoute) {
+          r.service.nostrRouteFor = null;
+        } else {
+          r.service.onGroupEntry = (_, _) async => true;
+        }
+        expect(route.stillCurrent!(), isFalse);
+        r.link.release.complete();
+        await send;
+        expect(await r.store.pendingOutboxFrames(), hasLength(1));
+      },
+    );
+  }
+
+  test(
+    'silent group retry rechecks its binding after mailbox consent',
+    () async {
+      final now = DateTime.now();
+      final r = await _rig(now: () => now);
+      final peer = _id(2);
+      await r.store.putSetting(
+        'peer_probe:${peer.hex}',
+        '${now.subtract(const Duration(hours: 5)).millisecondsSinceEpoch},'
+            '${now.millisecondsSinceEpoch}',
+      );
+      final id = 'grp:${'ab' * 32}:${'cd' * 32}:${peer.hex}';
+      await r.store.enqueueOutboxFrame(
+        id,
+        peer.hex,
+        const WireEnvelope.groupEntry('{}').withFrameId(id).encode(),
+      );
+      final route = _RefusingRoute();
+      r.service.nostrRouteFor = (_) => route;
+      var checked = false;
+      route.allowed = () async {
+        checked = true;
+        r.service.onGroupEntry = (_, _) async => true;
+        return true;
+      };
+      await r.service.debugFlushOutboxFrames();
+      expect(checked, isTrue);
+      expect(route.refusals, isEmpty);
+      expect(await r.store.pendingOutboxFrames(), hasLength(1));
+      route.allowed = () async => true;
+      await r.service.debugFlushOutboxFrames();
+      expect(route.refusals, hasLength(1));
+      expect(r.link.sent, isEmpty);
+    },
+  );
+
   test(
     'silent group mail respects consent, pacing and the live probe',
     () async {

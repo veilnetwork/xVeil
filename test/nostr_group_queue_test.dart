@@ -85,6 +85,33 @@ void main() {
     expect(gates, hasLength(16));
   });
 
+  test(
+    'queued chunk loses its group binding while waiting for capacity',
+    () async {
+      final active = List.generate(4, (i) => route.deposit(chunk(i)));
+      var current = true;
+      final queued = route.deposit(
+        chunk(4),
+        groupCurrent: (id) {
+          expect(id, 'grpc:$tid:4');
+          return current;
+        },
+      );
+      current = false;
+      gates.first.complete(false);
+      expect(await queued, 0);
+      expect(gates, hasLength(4));
+      for (final gate in gates.skip(1)) {
+        gate.complete(false);
+      }
+      await Future.wait(active);
+      final retry = route.deposit(chunk(4), groupCurrent: (_) => true);
+      expect(gates, hasLength(5));
+      gates.last.complete(false);
+      expect(await retry, 0);
+    },
+  );
+
   for (final close in [true, false]) {
     test(
       'revocation (close=$close) discards queued chunks before in-flight checks finish',
