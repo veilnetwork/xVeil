@@ -1046,10 +1046,9 @@ class MessagingService {
   /// this first treats its own devices as strangers.
   Future<bool> Function(NodeId peer)? isOwnDevice;
 
-  /// Asks the identity layer whether [peer] is the sovereign AUTHORITY of the
-  /// device group — a signing key, not a node. Nothing addressed to it can
-  /// ever be delivered, and a durable frame that names it re-drives forever.
-  Future<bool> Function(NodeId peer)? isSovereignAuthority;
+  /// The device group's signing key, if any. This address cannot
+  /// receive device sync replies. Read once per outbox pass across peers.
+  Future<NodeId?> Function()? sovereignAuthority;
 
   /// The address a PEER knows this identity by, when that differs from the
   /// node this device runs on.

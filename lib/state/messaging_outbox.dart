@@ -1550,7 +1550,30 @@ class _MessagingOutbox {
     final plannedSilentPeers = <String>{};
     NodeId? selfNode;
     String? selfIdentityHex;
-    bool? selfAliasIsAuthority;
+    // A stalled device journal must not block unrelated recipients. Keep
+    // unknown results for this pass only, including across chunk boundaries.
+    final resolveAuthority = _owner.sovereignAuthority;
+    Future<NodeId?>? authorityRead;
+    Future<bool?> authority(NodeId peer) async {
+      if (_owner.sovereignAuthority != resolveAuthority) return null;
+      if (resolveAuthority == null) return false;
+      try {
+        authorityRead ??= _flushReads.read<NodeId?>(
+          ('device-authority', resolveAuthority),
+          resolveAuthority,
+          const Duration(seconds: 2),
+          onClosed: () => throw StateError('outbox closing'),
+          rejectIfTimedOut: true,
+        );
+        final owner = await authorityRead;
+        if (_owner.sovereignAuthority != resolveAuthority) return null;
+        return owner == peer;
+      } catch (_) {
+        // Preserve the row until a fresh pass can decide its destination.
+        return null;
+      }
+    }
+
     try {
       selfNode = await _flushReads.read(
         'node-id',
@@ -1629,14 +1652,9 @@ class _MessagingOutbox {
               kind == WireKind.groupEntry || kind == WireKind.groupEntryChunk;
         } catch (_) {}
         if (groupReplication) {
-          try {
-            selfAliasIsAuthority ??=
-                await _owner.isSovereignAuthority?.call(peer) ?? false;
-          } catch (_) {
-            selfAliasIsAuthority = false;
-          }
-          if (selfAliasIsAuthority == true) {
-            if (!current(frame)) continue;
+          final isAuthority = await authority(peer);
+          if (isAuthority == null || !current(frame)) continue;
+          if (isAuthority) {
             // An old sync answer addressed the shared authority rather than
             // the requesting device. Fragments can reach different endpoints
             // and never assemble. Current sync asks carry a physical reply
@@ -1689,16 +1707,18 @@ class _MessagingOutbox {
       // retrying attempt 15 against an address nobody has ever listened on.
       // The frames predate the fix that stopped creating them; retire the
       // survivors instead of carrying them to every flush until the till TTL.
-      if (frame.frameId.startsWith('gcr:') &&
-          (await _owner.isSovereignAuthority?.call(peer) ?? false)) {
-        if (!consentCurrent()) continue;
-        devLog(
-          () =>
-              'xVeil[durable]: retire gcr fid=${frame.frameId} — addressed to '
-              'the sovereign authority, which is a key, not a node',
-        );
-        retire(frame.peerHex, frame.frameId);
-        continue;
+      if (frame.frameId.startsWith('gcr:')) {
+        final isAuthority = await authority(peer);
+        if (!consentCurrent() || isAuthority == null) continue;
+        if (isAuthority) {
+          devLog(
+            () =>
+                'xVeil[durable]: retire gcr fid=${frame.frameId} — addressed to '
+                'the sovereign authority, which is a key, not a node',
+          );
+          retire(frame.peerHex, frame.frameId);
+          continue;
+        }
       }
       // MY OWN DEVICE IS NOT A STRANGER, asked HERE because this is the line
       // that deletes. A sibling is never a contact — the identity does not

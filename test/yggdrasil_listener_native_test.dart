@@ -1372,8 +1372,7 @@ void main() {
           );
       await waitFor(
         'initial queues empty',
-        () async =>
-            await drained(left.store, bob) && await drained(right.store, alice),
+        () => deviceQueuesEmpty(left.store, right.store),
       );
 
       final relay = viaNostr
@@ -1550,8 +1549,7 @@ void main() {
         int? lastCount;
         Duration? quietSince;
         await waitFor('Nostr receipts settled', () async {
-          final empty = await drained(sender.store, bob) &&
-              await drained(recipient.store, alice);
+          final empty = await deviceQueuesEmpty(sender.store, recipient.store);
           final count = relay.accepted.values.expand((ids) => ids).length;
           if (!empty || count != lastCount) quietSince = null;
           lastCount = count;
@@ -1632,9 +1630,7 @@ void main() {
         ]);
         await waitFor(
           'queues empty after merge',
-          () async =>
-              await drained(sender.store, bob) &&
-              await drained(recipient.store, alice),
+          () => deviceQueuesEmpty(sender.store, recipient.store),
         );
         for (final service in [origin, replica]) {
           final item = (await service.listItems()).single;
@@ -1699,9 +1695,7 @@ void main() {
       final result = await verify(replica, offline, offlineBody);
       await waitFor(
         'queues empty after recovery',
-        () async =>
-            await drained(sender.store, bob) &&
-            await drained(recipient.store, alice),
+        () => deviceQueuesEmpty(sender.store, recipient.store),
       );
       expect(replica.noteHeads(result), hasLength(1));
       expect((await origin.listItems()).single.contentId, result.contentId);

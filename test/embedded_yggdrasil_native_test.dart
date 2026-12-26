@@ -575,6 +575,7 @@ done
           chats[i]!.allowStrangerGroupSync = group.allowStrangerGroupSync;
           chats[i]!.allowStrangerGroupReassembly =
               group.allowStrangerGroupReassembly;
+          chats[i]!.sovereignAuthority = group.sovereignAuthority;
           chats[i]!.isOwnDevice = group.isMyDeviceOrMaster;
           chats[i]!.myOtherDevices = group.addressableOwnDevices;
           expect(stack.myInvite.nodeId, master);

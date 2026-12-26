@@ -11,6 +11,15 @@ import 'package:xveil/state/messaging.dart';
 
 import 'stand_services.dart';
 
+// A receipt on the physical path must not hide a stranded copy under
+// the shared identity or another address in these disposable profiles.
+Future<bool> deviceQueuesEmpty(
+  HiddenVolumeStorage source,
+  HiddenVolumeStorage target,
+) async =>
+    (await source.pendingOutboxFrames()).isEmpty &&
+    (await target.pendingOutboxFrames()).isEmpty;
+
 Future<CloudService> openStandCloud(
   GroupService group,
   MessagingService messaging,
@@ -95,8 +104,7 @@ Future<void> exerciseDeviceCloud({
 
   Future<bool> pending(HiddenVolumeStorage store, NodeId peer) async =>
       (await store.pendingOutboxFrames()).any((row) => row.peerHex == peer.hex);
-  Future<bool> drained() async =>
-      !await pending(source, bob) && !await pending(target, alice);
+  Future<bool> drained() => deviceQueuesEmpty(source, target);
   final first = await origin.saveTextNote(title: 'Embedded', body: 'first');
   final copy = await verify(replica, first, 'first');
   await wait('initial receipts', drained);

@@ -393,13 +393,7 @@ final groupServiceProvider = Provider<GroupService?>((ref) {
   // this answer opens (content serving, ack dedup, call signals, endpoint
   // shares) closed against the one party there is nothing to protect from.
   messaging.isOwnDevice = service.isMyDeviceOrMaster;
-  messaging.isSovereignAuthority = (peer) async {
-    final hex = await service.deviceGroupIdHex();
-    if (hex == null) return false;
-    final bundle = await service.load(NodeId.fromHex(hex));
-    return bundle?.manifest.isSovereignDevice == true &&
-        bundle!.manifest.owner == peer;
-  };
+  messaging.sovereignAuthority = service.sovereignAuthority;
   // A local revoke must replace the verifier's held document before another
   // device can project new rows using an old delegation. Otherwise a rejected
   // message can be laundered through this device's valid signature on replay.
@@ -1057,7 +1051,7 @@ void _detachGroupBindings(MessagingService messaging, GroupService service) {
   messaging.allowStrangerGroupSync = null;
   messaging.allowStrangerGroupReassembly = null;
   messaging.isOwnDevice = null;
-  messaging.isSovereignAuthority = null;
+  messaging.sovereignAuthority = null;
   messaging.onMessageStored = null;
   messaging.ownHistoryEncode = null;
   messaging.ownHistoryApply = null;

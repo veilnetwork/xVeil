@@ -1428,9 +1428,9 @@ void main() {
       mA.selfIdentityHex = () async => authority.hex;
       mA.isOwnDevice = (peer) async => peer == authority || peer == b;
       var authorityChecks = 0;
-      mA.isSovereignAuthority = (peer) async {
+      mA.sovereignAuthority = () async {
         authorityChecks++;
-        return peer == authority;
+        return authority;
       };
       Future<void> queue(String id, NodeId peer, WireEnvelope envelope) =>
           sA.enqueueOutboxFrame(id, peer.hex, envelope.withFrameId(id).encode());
@@ -1451,12 +1451,61 @@ void main() {
           reason: 'a pass must not read the device journal once per slice');
     });
 
+    for (final stalled in [false, true]) {
+      test('unavailable authority check preserves queued copies and other peers '
+          '(stalled=$stalled)', () async {
+        final alias = _id(9);
+        mA.selfIdentityHex = () async => alias.hex;
+        mA.isOwnDevice = (peer) async => peer == alias;
+        final blocked = Completer<NodeId?>();
+        var checks = 0;
+        var recovered = false;
+        mA.sovereignAuthority = () async {
+          checks++;
+          if (recovered) return alias;
+          if (stalled) return blocked.future;
+          throw StateError('device journal busy');
+        };
+        Future<void> queue(String id, NodeId peer, WireEnvelope envelope) =>
+            sA.enqueueOutboxFrame(id, peer.hex, envelope.withFrameId(id).encode());
+        await queue('grp:old', alias, const WireEnvelope.groupEntry('{}'));
+        await queue('grpc:old:0', alias, const WireEnvelope.groupEntryChunk('{}'));
+        await queue('gcr:old', alias, const WireEnvelope.groupContentRequest('{}'));
+        await queue('gcr:peer', b, const WireEnvelope.groupContentRequest('{}'));
+        await queue('grp:other', b, const WireEnvelope.groupEntry('{}'));
+        tA.sentFrameIds.clear();
+        tA.peer = null;
+        try {
+          await mA.debugFlushOutboxFrames().timeout(const Duration(seconds: 4));
+          await _settle();
+          expect(checks, 1);
+          expect(tA.sentFrameIds, ['grp:other']);
+          expect(await sA.pendingOutboxFrames(), hasLength(5));
+          if (stalled) {
+            await mA.debugFlushOutboxFrames().timeout(const Duration(seconds: 1));
+            expect(checks, 1);
+          }
+        } finally {
+          recovered = true;
+          blocked.complete(null);
+          await _settle();
+        }
+        await mA.debugFlushOutboxFrames();
+        await _settle();
+        expect(checks, 2);
+        expect((await sA.pendingOutboxFrames()).map((f) => f.frameId),
+            unorderedEquals(['grp:other', 'gcr:peer']));
+        expect(tA.sentFrameIds, contains('gcr:peer'));
+        expect(tA.sentFrameIds, everyElement(isIn(['grp:other', 'gcr:peer'])));
+      });
+    }
+
     test('a self identity which is not an authority remains a valid destination',
         () async {
       final identity = _id(9);
       mA.selfIdentityHex = () async => identity.hex;
       mA.isOwnDevice = (peer) async => peer == identity;
-      mA.isSovereignAuthority = (_) async => false;
+      mA.sovereignAuthority = () async => null;
       await sA.enqueueOutboxFrame('grp:legacy', identity.hex,
           const WireEnvelope.groupEntry('{}').withFrameId('grp:legacy').encode());
       await mA.debugFlushOutboxFrames();

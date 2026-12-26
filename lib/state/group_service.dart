@@ -22978,6 +22978,13 @@ class GroupService implements ArchiveGroups {
     return broadcast(NodeId.fromHex(gidHex), reseed: true);
   }
 
+  Future<NodeId?> sovereignAuthority() async {
+    final hex = await deviceGroupIdHex();
+    if (hex == null) return null;
+    final manifest = (await load(NodeId.fromHex(hex)))?.manifest;
+    return manifest != null && manifest.isSovereignDevice ? manifest.owner : null;
+  }
+
   /// Transport addresses of my other devices, for calls, presence, group
   /// traffic and content pulls. A sovereign group's owner key is not a node
   /// to dial. Its identity member reaches the master only until that master

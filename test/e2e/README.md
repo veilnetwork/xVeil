@@ -1772,6 +1772,27 @@ settings and other physical devices keep the previous fallback.
 Both embedded device tests require exactly one remote address on the
 creator after reopening the two-device profile.
 
+At receipt checkpoints, `--ng --auto --linked`, `--ng --auto --devices`
+and the system Yggdrasil `--cloud` test inspect the entire outbox on each
+disposable profile. An empty queue for the sibling's physical ID alone
+could hide a copy addressed to the shared identity. During the Nostr-only
+stage of `--cloud`, both queues must stay empty and the relay event count
+must stay unchanged for two seconds before the direct path returns.
+
+The outbox reads the device group's signing key once per pass when it
+needs to check a group snapshot addressed to self or a content request.
+If that read fails or exceeds two seconds, affected frames wait for
+another pass. Other recipients can still receive unrelated frames.
+The two `unavailable authority check` cases in `durable_redrive_test.dart`
+inject an error and a stalled read. Only a fresh read after recovery may
+retire obsolete copies. A pending read is never duplicated.
+
+On 2026-12-26 both embedded cases passed. In one system run without
+Veil relays, revision 3 arrived through local Nostr at 41.07 s. At
+43.93 s the body was still absent. The direct session returned at
+44.14 s, the body arrived at 44.95 s and both queues were empty.
+The revoked device was excluded at 45.71 s. Times are from test start.
+
 In one pair of `--linked` runs on 2026-12-26, the shared identity accounted
 for 49 live send attempts before the fix and 26 afterwards. Slow IPC sends
 to it fell from 16 to 9. These counts include both profiles and retries.
@@ -4008,6 +4029,29 @@ Nostr открытой до 30 секунд. Через неё на штатну
 профили без записи и другие физические устройства сохраняют прежний
 запасной маршрут. В двух сценариях со встроенным узлом после повторного
 открытия профиля у создателя должен остаться один адрес второго устройства.
+
+После подтверждений в сценариях `--ng --auto --linked`,
+`--ng --auto --devices` и `--cloud` с системным Yggdrasil проверяем всю
+очередь каждого тестового профиля. Даже если для физического адреса
+второго устройства очередь пуста, в ней может остаться копия на общий
+адрес. На этапе `--cloud`, когда доступен только Nostr, прямую связь
+возвращаем после двух секунд с пустыми очередями и неизменным числом
+принятых реле событий.
+
+При проверке снимков группы на собственном адресе и запросов содержимого
+очередь один раз за проход читает ключ подписи группы устройств. При
+ошибке или ожидании дольше двух секунд зависимые кадры остаются в очереди.
+Отправка остальных продолжается. Два теста `unavailable authority check`
+в `durable_redrive_test.dart` имитируют ошибку и зависание. Пока чтение
+не завершилось, повторное не запускается. Устаревшие копии удаляются
+только после новой успешной проверки.
+
+26.12.2026 оба сценария со встроенным узлом прошли. В одном прогоне
+системного Yggdrasil без реле Veil метаданные третьей версии пришли
+через локальное реле Nostr на 41,07 с от старта. На 43,93 с содержимое
+ещё отсутствовало. Прямая связь вернулась на 44,14 с. На 44,95 с
+содержимое пришло и обе очереди опустели. На 45,71 с проверили, что
+исключённое устройство потеряло доступ.
 
 В паре прогонов `--linked` 26.12.2026 число попыток отправки на общий
 адрес снизилось с 49 до 26, медленных отправок IPC — с 16 до 9.

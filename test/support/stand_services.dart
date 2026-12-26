@@ -98,6 +98,8 @@ CloudService standCloudService(
   MessagingService messaging,
   HiddenVolumeStorage storage,
 ) {
+  messaging.selfIdentityHex = () async => group.selfId.hex;
+  messaging.sovereignAuthority = group.sovereignAuthority;
   messaging.isOwnDevice = group.isMyDeviceOrMaster;
   messaging.myOtherDevices = group.addressableOwnDevices;
   final service = CloudService(
