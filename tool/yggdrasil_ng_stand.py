@@ -94,16 +94,25 @@ def main(args):
         auto = bundle or args == ["--auto"]
         if (room or devices) and not auto:
             raise ValueError("--three, --devices and --linked require --auto with optional --bundle PATH")
-        probe_mode = {
-            ("--probe",): "maximum",
-            ("--probe", "--short"): "short",
-            ("--probe", "--repeat"): "repeat",
-            ("--probe", "--live"): "live",
-            ("--probe", "--cold-map"): "cold-map",
-            ("--probe", "--reroute"): "reroute",
-        }.get(tuple(args[1:])) if args[:1] == ["--restart-dialer"] else None
+        restart_listener = args[:1] == ["--restart-listener"]
+        restart = restart_listener or args[:1] == ["--restart-dialer"]
+        probe_mode = None
+        if restart and args[1:]:
+            modes = {
+                ("--probe", "--repeat"): "repeat",
+                ("--probe", "--live"): "live",
+                ("--probe", "--reroute"): "reroute",
+            }
+            if not restart_listener:
+                modes.update({
+                    ("--probe",): "maximum",
+                    ("--probe", "--short"): "short",
+                    ("--probe", "--cold-map"): "cold-map",
+                })
+            probe_mode = modes.get(tuple(args[1:]))
+            if probe_mode is None:
+                raise ValueError(f"Unknown probe mode for {args[0]}")
         probe = probe_mode is not None
-        restart = probe or args == ["--restart-dialer"]
         backoff = args == ["--retry-backoff"]
         retry = backoff or args == ["--retry-uplink"]
         profiles = auto or restart or retry or args == ["--profiles"]
@@ -135,7 +144,7 @@ def main(args):
             return
         if restart:
             with router(Path(scratch) / "pause") as neighbour:
-                restart_dialer(binary, neighbour, probe_mode)
+                restart_worker(binary, neighbour, probe_mode, restart_listener)
             return
         if profiles:
             if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
@@ -234,8 +243,8 @@ def retry_uplink(binary, pause, *, backoff=False):
         print(f"Uplink after three refusals: {elapsed:.2f}s", flush=True)
 
 
-def restart_dialer(binary, neighbour, probe_mode=None):
-    """Leave the passive worker online while the dialer loses its process."""
+def restart_worker(binary, neighbour, probe_mode, restart_listener):
+    """Restart one worker while preserving the other worker and its adapter."""
     live = probe_mode == "live"
     cold_map = probe_mode == "cold-map"
     reroute = probe_mode == "reroute"
@@ -267,11 +276,12 @@ def restart_dialer(binary, neighbour, probe_mode=None):
         def status():
             if probe_mode is None:
                 return
-            for role, worker in (("dial", child), ("listen", stable)):
+            dialer, listener = (stable, child) if restart_listener else (child, stable)
+            for role, worker in (("dial", dialer), ("listen", listener)):
                 worker.stdin.write(bytes(32) + bytes([5, 0, 0]))
                 path, age, tx, rx, sent, accepted, depth = receive(worker, b"STATUS")
-                if reroute and role == "listen" and int(depth) != (2 if iteration == 1 else 1):
-                    raise RuntimeError("Return path does not match the selected tree")
+                if reroute and worker is stable and int(depth) != (2 if iteration == 1 else 1):
+                    raise RuntimeError("Surviving peer path does not match the selected tree")
                 print(f"{role} path={path.decode()} depth={int(depth)} session_s={age.decode()} "
                       f"tx={int(tx)} rx={int(rx)} submitted={int(sent)} accepted={int(accepted)}",
                       flush=True)
@@ -297,19 +307,38 @@ def restart_dialer(binary, neighbour, probe_mode=None):
         # Select the actual dial side, without changing production address ordering.
         dial, listen = sorted((start(key) for key in seeds),
                               key=lambda row: row[0])
-        addr, child, seed = dial
-        other, stable, _ = listen
+        restarting, surviving = (listen, dial) if restart_listener else (dial, listen)
+        addr, child, seed = restarting
+        other, stable, _ = surviving
         maximum_hello = 24 + 64 * 1024
-        if not maximum:
+        if restart_listener:
+            # Reuse the same loopback dial port, mesh address and authorization.
+            port = attach(stable, addr, b"DIAL")
+        elif not maximum:
             attach(stable, addr, b"LISTEN")
         old = None
-        # Exercise the same surviving listener beyond the first minute.
+        # Exercise the same surviving peer beyond the first minute.
         repeat = probe_mode == "repeat"
         restarts = 5 if repeat else 2
         samples = []
         for iteration in range(restarts + 1):
-            port = attach(child, other, b"DIAL")
-            if maximum and iteration == 0:
+            if restart_listener:
+                attach(child, other, b"LISTEN")
+            else:
+                port = attach(child, other, b"DIAL")
+            if restart_listener and old is not None:
+                # The local application can still be connected to the dial
+                # adapter after its remote service and worker have vanished.
+                # A probe on that stream must not reach the new service.
+                retired = time.monotonic()
+                old.sendall(b"expired")
+                ready = select.select([server, old], [], [], 10)[0]
+                if server in ready or old not in ready or old.recv(1):
+                    raise RuntimeError("Stale dial stream did not retire cleanly")
+                old.close()
+                old = None
+                print(f"Previous dial stream retired in {time.monotonic() - retired:.2f}s", flush=True)
+            if maximum and not restart_listener and iteration == 0:
                 # The remote worker has no listener yet. Require the local
                 # adapter to retire a full cancelled hello before enabling it.
                 with socket.create_connection(("::1", port), timeout=3) as expired:
@@ -319,7 +348,7 @@ def restart_dialer(binary, neighbour, probe_mode=None):
                         raise RuntimeError("Unexpected reply to expired hello")
                 print("Cancelled maximum hello released before listen", flush=True)
                 attach(stable, addr, b"LISTEN")
-            if live and iteration == 1:
+            if live and not restart_listener and iteration == 1:
                 # A completed TCP handshake without any application bytes
                 # must neither retire the old bridge nor open another one.
                 with socket.create_connection(("::1", port), timeout=10) as idle:
@@ -362,8 +391,9 @@ def restart_dialer(binary, neighbour, probe_mode=None):
                         incoming.settimeout(10)
                         if incoming.recv(len(token), socket.MSG_WAITALL) != token:
                             raise RuntimeError("Missing or stale client data")
-                        incoming.sendall(b"world")
-                        if client.recv(5, socket.MSG_WAITALL) != b"world":
+                        reply = bytes([iteration, attempt]) + b"world"
+                        incoming.sendall(reply)
+                        if client.recv(len(reply), socket.MSG_WAITALL) != reply:
                             raise RuntimeError("Unexpected listener reply")
                         finished = time.monotonic()
                         elapsed = finished - started
@@ -386,8 +416,9 @@ def restart_dialer(binary, neighbour, probe_mode=None):
                         child.kill()
                         child.wait(timeout=5)
                         if live:
-                            # Keep the application end alive across the crash.
-                            old = stack.enter_context(incoming.dup())
+                            # Keep the surviving application socket across the crash.
+                            survivor = client if restart_listener else incoming
+                            old = stack.enter_context(survivor.dup())
                             break
                         # Simulate the surviving host detecting keepalive failure.
                         time.sleep(15)
@@ -407,19 +438,24 @@ def restart_dialer(binary, neighbour, probe_mode=None):
                 raise RuntimeError("Worker identity or stable process changed")
             if reroute:
                 # The replacement has no TCP adapter yet. Require the
-                # listener to learn the new tree depth before any dial.
+                # surviving peer to learn the new tree depth before any dial.
                 began = time.monotonic()
                 changed = False
+                previous = None
                 while time.monotonic() - began < 9:
                     stable.stdin.write(bytes(32) + bytes([5, 0, 0]))
                     path, *_, depth = receive(stable, b"STATUS")
+                    if previous != (path, depth):
+                        print(f"Passive path={path.decode()} depth={int(depth)} "
+                              f"at {time.monotonic() - began:.2f}s", flush=True)
+                        previous = (path, depth)
                     changed |= path == b"changed"
                     if changed and int(depth) == (2 if iteration == 0 else 1):
                         print(f"Passive reroute in {time.monotonic() - began:.2f}s", flush=True)
                         break
                     time.sleep(.25)
                 else:
-                    raise RuntimeError("Passive return path did not change before dial")
+                    raise RuntimeError("Surviving peer path did not change before dial")
 
 
 def forward(container, sock, target):

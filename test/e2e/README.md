@@ -768,6 +768,24 @@ saw depth two. All four kept their sessions past one minute. A separate
 five-restart CLI run peaked at 2.16 s from dial and 3.18 s from launch.
 This does not rule out the longer delays observed in earlier trials.
 
+Run `python3 -B tool/yggdrasil_ng_stand.py --restart-listener` to kill
+the receiving worker instead. The surviving dialer retains its original
+loopback port, mesh address and peer authorization. Only the listener
+is reattached. As in the dialer test, each request and reply carries
+the restart and attempt numbers. A mismatched reply fails the test.
+Append `--probe --repeat` for the five-restart timing gate described above.
+
+With `--restart-listener --probe --live`, two one-second restarts retain
+the old local client socket. After each restart, writing to this socket
+must produce EOF within ten seconds without opening the new service.
+The stand times retirement separately. A fresh client on the same dial
+port must then deliver the full 65,560-byte hello on the first attempt.
+On 26 December 2026 the old socket retired in 3.44 and 4.39 s, followed
+by round trips of 0.22 and 0.21 s. The corresponding quick dialer
+restart test passed in 0.16 and 2.15 s. These tests exercise TCP through
+a single isolated routing neighbour. They do not measure Veil session
+admission, mobile network changes or application queue delivery.
+
 Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --live`
 to restart after one second while keeping the original service socket open.
 The first restart also completes and cancels an empty TCP connection.
@@ -872,10 +890,24 @@ stayed unchanged. Asking for a return path using the full known routing
 key still left waits of 59.98 and 74.19 s. That experiment was removed.
 The cause of the long wait is unresolved.
 
-After an established inbound connection ends, the listener checks for a
-missing return path to that authorized peer at most 12 times, three seconds
+Run `python3 -B tool/yggdrasil_ng_stand.py --restart-listener --probe --reroute`
+to change the tree while the listener restarts. The dialer retains the
+same loopback adapter. Before the fix the second change failed twice.
+In the instrumented run the path was absent throughout the nine-second
+window. On 26 December 2026 two runs after the fix detected the first
+change in 0.52 and 0.26 s and the second in 1.02 and 1.03 s. All four
+new connections returned the current token on the first attempt.
+The default worker without probes also passed two 22-second outages per
+side. Round trips took 1.46 and 2.16 s after dialer restarts and 3.16 s
+each after listener restarts. The three-profile embedded WebRTC outage
+run without a Veil relay passed the media, mute, leave and chat checks.
+
+After an established routed connection ends, either side can check for
+a missing path to that authorized peer at most 12 times, three seconds
 apart. Recovery stops when the path is known or the peer is revoked.
-A known route alone does not guarantee a working Yggdrasil session.
+The next local client takes priority over the dialer's recovery loop.
+No additional service socket is opened. This does not resolve stalls
+when a route exists but the Yggdrasil session is unavailable.
 
 During a TCP handshake or while data awaits acknowledgement via the
 routing neighbour, the worker can request a fresh path even if one is
@@ -3275,6 +3307,25 @@ Android проверяет, что непрочитанным осталось �
 начала подключения составило 2,16 с, от запуска процесса — 3,18 с.
 Этот результат не исключает редких задержек из прежних прогонов.
 
+Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-listener`
+перезапускает принимающий процесс. Инициатор сохраняет исходный локальный
+порт, сетевой адрес и разрешение для собеседника. Заново подключается
+только принимающая сторона. В обоих вариантах запроса и ответа проверяются
+номера перезапуска и попытки. Несовпадение завершает тест с ошибкой.
+Параметры `--probe --repeat` включают описанную выше серию из пяти
+перезапусков с проверкой времени восстановления.
+
+В режиме `--restart-listener --probe --live` при двух перезапусках с паузой
+в одну секунду старый локальный клиент остаётся подключённым. После каждого
+перезапуска запись в старый сокет должна привести к EOF за десять секунд
+без открытия нового соединения со службой. Это время измеряется отдельно.
+Новый клиент через тот же порт должен передать все 65 560 байт приветствия
+с первой попытки. 26 декабря 2026 года старый сокет закрылся за 3,44 и
+4,39 с, обмен на новом занял 0,22 и 0,21 с. В проверке быстрого перезапуска
+инициатора обмен занял 0,16 и 2,15 с. Здесь проверяется TCP через одного
+изолированного соседа. Установка сессии Veil, смена мобильной сети
+и доставка очереди приложения в эти замеры не входят.
+
 Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --live`
 перезапускает инициатора через секунду. Старый сокет службы остаётся
 открытым. После первого перезапуска стенд также устанавливает и отменяет
@@ -3381,9 +3432,24 @@ Android проверяет, что непрочитанным осталось �
 ключу маршрутизации оставил задержки в 59,98 и 74,19 с. Экспериментальную
 правку убрали. Причина долгого ожидания остаётся открытой.
 
-После разрыва установленного входящего соединения узел проверяет обратный
-маршрут к разрешённому собеседнику до 12 раз с интервалом в три секунды.
-Проверки прекращаются при появлении маршрута или отзыве доступа.
+Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-listener --probe --reroute`
+меняет дерево при перезапуске принимающего узла. Инициатор сохраняет
+прежний локальный порт. До исправления вторая смена маршрута дважды
+завершалась ошибкой. В прогоне с диагностикой путь отсутствовал все
+девять секунд. 26 декабря 2026 года после исправления в двух прогонах
+первая смена обнаружена за 0,52 и 0,26 с, вторая за 1,02 и 1,03 с.
+Во всех четырёх случаях актуальная метка вернулась с первой попытки.
+Штатная сборка без диагностики также прошла по два отключения на 22 с
+с каждой стороны. После перезапуска инициатора обмен занял 1,46 и 2,16 с,
+при перезапуске принимающего узла оба раза по 3,16 с. Во встроенном
+режиме без реле Veil три профиля прошли проверки WebRTC с обрывом связи,
+отключением микрофона, выходом из звонка и обменом сообщениями.
+
+После разрыва установленного соединения через соседа обе стороны могут
+проверять наличие пути к разрешённому собеседнику до 12 раз с интервалом
+в три секунды. Проверки прекращаются при появлении маршрута или отзыве
+доступа. На стороне инициатора новый локальный клиент имеет приоритет
+перед поиском пути. Дополнительное подключение к службе не открывается.
 При наличии маршрута сессия Yggdrasil всё ещё может задержаться.
 
 При установке TCP-соединения через соседа или ожидании подтверждения

@@ -161,7 +161,7 @@ async fn attach(
             remote,
             tokio::spawn(async move {
                 loop {
-                    let (client, _) = local.accept().await?;
+                    let client = link.accept_local(&local).await?;
                     if routed && !link.linked().await {
                         continue;
                     }

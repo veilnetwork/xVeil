@@ -86,6 +86,9 @@ impl Device for Packets {
 // another one. Limit memory and let TCP recover lost packets by retransmission.
 pub const MAX_PEERS: usize = 32;
 
+const IDLE_PATH_ATTEMPTS: u8 = 12;
+const IDLE_PATH_INTERVAL: Duration = Duration::from_secs(3);
+
 // Veil 0.12.14 sends one framed hello before waiting for a response.
 // veil_proto::header::HEADER_SIZE + veil_session::handshake::MAX_HANDSHAKE_FRAME_BODY.
 const MAX_PREFACE: usize = 24 + 64 * 1024;
@@ -112,8 +115,8 @@ pub struct Peer {
     packets: Packets,
     interface: Interface,
     sent: usize,
-    // Set only after a routed, inbound TCP session reaches the local service.
-    recover_listener: bool,
+    // Only an established routed connection can arm idle path recovery.
+    recover_path: bool,
     replacement: Option<tcp::Socket<'static>>,
 }
 
@@ -332,7 +335,7 @@ impl Node {
             packets,
             interface,
             sent: 0,
-            recover_listener: false,
+            recover_path: false,
             replacement: None,
         })
     }
@@ -443,31 +446,57 @@ impl Peer {
         self.core.add_peer(&self.local_uri(port)).await
     }
 
-    // A restarted dialer can rediscover us while our return path is still
-    // broken. A passive TCP listener has no retransmit timer to refresh it.
-    // Retry only for the previous authorized peer, inside the pump so that
-    // revoking the peer also cancels recovery. Never open a host socket here.
+    // Neither end retransmits while waiting for the next local client or
+    // remote SYN. Only query an already authorized peer with a missing path.
+    // The owning worker task is cancelled and joined before revocation.
+    async fn path_ready_or_request(&self) -> bool {
+        if !self.linked().await {
+            return false;
+        }
+        if self
+            .core
+            .get_paths()
+            .await
+            .iter()
+            .any(|path| Node::address_for(&path.key) == self.peer)
+        {
+            return true;
+        }
+        let target = yggdrasil::address::Address(self.peer.octets()).get_key();
+        self.core.force_lookup(target).await;
+        false
+    }
+
+    /// Race the normal accept with bounded recovery after an established
+    /// dial. Never initiate a service connection or delay the next client.
+    pub async fn accept_local(&mut self, local: &tokio::net::TcpListener) -> io::Result<TcpStream> {
+        if std::mem::take(&mut self.recover_path) {
+            tokio::select! {
+                biased;
+                client = local.accept() => return client.map(|(stream, _)| stream),
+                _ = async {
+                    for _ in 0..IDLE_PATH_ATTEMPTS {
+                        tokio::time::sleep(IDLE_PATH_INTERVAL).await;
+                        if self.path_ready_or_request().await {
+                            break;
+                        }
+                    }
+                } => {}
+            }
+        }
+        local.accept().await.map(|(stream, _)| stream)
+    }
+
     async fn wait_for_packet(&mut self, attempts: &mut u8) -> Option<Vec<u8>> {
         while *attempts > 0 {
             tokio::select! {
                 packet = self.packets.incoming.recv() => return packet,
-                _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                _ = tokio::time::sleep(IDLE_PATH_INTERVAL) => {}
             }
             *attempts -= 1;
-            if !self.linked().await {
-                continue;
-            }
-            if self
-                .core
-                .get_paths()
-                .await
-                .iter()
-                .any(|path| Node::address_for(&path.key) == self.peer)
-            {
+            if self.path_ready_or_request().await {
                 break;
             }
-            let target = yggdrasil::address::Address(self.peer.octets()).get_key();
-            self.core.force_lookup(target).await;
         }
         *attempts = 0;
         self.packets.incoming.recv().await
@@ -540,8 +569,8 @@ impl Peer {
         let mut candidate = None;
         #[cfg(feature = "stand-probe")]
         let mut reported_idle = false;
-        let mut attempts = if std::mem::take(&mut self.recover_listener) && peer.is_none() {
-            12
+        let mut attempts = if std::mem::take(&mut self.recover_path) && peer.is_none() {
+            IDLE_PATH_ATTEMPTS
         } else {
             0
         };
@@ -666,6 +695,9 @@ impl Peer {
                 return Ok(());
             }
             if routed {
+                if peer.is_some() && tcp.state() == tcp::State::Established {
+                    self.recover_path = true;
+                }
                 let pending = tcp.send_queue();
                 let waiting = pending != 0
                     || matches!(tcp.state(), tcp::State::SynSent | tcp::State::SynReceived);
@@ -694,7 +726,7 @@ impl Peer {
                 match pending.take().ok_or(io::ErrorKind::NotConnected)?.await {
                     Ok(local) => {
                         local.set_nodelay(true)?;
-                        self.recover_listener = peer.is_none() && routed;
+                        self.recover_path = peer.is_none() && routed;
                         stream = Some(local);
                     }
                     Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
@@ -888,6 +920,26 @@ mod tests {
         assert!(!due(40, false, false));
         assert!(!due(60, true, false));
         assert!(due(62, true, false));
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_missing_path_never_holds_a_local_dial() {
+        let node = Node::new(SigningKey::generate(&mut OsRng)).await;
+        let remote = SigningKey::generate(&mut OsRng).verifying_key().to_bytes();
+        let mut peer = node.authorize(remote).unwrap();
+        let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
+        peer.recover_path = true;
+        let caller = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let accepted = timeout(Duration::from_millis(500), peer.accept_local(&listener))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(accepted.peer_addr().unwrap(), caller.local_addr().unwrap());
+        assert!(!peer.recover_path);
+        assert_eq!(peer.sent(), 0);
+        node.close().await.unwrap();
     }
 
     #[tokio::test]
