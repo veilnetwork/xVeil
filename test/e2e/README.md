@@ -581,6 +581,15 @@ all audio arrived but 183 of 750 video packets were missing. Stress
 uses 814–1,188 bytes per video packet and bypasses bitrate adaptation.
 These synthetic RTP counts do not measure camera, microphone or UI quality.
 
+On the same three devices with Veil 0.12.14, `--room --room-stress
+--room-pressure` delivered all 1,500 audio and 750 video packets exactly
+once across six directions. The stand keeps the growing audio sizes
+and packet cadence. It simulates sustained pressure, queues a report
+once per second and applies the group controller's 96 kbit/s target
+to synthetic video (492 bytes per packet at 25 fps). This verifies
+delivery at the capped size. It does not test automatic pressure
+detection, daemon acceptance of each sample or encoder behavior.
+
 With the unpublished Veil revision `3ac07cf7` on all three devices,
 the fixed-rate repeat delivered all 2,250 packets and the desktop pair
 remained connected. The stress test lost 185 video packets and no audio
@@ -3194,6 +3203,15 @@ Windows опережало часы Mac примерно на четыре се�
 В этом нагрузочном прогоне дошло всё аудио, потерялись 183 из 750
 видеопакетов. Размер видеопакетов рос от 814 до 1 188 байт без адаптации
 битрейта. Синтетический RTP не проверяет камеры, микрофоны и интерфейс.
+
+На тех же трёх устройствах с Veil 0.12.14 в режиме
+`--room --room-stress --room-pressure` по шести направлениям дошли
+все 1 500 аудио- и 750 видеопакетов без дублей. Размер аудиопакетов
+растёт как прежде, частота отправки прежняя. Стенд имитирует постоянную
+перегрузку и раз в секунду ставит отчёт в очередь. Контроллер группового
+звонка ограничивает битрейт до 96 кбит/с. При 25 кадрах в секунду стенд
+отправляет по 492 байта на видеопакет. Проверка не охватывает автоматику
+обнаружения перегрузки, приём каждого отчёта демоном и работу кодека.
 
 На неопубликованной версии Veil `3ac07cf7` на всех трёх устройствах
 при постоянной скорости повторно дошли все 2 250 пакетов, звонок

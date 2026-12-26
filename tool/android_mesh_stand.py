@@ -417,6 +417,8 @@ def main():
     scenario.add_argument("--room", action="store_true", help="Three-way video over Wi-Fi with two Mac profiles")
     parser.add_argument("--room-chat", action="store_true", help="Post group messages during --room media")
     parser.add_argument("--room-stress", action="store_true", help="Use increasing RTP sizes with --room")
+    parser.add_argument("--room-pressure", action="store_true",
+                        help="Apply group video budgets and report pressure during --room-stress")
     parser.add_argument("--room-peer", type=Path, help="Local launcher for a remote second desktop role")
     args = parser.parse_args()
     if args.room_peer:
@@ -425,6 +427,8 @@ def main():
         args.room_peer = args.room_peer.resolve()
     if args.room_chat and not args.room:
         parser.error("--room-chat requires --room")
+    if args.room_pressure and not args.room_stress:
+        parser.error("--room-pressure requires --room-stress")
     if args.room_stress and not args.room:
         parser.error("--room-stress requires --room")
     discover = args.discover or args.physical or args.calls or args.live_call
@@ -450,6 +454,7 @@ def main():
         if wifi:
             port = wifi.usb_port
         if args.room:
+            os.environ["XV_ROOM_PRESSURE"] = str(args.room_pressure).lower()
             os.environ["XV_ROOM_CHAT"] = str(args.room_chat).lower()
             os.environ["XV_ROOM_STRESS"] = str(args.room_stress).lower()
             apk = build(work, package, f"{wifi.local}:{port}#{pin}", None, "",

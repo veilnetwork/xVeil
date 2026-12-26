@@ -121,14 +121,19 @@ class CellularStandTest(unittest.TestCase):
 
 
 class WifiStandTest(unittest.TestCase):
-    def test_room_chat_cannot_silently_run_a_different_scenario(self):
-        with (patch.dict(stand.os.environ),
-              patch.object(stand, "output", side_effect=["device", stand.ABI]),
-              patch.object(sys, "argv", ["stand", "--room-chat", "--attachment"]),
-              contextlib.redirect_stderr(io.StringIO()) as errors,
-              self.assertRaises(SystemExit)):
-            stand.main()
-        self.assertIn("--room-chat requires --room", errors.getvalue())
+    def test_room_options_require_their_workload(self):
+        for args, message in (
+            (["--room-chat", "--attachment"], "--room-chat requires --room"),
+            (["--room", "--room-pressure"], "--room-pressure requires --room-stress"),
+            (["--attachment", "--room-stress", "--room-pressure"], "--room-stress requires --room"),
+        ):
+            with (self.subTest(args=args), patch.dict(stand.os.environ),
+                  patch.object(stand, "output", side_effect=["device", stand.ABI]),
+                  patch.object(sys, "argv", ["stand", *args]),
+                  contextlib.redirect_stderr(io.StringIO()) as errors,
+                  self.assertRaises(SystemExit)):
+                stand.main()
+            self.assertIn(message, errors.getvalue())
 
     def test_attachment_build_rejects_wrong_checkout_and_target(self):
         # The host TMPDIR may be under DISK, which this test must exclude.

@@ -13,6 +13,7 @@ import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/domain/group_call.dart';
 import 'package:xveil/state/call_bitrate_adapter.dart';
+import 'package:xveil/state/group_call_source_priority.dart';
 import 'package:xveil/state/group_service.dart';
 
 import 'mesh_room_engine.dart';
@@ -148,11 +149,19 @@ Future<void> phoneRoom({
     // Only the real group transport can carry the posts or their receipts.
     final requestChat =
         index == 1 && Platform.environment['XV_ROOM_CHAT'] == 'true';
-    final active = await sync('active', requestChat ? 'chat' : '');
-    final chat = active[1] == 'chat';
-    if (index == 1 && chat != requestChat) {
-      throw StateError('room chat mode mismatch');
+    final requestPressure =
+        index == 1 && Platform.environment['XV_ROOM_PRESSURE'] == 'true';
+    final requested = [
+      if (requestChat) 'chat',
+      if (requestPressure) 'pressure',
+    ].join(',');
+    final active = await sync('active', requested);
+    if (index == 1 && active[1] != requested) {
+      throw StateError('room mode mismatch');
     }
+    final modes = active[1].split(',');
+    final chat = modes.contains('chat');
+    final pressure = modes.contains('pressure');
     final posts = <Future<bool>>[];
     if (chat) {
       for (final m in links.values) {
@@ -190,23 +199,63 @@ Future<void> phoneRoom({
         const bool.fromEnvironment('PROBE_STRESS') ||
         Platform.environment['XV_ROOM_STRESS'] == 'true';
     const ticks = 250;
-    // Drive the highest rung under pressure at the stand's 25 fps.
-    // The test engine has no encoder, so size RTP payloads explicitly.
-    final budget =
-        CallBitrateAdapter(baseBitrateKbps: 150, baseFps: 25, initialLevel: 0)
-          ..constrainSource(
-            floor: false,
-            paused: false,
-            pressuredDirectPeers: links.length,
-          );
-    final videoBytes = 12 + budget.target.maxBitrateKbps * 1000 ~/ (8 * 25);
+    if (pressure && !stress) throw StateError('missing stress workload');
+    // Keep the original raw stress case. In the pressure case only the
+    // requested video bytes change. Use the same audio, cadence and fanout.
+    final priority = GroupCallSourcePriority();
+    final budget = CallBitrateAdapter(
+      baseBitrateKbps: pressure ? 240 : 150,
+      baseFps: 25,
+      initialLevel: 0,
+    );
+    final feedback = <Future<bool>>[];
+    void constrain(DateTime now) {
+      priority.noteTransportPressure(now);
+      priority.constrainVideo(
+        budget,
+        now: now,
+        pressured: true,
+        directPeers: links.length,
+      );
+      budget.applyPendingTarget(
+        (target) => engine.setVideoBitrate(
+          maxBitrateKbps: target.maxBitrateKbps,
+          maxFps: target.maxFps,
+        ),
+      );
+    }
+
+    constrain(DateTime.now());
+    final applied = budget.acknowledgedTarget!;
+    if (applied.maxFps != 25 || applied.maxBitrateKbps <= 0) {
+      throw StateError('invalid synthetic video budget');
+    }
+    final videoBytes = 12 + applied.maxBitrateKbps * 1000 ~/ (8 * 25);
     int audio(int sender, int i) => stress ? 64 + sender * ticks + i : 96;
-    int video(int sender, int i) =>
-        stress ? 814 + sender * (ticks ~/ 2) + i ~/ 2 : videoBytes;
+    int video(int sender, int i) {
+      if (!stress) return videoBytes;
+      final demand = 814 + sender * (ticks ~/ 2) + i ~/ 2;
+      return pressure && demand > videoBytes ? videoBytes : demand;
+    }
+
     int packet(int stream, int seq, int size) =>
         (stream << 28) | (seq << 12) | size;
     void sendTick(int i) {
       check();
+      if (pressure && i % 50 == 0) {
+        final now = DateTime.now();
+        constrain(now);
+        if (budget.acknowledgedTarget != applied) {
+          throw StateError('video budget changed');
+        }
+        // Keep real IPC off the media clock. A queued sample is not a
+        // daemon acknowledgement. Packet accounting remains independent.
+        feedback.add(
+          client
+              .reportLocalSourcePressure(pressured: true, sampledAt: now)
+              .catchError((Object _) => false),
+        );
+      }
       if (chat && postTicks.contains(i)) {
         // Never block the audio clock on storage or a network ACK.
         posts.add(
@@ -263,7 +312,24 @@ Future<void> phoneRoom({
         counts[i] = n;
       }
     } else {
-      await sync('sent', stress ? 'stress' : '$videoBytes');
+      final mode = pressure
+          ? 'pressure:$videoBytes'
+          : stress
+          ? 'stress'
+          : '$videoBytes';
+      final sent = await sync('sent', mode);
+      if (sent.any((value) => value != mode)) {
+        throw StateError('room budget mismatch');
+      }
+    }
+    if (pressure) {
+      final queued = await Future.wait(
+        feedback,
+      ).timeout(const Duration(seconds: 10));
+      if (queued.length != (sentTicks + 49) ~/ 50 ||
+          !queued.every((ok) => ok)) {
+        throw StateError('pressure samples not queued');
+      }
     }
     final drain = Stopwatch()..start();
     while (links.entries.any((e) {
