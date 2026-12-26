@@ -1,5 +1,6 @@
 // Opt-in Windows x64 probe. Loopback uses the callback stub. In mesh mode
 // each Flutter process owns one Veil node and its native media engine.
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
@@ -40,12 +41,20 @@ int _audioSsrc(Uint8List id) {
   return ssrc == 0 ? 1 : ssrc;
 }
 
+// Role 2 leaves first. Its physical inputs require a separate explicit
+// opt-in and are never opened by the single-process loopback fixture.
+bool get _physicalRoom =>
+    Platform.environment['XVEIL_WINDOWS_GROUP_PROBE'] == 'mesh' &&
+    Platform.environment['XV_WINDOWS_ROOM_CAPTURE'] == 'camera-and-mic';
+
 void main() => runProbe(0);
 
 void runProbe(int role) {
   final mode = Platform.environment['XVEIL_WINDOWS_GROUP_PROBE'];
   test(
-    'Windows native room receives injected Opus and exchanges synthetic video ($mode, $role)',
+    _physicalRoom
+        ? 'Windows native room with one physical camera and mic ($role)'
+        : 'Windows native room receives injected Opus and exchanges synthetic video ($mode, $role)',
     () => _room(role),
     skip: !Platform.isWindows || (mode != 'mesh' && (role != 0 || mode != '1')),
     timeout: const Timeout(Duration(minutes: 3)),
@@ -245,7 +254,9 @@ Future<void> _meshRoom(int role) async {
   final media = roomController(group, route, (id) {
     expect(NodeId(id), ids[role]);
     return engine = _MutedEngine(
-      NativeGroupAudioEngine.createWithSyntheticCamera(id)!,
+      _physicalRoom && role == 2
+          ? NativeGroupAudioEngine.create(id)!
+          : NativeGroupAudioEngine.createWithSyntheticCamera(id)!,
     );
   });
   final calls = GroupCallService(group, media: media)..start();
@@ -314,6 +325,15 @@ Future<void> _meshRoom(int role) async {
     handles,
     role: role,
     live: engine!.native,
+    physicalRoom: _physicalRoom,
+    onInputsStopped: () async {
+      await calls.setMicEnabled(false);
+      await calls.setCameraEnabled(false);
+      check(
+        calls.current?.micOn == false && calls.current?.cameraOn == false,
+        'physical inputs still announced',
+      );
+    },
     controller: media,
     onTick: (tick) {
       verifyCall();
@@ -402,6 +422,8 @@ Future<void> _exercise(
   List<int> handles, {
   int? role,
   NativeGroupAudioEngine? live,
+  bool physicalRoom = false,
+  Future<void> Function()? onInputsStopped,
   VeilGroupCallMediaController? controller,
   void Function(int)? onTick,
   Future<void> Function(String)? barrier,
@@ -421,8 +443,23 @@ Future<void> _exercise(
     3,
     (i) => Uint8List(area)..fillRange(0, area, 48 + 72 * i),
   );
-  // Muted senders have no capture clock. Inject 20 ms of Opus silence
-  // per channel at the datagram boundary, never unmute a real microphone.
+  // Inject 20 ms of Opus silence only on the synthetic channels.
+  final capture = physicalRoom && role == 2;
+  // Reserve time for the platform capture threads to finish shutting down.
+  const captureWindow = Duration(seconds: 24);
+  Timer? limit;
+  final elapsed = Stopwatch();
+  void stopInputs() {
+    if (limit == null) return;
+    limit!.cancel();
+    live!.setMicMuted(true);
+    check(live.stopCamera(), 'camera stop');
+    limit = null;
+    stdout.writeln(
+      'Windows capture inputs closed at ${elapsed.elapsedMilliseconds} ms',
+    );
+  }
+
   final send = transport
       .lookupFunction<
         Int32 Function(Uint64, Pointer<Uint8>, Size),
@@ -459,6 +496,29 @@ Future<void> _exercise(
     }
     final lastFrames = <int, VeilVideoFrame>{};
     await barrier?.call('started');
+    if (capture) {
+      // Only after every role has verified both isolated, non-relay peers.
+      elapsed.start();
+      limit = Timer(captureWindow, stopInputs);
+      check(live!.startCamera(), 'physical camera start');
+      stdout.writeln(
+        'Windows capture camera started at ${elapsed.elapsedMilliseconds} ms',
+      );
+      await Future<void>.delayed(Duration.zero);
+      check(
+        limit != null && elapsed.elapsed < captureWindow,
+        'camera startup deadline',
+      );
+      live.setMicMuted(false);
+      stdout.writeln(
+        'Windows capture audio requested at ${elapsed.elapsedMilliseconds} ms',
+      );
+    }
+    if (physicalRoom) {
+      await barrier!('inputs');
+    }
+    var cameraActive = false;
+    var micPackets = 0;
     final decoded = List.filled(incoming.length, 0);
     final audio = List.filled(incoming.length, 0);
     final emitted = List.filled(incoming.length, 0);
@@ -466,9 +526,11 @@ Future<void> _exercise(
         decoded.every((n) => n >= 10) &&
         audio.every((n) => n >= 20) &&
         emitted.every((n) => n >= 4800);
-    for (var tick = 0; tick < 240; tick++) {
+    for (var tick = 0; tick < (physicalRoom ? 300 : 240); tick++) {
+      if (capture && limit == null) break;
       onTick?.call(tick);
       for (final MapEntry(key: i, value: e) in engines.entries) {
+        if (capture) continue;
         frames[i].fillRange(0, width * 8, tick % 2 == 0 ? 32 : 200);
         check(e.pushVideoFrame(frames[i], uv, uv, width, height), 'push $i');
       }
@@ -477,8 +539,10 @@ Future<void> _exercise(
         rtp.setUint16(2, seq);
         rtp.setUint32(4, seq * 960);
         for (final (index, (src, _)) in outgoing.indexed) {
+          if (capture) continue;
           rtp.setUint32(8, _audioSsrc(ids[src]));
-          check(send(handles[index], packet, 15) == 0, 'inject audio');
+          final rc = send(handles[index], packet, 15);
+          check(rc == 0, 'inject audio src=$src link=$index seq=$seq rc=$rc');
         }
         await Future<void>.delayed(const Duration(milliseconds: 20));
       }
@@ -489,6 +553,16 @@ Future<void> _exercise(
             : controller.videoFrameFor(id).value;
         if (frame == null || identical(frame, lastFrames[index])) continue;
         lastFrames[index] = frame;
+        if (physicalRoom && src == 2) {
+          check(
+            frame.width > 0 &&
+                frame.height > 0 &&
+                frame.rgba.length == frame.width * frame.height * 4,
+            'camera frame',
+          );
+          decoded[index]++;
+          continue;
+        }
         final red = frame
             .rgba[4 * ((frame.height ~/ 2) * frame.width + frame.width ~/ 2)];
         check(
@@ -499,20 +573,45 @@ Future<void> _exercise(
       }
       if (tick % 10 == 9) {
         final stats = engines.map((i, e) => MapEntry(i, e.getStats()));
+        if (capture) {
+          cameraActive |= stats[2]!['camera_capturing'] == 1;
+          micPackets = stats[2]!['audio_tx_payload_pkts'] as int? ?? 0;
+        }
         for (final (index, (src, dst)) in incoming.indexed) {
           final key = NodeId(ids[src]).hex;
           final rx = stats[dst]!['audio_receivers']?[key];
           audio[index] = rx?['audio_rx_pkts'] as int? ?? 0;
           emitted[index] = rx?['audio_output_emitted_samples'] as int? ?? 0;
         }
-        if (ready() && (await allReady?.call() ?? true)) break;
+        if (physicalRoom && (tick % 40 == 19)) {
+          final own = stats[role]!;
+          stdout.writeln(
+            'Windows group $role tick=$tick camera=${own['camera_capturing']} '
+            'encoded=${own['video_tx_frames']} mic=${own['audio_tx_payload_pkts']} '
+            'decoded=$decoded packets=$audio emitted=$emitted',
+          );
+        }
+        if (ready() &&
+            (await allReady?.call() ?? true) &&
+            (!capture || (cameraActive && micPackets >= 20))) {
+          break;
+        }
       }
     }
+    stopInputs();
+    if (capture) {
+      await onInputsStopped!();
+      stdout.writeln(
+        'Windows capture camera=$cameraActive mic packets=$micPackets stopped',
+      );
+      check(cameraActive && micPackets >= 20, 'physical input missing');
+      check(live!.getStats()['camera_capturing'] == -1, 'camera still active');
+    }
     stdout.writeln(
-      'Windows group decoded frames $decoded, injected Opus packets $audio, emitted samples $emitted',
+      'Windows group decoded frames $decoded, Opus packets $audio, emitted samples $emitted',
     );
     check(decoded.every((n) => n >= 10), 'missing video');
-    check(audio.every((n) => n >= 20), 'missing injected audio');
+    check(audio.every((n) => n >= 20), 'missing audio');
     check(emitted.every((n) => n >= 4800), 'missing audio playout');
     if (barrier != null) {
       // Do not tear down the receiver while another peer is still sending.
@@ -528,6 +627,7 @@ Future<void> _exercise(
       check(engines[src]!.removePeer(NodeId(ids[dst])), 'remove $src -> $dst');
     }
   } finally {
+    stopInputs();
     calloc.free(packet);
     if (live == null) {
       for (final e in engines.values.toList().reversed) {
@@ -538,8 +638,8 @@ Future<void> _exercise(
   stdout.writeln('Windows native room closed');
 }
 
-// The controller can request an unmute while reconciling its roster. Never
-// let that request reach the physical microphone during this stand.
+// The controller cannot enable capture. Only the bounded physical test
+// above may open the native inputs directly after the room is ready.
 class _MutedEngine implements GroupAudioEngine {
   _MutedEngine(this.native) {
     native.setMicMuted(true);

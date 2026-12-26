@@ -606,6 +606,21 @@ sequence started. Check the log separately for `LIMIT tx_queue`,
 does not establish lossless transport. This is a single-host test using
 synthetic inputs with the microphone muted and no camera access.
 
+For a physical input check, obtain permission for the camera and microphone
+first. Set `XV_WINDOWS_ROOM_CAPTURE=camera-and-mic` for one Windows mesh run
+only. Profile 2 starts both devices after all three processes confirm their
+direct channels. It sends no generated frames or injected Opus. The other
+profiles keep their synthetic sources. The test stops capture on quorum or
+requests shutdown at 24 seconds, then announces both inputs off. Do not
+leave this variable set. Only frame and packet counts are reported. This
+check does not assess intelligibility or picture quality.
+
+On 2026-12-26 an earlier 12-second capture on Windows 11 with `d95a37e5`
+delivered six camera frames to each receiver and 165 and 166 audio packets
+by sample 99. The worker stopped capture before both receivers reached
+ten frames. A direct channel then changed and the test failed. The
+synthetic control passed with 10–11 frames per direction.
+
 A separate run on one Mac with three isolated system ygg0 interfaces used
 the same local Veil candidate and no Veil relay. Run
 `XV_YGG_QUEUE_DIAGNOSTICS=strict XVEIL_LOG_STDOUT=1 python3 -B tool/yggdrasil_stand.py --triangle-video --codecs --sustain --room-outage -r expanded`.
@@ -3817,6 +3832,22 @@ flutter test --no-pub -r expanded -j 3 `
 проверьте журнал на `LIMIT tx_queue`, `veil::queue_full` и `media.ingress.drop`.
 Успешные проверки Flutter не доказывают отсутствие потерь. Прогон выполнен
 на одном компьютере с тестовыми данными, без микрофона и камеры.
+
+Для проверки физических источников сначала получите разрешение на камеру
+и микрофон. Задайте `XV_WINDOWS_ROOM_CAPTURE=camera-and-mic` только на один
+прогон Windows в режиме mesh. Профиль 2 включает устройства после проверки
+прямых каналов всеми тремя процессами. Он не отправляет искусственных
+кадров и пакетов тишины. Два других профиля используют тестовые источники.
+После подтверждений от всех участников или через 24 секунды стенд
+запрашивает остановку захвата и сообщает об отключении обоих устройств.
+В отчёт попадают счётчики кадров и пакетов. Разборчивость речи и качество
+изображения здесь не оцениваются.
+
+26.12.2026 в первом варианте с лимитом 12 секунд на Windows 11 с `d95a37e5`
+к замеру 99 оба получателя приняли по шесть кадров с камеры и 165 и 166
+аудиопакетов. Захват остановился до получения десяти кадров, затем
+изменился прямой канал и проверка завершилась ошибкой. Контрольный прогон
+с тестовыми источниками прошёл с 10–11 кадрами в каждом направлении.
 
 Отдельный прогон на том же кандидате Veil прошёл без реле Veil на одном
 Mac с тремя изолированными системными интерфейсами ygg0. Команда запуска
