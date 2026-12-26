@@ -67,12 +67,12 @@ extension _GroupSourceSending on _MessagingReplication {
           frames.single.envelope,
           // A provider change cancels only the live attempt. The outbox
           // still owns the durable record for a later authorized retry.
-          liveSender: (wire) => _owner._send(
+          liveSender: (wire) => _sendInitialGroupWire(
             peer,
+            frames.single.frameId,
             wire,
             background: prepared.single.background,
-            admitTransport: () =>
-                _canSendGroupFrame(peer, frames.single.frameId, epoch),
+            epoch: epoch,
           ),
         );
         return;
@@ -147,9 +147,29 @@ extension _GroupSourceSending on _MessagingReplication {
     // Admission already owns the complete durable image. Never enqueue here:
     // TTL/ACK may have retired it while a preceding live attempt was pending.
     _owner._outbox.recordQueued(frameId, peer.hex);
-    await _owner._send(
+    await _sendInitialGroupWire(
+      peer,
+      frameId,
+      wire,
+      epoch: epoch,
+      background: background,
+    );
+  }
+
+  Future<void> _sendInitialGroupWire(
+    NodeId peer,
+    String frameId,
+    Uint8List wire, {
+    required int epoch,
+    required bool background,
+  }) {
+    // IPC submission can finish while Veil still waits for a send turn.
+    // Bound the initial small snapshot there. The durable outbox retains
+    // ordinary retries until ACK. Chunk trains keep their background lane.
+    return _owner._send(
       peer,
       wire,
+      boundedReliable: !background,
       background: background,
       admitTransport: () => _canSendGroupFrame(peer, frameId, epoch),
     );

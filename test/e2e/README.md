@@ -1556,6 +1556,27 @@ receipts. Windows still logged a 27.701 s send of 1,049 bytes and a
 21.144 s wait for a send turn. The run does not establish an overall
 latency improvement.
 
+Initial single-frame group snapshots now use the same local admission
+deadline on supported non-anonymous transports. The durable row survives
+expiry. Both inline sends and queued sync responses retry via ordinary
+reliable transport with the same bytes and retire only on confirmation.
+Chunked snapshots stay on the background path. IPC submission alone does
+not report whether an earlier attempt is still waiting in Veil.
+
+The 2026-12-26 repeat with this sender change delivered all six posts
+and 15,312 synthetic RTP packets on the same three devices. TX counters
+reached at least 32 on Android, 8 on Mac and 16 on Windows. The longest
+logged waits for a send turn were 7.727, 2.703 and 8.718 s respectively.
+Windows improved in this trial while Android waited longer. Retries
+can still exceed five seconds. The longest logged send took 14.241 s.
+
+Two three-profile system Yggdrasil runs with this change passed
+`--triangle-video --webrtc --room-outage --room-backlog` without Veil
+relays. Recovery including isolation took 3.910–3.954 s and 4.979–5.050 s.
+All profiles drained the group backlog. The remaining pair exchanged a
+post after departure. The summed lower bounds on TX drops were two and
+four. These runs used synthetic audio and video on one Mac.
+
 Run `TMPDIR=/private/tmp/ flutter test --no-pub test/group_receipt_queue_test.dart test/group_source_queue_test.dart`.
 Replace the group handlers during receipt routing or while preparing an
 initial or retried snapshot. The old attempt must stop at handoff. The
@@ -4259,6 +4280,30 @@ Yggdrasil прошёл с нижней границей 14 сбросов. Пе�
 до 11. По размеру нельзя однозначно определить квитанции. На Windows
 отправка 1 049 байт заняла 27,701 с, максимальное ожидание очереди
 составило 21,144 с. Общее снижение задержек не подтверждено.
+
+Для первой отправки небольшого снимка группы одним кадром действует
+тот же локальный срок, если транспорт поддерживает его и профиль не
+анонимный. После его истечения запись остаётся в хранилище. И при явной
+отправке, и при ответе из очереди синхронизации повтор идёт обычным
+надёжным путём с теми же байтами до подтверждения. Составные снимки
+остаются в фоновом режиме. Передача в IPC сама по себе не показывает,
+ждёт ли предыдущая попытка своей очереди в Veil.
+
+26.12.2026 после изменения отправителя на тех же трёх устройствах дошли
+все шесть сообщений и 15 312 синтетических пакетов RTP. Счётчики отбросов
+TX достигли как минимум 32 на Android, 8 на Mac и 16 на Windows. Максимумы
+ожидания очереди составили соответственно 7,727, 2,703 и 8,718 с. В этом
+прогоне на Windows ожидание сократилось, а на Android выросло. Повторные
+отправки всё ещё могут превышать пять секунд. Самая долгая отмеченная
+отправка заняла 14,241 с.
+
+С этим изменением прошли два прогона на трёх профилях через системный
+Yggdrasil без реле Veil в режиме
+`--triangle-video --webrtc --room-outage --room-backlog`. Восстановление
+вместе с изоляцией заняло 3,910–3,954 с и 4,979–5,050 с. На всех профилях
+опустели очереди группы. После выхода участника оставшаяся пара проверила
+доставку сообщения. Суммарно зарегистрировано минимум два и четыре отброса
+TX соответственно. Звук и видео синтетические, все профили на одном Mac.
 
 Запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/group_receipt_queue_test.dart test/group_source_queue_test.dart`.
 При смене обработчиков группы во время выбора адресата квитанции, подготовки

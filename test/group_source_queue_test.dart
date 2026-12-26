@@ -71,6 +71,16 @@ class _Link extends LoopbackTransport {
   }
 }
 
+class _ExpiringLink extends _Link implements BoundedReliableTransport {
+  final attempts = <WireEnvelope>[];
+
+  @override
+  Future<void> sendBoundedReliable(NodeId dst, Uint8List payload) async {
+    attempts.add(WireEnvelope.decode(payload));
+    throw TimeoutException('expired in local admission');
+  }
+}
+
 Future<void> _until(Future<bool> Function() check) async {
   final deadline = DateTime.now().add(const Duration(seconds: 2));
   while (!await check() && DateTime.now().isBefore(deadline)) {
@@ -108,14 +118,18 @@ class _DeferredBatchRetirement extends HiddenVolumeStorage {
 }
 
 Future<({HiddenVolumeStorage store, _Link link, MessagingService service})>
-_rig({HiddenVolumeStorage? supplied, DateTime Function()? now}) async {
+_rig({
+  HiddenVolumeStorage? supplied,
+  DateTime Function()? now,
+  _Link? transport,
+}) async {
   final store =
       supplied ?? HiddenVolumeStorage(FakeHvContainer().passwordOpener);
   await store.open(password: 'fixture', createIfMissing: true);
   await store.upsertContact(
     Contact(nodeId: _id(2), status: ContactStatus.accepted),
   );
-  final link = _Link();
+  final link = transport ?? _Link();
   final service = MessagingService(link, store, now: now);
   addTearDown(() async {
     if (!link.release.isCompleted) link.release.complete();
@@ -127,6 +141,53 @@ _rig({HiddenVolumeStorage? supplied, DateTime Function()? now}) async {
 }
 
 void main() {
+  for (final wait in [true, false]) {
+    test(
+      'expired initial group send retains ordinary retry (wait=$wait)',
+      () async {
+        var now = DateTime.now();
+        final link = _ExpiringLink()..hold = false;
+        final r = await _rig(transport: link, now: () => now);
+        await r.service.sendGroupSnapshot(
+          _id(2),
+          'ab' * 32,
+          '{"initial":true}',
+          awaitInitialSend: wait,
+        );
+        await _until(() async => link.attempts.isNotEmpty);
+        final saved = (await r.store.pendingOutboxFrames()).single;
+        expect(link.attempts.single.encode(), saved.wire);
+        expect(link.sent, isEmpty);
+        now = now.add(const Duration(seconds: 21));
+        await r.service.debugFlushOutboxFrames();
+        expect(link.attempts, hasLength(1));
+        expect(link.sent.single.encode(), saved.wire);
+        expect(await r.store.pendingOutboxFrames(), hasLength(1));
+        await r.service.deliverInbound(
+          InboundMessage(
+            src: _id(2),
+            provenance: SenderProvenance.sessionPeer,
+            payload: WireEnvelope.ack(saved.frameId).encode(),
+          ),
+        );
+        expect(await r.store.pendingOutboxFrames(), isEmpty);
+      },
+    );
+  }
+
+  test('chunked snapshots bypass bounded foreground admission', () async {
+    final link = _ExpiringLink()..hold = false;
+    final r = await _rig(transport: link);
+    await r.service.sendGroupSnapshot(
+      _id(2),
+      'ab' * 32,
+      jsonEncode({'text': 'a' * 4500}),
+    );
+    expect(link.attempts, isEmpty);
+    expect(link.sent.length, greaterThan(1));
+    expect(link.sent.every((e) => e.kind == WireKind.groupEntryChunk), isTrue);
+  });
+
   test('ordinary snapshots retain their initial transport wait', () async {
     final r = await _rig();
     var completed = false;
