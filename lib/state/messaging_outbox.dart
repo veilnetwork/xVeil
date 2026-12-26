@@ -2071,12 +2071,13 @@ class _MessagingOutbox {
     required bool Function() admitTransport,
   }) {
     final wire = frame.wire;
-    WireKind? kind;
+    WireEnvelope? decoded;
     try {
-      kind = WireEnvelope.decode(wire).kind;
+      decoded = WireEnvelope.decode(wire);
     } catch (_) {
       // Keep the existing ordinary path for an unreadable legacy frame.
     }
+    final kind = decoded?.kind;
     switch (kind) {
       case WireKind.callSignal:
         return _owner._realtimeControl._sendCallLive(
@@ -2106,9 +2107,21 @@ class _MessagingOutbox {
           final replication = _owner._replication;
           replication._refreshGroupHandlers();
           final epoch = replication._groupEpoch;
-          allowed = () =>
-              admitTransport() &&
-              replication._canSendGroupFrame(peer, frame.frameId, epoch);
+          allowed = () {
+            if (!admitTransport() ||
+                !replication._canSendGroupFrame(peer, frame.frameId, epoch)) {
+              return false;
+            }
+            if (kind == WireKind.groupEntry &&
+                decoded?.frameId == frame.frameId) {
+              _owner._realtimeControl._trackSnapshot(
+                peer,
+                frame.frameId,
+                epoch,
+              );
+            }
+            return true;
+          };
         }
         return _owner._send(
           peer,
@@ -2897,6 +2910,12 @@ class _MessagingOutbox {
     _owner._contacts.retireAcceptance(peerHex, frameId);
     _callReceiptKeys.remove(key);
     _groupCallReceiptKeys.remove(key);
+    if (_MessagingReplication._canonicalGroupTransfer(frameId)) {
+      _owner._realtimeControl._snapshotReceipts.remove((
+        peerHex,
+        _snapshotToken(frameId),
+      ));
+    }
     _invalidateCandidate(peerHex, frameId);
     if (_sendingUnpersisted.contains(key)) {
       // The row is still being written. Remember the ACK so the sender retires
@@ -2921,6 +2940,7 @@ class _MessagingOutbox {
     _flushReads.close();
     _callReceiptKeys.clear();
     _groupCallReceiptKeys.clear();
+    _owner._realtimeControl._snapshotReceipts.clear();
     _transientDeadlines.clear();
     _replicationDeadlines.clear();
     _replicationAdmissionDeadlines.clear();

@@ -43,9 +43,11 @@ class _Transport
   final inbound = StreamController<InboundMessage>.broadcast();
   final rt = StreamController<InboundMessage>.broadcast();
   final receipts = <WireEnvelope>[];
+  final firstSnapshot = Completer<Uint8List>();
   _Transport? other;
   bool blockOrdinaryAck = false;
   bool rejectRealtime = false;
+  int heldDirect = 0;
   int relayAttempts = 0;
   Completer<void>? holdDirect;
   int ordinaryRoomSignals = 0;
@@ -64,6 +66,9 @@ class _Transport
     bool anonymous = false,
   }) async {
     final envelope = WireEnvelope.decode(wire);
+    if (envelope.kind == WireKind.groupEntry && !firstSnapshot.isCompleted) {
+      firstSnapshot.complete(wire);
+    }
     if (envelope.kind == WireKind.groupCallSignal) {
       ordinaryRoomSignals++;
       ordinaryRoomFrames.add(envelope);
@@ -83,7 +88,10 @@ class _Transport
     Uint8List wire, {
     bool anonymous = false,
   }) async {
-    if (holdDirect != null) return holdDirect!.future;
+    if (holdDirect != null) {
+      heldDirect++;
+      return holdDirect!.future;
+    }
     return _submitRealtime(wire);
   }
 
@@ -173,6 +181,155 @@ void main() {
     await aStore.close();
     await bStore.close();
   });
+  test(
+    'direct snapshot ACK retires only the pending authenticated row',
+    () async {
+      receiver.onGroupEntry = (_, _) async => true;
+      await sender.sendGroupSnapshot(peer, 'ab' * 32, '{"entry":1}');
+      final row = (await aStore.pendingOutboxFrames()).single;
+      expect(
+        await a.firstSnapshot.future.timeout(const Duration(seconds: 3)),
+        row.wire,
+      );
+      await receiver.deliverInbound(
+        InboundMessage(
+          src: me,
+          payload: row.wire,
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      final receipt = b.receipts.single;
+      expect(receipt.id, startsWith('gs1:'));
+      expect(receipt.id, isNot(contains('ab' * 32)));
+      expect(b.ordinaryReceipts, [row.frameId]);
+      expect(b.relayAttempts, 0);
+      for (final invalid in [
+        'claimed',
+        'sender',
+        'device',
+        'reply',
+        'shape',
+        'unknown',
+      ]) {
+        a.rt.add(
+          InboundMessage(
+            src: invalid == 'sender' ? _id(3) : peer,
+            srcDevice: invalid == 'device' ? _id(4) : null,
+            replyId: invalid == 'reply' ? 8 : 0,
+            payload: switch (invalid) {
+              'shape' => WireEnvelope(
+                WireKind.ack,
+                'extra',
+                id: receipt.id,
+              ).encode(),
+              'unknown' => WireEnvelope.ack('gs1:${'0' * 64}').encode(),
+              _ => receipt.encode(),
+            },
+            provenance: invalid == 'claimed'
+                ? SenderProvenance.claimed
+                : SenderProvenance.sessionPeer,
+          ),
+        );
+        await pumpEventQueue();
+        expect(
+          await aStore.pendingOutboxFrames(),
+          hasLength(1),
+          reason: invalid,
+        );
+      }
+      a.rt.add(
+        InboundMessage(
+          src: peer,
+          payload: receipt.encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      await pumpEventQueue();
+      expect(await aStore.pendingOutboxFrames(), isEmpty);
+    },
+  );
+
+  for (final change in ['blocked', 'binding', 'device']) {
+    test('direct snapshot ACK cannot cross a change in $change', () async {
+      receiver.onGroupEntry = (_, _) async => true;
+      await sender.sendGroupSnapshot(peer, 'ab' * 32, '{"entry":3}');
+      final wire = await a.firstSnapshot.future.timeout(
+        const Duration(seconds: 3),
+      );
+      await receiver.deliverInbound(
+        InboundMessage(
+          src: me,
+          payload: wire,
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      if (change == 'blocked') {
+        await aStore.upsertContact(
+          Contact(nodeId: peer, status: ContactStatus.blocked),
+        );
+      } else if (change == 'binding') {
+        sender.onGroupEntry = (_, _) async => true;
+      } else {
+        sender.routeFor = (_) => _id(3);
+      }
+      a.rt.add(
+        InboundMessage(
+          src: peer,
+          payload: b.receipts.single.encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      await pumpEventQueue();
+      expect(await aStore.pendingOutboxFrames(), hasLength(1));
+    });
+  }
+
+  test(
+    'stalled direct receipts stay bounded and never hold ordinary ACKs',
+    () async {
+      receiver.onGroupEntry = (_, _) async => true;
+      final hold = b.holdDirect = Completer<void>();
+      try {
+        for (var i = 0; i < 18; i++) {
+          final body = '{"entry":$i}';
+          await sender.sendGroupSnapshot(peer, 'ab' * 32, body);
+          final row = (await aStore.pendingOutboxFrames()).singleWhere(
+            (entry) => WireEnvelope.decode(entry.wire).body == body,
+          );
+          await receiver.deliverInbound(
+            InboundMessage(
+              src: me,
+              payload: row.wire,
+              provenance: SenderProvenance.sessionPeer,
+            ),
+          );
+        }
+        expect(b.ordinaryReceipts, hasLength(18));
+        expect(b.heldDirect, 16);
+      } finally {
+        hold.complete();
+        b.holdDirect = null;
+      }
+    },
+  );
+
+  test('direct snapshot ACK failure preserves ordinary recovery', () async {
+    receiver.onGroupEntry = (_, _) async => true;
+    await sender.sendGroupSnapshot(peer, 'ab' * 32, '{"entry":2}');
+    final row = (await aStore.pendingOutboxFrames()).single;
+    b.rejectRealtime = true;
+    await receiver.deliverInbound(
+      InboundMessage(
+        src: me,
+        payload: row.wire,
+        provenance: SenderProvenance.sessionPeer,
+      ),
+    );
+    expect(b.ordinaryReceipts, [row.frameId]);
+    expect(b.receipts, isEmpty);
+    expect(await aStore.pendingOutboxFrames(), hasLength(1));
+  });
+
   test(
     'received call is ACKed and retired while ordinary ACK is blocked',
     () async {

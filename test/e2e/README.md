@@ -1577,6 +1577,39 @@ All profiles drained the group backlog. The remaining pair exchanged a
 post after departure. The summed lower bounds on TX drops were two and
 four. These runs used synthetic audio and video on one Mac.
 
+A committed single-frame group snapshot can additionally return a direct
+realtime ACK. The ordinary receipt is still sent, including to older
+clients. The realtime payload contains a domain-separated digest of the
+snapshot frame ID. The digest selects a live pending entry, never proves
+identity. A sender tracks at most 512 entries across initial sends and
+retries. Retirement requires an exact ACK, authenticated source, current
+accepted contact, matching recipient, consent and group handler binding.
+Anonymous profiles, one-time replies and delegated routes do not use
+this path. Run `test/realtime_call_ack_test.dart` for rejection cases.
+
+On 2026-12-26 the same system Yggdrasil outage and backlog scenario
+accepted 11 direct snapshot receipts across three profiles. Both the
+backlog and follow-up checks passed. Synthetic media recovered in
+8.989–9.076 s including isolation, slower than the previous two runs.
+There were at least two TX drops. The count of accepted receipts
+includes group setup and does not measure unique chat messages.
+
+On the three physical devices the first trial with direct snapshot
+receipts delivered all six posts and all 11,000 synthetic RTP packets
+without duplicates. The longest logged waits for a send turn were
+3.251 s on BV6600Pro, 2.428 s on Mac and 3.008 s on Windows 11. The
+cumulative TX drop counters reached at least 16, 8 and 16. A shorter
+media run means fewer packets because the senders stop after all
+histories and queues pass. A subsequent guard limits outstanding direct
+receipt sends to 16. A test holding the direct path verifies that all
+18 ordinary receipts still proceed.
+
+The repeat with that guard delivered all six posts and all 9,254
+synthetic RTP packets exactly once. Android, Mac and Windows each
+reported at least 16, 4 and 8 TX drops respectively. The longest
+logged waits for a send turn were 4.907 s on Android and 1.564 s on
+Windows. Mac logged no such wait. Saturation is still reproducible.
+
 Run `TMPDIR=/private/tmp/ flutter test --no-pub test/group_receipt_queue_test.dart test/group_source_queue_test.dart`.
 Replace the group handlers during receipt routing or while preparing an
 initial or retried snapshot. The old attempt must stop at handoff. The
@@ -4304,6 +4337,38 @@ Yggdrasil без реле Veil в режиме
 опустели очереди группы. После выхода участника оставшаяся пара проверила
 доставку сообщения. Суммарно зарегистрировано минимум два и четыре отброса
 TX соответственно. Звук и видео синтетические, все профили на одном Mac.
+
+После фиксации снимка группы из одного кадра получатель может дополнительно
+отправить прямую квитанцию по каналу реального времени. Обычная квитанция
+сохраняется, в том числе для старых клиентов. Хеш идентификатора кадра
+с отдельным префиксом служит только для поиска среди 512 последних
+отслеживаемых отправок и повторов. Для снятия записи с очереди проверяются
+точное содержимое квитанции, подтверждённый отправитель, адресат, принятый
+контакт, актуальность согласия и обработчика группы. Анонимные профили,
+одноразовые ответы и маршруты через другое устройство этот путь не используют.
+Проверки отказа находятся в `test/realtime_call_ack_test.dart`.
+
+26.12.2026 в том же сценарии обрыва и очереди через системный Yggdrasil
+три профиля приняли 11 прямых квитанций, включая настройку группы.
+Очереди опустели, проверка после выхода участника прошла. Синтетические
+звук и видео восстановились за 8,989–9,076 с с учётом изоляции, медленнее
+двух прошлых прогонов. Зарегистрировано как минимум два отброса TX.
+Число квитанций не равно количеству уникальных сообщений чата.
+
+В первом прогоне с прямыми квитанциями на трёх физических устройствах
+без дублей дошли шесть сообщений и все 11 000 синтетических пакетов RTP.
+Максимумы ожидания очереди составили 3,251 с на BV6600Pro, 2,428 с на Mac
+и 3,008 с на Windows 11. Накопительные счётчики отбросов TX достигли как
+минимум 16, 8 и 16. Более короткий прогон даёт меньше пакетов, поскольку
+отправка прекращается после проверки истории и очередей у всех участников.
+Затем число одновременных прямых квитанций ограничили до 16. При зависшем
+прямом канале в тесте отправились все 18 обычных квитанций.
+
+При повторе с ограничением без дублей дошли шесть сообщений и все
+9 254 синтетических пакета RTP. Счётчики отбросов TX достигли как минимум
+16 на Android, 4 на Mac и 8 на Windows. Максимальное зарегистрированное
+ожидание очереди составило 4,907 с на Android и 1,564 с на Windows.
+На Mac таких записей не было. Перегрузка по-прежнему воспроизводится.
 
 Запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/group_receipt_queue_test.dart test/group_source_queue_test.dart`.
 При смене обработчиков группы во время выбора адресата квитанции, подготовки

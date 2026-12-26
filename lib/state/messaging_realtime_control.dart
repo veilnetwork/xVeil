@@ -169,6 +169,12 @@ class _MessagingRealtimeControl {
   /// on before the shared container closes underneath it.
   Future<void> get inboundChain => _inboundChain;
 
+  // Only live, single-frame group publications can be acknowledged here.
+  // Never look up or retire an arbitrary id supplied by a realtime peer.
+  final _snapshotReceipts =
+      <(String, String), ({String id, Object consent, int epoch})>{};
+  int _sendingSnapshotReceipts = 0;
+
   bool isAccepted(NodeId peer) => _acceptedPeers.contains(peer.hex);
 
   Object _consentEpoch(NodeId peer) =>
@@ -188,6 +194,7 @@ class _MessagingRealtimeControl {
 
   void revoke(NodeId peer) {
     _acceptedPeers.remove(peer.hex);
+    _snapshotReceipts.removeWhere((key, _) => key.$1 == peer.hex);
     _roomReceiptBursts.removeWhere((key, _) => key.$1 == peer);
     _consentEpochs[peer.hex] = Object();
     _owner._endpointReceipts.cancelPendingWhere(
@@ -316,6 +323,10 @@ class _MessagingRealtimeControl {
       return;
     }
     if (envelope.kind == WireKind.ack) {
+      if (envelope.id?.startsWith('gs1:') == true) {
+        await _receiveSnapshotReceipt(message, envelope.id!);
+        return;
+      }
       await _receiveCallReceipt(message, envelope);
       return;
     }

@@ -171,7 +171,13 @@ extension _GroupSourceSending on _MessagingReplication {
       wire,
       boundedReliable: !background,
       background: background,
-      admitTransport: () => _canSendGroupFrame(peer, frameId, epoch),
+      admitTransport: () {
+        if (!_canSendGroupFrame(peer, frameId, epoch)) return false;
+        if (!background) {
+          _owner._realtimeControl._trackSnapshot(peer, frameId, epoch);
+        }
+        return true;
+      },
     );
   }
 

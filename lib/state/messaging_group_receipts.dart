@@ -59,6 +59,7 @@ extension _GroupCommittedReceipts on _MessagingReplication {
         // Provider replacement/rebinding can happen while another ACK waits.
         // An old receipt must not execute in its successor's group context.
         if (!_currentGroupEpoch(epoch)) return;
+        if (!repeat) _owner._realtimeControl._sendSnapshotReceipt(compact, id);
         await _owner._ackTo(
           compact,
           id,
@@ -81,5 +82,88 @@ extension _GroupCommittedReceipts on _MessagingReplication {
     if (onReceipt == null) return done;
     onReceipt(done);
     return Future<void>.value();
+  }
+}
+
+// Never send the group id or snapshot id as realtime metadata. The token
+// identifies a pending frame only. Authentication comes from the session.
+String _snapshotToken(String id) =>
+    'gs1:${crypto.sha256.convert(utf8.encode('xveil.group.receipt.v1\u0000$id'))}';
+
+extension _DirectSnapshotReceipts on _MessagingRealtimeControl {
+  bool _singleRoute(NodeId peer) {
+    try {
+      return _racesCallPaths && (_owner.routeFor?.call(peer) ?? peer) == peer;
+    } catch (_) {
+      // A stale device resolver must never prevent the ordinary ACK.
+      return false;
+    }
+  }
+
+  void _trackSnapshot(NodeId peer, String id, int epoch) {
+    if (!_singleRoute(peer) ||
+        !_MessagingReplication._canonicalGroupTransfer(id) ||
+        !id.endsWith(':${peer.hex}')) {
+      return;
+    }
+    final key = (peer.hex, _snapshotToken(id));
+    if (!_snapshotReceipts.containsKey(key) &&
+        _snapshotReceipts.length >= 512) {
+      _snapshotReceipts.remove(_snapshotReceipts.keys.first);
+    }
+    _snapshotReceipts[key] = (
+      id: id,
+      consent: _consentEpoch(peer),
+      epoch: epoch,
+    );
+  }
+
+  bool _directReceiptPeer(InboundMessage m) =>
+      m.provenance.isAuthenticated &&
+      m.replyId == 0 &&
+      (m.srcDevice == null || m.srcDevice == m.src) &&
+      _singleRoute(m.src);
+
+  void _sendSnapshotReceipt(InboundMessage m, String id) {
+    if (_sendingSnapshotReceipts >= 16 ||
+        !_MessagingReplication._canonicalGroupTransfer(id) ||
+        !isAccepted(m.src) ||
+        !_directReceiptPeer(m)) {
+      return;
+    }
+    // The ordinary ACK runs independently even on successful submission.
+    _sendingSnapshotReceipts++;
+    unawaited(
+      Future<void>.sync(
+        () =>
+            sendRealtime(m.src, WireEnvelope.ack(_snapshotToken(id)).encode()),
+      ).catchError((Object _) {}).whenComplete(() {
+        _sendingSnapshotReceipts--;
+      }),
+    );
+  }
+
+  Future<void> _receiveSnapshotReceipt(InboundMessage m, String token) async {
+    if (token.length != 68 || !_directReceiptPeer(m)) return;
+    final key = (m.src.hex, token);
+    final pending = _snapshotReceipts[key];
+    if (pending == null) return;
+    final expected = WireEnvelope.ack(token).encode();
+    if (m.payload.length != expected.length) return;
+    for (var i = 0; i < expected.length; i++) {
+      if (m.payload[i] != expected[i]) return;
+    }
+    if (!identical(await _acceptedContactEpoch(m.src), pending.consent)) {
+      return;
+    }
+    if (!_consentCurrent(m.src, pending.consent) ||
+        !_owner._replication._currentGroupEpoch(pending.epoch) ||
+        !_singleRoute(m.src) ||
+        _snapshotReceipts[key] != pending) {
+      return;
+    }
+    _snapshotReceipts.remove(key);
+    _owner._outbox.retire(m.src.hex, pending.id);
+    devLog(() => 'xVeil[group]: direct snapshot receipt accepted');
   }
 }
