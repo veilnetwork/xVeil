@@ -211,6 +211,19 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(result["cumulative_drop_reports"],
                          {"startup": 1, "recovered": 2, "relay": 8, "relay-gone": 16})
 
+    def test_debug_drops_share_the_warning_counter(self):
+        stats = QueueDiagnostics()
+        stats.consume("LIMIT tx_queue: 16 frames dropped")
+        for count in (16, 18, 17):
+            self.assertTrue(stats.consume(
+                "Shell: LIMIT tx_queue: session TX channel FULL — frame dropped "
+                f"(peer abcdef01, cap 4096, total_drops {count})"))
+        self.assertEqual(stats.summary()["drops_at_least"], 18)
+        self.assertEqual(stats.summary()["cumulative_drop_reports"], {"startup": 18})
+        self.assertEqual(stats.invalid, 0)
+        stats.consume("LIMIT tx_queue: session TX channel FULL — truncated")
+        self.assertEqual(stats.invalid, 1)
+
     def test_sparse_cumulative_warning_and_record_limit(self):
         stats = QueueDiagnostics()
         for count in (1, 4, 2):

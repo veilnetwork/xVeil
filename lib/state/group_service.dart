@@ -3925,7 +3925,8 @@ class GroupService implements ArchiveGroups {
   final Map<String, Future<void>> _groupCallSendTails =
       <String, Future<void>>{};
   final _groupHeartbeatTails = <String, Future<void>>{};
-  final _groupHeartbeatRecipients = <(String, NodeId, GroupCallSignalType)>{};
+  final _groupHeartbeatRecipients =
+      <(String, NodeId, GroupCallSignalType), GroupCallSignal>{};
   final _groupVideoRepairTails = <String, Future<void>>{};
   final _groupFreshnessSendTails = <String, Future<void>>{};
   static const _groupHeartbeatSendDeadline = Duration(seconds: 5);
@@ -4590,14 +4591,19 @@ class GroupService implements ArchiveGroups {
     NodeId? channelId,
     String callId,
   ) {
-    _publishedGroupCallSignals.removeWhere((_, entry) {
-      final signal = entry.signal;
-      return signal.groupId == groupId &&
-          signal.channelId == channelId &&
-          signal.callId == callId &&
-          signal.type != GroupCallSignalType.leave &&
-          signal.type != GroupCallSignalType.end;
-    });
+    bool matches(GroupCallSignal signal) =>
+        signal.groupId == groupId &&
+        signal.channelId == channelId &&
+        signal.callId == callId;
+    // Rejoining can reuse the same room and call ID before the previous
+    // transport completes. Release only this call's best-effort sends.
+    _groupHeartbeatRecipients.removeWhere((_, signal) => matches(signal));
+    _publishedGroupCallSignals.removeWhere(
+      (_, entry) =>
+          matches(entry.signal) &&
+          entry.signal.type != GroupCallSignalType.leave &&
+          entry.signal.type != GroupCallSignalType.end,
+    );
   }
 
   void _checkGroupCallFreshness(
@@ -4868,10 +4874,12 @@ class GroupService implements ArchiveGroups {
             // early rejected future cannot become an unhandled async error.
             liveRefresh = type == GroupCallSignalType.announce &&
                 liveRefreshFor?.call(recipient) == true;
-            if ((ephemeral || liveRefresh) &&
-                !freshnessControl &&
-                !_groupHeartbeatRecipients.add(heartbeatKey)) {
-              return true; // Other recipients can use this heartbeat.
+            final coalesce = (ephemeral || liveRefresh) && !freshnessControl;
+            if (coalesce) {
+              if (_groupHeartbeatRecipients.containsKey(heartbeatKey)) {
+                return true; // Other recipients can use this heartbeat.
+              }
+              _groupHeartbeatRecipients[heartbeatKey] = prepared.signal;
             }
             if (!freshnessControl && !recorded) {
               _rememberPublishedGroupCall(prepared.signal, target);
@@ -4893,7 +4901,11 @@ class GroupService implements ArchiveGroups {
                       onError: (Object _, StackTrace _) => false,
                     )
                     .whenComplete(() {
-                      if ((ephemeral || liveRefresh) && !freshnessControl) {
+                      if (coalesce &&
+                          identical(
+                            _groupHeartbeatRecipients[heartbeatKey],
+                            prepared.signal,
+                          )) {
                         _groupHeartbeatRecipients.remove(heartbeatKey);
                       }
                     });

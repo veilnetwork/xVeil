@@ -264,6 +264,7 @@ class _CallEgressFixture {
   NodeId? channel;
   final frames = <({NodeId peer, GroupCallSignal signal, String json})>[];
   final entered = Completer<void>(), release = Completer<void>();
+  Completer<void>? holdBob;
   bool holdNext = true;
   bool throwSync = false, throwAsync = false;
   int active = 0, maxActive = 0;
@@ -321,6 +322,8 @@ class _CallEgressFixture {
         holdNext = false;
         entered.complete();
         await release.future;
+      } else if (peer == bob && holdBob != null) {
+        await holdBob!.future;
       }
       if (throwAsync) {
         throwAsync = false;
@@ -357,6 +360,40 @@ void main() {
   final stranger = _id(9);
 
   for (final mode in ['group', 'protected']) {
+    test('rejoining releases stalled presence only for the retired call in $mode', () async {
+      final stand = _CallEgressFixture();
+      await stand.open(mode);
+      addTearDown(stand.close);
+      Future<GroupCallSignal?> refresh() => stand.groups.broadcastGroupCallSignal(
+        stand.gid,
+        channelId: stand.channel,
+        callId: 'live-room',
+        type: GroupCallSignalType.announce,
+        media: const CallMedia(audio: true),
+        liveRefreshFor: (_) => true,
+      );
+      int sent() => stand.frames.where((frame) => frame.peer == bob).length;
+      await refresh();
+      stand.groups.retireGroupCallConfirmations(stand.gid, stand.channel, 'other');
+      await refresh();
+      expect(sent(), 1);
+      stand.groups.retireGroupCallConfirmations(stand.gid, stand.channel, 'live-room');
+      final next = stand.holdBob = Completer<void>();
+      addTearDown(() {
+        if (!next.isCompleted) next.complete();
+      });
+      await refresh();
+      expect(sent(), 2);
+      stand.release.complete();
+      await pumpEventQueue();
+      await refresh();
+      expect(sent(), 2, reason: 'late completion must preserve the new send');
+      next.complete();
+      await pumpEventQueue();
+      await refresh();
+      expect(sent(), 3);
+    });
+
     test('a stalled live refresh does not block a durable invite in $mode', () async {
       final stand = _CallEgressFixture();
       await stand.open(mode);

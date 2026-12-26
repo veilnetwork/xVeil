@@ -151,13 +151,21 @@ class QueueDiagnostics:
                 self.timeout_sizes[f"{window}_{size}"] += 1
             return True
         if "LIMIT tx_queue:" in line:
-            match = re.search(r"LIMIT tx_queue: (\d+) frames dropped", line)
+            match = re.search(r"LIMIT tx_queue: (\d{1,20}) frames dropped", line)
+            if not match:
+                # Debug logs carry the same cumulative counter on every
+                # drop, including those between throttled warnings.
+                match = re.search(
+                    r"LIMIT tx_queue: session TX channel FULL .* total_drops (\d{1,20})\)",
+                    line)
             if match:
                 # Cumulative high-water marks observed in this phase.
                 # Throttled warnings cannot locate each individual drop.
                 total = int(match[1])
                 self.drop_reports[self.phase] = max(self.drop_reports.get(self.phase, 0), total)
                 self.drops_floor = max(self.drops_floor, total)
+            else:
+                self.invalid += 1
             return True
         if "veil::frame_metadata" not in line:
             return False

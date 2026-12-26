@@ -1286,8 +1286,9 @@ Each `matched` attempt uses one writer admission with the same destination
 prefix, type and frame fingerprint. Retries, alternate paths and shutdown
 can leave unmatched attempts. Verify delivery separately using the room
 and chat assertions. `drops_at_least` is the highest cumulative
-`LIMIT tx_queue` warning across all traffic in that process. Warnings are
-sparse and do not identify the dropped frame.
+`LIMIT tx_queue` counter across all traffic in that process. Per-drop
+debug records and sparse warnings share a counter. The stand takes the
+maximum and rejects malformed records. It cannot identify the dropped frame.
 
 Veil builds with `source_wait` metadata count a submission before waiting
 for local source credit. The summary includes these in `attempts` and
@@ -1343,7 +1344,7 @@ at the live-room barrier, `isolating` just before cutting C's route,
 `reconnecting` before restoring it and `recovered` after all streams
 return. The optional `relay` phase starts before relay admission,
 `relay-gone` after removal and `leaving` before C leaves.
-`cumulative_drop_reports` gives the highest cumulative warning observed
+`cumulative_drop_reports` gives the highest cumulative counter observed
 within each phase. Do not add these values or infer zero losses from
 an absent phase. An operation crossing a boundary counts where its result is logged.
 These observations cannot establish which event caused a timeout.
@@ -1526,6 +1527,14 @@ a new group post, cuts all relay paths and repeats with another author.
 It checks both direct media peers in the same call and waits for pending
 group updates to drain in each phase. This tests explicit registration.
 It does not exercise discovery of a public relay.
+
+A separate regression in `test/group_call_test.dart` holds a live presence
+send across exit and reentry into the same group or restricted voice room.
+The new attempt must send immediately. Completing the old send must leave
+duplicate suppression in effect until the new send completes.
+The 2026-12-26 system rerun on Veil 0.12.14 passed the outage, backlog,
+relay return and removal checks. The three process counters showed at
+least 8, 2 and 8 transport drops despite matching chat histories.
 
 On 2026-12-26 both system trials passed all 24 active-set checks,
 six post-queue checks and the exact history check in each profile.
@@ -3445,8 +3454,10 @@ A и B пишет B, после восстановления пишет C. Ка�
 Повтор, смена пути и завершение процесса могут оставить попытки без пары.
 Доставку проверяют отдельно по приёму медиа и сообщениям в чате.
 `drops_at_least` показывает наибольшее значение общего счётчика из
-предупреждений `LIMIT tx_queue` процесса. Предупреждения выходят
-периодически и не указывают, какой именно кадр отброшен.
+записей `LIMIT tx_queue` процесса. Отладочные записи при каждом сбросе
+и периодические предупреждения используют один счётчик. Стенд берёт
+максимум и отклоняет повреждённые записи. Определить конкретный
+отброшенный кадр по счётчику нельзя.
 
 В сборках Veil с меткой `source_wait` попытка учитывается перед ожиданием
 места в очереди. Она входит в `attempts` и отдельно в `source_wait_attempts`.
@@ -3505,7 +3516,7 @@ A и B пишет B, после восстановления пишет C. Ка�
 всех потоков. Дополнительный этап `relay` начинается перед подключением
 реле, `relay-gone` после его отключения, `leaving` перед выходом C.
 Поле `cumulative_drop_reports` содержит максимальное показание общего
-счётчика из предупреждений на каждом этапе. Складывать показания нельзя.
+счётчика на каждом этапе. Складывать показания нельзя.
 Отсутствие этапа в сводке не гарантирует, что потерь не было.
 Если отправка пересекла границу этапов, учитывается момент регистрации
 результата. Он сам по себе не указывает причину тайм-аута.
@@ -3697,6 +3708,14 @@ WebRTC не зарегистрировал прерываний звука. Ис
 и повторяет проверку с другим автором. На каждом этапе проверяются
 два прямых медиаканала в том же звонке и опустошение очереди обновлений
 группы. Обнаружение публичного реле здесь не проверяется.
+
+Отдельный тест в `test/group_call_test.dart` задерживает отправку обновления
+присутствия до повторного входа в тот же звонок группы или закрытого
+голосового канала. Новая отправка должна начаться сразу. Завершение
+старой отправки не должно разрешать дубли, пока новая ещё выполняется.
+Повторный системный прогон 26.12.2026 с Veil 0.12.14 прошёл проверки
+обрыва, доставки очереди, возврата и отключения реле. Истории совпали,
+хотя три процесса зарегистрировали не менее 8, 2 и 8 сбросов кадров.
 
 26.12.2026 в обоих системных прогонах прошли 24 проверки состава
 активных узлов, шесть проверок очередей после публикации и проверка
