@@ -39,8 +39,9 @@ class MeshHistory {
     NodeId device,
     VeilFlutterTransport client,
     HiddenVolumeStorage store,
-    MessagingService chat,
-  ) async {
+    MessagingService chat, {
+    SharedPreferences? preferences,
+  }) async {
     await store.saveNodeConfig(toml);
     final signer = NativeGroupSigner(
       identityToml: toml,
@@ -60,7 +61,9 @@ class MeshHistory {
         messagingServiceProvider.overrideWithValue(chat),
         cloudDocumentReplicationServiceProvider.overrideWithValue(null),
         groupSignerProvider.overrideWith((_) async => signer),
-        prefsProvider.overrideWith((_) => SharedPreferences.getInstance()),
+        prefsProvider.overrideWith(
+          (_) async => preferences ?? await SharedPreferences.getInstance(),
+        ),
       ],
     );
     try {

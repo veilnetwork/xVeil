@@ -2668,6 +2668,27 @@ One earlier helper stalled during a concurrent rebuild on the external
 volume. The runner now stages a separate executable per run. The cause
 of that stall has not been confirmed.
 
+Run `python3 -B tool/yggdrasil_stand.py --plain-name 'device history survives both' -r expanded`
+to check history over two isolated system Yggdrasil nodes on one Mac.
+Two accepted contacts link using a signed device snapshot. Each profile
+uses its own encrypted store and a separate empty preferences instance on
+every opening. The stand dials a known endpoint and signals admission.
+No Veil or Nostr relay participates. An initial trial without accepted
+contacts did not receive the snapshot within 60 s. This test assumes prior
+consent and does not cover the pairing UI.
+
+After the first two messages, contact, call and language arrive, cut the
+only link. Seed an unread message on one device and hide reactions on
+the other. Restart both offline and compare the queued device frames
+byte for byte. Reconnect and request history. Mark the new message read,
+rename the contact and append a call on the replica. Repeat the request,
+verify the source processed a fresh timestamp and wait for two seconds
+of empty outboxes. Reopen both profiles offline. Expect three unique
+messages, the same read position and timestamp, no unread messages, two
+calls, the renamed pinned contact and both settings on each profile.
+On 2026-12-26 the last offline check passed at 17.637 s on pinned Veil
+0.12.14 and 17.671 s on the local 0.12.15 candidate `d95a37e5`.
+
 Run `python3 tool/yggdrasil_stand.py -r expanded --plain-name 'personal cloud'`
 to check linked devices without Veil relays. Two native nodes in one Flutter
 process use separate hidden volumes. They start as accepted contacts with
@@ -5778,6 +5799,28 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 В одном из ранних запусков во время пересборки на внешнем диске процесс
 перестал отвечать. Теперь каждый запуск использует отдельную копию
 программы. Точную причину зависания установить не удалось.
+
+Для переноса истории запустите
+`python3 -B tool/yggdrasil_stand.py --plain-name 'device history survives both' -r expanded`.
+На одном Mac два изолированных системных узла Yggdrasil соединяются по
+известному адресу без реле Veil и Nostr. Два принятых контакта связывают
+устройства через подписанный снимок. В первом опыте без принятия контакта
+снимок не поступил за 60 с. Стенд предполагает предварительное согласие
+и пропускает интерфейс привязки. У каждого профиля отдельный зашифрованный
+том и пустой локальный кеш настроек при каждом открытии.
+
+После переноса двух сообщений, контакта, звонка и языка стенд разрывает
+связь. На одном устройстве появляется непрочитанное сообщение, на другом
+скрываются реакции. После перезапуска обоих профилей без сети стенд
+побайтово сверяет кадры очереди группы устройств. При восстановлении связи
+второе устройство запрашивает историю, отмечает сообщение прочитанным,
+переименовывает контакт и добавляет звонок. При повторном запросе проверяются
+новая временная отметка на источнике и две секунды пустых очередей.
+После второго запуска без сети в обоих профилях должны остаться три
+сообщения без дублей, одинаковые позиция и время прочтения, два звонка,
+закреплённый контакт с новым именем и обе настройки. Непрочитанных нет.
+26.12.2026 последняя проверка прошла через 17,637 с на Veil 0.12.14
+и через 17,671 с на локальном кандидате 0.12.15 `d95a37e5`.
 
 - `personal cloud` проверяет правки заметки в обе стороны. Выключите
   второй узел, сохраните на первом текст размером 512 КиБ и ещё 17 байт,

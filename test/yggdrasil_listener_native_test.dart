@@ -43,6 +43,7 @@ import 'support/isolated_chat.dart';
 import 'support/mesh_calls.dart';
 import 'support/stand_gate.dart';
 import 'support/stand_relay.dart';
+import 'support/system_device_history.dart';
 
 Future<YggdrasilBinding> _binding(
   int index,
@@ -1242,6 +1243,15 @@ void main() {
   test(
     'group attachment resumes through two relays and returns to Yggdrasil',
     partitionCase(viaRelay: true, attachmentRelay: _AttachmentRelay.roundTrip),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
+
+  test(
+    'device history survives both profile restarts over system Yggdrasil',
+    () => exerciseSystemDeviceHistory(
+      verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
+    ),
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 5)),
   );
