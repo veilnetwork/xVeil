@@ -482,6 +482,7 @@ done
             events,
             stacks[i]!.ratchetState as FfiRatchetStateHandle,
             endpointPolicy: (p) async => allowed[i] && p == peer,
+            deviceConnectivity: stacks[i]!.embeddedYggdrasil?.connectivity,
             deviceDiscovery: () => canDiscoverDevices(
               store,
               stacks[i]!.yggdrasilListener,
@@ -743,6 +744,7 @@ done
           );
         }
         expect(relay.accepted, isEmpty);
+        final previousReads = relay.endpointReads;
         await pause.delete();
         await wait(
           'both neighbours connected',
@@ -756,6 +758,18 @@ done
           'automatic encrypted announcement after offline boot',
           () async => relay.accepted.isNotEmpty,
         );
+        if (linked) {
+          final watch = Stopwatch()..start();
+          while (relay.endpointReads == previousReads &&
+              watch.elapsed < const Duration(seconds: 5)) {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          expect(
+            relay.endpointReads,
+            greaterThan(previousReads),
+            reason: 'restored uplink must wake linked device discovery',
+          );
+        }
         final connected = relay.upgrades;
         if (devices) {
           await checkDeviceRoute(
@@ -841,6 +855,13 @@ done
           return;
         }
         allowed[0] = true;
+        if (linked) {
+          restoredMail[0].refreshEndpointPolicy();
+          await wait(
+            'linked offer after local permission without manual poll',
+            () async => services[0].knownEndpoints(ids[1]).isNotEmpty,
+          ).timeout(const Duration(seconds: 5));
+        }
         await services[0].announceLocalEndpoints();
         await services[1].maybeShare(ids[0], force: true);
         await wait('mutual admission', () async {

@@ -147,7 +147,11 @@ class NostrChats {
     this._handle, {
     this.endpointPolicy,
     this.deviceDiscovery,
-  });
+    Stream<bool>? deviceConnectivity,
+  }) {
+    _deviceLink = deviceConnectivity?.distinct().listen(_deviceLinkChanged);
+  }
+  StreamSubscription<bool>? _deviceLink;
   final Future<bool> Function(NodeId)? endpointPolicy;
   final Future<bool> Function()? deviceDiscovery;
   final FfiRatchetStateHandle? _handle;
@@ -549,14 +553,43 @@ class NostrChats {
       if (config == null) continue;
       final permitted = _permitsFallback(route.peer, peers, config);
       if (route.observeFallback(permitted)) {
-        if (_polling.contains(route)) {
-          _wake.add(route);
-        } else {
-          _startPoll(route);
-        }
+        _wakePoll(route);
       } else if (!permitted) {
         _wake.remove(route);
       }
+    }
+  }
+
+  // Linked devices do not keep a chat subscription open. A mesh link can
+  // return without a change in Veil peers while both devices lack addresses.
+  void _deviceLinkChanged(bool connected) {
+    if (_closed) return;
+    for (final route in _routes.values) {
+      if (route.deviceRoute == null) continue;
+      if (connected) {
+        _wakePoll(route);
+      } else {
+        route.stopEndpointReplies();
+        _wake.remove(route);
+      }
+    }
+  }
+
+  void refreshEndpointPolicy() {
+    if (_closed) return;
+    for (final route in _routes.values) {
+      route.refreshEndpointPolicy();
+      // Recheck local membership, P2P, fallback and listener state before
+      // opening WSS. A policy notification alone grants no permission.
+      if (route.deviceRoute != null) _wakePoll(route);
+    }
+  }
+
+  void _wakePoll(NostrChatRoute route) {
+    if (_polling.contains(route)) {
+      _wake.add(route);
+    } else {
+      _startPoll(route);
     }
   }
 
@@ -600,6 +633,8 @@ class NostrChats {
 
   void close() {
     _closed = true;
+    unawaited(_deviceLink?.cancel());
+    _deviceLink = null;
     _timer?.cancel();
     _polling.clear();
     _wake.clear();
@@ -648,6 +683,7 @@ final nostrChatsProvider = Provider<NostrChats?>((ref) {
     handle is FfiRatchetStateHandle ? handle : null,
     endpointPolicy: (peer) =>
         ref.read(p2pPolicyProvider.notifier).allowsMessagingPeer(peer),
+    deviceConnectivity: stack.embeddedYggdrasil?.connectivity,
     deviceDiscovery: () => canDiscoverDevices(
       store,
       stack.yggdrasilListener,
@@ -660,11 +696,7 @@ final nostrChatsProvider = Provider<NostrChats?>((ref) {
       if (peers != null) chats.observePeers(peers);
     }, fireImmediately: true);
   };
-  ref.listen(p2pPolicyProvider, (_, _) {
-    for (final route in chats._routes.values) {
-      route.refreshEndpointPolicy();
-    }
-  });
+  ref.listen(p2pPolicyProvider, (_, _) => chats.refreshEndpointPolicy());
   ref.onDispose(chats.close);
   unawaited(chats.ready);
   return chats;

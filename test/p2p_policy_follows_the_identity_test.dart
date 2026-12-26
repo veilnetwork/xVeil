@@ -34,6 +34,29 @@ void main() {
     return storage;
   }
 
+  test('choosing the default before load wakes device discovery once', () async {
+    final gate = _GatedStorage(await opened('choice'));
+    final policy = _RoomPolicy();
+    final container = ProviderContainer(
+      overrides: [
+        storageProvider.overrideWithValue(gate),
+        p2pPolicyProvider.overrideWith(() => policy),
+      ],
+    );
+    addTearDown(container.dispose);
+    final observed = <bool>[];
+    container.listen(p2pPolicyProvider, (_, _) {
+      observed.add(policy.allowsOwnDeviceEndpoints);
+    });
+    expect(policy.allowsOwnDeviceEndpoints, isFalse);
+    final save = policy.set(kDefaultP2PGlobalPolicy);
+    expect(observed, [true]);
+    gate.release();
+    expect(await save, isTrue);
+    expect(await policy.set(kDefaultP2PGlobalPolicy), isTrue);
+    expect(observed, [true]);
+  });
+
   test(
     'own device endpoints respect pending, anonymous and denied policy',
     () async {
@@ -46,11 +69,15 @@ void main() {
         ],
       );
       addTearDown(container.dispose);
-      container.read(p2pPolicyProvider);
+      final observed = <bool>[];
+      container.listen(p2pPolicyProvider, (_, _) {
+        observed.add(policy.allowsOwnDeviceEndpoints);
+      });
       expect(policy.allowsOwnDeviceEndpoints, isFalse);
       gate.release();
       await Future<void>.delayed(Duration.zero);
       expect(policy.allowsOwnDeviceEndpoints, isTrue);
+      expect(observed, [true], reason: 'loading the default must wake discovery');
       policy.anonymous = true;
       expect(policy.allowsOwnDeviceEndpoints, isFalse);
       policy.anonymous = false;

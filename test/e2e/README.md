@@ -1751,6 +1751,21 @@ with `test/nostr_call_lookup_test.dart` (simulated relay) and
 `test/chat_routes_test.dart` (English, Russian and Spanish). An accepted
 publication clears the warning. Current policy restrictions take priority.
 
+After an offline start, `--linked` checks for an automatic address query
+within five seconds of the first publication once both mesh links are up.
+The other device still denies P2P. After its local policy allows discovery,
+it must learn the signed address within five seconds without a manual poll.
+The first check previously saw zero queries. The timings exclude worker
+startup and do not bound connection or sync time. Subsequent admission
+checks still poll both sides. A notification from the embedded neighbour
+only wakes device routes. It cannot grant membership or consent. Test
+coalescing, disconnection and default policy loading with
+`test/nostr_poll_test.dart` and `test/p2p_policy_follows_the_identity_test.dart`.
+
+After the wake-up fix on 2026-12-26, the repeat runs took 54 s
+(`--linked`), 44 s (`--devices`) and 46 s (system `--cloud`). Only
+`--linked` logged a queue warning. All three excluded the revoked device.
+
 On 2026-12-26 the embedded `--linked` run on one Mac passed in 54 s,
 including queued edits, automatic file replication and revocation. Veil
 logged one `LIMIT tx_queue` warning. The separate system `--cloud` test
@@ -3955,6 +3970,23 @@ Nostr открытой до 30 секунд. Через неё на штатну
 Ограничения текущих настроек имеют приоритет. Проверки с имитатором реле
 есть в `test/nostr_call_lookup_test.dart`, тексты на русском, английском
 и испанском проверяются в `test/chat_routes_test.dart`.
+
+После запуска без сети `--linked` ждёт автоматического запроса адреса
+в течение пяти секунд после подключения обоих узлов и первой публикации.
+На другом устройстве P2P пока запрещён. После разрешения оно должно
+получить подписанный адрес за пять секунд без ручного опроса. До исправления
+первый этап показал ноль запросов. Замеры не включают запуск узлов и не
+ограничивают время подключения и синхронизации. Дальше при проверке
+соединения стенд опрашивает обе стороны. Событие от встроенного узла
+запускает проверку только для связанных устройств. Состав и разрешения
+проверяются заново. Объединение повторов, отмену при обрыве и загрузку
+настроек проверяют `test/nostr_poll_test.dart` и
+`test/p2p_policy_follows_the_identity_test.dart`.
+
+После исправления 26.12.2026 повторные прогоны заняли 54 с
+(`--linked`), 44 с (`--devices`) и 46 с (системный `--cloud`). Только
+в `--linked` было предупреждение очереди. Во всех трёх случаях
+отозванное устройство исключено.
 
 26.12.2026 на одном Mac за 54 с прошёл сценарий `--linked` со встроенными
 узлами, включая правки из очереди, автоматическую передачу файла и отзыв

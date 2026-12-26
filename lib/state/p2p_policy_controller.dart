@@ -46,11 +46,21 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
       // The identity moved while this read was in flight. A policy read out of
       // A's storage must not become B's — and the direction that matters is
       // the permissive one.
-      if (!identical(_storage, storage) || _userSet) return;
+      if (!ref.mounted || !identical(_storage, storage) || _userSet) return;
       _loaded = true;
-      state = p2pGlobalPolicyFromName(raw);
+      _apply(p2pGlobalPolicyFromName(raw), firstDecision: true);
     } catch (_) {
       // Storage may be closed in tests/lock screen; keep the default.
+    }
+  }
+
+  // Pending policy blocks device discovery. Even when the stored choice
+  // equals the placeholder, the first decision changes that gate.
+  void _apply(P2PGlobalPolicy value, {required bool firstDecision}) {
+    if (value != state) {
+      state = value;
+    } else if (firstDecision) {
+      ref.notifyListeners();
     }
   }
 
@@ -70,8 +80,9 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
         : null;
     stack?.yggdrasilListener?.revoke();
     final mesh = stack?.embeddedYggdrasil;
+    final firstDecision = !_loaded && !_userSet;
     _userSet = true;
-    state = value;
+    _apply(value, firstDecision: firstDecision);
     try {
       // Into the storage this choice was made under. Equivalent to reading the
       // provider today — nothing awaits between the decision and this line, so

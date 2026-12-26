@@ -23,6 +23,7 @@ class AndroidNostrStand {
   final _watchers = <WebSocket>{};
   int get openSubscriptions => _watchers.length;
   int liveReplies = 0;
+  int endpointReads = 0;
   bool endpointReadsOnly = false;
   set online(bool value) {
     _online = value;
@@ -174,6 +175,7 @@ class AndroidNostrStand {
       relay = await WebSocket.connect('ws://127.0.0.1:$_port/');
       relay.add(frame);
       if (msg.first == 'REQ' && msg[2]['limit'] == 8) {
+        endpointReads++;
         // Keep forwarding fresh events after the stored batch ends.
         final upstream = relay;
         var live = false;
