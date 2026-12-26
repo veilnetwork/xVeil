@@ -246,6 +246,9 @@ final class EmbeddedYggdrasil {
     required String? executable,
     Future<int> Function(int)? inboundPortForTest,
   }) async {
+    // Guard the launch itself, including callers that supply a path instead
+    // of going through the normal bundle lookup. Never create a seed on iOS.
+    if (Platform.isIOS) return null;
     if (anonymous ||
         !lanListen ||
         executable == null ||
@@ -255,6 +258,11 @@ final class EmbeddedYggdrasil {
     EmbeddedYggdrasil? worker;
     Uint8List? seed;
     try {
+      // Only PackageManager's read-only worker is executable on Android.
+      // A missing channel, stale APK path or test override must fail closed.
+      if (Platform.isAndroid && executable != await bundledWorker()) {
+        return null;
+      }
       if (await FileSystemEntity.type(executable, followLinks: false) !=
               FileSystemEntityType.file ||
           !await _permitted(profile)) {

@@ -365,6 +365,13 @@ startup, link loss and recovery, 1,048,593 bytes each way, revocation and exit.
 The peer is supplied by the fixture. This covers the Dart transport and Android
 launcher with in-memory settings. It does not exercise Veil, Nostr or mobile data.
 
+On 2026-12-26 the ARM64 BV6600Pro passed over USB, including rejection
+of an existing file in the app's writable directory before creating a
+mesh seed. Android checks the supplied path against the read-only worker
+in the signed package. The stand interrupted the transfer at 256 KiB,
+verified the resumed bytes and checked process exit after revocation.
+The iOS launch refusal is covered by a source check only.
+
 To test a one-sided USB to Wi-Fi handover, append `--wifi MAC_LAN_IPV4`.
 Use the Mac's private IPv4 address on a network directly reachable via
 the phone's WLAN. The stand binds a temporary listener on that interface
@@ -3538,6 +3545,13 @@ reverse. После проверки удаляются пакет и перен
 связи, передачу 1 048 593 байтов в каждую сторону, отзыв доступа и завершение.
 Настройки хранятся в памяти, адрес собеседника задаёт стенд. Veil, Nostr
 и мобильная сеть в этой проверке не участвуют.
+
+26.12.2026 на BV6600Pro ARM64 по USB проверили отказ при подстановке
+существующего файла из каталога приложения до создания ключа узла.
+Android сверяет путь с защищённым от записи исполняемым файлом из
+подписанного APK. После обрыва на 256 КиБ стенд проверил продолжение
+передачи и завершение процесса после отзыва разрешения. Отказ от запуска
+на iOS проверен только по исходному коду.
 
 Для перехода с USB на Wi-Fi добавьте `--wifi MAC_LAN_IPV4` с частным
 IPv4-адресом Mac, доступным напрямую по Wi-Fi с телефона. Стенд открывает

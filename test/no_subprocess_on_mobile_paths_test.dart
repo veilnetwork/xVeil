@@ -66,6 +66,7 @@ void main() {
   ];
 
   final subprocess = RegExp(r'Process\.(run|runSync|start|killPid)\s*\(');
+  const mesh = 'lib/data/node/embedded_yggdrasil.dart';
 
   List<String> callSitesIn(File file) {
     final out = <String>[];
@@ -98,6 +99,40 @@ void main() {
     );
   });
 
+  test('only the packaged mesh worker can launch on Android, never iOS', () {
+    final file = File(mesh);
+    expect(callSitesIn(file), [endsWith('final child = await Process.start(')]);
+    final source = file.readAsStringSync();
+    final launch = source.substring(
+      source.indexOf('static Future<EmbeddedYggdrasil?> start('),
+      source.indexOf('final lines = StreamIterator('),
+    );
+    expect(
+      launch.replaceAll(RegExp(r'\s+'), ' '),
+      stringContainsInOrder([
+        'if (Platform.isIOS) return null;',
+        'if (Platform.isAndroid && executable != await bundledWorker()) { return null; }',
+        'FileSystemEntity.type(executable, followLinks: false)',
+        'final saved = await profile.getSetting(key);',
+        'Process.start(',
+        'executable,',
+        'includeParentEnvironment: false',
+      ]),
+    );
+    final channel = File(
+      'android/app/src/main/kotlin/network/veil/xveil/MeshWorker.kt',
+    ).readAsStringSync();
+    expect(
+      channel,
+      stringContainsInOrder([
+        'context.applicationInfo.nativeLibraryDir',
+        'File(dir).canonicalFile',
+        'File(base, "libxveil_yggdrasil.so")',
+        'it.canonicalFile == it && it.isFile && it.canExecute() && !it.canWrite()',
+      ]),
+    );
+  });
+
   test('nothing else under lib/ grows one unnoticed', () {
     // The shape repeats, which is the actual lesson: three sites had it
     // independently. A fourth must not be able to appear without somebody
@@ -106,6 +141,8 @@ void main() {
     for (final entity in Directory('lib').listSync(recursive: true)) {
       if (entity is! File || !entity.path.endsWith('.dart')) continue;
       if (desktopOnly.containsKey(entity.path)) continue;
+      // The exact single Android launch is counted and checked above.
+      if (entity.path == mesh) continue;
       offenders.addAll(callSitesIn(entity));
     }
 

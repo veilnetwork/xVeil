@@ -62,17 +62,26 @@ Future<void> main() async {
     final path = await EmbeddedYggdrasil.bundledWorker();
     check(path != null, 'package');
     final store = FakeSettingStorage();
-    Future<EmbeddedYggdrasil?> boot() => EmbeddedYggdrasil.start(
-      profile: store,
-      anonymous: false,
-      lanListen: true,
-      executable: path,
-    );
+    Future<EmbeddedYggdrasil?> boot([String? candidate]) =>
+        EmbeddedYggdrasil.start(
+          profile: store,
+          anonymous: false,
+          lanListen: true,
+          executable: candidate ?? path,
+        );
     check(await boot() == null, 'default');
     await store.putSetting(yggdrasilSetting, '1');
     await store.putSetting(kP2PGlobalPolicySettingKey, 'denied');
     check(await boot() == null, 'permission');
     await store.putSetting(kP2PGlobalPolicySettingKey, 'contacts');
+    // An existing profile file must be refused before generating a key.
+    // A failed exec alone would also return null but leave the key behind.
+    check(await File('$dir/state').exists(), 'fixture');
+    check(await boot('$dir/state') == null, 'worker-path');
+    check(
+      await store.getSetting('node.yggdrasil.seed.v1') == null,
+      'early-key',
+    );
     await report('starting');
     node = await boot();
     final live = node;
