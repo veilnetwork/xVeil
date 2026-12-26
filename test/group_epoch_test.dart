@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:veil_flutter/veil_ffi.dart' show VeilException;
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/transport/veil_mailbox.dart';
 import 'package:xveil/domain/group.dart';
@@ -16,7 +17,66 @@ String _hash(int byte) => List.filled(
 
 NodeId _id(int byte) => NodeId.fromHex(_hash(byte));
 
+class _StartingMailbox extends LoopbackMailboxCrypto {
+  _StartingMailbox(this.failures);
+  final Map<int, Object> failures;
+  final recipients = <NodeId>[];
+  final copies = <Uint8List>[];
+
+  @override
+  Future<Uint8List> seal({
+    required NodeId recipient,
+    required Uint8List appId,
+    required int endpointId,
+    required Uint8List data,
+  }) async {
+    recipients.add(recipient);
+    copies.add(data);
+    final failure = failures[recipients.length];
+    if (failure != null) {
+      data.fillRange(0, data.length, 0xff);
+      throw failure;
+    }
+    return super.seal(
+      recipient: recipient,
+      appId: appId,
+      endpointId: endpointId,
+      data: data,
+    );
+  }
+}
+
 void main() {
+  test('seal reports only unresolved certificates and wipes each copy', () async {
+    for (final (error, pending) in [
+      (const MailboxPeerUnresolved('pending'), true),
+      (
+        VeilException(
+          'mailbox_seal failed: protocol error: mailbox_seal failed: PeerUnresolved',
+        ),
+        true,
+      ),
+      (VeilException('mailbox_seal failed: Failed'), false),
+      (StateError('PeerUnresolved'), false),
+    ]) {
+      final mailbox = _StartingMailbox({2: error});
+      final reports = <NodeId>[];
+      await expectLater(
+        GroupEpochService(mailbox).sealEpoch(
+          groupId: _id(10),
+          epoch: 5,
+          epochKey: Uint8List(32)..first = 19,
+          recipients: [_id(1), _id(2), _id(3)],
+          onUnresolved: reports.add,
+        ),
+        throwsA(same(error)),
+      );
+      expect(reports, pending ? [_id(2)] : isEmpty);
+      expect(mailbox.recipients, [_id(1), _id(2)]);
+      expect(mailbox.copies, everyElement(everyElement(0)));
+    }
+  });
+
   test('binary group epoch payload binds group, epoch and commitment', () {
     final key = Uint8List.fromList(List.generate(32, (index) => index));
     final payload = encodeGroupEpochKeyPayload(

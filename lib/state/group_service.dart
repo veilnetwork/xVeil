@@ -10944,17 +10944,47 @@ class GroupService implements ArchiveGroups {
     GroupRole? role,
     String? text,
     SpaceChannel? channel,
-  }) => _serialized(
-    groupId,
-    () => _addControlOp(
+  }) async {
+    List<String>? retryControl;
+    Future<bool> attempt() => _serialized(
       groupId,
-      op,
-      target: target,
-      role: role,
-      text: text,
-      channel: channel,
-    ),
-  );
+      () => _addControlOp(
+        groupId,
+        op,
+        target: target,
+        role: role,
+        text: text,
+        channel: channel,
+        expectedControl: retryControl,
+        onAddCertificatePending: retryControl != null || _activePeers == null
+            ? null
+            : (bundle) {
+                retryControl = bundle.control.map(controlEntryHash).toList();
+              },
+      ),
+    );
+
+    final applied = await attempt();
+    if (applied || retryControl == null || target == null) return applied;
+
+    // Veil 0.12.14 remembers a failed certificate lookup for ten seconds.
+    // Wait outside the group mutation queue. Only a still-connected target
+    // and unchanged control log may trigger a single fresh add and rotation.
+    Future<bool> connected() async {
+      if (_disposed) return false;
+      try {
+        final peers = await _activePeers!();
+        return !_disposed && peers.active.contains(target);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (!await connected()) return false;
+    await Future<void>.delayed(const Duration(seconds: 11));
+    if (!await connected()) return false;
+    return attempt();
+  }
 
   /// Vouch, as the owner, for everything this log has applied so far.
   ///
@@ -11102,9 +11132,17 @@ class GroupService implements ArchiveGroups {
     int? createdAtMs,
     Future<bool> Function()? commitGuard,
     bool waitForBroadcast = false,
+    List<String>? expectedControl,
+    void Function(GroupBundle)? onAddCertificatePending,
   }) async {
+    if (expectedControl != null && _disposed) return false;
     final b = await load(groupId);
     if (b == null) return false;
+    if (expectedControl != null &&
+        (_disposed ||
+            !_listEquals(expectedControl, b.control.map(controlEntryHash).toList()))) {
+      return false;
+    }
     if (b.manifest.name == kDeviceGroupName) return false;
     if ((op == ControlOp.transferOwnership ||
             op == ControlOp.publishRules ||
@@ -11395,6 +11433,11 @@ class GroupService implements ArchiveGroups {
           groupId: groupId,
           epoch: folded.state.epoch + 1,
           epochKey: key,
+          onUnresolved: (recipient) {
+            if (op == ControlOp.addMember && recipient == target) {
+              onAddCertificatePending?.call(b);
+            }
+          },
           recipients: folded.state.members.values.map(
             (member) => member.nodeId,
           ),

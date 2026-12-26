@@ -608,6 +608,31 @@ class _FakeSovereign implements SovereignGroupSigner {
   void close() => _closed = true;
 }
 
+class _PendingCertificate extends LoopbackMailboxCrypto {
+  _PendingCertificate(this.target, this.failures);
+  final NodeId target;
+  final int failures;
+  int attempts = 0;
+
+  @override
+  Future<Uint8List> seal({
+    required NodeId recipient,
+    required Uint8List appId,
+    required int endpointId,
+    required Uint8List data,
+  }) async {
+    if (recipient == target && ++attempts <= failures) {
+      throw const MailboxPeerUnresolved('pending');
+    }
+    return super.seal(
+      recipient: recipient,
+      appId: appId,
+      endpointId: endpointId,
+      data: data,
+    );
+  }
+}
+
 /// Pauses the first epoch envelope for [heldRecipient]. This puts a membership
 /// decision precisely inside the old check-to-commit window without sleeps.
 class _GatedMailboxCrypto implements VeilMailboxCrypto {
@@ -1417,6 +1442,54 @@ void main() {
   final carol = _id(4);
   final stranger = _id(7);
   final sovereign = _FakeSovereign(_id(9));
+  test('late member certificate retries once only on unchanged live groups', () async {
+    Future<void> check(String scenario) async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      addTearDown(storage.close);
+      final crypto = _PendingCertificate(bob, scenario == 'missing' ? 2 : 1);
+      final waiting = Completer<void>();
+      var online = scenario != 'offline';
+      final service = GroupService(
+        storage,
+        _FakeSigner(owner),
+        epochService: GroupEpochService(crypto),
+        activePeers: () async {
+          if (crypto.attempts > 0 && !waiting.isCompleted) waiting.complete();
+          return GroupPeerSnapshot(online ? {bob} : {});
+        },
+        send: (_, _, _) async {},
+      );
+      addTearDown(service.dispose);
+      final gid = await service.createGroup('Original');
+      final before = (await service.load(gid))!.control.length;
+      final added = service.addControlOp(
+        gid,
+        ControlOp.addMember,
+        target: bob,
+        role: GroupRole.member,
+      );
+      await waiting.future.timeout(const Duration(seconds: 3));
+      if (scenario == 'disconnect') online = false;
+      if (scenario == 'rename') {
+        final renamed = service.renameGroup(gid, 'Changed');
+        expect(await renamed.timeout(const Duration(seconds: 3)), isTrue);
+      }
+      expect(await added, scenario == 'ready', reason: scenario);
+      final retry = scenario == 'ready' || scenario == 'missing';
+      expect(crypto.attempts, retry ? 2 : 1, reason: scenario);
+      if (scenario != 'ready') {
+        final expected = before + (scenario == 'rename' ? 1 : 0);
+        expect((await service.load(gid))!.control, hasLength(expected));
+      }
+    }
+
+    await Future.wait([
+      for (final mode in ['ready', 'missing', 'offline', 'disconnect', 'rename'])
+        check(mode),
+    ]);
+  });
+
   test('quiet renewal does not open credential after a calendar jump', () async {
     final storage = FakeHvContainer().storage();
     await storage.open(password: 'pw', createIfMissing: true);

@@ -419,3 +419,11 @@ class MailboxPeerUnresolved implements Exception {
   @override
   String toString() => 'MailboxPeerUnresolved: $message';
 }
+
+/// The native seal API carries the status in the protocol error text.
+/// Do not retry invalid identities, failed seals or transport errors.
+bool isRecipientCertificatePending(Object error) =>
+    error is MailboxPeerUnresolved ||
+    (error is veil.VeilException &&
+        !error.isClosed &&
+        error.message.endsWith('mailbox_seal failed: PeerUnresolved'));

@@ -32,6 +32,7 @@ class GroupEpochService {
     required int epoch,
     required Uint8List epochKey,
     required Iterable<NodeId> recipients,
+    void Function(NodeId)? onUnresolved,
   }) async {
     if (epochKey.length != 32 || epoch < 0 || epoch > 0xffffffff) {
       throw ArgumentError('invalid group epoch key');
@@ -70,6 +71,9 @@ class GroupEpochService {
             recipient: recipient,
             sealed: Uint8List.fromList(sealed),
           ));
+        } catch (error) {
+          if (isRecipientCertificatePending(error)) onUnresolved?.call(recipient);
+          rethrow;
         } finally {
           clearCopy.fillRange(0, clearCopy.length, 0);
         }
