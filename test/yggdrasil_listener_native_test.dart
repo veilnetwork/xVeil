@@ -1745,7 +1745,7 @@ void main() {
       }
 
       // Only public invites, group ID, control log length and barriers pass
-      // through this private directory. All signaling and media use ygg0.
+      // through this private directory. Relay return uses its own loopback gate.
       File marker(String stage, String who) => File('$dir/$stage-$who');
       Future<void> publish(String stage, [String value = '']) async {
         final temp = await marker('$stage.tmp', role).writeAsString(value);
@@ -2249,35 +2249,60 @@ void main() {
 
       // Admission alone cannot exclude an unrelated or relay-capable
       // session. Check the actual participants at each topology change.
+      NodeId? currentRelay;
+      Future<void> verifyRoomPeers(String stage) async {
+        final expected = stage != 'isolated'
+            ? {...peers, ?currentRelay}
+            : index == 2
+            ? <NodeId>{}
+            : {ids[1 - index]};
+        await waitFor('room peers at $stage', () async {
+          final active = (await node.client.mailboxPeers())
+              .where((peer) => peer.isActive)
+              .toList();
+          for (final peer in active) {
+            expect(
+              peers.contains(peer.nodeId) || peer.nodeId == currentRelay,
+              isTrue,
+            );
+            expect(peer.relayCapable, peer.nodeId == currentRelay);
+          }
+          return active.length == expected.length &&
+              expected.every((id) => active.any((peer) => peer.nodeId == id));
+        });
+      }
+
       Future<void> roomBarrier(String stage) async {
         if (const {
           'calls',
           'isolated',
           'readmitted',
           'backlog-drained',
+          'with-relay',
+          'relay-gone',
         }.contains(stage)) {
-          final expected = stage != 'isolated'
-              ? peers
-              : index == 2
-              ? <NodeId>{}
-              : {ids[1 - index]};
-          await waitFor('room peers at $stage', () async {
-            final active = (await node.client.mailboxPeers())
-                .where((peer) => peer.isActive)
-                .toList();
-            for (final peer in active) {
-              expect(peers.contains(peer.nodeId), isTrue);
-              expect(peer.relayCapable, isFalse);
-            }
-            return active.length == expected.length &&
-                expected.every((id) => active.any((peer) => peer.nodeId == id));
-          });
+          await verifyRoomPeers(stage);
         }
         await barrier(stage);
       }
 
+      final switchRelay = roomRelaySwitch(
+        stand: stand,
+        index: index,
+        ids: ids,
+        client: node.client,
+        publish: publish,
+        readPin: () => marker('veil-relay', 'A').readAsString(),
+        barrier: barrier,
+        wait: waitFor,
+        verifyRoutes: (relay) async {
+          currentRelay = relay;
+          await verifyRoomPeers(relay == null ? 'relay-off' : 'relay-on');
+        },
+      );
       await exerciseMeshParticipant(
         setThirdPathOffline: outage ? isolateThird : null,
+        setRoomRelay: env['XV_YGG_RETURN_RELAY'] == '1' ? switchRelay : null,
         stand: stand,
         group: group,
         client: node.client,

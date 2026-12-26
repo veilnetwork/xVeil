@@ -102,6 +102,7 @@ class QueueDiagnostics:
         self.late_admissions = 0
         self.after_one_second = 0
         self.timeout_sizes = Counter()
+        self.drop_reports = {}
         self.drops_floor = 0
         self.records = 0
         self.invalid = 0
@@ -109,7 +110,7 @@ class QueueDiagnostics:
     def consume(self, line):
         if "WebRTC phase " in line:
             marker = re.fullmatch(
-                r"(?:Shell: )?WebRTC phase (connected|isolating|reconnecting|relay|leaving)",
+                r"(?:Shell: )?WebRTC phase (connected|isolating|reconnecting|recovered|relay|relay-gone|leaving)",
                 line.strip())
             if marker:
                 self.phase = marker[1]
@@ -152,7 +153,11 @@ class QueueDiagnostics:
         if "LIMIT tx_queue:" in line:
             match = re.search(r"LIMIT tx_queue: (\d+) frames dropped", line)
             if match:
-                self.drops_floor = max(self.drops_floor, int(match[1]))
+                # Cumulative high-water marks observed in this phase.
+                # Throttled warnings cannot locate each individual drop.
+                total = int(match[1])
+                self.drop_reports[self.phase] = max(self.drop_reports.get(self.phase, 0), total)
+                self.drops_floor = max(self.drops_floor, total)
             return True
         if "veil::frame_metadata" not in line:
             return False
@@ -181,6 +186,7 @@ class QueueDiagnostics:
         # Repeated identical submissions need distinct writer observations.
         matched = self.attempts & self.admissions
         result = dict(drops_at_least=self.drops_floor, records=self.records,
+                      cumulative_drop_reports=self.drop_reports,
                       source_wait_attempts=sum(self.source_waits.values()),
                       source_wait_matched=sum((self.source_waits & self.source_admissions).values()),
                       direct_outcomes=dict(self.direct_outcomes),
@@ -283,8 +289,18 @@ def webrtc_room(args, required):
                       VEIL_MEDIA_TEST_VIDEO="1")
 
 
+def system_room_relay(args):
+    if "--return-relay" not in args:
+        return False
+    if not {"--triangle-video", "--webrtc"}.issubset(args):
+        raise SystemExit("--return-relay requires --triangle-video --webrtc")
+    args.remove("--return-relay")
+    return True
+
+
 def run():
     args = sys.argv[1:]
+    return_relay = system_room_relay(args)
     webrtc_room(args, {"--triangle-video"})
     direct = (os.environ.get("XV_NOSTR_COLD_CALL") == "1" and
               "Nostr negotiates a direct Yggdrasil session" in args)
@@ -489,6 +505,7 @@ def run():
         command = ["flutter", "test", "--no-pub", *args, test]
         if triangle:
             env["XV_YGG_ATTACHMENT_MODE"] = selected[0]
+            env["XV_YGG_RETURN_RELAY"] = "1" if return_relay else "0"
             env["XV_YGG_ROOM_OUTAGE"] = "1" if outage else "0"
             env["XV_YGG_ROOM_VIDEO"] = "1" if selected[0] == "--triangle-video" else "0"
             # Native receive callbacks are indexed by sender per process.

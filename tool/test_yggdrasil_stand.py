@@ -9,9 +9,9 @@ import unittest
 from unittest.mock import patch
 
 if __package__:
-    from .yggdrasil_stand import QueueDiagnostics, sustained_calls, trace_participant, webrtc_room
+    from .yggdrasil_stand import QueueDiagnostics, sustained_calls, system_room_relay, trace_participant, webrtc_room
 else:
-    from yggdrasil_stand import QueueDiagnostics, sustained_calls, trace_participant, webrtc_room
+    from yggdrasil_stand import QueueDiagnostics, sustained_calls, system_room_relay, trace_participant, webrtc_room
 
 
 def observation(via, kind=6, dst="aaaaaaaa"):
@@ -20,6 +20,16 @@ def observation(via, kind=6, dst="aaaaaaaa"):
 
 
 class SustainedTest(unittest.TestCase):
+    def test_regular_relay_requires_explicit_system_webrtc_room(self):
+        for args in ([], ["--triangle-video"], ["--webrtc"], ["--triangle", "--webrtc"]):
+            with self.assertRaisesRegex(SystemExit, "return-relay"):
+                system_room_relay([*args, "--return-relay"])
+        args = ["--triangle-video", "--webrtc", "--room-backlog", "--room-outage"]
+        self.assertFalse(system_room_relay(args))
+        trial = [*args, "--return-relay"]
+        self.assertTrue(system_room_relay(trial))
+        self.assertEqual(trial, args)
+
     @patch.dict(os.environ, {"XV_WEBRTC_ROOM": "1"})
     def test_soak_enables_long_room_only_for_explicit_native_runs(self):
         args = ["--three", "--soak", "--room-outage"]
@@ -187,6 +197,19 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(result["source_wait_attempts"], 2)
         self.assertEqual(result["source_wait_matched"], 1)
         self.assertEqual(result["4/7"], {"attempts": 3, "matched": 0})
+
+    def test_sparse_warnings_are_cumulative_not_losses_per_phase(self):
+        stats = QueueDiagnostics()
+        for phase, count in (("startup", 1), ("recovered", 2), ("relay", 4),
+                             ("relay", 8), ("relay-gone", 16)):
+            stats.consume(f"Shell: WebRTC phase {phase}")
+            stats.consume(f"LIMIT tx_queue: {count} frames dropped")
+        stats.consume("untrusted WebRTC phase leaving")
+        stats.consume("LIMIT tx_queue: 8 frames dropped")
+        result = stats.summary()
+        self.assertEqual(result["drops_at_least"], 16)
+        self.assertEqual(result["cumulative_drop_reports"],
+                         {"startup": 1, "recovered": 2, "relay": 8, "relay-gone": 16})
 
     def test_sparse_cumulative_warning_and_record_limit(self):
         stats = QueueDiagnostics()

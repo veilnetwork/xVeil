@@ -1285,8 +1285,12 @@ For WebRTC rooms, `direct_by_phase` and `top_timeout_bytes_by_phase`
 use the last phase marker seen in each participant's local output.
 `startup` includes establishing all six directions. `connected` starts
 at the live-room barrier, `isolating` just before cutting C's route,
-`reconnecting` before restoring it, and `leaving` before C leaves.
-An operation crossing a boundary counts where its result is logged.
+`reconnecting` before restoring it and `recovered` after all streams
+return. The optional `relay` phase starts before relay admission,
+`relay-gone` after removal and `leaving` before C leaves.
+`cumulative_drop_reports` gives the highest cumulative warning observed
+within each phase. Do not add these values or infer zero losses from
+an absent phase. An operation crossing a boundary counts where its result is logged.
 These observations cannot establish which event caused a timeout.
 
 A diagnostic build of Veil 27166364 recorded the local lane, family,
@@ -1456,6 +1460,28 @@ of 957 ms. Recovery took at most 15.669 s including isolation. Each of
 three histories contained the same 32 posts exactly once. There were
 17 `LIMIT tx_queue` warnings. These report dropped frames at increasing
 thresholds, so the warning count is not a frame count.
+
+For system Yggdrasil, use the same test media library and run
+`python3 -B tool/yggdrasil_stand.py --triangle-video --webrtc --room-outage --room-backlog --return-relay`.
+The original three paths use ygg0. After the isolated participant
+returns and both posts drain, A starts a disposable fourth Veil node.
+Each client admits only that pinned relay over a separate loopback gate.
+The stand checks the exact active set and relay flags before and after
+a new group post, cuts all relay paths and repeats with another author.
+It checks both direct media peers in the same call and waits for pending
+group updates to drain in each phase. This tests explicit registration.
+It does not exercise discovery of a public relay.
+
+On 2026-12-26 both system trials passed all 24 active-set checks,
+six post-queue checks and the exact history check in each profile.
+On Veil 0.12.14 the slowest participant reported 8.061 s including
+isolation and the process totals showed at least ten queue drops.
+With local Veil `3ac07cf7` the corresponding time was 12.190 s.
+No queue warning appeared. Of 114 direct attempts, 107 were admitted,
+one had no session and six timed out after 250 ms. All six alternate
+first hops accepted the submission. The embedded run with a QUIC pair
+and Veil 0.12.14 also passed, with at least 56 queue drops. The synthetic
+WebRTC checks establish continuing audio and video, not lossless RTP.
 
 Add `--room-backlog` to a WebRTC run with `--room-outage` on either
 launcher. A and C post while separated. Both must persist new outgoing
@@ -3329,7 +3355,12 @@ A и B пишет B, после восстановления пишет C. Ка�
 используют последнюю отметку в журнале каждого участника. Этап `startup`
 включает установление шести направлений. Этап `connected` начинается
 после готовности комнаты, `isolating` перед обрывом связи с C,
-`reconnecting` перед восстановлением пути, `leaving` перед выходом C.
+`reconnecting` перед восстановлением пути, `recovered` после возврата
+всех потоков. Дополнительный этап `relay` начинается перед подключением
+реле, `relay-gone` после его отключения, `leaving` перед выходом C.
+Поле `cumulative_drop_reports` содержит максимальное показание общего
+счётчика из предупреждений на каждом этапе. Складывать показания нельзя.
+Отсутствие этапа в сводке не гарантирует, что потерь не было.
 Если отправка пересекла границу этапов, учитывается момент регистрации
 результата. Он сам по себе не указывает причину тайм-аута.
 
@@ -3509,6 +3540,30 @@ WebRTC не зарегистрировал прерываний звука. Ис
 Во всех трёх историях одинаковые 32 сообщения без повторов. Осталось
 17 предупреждений `LIMIT tx_queue`. Они выводятся по мере достижения
 порогов, поэтому число предупреждений не равно числу отброшенных кадров.
+
+Для системного Yggdrasil с той же тестовой медиабиблиотекой запустите
+`python3 -B tool/yggdrasil_stand.py --triangle-video --webrtc --room-outage --room-backlog --return-relay`.
+Три исходных соединения идут через ygg0. После возврата участника
+и доставки обоих сообщений A запускает четвёртый одноразовый узел Veil.
+Каждый клиент подключает только это реле по известному ключу через отдельный
+локальный порт. Стенд проверяет точный состав активных узлов и признаки
+реле до и после нового сообщения группы, отключает все пути к реле
+и повторяет проверку с другим автором. На каждом этапе проверяются
+два прямых медиаканала в том же звонке и опустошение очереди обновлений
+группы. Обнаружение публичного реле здесь не проверяется.
+
+26.12.2026 в обоих системных прогонах прошли 24 проверки состава
+активных узлов, шесть проверок очередей после публикации и проверка
+точного состава истории у каждого участника. На Veil 0.12.14 самое
+долгое восстановление с учётом изоляции заняло 8,061 с. Суммарно
+зафиксировано минимум десять сбросов кадров. На локальной версии Veil
+`3ac07cf7` восстановление заняло 12,190 с. Предупреждений о переполнении
+не было. Из 114 прямых отправок 107 получили допуск, для одной не было
+сессии, шесть истекли через 250 мс. Все шесть приняли альтернативные
+первые узлы маршрута. Прогон со встроенным Yggdrasil, парой QUIC и Veil
+0.12.14 тоже прошёл, зарегистрировано минимум 56 сбросов. Проверка
+синтетического WebRTC подтверждает продолжение звука и видео, но не
+гарантирует доставку каждого пакета RTP.
 
 Добавьте `--room-backlog` к `--room-outage` в любом из двух стендов
 WebRTC. Пока C изолирован, A и C пишут в группу. Стенд проверяет запись

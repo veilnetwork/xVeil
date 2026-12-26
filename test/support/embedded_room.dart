@@ -22,7 +22,6 @@ import 'package:xveil/state/yggdrasil_binding.dart';
 import 'android_nostr.dart';
 import 'isolated_chat.dart';
 import 'mesh_calls.dart';
-import 'stand_gate.dart';
 import 'stand_relay.dart';
 
 /// One Flutter process per recipient because Veil registers media receive
@@ -308,59 +307,24 @@ Future<void> exerciseEmbeddedRoom({
     }
   }
 
-  late StandGate path;
-  late Future<void> Function() stopRelay;
-  late BootstrapInvite pin;
-  Future<void> setRoomRelay(bool online) async {
-    expect(relay.online, isFalse);
-    if (online) {
-      if (index == 0) {
-        final regular =
-            await IsolatedChatStand(stand.lib, const [
-              '201::1',
-              '201::2',
-              '201::3',
-            ]).start(
-              2,
-              regularRelay: true,
-              identityFixture:
-                  'test/native/fixtures/public_discovery_identity_0.toml',
-            );
-        stopRelay = regular.stop;
-        await publish(
-          'veil-relay',
-          BootstrapInvite(
-            publicKey: regular.invite.publicKey,
-            nonce: regular.invite.nonce,
-            algo: regular.invite.algo,
-            transport: 'tcp://[::1]:${regular.port}',
-          ).toUri(),
-        );
-      }
-      await barrier('relay-started');
-      pin = BootstrapInvite.parse(await marker('veil-relay', 0).readAsString());
-      final target = Uri.parse(pin.transport!);
-      expect(target.scheme, 'tcp');
-      expect(target.host, '::1');
-      expect(ids, isNot(contains(pin.nodeId)));
-      path = await StandGate.open(target.port);
-      await registerStandRelay(pin, client, path);
-    } else {
-      path.cut();
-      await barrier('relay-cut');
-      if (index == 0) await stopRelay();
-    }
-    await wait('relay online=$online', () async {
-      final live = (await client.mailboxPeers()).where((p) => p.isActive);
-      return live.any((p) => p.nodeId == pin.nodeId) == online;
-    });
-    await verifyRoutes(online ? pin.nodeId : null);
-    await barrier(online ? 'relay-admitted' : 'relay-removed');
-  }
+  final switchRelay = roomRelaySwitch(
+    stand: stand,
+    index: index,
+    ids: ids,
+    client: client,
+    publish: publish,
+    readPin: () => marker('veil-relay', 0).readAsString(),
+    barrier: barrier,
+    wait: wait,
+    verifyRoutes: verifyRoutes,
+  );
 
   await exerciseMeshParticipant(
     setRoomRelay: Platform.environment['XV_NG_RETURN_RELAY'] == '1'
-        ? setRoomRelay
+        ? (online) async {
+            expect(relay.online, isFalse);
+            await switchRelay(online);
+          }
         : null,
     setThirdPathOffline: Platform.environment['XV_NG_ROOM_OUTAGE'] == '1'
         ? isolateThird

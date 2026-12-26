@@ -904,6 +904,7 @@ Future<void> exerciseMeshParticipant({
       final readmittedMs = outage.elapsedMilliseconds;
       await check('rejoined', peers);
       await barrier('recovered');
+      stdout.writeln('WebRTC phase recovered');
       stdout.writeln(
         'WebRTC recovered $index in ${outage.elapsedMilliseconds}ms including isolation '
         'isolatedMs=$isolatedMs readmitMs=${readmittedMs - isolatedMs} '
@@ -929,6 +930,7 @@ Future<void> exerciseMeshParticipant({
       for (final online in [true, false]) {
         final stage = online ? 'with-relay' : 'relay-gone';
         await setRoomRelay(online);
+        if (!online) stdout.writeln('WebRTC phase relay-gone');
         await _roomPost(
           group,
           gid,
@@ -938,6 +940,10 @@ Future<void> exerciseMeshParticipant({
           Stopwatch()..start(),
           30,
           author: online ? 0 : 2,
+        );
+        await waitFor(
+          'posted group frames drained at $stage',
+          () async => (await pendingPosts()).isEmpty,
         );
         await check(stage, peers);
         await barrier(stage);
