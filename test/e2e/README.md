@@ -938,6 +938,16 @@ attempt sends a distinct token. The stand allows nine 10-second attempts
 per connection and fails on stale data or a missing reply. This checks
 TCP recovery separately from Veil admission and application retries.
 
+Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --repeat`
+and repeat with `--restart-listener` to test the ordinary worker without
+status queries. Each series requires five restarts after 22-second outages.
+The ten-second limit covers startup, neighbour connection, adapter setup
+and the round trip. A later fast reply cannot erase a slow sample.
+On 2026-12-26 all ten restarts succeeded on the first attempt. The slowest
+dialer restart took 4.83 s including launch (3.83 s for the exchange).
+The slowest listener restart took 4.17 s including launch (3.16 s for
+the exchange). These isolated TCP checks exclude Veil admission.
+
 Use `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --repeat`
 for five 22-second outages with one surviving listener. Each seven-byte
 request identifies the restart and attempt. A stale token fails immediately.
@@ -4142,6 +4152,17 @@ Android проверяет, что непрочитанным осталось �
 Принимающий узел продолжает работать. На каждое подключение отводится
 до девяти попыток по десять секунд. У каждой попытки своя метка. Получение
 устаревших данных или отсутствие ответа означает ошибку.
+
+Для проверки обычной сборки без запросов состояния выполните
+`python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --repeat`,
+затем повторите с `--restart-listener`. В каждой серии обязательны пять
+перезапусков после отключений на 22 секунды. В лимит десяти секунд входят
+запуск процесса, подключение к соседу, настройка адаптера и обмен данными.
+Быстрый ответ в следующей попытке не отменяет превышение лимита.
+26.12.2026 все десять перезапусков прошли с первой попытки. Самый долгий
+перезапуск инициатора занял 4,83 с, из них 3,83 с на обмен. Для принимающей
+стороны максимум составил 4,17 с, из них 3,16 с на обмен. Изолированная
+проверка TCP не включает допуск Veil.
 
 Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --repeat`
 проверяет пять отключений по 22 секунды с одним работающим принимающим

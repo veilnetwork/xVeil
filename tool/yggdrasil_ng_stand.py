@@ -103,7 +103,10 @@ def main(args):
         restart_listener = args[:1] == ["--restart-listener"]
         restart = restart_listener or args[:1] == ["--restart-dialer"]
         probe_mode = None
-        if restart and args[1:]:
+        # Repeat on the ordinary binary too. STATUS requests on the probe
+        # can change timing on the surviving worker.
+        repeat_plain = restart and args[1:] == ["--repeat"]
+        if restart and args[1:] and not repeat_plain:
             modes = {
                 ("--probe", "--repeat"): "repeat",
                 ("--probe", "--cached"): "cached",
@@ -156,7 +159,8 @@ def main(args):
             return
         if restart:
             with router(Path(scratch) / "pause") as neighbour:
-                restart_worker(binary, neighbour, probe_mode, restart_listener)
+                restart_worker(binary, neighbour, probe_mode, restart_listener,
+                               repeat_plain=repeat_plain)
             return
         if profiles:
             if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
@@ -270,7 +274,22 @@ def require_cached(path, age, minimum_age, *, initial=False, allow_absent=False)
     return current
 
 
-def restart_worker(binary, neighbour, probe_mode, restart_listener):
+def check_restarts(samples, *, include_launch):
+    """Report the full series before failing on any slow recovery."""
+    if len(samples) != 5:
+        raise RuntimeError("Incomplete restart series")
+    slow = sum(seconds > 10 for seconds, _ in samples)
+    longest = max(total for _, total in samples)
+    print(f"Restarts {len(samples)}, over 10s: {slow}, "
+          f"max dial {max(t for t, _ in samples):.2f}s, "
+          f"max from launch {longest:.2f}s", flush=True)
+    if slow:
+        raise RuntimeError("Restart exceeded the handshake window")
+    if include_launch and longest > 10:
+        raise RuntimeError("Recovery exceeded ten seconds from launch")
+
+
+def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_plain=False):
     """Restart one worker while preserving the other worker and its adapter."""
     cached = probe_mode == "cached"
     abrupt = probe_mode == "abrupt"
@@ -370,7 +389,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
             attach(stable, addr, b"LISTEN")
         old = None
         # Exercise the same surviving peer beyond the first minute.
-        repeat = probe_mode == "repeat" or track_session
+        repeat = repeat_plain or probe_mode == "repeat" or track_session
         restarts = 5 if repeat else 2
         samples = []
         for iteration in range(restarts + 1):
@@ -463,15 +482,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                             raise RuntimeError("Rerouted round trip exceeded ten seconds")
                         if iteration == restarts:
                             if repeat:
-                                # Keep collecting evidence after a slow recovery,
-                                # but do not report eventual delivery as timely.
-                                slow = sum(seconds > 10 for seconds, _ in samples)
-                                print(f"Restarts {len(samples)}, over 10s: {slow}, "
-                                      f"max dial {max(t for t, _ in samples):.2f}s, "
-                                      f"max from launch {max(t for _, t in samples):.2f}s",
-                                      flush=True)
-                                if slow:
-                                    raise RuntimeError("Restart exceeded the handshake window")
+                                check_restarts(samples, include_launch=repeat_plain)
                             return
                         if cached:
                             # Close the application first. Keepalive probes to

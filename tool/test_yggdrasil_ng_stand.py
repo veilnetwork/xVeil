@@ -8,6 +8,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yggdrasil_ng_stand as stand
 
 
+class RestartWindowTest(unittest.TestCase):
+    def test_slow_launch_is_visible_even_with_a_fast_dial(self):
+        samples = [(1, 10.01)] + [(1, 2)] * 4
+        stand.check_restarts(samples, include_launch=False)
+        with self.assertRaisesRegex(RuntimeError, "from launch"):
+            stand.check_restarts(samples, include_launch=True)
+        stand.check_restarts([(1, 10)] * 5, include_launch=True)
+
+    def test_later_success_does_not_hide_a_timeout_or_missing_restart(self):
+        for include_launch in (True, False):
+            with self.assertRaisesRegex(RuntimeError, "handshake"):
+                stand.check_restarts([(73.19, 74)] + [(1, 2)] * 4,
+                                     include_launch=include_launch)
+            with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+                stand.check_restarts([(1, 2)] * 4, include_launch=include_launch)
+
+
 class CachedRestartTest(unittest.TestCase):
     def test_requires_path_and_old_session_on_the_survivor(self):
         first = stand.require_cached(b"first", b"0.10", 0, initial=True)
