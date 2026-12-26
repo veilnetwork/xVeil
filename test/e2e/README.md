@@ -1523,6 +1523,23 @@ exchange, both profiles post to both conversations at each stage.
    the two initial channel posts. Expect 16 group and 18 channel rows
    per profile, with both outboxes empty.
 
+Append `--long-outage` to keep the inbound paths closed during step 2.
+After at least 35 and 85 seconds without a direct session, each profile
+posts again to the group and the channel. Both neighbours stay connected.
+Each batch must produce new Nostr deposits, matching histories and empty
+outboxes before the next stage. The final offline counts become 20 group
+and 22 channel rows per profile. This models an extended loss of direct
+service while Yggdrasil is reachable. It does not time a worker restart.
+
+On 2026-12-27 with Veil 0.12.14 and embedded Yggdrasil-ng 0.3.3 on
+macOS, the batches at 35 s and 85 s settled in 39.465 s and 2.351 s.
+The first fell between live group reply windows. Ordinary inbox polling
+can take several 30 s cycles for reciprocal updates and receipts.
+Direct admission returned about 28 s after reopening the paths. The
+subsequent full outage, Nostr recovery, temporary and regular Veil relays,
+return to Yggdrasil and offline checks all passed by 242 s on the scenario
+clock. These times describe one run.
+
 Append `--probe` to this handover command to use the isolated diagnostic
 build. This option is incompatible with `--bundle`. The two profiles report
 their single contact's route state, session age in seconds, session byte
@@ -4953,6 +4970,23 @@ Yggdrasil и обрыв TCP реальные. Проверяются исход�
    сети. Сверяются идентификаторы, авторы и тексты. В каждом профиле
    ожидаются 16 записей группы и 18 записей канала, включая две
    начальные публикации. Обе очереди должны быть пусты.
+
+Добавьте `--long-outage`, чтобы продлить обрыв входящих соединений
+на втором этапе. Через 35 и 85 секунд или позднее каждый профиль снова
+пишет в группу и канал. Оба узла сохраняют связь с соседом. Для каждой
+партии нужны новые события в Nostr, совпадение историй и пустые очереди.
+В конце без сети ожидаются 20 записей группы и 22 записи канала в каждом
+профиле. Стенд моделирует длительную потерю прямой сессии при доступном
+Yggdrasil. Длительность перезапуска узла измеряется отдельно.
+
+27.12.2026 на macOS с Veil 0.12.14 и встроенным Yggdrasil-ng 0.3.3
+доставка с квитанциями на 35-й и 85-й секундах заняла 39,465 и 2,351 с.
+Первая партия пришлась на паузу между окнами подписки. При обычном
+опросе обмен обновлениями и квитанциями может занять несколько циклов
+по 30 с. Прямая связь вернулась примерно через 28 с после открытия путей.
+К 242-й секунде сценария прошли полный обрыв, восстановление через Nostr,
+временное и штатное реле Veil, возврат на Yggdrasil и сверка без сети.
+Время указано для одного прогона.
 
 Для диагностики добавьте `--probe` к этой команде с `--handover`.
 Используется отдельная тестовая сборка, несовместимая с `--bundle`.

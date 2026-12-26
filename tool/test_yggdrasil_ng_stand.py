@@ -40,8 +40,13 @@ class RestartWindowTest(unittest.TestCase):
 
     def test_handover_requires_nostr_before_building_workers(self):
         with patch.dict(stand.os.environ, XVEIL_NOSTR_STAND_PORT=""):
-            with self.assertRaisesRegex(ValueError, "nostr_stand.sh"):
-                stand.main(["--auto", "--handover", "--probe"])
+            for flag in ["--probe", "--long-outage"]:
+                with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "nostr_stand.sh"):
+                    stand.main(["--auto", "--handover", flag])
+
+    def test_long_outage_requires_handover(self):
+        with self.assertRaisesRegex(ValueError, "requires --handover"):
+            stand.main(["--auto", "--long-outage"])
 
     def test_move_waits_for_the_neighbour_to_release_the_old_link(self):
         previous = {"old": 1, "stable": 2}

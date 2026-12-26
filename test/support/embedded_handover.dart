@@ -220,10 +220,36 @@ Future<void> exerciseEmbeddedHandover({
   await checkNostr(true);
   final fallback = accepted();
   final partialStarted = clock.elapsed;
+  final longOutage = Platform.environment['XV_NG_LONG_OUTAGE'] == '1';
   await post('partial');
   await until('partial outage Nostr histories and receipts', converged);
   expect(accepted(), greaterThan(fallback));
   await checkPanel(mesh: false, relay: false);
+  if (longOutage) {
+    // Outlive both the live inbox window and the slowest observed restart.
+    // No OS network event, manual resubscription or outbox wake.
+    for (final second in [35, 85]) {
+      final due = partialStarted + Duration(seconds: second);
+      while (clock.elapsed < due) {
+        expect(bothUp(), isTrue);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      await checkNostr(true);
+      final previous = accepted();
+      final start = clock.elapsed;
+      await post('partial-$second');
+      await until('Nostr after ${second}s without a session', () async {
+        expect(bothUp(), isTrue);
+        return converged();
+      });
+      expect(accepted(), greaterThan(previous));
+      await checkPanel(mesh: false, relay: false);
+      stdout.writeln(
+        'Handover fallback at ${(start - partialStarted).inSeconds}s '
+        'settled in ${(clock.elapsed - start).inMilliseconds}ms',
+      );
+    }
+  }
   expect(bothUp(), isTrue);
   for (final gate in inbound) {
     gate.resume();
@@ -446,8 +472,8 @@ Future<void> exerciseEmbeddedHandover({
   await meshOnly();
   await checkPanel(mesh: true, relay: false);
   expect(accepted(), deposits);
-  expect(expected[gid], hasLength(16));
-  expect(expected[room.space], hasLength(18));
+  expect(expected[gid], hasLength(longOutage ? 20 : 16));
+  expect(expected[room.space], hasLength(longOutage ? 22 : 18));
   await verifyOffline((group, store) async {
     expect(await matchesHistory(group, store), isTrue);
   });

@@ -48,6 +48,11 @@ def main(args):
         return build(test_policy=True)
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
         handover = "--handover" in args
+        long_outage = "--long-outage" in args
+        if long_outage:
+            if not handover:
+                raise ValueError("--long-outage requires --handover")
+            args.remove("--long-outage")
         trace = handover and "--probe" in args
         if trace:
             args.remove("--probe")
@@ -177,6 +182,7 @@ def main(args):
             env["XV_NG_QUIC_PAIR"] = "1" if quic_pair else "0"
             env.pop("XV_NG_DEVICES", None)
             env["XV_NG_HANDOVER"] = "1" if handover else "0"
+            env["XV_NG_LONG_OUTAGE"] = "1" if long_outage else "0"
             env["XV_NG_TRACE"] = "1" if trace else "0"
             env["XV_NG_FILE"] = "1" if cold_file else "0"
             if bundle:
