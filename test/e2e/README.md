@@ -2156,6 +2156,17 @@ while the fallback is allowed. A disconnected subscription leaves ordinary
 polling in place. A call may time out if the recipient is offline or the
 subscription is interrupted.
 
+Run `bash tool/nostr_stand.sh --call-handover -r expanded` to connect only
+the callee to a local temporary Veil relay before the call. Its Nostr
+address subscription must close, then reopen after that relay stops. Both
+profiles still have empty address caches and the mailbox has no deposits.
+After ringing, require all live address subscriptions to close while the
+Nostr relay is still online. The stand uses session events and the regular
+four-second peer inventory refresh. Each subscription transition has six
+seconds, shorter than both the mailbox poll interval and the proxy timeout.
+This checks fallback with parallel use disabled. An allowed parallel route
+can stay open alongside a relay, but not a direct session to this contact.
+
 Use `--room-request` or `--file-request` instead of `--call-request` to skip
 address publication before a two-person video room or a group attachment
 download. Ordinary Nostr polling prepares membership and the attachment
@@ -4107,6 +4118,17 @@ Nostr, при каждом опросе раз в 30 секунд xVeil може
 на объявления адресов до 29 секунд на каждом реле. При обрыве подписки
 остаётся обычный опрос. Если подписка прервалась или получатель не в сети,
 вызов может не успеть дойти.
+
+Выполните `bash tool/nostr_stand.sh --call-handover -r expanded`. Перед
+вызовом только получатель подключается к локальному временному реле Veil.
+Подписка на адреса в Nostr должна закрыться и снова открыться после
+остановки реле Veil. Оба кэша адресов и почта пока пусты. После появления
+вызова стенд проверяет закрытие всех подписок при работающем реле Nostr.
+Стенд использует события сессий и штатный опрос соседей раз в четыре
+секунды. На каждое переключение отведено шесть секунд, меньше периода
+опроса почты и тайм-аута прокси. Здесь параллельная работа отключена.
+Если она разрешена, подписка может оставаться открытой при наличии реле
+Veil, но закрывается при прямом соединении с этим контактом.
 
 Для видеозвонка двух участников группы или загрузки группового вложения
 без предварительной публикации адреса замените `--call-request` на

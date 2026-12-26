@@ -1045,6 +1045,28 @@ class NostrChatRoute {
       waiter.complete(false);
     }
     _waitingChunks.clear();
+    _stopSubscriptions();
+  }
+
+  bool? _observedFallback;
+
+  /// Peer inventory only prompts a recheck. The mailbox connection still
+  /// obtains its own fresh route and consent decisions before subscribing.
+  void observeFallback(bool permitted) {
+    if (_closed || _observedFallback == permitted) return;
+    final previous = _observedFallback;
+    _observedFallback = permitted;
+    if (!permitted) {
+      _check++;
+      _lastPermitted = false;
+      // Preserve text and receipts already fetched by ordinary polling.
+      _stopSubscriptions();
+    } else if (previous == false) {
+      listenForOffers();
+    }
+  }
+
+  void _stopSubscriptions() {
     stopEndpointReplies();
     final group = _groupReplies;
     if (group != null && !group.isCompleted) group.complete();
@@ -1053,7 +1075,13 @@ class NostrChatRoute {
   /// A P2P preference change only affects endpoint exchanges.
   void stopEndpointReplies() {
     _endpointRevision++;
+    _renewOffers = false;
     _finishEndpointWatch();
+  }
+
+  void refreshEndpointPolicy() {
+    stopEndpointReplies();
+    listenForOffers();
   }
 
   void _finishEndpointWatch() {
@@ -1064,15 +1092,27 @@ class NostrChatRoute {
   // Keep the latest offers live between ordinary inbox polls. Otherwise
   // a caller without a cached address can time out before we see its request.
   bool _listeningForOffers = false;
+  bool _renewOffers = false;
+
+  void _clearEndpointWatch() {
+    _listeningForOffers = false;
+    _replies = null;
+    if (_renewOffers) {
+      _renewOffers = false;
+      listenForOffers();
+    }
+  }
 
   void listenForOffers() {
     final consent = allowEndpoints;
     final deliver = onEndpointReply;
-    if (_closed ||
-        deviceRoute != null ||
-        consent == null ||
-        deliver == null ||
-        _replies != null) {
+    if (_closed || deviceRoute != null || consent == null || deliver == null) {
+      return;
+    }
+    if (_replies != null) {
+      // Policy changes and polls can overlap teardown or a watch started
+      // between ticks. Recheck once after it closes, never stack sockets.
+      _renewOffers = true;
       return;
     }
     final done = _replies = Completer<void>();
@@ -1083,10 +1123,7 @@ class NostrChatRoute {
       const Duration(seconds: 29),
       deliver,
       consent: () => consent().timeout(const Duration(seconds: 2)),
-      clear: () {
-        _listeningForOffers = false;
-        _replies = null;
-      },
+      clear: _clearEndpointWatch,
     );
   }
 
@@ -1114,7 +1151,7 @@ class NostrChatRoute {
       deliver,
       current: () => _freshEndpoint(request),
       consent: () => _endpointPermitted(request),
-      clear: () => _replies = null,
+      clear: _clearEndpointWatch,
     );
   }
 

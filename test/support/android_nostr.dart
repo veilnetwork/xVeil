@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +21,7 @@ class AndroidNostrStand {
   bool _online = false;
   bool get online => _online;
   final _watchers = <WebSocket>{};
+  int get openSubscriptions => _watchers.length;
   int liveReplies = 0;
   bool endpointReadsOnly = false;
   set online(bool value) {
@@ -130,12 +132,24 @@ class AndroidNostrStand {
     try {
       // Consent or direct reachability can change during the TLS handshake.
       // The client may close without publishing anything after the upgrade.
-      final frames = await socket
-          .take(1)
-          .toList()
-          .timeout(const Duration(seconds: 8));
-      if (frames.isEmpty) return;
-      final frame = frames.single as String;
+      // Keep reading until the client closes. Cancelling after the first
+      // frame hides the close handshake from the upstream subscription.
+      final first = Completer<String?>();
+      final disconnected = Completer<void>();
+      void finish() {
+        if (!first.isCompleted) first.complete(null);
+        if (!disconnected.isCompleted) disconnected.complete();
+      }
+      socket.listen(
+        (frame) {
+          if (!first.isCompleted) first.complete(frame as String);
+        },
+        onDone: finish,
+        onError: (Object _) => finish(),
+        cancelOnError: true,
+      );
+      final frame = await first.future.timeout(const Duration(seconds: 8));
+      if (frame == null) return;
       final msg = jsonDecode(frame) as List;
       if (endpointReadsOnly && msg.first == 'REQ' && msg[2]['limit'] != 8) {
         socket.add(jsonEncode(['EOSE', msg[1]]));
@@ -164,7 +178,7 @@ class AndroidNostrStand {
         final upstream = relay;
         var live = false;
         _watchers.add(upstream);
-        socket.done.whenComplete(() => upstream.close()).ignore();
+        disconnected.future.then((_) => upstream.close()).ignore();
         try {
           await for (final reply in upstream.timeout(
             const Duration(seconds: 32),

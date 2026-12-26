@@ -35,6 +35,7 @@ import 'package:xveil/domain/group.dart';
 import 'package:xveil/domain/media_object.dart';
 import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
+import 'package:xveil/state/peer_inventory.dart';
 
 import 'support/android_nostr.dart';
 import 'support/device_cloud.dart';
@@ -85,6 +86,29 @@ enum _CloudCase {
   concurrentEdits,
   interrupted,
   restartReceiver,
+}
+
+Future<(VolunteerRelay, int)> _startVolunteer(IsolatedChatStand stand) async {
+  final parent = await Directory.systemTemp.createTemp('xv-stand-relay-');
+  addTearDown(() => parent.delete(recursive: true));
+  final reservation = await ServerSocket.bind(
+    InternetAddress.loopbackIPv6,
+    0,
+  );
+  final relayPort = reservation.port;
+  await reservation.close();
+  final volunteer = await VolunteerRelay.startFixture(
+    parent: parent,
+    port: relayPort,
+    seconds: 180,
+    identity: await File(
+      'test/native/fixtures/ratchet_state_identity_2.toml',
+    ).readAsString(),
+    permitted: () => true,
+    lib: stand.lib,
+  );
+  addTearDown(volunteer.stop);
+  return (volunteer, relayPort);
 }
 
 void main() {
@@ -528,27 +552,8 @@ void main() {
         late final int relayPort;
         late final Future<void> Function() stopRelay;
         if (attachmentRelay == _AttachmentRelay.volunteer) {
-          final parent = await Directory.systemTemp.createTemp(
-            'xv-file-relay-',
-          );
-          addTearDown(() => parent.delete(recursive: true));
-          final reservation = await ServerSocket.bind(
-            InternetAddress.loopbackIPv6,
-            0,
-          );
-          relayPort = reservation.port;
-          await reservation.close();
-          final volunteer = await VolunteerRelay.startFixture(
-            parent: parent,
-            port: relayPort,
-            seconds: 180,
-            identity: await File(
-              'test/native/fixtures/ratchet_state_identity_2.toml',
-            ).readAsString(),
-            permitted: () => true,
-            lib: stand.lib,
-          );
-          addTearDown(volunteer.stop);
+          final (volunteer, port) = await _startVolunteer(stand);
+          relayPort = port;
           pin = volunteer.invite;
           stopRelay = volunteer.stop;
         } else {
@@ -2557,11 +2562,52 @@ void main() {
         expect(sender.knownEndpoints(alice), isEmpty);
         expect((await a.client.peers()).where((p) => p.isActive), isEmpty);
         expect((await b.client.peers()).where((p) => p.isActive), isEmpty);
+        if (requestOnly) {
+          for (final (client, chats) in [(a.client, ca), (b.client, cb)]) {
+            final sub = peerInventory(
+              fetch: client.peers,
+              sessionCounts: client.sessionCount(),
+            ).listen(chats.observePeers);
+            addTearDown(sub.cancel);
+          }
+          await waitFor('live address subscription', () async {
+            return relay.openSubscriptions == 1;
+          });
+        }
+        if (env['XV_NOSTR_CALL_HANDOVER'] == '1') {
+          final (volunteer, port) = await _startVolunteer(stand);
+          await b.client.joinInvite(loopback(volunteer.invite, port));
+          await waitFor('callee joined temporary relay', () async {
+            return (await b.client.peers()).any(
+              (p) => p.nodeId == volunteer.invite.nodeId &&
+                  p.isActive &&
+                  p.relayCapable == true,
+            );
+          });
+          final switchTime = Stopwatch()..start();
+          await waitFor('subscriptions paused for Veil', () async {
+            expect(switchTime.elapsed, lessThan(const Duration(seconds: 6)));
+            return relay.openSubscriptions == 0;
+          });
+          await volunteer.stop();
+          await waitFor('temporary relay retired', () async {
+            return !(await b.client.peers()).any((p) => p.isActive);
+          });
+          switchTime.reset();
+          await waitFor('subscriptions resumed without Veil', () async {
+            expect(switchTime.elapsed, lessThan(const Duration(seconds: 6)));
+            return relay.openSubscriptions == 1;
+          });
+          expect(relay.accepted, isEmpty);
+          expect(receiver.knownEndpoints(bob), isEmpty);
+          expect(sender.knownEndpoints(alice), isEmpty);
+        }
         permitAlice = true;
         final started = Stopwatch()..start();
         await calls((stage, ready) async {
           if (stage == 'video ringing') {
             await waitFor(stage, ready);
+            started.stop();
             expect(started.elapsed, lessThan(const Duration(seconds: 12)));
             expect(receiver.knownEndpoints(bob), contains(offer.toUri()));
             expect(await direct(), isTrue);
@@ -2569,6 +2615,11 @@ void main() {
               expect(inbound.hasAcceptedDeposit, isTrue);
               expect(route.hasAcceptedDeposit, isTrue);
               expect(sender.knownEndpoints(alice), isNotEmpty);
+              final closing = Stopwatch()..start();
+              await waitFor('subscriptions closed on direct session', () async {
+                expect(closing.elapsed, lessThan(const Duration(seconds: 6)));
+                return relay.openSubscriptions == 0;
+              });
             }
             relay.online = false;
             stdout.writeln(

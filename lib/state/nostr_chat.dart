@@ -169,6 +169,7 @@ class NostrChats {
   bool _closed = false;
   bool _saving = false;
   Timer? _timer;
+  void Function()? _startPeerObserver;
   late final ready = _restore();
   bool hasCheckpoint(NodeId peer) =>
       !_closed && (_saved[peer.hex]?.window.current(_clock.elapsed) ?? false);
@@ -531,12 +532,24 @@ class NostrChats {
       if (_service.nostrRouteFor == _lookup) _service.nostrRouteFor = null;
       return;
     }
+    // Avoid starting periodic peer reads for profiles without Nostr.
+    _startPeerObserver?.call();
+    _startPeerObserver = null;
     _service.nostrRouteFor = _lookup;
     unawaited(_poll());
     _timer = Timer.periodic(
       const Duration(seconds: 30),
       (_) => unawaited(_poll()),
     );
+  }
+
+  void observePeers(List<PeerInfo> peers) {
+    if (_closed) return;
+    for (final route in _routes.values) {
+      final config = settings(route.peer);
+      if (config == null) continue;
+      route.observeFallback(_permitsFallback(route.peer, peers, config));
+    }
   }
 
   Future<void> _poll() async {
@@ -612,9 +625,15 @@ final nostrChatsProvider = Provider<NostrChats?>((ref) {
       embedded: stack.embeddedYggdrasil != null,
     ),
   );
+  chats._startPeerObserver = () {
+    ref.listen(peersProvider, (_, next) {
+      final peers = next.asData?.value;
+      if (peers != null) chats.observePeers(peers);
+    }, fireImmediately: true);
+  };
   ref.listen(p2pPolicyProvider, (_, _) {
     for (final route in chats._routes.values) {
-      route.stopEndpointReplies();
+      route.refreshEndpointPolicy();
     }
   });
   ref.onDispose(chats.close);

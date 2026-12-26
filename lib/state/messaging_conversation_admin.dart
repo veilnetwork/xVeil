@@ -132,7 +132,7 @@ class _MessagingConversationAdmin {
       (current) => current.copyWith(p2pOverride: value),
       mirror: false,
     );
-    _owner.nostrRouteFor?.call(peer)?.stopEndpointReplies();
+    _owner.nostrRouteFor?.call(peer)?.refreshEndpointPolicy();
     await _owner.onP2PPolicyChanged?.call(peer);
   }
 

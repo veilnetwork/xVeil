@@ -319,6 +319,51 @@ void main() {
     expect(route.groupRelayResponded, isTrue);
   });
 
+  test(
+    'Veil recovery closes offers and immediate loss rechecks once',
+    () async {
+      final route = create(replies: receive);
+      route.listenForOffers();
+      await pumpEventQueue();
+      final stale = relay.push!;
+      route.observeFallback(false);
+      route.observeFallback(true);
+      route.observeFallback(true);
+      await pumpEventQueue();
+      expect(relay.stopped, isTrue);
+      expect(relay.watches, 2);
+      final wire = endpoint(DateTime.now().millisecondsSinceEpoch);
+      await stale('request', wire);
+      expect(delivered, isEmpty);
+      await relay.push!('request', wire);
+      expect(delivered, [WireKind.p2pEndpoints]);
+    },
+  );
+
+  test('an inventory change cannot grant fallback or P2P consent', () async {
+    final route = create(replies: receive);
+    route.observeFallback(false);
+    active = false;
+    route.observeFallback(true);
+    await pumpEventQueue();
+    expect(relay.watches, 0);
+    active = true;
+    consent = false;
+    route.observeFallback(false);
+    route.observeFallback(true);
+    await pumpEventQueue();
+    expect(relay.watches, 0);
+    consent = true;
+    route.refreshEndpointPolicy();
+    await pumpEventQueue();
+    expect(relay.watches, 1);
+    route.refreshEndpointPolicy();
+    route.close();
+    await pumpEventQueue();
+    expect(relay.watches, 1);
+    expect(relay.stopped, isTrue);
+  });
+
   test('live offer subscription requires both permissions', () async {
     create(enabled: false, replies: receive).listenForOffers();
     await pumpEventQueue();
@@ -422,6 +467,32 @@ void main() {
     });
   }
 
+  testWidgets('a poll overlapping a restarted watch renews only once', (
+    tester,
+  ) async {
+    final route = create(replies: receive);
+    route.observeFallback(false);
+    route.observeFallback(true);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 15));
+    route.listenForOffers();
+    route.listenForOffers();
+    await tester.pump();
+    expect(relay.watches, 1);
+    final stale = relay.push!;
+    await tester.pump(const Duration(seconds: 14));
+    expect(relay.watches, 2);
+    final wire = endpoint(DateTime.now().millisecondsSinceEpoch);
+    await stale('request', wire);
+    expect(delivered, isEmpty);
+    await relay.push!('request', wire);
+    expect(delivered, [WireKind.p2pEndpoints]);
+    await tester.pump(const Duration(seconds: 29));
+    expect(relay.watches, 2);
+    await relay.push!('late', wire);
+    expect(delivered, hasLength(1));
+  });
+
   testWidgets('a silent relay is released after one polling interval', (
     tester,
   ) async {
@@ -443,6 +514,20 @@ void main() {
   Uint8List snapshot(NodeId to, {String? gid}) => const WireEnvelope.groupEntry(
     '{}',
   ).withFrameId(transfer(to, gid: gid)).encode();
+
+  test('return of Veil cancels group replies and a queued renewal', () async {
+    final route = create(groups: true, replies: receive);
+    expect(await route.deposit(snapshot(_peer)), 1);
+    route.listenForOffers();
+    await pumpEventQueue();
+    expect(relay.watches, 2);
+    route.listenForOffers();
+    route.observeFallback(false);
+    await pumpEventQueue();
+    expect(relay.stopped, isTrue);
+    expect(relay.watches, 2);
+    expect(route.groupRelayResponded, isFalse);
+  });
 
   test(
     'group subscription handles only replies for this group and direction',
