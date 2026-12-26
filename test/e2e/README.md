@@ -498,6 +498,48 @@ receivers. The adapter limits the encoder to 96 kbit/s, which gives
 ranges per sender. The phone leaves first. This tests two physical
 devices, without camera, microphone, codecs or UI.
 
+For a third physical machine add `--room-peer /absolute/path/to/launcher`.
+The Mac remains the caller and runs ADB. The executable receives the
+temporary Android package, the pinned loopback neighbour (host, port and
+public key) and the stress flag. Use an authenticated duplex channel with
+no terminal, forward the neighbour to loopback on the remote host and run
+`python -B -I tool/room_peer.py` from its staged checkout. Map the three
+arguments to `XV_MESH_QA`, `XVEIL_YGG_UPLINK` (preserve the pin) and
+`XV_ROOM_STRESS`. Reserve stdout for ordered JSON markers, with diagnostics
+on stderr. Set the remote Flutter toolchain, writable temporary directory,
+`XV_MESH_WORKER`, `VEIL_FFI_DYLIB`, `XVEIL_HV_DYLIB` and `XV_ROOM_RTP` to
+the remote builds. The last library must export `room_receive` from
+`test/native/phone_room_probe.c`. The helper starts role 2 only. The test
+still checks all six native paths and the remaining pair after Android leaves.
+
+On the Windows 11 stand verify free space on Y: or Z: first. Keep the
+checkout, artifacts, build caches and all temporary paths on that volume.
+Set `TEMP`, `TMP` and `TMPDIR` to the same private runtime directory.
+If the root needs an ACL review, supply the reviewed fingerprint through
+`XV_YGG_WINDOWS_RUNTIME_APPROVAL` only for that run. Do not persist it.
+
+On 2026-12-26 the BV6600Pro, Mac and Windows 11 used embedded Yggdrasil
+with a shared isolated neighbour and no Veil relay. On Veil 0.12.14 the
+fixed-rate trial delivered all 1,500 audio and 750 video packets. The
+two desktop peers stayed in the call after Android left. With a fresh
+Windows certificate about four seconds ahead of Mac time, the first
+seal failed. One retry after 11 seconds cleared the negative lookup cache
+window without relaxing certificate validation. In this stress trial
+all audio arrived but 183 of 750 video packets were missing. Stress
+uses 814–1,188 bytes per video packet and bypasses bitrate adaptation.
+These synthetic RTP counts do not measure camera, microphone or UI quality.
+
+With the unpublished Veil revision `3ac07cf7` on all three devices,
+the fixed-rate repeat delivered all 2,250 packets and the desktop pair
+remained connected. The stress test lost 185 video packets and no audio
+packets. Neither desktop logged `LIMIT tx_queue` during that run. Absence of that warning
+does not establish complete RTP delivery. The dependency pin is unchanged.
+
+In a separate BV6600Pro–Mac `--discover` run, signed endpoint exchange
+over local Nostr took 2.727 s. The 8 MiB + 17 byte file resumed at byte
+2,883,584 after switching from USB to the Wi-Fi bridge. The test reopened
+the stores and checked for duplicates. OS Wi-Fi settings stayed unchanged.
+
 On 2026-12-21 the BV6600Pro and Mac lost 33 of 750 video packets with
 fixed 744-byte video packets. A repeat with `VEIL_DIAG_SOURCE_CELLS=1`
 and `VEIL_RT_TRACE=1` lost 11. The Mac senders logged 489 video cells
@@ -2440,6 +2482,52 @@ Flutter на одном Mac. У каждого профиля свой встр�
 растёт с каждым тактом, диапазон зависит от отправителя. Первым выходит
 телефон. Проверка охватывает два физических устройства без камер,
 микрофонов, кодеков и интерфейса.
+
+Для третьего физического устройства добавьте `--room-peer /путь/к/скрипту`.
+Mac остаётся инициатором и работает с ADB. Скрипт получает имя временного
+пакета Android, локальный адрес соседа с портом и открытым ключом и флаг
+нагрузки. По аутентифицированному каналу без терминала пробросьте порт
+соседа на локальный интерфейс удалённого компьютера и запустите там
+`python -B -I tool/room_peer.py` из дерева проекта. Передайте три аргумента
+через `XV_MESH_QA`, `XVEIL_YGG_UPLINK` (с сохранением ключа) и
+`XV_ROOM_STRESS`. Для обмена метками JSON нужны stdin и stdout, для
+диагностики используйте stderr. Укажите Flutter, временный каталог
+и пути к сборкам на этом компьютере в `XV_MESH_WORKER`, `VEIL_FFI_DYLIB`,
+`XVEIL_HV_DYLIB` и `XV_ROOM_RTP`. Последняя библиотека должна экспортировать
+`room_receive` из `test/native/phone_room_probe.c`. Удалённая машина
+выполняет роль 2. Проверяются все шесть направлений и оставшаяся пара
+после выхода Android.
+
+На стенде Windows 11 сначала проверьте свободное место на Y: или Z:.
+Разместите там исходники, сборки, кеши и все временные файлы.
+Для `TEMP`, `TMP` и `TMPDIR` задайте один закрытый каталог запуска.
+Если нужна проверка прав корня, передайте проверенный отпечаток через
+`XV_YGG_WINDOWS_RUNTIME_APPROVAL` только на время прогона без сохранения.
+
+26.12.2026 BV6600Pro, Mac и Windows 11 работали через встроенный Yggdrasil
+с общим изолированным соседом без реле Veil. На Veil 0.12.14 при постоянной
+скорости дошли все 1 500 аудио- и 750 видеопакетов. После выхода Android
+два компьютера остались в звонке. Когда начало действия нового сертификата
+Windows опережало часы Mac примерно на четыре секунды, первая попытка
+зашифровать ключ группы не удалась. Через 11 секунд истёк срок кеширования
+неудачного поиска и повтор прошёл без ослабления проверки сертификата.
+В этом нагрузочном прогоне дошло всё аудио, потерялись 183 из 750
+видеопакетов. Размер видеопакетов рос от 814 до 1 188 байт без адаптации
+битрейта. Синтетический RTP не проверяет камеры, микрофоны и интерфейс.
+
+На неопубликованной версии Veil `3ac07cf7` на всех трёх устройствах
+при постоянной скорости повторно дошли все 2 250 пакетов, звонок
+между компьютерами сохранился. При нагрузке потерялись 185 видеопакетов.
+Аудио дошло полностью.
+Ни один компьютер в этом прогоне не записал `LIMIT tx_queue`. Отсутствие
+предупреждения не гарантирует доставку всего RTP. Версию зависимости
+в xVeil не меняли.
+
+В отдельном прогоне `--discover` между BV6600Pro и Mac обмен подписанными
+адресами через локальное реле Nostr занял 2,727 с. Передача файла размером
+8 МиБ + 17 байт продолжилась с позиции 2 883 584 после перехода с USB
+на мост Wi-Fi. Проверены повторное открытие хранилищ и отсутствие дублей.
+Настройки Wi-Fi в ОС не менялись.
 
 21.12.2026 при размере видеопакета 744 байта BV6600Pro и Mac потеряли
 33 из 750 видеопакетов. В повторе с `VEIL_DIAG_SOURCE_CELLS=1` и

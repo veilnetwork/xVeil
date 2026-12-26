@@ -35,6 +35,7 @@ GroupService standGroupService(
       lib: lib,
     ),
     epochService: GroupEpochService(client.mailboxCrypto()),
+    activePeers: () => GroupPeerSnapshot.read(client),
     spaceDiscoveryTransport: discovery
         ? NativeSpaceDiscoveryTransport(client.deviceNodeId)
         : null,

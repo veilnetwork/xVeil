@@ -32,7 +32,6 @@ import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
 import 'package:xveil/data/transport/veil_native.dart';
-import 'package:xveil/data/storage/storage_acl_approval.dart';
 import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/p2p_policy.dart';
 
@@ -71,36 +70,6 @@ class _StandNetwork extends Fake implements NetworkObservationSource {
   @override
   Future<NetworkObservation> current() async =>
       const NetworkObservation(NetworkAttachment.wifi, validated: true);
-}
-
-Future<Directory> _profileRoot() async {
-  if (!Platform.isWindows) {
-    return Directory.systemTemp.createTemp('xv-ng-profile-');
-  }
-  Future<String> claim() => claimRuntimeDirUnder(
-    Directory.systemTemp.path,
-    uniqueSuffix: 'ng-profile-$pid',
-    windowsRequireUnredirectedBase: true,
-    windowsOfferAccessReview: true,
-  );
-  try {
-    return Directory(await claim());
-  } on RuntimeDirNotPrivate catch (error) {
-    final review = error.accessReview;
-    if (review == null) rethrow;
-    final fingerprint = review.approval.fingerprint;
-    if (Platform.environment['XV_YGG_WINDOWS_RUNTIME_APPROVAL'] !=
-        fingerprint) {
-      fail('Review Windows runtime ACL for ${review.base} ($fingerprint)');
-    }
-    final previous = storageAclApprovalsForWorker();
-    try {
-      approveStorageAcl(fingerprint);
-      return Directory(await claim());
-    } finally {
-      restoreStorageAclApprovals(previous);
-    }
-  }
 }
 
 void main() {
@@ -287,7 +256,7 @@ done
         );
       }
       final lib = DynamicLibrary.open(veil!);
-      final root = await _profileRoot();
+      final root = await standProfileRoot();
       if (runtimeCleanupAllowed(root.path)) {
         addTearDown(() => root.delete(recursive: true));
       }

@@ -9,8 +9,10 @@ import 'package:xveil/data/node/ratchet_ffi.dart';
 import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
+import 'package:xveil/data/storage/storage_acl_approval.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/veil_flutter_transport.dart';
+import 'package:xveil/data/veil_stack.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/domain/media_object.dart';
@@ -19,6 +21,36 @@ import 'package:xveil/state/group_service.dart';
 import 'package:xveil/state/messaging.dart';
 
 import 'stand_services.dart';
+
+Future<Directory> standProfileRoot({String prefix = 'ng-profile'}) async {
+  if (!Platform.isWindows) {
+    return Directory.systemTemp.createTemp('xv-ng-profile-');
+  }
+  Future<String> claim() => claimRuntimeDirUnder(
+    Directory.systemTemp.path,
+    uniqueSuffix: '$prefix-$pid',
+    windowsRequireUnredirectedBase: true,
+    windowsOfferAccessReview: true,
+  );
+  try {
+    return Directory(await claim());
+  } on RuntimeDirNotPrivate catch (error) {
+    final review = error.accessReview;
+    if (review == null) rethrow;
+    final fingerprint = review.approval.fingerprint;
+    if (Platform.environment['XV_YGG_WINDOWS_RUNTIME_APPROVAL'] !=
+        fingerprint) {
+      fail('Review Windows runtime ACL for ${review.base} ($fingerprint)');
+    }
+    final previous = storageAclApprovalsForWorker();
+    try {
+      approveStorageAcl(fingerprint);
+      return Directory(await claim());
+    } finally {
+      restoreStorageAclApprovals(previous);
+    }
+  }
+}
 
 // Reproduce a pre-marker profile without changing the production reader.
 class _LegacyReplicaStorage extends HiddenVolumeStorage {
@@ -180,8 +212,18 @@ class IsolatedChatStand {
     String? identityFixture,
     Future<Uint8List> Function(String dir, String toml)? provisionIdentity,
   }) async {
-    final dir = await Directory.systemTemp.createTemp('xv-ygg-');
-    addTearDown(() => dir.delete(recursive: true));
+    final dir = Platform.isWindows
+        ? await standProfileRoot(prefix: 'ygg-$index')
+        : await Directory.systemTemp.createTemp('xv-ygg-');
+    if (runtimeCleanupAllowed(dir.path)) {
+      addTearDown(() => dir.delete(recursive: true));
+    }
+    final plan = localEndpointPlanFor(
+      Platform.operatingSystem,
+      runtimeDir: dir.path,
+    );
+    final admin = plan.adminEndpoint(dir.path);
+    final ipc = plan.ipcSocket(dir.path);
     var port = listenPort;
     if (port == 0) {
       final reservation = await ServerSocket.bind(
@@ -218,8 +260,8 @@ class IsolatedChatStand {
           identityToml: toml,
           identityDir: address == null ? null : dir.path,
           listenTransport: 'quic://127.0.0.1:0',
-          ipcSocket: '${dir.path}/app.sock',
-          adminSocket: '${dir.path}/admin.sock',
+          ipcSocket: plan.ipcEndpoint(dir.path),
+          adminSocket: admin,
           useBundledSeeds: false,
           serveDht: regularRelay ? true : null,
           meetingPoints: const [],
@@ -246,7 +288,7 @@ class IsolatedChatStand {
       final file = await File('${dir.path}/node.toml').writeAsString(config);
       node = EmbeddedNode.start(file.path, lib: lib);
     } else {
-      node = EmbeddedNode.startDeferred('${dir.path}/admin.sock', lib: lib);
+      node = EmbeddedNode.startDeferred(admin, lib: lib);
     }
     VeilFlutterTransport? transport;
     FfiRatchetStateHandle? handle;
@@ -269,16 +311,11 @@ class IsolatedChatStand {
     if (!regularRelay) await node.applyConfigAsync(config);
     for (var i = 0; ; i++) {
       try {
-        final client = await VeilFlutterTransport.connect(
-          '${dir.path}/app.sock',
-        );
+        final client = await VeilFlutterTransport.connect(ipc);
         // Mirror VeilStack before room media resolves its local ID.
         client.identityAddress = address;
         transport = client;
-        handle = FfiRatchetStateHandle.connect(
-          '${dir.path}/app.sock',
-          lib: lib,
-        );
+        handle = FfiRatchetStateHandle.connect(ipc, lib: lib);
         final invite = BootstrapInvite.parse(await client.createInvite());
         return (
           client: client,

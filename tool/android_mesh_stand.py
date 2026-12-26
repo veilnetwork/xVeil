@@ -228,8 +228,11 @@ def phone(package, apk):
         run("adb", "uninstall", package)
 
 
-def room_profiles(work, package, binary, neighbour):
+def room_profiles(work, package, binary, neighbour, launcher=None):
     def participant(index):
+        if index == 2 and launcher:
+            from room_peer import coordinate
+            return coordinate(work, launcher, package, neighbour)
         run("flutter", "test", "--no-pub", "-r", "expanded",
             "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
             "test/android_room_native_test.dart", cwd=ROOT,
@@ -240,6 +243,12 @@ def room_profiles(work, package, binary, neighbour):
     # native assets. Each receiver needs its own native callback registry.
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(participant, 1)
+        if launcher:
+            # Separate machines have independent Flutter build directories.
+            second = pool.submit(participant, 2)
+            second.result()
+            first.result()
+            return
         deadline = time.monotonic() + 70
         while not (work / "invites-1").exists():
             if first.done():
@@ -407,7 +416,12 @@ def main():
     scenario.add_argument("--live-call", action="store_true", help="Switch to Wi-Fi during the active video call")
     scenario.add_argument("--room", action="store_true", help="Three-way video over Wi-Fi with two Mac profiles")
     parser.add_argument("--room-stress", action="store_true", help="Use increasing RTP sizes with --room")
+    parser.add_argument("--room-peer", type=Path, help="Local launcher for a remote second desktop role")
     args = parser.parse_args()
+    if args.room_peer:
+        if not args.room or not args.room_peer.is_file() or not os.access(args.room_peer, os.X_OK):
+            parser.error("--room-peer requires --room and an executable launcher")
+        args.room_peer = args.room_peer.resolve()
     if args.room_stress and not args.room:
         parser.error("--room-stress requires --room")
     discover = args.discover or args.physical or args.calls or args.live_call
@@ -437,7 +451,7 @@ def main():
             apk = build(work, package, f"{wifi.local}:{port}#{pin}", None, "",
                         room=True, stress=args.room_stress, probe=args.veil_probe)
             with phone(package, apk):
-                room_profiles(work, package, binary, neighbour)
+                room_profiles(work, package, binary, neighbour, args.room_peer)
                 if not wifi.observed.is_set():
                     raise RuntimeError("Missing Wi-Fi uplink from the phone")
             return

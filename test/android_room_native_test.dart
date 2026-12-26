@@ -16,7 +16,7 @@ void main() {
   final env = Platform.environment;
   final dir = env['XV_PHONE_ROOM'];
   test(
-    'Android and two Mac profiles exchange direct group video',
+    'Android and two desktop profiles exchange direct group video',
     () async {
       final index = int.parse(env['XV_PHONE_ROLE']!);
       expect(index, anyOf(1, 2));
