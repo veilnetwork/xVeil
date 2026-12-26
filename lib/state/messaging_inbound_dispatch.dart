@@ -103,7 +103,9 @@ extension _MessagingInboundDispatch on MessagingService {
       payload: Uint8List(0),
     );
     final bytes = 256 + 6 * ((id?.length ?? 0) + (fid?.length ?? 0));
-    final key = bytes > _postReceipts.maxBytes
+    // A stalled room member must not delay chat receipts or another device.
+    final queue = groupCall ? _roomReceipts : _postReceipts;
+    final key = bytes > queue.maxBytes
         ? 'oversized'
         : crypto.sha256
               .convert(
@@ -121,11 +123,12 @@ extension _MessagingInboundDispatch on MessagingService {
                 ),
               )
               .toString();
-    final dropped = _postReceipts.dropped;
-    final done = _postReceipts.submit(
+    final dropped = queue.dropped;
+    final done = queue.submit(
       // A fresh re-delivery can qualify under a different contact decision
       // while a receipt from the old decision is still unwinding.
       key: contactEpoch == null ? key : (key, contactEpoch),
+      lane: groupCall ? (compact.srcDevice ?? compact.src).hex : '',
       bytes: bytes,
       send: () => _settleStoredPost(
         compact,
@@ -136,11 +139,11 @@ extension _MessagingInboundDispatch on MessagingService {
         contactEpoch: contactEpoch,
       ),
     );
-    final count = _postReceipts.dropped;
+    final count = queue.dropped;
     if (count != dropped && count & (count - 1) == 0) {
       devLog(
         () =>
-            'xVeil[recv]: post receipt queue refused $count jobs; '
+            'xVeil[recv]: ${groupCall ? 'room' : 'post'} receipt queue refused $count jobs; '
             'sender retries retain recovery',
       );
     }
@@ -554,12 +557,29 @@ extension _MessagingInboundDispatch on MessagingService {
         env.kind == WireKind.spacePublicFeedRequest ||
         env.kind == WireKind.spacePublicFeedChunk ||
         env.kind == WireKind.spacePublicMediaGrantRequest;
+    void queueRoomReceipt(String frameId) {
+      // The room verifier can yield while the sender is being blocked.
+      // Share pending ordinary ACKs with realtime ingress, retaining only
+      // addressing metadata while the next live frame is dispatched.
+      if (!_realtimeControl._consentCurrent(m.src, consent.epoch)) return;
+      final done = _queueStoredPostReceipt(
+        m,
+        null,
+        frameId,
+        direct: false,
+        groupCall: true,
+        contactEpoch: consent.epoch,
+      );
+      _outbox.remember(m.src.hex, frameId);
+      onReceipt?.call(done);
+    }
+
     if (fid != null &&
         deferredGroupCallAck &&
         _outbox.hasSeen(m.src.hex, fid)) {
       // This exact frame passed membership+AEAD+signature once already. A
       // re-drive means our prior ACK was lost; re-ACK without reprocessing.
-      await _ackFrame(m, fid, callControl: true);
+      queueRoomReceipt(fid);
       return;
     }
     // MY OWN DEVICE acks and dedups like an accepted contact. Without this a
@@ -1684,10 +1704,7 @@ extension _MessagingInboundDispatch on MessagingService {
         // silently dropped by the group layer (no membership/read oracle).
         final accepted =
             await onGroupCallSignal?.call(m.src, env.body) ?? false;
-        if (accepted && fid != null) {
-          await _ackFrame(m, fid, callControl: true);
-          _outbox.remember(m.src.hex, fid);
-        }
+        if (accepted && fid != null) queueRoomReceipt(fid);
         return;
       case WireKind.deviceGone:
         if (!m.provenance.isAuthenticated) return;

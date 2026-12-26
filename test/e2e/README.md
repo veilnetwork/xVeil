@@ -1294,6 +1294,23 @@ Writer matches were 329/509. Timeout count was unchanged. Of the 157
 one-second timeouts, 90 involved 2,728-byte frames. These local runs
 do not establish lossless delivery or change the pinned Veil release.
 
+Run `TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_ack_test.dart`.
+Hold the ordinary receipt for a verified room invitation on the live
+connection. Subsequent presence and a chat receipt must still arrive.
+A duplicate joins the pending receipt. After settlement a replay can
+request another. Blocking the sender while verifying or waiting for a
+send slot must cancel the unsent receipt. Ordinary and realtime ingress
+share a separate room receipt queue with four concurrent senders and
+one active job per source device or identity. Mailbox ingress continues
+to ignore call frames.
+
+On 2026-12-26 the three-profile synthetic WebRTC outage and backlog test
+passed on system Yggdrasil with both Veil builds. Veil 0.12.14 reported at
+least 20 dropped submissions. Local 1a1097af reported no full queue but
+recorded 81 accepted, eight timed out and one missing direct admission.
+Seven timeouts completed during reconnection and one during departure.
+These results do not demonstrate reduced queue pressure.
+
 Every 60 seconds, an active room announces its capabilities again. After
 checking membership and channel access for each recipient, xVeil uses a
 live refresh for a joined participant seen less than 20 seconds ago.
@@ -3181,6 +3198,24 @@ A и B пишет B, после восстановления пишет C. Ка�
 передано 329 из 509 попыток. Из 157 тайм-аутов при ожидании до секунды
 90 пришлись на кадры по 2 728 байт. Прогоны не доказывают доставку без
 потерь. Версия Veil в xVeil осталась прежней.
+
+Выполните `TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_ack_test.dart`.
+Задержите обычную квитанцию проверенного приглашения в комнату на живом
+соединении. Следующее обновление присутствия и подтверждение сообщения
+чата должны пройти. Дубликат ожидает текущую квитанцию, а после её отправки
+может запросить следующую. Блокировка отправителя во время проверки или
+ожидания в очереди отменяет ещё не отправленную квитанцию. Оба канала
+приёма используют отдельную очередь квитанций комнаты. Одновременно
+обслуживаются до четырёх отправителей, по одному заданию на устройство
+или личность. Сигналы звонка из почтового ящика по-прежнему игнорируются.
+
+26.12.2026 на системном Yggdrasil с обеими сборками Veil прошёл тест
+обрыва и очереди с синтетическим WebRTC на трёх профилях. В Veil 0.12.14
+отмечено не менее 20 сбросов. В локальной 1a1097af предупреждений о
+переполнении не было. Из 90 прямых отправок очередь приняла 81, восемь
+закончились тайм-аутом, одна вернула Missing. Семь тайм-аутов пришлись
+на восстановление связи и один на выход. Снижение нагрузки на очередь
+не подтверждено.
 
 Каждые 60 секунд участники повторно объявляют возможности комнаты.
 Для каждого адресата xVeil проверяет членство и доступ к каналу. Если

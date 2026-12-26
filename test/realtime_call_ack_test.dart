@@ -46,6 +46,7 @@ class _Transport
   _Transport? other;
   bool blockOrdinaryAck = false;
   int ordinaryRoomSignals = 0;
+  final ordinaryReceipts = <String?>[];
   final ackEntered = Completer<void>(), ackReleased = Completer<void>();
   NodeId? receiptDevice;
   @override
@@ -58,6 +59,7 @@ class _Transport
   }) async {
     final envelope = WireEnvelope.decode(wire);
     if (envelope.kind == WireKind.groupCallSignal) ordinaryRoomSignals++;
+    if (envelope.kind == WireKind.ack) ordinaryReceipts.add(envelope.id);
     if (envelope.kind == WireKind.ack && blockOrdinaryAck) {
       if (!ackEntered.isCompleted) ackEntered.complete();
       await ackReleased.future;
@@ -171,6 +173,100 @@ void main() {
       expect(b.ackReleased.isCompleted, isFalse);
     },
   );
+  InboundMessage ordinaryRoom(String body, {bool durable = true}) {
+    final frame = WireEnvelope.groupCallSignal(body);
+    return InboundMessage(
+      src: me,
+      provenance: SenderProvenance.sessionPeer,
+      payload: (durable ? frame.withFrameId('gcall:$body') : frame).encode(),
+    );
+  }
+
+  test(
+    'a parked ordinary room ACK leaves dispatch free and merges retries',
+    () async {
+      b.blockOrdinaryAck = true;
+      final seen = <String>[];
+      receiver.onGroupCallSignal = (_, body) async {
+        seen.add(body);
+        return true;
+      };
+      final invite = ordinaryRoom('invite');
+      // Mailbox ingress intentionally refuses call frames.
+      await receiver.deliverInbound(invite);
+      expect(seen, isEmpty);
+      b.inbound.add(invite);
+      await b.ackEntered.future.timeout(const Duration(seconds: 2));
+      b.inbound.add(invite);
+      b.inbound.add(ordinaryRoom('presence', durable: false));
+      await pumpEventQueue();
+      expect(seen, ['invite', 'presence']);
+      expect(b.ordinaryReceipts, ['gcall:invite']);
+      b.blockOrdinaryAck = false;
+      await receiver
+          .deliverInbound(
+            InboundMessage(
+              src: me,
+              provenance: SenderProvenance.sessionPeer,
+              payload: const WireEnvelope.message('next', id: 'post').encode(),
+            ),
+          )
+          .timeout(const Duration(seconds: 2));
+      expect(b.ordinaryReceipts, ['gcall:invite', 'post']);
+      b.ackReleased.complete();
+      await pumpEventQueue();
+      expect(b.ordinaryReceipts, ['gcall:invite', 'post']);
+      b.inbound.add(invite);
+      await pumpEventQueue();
+      expect(b.ordinaryReceipts, ['gcall:invite', 'post', 'gcall:invite']);
+      expect(seen, ['invite', 'presence']);
+    },
+  );
+
+  test(
+    'blocking a sender during room verification cancels the receipt',
+    () async {
+      final entered = Completer<void>();
+      final accepted = Completer<bool>();
+      receiver.onGroupCallSignal = (_, _) {
+        entered.complete();
+        return accepted.future;
+      };
+      b.inbound.add(ordinaryRoom('invite'));
+      try {
+        await entered.future.timeout(const Duration(seconds: 2));
+        await receiver.blockContact(me);
+      } finally {
+        accepted.complete(true);
+      }
+      await pumpEventQueue();
+      expect(b.ordinaryReceipts, isEmpty);
+      expect(b.receipts, isEmpty);
+    },
+  );
+
+  test(
+    'blocking a sender cancels a room receipt queued behind another',
+    () async {
+      b.blockOrdinaryAck = true;
+      final seen = <String>[];
+      receiver.onGroupCallSignal = (_, body) async {
+        seen.add(body);
+        return true;
+      };
+      b.inbound.add(ordinaryRoom('first'));
+      await b.ackEntered.future.timeout(const Duration(seconds: 2));
+      b.inbound.add(ordinaryRoom('second'));
+      await pumpEventQueue();
+      expect(seen, ['first', 'second']);
+      expect(b.ordinaryReceipts, ['gcall:first']);
+      await receiver.blockContact(me);
+      b.ackReleased.complete();
+      await pumpEventQueue();
+      expect(b.ordinaryReceipts, ['gcall:first']);
+    },
+  );
+
   test('verified room signal retires while ordinary ACK is blocked', () async {
     sender.routeFor = (id) => id == peer ? peer : null;
     a.other = b;

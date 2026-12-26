@@ -299,6 +299,12 @@ class MessagingService {
       () => 'xVeil[recv]: post receipt send FAILED (${error.runtimeType})',
     ),
   );
+  late final _roomReceipts = PostReceiptQueue(
+    maxConcurrent: 4,
+    onError: (error, _) => devLog(
+      () => 'xVeil[group-call]: receipt failed (${error.runtimeType})',
+    ),
+  );
   late final _endpointReceipts = PostReceiptQueue(
     maxConcurrent: 4,
     onError: (error, _) => devLog(
@@ -5986,6 +5992,7 @@ class MessagingService {
     final readStateClosed = _conversationAdmin.closeReadState();
     final largeFramesClosed = _largeFrames.close();
     final postReceiptsClosed = _postReceipts.close();
+    final roomReceiptsClosed = _roomReceipts.close();
     final endpointReceiptsClosed = _endpointReceipts.close();
     final groupReceiptsClosed = _groupReceiptQueue.close();
     final contentReceiptsClosed = _contentReceiptQueue.close();
@@ -6044,6 +6051,7 @@ class MessagingService {
     await _messageDelivery.quiesce();
     await largeFramesClosed;
     await postReceiptsClosed;
+    await roomReceiptsClosed;
     await endpointReceiptsClosed;
     await groupReceiptsClosed;
     await contentReceiptsClosed;
