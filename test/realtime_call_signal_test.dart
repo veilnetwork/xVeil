@@ -1670,6 +1670,20 @@ void main() {
           current = outcome != 'cancelled setup';
           time.elapse(const Duration(milliseconds: 150));
           expect(probe.fallbackIds, current ? [id] : isEmpty);
+          time.elapse(const Duration(milliseconds: 100));
+          List<String>? pending;
+          unawaited(
+            store.pendingOutboxFrames().then((rows) {
+              pending = rows.map((row) => row.frameId).toList();
+            }),
+          );
+          time.flushMicrotasks();
+          expect(
+            pending,
+            current ? [id] : isEmpty,
+            reason: 'fast retry must retire a cancelled room setup',
+          );
+          if (!current) expect(probe.realtimeSends, 1);
         } finally {
           unawaited(service.dispose());
           unawaited(probe.dispose());

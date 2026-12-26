@@ -673,6 +673,15 @@ Future<void> exerciseMeshParticipant({
     expect(await calls.join(), isTrue);
   }
   final roomId = calls.current!.callId;
+  final departures = <NodeId>[];
+  final events = group.groupCallIncoming.listen((signal) {
+    if (signal.groupId == gid &&
+        signal.callId == roomId &&
+        signal.type == GroupCallSignalType.leave) {
+      departures.add(signal.author);
+    }
+  });
+  addTearDown(events.cancel);
   Future<void> isolateThird(bool offline) async {
     await setThirdPathOffline!(offline);
     if (index == 2) {
@@ -712,12 +721,17 @@ Future<void> exerciseMeshParticipant({
     };
   }
 
-  Future<void> verifyRoomPosts({bool beforeRelay = false}) async {
-    if (!sustainCalls && setRoomRelay == null && !backlog) return;
+  const followUp = 'After all three left the room';
+  Future<void> verifyRoomPosts({
+    bool beforeRelay = false,
+    bool afterCall = false,
+  }) async {
+    if (!sustainCalls && setRoomRelay == null && !backlog && !afterCall) return;
     final rows = await group.messagesOf(gid);
     expect(
       rows.map((row) => (row.author, row.body)),
       unorderedEquals([
+        if (afterCall) (ids.last, followUp),
         if (sustainCalls)
           for (final entry in _roomWriters.entries)
             (ids[entry.value], 'During room ${entry.key}'),
@@ -728,6 +742,60 @@ Future<void> exerciseMeshParticipant({
           (ids[2], 'During room relay-gone'),
         ],
       ]),
+    );
+  }
+
+  Future<void> finishRoom() async {
+    final mode = native == null ? 'Packet room' : 'WebRTC';
+    await barrier('finished');
+    stdout.writeln('$mode phase draining');
+    // leave() returns before fanout. Do not let an empty sender queue
+    // before enqueue, or a peer's liveness timeout, pass as delivery.
+    final elapsed = Stopwatch()..start();
+    await waitFor(
+      'both peer departures',
+      () async => peers.every(departures.contains),
+    );
+    await barrier('leaves-received');
+    final receivedAt = elapsed.elapsedMilliseconds;
+    final prefix = 'gcall:${gid.hex}:$roomId:';
+    var lastPending = -1;
+    await waitFor('room outbox drained', () async {
+      final rows = await group.storage.pendingOutboxFrames();
+      final pending = rows
+          .where((row) => row.frameId.startsWith(prefix))
+          .toList();
+      if (lastPending != pending.length) {
+        lastPending = pending.length;
+        final leaves = pending.where(
+          (r) => r.frameId.startsWith('${prefix}leave:'),
+        );
+        stdout.writeln(
+          'Room $index pending=$lastPending leaves=${leaves.length}',
+        );
+      }
+      return pending.isEmpty;
+    });
+    final drainedAt = elapsed.elapsedMilliseconds;
+    // All profiles must finish checking the pre-post history before C writes.
+    await verifyRoomPosts();
+    await barrier('leaves-drained');
+    stdout.writeln('$mode phase follow-up');
+    if (index == 2) expect(await group.postMessage(gid, followUp), isTrue);
+    await waitFor(
+      'post after departure',
+      () async =>
+          (await group.messagesOf(
+            gid,
+          )).any((m) => m.author == ids.last && m.body == followUp) &&
+          (await pendingPosts()).isEmpty,
+    );
+    await barrier('follow-up');
+    await verifyRoomPosts(afterCall: true);
+    expect(departures, unorderedEquals(peers));
+    stdout.writeln(
+      'Room $index departures=${receivedAt}ms drained=${drainedAt}ms '
+      'follow-up=${elapsed.elapsedMilliseconds}ms',
     );
   }
 
@@ -969,8 +1037,7 @@ Future<void> exerciseMeshParticipant({
       );
       await calls.leave();
     }
-    await barrier('finished');
-    await verifyRoomPosts();
+    await finishRoom();
     return;
   }
   final engine = engines.single;
@@ -1268,7 +1335,6 @@ Future<void> exerciseMeshParticipant({
     await waitFor('second member left', () async => engine.peers.isEmpty);
     await calls.leave();
   }
-  await barrier('finished');
-  await verifyRoomPosts();
+  await finishRoom();
   await calls.dispose();
 }

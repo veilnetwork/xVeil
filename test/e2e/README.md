@@ -1445,6 +1445,22 @@ and chat assertions. `drops_at_least` is the highest cumulative
 debug records and sparse warnings share a counter. The stand takes the
 maximum and rejects malformed records. It cannot identify the dropped frame.
 
+Three-profile calls now continue past local leave. After `leaving`, the
+`draining` phase requires both peer leave events per profile and an empty
+room outbox. In `follow-up`, C posts once. All profiles check exact chat
+history, no duplicate departures and empty group post queues. Earlier
+traffic counts exclude this extra post. The first fast retry now retires
+cancelled room setups (covered at 250 ms in `realtime_call_signal_test.dart`).
+
+On 26 December 2026 with Veil 0.12.14, maximum cumulative times in ms for
+departures / drained / follow-up were 1653 / 2472 / 2826 for system
+`--room-repair`, 1025 / 2070 / 2420 for embedded `--ng --auto --three
+--room-repair` and 313 / 519 / 1932 for system `--triangle-video --webrtc
+--room-outage --room-backlog` with synthetic media. Each clock starts after
+the local `finished` barrier and includes subsequent waits. The respective
+sums of local drop lower bounds over all phases were 48, 48 and 24.
+These counts do not measure lost chat messages.
+
 Use `XV_YGG_QUEUE_DIAGNOSTICS=1 python3 -B tool/yggdrasil_stand.py --triangle-video --room-repair -r expanded`
 to compare local submissions during the one-way audio gap. The stand counts
 `attempts_by_phase` when a frame is submitted. It computes
@@ -3874,6 +3890,25 @@ A и B пишет B, после восстановления пишет C. Ка�
 и периодические предупреждения используют один счётчик. Стенд берёт
 максимум и отклоняет повреждённые записи. Определить конкретный
 отброшенный кадр по счётчику нельзя.
+
+После выхода из звонка трёх профилей (`leaving`) каждый профиль ждёт
+уведомлений о выходе обоих собеседников и опустошения очереди комнаты
+(`draining`). Затем C отправляет одно сообщение (`follow-up`). Все профили
+проверяют точное содержимое истории, отсутствие повторных уведомлений
+и пустые очереди публикаций. Ранние замеры не включают это сообщение.
+Первый быстрый повтор удаляет отменённые объявления комнаты. Проверка
+на отметке 250 мс есть в `realtime_call_signal_test.dart`.
+
+26 декабря 2026 года на Veil 0.12.14 максимальное время в мс до получения
+уведомлений / опустошения очереди / проверки сообщения составило
+1653 / 2472 / 2826 для системного узла с `--room-repair`, 1025 / 2070 / 2420
+для встроенного с `--ng --auto --three --room-repair` и 313 / 519 / 1932
+для системного с `--triangle-video --webrtc --room-outage --room-backlog`
+и синтетическими медиаданными. Отсчёт у каждого профиля начинается после
+барьера `finished` и включает последующее ожидание других участников.
+Суммарные нижние оценки числа сбросов в локальных очередях за все этапы
+составили 48, 48 и 24 соответственно. По ним нельзя судить о числе
+потерянных сообщений чата.
 
 Для сравнения отправок во время одностороннего обрыва звука запустите
 `XV_YGG_QUEUE_DIAGNOSTICS=1 python3 -B tool/yggdrasil_stand.py --triangle-video --room-repair -r expanded`.

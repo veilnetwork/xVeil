@@ -190,6 +190,15 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(result["4/7"], {"attempts": 1, "matched": 0})
         self.assertEqual(result["records"], 6)
 
+    def test_room_teardown_is_separate_from_post_call_traffic(self):
+        for mode in ("WebRTC", "Packet room"):
+            stats = QueueDiagnostics()
+            for phase in ("leaving", "draining", "follow-up"):
+                self.assertFalse(stats.consume(f"Shell: {mode} phase {phase}"))
+                stats.consume(observation("tx_registry", 7))
+            self.assertEqual(stats.summary()["attempts_by_phase"], {
+                "leaving": {"4/7": 1}, "draining": {"4/7": 1}, "follow-up": {"4/7": 1}})
+
     def test_packet_room_attributes_only_unambiguous_attempts(self):
         stats = QueueDiagnostics()
         stats.consume("Shell: Packet room phase listener-setup")

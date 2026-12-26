@@ -1130,6 +1130,18 @@ class _MessagingOutbox {
           return;
         }
 
+        // A superseded room update can no longer earn an ACK. Retire
+        // its row on the retry turn instead of rescheduling a no-op until
+        // the next full outbox scan. A failed check is not a cancellation.
+        try {
+          if (!_groupSetupCurrent(peer.hex, frameId)) {
+            retire(peer.hex, frameId);
+            return;
+          }
+        } catch (_) {
+          return;
+        }
+
         final now = _owner._retryNow();
         final count = previous.count + 1;
         final nextDelay = Duration(

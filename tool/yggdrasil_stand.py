@@ -115,13 +115,13 @@ class QueueDiagnostics:
         if "Packet room phase " in line:
             marker = re.fullmatch(
                 r"(?:Shell: )?Packet room phase (full|partial|restored|idle|resumed|listener-setup|"
-                r"audio-gap|after-repair|isolating|reconnecting|rejoined|leaving)", line.strip())
+                r"audio-gap|after-repair|isolating|reconnecting|rejoined|leaving|draining|follow-up)", line.strip())
             if marker:
                 self.phase = marker[1]
                 return False
         if "WebRTC phase " in line:
             marker = re.fullmatch(
-                r"(?:Shell: )?WebRTC phase (connected|isolating|reconnecting|recovered|relay|relay-gone|leaving)",
+                r"(?:Shell: )?WebRTC phase (connected|isolating|reconnecting|recovered|relay|relay-gone|leaving|draining|follow-up)",
                 line.strip())
             if marker:
                 self.phase = marker[1]
