@@ -57,6 +57,8 @@ def main(args):
             args.remove("--handover")
             if args != ["--auto"] and not (len(args) == 3 and args[:2] == ["--auto", "--bundle"]):
                 raise ValueError("--handover requires --auto with optional --bundle PATH")
+            if not os.environ.get("XVEIL_NOSTR_STAND_PORT"):
+                raise ValueError("Start handover with bash tool/nostr_stand.sh --ng --auto --handover")
         lock = "--lock" in args
         if lock:
             args.remove("--lock")
@@ -159,9 +161,9 @@ def main(args):
             retry_uplink(binary, Path(scratch) / "disconnect", backoff=backoff)
             return
         if restart:
-            with router(Path(scratch) / "pause") as neighbour:
+            with router(Path(scratch) / "pause", restart=True) as (neighbour, ports):
                 restart_worker(binary, neighbour, probe_mode, restart_listener,
-                               repeat_plain=repeat_plain)
+                               repeat_plain=repeat_plain, ports=ports)
             return
         if profiles:
             if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
@@ -299,7 +301,22 @@ def check_restarts(samples, *, include_launch):
         raise RuntimeError("Recovery exceeded ten seconds from launch")
 
 
-def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_plain=False):
+def wait_for_slot(ports, departed, survivor, previous):
+    # Killing the worker does not synchronously close the Docker forwarding
+    # process. A leaf joining too early can leave the old slot available.
+    deadline = time.monotonic() + 3
+    while True:
+        active = ports()
+        if active.get(survivor) != previous[survivor]:
+            raise RuntimeError("Surviving neighbour link changed")
+        if departed not in active:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Routing neighbour retained the departed worker")
+        time.sleep(.05)
+
+
+def restart_worker(binary, neighbour, probe_mode, restart_listener, *, ports, repeat_plain=False):
     """Restart one worker while preserving the other worker and its adapter."""
     pending_write = probe_mode == "pending"
     cached = probe_mode == "cached"
@@ -350,8 +367,9 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
             dialer, listener = (stable, child) if restart_listener else (child, stable)
             for role, worker in (("dial", dialer), ("listen", listener)):
                 worker.stdin.write(bytes(32) + bytes([5, 0, 0]))
-                path, age, tx, rx, sent, accepted, depth = receive(worker, b"STATUS")
+                path, age, tx, rx, sent, accepted, targets, depth = receive(worker, b"STATUS")
                 print(f"{role} path={path.decode()} depth={int(depth)} session_s={age.decode()} "
+                      f"lookup_targets={int(targets)} "
                       f"tx={int(tx)} rx={int(rx)} submitted={int(sent)} accepted={int(accepted)}",
                       flush=True)
 
@@ -403,6 +421,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
         repeat = repeat_plain or probe_mode == "repeat" or track_session or pending_write
         restarts = 5 if repeat else 2
         samples = []
+        previous_ports = {}
         for iteration in range(restarts + 1):
             if restart_listener:
                 attach(child, other, b"LISTEN")
@@ -487,6 +506,13 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
                             raise RuntimeError("Unexpected listener reply")
                         finished = time.monotonic()
                         elapsed = finished - started
+                        if move:
+                            current = ports()
+                            if addr not in current or other not in current:
+                                raise RuntimeError("Missing neighbour link after exchange")
+                            if previous_ports.get(addr) == current[addr]:
+                                raise RuntimeError("Routing neighbour reused the worker slot")
+                            previous_ports = current
                         if repeat and iteration:
                             samples.append((elapsed, finished - launched))
                         status()
@@ -523,6 +549,8 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
             else:
                 raise RuntimeError("Mesh did not recover within nine attempts")
             if reroute:
+                if move:
+                    wait_for_slot(ports, addr, other, previous_ports)
                 if iteration == 0:
                     _, leaf, _ = start(extra)
                 elif move:
@@ -608,7 +636,7 @@ def forward(container, sock, target):
 
 
 @contextlib.contextmanager
-def router(pause, *, wifi=None, on_refused=None, split_room=False):
+def router(pause, *, wifi=None, on_refused=None, split_room=False, restart=False):
     # No host routes or Docker-published ports. The optional second socket
     # accepts just the selected test phone on the Mac's private LAN interface.
     cfg = json.dumps({"IfName": "none", "MulticastInterfaces": [],
@@ -668,6 +696,14 @@ def router(pause, *, wifi=None, on_refused=None, split_room=False):
                 return server.server_address[1]
 
             port = serve(("127.0.0.1", 0))
+            if restart:
+                def ports():
+                    raw = docker("exec", container, "yggdrasilctl", "-json", "getpeers")
+                    return {ipaddress.IPv6Address(peer["address"]): peer["port"]
+                            for peer in json.loads(raw)["peers"] or [] if peer["up"]}
+
+                yield f"127.0.0.1:{port}#{pin}", ports
+                return
             if wifi:
                 wifi.usb_port = port
 

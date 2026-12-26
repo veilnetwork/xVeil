@@ -1192,7 +1192,10 @@ Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --move`
 and repeat with `--restart-listener` instead. Both endpoints stay one hop
 from the same tree root. An extra isolated leaf joins during the first
 outage. A second leaf joins during the next outage. Release the first
-only after the worker rejoins so the root cannot reuse its former slot.
+only after the worker rejoins. Before adding a leaf the stand checks
+the isolated root's active peers to confirm that the old link is gone
+and the surviving peer still holds its slot. After the exchange it
+checks that the restarted worker actually received a different slot.
 The survivor must observe a different route at the same depth before
 each dial. Each request and reply must match the current attempt and
 complete within ten seconds. On 2026-12-26 with 0.3.3, the passive
@@ -1203,6 +1206,10 @@ Listener restarts were intermittent. In one failure the old local
 stream remained open after ten seconds. Neither worker reported a path
 at that point. The stand distinguishes this timeout from a reply on
 the old stream or a connection to the service before a fresh dial.
+On 2026-12-26 with independent slot checks, eight dialer restarts
+took 1.86–7.89 s from launch to reply and sixteen listener restarts
+took 2.78–5.72 s. All met the ten-second limit in this sample.
+This does not cover recovery on an unchanged route.
 
 Append `--late` after `--move` to leave the worker down for at least 55 s
 instead of 22 s. Dial immediately after reattaching the returning worker.
@@ -1493,10 +1500,14 @@ exchange, both profiles post to both conversations at each stage.
 Append `--probe` to this handover command to use the isolated diagnostic
 build. This option is incompatible with `--bundle`. The two profiles report
 their single contact's route state, session age in seconds, session byte
-counters, TCP packets submitted and accepted, path depth, open loopback
+counters, TCP packets submitted and accepted, the number of neighbours
+eligible to forward a lookup, path depth, open loopback
 connections and cumulative bytes forwarded to the local service. Compare
 deltas after the neighbour returns and before both Veil admissions. A
 cached path alone does not establish that the contact is reachable.
+Reading `lookup_targets` does not send a lookup. During one listener
+restart both nodes reported one eligible neighbour and no path after
+ten seconds. The old TCP stream remained open.
 
 On macOS run
 `TMPDIR=/private/tmp/ flutter test --dart-define=XVEIL_YGG_UPLINK=stand test/p2p_endpoint_service_test.dart`
@@ -4512,7 +4523,10 @@ Android проверяет, что непрочитанным осталось �
 Оба узла остаются на расстоянии одного перехода от корня дерева. При
 первом отключении к сети присоединяется дополнительный узел, при втором
 добавляется ещё один. Первый уходит только после возврата рабочего узла,
-чтобы корень не назначил ему прежнюю позицию. До каждого соединения
+чтобы корень не назначил ему прежнюю позицию. Перед добавлением узла
+стенд по списку соседей корня проверяет, что старое соединение исчезло,
+а оставшийся узел сохранил свою позицию. После обмена стенд проверяет,
+что перезапущенный узел действительно сменил позицию. До каждого соединения
 работающая сторона должна увидеть смену маршрута при той же глубине.
 На запрос и ответ с метками текущей попытки отводится десять секунд.
 26.12.2026 на 0.3.3 смена пути заняла от 0 до 2,04 с, четыре обмена
@@ -4523,6 +4537,10 @@ Android проверяет, что непрочитанным осталось �
 спустя десять секунд старый локальный поток оставался открытым. В этот
 момент оба узла не видели маршрута. Стенд отличает этот тайм-аут от
 ответа в старом потоке и подключения к сервису до новой попытки.
+26.12.2026 с независимой проверкой позиции восемь перезапусков
+инициатора заняли 1,86–7,89 с от запуска до ответа, а шестнадцать
+перезапусков принимающего узла заняли 2,78–5,72 с. Все уложились
+в десять секунд. Восстановление на прежнем маршруте проверяется отдельно.
 
 С параметром `--late` после `--move` простой длится не менее 55 с вместо
 22 с. Попытка соединения начинается сразу после подключения адаптера
@@ -4831,8 +4849,13 @@ Yggdrasil и обрыв TCP реальные. Проверяются исход�
 Оба профиля выводят состояние и длину пути к единственному собеседнику,
 возраст сессии в секундах, счётчики байтов сессии, отправленных и принятых
 TCP-пакетов, открытых локальных соединений и байтов, переданных службе.
+Поле `lookup_targets` показывает, скольким соседям можно передать запрос
+поиска маршрута. Сам запрос при чтении счётчика не отправляется.
 Сравните изменения после возврата соседа до установления обеих сессий Veil.
 Сохранённый маршрут сам по себе не подтверждает доступность собеседника.
+В одном тесте перезапуска принимающего узла через десять секунд обе
+стороны видели по одному соседу для поиска, но маршрут отсутствовал,
+а старый поток TCP оставался открытым.
 
 На macOS выполните
 `TMPDIR=/private/tmp/ flutter test --dart-define=XVEIL_YGG_UPLINK=stand test/p2p_endpoint_service_test.dart`.

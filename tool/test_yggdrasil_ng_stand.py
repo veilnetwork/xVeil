@@ -4,12 +4,34 @@ from pathlib import Path
 import socket
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import yggdrasil_ng_stand as stand
 
 
 class RestartWindowTest(unittest.TestCase):
+    def test_handover_requires_nostr_before_building_workers(self):
+        with patch.dict(stand.os.environ, XVEIL_NOSTR_STAND_PORT=""):
+            with self.assertRaisesRegex(ValueError, "nostr_stand.sh"):
+                stand.main(["--auto", "--handover", "--probe"])
+
+    def test_move_waits_for_the_neighbour_to_release_the_old_link(self):
+        previous = {"old": 1, "stable": 2}
+        snapshots = iter([previous, {"stable": 2}])
+        with patch.object(stand.time, "sleep") as sleep:
+            stand.wait_for_slot(lambda: next(snapshots), "old", "stable", previous)
+            sleep.assert_called_once()
+
+    def test_move_rejects_lost_or_replaced_survivor_and_stuck_link(self):
+        previous = {"old": 1, "stable": 2}
+        for active in ({}, {"stable": 3}):
+            with self.assertRaisesRegex(RuntimeError, "Surviving neighbour"):
+                stand.wait_for_slot(lambda: active, "old", "stable", previous)
+        with patch.object(stand.time, "monotonic", side_effect=[0, 3]):
+            with self.assertRaisesRegex(RuntimeError, "retained"):
+                stand.wait_for_slot(lambda: previous, "old", "stable", previous)
+
     def test_pending_requires_multiple_packets_and_a_live_old_stream(self):
         old, remote = socket.socketpair()
         with old, remote:

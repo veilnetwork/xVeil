@@ -262,6 +262,10 @@ impl Node {
             .find(|entry| Self::address_for(&entry.key) == addr)
             .map(|entry| entry.path);
         let depth = path.as_ref().map_or(0, Vec::len);
+        // Inspect local routing state without sending a lookup or warming
+        // the route. Report only the count, never the transformed key.
+        let target = yggdrasil::address::Address(addr.octets()).get_key();
+        let (_, targets) = self.core.count_lookup_targets(target).await;
         // Keep coordinates local. Compare to the last observed route even
         // across a gap in which the path was absent.
         let route = match path {
@@ -292,7 +296,7 @@ impl Node {
         };
         use std::sync::atomic::Ordering::Relaxed;
         Ok(format!(
-            "{summary} {} {} {depth}",
+            "{summary} {} {} {targets} {depth}",
             self.counts.submitted.load(Relaxed),
             self.counts.accepted.load(Relaxed)
         ))
