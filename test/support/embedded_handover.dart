@@ -208,6 +208,7 @@ Future<void> exerciseEmbeddedHandover({
   });
   await checkNostr(true);
   final fallback = accepted();
+  final partialStarted = clock.elapsed;
   await post('partial');
   await until('partial outage Nostr histories and receipts', converged);
   expect(accepted(), greaterThan(fallback));
@@ -238,8 +239,21 @@ Future<void> exerciseEmbeddedHandover({
   final before = accepted();
   nostr.online = true;
   await checkNostr(true);
+  final reads = nostr.endpointReads;
+  final replies = nostr.liveReplies;
+  final started = clock.elapsed;
   await post('nostr');
   await until('Nostr histories and receipts', converged);
+  // Only test live renewal when the second outage lands well inside
+  // the first 30-second window. Slower route changes use ordinary polling.
+  if (started - partialStarted < const Duration(seconds: 20)) {
+    expect(nostr.endpointReads - reads, greaterThanOrEqualTo(2));
+    expect(clock.elapsed - started, lessThan(const Duration(seconds: 30)));
+  }
+  stdout.writeln(
+    'Handover Nostr after full outage ${(clock.elapsed - started).inMilliseconds}ms '
+    'recentReads=${nostr.endpointReads - reads} liveEvents=${nostr.liveReplies - replies}',
+  );
   await noPeers();
   expect(accepted(), greaterThan(before));
   await checkPanel(mesh: false, relay: false);

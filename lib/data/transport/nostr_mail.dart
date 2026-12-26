@@ -841,6 +841,7 @@ class NostrChatRoute {
       if (!await ready.future) return 0;
     }
     try {
+      final fallback = _fallbackRevision;
       final accepted = await _publish(wire, envelope, current);
       // A relay can confirm an event already sent after consent changed.
       // Report that acceptance without opening a new subscription.
@@ -859,6 +860,7 @@ class NostrChatRoute {
       if (accepted > 0 && envelope.kind == WireKind.p2pEndpoints) {
         _watchReplies(envelope);
       } else if (accepted > 0 &&
+          fallback == _fallbackRevision &&
           next == null &&
           (envelope.kind == WireKind.groupEntry ||
               envelope.kind == WireKind.groupEntryChunk)) {
@@ -1062,7 +1064,8 @@ class NostrChatRoute {
       waiter.complete(false);
     }
     _waitingChunks.clear();
-    _stopSubscriptions();
+    _endGroupWindow();
+    stopEndpointReplies();
   }
 
   bool? _observedFallback;
@@ -1090,8 +1093,7 @@ class NostrChatRoute {
 
   void _stopSubscriptions() {
     stopEndpointReplies();
-    final group = _groupReplies;
-    if (group != null && !group.isCompleted) group.complete();
+    _stopGroupWatches();
   }
 
   /// A P2P preference change only affects endpoint exchanges.
@@ -1177,7 +1179,10 @@ class NostrChatRoute {
     );
   }
 
-  Completer<void>? _groupReplies;
+  Timer? _groupWindow;
+  final _groupReplies = <NostrMailRelay, Completer<void>>{};
+  final _groupAttempts = <NostrMailRelay, int>{};
+  final _renewGroups = <NostrMailRelay>{};
   Duration _nextGroupWatch = Duration.zero;
   final _watchedGroups = <String>{};
 
@@ -1192,35 +1197,65 @@ class NostrChatRoute {
     if (_closed || !groups || deviceRoute != null || deliver == null) return;
     final group = _groupPrefix.firstMatch(id)?.group(1);
     if (group == null) return;
-    final active = _groupReplies;
+    if (_groupWindow == null) {
+      if (_elapsed.elapsed < _nextGroupWatch) return;
+      _nextGroupWatch = _elapsed.elapsed + const Duration(minutes: 1);
+      _groupWindow = Timer(const Duration(seconds: 30), _endGroupWindow);
+    }
+    if (_watchedGroups.length >= 16 && !_watchedGroups.contains(group)) return;
+    _watchedGroups.add(group);
+    for (final relay in _relays) {
+      _watchGroupRelay(relay, deliver);
+    }
+  }
+
+  void _stopGroupWatches() {
+    _renewGroups.clear();
+    for (final done in _groupReplies.values) {
+      if (!done.isCompleted) done.complete();
+    }
+  }
+
+  void _endGroupWindow() {
+    _groupWindow?.cancel();
+    _groupWindow = null;
+    _groupAttempts.clear();
+    _watchedGroups.clear();
+    _stopGroupWatches();
+  }
+
+  // A new accepted write after a disconnect can replace a lost socket
+  // once per relay. Never reopen a healthy relay or extend the window.
+  void _watchGroupRelay(
+    NostrMailRelay relay,
+    Future<void> Function(InboundMessage) deliver,
+  ) {
+    final attempts = _groupAttempts[relay] ?? 0;
+    if (_closed || _groupWindow == null || attempts >= 2) return;
+    final active = _groupReplies[relay];
     if (active != null) {
-      // A burst across several conversations still uses one subscription.
-      if (!active.isCompleted && _watchedGroups.length < 16) {
-        _watchedGroups.add(group);
-      }
+      if (active.isCompleted) _renewGroups.add(relay);
       return;
     }
-    if (_elapsed.elapsed < _nextGroupWatch) return;
-    _watchedGroups.add(group);
-    final done = _groupReplies = Completer<void>();
-    _nextGroupWatch = _elapsed.elapsed + const Duration(minutes: 1);
+    _groupAttempts[relay] = attempts + 1;
+    final done = _groupReplies[relay] = Completer<void>();
     _watchMailbox(
       done,
-      const Duration(seconds: 30),
+      null,
       deliver,
-      groupReplies: true,
+      groupRelay: relay,
       clear: () {
-        _watchedGroups.clear();
-        _groupReplies = null;
+        _groupReplies.remove(relay);
+        if (_renewGroups.remove(relay)) _watchGroupRelay(relay, deliver);
       },
     );
   }
 
   void _watchMailbox(
     Completer<void> done,
-    Duration window,
+    Duration? window,
     Future<void> Function(InboundMessage) deliver, {
-    bool groupReplies = false,
+    NostrMailRelay? groupRelay,
     bool Function()? current,
     Future<bool> Function()? consent,
     required void Function() clear,
@@ -1229,7 +1264,7 @@ class NostrChatRoute {
       if (!done.isCompleted) done.complete();
     }
 
-    final deadline = Timer(window, stop);
+    final deadline = window == null ? null : Timer(window, stop);
     bool pending() =>
         !_closed && !done.isCompleted && (current?.call() ?? true);
     Future<bool> permitted() async =>
@@ -1249,10 +1284,13 @@ class NostrChatRoute {
               {id: blob},
               deliver,
               current: pending,
-              groupReplies: groupReplies,
+              groupReplies: groupRelay != null,
               allowDelivery: () async {
                 if (await permitted()) return true;
-                if (!done.isCompleted) done.complete();
+                // A policy veto applies to the whole route. A stale
+                // callback must not cancel a later subscription.
+                if (groupRelay != null && pending()) _stopGroupWatches();
+                stop();
                 return false;
               },
             );
@@ -1264,8 +1302,10 @@ class NostrChatRoute {
     }
 
     unawaited(
-      Future.wait(_relays.map(watch)).whenComplete(() {
-        deadline.cancel();
+      Future.wait(
+        (groupRelay == null ? _relays : [groupRelay]).map(watch),
+      ).whenComplete(() {
+        deadline?.cancel();
         stop();
         clear();
       }),

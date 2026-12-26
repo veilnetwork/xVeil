@@ -1116,8 +1116,11 @@ exchange, both profiles post to both conversations at each stage.
    readmission, new posts must arrive without further Nostr deposits.
    Disable Nostr before the full outage.
 3. Disconnect the routing neighbour, wait for both peer tables to empty
-   and restore only the disposable Nostr relay. Check relay acceptance and
-   let the normal mailbox poller deliver the messages and receipts.
+   and restore only the disposable Nostr relay. Record elapsed time from
+   posting to both histories matching with empty queues, recent inbox reads
+   and live events. When the second exchange starts less than 20 s after the
+   first fallback posts, require at least two fresh recent inbox reads and
+   convergence in under 30 s. Later exchanges may need ordinary polling.
 4. Disable Nostr. Confirm queued group and channel frames on both profiles
    before adding a temporary volunteer relay. Wait for delivery, verify the
    relay identity on both sides and stop it.
@@ -1163,6 +1166,13 @@ admission at 126 and 127 s, each about 2 s after neighbour recovery.
 The second run also checked the messaging preference. Both histories
 matched offline. These timings exclude the neighbour reconnect and do
 not cover restarting one worker while a path is still cached.
+
+With a lost subscription the second Nostr exchange previously waited
+for scheduled polling, sometimes for over a minute. On 2026-12-26 two
+local runs with bounded renewal completed that exchange in 1.809 and
+2.077 s. The proxy saw two recent inbox reads and eight live events in
+each run. These counters include all recent mailbox activity. The checks
+for actual delivery use the saved message identities and outboxes.
 
 During each complete outage verify that each profile sees all earlier
 posts and only its own new posts, with pending frames for both streams.
@@ -2295,9 +2305,11 @@ The trace showed three consecutive 30 s polling intervals for the
 reciprocal snapshots and receipts. After a relay accepts a new snapshot
 or chunk, xVeil can now subscribe to replies for up to 30 s, once per
 minute per route. Up to 16 groups with accepted publications can share
-that window on a route. This opens one extra WebSocket to each
-configured relay, exposing connection timing and the existing incoming
-mailbox label to it. The group ID stays inside the sealed message.
+that window on a route. Each configured relay gets at most one extra
+active WebSocket for these replies. If it disconnects, a new accepted
+snapshot or chunk may reopen the lost subscription once within the same
+window. Other live subscriptions stay open. Each connection exposes its
+timing and the existing incoming mailbox label to that relay. The group ID stays inside the sealed message.
 A rejected write does not start a subscription. Retries do not extend
 the deadline. The route checks consent before subscribing and delivering.
 Other groups and ordinary chat still use the scheduled poll. Test with
@@ -3743,7 +3755,11 @@ Yggdrasil и обрыв TCP реальные. Проверяются исход�
    Перед полным обрывом стенд отключает Nostr.
 3. Стенд отключает соседа Yggdrasil и ждёт опустошения обеих таблиц
    активных соединений. Возвращается только локальное реле Nostr.
-   Проверяются приём событий реле, доставка и квитанции при штатном опросе.
+   Стенд измеряет время от публикации до совпадения истории и опустошения
+   очередей, считает запросы последних событий и ответы по подписке.
+   Если между началами двух обменов через Nostr прошло менее 20 с, нужны
+   минимум два новых запроса последних событий и доставка с квитанциями
+   быстрее чем за 30 с. Позже может понадобиться обычный опрос.
 4. При отключённом Nostr новые записи группы и канала должны остаться
    в обеих очередях. Затем стенд подключает временное реле добровольца,
    проверяет его идентификатор с обеих сторон и останавливает после доставки.
@@ -3792,6 +3808,13 @@ Yggdrasil без повторной рассылки адресов. Обычн�
 согласие на прямую доставку сообщений. История без сети совпала в обоих
 случаях. Эти 2 с не включают подключение к соседу. Перезапуск одного узла
 при сохранённом маршруте проверяется отдельно.
+
+При потере подписки второй обмен через Nostr раньше ждал очередного
+опроса, иногда более минуты. 26.12.2026 после добавления однократного
+восстановления подписки два локальных прогона дали 1,809 и 2,077 с.
+В каждом случае прокси зафиксировал два запроса последних событий и
+восемь событий по подписке. Счётчики относятся ко всему ящику.
+Доставка подтверждается сверкой записей и очередей.
 
 При каждом полном обрыве связи в профиле должны быть видны все прежние
 записи и только собственные новые публикации. Для группы и канала
@@ -4988,10 +5011,13 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 
 На встречные обновления и квитанции уходило три интервала опроса по 30 с.
 Теперь, когда реле Nostr принимает новый снимок группы или его часть,
-клиент может подписаться на ответы на срок до 30 с. Одну подписку делят
-до 16 групп, публикации которых приняло реле. На одном маршруте подписка
-открывается не чаще раза в минуту. Каждое настроенное
-реле видит время дополнительного подключения WebSocket и прежнюю метку
+клиент может подписаться на ответы на срок до 30 с один раз в минуту.
+На одном маршруте это время делят до 16 групп. Для ответов от каждого
+реле одновременно используется не более одного дополнительного WebSocket.
+После обрыва новая принятая публикация снимка или его части позволяет
+один раз восстановить подписку до истечения исходного срока. Действующие
+соединения с другими реле сохраняются. Реле видит время каждого
+дополнительного подключения WebSocket и прежнюю метку
 входящего ящика. Идентификатор группы остаётся внутри зашифрованного
 сообщения. Отказ записи не запускает подписку, повторы не продлевают её.
 Перед подпиской и доставкой повторно проверяются разрешения. Остальные

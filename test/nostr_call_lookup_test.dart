@@ -54,6 +54,8 @@ class _Relay extends Fake implements NostrMailRelay {
   int submissions = 0;
   Future<bool> Function()? delayedWrite;
   int watches = 0;
+  Completer<void>? disconnect;
+  Completer<void>? closing;
   bool stopped = false;
   Future<void> Function(String, Uint8List)? push;
 
@@ -67,7 +69,9 @@ class _Relay extends Fake implements NostrMailRelay {
     if (!await allowed()) return;
     watches++;
     push = receive;
-    await stop;
+    final loss = disconnect;
+    await (loss == null ? stop : Future.any([stop, loss.future]));
+    if (closing != null) await closing!.future;
     stopped = true;
   }
 
@@ -588,6 +592,70 @@ void main() {
     },
   );
 
+  testWidgets(
+    'a fresh group write reopens only a lost watch once within its deadline',
+    (tester) async {
+      final other = _Relay();
+      final route = create(groups: true, second: other);
+      final first = relay.disconnect = Completer<void>();
+      expect(await route.deposit(snapshot(_peer)), 2);
+      await tester.pump(const Duration(seconds: 20));
+      final stale = relay.push!;
+      first.complete();
+      await tester.pump();
+      expect(relay.watches, 1);
+      expect(await route.deposit(snapshot(_peer)), 0);
+      expect(relay.watches, 1);
+      relay.disconnect = Completer<void>();
+      final next = '03' * 32;
+      expect(await route.deposit(snapshot(_peer, gid: next)), 2);
+      await tester.pump();
+      expect(relay.watches, 2);
+      expect(other.watches, 1);
+      await stale('expired', snapshot(_me));
+      expect(delivered, isEmpty);
+      await relay.push!('new', snapshot(_me, gid: next));
+      expect(delivered, [WireKind.groupEntry]);
+      relay.disconnect!.complete();
+      await tester.pump();
+      expect(await route.deposit(snapshot(_peer, gid: '04' * 32)), 2);
+      await tester.pump(const Duration(seconds: 10));
+      expect(relay.watches, 2);
+      expect(other.stopped, isTrue);
+      expect(await route.deposit(snapshot(_peer, gid: '05' * 32)), 2);
+      await tester.pump();
+      expect(other.watches, 1);
+      expect(relay.watches, 2);
+    },
+  );
+
+  testWidgets(
+    'group fallback return needs a new accepted write and retains the deadline',
+    (tester) async {
+      final route = create(groups: true);
+      expect(await route.deposit(snapshot(_peer)), 1);
+      await tester.pump(const Duration(seconds: 22));
+      route.observeFallback(false);
+      await tester.pump();
+      expect(relay.stopped, isTrue);
+      route.observeFallback(true);
+      await tester.pump();
+      expect(relay.watches, 1);
+      final next = '03' * 32;
+      relay.acceptWrites = false;
+      expect(await route.deposit(snapshot(_peer, gid: next)), 0);
+      expect(relay.watches, 1);
+      relay.acceptWrites = true;
+      relay.stopped = false;
+      expect(await route.deposit(snapshot(_peer, gid: next)), 1);
+      await tester.pump();
+      expect(relay.watches, 2);
+      expect(relay.stopped, isFalse);
+      await tester.pump(const Duration(seconds: 8));
+      expect(relay.stopped, isTrue);
+    },
+  );
+
   testWidgets('chunks share a single fixed group reply window', (tester) async {
     final route = create(groups: true);
     Uint8List chunk(int i) => const WireEnvelope.groupEntryChunk(
@@ -620,6 +688,46 @@ void main() {
     await relay.push!('late', snapshot(_me));
     expect(delivered, isEmpty);
   });
+
+  for (final revoke in [false, true]) {
+    test(
+      'a new group write waits for teardown and respects veto=$revoke',
+      () async {
+        final route = create(groups: true);
+        relay.closing = Completer<void>();
+        expect(await route.deposit(snapshot(_peer)), 1);
+        await pumpEventQueue();
+        route.observeFallback(false);
+        route.observeFallback(true);
+        expect(await route.deposit(snapshot(_peer, gid: '03' * 32)), 1);
+        expect(await route.deposit(snapshot(_peer, gid: '04' * 32)), 1);
+        await pumpEventQueue();
+        expect(relay.watches, 1);
+        if (revoke) route.stopReplies();
+        relay.closing!.complete();
+        await pumpEventQueue();
+        expect(relay.watches, revoke ? 1 : 2);
+      },
+    );
+  }
+
+  test(
+    'a stale relay confirmation cannot resume a paused group watch',
+    () async {
+      final route = create(groups: true);
+      expect(await route.deposit(snapshot(_peer)), 1);
+      await pumpEventQueue();
+      relay.delayedWrite = () async {
+        route.observeFallback(false);
+        route.observeFallback(true);
+        return true;
+      };
+      expect(await route.deposit(snapshot(_peer, gid: '03' * 32)), 1);
+      await pumpEventQueue();
+      expect(relay.stopped, isTrue);
+      expect(relay.watches, 1);
+    },
+  );
 
   test('a contact policy change prevents a late group subscription', () async {
     final route = create(groups: true);
