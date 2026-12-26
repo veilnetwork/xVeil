@@ -1712,16 +1712,24 @@ class MessagingService {
     final ack = WireEnvelope.ack(id).encode();
     // The endpoint exchange already tries to establish the direct route.
     // Its receipt should not start another exchange on the receiving device.
-    Future<void> sendAck(NodeId destination, {bool retryViaRelay = false}) {
+    Future<void> sendAck(
+      NodeId destination, {
+      bool retryViaRelay = false,
+      bool sibling = false,
+    }) {
       // A stalled first commit ACK blocks later receipts on the same
       // identity lane. The sender retains the snapshot until acknowledged.
       // Give a replay the full reliable path if the bounded attempt expired.
-      final bounded = (callControl || endpoint || (groupCommit && !repeat)) &&
+      final bounded =
+          (callControl || endpoint || (groupCommit && !repeat)) &&
           m.provenance.isAuthenticated;
       Future<void> submit() => _send(
         destination,
         ack,
-        boundedReliable: bounded,
+        // A linked device can be synchronizing its document and cloud
+        // while it exchanges addresses. Keep pacing and consent checks,
+        // but allow the ordinary delivery budget for its endpoint ACK.
+        boundedReliable: bounded && !(sibling && endpoint),
         paceControl: bounded && !groupCommit && !retryViaRelay,
         warmDirectRoute: !endpoint && !id.startsWith(_kP2PEndpointFramePrefix),
         retryViaRelay: retryViaRelay,
@@ -1787,7 +1795,7 @@ class MessagingService {
     if (selfHex != null && m.src.hex == selfHex) {
       if (device != null && device != m.src) {
         try {
-          await sendAck(device);
+          await sendAck(device, sibling: true);
         } catch (_) {
           // Best-effort: a re-drive asks again.
         }
@@ -1798,7 +1806,7 @@ class MessagingService {
       if (devices.isNotEmpty) {
         for (final device in devices) {
           try {
-            await sendAck(device);
+            await sendAck(device, sibling: true);
           } catch (_) {
             // Best-effort: a re-drive asks again.
           }

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -104,7 +105,40 @@ Future<void> exerciseDeviceCloud({
 
   Future<bool> pending(HiddenVolumeStorage store, NodeId peer) async =>
       (await store.pendingOutboxFrames()).any((row) => row.peerHex == peer.hex);
-  Future<bool> drained() => deviceQueuesEmpty(source, target);
+  String? previous;
+  Future<bool> drained() async {
+    final counts = <String, int>{};
+    for (final (side, store, device) in [
+      ('source', source, bob),
+      ('target', target, alice),
+    ]) {
+      for (final row in await store.pendingOutboxFrames()) {
+        final destination = row.peerHex == device.hex
+            ? 'device'
+            : row.peerHex == primary.selfId.hex
+            ? 'identity'
+            : 'other';
+        final kind = switch (row.frameId) {
+          final id when id.startsWith('p2p:ep:') => 'endpoint',
+          final id when id.startsWith('grp:') => 'group',
+          final id when id.startsWith('grpc:') => 'chunk',
+          _ => 'other',
+        };
+        counts.update(
+          '$side/$destination/$kind',
+          (n) => n + 1,
+          ifAbsent: () => 1,
+        );
+      }
+    }
+    final summary = counts.toString();
+    if (previous != summary) {
+      previous = summary;
+      stdout.writeln('Device cloud pending $summary');
+    }
+    return counts.isEmpty;
+  }
+
   final first = await origin.saveTextNote(title: 'Embedded', body: 'first');
   final copy = await verify(replica, first, 'first');
   await wait('initial receipts', drained);

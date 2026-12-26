@@ -2944,6 +2944,24 @@ void main() {
       },
     );
 
+    test('sibling endpoint receipts use the ordinary path to the sender', () async {
+      service.selfIdentityHex = () async => peer.hex;
+      service.isOwnDevice = (id) async => id == peer;
+      final device = _id(81);
+      final first = offer('same', device: device);
+      final normal = <(NodeId, String?)>[];
+      probe.onNormalSend = (dst, bytes) {
+        normal.add((dst, WireEnvelope.decode(bytes).id));
+      };
+      held.complete();
+      await service.deliverInbound(first);
+      expect(normal, [(device, 'p2p:ep:456')]);
+      await service.deliverInbound(first);
+      expect(normal, List.filled(2, (device, 'p2p:ep:456')));
+      expect(probe.boundedReceipts, isEmpty);
+      expect(received, ['same']);
+    });
+
     test('two sender devices retain independent receipts', () async {
       probe.realtimeInbound.add(offer('same', device: _id(81)));
       await pumpEventQueue();

@@ -2806,6 +2806,17 @@ could hide a copy addressed to the shared identity. During the Nostr-only
 stage of `--cloud`, both queues must stay empty and the relay event count
 must stay unchanged for two seconds before the direct path returns.
 
+On 2026-12-27 the local Veil 0.12.15 candidate `d95a37e5` failed the
+`--linked` initial receipt check three times on macOS. The note arrived,
+but two device-addressed endpoint offers and one identity-addressed offer
+remained queued in the instrumented runs. `Device cloud pending` reports
+only counts by side, recipient category and frame kind. Acknowledgements
+for endpoint offers from our shared identity now use ordinary reliable
+delivery from the first attempt. They retain the same device selection,
+pacing and consent checks. Other contacts still use bounded receipts.
+Two repeats with the original 35 s per-stage limit passed in 72 s and
+71 s overall. All queues emptied and neither run logged `LIMIT tx_queue`.
+
 The outbox reads the device group's signing key once per pass when it
 needs to check a group snapshot addressed to self or a content request.
 If that read fails or exceeds two seconds, affected frames wait for
@@ -6343,6 +6354,18 @@ Nostr открытой до 30 секунд. Через неё на штатну
 адрес. На этапе `--cloud`, когда доступен только Nostr, прямую связь
 возвращаем после двух секунд с пустыми очередями и неизменным числом
 принятых реле событий.
+
+27.12.2026 на macOS с локальным кандидатом Veil 0.12.15 `d95a37e5` три
+прогона `--linked` остановились при проверке первых квитанций. Заметка
+дошла. В прогонах с диагностикой в очередях остались два объявления
+адресов для устройств и одно для общей личности. `Device cloud pending`
+выводит только количество записей по сторонам, категориям получателей
+и типам данных. Теперь квитанции за объявления адресов от общей личности
+с первой попытки идут обычным надёжным способом. Сохранились выбор
+устройства, ограничение частоты и проверка разрешений. Для других
+контактов по-прежнему действует сокращённый срок отправки квитанции.
+С прежним лимитом 35 с на этап два прогона заняли 72 и 71 с целиком.
+Все очереди опустели, предупреждений `LIMIT tx_queue` не было.
 
 При проверке снимков группы на собственном адресе и запросов содержимого
 очередь один раз за проход читает ключ подписи группы устройств. При

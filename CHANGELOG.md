@@ -44,6 +44,8 @@ bumps may change behaviour a user notices.
 
 ### Fixed
 
+- Use reliable receipts for address updates between linked devices so
+  cloud sync can finish while both devices exchange their documents.
 - Retry a pending attachment manifest over a newly available direct session
   when permitted. Leave connected streams alone.
 - Queue up to twelve additional group snapshot chunks behind four active
