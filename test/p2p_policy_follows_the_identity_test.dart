@@ -10,6 +10,8 @@ import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/p2p_policy.dart';
+import 'package:xveil/state/group_service_providers.dart';
+import 'package:xveil/state/messaging.dart';
 import 'package:xveil/state/p2p_policy_controller.dart';
 import 'package:xveil/state/providers.dart';
 
@@ -32,6 +34,67 @@ void main() {
     );
     await storage.open(password: password, createIfMissing: true);
     return storage;
+  }
+
+  for (final messaging in [true, false]) {
+    final path = messaging ? 'messaging' : 'files and calls';
+    final peer = NodeId.fromHex('ab' * 32);
+    final accepted = Contact(nodeId: peer, status: ContactStatus.accepted);
+    Future<bool> allowed(_RoomPolicy policy) => messaging
+        ? policy.allowsMessagingPeer(peer)
+        : policy.allowsPeer(peer);
+
+    ProviderContainer setup(_RoomPolicy policy, Storage Function() active) {
+      final container = ProviderContainer(
+        overrides: [
+          storageProvider.overrideWith((ref) => active()),
+          groupServiceProvider.overrideWithValue(null),
+          messagingServiceProvider.overrideWithValue(_Messaging()),
+          p2pPolicyProvider.overrideWith(() => policy),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(p2pPolicyProvider);
+      return container;
+    }
+
+    for (final fail in [false, true]) {
+      test('$path rejects pending policy (read failure: $fail)', () async {
+        final store = _GatedStorage(await opened('pending'))..failRead = fail;
+        await store.inner.upsertContact(accepted);
+        final policy = _RoomPolicy();
+        setup(policy, () => store);
+        expect(await allowed(policy), isFalse);
+        store.release();
+        await Future<void>.delayed(Duration.zero);
+        expect(await allowed(policy), !fail);
+      });
+    }
+
+    for (final switchBack in [false, true]) {
+      test('$path rejects stale contacts (switch back: $switchBack)', () async {
+        final old = _GatedStorage(await opened('a'))..release();
+        await old.inner.upsertContact(accepted);
+        final other = await opened('b');
+        Storage active = old;
+        final policy = _RoomPolicy();
+        final container = setup(policy, () => active);
+        await Future<void>.delayed(Duration.zero);
+        expect(await allowed(policy), isTrue);
+        final hold = old.pauseContact = Completer<void>();
+        final pending = allowed(policy);
+        await old.readStarted.future;
+        for (final next in [other, if (switchBack) old]) {
+          active = next;
+          container.invalidate(storageProvider);
+          container.read(p2pPolicyProvider);
+          await Future<void>.delayed(Duration.zero);
+        }
+        hold.complete();
+        expect(await pending, isFalse);
+        expect(await allowed(policy), switchBack);
+      });
+    }
   }
 
   test('choosing the default before load wakes device discovery once', () async {
@@ -365,6 +428,14 @@ class _RefusingWrites implements Storage {
       Function.apply((inner as dynamic).noSuchMethod, [invocation]);
 }
 
+class _Messaging extends Fake implements MessagingService {
+  @override
+  NodeId? identityOfDevice(NodeId device) => null;
+
+  @override
+  bool deviceProofAllowed(NodeId identity, NodeId device) => false;
+}
+
 class _RoomPolicy extends P2PPolicyController {
   bool anonymous = false;
 
@@ -375,7 +446,18 @@ class _RoomPolicy extends P2PPolicyController {
 /// A storage whose settings calls finish when the test says so.
 class _GatedStorage implements Storage {
   @override
-  Future<Contact?> getContact(NodeId peer) => inner.getContact(peer);
+  Future<Contact?> getContact(NodeId peer) async {
+    final hold = pauseContact;
+    if (hold != null) {
+      if (!readStarted.isCompleted) readStarted.complete();
+      await hold.future;
+    }
+    return inner.getContact(peer);
+  }
+
+  bool failRead = false;
+  final readStarted = Completer<void>();
+  Completer<void>? pauseContact;
 
   _GatedStorage(this.inner);
 
@@ -398,6 +480,7 @@ class _GatedStorage implements Storage {
   @override
   Future<String?> getSetting(String key) async {
     await _wait();
+    if (failRead) throw StateError('unavailable');
     return inner.getSetting(key);
   }
 

@@ -5909,6 +5909,13 @@ Yggdrasil, стенд настраивает общий код Nostr и пров
 
 ### Chat connection status
 
+Run `TMPDIR=/private/tmp/ flutter test test/p2p_policy_follows_the_identity_test.dart`
+to check local permissions independently of connectivity. For messages,
+files and calls, a pending or failed policy read cannot authorize a direct
+connection. An explicit choice in the current profile takes effect immediately.
+A delayed contact lookup must be discarded even after switching back to the
+original profile. Check again under the current profile before dialing.
+
 In an accepted chat on a non-anonymous native profile, expand **Chat
 connections** in the conversation menu. Use **Check again** after a
 network change. The snapshot reads the OS and local peer table. Opening
@@ -5986,6 +5993,14 @@ the maximum delays were 2.412, 1.771 and 1.623 s. All 12 listeners closed.
 These timings cover a single local run and include connection setup work.
 
 ### Состояние связи в чате
+
+Команда `TMPDIR=/private/tmp/ flutter test test/p2p_policy_follows_the_identity_test.dart`
+проверяет разрешения отдельно от доступности сети. Для сообщений, файлов
+и звонков прямое соединение запрещено, пока настройки загружаются или
+если чтение завершилось ошибкой. Явный выбор в текущем профиле действует
+сразу. После смены профиля результат начатой ранее проверки контакта
+отбрасывается даже при возврате в исходный профиль. Перед подключением
+нужно повторить проверку.
 
 В нативном приложении откройте меню чата с принятым контактом в обычном
 профиле и разверните **Связь с собеседником**. После смены сети нажмите

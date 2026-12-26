@@ -27,6 +27,10 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
 
   /// The storage THIS build belongs to.
   late Storage _storage;
+  // Switching A → B → A can reuse the same storage handle.
+  int _generation = 0;
+
+  bool _current(int generation) => ref.mounted && generation == _generation;
 
   @override
   P2PGlobalPolicy build() {
@@ -36,21 +40,21 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
     // knowledge that one was made.
     _userSet = false;
     _loaded = false;
-    _load(_storage);
+    _load(_storage, ++_generation);
     return kDefaultP2PGlobalPolicy;
   }
 
-  Future<void> _load(Storage storage) async {
+  Future<void> _load(Storage storage, int generation) async {
     try {
       final raw = await storage.getSetting(kP2PGlobalPolicySettingKey);
       // The identity moved while this read was in flight. A policy read out of
       // A's storage must not become B's — and the direction that matters is
       // the permissive one.
-      if (!ref.mounted || !identical(_storage, storage) || _userSet) return;
+      if (!_current(generation) || _userSet) return;
       _loaded = true;
       _apply(p2pGlobalPolicyFromName(raw), firstDecision: true);
     } catch (_) {
-      // Storage may be closed in tests/lock screen; keep the default.
+      // Storage may be closed in tests/lock screen; leave direct access disabled.
     }
   }
 
@@ -127,57 +131,15 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
   /// for what that widens and what it does not. A denial is normal and costs
   /// latency only, so it is logged at the same level as the call-path denial
   /// but must never surface as an error.
-  Future<bool> allowsMessagingPeer(NodeId peer) async {
-    try {
-      final storage = _storage;
-      final group = ref.read(groupServiceProvider);
-      if (group != null && await group.isMyDeviceOrMaster(peer)) {
-        return identical(_storage, storage) && allowsOwnDeviceEndpoints;
-      }
-      final contact = await policyContactFor(
-        peer,
-        getContact: ref.read(storageProvider).getContact,
-        identityOfDevice: ref.read(messagingServiceProvider).identityOfDevice,
-        deviceProofAllowed: ref
-            .read(messagingServiceProvider)
-            .deviceProofAllowed,
-      );
-      final override = contact?.p2pOverride ?? kDefaultContactP2POverride;
-      final allowed = p2pMessagingAllows(
-        global: state,
-        override: override,
-        contactKnown: contact != null,
-        contactAccepted: contact?.status == ContactStatus.accepted,
-        contactBlocked: contact?.status == ContactStatus.blocked,
-        localAnonymous: localAnonymous,
-      );
-      if (!allowed) {
-        devLog(
-          () =>
-              'xVeil[p2p]: messaging ladder not allowed for ${peer.short} '
-              '(override=${override.name} global=${state.name} '
-              'known=${contact != null} anonymous=$localAnonymous) '
-              '— mailbox path unaffected',
-        );
-      }
-      return allowed;
-    } catch (e) {
-      devLog(
-        () =>
-            'xVeil[p2p]: messaging policy check failed for '
-            '${peer.short}: $e',
-      );
-      return false;
-    }
-  }
+  Future<bool> allowsMessagingPeer(NodeId peer) =>
+      _allowsPeer(peer, messaging: true);
 
   /// Membership does not confer contact status. A pending policy read
   /// cannot grant access using the fresh-install default on another profile.
   Future<bool> allowsGroupMediaPeer(NodeId peer) async {
-    final storage = _storage;
-    final contact = await storage.getContact(peer);
-    if (!ref.mounted ||
-        !identical(storage, _storage) ||
+    final generation = _generation;
+    final contact = await _storage.getContact(peer);
+    if (!_current(generation) ||
         (!_loaded && !_userSet) ||
         contact == null ||
         contact.status != ContactStatus.accepted) {
@@ -193,26 +155,32 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
     );
   }
 
-  Future<bool> allowsPeer(NodeId peer) async {
+  Future<bool> allowsPeer(NodeId peer) => _allowsPeer(peer, messaging: false);
+
+  Future<bool> _allowsPeer(NodeId peer, {required bool messaging}) async {
     try {
+      final generation = _generation;
       final storage = _storage;
       final group = ref.read(groupServiceProvider);
-      if (group != null && await group.isMyDeviceOrMaster(peer)) {
-        return identical(_storage, storage) && allowsOwnDeviceEndpoints;
+      if (group != null) {
+        final own = await group.isMyDeviceOrMaster(peer);
+        if (!_current(generation)) return false;
+        if (own) return allowsOwnDeviceEndpoints;
       }
+      final service = ref.read(messagingServiceProvider);
       final contact = await policyContactFor(
         peer,
-        getContact: ref.read(storageProvider).getContact,
-        identityOfDevice: ref.read(messagingServiceProvider).identityOfDevice,
-        deviceProofAllowed: ref
-            .read(messagingServiceProvider)
-            .deviceProofAllowed,
+        getContact: storage.getContact,
+        identityOfDevice: service.identityOfDevice,
+        deviceProofAllowed: service.deviceProofAllowed,
       );
+      if (!_current(generation) || (!_loaded && !_userSet)) return false;
       final override = contact?.p2pOverride ?? kDefaultContactP2POverride;
       final accepted = contact?.status == ContactStatus.accepted;
       final blocked = contact?.status == ContactStatus.blocked;
       final anonymous = localAnonymous;
-      final allowed = p2pPolicyAllows(
+      final decide = messaging ? p2pMessagingAllows : p2pPolicyAllows;
+      final allowed = decide(
         global: state,
         override: override,
         contactKnown: contact != null,
@@ -225,7 +193,8 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
         // session to a phantom "transient endpoint-frame drop" (2026-07-24).
         devLog(
           () =>
-              'xVeil[p2p]: policy denies ${peer.short} (global=${state.name} '
+              'xVeil[p2p]: policy denies ${peer.short} (messaging=$messaging '
+              'global=${state.name} '
               'override=${override.name} known=${contact != null} '
               'accepted=$accepted blocked=$blocked anonymous=$anonymous)',
         );
