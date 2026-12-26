@@ -143,8 +143,11 @@ Future<String?> readSovereignMaterial(
     } else if (strict &&
         (await storage.fileSize(kSovereignIdentitySetting) != null ||
             await storage.hasFile(kSovereignIdentitySetting))) {
-      // A storage backend may refuse a read by returning null. Do not use a
-      // stale legacy record or a new transport identity for an existing file.
+      // A concurrent commit can make the file visible between the read and
+      // the existence check. Re-read once from the same authoritative store.
+      // Never use legacy settings if the file is still unreadable.
+      final current = await storage.loadFile(kSovereignIdentitySetting);
+      if (current != null && current.isNotEmpty) return utf8.decode(current);
       throw const FormatException('Unreadable sovereign material');
     }
   } catch (_) {

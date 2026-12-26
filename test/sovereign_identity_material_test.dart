@@ -20,6 +20,20 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/data/node/sovereign_identity_material.dart';
 
+import 'support/fake_setting_storage.dart';
+
+class _ConcurrentMaterialStore extends FakeSettingStorage {
+  int reads = 0;
+  bool refuse = false;
+
+  @override
+  Future<Uint8List?> loadFile(String fileId, {int? maxBytes}) async {
+    reads++;
+    if (reads == 1 || refuse) return null;
+    return super.loadFile(fileId, maxBytes: maxBytes);
+  }
+}
+
 Map<String, Uint8List> _material({
   Uint8List? document,
   Uint8List? deviceSk,
@@ -33,6 +47,28 @@ Map<String, Uint8List> _material({
 };
 
 void main() {
+  test('strict lookup rechecks newly visible identity material once', () async {
+    final store = _ConcurrentMaterialStore();
+    final current = encodeSovereignIdentity(_material());
+    store.settings[kSovereignIdentitySetting] = 'stale';
+    store.files[kSovereignIdentitySetting] = utf8.encode(current);
+    expect(await readSovereignMaterial(store, strict: true), current);
+    expect(store.reads, 2);
+  });
+
+  test('strict lookup never falls back after a refused read', () async {
+    for (final refuse in [true, false]) {
+      final store = _ConcurrentMaterialStore()..refuse = refuse;
+      store.settings[kSovereignIdentitySetting] = 'stale';
+      store.files[kSovereignIdentitySetting] = Uint8List(0);
+      await expectLater(
+        readSovereignMaterial(store, strict: true),
+        throwsFormatException,
+      );
+      expect(store.reads, 2);
+    }
+  });
+
   group('encode/decode', () {
     test('round-trips arbitrary bytes', () {
       // Real material is a signed document and a 32-byte key seed: binary,
