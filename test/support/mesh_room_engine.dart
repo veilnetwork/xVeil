@@ -28,6 +28,19 @@ class MeshRoomEngine implements GroupAudioEngine {
       retired.add(media);
       return false;
     }
+    if (reportPacketTracks) {
+      final audio = _fixtureAudio[media] = _FixtureAudio();
+      media.onPacket = (length) {
+        if (length < 800) {
+          audio.packets++;
+          audio.age
+            ..reset()
+            ..start();
+        } else {
+          media.freshVideo = true;
+        }
+      };
+    }
     peers[peer] = media;
     return true;
   }
@@ -86,20 +99,44 @@ class MeshRoomEngine implements GroupAudioEngine {
   VeilVideoFrame? peerVideoFrame(NodeId peer) {
     final link = peers[peer];
     if (link == null || !link.freshVideo) return null;
-    // The native probe validates the picture and discards the pixels.
-    // Notify the video watchdog only once per fresh decoded image.
+    // Codec probes validate decoded frames. The repair fixture only
+    // reports receipt of a video packet. Consume each indication once.
     link.freshVideo = false;
     return VeilVideoFrame(rgba: Uint8List(16), width: 2, height: 2);
   }
 
+  // Only the packet repair scenario separates tracks by fixture length.
+  // Never infer stream statistics for codec probes or unrelated tests.
+  bool reportPacketTracks = false;
+  final _fixtureAudio = <MeshCallMedia, _FixtureAudio>{};
   @override
-  Map<String, dynamic> getStats() => {};
+  Map<String, dynamic> getStats() => reportPacketTracks
+      ? {
+          'worker_stalled': 0,
+          'audio_rx_supported': 1,
+          'audio_rx_native_age_supported': 1,
+          'audio_receivers': {
+            for (final entry in peers.entries)
+              entry.key.hex: _fixtureAudio[entry.value]!.snapshot(),
+          },
+        }
+      : {};
   @override
   bool setAudioSourcePressure(
     bool? pressured, {
     DateTime? sampledAt,
     DateTime? growthHoldStartedAt,
   }) => false;
+}
+
+class _FixtureAudio {
+  final age = Stopwatch();
+  int packets = 0;
+
+  Map<String, int> snapshot() => {
+    'audio_rx_pkts': packets,
+    if (packets > 0) 'audio_rx_native_age_ms': age.elapsedMilliseconds,
+  };
 }
 
 (GroupCallService, MeshRoomEngine) startMeshRoom(

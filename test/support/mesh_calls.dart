@@ -657,6 +657,7 @@ Future<void> exerciseMeshParticipant({
       (peer) async =>
           peers.contains(peer) && (allowed || index == 2 || peer == ids.last),
     );
+    engines.single.reportPacketTracks = Platform.environment['XV_ROOM_REPAIR'] == '1';
   }
   await barrier('calls');
   if (index == 0) {
@@ -1111,6 +1112,96 @@ Future<void> exerciseMeshParticipant({
     // packets checks every saved channel before releasing the departure barrier.
     await packets('resumed', 116);
     stdout.writeln('Triangle $index resumed on original channels after silence');
+  }
+  if (engine.reportPacketTracks) {
+    // A only listens. B withholds audio on its original channel to A,
+    // but keeps sending video. C continues to reach both peers.
+    const picture = 924;
+    final initial = Map.of(engine.peers);
+    final requests = <GroupCallSignal>[];
+    final incoming = group.groupCallIncoming.listen((signal) {
+      if (signal.callId == roomId && signal.type.isMediaRepair) {
+        requests.add(signal);
+      }
+    });
+    try {
+      if (index == 0) await calls.setMicEnabled(false);
+      if (index != 1) await calls.setCameraEnabled(false);
+      await waitFor(
+        'listener roster',
+        () async => peers.every((peer) {
+          final remote = calls.current?.participants[peer.hex]?.media;
+          return remote != null &&
+              remote.video == (peer == ids[1]) &&
+              remote.audio == (peer != ids.first);
+        }),
+      );
+      await barrier('listener-ready');
+      final gap = Stopwatch()..start();
+      final stream = Timer.periodic(const Duration(milliseconds: 20), (timer) {
+        if (index == 0) return;
+        for (final peer in peers) {
+          final channel = engine.peers[peer];
+          if (index == 1 && timer.tick % 10 == 0) {
+            channel?.send(video: true, videoSize: picture);
+          }
+          if (index == 1 &&
+              peer == ids.first &&
+              identical(channel, initial[peer])) {
+            continue;
+          }
+          channel?.send(video: false, audioSize: 124 + index);
+        }
+      });
+      try {
+        bool heard(int sender) =>
+            engine.peers[ids[sender]]?.received.contains(124 + sender) == true;
+        await waitFor('healthy audio', () async => heard(index == 2 ? 1 : 2));
+        if (index == 0) {
+          final fromB = initial[ids[1]]!;
+          int pictures() => fromB.received.where((n) => n == picture).length;
+          await waitFor('video without audio', () async => pictures() > 0);
+          await waitFor(
+            'audio gap',
+            () async => gap.elapsed >= const Duration(seconds: 5),
+          );
+          final first = pictures();
+          await waitFor(
+            'ongoing video without audio',
+            () async => pictures() > first,
+          );
+          expect(heard(1), isFalse);
+          await waitFor('listener recovered B', () async => heard(1));
+          stdout.writeln(
+            'Listener recovered audio in ${gap.elapsedMilliseconds} ms',
+          );
+        }
+        await barrier('listener-recovered');
+        expect(calls.current?.callId, roomId);
+        expect(calls.current?.status, GroupCallStatus.active);
+        for (final peer in peers) {
+          if (index == 1 && peer == ids.first) {
+            expect(requests.single.type, GroupCallSignalType.repairAudio);
+            expect(requests.single.author, ids.first);
+            expect(engine.peers[peer], isNotNull);
+            expect(engine.peers[peer], isNot(same(initial[peer])));
+          } else {
+            expect(engine.peers[peer], same(initial[peer]));
+          }
+        }
+        if (index != 1) expect(requests, isEmpty);
+        await barrier('listener-verified');
+      } finally {
+        stream.cancel();
+      }
+    } finally {
+      await incoming.cancel();
+    }
+    if (index == 0) await calls.setMicEnabled(true);
+    await calls.setCameraEnabled(true);
+    unaffected.clear();
+    unaffected.addAll(engine.peers);
+    await packets('after-repair', 140);
   }
   if (setThirdPathOffline != null) {
     // A and B keep sending while C loses its only neighbour. C's channels

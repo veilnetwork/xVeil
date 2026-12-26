@@ -1273,11 +1273,21 @@ class GroupCallService {
           age >= kGroupCallMediaRepairMinInterval ||
           requests[peer.hex] != requestedAt ||
           expectations[peer.hex] != expected ||
-          !media.canRequestMediaRepair(peer) ||
-          received() != previous) {
+          !media.canRequestMediaRepair(peer)) {
         return false;
       }
-      if (joinMedia == null) return remote.video || remote.screen;
+      final latest = received();
+      if (joinMedia == null) {
+        return latest == previous && (remote.video || remote.screen);
+      }
+      // Native audio arrival is estimated again from packet age at every
+      // poll. An old estimate can move without any new audio. Invalidate
+      // on a reset or evidence of audio inside or after the original gap.
+      if (latest != previous &&
+          (latest == null ||
+              requestedAt.difference(latest) <= kGroupCallMediaRepairSilence)) {
+        return false;
+      }
       final capture = _localMedia(current);
       return remote.audio &&
           capture.audio == joinMedia.audio &&

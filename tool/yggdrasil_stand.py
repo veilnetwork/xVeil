@@ -293,12 +293,14 @@ def three_participants(command, env, directory, *, third_command=None):
 def webrtc_room(args, required):
     os.environ.pop("XV_WEBRTC_ROOM", None)
     os.environ.pop("XV_ROOM_BACKLOG", None)
-    os.environ.pop("XV_ROOM_IDLE", None)
-    if "--room-idle" in args:
-        if not required.issubset(args) or {"--webrtc", "--codecs", "--room-outage", "--sustain"}.intersection(args):
-            raise SystemExit("--room-idle requires a three-profile video room with packet fixtures")
-        args.remove("--room-idle")
-        os.environ["XV_ROOM_IDLE"] = "1"
+    for flag, key in (("--room-idle", "XV_ROOM_IDLE"), ("--room-repair", "XV_ROOM_REPAIR")):
+        os.environ.pop(key, None)
+        if flag in args:
+            incompatible = {"--webrtc", "--codecs", "--room-outage", "--sustain"}
+            if not required.issubset(args) or incompatible.intersection(args):
+                raise SystemExit(f"{flag} requires a three-profile video room with packet fixtures")
+            args.remove(flag)
+            os.environ[key] = "1"
     if "--room-backlog" in args:
         if not {"--webrtc", "--room-outage"}.issubset(args):
             raise SystemExit("--room-backlog requires --webrtc --room-outage")

@@ -1142,7 +1142,22 @@ requires fresh audio and video packets on the same six paths before anyone
 leaves. All three profiles passed with Veil v0.12.14 and reused all six
 channels. This checks signaling and transport, not capture or codecs.
 
-A separate service test drops expected audio while video still arrives.
+To interrupt only B’s audio to listener A while B’s video still arrives, run
+`python3 -B tool/yggdrasil_stand.py --triangle-video --room-repair -r expanded`
+or `bash tool/nostr_stand.sh --ng --auto --three --room-repair`. The latter
+uses embedded nodes and a disposable local Nostr relay. The fixture withholds
+audio only on the original B → A channel. It derives packet counts and
+millisecond arrival ages from received fixture lengths and local timers.
+It checks for continued video after five seconds, one targeted request,
+replacement of just B → A, then fresh audio and video on all six paths.
+These are synthetic packets on one Mac. The fault is injected at the sender,
+so this does not measure real network loss or WebRTC decoding.
+With Veil v0.12.14, A received audio again 13.875 s after the start barrier
+on system Yggdrasil and 13.988 s on embedded nodes. Each run logged 15
+`LIMIT tx_queue` warnings. These are warning counts, not lost packet counts.
+The service test also checks that a 2 ms change in the estimated timestamp
+of an old packet cannot cancel a needed request.
+
 A listener with both tracks off requests a live-only `repairAudio` from the
 affected sender. Older clients ignore this new event. Peers advertising at
 least one track can still use a targeted JOIN. The sender checks queued
@@ -3471,7 +3486,23 @@ Nostr. Затем Nostr отключается. Без реле Veil прове�
 проверку с сохранением всех шести каналов. Пакеты тестовые, захват и
 кодеки не проверяются.
 
-Отдельный тест сервиса имитирует потерю звука при работающем видео.
+Чтобы прервать только звук от B к слушателю A при работающем видео, запустите
+`python3 -B tool/yggdrasil_stand.py --triangle-video --room-repair -r expanded`
+или `bash tool/nostr_stand.sh --ng --auto --three --room-repair`. Во втором
+случае используются встроенные узлы и локальное одноразовое реле Nostr.
+Стенд прекращает отправку звука только на исходном канале B → A. Он различает
+потоки по размеру тестовых пакетов и измеряет время с момента приёма в
+миллисекундах. Через пять секунд проверяется поступление видео без звука,
+затем один адресный запрос, замена только B → A и передача новых аудио-
+и видеопакетов по всем шести направлениям. Пакеты синтетические, все три
+профиля работают на одном Mac. Обрыв имитирует отправитель. Сетевые потери
+и декодирование WebRTC здесь не измеряются.
+С Veil v0.12.14 звук у A вернулся через 13,875 с после старта проверки
+на системном Yggdrasil и через 13,988 с на встроенных узлах. В каждом
+прогоне было 15 предупреждений `LIMIT tx_queue`. По числу предупреждений
+нельзя определить количество потерянных пакетов. Тест сервиса проверяет,
+что сдвиг оценки времени старого пакета на 2 мс не отменяет нужный запрос.
+
 Слушатель с выключенными микрофоном и камерой отправляет запрос
 `repairAudio` только нужному участнику без записи в очередь. Старые версии
 этот запрос игнорируют. Если включён хотя бы один поток, по-прежнему

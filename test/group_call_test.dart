@@ -1576,6 +1576,7 @@ void main() {
         }
 
         expect(repairs(), 0);
+        media.audioRx[bob.hex] = now;
         now = now.add(const Duration(seconds: 11));
         media.detached.add(bob);
         await tick();
@@ -1591,7 +1592,19 @@ void main() {
         expect(ownerCalls.current?.participants, contains(bob.hex));
         expect(repairTargets, supported ? [bob] : isEmpty);
         final initialRepairs = repairs();
-        if (supported) expect(pendingAudio.single(), isTrue);
+        if (supported) {
+          expect(pendingAudio.single(), isTrue);
+          // The same old packet's time is reconstructed from a native
+          // millisecond age on each poll, with a different sampling delay.
+          media.audioRx[bob.hex] = media.audioRx[bob.hex]!.add(
+            const Duration(milliseconds: 2),
+          );
+          expect(
+            pendingAudio.single(),
+            isTrue,
+            reason: 'adjusted stale timestamp is not new audio',
+          );
+        }
         now = now.add(const Duration(seconds: 1));
         await tick();
         expect(repairs(), initialRepairs, reason: 'repair JOIN has a cooldown');
