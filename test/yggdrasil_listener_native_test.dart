@@ -1945,10 +1945,19 @@ void main() {
           master.pullFromMyDevices(),
           sibling.pullFromMyDevices(),
         ]);
-        await waitFor(
-          'queues empty after merge',
-          () => deviceQueuesEmpty(sender.store, recipient.store),
-        );
+        // Body verification posts a replica claim asynchronously. A single
+        // empty snapshot can fall between that write and a reciprocal pull.
+        Duration? settled;
+        await waitFor('merged replicas and receipts settled', () async {
+          if (origin.replicaCount(merged) != 2 ||
+              replica.replicaCount(merged) != 2 ||
+              !await deviceQueuesEmpty(sender.store, recipient.store)) {
+            settled = null;
+            return false;
+          }
+          settled ??= clock.elapsed;
+          return clock.elapsed - settled! >= const Duration(seconds: 2);
+        });
         for (final service in [origin, replica]) {
           final item = (await service.listItems()).single;
           expect(service.noteHeads(item).single.contentId, merged.contentId);
@@ -1989,6 +1998,7 @@ void main() {
             chat.service,
           );
           expect(await devices.deviceGroupIdHex(), gid.hex);
+          expect(await chat.store.pendingOutboxFrames(), isEmpty);
           final local = await openStandCloud(devices, chat.service, chat.store);
           final row = (await local.listItems()).single;
           expect(row.id, merged.id);
@@ -2000,7 +2010,8 @@ void main() {
             (await node.client.peerPnetStatus(peer.bytes)).admitted,
             isFalse,
           );
-          expect(await drained(chat.store, peer), isTrue);
+          expect(local.replicaCount(row), 2);
+          expect(await chat.store.pendingOutboxFrames(), isEmpty);
           await local.close();
           await stand.closeGroups(chat.service, devices);
           await chat.close();

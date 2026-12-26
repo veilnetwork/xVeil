@@ -2801,8 +2801,11 @@ and save different third revisions without exchanging them. Restart both
 nodes with queued changes. Reconnect through ygg0 and read both complete
 texts on each device. Merge explicitly on the second device with both
 content IDs as parents. Request another sync and check that both stores
-have one revision, empty queues and no private chat entries. Stop both
-nodes and reopen each one alone to check the local index and body.
+have one revision and no private chat entries. A device can still publish
+a replica claim after downloading the body. Wait until both devices see
+two copies and both outboxes stay empty for two seconds. Reopen each node
+alone. Check its entire outbox before starting cloud sync and again after
+reading the merged body. Both replica claims must survive the restart.
 
 On 2026-12-21 both versions were readable on both devices 2.14 s after
 reconnection. The merged fourth revision survived both offline reopens.
@@ -6084,8 +6087,11 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
   Сохраните разные правки на двух узлах и перезапустите оба с непустыми
   очередями. После подключения проверьте оба текста на каждом узле.
   На втором объедините их, указав оба родительских ID. Повторите
-  синхронизацию, дождитесь пустых очередей и откройте узлы по одному
-  без сети. В прогоне 21.12.2026 обе правки стали доступны за 2,14 с
+  синхронизацию. После загрузки текста устройство ещё может отправить
+  подтверждение о наличии копии. Дождитесь, пока оба узла увидят две копии
+  и обе очереди останутся пустыми две секунды. Откройте узлы по одному
+  без сети. Проверьте всю исходящую очередь до запуска облака и после
+  чтения текста. Оба подтверждения должны сохраниться. В прогоне 21.12.2026 обе правки стали доступны за 2,14 с
   после подключения. При повторном запуске каждый узел прочитал одну
   объединённую версию с номером 4.
 - `interrupted cloud` проверяет два обрыва при загрузке файла размером
