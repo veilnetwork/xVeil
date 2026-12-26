@@ -2840,6 +2840,7 @@
   "callPathNoDirectSession": "sin enlace directo",
   "groupCallTitle": "Llamada de grupo",
   "groupCallIncoming": "Llamada de grupo entrante",
+  "groupCallPlatformUnavailable": "Las llamadas de grupo y los canales de voz no están disponibles en esta plataforma.",
   "groupCallStartAudio": "Iniciar una llamada de grupo de voz",
   "callConnectionFailed": "No se pudo establecer la llamada.",
   "groupCallConnectionFailed": "No se pudo conectar a la llamada de grupo.",

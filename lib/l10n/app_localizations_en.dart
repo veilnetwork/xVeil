@@ -7137,6 +7137,10 @@ class AppL10nEn extends AppL10n {
   String get groupCallIncoming => 'Incoming group call';
 
   @override
+  String get groupCallPlatformUnavailable =>
+      'Group calls and voice channels are unavailable on this platform.';
+
+  @override
   String get groupCallStartAudio => 'Start group audio call';
 
   @override

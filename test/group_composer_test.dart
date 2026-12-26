@@ -895,7 +895,13 @@ void main() {
       findsOneWidget,
     );
   });
-  for (final scenario in ['admission', 'busy', 'releasing', 'signal']) {
+  for (final scenario in [
+    'admission',
+    'busy',
+    'releasing',
+    'signal',
+    'unsupported',
+  ]) {
     testWidgets('group chat reports the call setup failure ($scenario)', (
       tester,
     ) async {
@@ -926,6 +932,9 @@ void main() {
               storageProvider.overrideWithValue(storage),
               groupServiceProvider.overrideWithValue(service),
               groupCallServiceProvider.overrideWithValue(calls),
+              groupCallPlatformSupportedProvider.overrideWithValue(
+                scenario != 'unsupported',
+              ),
               callSlotProvider.overrideWithValue(slot),
             ],
             child: MaterialApp(
@@ -938,10 +947,25 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const ValueKey('group-call-start-audio')));
+        if (scenario == 'unsupported') {
+          expect(
+            find.byKey(const ValueKey('group-call-start-audio')),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('group-call-start-video')),
+            findsNothing,
+          );
+          await tester.tap(find.byKey(const ValueKey('group-call-unavailable')));
+          expect(calls.current, isNull);
+          expect(slot.owner, isNull);
+        } else {
+          await tester.tap(find.byKey(const ValueKey('group-call-start-audio')));
+        }
         await tester.pumpAndSettle();
         expect(
           find.textContaining(switch (scenario) {
+            'unsupported' => 'Group calls and voice channels are unavailable',
             'busy' => 'Another call is already active',
             'releasing' => 'xVeil is still releasing the microphone and camera',
             _ => 'Could not connect to the group call.',

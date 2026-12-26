@@ -2986,6 +2986,7 @@
   "callPathNoDirectSession": "no direct link",
   "groupCallTitle": "Group call",
   "groupCallIncoming": "Incoming group call",
+  "groupCallPlatformUnavailable": "Group calls and voice channels are unavailable on this platform.",
   "groupCallStartAudio": "Start group audio call",
   "groupCallConnectionFailed": "Could not connect to the group call.",
   "groupCallStartVideo": "Start group video call",

@@ -31,6 +31,7 @@ import 'package:xveil/features/spaces/space_screen.dart';
 import 'package:xveil/features/spaces/space_settings_screen.dart';
 import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/group_epoch_service.dart';
+import 'package:xveil/state/group_call_service.dart';
 import 'package:xveil/state/group_service_providers.dart';
 import 'package:xveil/state/messaging.dart';
 
@@ -1108,6 +1109,40 @@ void main() {
       spaceId,
     )).singleWhere((channel) => channel.name == 'Runbooks');
     expect(created.categoryId, categoryId);
+  });
+
+  testWidgets('unsupported voice channel explains the platform limit', (
+    tester,
+  ) async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final service = GroupService(storage, _Signer(_id(75)));
+    addTearDown(service.dispose);
+    final spaceId = await service.createSpace('Calls');
+    final channelId = await service.createChannel(
+      spaceId,
+      name: 'Stage',
+      kind: SpaceChannelKind.voice,
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          groupServiceProvider.overrideWithValue(service),
+          groupCallPlatformSupportedProvider.overrideWithValue(false),
+          groupCallServiceProvider.overrideWith((_) => fail('Unexpected call')),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: SpaceScreen(spaceIdHex: spaceId.hex),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l = AppL10n.of(tester.element(find.byType(SpaceScreen)));
+    await tester.tap(find.byKey(ValueKey('space-channel-${channelId!.hex}')));
+    await tester.pumpAndSettle();
+    expect(find.text(l.groupCallPlatformUnavailable), findsOneWidget);
   });
 
   testWidgets(

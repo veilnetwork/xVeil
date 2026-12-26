@@ -132,6 +132,9 @@ class _GroupCallBannerState extends ConsumerState<_GroupCallBanner> {
 
   @override
   Widget build(BuildContext context) {
+    if (!ref.watch(groupCallPlatformSupportedProvider)) {
+      return const SizedBox.shrink();
+    }
     final calls = ref.watch(groupCallServiceProvider);
     if (calls == null) return const SizedBox.shrink();
     // Re-evaluate when our own call state flips (the room we are inside is
@@ -1924,8 +1927,16 @@ class _GroupChatScreenState extends ConsumerState<GroupChatScreen> {
           },
         ),
         actions: [
-          // Show call controls when this build has a media engine.
-          if (_channelId == null && _mediaAvailable) ...[
+          if (_channelId == null &&
+              _mediaAvailable &&
+              !ref.watch(groupCallPlatformSupportedProvider))
+            IconButton(
+              key: const ValueKey('group-call-unavailable'),
+              icon: const Icon(Icons.phone_disabled_outlined),
+              tooltip: l.groupCallPlatformUnavailable,
+              onPressed: () => _snack(l.groupCallPlatformUnavailable),
+            )
+          else if (_channelId == null && _mediaAvailable) ...[
             IconButton(
               key: const ValueKey('group-call-start-audio'),
               icon: const Icon(Icons.call_outlined),

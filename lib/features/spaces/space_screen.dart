@@ -30,6 +30,12 @@ class SpaceScreen extends ConsumerWidget {
     NodeId spaceId,
     NodeId channelId,
   ) async {
+    if (!ref.read(groupCallPlatformSupportedProvider)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(AppL10n.of(context).groupCallPlatformUnavailable)),
+      );
+      return;
+    }
     final calls = ref.read(groupCallServiceProvider);
     final room = calls?.activeRoomFor(spaceId, channelId: channelId);
     final ok = room == null

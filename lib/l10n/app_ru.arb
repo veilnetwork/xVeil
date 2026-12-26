@@ -2833,6 +2833,7 @@
   "callPathNoDirectSession": "нет прямой связи",
   "groupCallTitle": "Групповой звонок",
   "groupCallIncoming": "Входящий групповой звонок",
+  "groupCallPlatformUnavailable": "На этой платформе недоступны групповые звонки и голосовые каналы.",
   "groupCallStartAudio": "Начать групповой аудиозвонок",
   "groupCallConnectionFailed": "Не удалось подключиться к групповому звонку.",
   "groupCallStartVideo": "Начать групповой видеозвонок",

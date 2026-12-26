@@ -12458,6 +12458,12 @@ abstract class AppL10n {
   /// **'Incoming group call'**
   String get groupCallIncoming;
 
+  /// No description provided for @groupCallPlatformUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Group calls and voice channels are unavailable on this platform.'**
+  String get groupCallPlatformUnavailable;
+
   /// No description provided for @groupCallStartAudio.
   ///
   /// In en, this message translates to:

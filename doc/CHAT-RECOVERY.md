@@ -225,8 +225,13 @@ request. Ringing, audio and video still require a live connection.
 Anonymous identities do not use P2P. After a permission
 change or disconnection xVeil reassesses the route on the next check,
 normally every five seconds. Without a direct link or Veil relays, a
-participant may be inaudible even when text chat works. Native group
-media is currently unavailable on Windows.
+participant may be inaudible even when text chat works.
+
+On Windows, xVeil cannot start or join a group call or a voice channel.
+Select the crossed-out phone in a group chat or open a voice channel
+to see the platform limitation. Switching relays will not enable group
+audio or video. You can still try a one-to-one call if the call buttons
+are available in a private chat.
 
 If you can hear only one other person in a three-way call, check that
 you and the missing participant both allow direct connections to each

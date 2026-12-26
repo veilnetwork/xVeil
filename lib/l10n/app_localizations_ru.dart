@@ -7196,6 +7196,10 @@ class AppL10nRu extends AppL10n {
   String get groupCallIncoming => 'Входящий групповой звонок';
 
   @override
+  String get groupCallPlatformUnavailable =>
+      'На этой платформе недоступны групповые звонки и голосовые каналы.';
+
+  @override
   String get groupCallStartAudio => 'Начать групповой аудиозвонок';
 
   @override

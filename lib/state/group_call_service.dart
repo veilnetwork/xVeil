@@ -1861,20 +1861,25 @@ final groupCallEngineFactoryProvider = Provider<GroupAudioEngineFactory>(
   (ref) => NativeGroupAudioEngine.create,
 );
 
+// A build may support one-to-one media without a native room engine.
+final groupCallPlatformSupportedProvider = Provider<bool>(
+  (ref) => VeilGroupCallMediaController.isSupportedPlatform,
+);
+
 final groupCallServiceProvider = Provider<GroupCallService?>((ref) {
   final groups = ref.watch(groupServiceProvider);
   if (groups == null) return null;
-  final directCalls = ref.watch(callServiceProvider);
   final transport = ref.read(veilTransportProvider);
-  final audioProcessing =
-      transport is VeilFlutterTransport &&
-          VeilGroupCallMediaController.isSupportedPlatform
+  if (transport is VeilFlutterTransport &&
+      !ref.watch(groupCallPlatformSupportedProvider)) {
+    return null;
+  }
+  final directCalls = ref.watch(callServiceProvider);
+  final audioProcessing = transport is VeilFlutterTransport
       ? ref.watch(callNoiseSuppressionProvider)
       : null;
   final elapsedNow = startElapsedClock();
-  final media =
-      transport is VeilFlutterTransport &&
-          VeilGroupCallMediaController.isSupportedPlatform
+  final media = transport is VeilFlutterTransport
       ? VeilGroupCallMediaController(
           VeilGroupMediaChannelTransport(
             transport,
