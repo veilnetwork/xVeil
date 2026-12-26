@@ -27,7 +27,12 @@ enum GroupCallSignalType {
   unknown,
   repairVideo,
   freshnessCheck,
-  freshnessConfirmed;
+  freshnessConfirmed,
+  // Append only: the signed wire format uses enum indices.
+  repairAudio;
+
+  bool get isMediaRepair =>
+      this == repairVideo || this == repairAudio;
 
   bool get isFreshnessControl =>
       this == freshnessCheck || this == freshnessConfirmed;

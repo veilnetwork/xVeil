@@ -1132,6 +1132,22 @@ one Mac. Camera, microphone, UI and physical network changes are outside
 this test. Veil logged drops on full send queues during some runs. The
 short decoding checks do not measure sustained call quality.
 
+For an intentional pause use
+`python3 -B tool/yggdrasil_stand.py --triangle-video --room-idle -r expanded`.
+Three profiles on one Mac use system Yggdrasil without Veil relays. After
+restoring the restricted pair, all three disable mic and camera. After draining
+in-flight packet fixtures, the stand checks 22 seconds of silence (the peer
+timeout is 20 seconds), unchanged channels and active membership. It then
+requires fresh audio and video packets on the same six paths before anyone
+leaves. All three profiles passed with Veil v0.12.14 and reused all six
+channels. This checks signaling and transport, not capture or codecs.
+
+A separate service test drops expected audio while video still arrives.
+A listener with both tracks off requests a live-only `repairAudio` from the
+affected sender. Older clients ignore this new event. Peers advertising at
+least one track can still use a targeted JOIN. The sender checks queued
+repair requests again before dispatch and cancels obsolete attempts.
+
 On macOS arm64 with a local WebRTC build, exercise the native group
 engine in three Flutter processes. The launcher checks the media library
 against its build record and this checkout, then enables a synthetic tone
@@ -3443,6 +3459,24 @@ Nostr. Затем Nostr отключается. Без реле Veil прове�
 интерфейс и смена физической сети в проверку не входят. В отдельных
 прогонах Veil сообщал о потере кадров при заполнении очередей отправки.
 Короткие проверки декодирования не измеряют качество длительного звонка.
+
+Для проверки паузы запустите
+`python3 -B tool/yggdrasil_stand.py --triangle-video --room-idle -r expanded`.
+Три профиля на одном Mac используют системный Yggdrasil без реле Veil.
+После снятия запрета для одной пары все выключают микрофон и камеру.
+Стенд даёт дойти уже отправленным пакетам, затем 22 секунды проверяет
+тишину, состав комнаты и сохранность каналов при тайм-ауте 20 секунд.
+Перед выходом участников должны пройти новые аудио- и видеопакеты по всем
+шести исходным направлениям. На Veil v0.12.14 все три профиля прошли
+проверку с сохранением всех шести каналов. Пакеты тестовые, захват и
+кодеки не проверяются.
+
+Отдельный тест сервиса имитирует потерю звука при работающем видео.
+Слушатель с выключенными микрофоном и камерой отправляет запрос
+`repairAudio` только нужному участнику без записи в очередь. Старые версии
+этот запрос игнорируют. Если включён хотя бы один поток, по-прежнему
+используется адресный JOIN. Перед отправкой сервис проверяет актуальность
+отложенных запросов восстановления и отменяет устаревшие.
 
 На macOS arm64 с локальной сборкой WebRTC можно проверить штатный
 движок группового звонка в трёх процессах Flutter. Стенд сверяет библиотеку

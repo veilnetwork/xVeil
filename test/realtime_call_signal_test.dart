@@ -1047,7 +1047,11 @@ void main() {
         );
       }
       await pumpEventQueue();
-      expect(diagnosticJournal.toJson()['counts'], isEmpty);
+      // Both frames enter and settle on the realtime lane before decoding
+      // can rule out a call. No other event should be attributed to them.
+      expect(diagnosticJournal.toJson()['counts'], {
+        if (kDiagnosticReportEnabled) 'realtimeInboundAdmission': 4,
+      });
     },
   );
 
@@ -1542,7 +1546,7 @@ void main() {
         author: me,
         membershipEpoch: 1,
         type: type,
-        media: const CallMedia(audio: true),
+        media: type.isMediaRepair ? null : const CallMedia(audio: true),
         sentAtMs: now.millisecondsSinceEpoch,
         nonce: '000000000000000000000001',
         signature: Uint8List(64),
@@ -1752,6 +1756,24 @@ void main() {
     await service.sendGroupCallSignal(peer, invite, 'invitation');
     expect((await storage.pendingOutboxFrames()).single.frameId, startsWith('gcall:'));
   });
+
+  for (final type in [
+    GroupCallSignalType.repairAudio,
+    GroupCallSignalType.repairVideo,
+  ]) {
+    test('room repair stays live-only on both paths: $type', () async {
+      final probe = _BoundedFallbackProbe(me);
+      final service = MessagingService(probe, storage);
+      addTearDown(probe.dispose);
+      addTearDown(service.dispose);
+      await service.sendGroupCallSignal(
+        peer, roomSignal(type, DateTime.now()), 'repair',
+      );
+      expect(probe.fallbackIds, [null]);
+      expect(probe.realtimeSends, 1);
+      expect(await storage.pendingOutboxFrames(), isEmpty);
+    });
+  }
 
   test('room fallback observes the byte limit after wire encoding', () async {
     final probe = _BoundedFallbackProbe(me);

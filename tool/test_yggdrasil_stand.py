@@ -69,6 +69,19 @@ class SustainedTest(unittest.TestCase):
         self.assertNotIn("XV_ROOM_BACKLOG", os.environ)
 
     @patch.dict(os.environ, {})
+    def test_idle_room_requires_packet_fixtures(self):
+        required = {"--triangle-video"}
+        for args in ([], ["--triangle-video", "--webrtc"], ["--triangle-video", "--codecs"]):
+            with self.assertRaisesRegex(SystemExit, "room-idle"):
+                webrtc_room([*args, "--room-idle"], required)
+        args = ["--triangle-video", "--room-idle"]
+        webrtc_room(args, required)
+        self.assertEqual(args, ["--triangle-video"])
+        self.assertEqual(os.environ["XV_ROOM_IDLE"], "1")
+        webrtc_room([], required)
+        self.assertNotIn("XV_ROOM_IDLE", os.environ)
+
+    @patch.dict(os.environ, {})
     def test_native_and_fixture_codecs_are_exclusive(self):
         with self.assertRaises(SystemExit):
             webrtc_room(["--three", "--auto", "--webrtc", "--codecs", "--sustain"],

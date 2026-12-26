@@ -1319,6 +1319,7 @@ void main() {
       var now = DateTime.now();
       final ownerSignals = <GroupCallSignal>[];
       final recoveryTargets = <NodeId>[];
+      final pendingVideo = <bool Function()>[];
       late GroupService ownerGroups;
       late GroupService bobGroups;
       ownerGroups = GroupService(
@@ -1331,6 +1332,7 @@ void main() {
           ownerSignals.add(signal);
           if (signal.type == GroupCallSignalType.repairVideo) {
             recoveryTargets.add(peer);
+            pendingVideo.add(canPublish!);
             if (recoveryTargets.length == 1) return;
           }
           if (peer == bob) await bobGroups.ingestGroupCallFrame(owner, json);
@@ -1432,6 +1434,7 @@ void main() {
       expect(ownerCalls.current?.participants, contains(bob.hex));
       expect(bobMedia.invalidated, isEmpty);
       expect(recoveryTargets, [bob]);
+      expect(pendingVideo.single(), isTrue);
 
       await bobCalls.setMicEnabled(false);
       await pumpEventQueue();
@@ -1448,11 +1451,27 @@ void main() {
       expect(ownerCalls.current?.participants, contains(bob.hex));
       expect(bobMedia.invalidated, [owner]);
       expect(recoveryTargets, [bob, bob]);
+      expect(pendingVideo.first(), isFalse, reason: 'older repair expired');
+      expect(pendingVideo.last(), isTrue);
+      now = now.add(const Duration(seconds: 1));
+      media.videoRx[bob.hex] = now;
+      expect(pendingVideo.last(), isFalse, reason: 'picture already recovered');
 
       now = now.add(kGroupCallMediaRepairMinInterval);
       media.videoRx[bob.hex] = now;
       await tick();
       expect(repairs(), 2, reason: 'fresh video ends the retry');
+      now = now.add(kGroupCallVideoStall);
+      media.audioRx[bob.hex] = now;
+      await tick();
+      expect(repairs(), 3, reason: 'a later video gap gets a new request');
+      expect(pendingVideo.last(), isTrue);
+      await bobCalls.setCameraEnabled(false);
+      await pumpEventQueue();
+      expect(pendingVideo.last(), isFalse, reason: 'remote camera stopped');
+      await bobCalls.setCameraEnabled(true);
+      await pumpEventQueue();
+      expect(pendingVideo.last(), isFalse, reason: 'new camera interval');
     },
   );
 
@@ -1466,6 +1485,8 @@ void main() {
         await bobStorage.open(password: 'pw', createIfMissing: true);
         var now = DateTime.now();
         final repairTargets = <NodeId>[];
+        final listenerTargets = <NodeId>[];
+        final pendingAudio = <bool Function()>[];
         late GroupService ownerGroups;
         late GroupService bobGroups;
         ownerGroups = GroupService(
@@ -1475,8 +1496,13 @@ void main() {
             LoopbackMailboxCrypto(senderForOpen: owner),
           ),
           sendGroupCallFrame: (peer, signal, json, {canPublish}) async {
+            if (signal.type == GroupCallSignalType.repairAudio) {
+              listenerTargets.add(peer);
+              expect(signal.media, isNull);
+            }
             if (signal.type == GroupCallSignalType.join) {
               repairTargets.add(peer);
+              pendingAudio.add(canPublish!);
             }
             if (peer == bob) await bobGroups.ingestGroupCallFrame(owner, json);
           },
@@ -1525,9 +1551,10 @@ void main() {
           now: () => now,
           heartbeatInterval: const Duration(milliseconds: 10),
         )..start();
+        final bobMedia = _Media();
         final bobCalls = GroupCallService(
           bobGroups,
-          media: _Media(),
+          media: bobMedia,
           now: () => now,
         )..start();
         addTearDown(ownerCalls.dispose);
@@ -1564,10 +1591,15 @@ void main() {
         expect(ownerCalls.current?.participants, contains(bob.hex));
         expect(repairTargets, supported ? [bob] : isEmpty);
         final initialRepairs = repairs();
+        if (supported) expect(pendingAudio.single(), isTrue);
         now = now.add(const Duration(seconds: 1));
         await tick();
         expect(repairs(), initialRepairs, reason: 'repair JOIN has a cooldown');
         media.audioRx[bob.hex] = now;
+        if (supported) {
+          expect(pendingAudio.single(), isFalse,
+              reason: 'a delayed JOIN must not reset a recovered channel');
+        }
         now = now.add(const Duration(seconds: 5));
         await tick();
         expect(repairs(), initialRepairs);
@@ -1592,6 +1624,32 @@ void main() {
         now = now.add(const Duration(seconds: 11));
         await tick();
         expect(repairs(), initialRepairs + (supported ? 1 : 0));
+        if (supported) {
+          expect(pendingAudio.last(), isTrue);
+          await bobCalls.setMicEnabled(false);
+          await pumpEventQueue();
+          expect(pendingAudio.last(), isFalse, reason: 'remote muted');
+          await bobCalls.setMicEnabled(true);
+          await pumpEventQueue();
+          expect(pendingAudio.last(), isFalse, reason: 'new audio interval');
+          now = now.add(kGroupCallMediaRepairMinInterval);
+          await tick();
+          expect(repairs(), initialRepairs + 2);
+          expect(pendingAudio.last(), isTrue);
+          await ownerCalls.setMicEnabled(false);
+          expect(pendingAudio.last(), isFalse, reason: 'stale local JOIN media');
+          await ownerCalls.setMicEnabled(true);
+          expect(pendingAudio.last(), isFalse, reason: 'cancelled on all paths');
+          await ownerCalls.setMicEnabled(false);
+          await ownerCalls.setCameraEnabled(false);
+          await pumpEventQueue();
+          bobMedia.invalidated.clear();
+          now = now.add(kGroupCallMediaRepairMinInterval);
+          await tick();
+          expect(listenerTargets, [bob]);
+          expect(bobMedia.invalidated, [owner]);
+          expect(bobCalls.current?.participants[owner.hex]?.media.isEmpty, isTrue);
+        }
       },
     );
   }

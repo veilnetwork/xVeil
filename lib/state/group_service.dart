@@ -4511,6 +4511,7 @@ class GroupService implements ArchiveGroups {
       case GroupCallSignalType.leave:
       case GroupCallSignalType.end:
       case GroupCallSignalType.busy:
+      case GroupCallSignalType.repairAudio:
       case GroupCallSignalType.repairVideo:
       case GroupCallSignalType.freshnessCheck:
       case GroupCallSignalType.freshnessConfirmed:
@@ -4576,7 +4577,9 @@ class GroupService implements ArchiveGroups {
     }
     final lifetime = switch (signal.type) {
       GroupCallSignalType.announce || GroupCallSignalType.join => 45000,
-      GroupCallSignalType.heartbeat || GroupCallSignalType.repairVideo => 10000,
+      GroupCallSignalType.heartbeat ||
+      GroupCallSignalType.repairAudio ||
+      GroupCallSignalType.repairVideo => 10000,
       _ => 120000,
     };
     _publishedGroupCallSignals[signal.nonce] = (
@@ -4805,7 +4808,7 @@ class GroupService implements ArchiveGroups {
     final sender = sendGroupCallFrame;
     bool publishing() => !_disposed && canPublish?.call() != false;
     if (sender == null || !publishing()) return Future.value(null);
-    final repair = type == GroupCallSignalType.repairVideo;
+    final repair = type.isMediaRepair;
     final freshnessControl = type.isFreshnessControl;
     if ((repair || freshnessControl) && target == null) {
       return Future.value(null);

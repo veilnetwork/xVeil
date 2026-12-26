@@ -1073,6 +1073,45 @@ Future<void> exerciseMeshParticipant({
   await packets('partial', 100);
   allowed = true;
   await packets('restored', 108);
+  if (Platform.environment['XV_ROOM_IDLE'] == '1') {
+    expect(video, isTrue);
+    final original = Map.of(engine.peers);
+    await calls.setMicEnabled(false);
+    await calls.setCameraEnabled(false);
+    bool muted() => peers.every(
+      (peer) => calls.current?.participants[peer.hex]?.media.isEmpty == true,
+    );
+    await waitFor('muted roster', () async => muted());
+    await barrier('all-muted');
+    // Let in-flight packets drain before checking for sustained silence.
+    await Future<void>.delayed(const Duration(seconds: 1));
+    final counts = original.map((peer, channel) => MapEntry(peer, channel.rxPackets));
+    final idle = Stopwatch()..start();
+    do {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(calls.current?.callId, roomId);
+      expect(calls.current?.status, GroupCallStatus.active);
+      expect(calls.current?.micOn, isFalse);
+      expect(calls.current?.cameraOn, isFalse);
+      expect(muted(), isTrue);
+      for (final peer in peers) {
+        expect(engine.peers[peer], same(original[peer]));
+        expect(engine.peers[peer]?.rxPackets, counts[peer]);
+      }
+    } while (idle.elapsed < kGroupCallLivenessTimeout + const Duration(seconds: 2));
+    await barrier('idle-checked');
+    await calls.setMicEnabled(true);
+    await calls.setCameraEnabled(true);
+    await waitFor('resumed roster', () async => peers.every((peer) {
+      final media = calls.current?.participants[peer.hex]?.media;
+      return media?.audio == true && media?.video == true;
+    }));
+    await barrier('unmuted');
+    unaffected.addAll(original);
+    // packets checks every saved channel before releasing the departure barrier.
+    await packets('resumed', 116);
+    stdout.writeln('Triangle $index resumed on original channels after silence');
+  }
   if (setThirdPathOffline != null) {
     // A and B keep sending while C loses its only neighbour. C's channels
     // may be repaired, but neither end of A–B should have to reopen.

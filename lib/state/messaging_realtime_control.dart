@@ -918,7 +918,7 @@ class _MessagingRealtimeControl {
     // The signed group event and durable id still deduplicate accepted copies.
     if ((signal.type == GroupCallSignalType.announce && signal.liveRefresh) ||
         signal.type == GroupCallSignalType.heartbeat ||
-        signal.type == GroupCallSignalType.repairVideo ||
+        signal.type.isMediaRepair ||
         signal.type.isFreshnessControl) {
       await _sendCallLive(
         peer,
