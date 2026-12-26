@@ -517,6 +517,39 @@ and the remaining pair continued after one participant left. Nine
 `LIMIT tx_queue` warnings remain. They do not identify the dropped
 traffic as video. This run used synthetic sources.
 
+Append `--room-chat` for concurrent group delivery. All three profiles
+start a post at ticks 25 and 125 of the initial five-second media schedule.
+The sender does not wait for storage or delivery on the audio timer.
+Before the phone leaves, each participant must see exactly six messages
+with the expected authors and bodies and no pending group entries or
+fragments for that group. The stand checks the history and queues again
+after exit. The control channel carries the mode and completion markers.
+It never copies posts or receipts between devices. While delivery is
+pending the profiles continue sending audio and video on the original
+channels at a nominal 50 and 25 packets/s. Each sender reports its final
+tick count. Receivers verify every sequence number and size, including
+the extra interval. The synthetic video watchdog gets a frame signal only
+after receipt of a video RTP marker. This does not test a decoder.
+
+On 2026-12-26 the BV6600Pro, Mac and Windows 11 ran `--room-chat`
+with Veil 0.12.14 over the shared isolated neighbour. All six posts
+and all 13,788 audio and 6,896 video packets arrived exactly once.
+The two desktop logs contained 12 `LIMIT tx_queue` warnings. The
+longest logged IPC send took 25.50 s. An earlier trial that stopped
+RTP after five seconds delivered its 2,250 packets but failed the
+history and queue deadline on Mac and replaced a channel on Windows.
+The continuous trial checks active media only. It does not resolve
+the delay or establish reliable delivery during prolonged silence.
+
+With unpublished Veil 3ac07cf7 on all three devices, all six posts,
+11,380 audio packets and 5,692 video packets arrived exactly once.
+The two desktop logs showed no `LIMIT tx_queue` warnings. The longest
+logged IPC send took 18.119 s. Direct admission timed out 20 times with
+a 250 ms budget and five times with a two-second budget. These count
+attempts, not missing messages. Packet totals differ because the burst
+continues until all three histories and queues pass. These individual
+trials do not establish a latency improvement.
+
 For a third physical machine add `--room-peer /absolute/path/to/launcher`.
 The Mac remains the caller and runs ADB. The executable receives the
 temporary Android package, the pinned loopback neighbour (host, port and
@@ -2772,6 +2805,38 @@ Flutter на одном Mac. У каждого профиля свой встр�
 После выхода участника оставшиеся двое сохранили звонок. В журнале
 девять предупреждений `LIMIT tx_queue`. По ним нельзя установить тип
 потерянных кадров. Источники звука и видео синтетические.
+
+Параметр `--room-chat` добавляет обмен сообщениями в группе. Все три
+профиля начинают отправку на тактах 25 и 125 пятисекундного потока медиа.
+Таймер аудио не ждёт записи на диск или доставки. До выхода телефона
+каждый участник должен получить ровно шесть сообщений с ожидаемыми
+авторами и текстами. В очереди этой группы не должно остаться записей
+или фрагментов. После выхода проверка истории и очередей повторяется.
+Канал управления передаёт режим, отметки выполнения и итоговое число
+тактов. Сообщения и квитанции идут через приложение. Пока доставка не
+завершена, участники продолжают слать по исходным каналам около 50
+аудио- и 25 видеопакетов в секунду. Получатели проверяют номера и размеры
+всех пакетов, включая дополнительный интервал. Стенд сообщает о новом
+кадре только при получении видеопакета RTP. Декодер здесь не проверяется.
+
+26.12.2026 в режиме `--room-chat` на BV6600Pro, Mac и Windows 11 с
+Veil 0.12.14 и общим изолированным соседом без повторов дошли все шесть
+сообщений, 13 788 аудио- и 6 896 видеопакетов. В журналах двух компьютеров
+было 12 предупреждений `LIMIT tx_queue`. Самая долгая зарегистрированная
+отправка IPC заняла 25,50 с. В раннем прогоне с остановкой RTP через пять
+секунд дошли все 2 250 пакетов, но на Mac истёк срок проверки истории
+и очереди, а на Windows заменился канал. Прогон с непрерывной передачей
+не устраняет задержку и не проверяет доставку при длительной тишине.
+
+На неопубликованной версии Veil 3ac07cf7 на всех трёх устройствах
+дошли без повторов шесть сообщений, 11 380 аудио- и 5 692 видеопакета.
+В журналах двух компьютеров не было предупреждений `LIMIT tx_queue`.
+Самая долгая зарегистрированная отправка IPC заняла 18,119 с.
+При прямой отправке срок ожидания допуска истёк 20 раз с лимитом 250 мс
+и пять раз с лимитом две секунды. Это число попыток. Количество пакетов
+в прогонах различается, поскольку передача продолжается до проверки
+истории и очередей на всех трёх устройствах. По одной серии на версию
+нельзя установить, насколько изменилась задержка.
 
 Для третьего физического устройства добавьте `--room-peer /путь/к/скрипту`.
 Mac остаётся инициатором и работает с ADB. Скрипт получает имя временного

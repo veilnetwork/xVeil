@@ -95,6 +95,9 @@ void main() {
             await second.readAsString(),
           ]);
           if (stage == 'received' || stage == 'sent') stdout.writeln(message);
+          if (stage == 'verified' && value.isNotEmpty) {
+            stdout.writeln('In-call RTP: $message');
+          }
           final data = base64Encode(utf8.encode(message));
           await shell(
             'echo $data | base64 -d | run-as $package tee files/tmp >/dev/null && run-as $package mv files/tmp files/room-$stage',
@@ -121,7 +124,11 @@ void main() {
           (await shell('ps -A -o PID')).split(RegExp(r'\s+')),
           isNot(contains('$worker')),
         );
-        stdout.writeln('Verified 375 packets on each of six direct paths');
+        stdout.writeln(
+          env['XV_ROOM_CHAT'] == 'true'
+              ? 'Verified six posts and all RTP on six direct paths'
+              : 'Verified 375 packets on each of six direct paths',
+        );
       }
     },
     skip: dir == null,

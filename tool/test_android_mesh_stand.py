@@ -1,6 +1,7 @@
 """Route checks for the optional Android Wi-Fi stand, without a phone or Docker."""
 
 import contextlib
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -120,6 +121,15 @@ class CellularStandTest(unittest.TestCase):
 
 
 class WifiStandTest(unittest.TestCase):
+    def test_room_chat_cannot_silently_run_a_different_scenario(self):
+        with (patch.dict(stand.os.environ),
+              patch.object(stand, "output", side_effect=["device", stand.ABI]),
+              patch.object(sys, "argv", ["stand", "--room-chat", "--attachment"]),
+              contextlib.redirect_stderr(io.StringIO()) as errors,
+              self.assertRaises(SystemExit)):
+            stand.main()
+        self.assertIn("--room-chat requires --room", errors.getvalue())
+
     def test_attachment_build_rejects_wrong_checkout_and_target(self):
         # The host TMPDIR may be under DISK, which this test must exclude.
         with tempfile.TemporaryDirectory(dir="/private/tmp" if sys.platform == "darwin" else None) as work, patch.object(

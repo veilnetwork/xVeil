@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 
@@ -143,7 +144,46 @@ Future<void> phoneRoom({
       }
     }
 
-    await sync('active', '');
+    // The caller negotiates the test mode over the existing barrier.
+    // Only the real group transport can carry the posts or their receipts.
+    final requestChat =
+        index == 1 && Platform.environment['XV_ROOM_CHAT'] == 'true';
+    final active = await sync('active', requestChat ? 'chat' : '');
+    final chat = active[1] == 'chat';
+    if (index == 1 && chat != requestChat) {
+      throw StateError('room chat mode mismatch');
+    }
+    final posts = <Future<bool>>[];
+    if (chat) {
+      for (final m in links.values) {
+        // The probe checks the RTP marker and stream ID in native code.
+        // Supply a synthetic video tick only on receipt of a video packet.
+        m.onPacket = (value) {
+          if (value >> 28 >= 4) m.freshVideo = true;
+        };
+      }
+    }
+    String body(int author, int tick) => 'In call $author at $tick';
+    const postTicks = [25, 125];
+    Future<bool> delivered() async {
+      final rows = await group.messagesOf(gid);
+      if (rows.length != ids.length * postTicks.length) return false;
+      for (var author = 0; author < ids.length; author++) {
+        for (final tick in postTicks) {
+          if (!rows.any(
+            (m) => m.author == ids[author] && m.body == body(author, tick),
+          )) {
+            return false;
+          }
+        }
+      }
+      return !(await store.pendingOutboxFrames()).any(
+        (frame) =>
+            frame.frameId.startsWith('grp:${gid.hex}:') ||
+            frame.frameId.startsWith('grpc:grp:${gid.hex}:'),
+      );
+    }
+
     // Fixed payloads keep all senders at the same rate. The optional
     // stress run reproduces the original increasing packet sizes.
     final stress =
@@ -165,19 +205,71 @@ Future<void> phoneRoom({
         stress ? 814 + sender * (ticks ~/ 2) + i ~/ 2 : videoBytes;
     int packet(int stream, int seq, int size) =>
         (stream << 28) | (seq << 12) | size;
-    final clock = Stopwatch()..start();
-    await paceMeshMedia(clock, ticks ~/ 50, (i) {
+    void sendTick(int i) {
       check();
+      if (chat && postTicks.contains(i)) {
+        // Never block the audio clock on storage or a network ACK.
+        posts.add(
+          group
+              .postMessage(gid, body(index, i))
+              .catchError((Object _) => false),
+        );
+      }
       for (final m in links.values) {
-        m.sendRoomPacket(index + 1, i + 1, audio(index, i));
+        m.sendRoomPacket(index + 1, i + 1, audio(index, i % ticks));
         if (i.isEven) {
-          m.sendRoomPacket(index + 4, i ~/ 2 + 1, video(index, i));
+          m.sendRoomPacket(index + 4, i ~/ 2 + 1, video(index, i % ticks));
         }
       }
-    });
-    await sync('sent', stress ? 'stress' : '$videoBytes');
+    }
+
+    final clock = Stopwatch()..start();
+    await paceMeshMedia(clock, ticks ~/ 50, sendTick);
+    var sentTicks = ticks;
+    final counts = List.filled(ids.length, ticks);
+    if (chat) {
+      // Continue pacing until every participant has all posts and receipts.
+      // Otherwise ten seconds of artificial silence triggers channel repair.
+      Object? failure;
+      final pump = Timer.periodic(const Duration(milliseconds: 20), (timer) {
+        try {
+          sendTick(sentTicks++);
+        } catch (error) {
+          failure = error;
+          timer.cancel();
+        }
+      });
+      try {
+        if (posts.length != postTicks.length ||
+            !(await Future.wait(posts)).every((ok) => ok)) {
+          throw StateError('in-call group post failed');
+        }
+        await roomWait('six in-call posts and receipts', () async {
+          if (failure != null) throw failure!;
+          return delivered();
+        });
+        final confirmations = await sync('sent', 'six');
+        if (failure != null) throw failure!;
+        if (confirmations.any((v) => v != 'six')) {
+          throw StateError('missing in-call history verification');
+        }
+      } finally {
+        pump.cancel();
+      }
+      final totals = await sync('received', '$sentTicks');
+      for (var i = 0; i < ids.length; i++) {
+        final n = int.parse(totals[i]);
+        if (n < ticks || n > 65535) throw StateError('invalid tick count');
+        counts[i] = n;
+      }
+    } else {
+      await sync('sent', stress ? 'stress' : '$videoBytes');
+    }
     final drain = Stopwatch()..start();
-    while (links.values.any((m) => m.received.length < 375) &&
+    while (links.entries.any((e) {
+          final n = counts[ids.indexOf(e.key)];
+          return e.value.received.length < n + (n + 1) ~/ 2;
+        }) &&
         drain.elapsed < const Duration(seconds: 5)) {
       check();
       await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -187,10 +279,10 @@ Future<void> phoneRoom({
     for (final entry in links.entries) {
       final sender = ids.indexOf(entry.key);
       final expected = {
-        for (var i = 0; i < ticks; i++)
-          packet(sender + 1, i + 1, audio(sender, i)),
-        for (var i = 0; i < ticks; i += 2)
-          packet(sender + 4, i ~/ 2 + 1, video(sender, i)),
+        for (var i = 0; i < counts[sender]; i++)
+          packet(sender + 1, i + 1, audio(sender, i % ticks)),
+        for (var i = 0; i < counts[sender]; i += 2)
+          packet(sender + 4, i ~/ 2 + 1, video(sender, i % ticks)),
       };
       final packets = entry.value.received;
       final missing = expected.difference(packets.toSet());
@@ -203,11 +295,11 @@ Future<void> phoneRoom({
         complete = false;
       }
     }
-    await sync('received', reports.join(' '));
-    if (!complete) throw StateError('RTP: ${reports.join(" ")}');
     check();
     if (!await direct()) throw StateError('lost direct route');
-    await sync('verified', '');
+    await sync(chat ? 'verified' : 'received', reports.join(' '));
+    if (!complete) throw StateError('RTP: ${reports.join(" ")}');
+    if (!chat) await sync('verified', '');
     if (index == 0) {
       await calls.leave();
     } else {
@@ -226,6 +318,11 @@ Future<void> phoneRoom({
       await calls.leave();
     }
     await sync('finished', '');
+    if (chat && !await delivered()) {
+      throw StateError(
+        'group history or pending deliveries changed after leave',
+      );
+    }
   } finally {
     await calls.dispose();
     engine.releaseCallbacks();
