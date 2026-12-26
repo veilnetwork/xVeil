@@ -1280,6 +1280,30 @@ durable row pending. With a sibling route or no endpoint resolver both
 paths still start immediately. Run both test files to cover receipt races
 and the fallback timer.
 
+The first group mic, camera or screen update has one exception. On a
+non-anonymous bidirectional realtime transport with no sibling selected,
+even without a resolver, the first realtime copy can request only a fast
+receipt (`ra`, up to 4,096 encoded bytes). Older receivers ignore the hint.
+The sender waits up to 200 ms for the authenticated receipt. The ordinary
+copy, persisted row and every retry omit the hint. Losing the receipt
+therefore restores ordinary delivery and the first retry at 250 ms still
+requests both receipts. Run `TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_ack_test.dart --plain-name track` for both loss directions.
+
+On Veil 0.12.14, one `--room-repair` trial per configuration on one Mac
+with `XV_YGG_QUEUE_DIAGNOSTICS=1 XVEIL_LOG_STDOUT=1` gave these totals
+across three profiles. Columns show AppSendSealed attempts and the lower
+bound on queue drops for all traffic. Every trial restored synthetic audio.
+The runs differ in duration and cannot establish a change in loss rate.
+
+| Initial track receipt policy | System attempts | System drop floor | Embedded attempts | Embedded drop floor |
+| --- | ---: | ---: | ---: | ---: |
+| Both receipts | 106 | 48 | 115 | 48 |
+| Fast receipt, 120 ms | 92 | 32 | 106 | 48 |
+| Fast receipt, 200 ms | 81 | 20 | 104 | 32 |
+
+The separate system WebRTC outage and backlog run passed with a drop
+floor of 14. This remains an open transport issue.
+
 The same 120 ms window applies to the first direct contact answer,
 transport update or media renegotiation when endpoint routing selects
 the identity itself. Forwarded signals, initial offers, endings and
@@ -3671,6 +3695,31 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 запись в очереди. Если выбрано другое устройство или механизм выбора
 не подключён, оба пути начинают отправку сразу. Проверка таймера и
 подтверждения во время отправки охватывает два файла.
+
+Исключение касается первой отправки каждого изменения микрофона, камеры
+или экрана группы. На неанонимном двустороннем транспорте реального времени,
+если не выбрано другое устройство, даже без функции выбора маршрута первая
+быстрая копия может запросить только быструю квитанцию (поле `ra`, до
+4 096 байт после кодирования). Старые версии игнорируют поле. Отправитель
+ждёт проверенную квитанцию до 200 мс. В обычной копии, сохранённой записи
+и повторах поля нет. При потере квитанции уходит обычная копия, а первый
+повтор через 250 мс снова запрашивает обе квитанции. Проверка потери сигнала
+и потери ответа — `TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_ack_test.dart --plain-name track`.
+
+На Veil 0.12.14 для каждого варианта выполнен один прогон `--room-repair`
+на трёх профилях одного Mac с `XV_YGG_QUEUE_DIAGNOSTICS=1 XVEIL_LOG_STDOUT=1`.
+В таблице приведены суммы попыток AppSendSealed и нижние границы сбросов
+очередей по всему трафику. Тестовый звук восстановился во всех прогонах.
+Длительность различалась, судить об изменении доли потерь нельзя.
+
+| Квитанции первой отправки | Системный, попытки | Минимум сбросов | Встроенный, попытки | Минимум сбросов |
+| --- | ---: | ---: | ---: | ---: |
+| Обе | 106 | 48 | 115 | 48 |
+| Быстрая, 120 мс | 92 | 32 | 106 | 48 |
+| Быстрая, 200 мс | 81 | 20 | 104 | 32 |
+
+Отдельный прогон WebRTC с обрывом связи и очередью сообщений на системном
+Yggdrasil прошёл с нижней границей 14 сбросов. Перегрузка транспорта остаётся.
 
 Первые отправки ответа на прямой звонок, обновления транспорта и смены
 медиа используют те же 120 мс, если маршрут ведёт на сам контакт.

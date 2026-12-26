@@ -482,6 +482,16 @@ class _MessagingRealtimeControl {
       // Only a verified room event or its accepted duplicate may trigger
       // this receipt. Keep the ordinary fallback for older clients.
       unawaited(sendCallReceipt(message, id, group: true));
+      // A cooperating sender keeps an unmarked copy in its outbox.
+      // A lost ACK triggers ordinary delivery and unmarked retries.
+      if (envelope.realtimeRoomAckOnly &&
+          _racesCallPaths &&
+          message.replyId == 0 &&
+          (message.srcDevice == null || message.srcDevice == message.src) &&
+          message.payload.length <= _roomReceiptLimit) {
+        outbox.remember(message.src.hex, id);
+        return;
+      }
       // Receipt delivery can wait for a route. Leave the live lane free to
       // dispatch the next freshness check even if that send stalls.
       unawaited(
@@ -1000,17 +1010,26 @@ class _MessagingRealtimeControl {
               signal.type == GroupCallSignalType.join)) {
         unawaited(_lookupCallEndpoints(peer, current, group: true));
       }
+      var firstTrackUpdate =
+          signal.type == GroupCallSignalType.renegotiate &&
+          _racesCallPaths &&
+          _owner._transport is RealtimeInboundTransport;
       await outbox.send(
         peer,
         frameId,
         envelope,
-        liveSender: (wire) => _sendCallLive(
-          peer,
-          wire,
-          contactIdentity: true,
-          callFrameId: frameId,
-          admitTransport: current,
-        ),
+        liveSender: (wire) {
+          final first = firstTrackUpdate;
+          firstTrackUpdate = false;
+          return _sendCallLive(
+            peer,
+            wire,
+            contactIdentity: true,
+            callFrameId: frameId,
+            firstTrackUpdate: first ? envelope : null,
+            admitTransport: current,
+          );
+        },
         awaitLive: false,
         waitForFastRetry: !_racesCallPaths,
         canPublish: current,
@@ -1037,6 +1056,7 @@ class _MessagingRealtimeControl {
     Uint8List wire, {
     required bool contactIdentity,
     WireEnvelope? presence,
+    WireEnvelope? firstTrackUpdate,
     String? callFrameId,
     bool preferRealtime = false,
     bool Function()? admitTransport,
@@ -1125,6 +1145,30 @@ class _MessagingRealtimeControl {
       return;
     }
 
+    // With endpoint routing enabled, a null mapping addresses the identity
+    // itself (including single-device peers). A sibling device cannot
+    // substitute for the identity, so keep both paths immediate there.
+    final routeFor = _owner.routeFor;
+    // The opt-in is ephemeral. In particular never write it to the durable
+    // row, or restore it when the sender cannot receive realtime receipts.
+    Uint8List? firstWire;
+    if (firstTrackUpdate != null &&
+        callFrameId != null &&
+        wire.length <= _roomReceiptLimit &&
+        (routeFor?.call(peer) ?? peer) == peer) {
+      final tagged = firstTrackUpdate
+          .withFrameId(callFrameId, realtimeRoomAckOnly: true)
+          .encode();
+      if (tagged.length <= _roomReceiptLimit) firstWire = tagged;
+    }
+    final waitForReceipt =
+        firstWire != null ||
+        callFrameId != null &&
+            (callFrameId.startsWith('gcall:') ||
+                (contactIdentity && preferRealtime)) &&
+            routeFor != null &&
+            (routeFor(peer) ?? peer) == peer;
+
     Completer<void>? realtimeRejected;
     Future<void> fallback() async {
       final key = _MessagingOutbox._key(peer.hex, callFrameId!);
@@ -1138,7 +1182,11 @@ class _MessagingRealtimeControl {
       try {
         final rejected = realtimeRejected = Completer<void>();
         await rejected.future.timeout(
-          const Duration(milliseconds: 120),
+          // Allow a second signaling turn for track updates while keeping
+          // the original fallback ahead of the first 250 ms redrive.
+          firstWire == null
+              ? const Duration(milliseconds: 120)
+              : const Duration(milliseconds: 200),
           onTimeout: () {},
         );
         if (!current()) {
@@ -1154,15 +1202,6 @@ class _MessagingRealtimeControl {
       }
     }
 
-    // With endpoint routing enabled, a null mapping addresses the identity
-    // itself (including single-device peers). A sibling device cannot
-    // substitute for the identity, so keep both paths immediate there.
-    final routeFor = _owner.routeFor;
-    final waitForReceipt = callFrameId != null &&
-        (callFrameId.startsWith('gcall:') ||
-            (contactIdentity && preferRealtime)) &&
-        routeFor != null &&
-        (routeFor(peer) ?? peer) == peer;
     final reliable = _attempt(
       _RealtimeControlKind.call,
       'call-sig',
@@ -1177,7 +1216,7 @@ class _MessagingRealtimeControl {
       _RealtimeControlKind.call,
       'call-sig',
       peer,
-      wire,
+      firstWire ?? wire,
       admitTransport: admitTransport,
       callFrameId: callFrameId,
     );

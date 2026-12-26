@@ -504,6 +504,7 @@ class WireEnvelope {
     this.forwardedFrom,
     this.frameId,
     this.roomReceipt,
+    this.realtimeRoomAckOnly = false,
     this.contactRequestId,
     this.customEmoji = const [],
   });
@@ -532,6 +533,10 @@ class WireEnvelope {
   /// Optional one-shot receipt request for realtime room presence only.
   /// Never persisted as a frame ID. Older peers ignore the extra JSON key.
   final String? roomReceipt;
+
+  /// Only the first realtime copy of a durable room update can ask for
+  /// a realtime-only ACK. The persisted frame and its retries omit this.
+  final bool realtimeRoomAckOnly;
 
   /// Shared by all sends of an outgoing contact request. An acceptance echoes
   /// this ID so a delayed reply cannot approve a replacement request.
@@ -757,18 +762,20 @@ class WireEnvelope {
 
   /// A copy carrying [fid] as its durable-outbox [frameId] (the id the receiver
   /// echoes in its ack). Used by the durable send pipeline.
-  WireEnvelope withFrameId(String fid) => WireEnvelope(
-    kind,
-    body,
-    id: id,
-    sentAtMs: sentAtMs,
-    seq: seq,
-    replyTo: replyTo,
-    forwardedFrom: forwardedFrom,
-    frameId: fid,
-    contactRequestId: contactRequestId,
-    customEmoji: customEmoji,
-  );
+  WireEnvelope withFrameId(String fid, {bool realtimeRoomAckOnly = false}) =>
+      WireEnvelope(
+        kind,
+        body,
+        id: id,
+        sentAtMs: sentAtMs,
+        seq: seq,
+        replyTo: replyTo,
+        forwardedFrom: forwardedFrom,
+        frameId: fid,
+        realtimeRoomAckOnly: realtimeRoomAckOnly,
+        contactRequestId: contactRequestId,
+        customEmoji: customEmoji,
+      );
 
   Uint8List encode() => Uint8List.fromList(
     utf8.encode(
@@ -781,6 +788,10 @@ class WireEnvelope {
         if (replyTo != null) 'r': replyTo,
         if (forwardedFrom != null) 'fw': forwardedFrom,
         if (frameId != null) 'fid': frameId,
+        if (kind == WireKind.groupCallSignal &&
+            frameId != null &&
+            realtimeRoomAckOnly)
+          'ra': true,
         if (kind == WireKind.groupCallSignal &&
             frameId == null &&
             roomReceipt != null)
@@ -828,6 +839,10 @@ class WireEnvelope {
                 ? decoded['fw'] as String
                 : null,
             frameId: decoded['fid'] is String ? decoded['fid'] as String : null,
+            realtimeRoomAckOnly:
+                WireKind.values[t] == WireKind.groupCallSignal &&
+                decoded['fid'] is String &&
+                decoded['ra'] == true,
             roomReceipt:
                 WireKind.values[t] == WireKind.groupCallSignal &&
                     decoded['fid'] == null
