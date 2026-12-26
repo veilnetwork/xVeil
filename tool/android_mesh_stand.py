@@ -24,7 +24,7 @@ import zipfile
 
 from android_chat_stand import install_qa
 from yggdrasil_ng_stand import router, receive
-from yggdrasil_stand import QueueDiagnostics
+from yggdrasil_stand import QueueDiagnostics, codec_probe
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -139,7 +139,7 @@ def verify_android_veil(bundle, expected):
         raise RuntimeError("Android Veil differs from the expected SHA256")
 
 
-def build(work, package, neighbour, host, wifi_target, *, discover=False, physical=False, room=False, stress=False, probe=None):
+def build(work, package, neighbour, host, wifi_target, *, discover=False, physical=False, room=False, stress=False, probe=None, codecs=None):
     app = work / "app"
     run("flutter", "create", "--no-pub", "--platforms", "android",
         "--project-name", "meshprobe", "--org", "network.veil.qa", app)
@@ -165,15 +165,22 @@ dependencies:
     inputs = messenger_inputs(app, fixtures, probe) if host is None else []
     module = app / "android/app"
     if room:
-        source = ROOT / "test/native/phone_room_probe.c"
-        options = ["-Wall", "-Wextra", "-Werror", str(source), "-o"]
-        host_probe = work / "room.dylib"
-        run("clang", "-dynamiclib", *options, host_probe)
-        os.environ["XV_ROOM_RTP"] = str(host_probe)
         ndk = Path(os.environ["ANDROID_NDK_HOME"]) / "toolchains/llvm/prebuilt/darwin-x86_64/bin"
         probe = module / "src/main/jniLibs" / ABI / "libroom_probe.so"
         probe.parent.mkdir(parents=True, exist_ok=True)
-        run(ndk / "aarch64-linux-android24-clang", "-fPIC", "-shared", *options, probe)
+        options = ["-Wall", "-Wextra", "-Werror"]
+        if codecs:
+            codec_probe(["--codecs"], work)
+            options.extend([ROOT / "test/native/yggdrasil_codec_probe.c",
+                            "-I", codecs / "include", "-I", codecs / "include/opus",
+                            codecs / "lib/libopus.a", codecs / "lib/libvpx.a", "-lm",
+                            "-Wl,--no-undefined", "-Wl,--exclude-libs,ALL"])
+        else:
+            options.append(ROOT / "test/native/phone_room_probe.c")
+            host_probe = work / "room.dylib"
+            run("clang", "-dynamiclib", *options, "-o", host_probe)
+            os.environ["XV_ROOM_RTP"] = str(host_probe)
+        run(ndk / "aarch64-linux-android24-clang", "-fPIC", "-shared", *options, "-o", probe)
         inputs.append(probe)
     src = module / "src/main/kotlin/network/veil"
     shutil.copy(fixtures / "MainActivity.kt", src / "qa/meshprobe")
@@ -217,6 +224,7 @@ dependencies {
         f"--dart-define=PROBE_WIFI={wifi_target}",
         f"--dart-define=PROBE_PHYSICAL={str(physical).lower()}",
         f"--dart-define=PROBE_ROOM={str(room).lower()}",
+        f"--dart-define=PROBE_ROOM_CODECS={str(bool(codecs)).lower()}",
         f"--dart-define=PROBE_STRESS={str(stress).lower()}",
         f"--dart-define=PROBE_DISCOVERY={str(discover).lower()}", cwd=app)
     apk = app / "build/app/outputs/flutter-apk/app-debug.apk"
@@ -277,6 +285,29 @@ def room_stats(lines, index=None):
         result["complete"] = markers == [f"begin {index}", f"end {index}"]
     return dict(result, drops_at_least=queue.summary()["drops_at_least"],
                 invalid_limits=queue.invalid)
+
+
+def check_room_codecs(work):
+    # Check the agreed mode as well as the decoded sequence checks in Dart.
+    # An old receiver or a raw RTP run must not count as a codec run.
+    def barrier(stage):
+        return json.loads((work / f"{stage}-ready").read_text())
+
+    if barrier("active") != ["codecs", "codecs,chat", "codecs"]:
+        raise RuntimeError("Missing Opus/VP8 room negotiation")
+    ticks = [int(value) for value in barrier("received")]
+    reports = barrier("verified")
+    if len(ticks) != 3 or len(reports) != 3 or not all(250 <= n <= 65535 for n in ticks):
+        raise RuntimeError("Invalid codec room totals")
+    for receiver, report in enumerate(reports):
+        paths = [
+            f"Opus/VP8 {sender}->{receiver} received={n + (n + 1) // 2} missing=0 audio=0 video=0"
+            for sender, n in enumerate(ticks) if sender != receiver
+        ]
+        if report not in (" ".join(paths), " ".join(reversed(paths))):
+            raise RuntimeError(f"Incomplete Opus/VP8 decoding for role {receiver}")
+    print(f"Decoded six paths: Opus={2 * sum(ticks)} VP8={2 * sum((n + 1) // 2 for n in ticks)}",
+          flush=True)
 
 
 def check_room_queues(reports):
@@ -520,6 +551,8 @@ def main():
     scenario.add_argument("--live-call", action="store_true", help="Switch to Wi-Fi during the active video call")
     scenario.add_argument("--room", action="store_true", help="Three-way video over Wi-Fi with two Mac profiles")
     parser.add_argument("--room-chat", action="store_true", help="Post group messages during --room media")
+    parser.add_argument("--room-codecs", type=Path, metavar="ARM64_PREFIX",
+                        help="Encode and decode Opus/VP8 on Android and both desktop profiles")
     parser.add_argument("--room-stress", action="store_true", help="Use increasing RTP sizes with --room")
     parser.add_argument("--room-pressure", action="store_true",
                         help="Apply group video budgets and report pressure during --room-stress")
@@ -527,6 +560,15 @@ def main():
                         help="Require complete room logs and no observed TX rejection on any role")
     parser.add_argument("--room-peer", type=Path, help="Local launcher for a remote second desktop role")
     args = parser.parse_args()
+    os.environ.pop("XV_RTP_PROBE", None)
+    os.environ.pop("XV_ROOM_RTP", None)
+    if args.room_codecs:
+        if not args.room or not args.room_chat or args.room_stress:
+            parser.error("--room-codecs requires --room --room-chat without --room-stress")
+        args.room_codecs = args.room_codecs.resolve()
+        for lib in ("libopus.a", "libvpx.a"):
+            if not (args.room_codecs / "lib" / lib).is_file():
+                parser.error(f"Missing Android ARM64 archive {lib}")
     if args.room_peer:
         if not args.room or not args.room_peer.is_file() or not os.access(args.room_peer, os.X_OK):
             parser.error("--room-peer requires --room and an executable launcher")
@@ -566,13 +608,16 @@ def main():
             os.environ["XV_ROOM_CHAT"] = str(args.room_chat).lower()
             os.environ["XV_ROOM_STRESS"] = str(args.room_stress).lower()
             apk = build(work, package, f"{wifi.local}:{port}#{pin}", None, "",
-                        room=True, stress=args.room_stress, probe=args.veil_probe)
+                        room=True, stress=args.room_stress, probe=args.veil_probe,
+                        codecs=args.room_codecs)
             with phone(package, apk):
                 reports = {}
                 try:
                     room_profiles(work, package, binary, neighbour, args.room_peer, reports)
                 finally:
                     reports[0] = phone_stats(package)
+                if args.room_codecs:
+                    check_room_codecs(work)
                 if args.strict_queues:
                     check_room_queues(reports)
                 if not wifi.observed.is_set():

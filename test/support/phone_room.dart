@@ -16,6 +16,7 @@ import 'package:xveil/state/call_bitrate_adapter.dart';
 import 'package:xveil/state/group_call_source_priority.dart';
 import 'package:xveil/state/group_service.dart';
 
+import 'mesh_call_media.dart' show codecProbe;
 import 'mesh_room_engine.dart';
 
 Future<void> roomWait(
@@ -160,7 +161,15 @@ Future<void> phoneRoom({
         index == 1 && Platform.environment['XV_ROOM_CHAT'] == 'true';
     final requestPressure =
         index == 1 && Platform.environment['XV_ROOM_PRESSURE'] == 'true';
+    final codecs = codecProbe != null;
+    if (codecs) {
+      // Install before the barrier so a fast peer's first frame counts.
+      for (final m in links.values) {
+        m.track = (kind, seq) => m.received.add((kind << 28) | (seq << 12));
+      }
+    }
     final requested = [
+      if (codecs) 'codecs',
       if (requestChat) 'chat',
       if (requestPressure) 'pressure',
     ].join(',');
@@ -171,8 +180,11 @@ Future<void> phoneRoom({
     final modes = active[1].split(',');
     final chat = modes.contains('chat');
     final pressure = modes.contains('pressure');
+    if (modes.contains('codecs') != codecs || (codecs && (!chat || pressure))) {
+      throw StateError('incompatible room codec mode');
+    }
     final posts = <Future<bool>>[];
-    if (chat) {
+    if (chat && !codecs) {
       for (final m in links.values) {
         // The probe checks the RTP marker and stream ID in native code.
         // Supply a synthetic video tick only on receipt of a video packet.
@@ -248,7 +260,7 @@ Future<void> phoneRoom({
     }
 
     int packet(int stream, int seq, int size) =>
-        (stream << 28) | (seq << 12) | size;
+        (stream << 28) | (seq << 12) | (codecs ? 0 : size);
     void sendTick(int i) {
       check();
       if (pressure && i % 50 == 0) {
@@ -274,6 +286,11 @@ Future<void> phoneRoom({
         );
       }
       for (final m in links.values) {
+        if (codecs) {
+          m.sendEncoded(index, video: false);
+          if (i.isEven) m.sendEncoded(index, video: true);
+          continue;
+        }
         m.sendRoomPacket(index + 1, i + 1, audio(index, i % ticks));
         if (i.isEven) {
           m.sendRoomPacket(index + 4, i ~/ 2 + 1, video(index, i % ticks));
@@ -360,9 +377,14 @@ Future<void> phoneRoom({
           packet(sender + 4, i ~/ 2 + 1, video(sender, i % ticks)),
       };
       final packets = entry.value.received;
+      if (codecs &&
+          (entry.value.decoded.length != packets.length ||
+              entry.value.decoded.any((kind) => kind < 1 || kind > 6))) {
+        throw StateError('undecoded media on $sender->$index');
+      }
       final missing = expected.difference(packets.toSet());
       reports.add(
-        '$sender->$index received=${packets.length} missing=${missing.length} '
+        '${codecs ? "Opus/VP8 " : ""}$sender->$index received=${packets.length} missing=${missing.length} '
         'audio=${missing.where((p) => p >> 28 <= 3).length} '
         'video=${missing.where((p) => p >> 28 > 3).length}',
       );

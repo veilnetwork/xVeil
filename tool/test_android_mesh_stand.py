@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -193,8 +194,38 @@ class RoomQueueTest(unittest.TestCase):
 
 
 class WifiStandTest(unittest.TestCase):
+    def test_codec_room_requires_all_six_decoded_paths(self):
+        with tempfile.TemporaryDirectory() as work, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(work)
+            def write(stage, values):
+                (root / f"{stage}-ready").write_text(json.dumps(values))
+
+            modes = ["codecs", "codecs,chat", "codecs"]
+            write("active", modes)
+            write("received", ["250", "251", "252"])
+            reports = [
+                " ".join(f"Opus/VP8 {src}->{dst} received={count} missing=0 audio=0 video=0"
+                         for src, count in reversed(list(enumerate([375, 377, 378]))) if src != dst)
+                for dst in range(3)
+            ]
+            write("verified", reports)
+            stand.check_room_codecs(root)
+            write("active", ["", "chat", ""])
+            with self.assertRaises(RuntimeError):
+                stand.check_room_codecs(root)
+            write("active", modes)
+            for bad in (reports[:2], [reports[1], *reports[1:]],
+                        [reports[0].replace("missing=0", "missing=1"), *reports[1:]],
+                        [reports[0].replace("377", "376"), *reports[1:]]):
+                write("verified", bad)
+                with self.assertRaises(RuntimeError):
+                    stand.check_room_codecs(root)
+
     def test_room_options_require_their_workload(self):
         for args, message in (
+            (["--room-codecs", "."], "--room-codecs requires"),
+            (["--room", "--room-codecs", ".", "--room-chat", "--room-stress"], "--room-codecs requires"),
+            (["--room", "--room-codecs", ".", "--room-chat"], "Missing Android ARM64 archive"),
             (["--strict-queues", "--attachment"], "--strict-queues requires --room"),
             (["--room-chat", "--attachment"], "--room-chat requires --room"),
             (["--room", "--room-pressure"], "--room-pressure requires --room-stress"),

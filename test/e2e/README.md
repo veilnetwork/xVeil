@@ -502,6 +502,51 @@ receivers. The adapter limits the encoder to 96 kbit/s, which gives
 ranges per sender. The phone leaves first. This tests two physical
 devices, without camera, microphone, codecs or UI.
 
+To check encoded media during group messaging, install CMake and the Mac
+development libraries for Opus and libvpx accessible through pkg-config.
+Use a scratch directory outside the repository. The helper verifies both
+source archive hashes before building static Android libraries.
+
+```bash
+export TMPDIR=/private/tmp/
+codecs=$(mktemp -d "$TMPDIR/xv-codecs.XXXXXXXX")
+curl -fLsS https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz -o "$codecs/opus.tar.gz"
+curl -fLsS https://github.com/webmproject/libvpx/archive/refs/tags/v1.17.0.tar.gz -o "$codecs/libvpx.tar.gz"
+bash tool/android_room_codecs.sh "$codecs" arm64
+python3 -B tool/android_mesh_stand.py --room --room-chat --strict-queues \
+  --room-codecs "$codecs/arm64" --wifi MAC_LAN_IPV4
+```
+
+Each participant encodes its own tone and 64×48 luma pattern. The native
+callback decodes each decrypted frame before its buffer expires. Each link
+must match the sender by decoded content and receive every expected audio
+and video sequence exactly once. All three profiles must agree on codec
+mode. Raw stress packet sizes and `--room-pressure` are incompatible with
+this check. This exercises the encrypted media channels with independent
+Opus frames and VP8 keyframes. It does not exercise camera capture, microphone
+input, rendering or a continuous WebRTC encoder.
+
+On 2026-12-26 the BV6600Pro and two macOS profiles decoded 2,394 Opus
+and 1,198 VP8 frames across all six paths. Replacing the second desktop
+profile with Windows 11 gave 2,882 Opus and 1,442 VP8 frames. Both runs
+used local Veil 0.12.15 candidate `d95a37e5` and embedded Yggdrasil over
+Wi-Fi without Veil relays. All six posts arrived in each run, every
+expected frame decoded exactly once and all three queue logs passed
+`--strict-queues`. The longest logged IPC send in the Windows run was
+2.002 s. Different totals reflect how long it took the posts and receipts
+to arrive. The three-device run used the same Android Veil library hash
+as the raw pressure test below.
+
+A separate run on one Mac with three isolated system ygg0 interfaces used
+the same local Veil candidate and no Veil relay. Run
+`XV_YGG_QUEUE_DIAGNOSTICS=strict XVEIL_LOG_STDOUT=1 python3 -B tool/yggdrasil_stand.py --triangle-video --codecs --sustain --room-outage -r expanded`.
+Three 30 s windows delivered 13,500, 9,000 and 13,500 frames with zero
+duplicates or invalid frames as the A–B permission was withdrawn and
+restored. No TX rejections were logged. During the subsequent isolation of
+C, A and B continued decoding on their original channels. All three profiles
+decoded both peers again 2.070–2.079 s after isolation began. The outage
+itself is outside the 36,000-frame count.
+
 Veil 0.12.14 shares 8,192 bytes per 200 ms across secondary datagrams
 under pressure while primary traffic is active. The group controller
 keeps the video limit for two seconds from the pressure sample submitted
@@ -629,7 +674,11 @@ arguments to `XV_MESH_QA`, `XVEIL_YGG_UPLINK` (preserve the pin) and
 on stderr. Set the remote Flutter toolchain, writable temporary directory,
 `XV_MESH_WORKER`, `VEIL_FFI_DYLIB`, `XVEIL_HV_DYLIB` and `XV_ROOM_RTP` to
 the remote builds. The last library must export `room_receive` from
-`test/native/phone_room_probe.c`. The helper starts role 2 only. The test
+`test/native/phone_room_probe.c`. For `--room-codecs`, build the alternative
+DLL on the Mac with MinGW-w64 and `bash tool/android_room_codecs.sh "$codecs" win64`.
+Stage `win64/room-codecs.dll` on the selected test drive, clear `XV_ROOM_RTP`
+and point `XV_RTP_PROBE` at that DLL in the remote process.
+The helper starts role 2 only. The test
 still checks all six native paths and the remaining pair after Android leaves.
 
 On the Windows 11 stand verify free space on Y: or Z: first. Keep the
@@ -3454,6 +3503,52 @@ Flutter на одном Mac. У каждого профиля свой встр�
 телефон. Проверка охватывает два физических устройства без камер,
 микрофонов, кодеков и интерфейса.
 
+Для проверки кодирования во время переписки нужны CMake и библиотеки
+Opus и libvpx для Mac, доступные через pkg-config. Используйте временный
+каталог вне репозитория. Скрипт проверяет хеши обоих архивов перед
+сборкой статических библиотек для Android.
+
+```bash
+export TMPDIR=/private/tmp/
+codecs=$(mktemp -d "$TMPDIR/xv-codecs.XXXXXXXX")
+curl -fLsS https://ftp.osuosl.org/pub/xiph/releases/opus/opus-1.6.1.tar.gz -o "$codecs/opus.tar.gz"
+curl -fLsS https://github.com/webmproject/libvpx/archive/refs/tags/v1.17.0.tar.gz -o "$codecs/libvpx.tar.gz"
+bash tool/android_room_codecs.sh "$codecs" arm64
+python3 -B tool/android_mesh_stand.py --room --room-chat --strict-queues \
+  --room-codecs "$codecs/arm64" --wifi MAC_LAN_IPV4
+```
+
+Каждый участник кодирует свой тон и тестовое изображение 64×48. Получатель
+декодирует каждый расшифрованный кадр до освобождения буфера. Для каждого
+направления проверяются источник по содержимому кадра и однократное
+получение каждого номера аудио и видео. Все три профиля должны подтвердить
+режим кодеков. Он несовместим с `--room-stress` и `--room-pressure`.
+Через зашифрованные медиаканалы идут независимые кадры Opus и ключевые
+кадры VP8. Камера, микрофон, вывод на экран и непрерывное кодирование
+WebRTC в этой проверке не участвуют.
+
+26.12.2026 на BV6600Pro и двух профилях macOS по шести направлениям
+декодировано 2 394 кадра Opus и 1 198 кадров VP8. После замены второго
+профиля macOS на Windows 11 получены 2 882 кадра Opus и 1 442 кадра VP8.
+Оба прогона использовали локальный кандидат Veil 0.12.15 `d95a37e5` и
+встроенный Yggdrasil по Wi-Fi без реле Veil. В каждом прогоне доставлены
+все шесть сообщений, каждый ожидаемый кадр декодирован один раз, журналы
+трёх очередей прошли проверку `--strict-queues`. В прогоне с Windows
+максимальная зарегистрированная длительность отправки IPC составила
+2,002 с. Число кадров зависит от времени доставки записей и подтверждений.
+В прогоне с тремя устройствами хеш библиотеки Veil на Android совпал
+с хешем в описанной ниже проверке перегрузки без кодеков.
+
+Отдельный прогон на том же кандидате Veil прошёл без реле Veil на одном
+Mac с тремя изолированными системными интерфейсами ygg0. Команда запуска
+`XV_YGG_QUEUE_DIAGNOSTICS=strict XVEIL_LOG_STDOUT=1 python3 -B tool/yggdrasil_stand.py --triangle-video --codecs --sustain --room-outage -r expanded`.
+За три этапа по 30 с до отзыва разрешения между A и B, после отзыва и
+после его возврата доставлено 13 500, 9 000 и 13 500 кадров соответственно.
+Дублей, неверных кадров и зарегистрированных отказов TX нет. Затем при
+изоляции C участники A и B продолжали декодирование на прежних каналах.
+Через 2,070–2,079 с с начала изоляции каждый снова декодировал обоих
+собеседников. В подсчёт 36 000 кадров период разрыва не входит.
+
 При перегрузке и активном основном потоке Veil 0.12.14 выделяет
 8 192 байта на 200 мс для всех вторичных датаграмм вместе. Контроллер
 группового звонка сохраняет ограничение видео две секунды от момента
@@ -3582,7 +3677,12 @@ Mac остаётся инициатором и работает с ADB. Скри
 диагностики используйте stderr. Укажите Flutter, временный каталог
 и пути к сборкам на этом компьютере в `XV_MESH_WORKER`, `VEIL_FFI_DYLIB`,
 `XVEIL_HV_DYLIB` и `XV_ROOM_RTP`. Последняя библиотека должна экспортировать
-`room_receive` из `test/native/phone_room_probe.c`. Удалённая машина
+`room_receive` из `test/native/phone_room_probe.c`. Для `--room-codecs`
+соберите DLL на Mac с MinGW-w64 командой
+`bash tool/android_room_codecs.sh "$codecs" win64`. Скопируйте
+`win64/room-codecs.dll` на выбранный тестовый диск, уберите переменную
+`XV_ROOM_RTP` и задайте путь к DLL в `XV_RTP_PROBE` удалённого процесса.
+Удалённая машина
 выполняет роль 2. Проверяются все шесть направлений и оставшаяся пара
 после выхода Android.
 

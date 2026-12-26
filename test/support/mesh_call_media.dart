@@ -16,7 +16,10 @@ typedef _Receive = Void Function(Pointer<Void>, Pointer<Uint8>, Size);
 
 final codecProbe = switch (Platform.environment['XV_RTP_PROBE']) {
   final String path => DynamicLibrary.open(path),
-  null => null,
+  null =>
+    const bool.fromEnvironment('PROBE_ROOM_CODECS')
+        ? DynamicLibrary.open('libroom_probe.so')
+        : null,
 };
 
 // Exercise the native encrypted channel without opening a camera or mic.
@@ -104,7 +107,8 @@ class MeshCallMedia extends CallMediaController {
       }
     });
     final roomProbe = Platform.environment['XV_ROOM_RTP'];
-    if (roomProbe != null || const bool.fromEnvironment('PROBE_ROOM')) {
+    if (roomProbe != null ||
+        (const bool.fromEnvironment('PROBE_ROOM') && codecProbe == null)) {
       final callback = DynamicLibrary.open(
         roomProbe ?? 'libroom_probe.so',
       ).lookup<NativeFunction<_Receive>>('room_receive');
