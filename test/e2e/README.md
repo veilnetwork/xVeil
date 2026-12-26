@@ -1107,11 +1107,35 @@ exchange, both profiles post to both conversations at each stage.
    the two initial channel posts. Expect 14 group and 16 channel rows
    per profile, with both outboxes empty.
 
+Append `--probe` to this handover command to use the isolated diagnostic
+build. This option is incompatible with `--bundle`. The two profiles report
+their single contact's route state, session age in seconds, session byte
+counters, TCP packets submitted and accepted, path depth, open loopback
+connections and cumulative bytes forwarded to the local service. Compare
+deltas after the neighbour returns and before both Veil admissions. A
+cached path alone does not establish that the contact is reachable.
+
+On macOS run
+`TMPDIR=/private/tmp/ flutter test --dart-define=XVEIL_YGG_UPLINK=stand test/p2p_endpoint_service_test.dart`
+to exercise the return notification with a local worker stub. With a
+mixed LAN and mesh offer, neither general P2P permission alone nor the
+messaging preference alone may trigger a join. With both, the service
+must retry only the provisioned outgoing mesh address without another
+address announcement. The daemon still owns the normal retry loop.
+
 On 2026-12-26 the partial failure took 2 s to deliver over Nostr and
 3 s to resume direct sessions after reopening the adapters. After the
 regular relay stopped, the neighbour links returned in 14 s. Direct
 admission needed another 30 s. The TCP fix for incomplete handshakes
 did not eliminate this delay. Offline history and queue checks passed.
+
+In the instrumented baseline both neighbours were back at 84 s. Neither
+worker submitted another TCP packet through 113 s. Admission completed
+at 115 s. After waking the existing outbound connector, two runs reached
+admission at 126 and 127 s, each about 2 s after neighbour recovery.
+The second run also checked the messaging preference. Both histories
+matched offline. These timings exclude the neighbour reconnect and do
+not cover restarting one worker while a path is still cached.
 
 During each complete outage verify that each profile sees all earlier
 posts and only its own new posts, with pending frames for both streams.
@@ -3683,11 +3707,36 @@ Yggdrasil и обрыв TCP реальные. Проверяются исход�
    ожидаются 14 записей группы и 16 записей канала, включая две
    начальные публикации. Обе очереди должны быть пусты.
 
+Для диагностики добавьте `--probe` к этой команде с `--handover`.
+Используется отдельная тестовая сборка, несовместимая с `--bundle`.
+Оба профиля выводят состояние и длину пути к единственному собеседнику,
+возраст сессии в секундах, счётчики байтов сессии, отправленных и принятых
+TCP-пакетов, открытых локальных соединений и байтов, переданных службе.
+Сравните изменения после возврата соседа до установления обеих сессий Veil.
+Сохранённый маршрут сам по себе не подтверждает доступность собеседника.
+
+На macOS выполните
+`TMPDIR=/private/tmp/ flutter test --dart-define=XVEIL_YGG_UPLINK=stand test/p2p_endpoint_service_test.dart`.
+Тестовая служба имитирует возврат связи. У собеседника есть адреса LAN
+и Yggdrasil. При запрете P2P или отсутствии согласия на прямую доставку
+сообщений клиент не должен запрашивать соединение. При обоих разрешениях
+он повторяет попытку только по ранее согласованному исходящему адресу
+Yggdrasil без повторной рассылки адресов. Обычные повторы выполняет Veil.
+
 26.12.2026 при частичном обрыве доставка через Nostr заняла 2 с.
 После открытия адаптеров прямые сессии вернулись за 3 с. После остановки
 штатного реле связь с соседом восстановилась за 14 с, а прямое соединение
 потребовало ещё 30 с. Исправление незавершённых TCP-соединений эту
 задержку не устранило. Проверка истории и очередей без сети прошла.
+
+При первом замере оба соседа вернулись на 84-й секунде. До 113-й секунды
+ни один узел не передал новых TCP-пакетов в сеть. Допуск состоялся на
+115-й секунде. После добавления повтора для исходящего соединения допуск
+прошёл на 126-й и 127-й секундах двух прогонов, каждый раз примерно через
+2 с после возврата обоих соседей. Во втором прогоне дополнительно проверялось
+согласие на прямую доставку сообщений. История без сети совпала в обоих
+случаях. Эти 2 с не включают подключение к соседу. Перезапуск одного узла
+при сохранённом маршруте проверяется отдельно.
 
 При каждом полном обрыве связи в профиле должны быть видны все прежние
 записи и только собственные новые публикации. Для группы и канала

@@ -104,6 +104,28 @@ final class EmbeddedYggdrasil {
   @visibleForTesting
   int get pid => _child.pid;
 
+  // The ordinary worker rejects this stand-only aggregate status query.
+  @visibleForTesting
+  Future<String> probeForTest() {
+    final result = _tail.then((_) async {
+      if (const bool.fromEnvironment('dart.vm.product') || !running) {
+        throw StateError('Probe unavailable');
+      }
+      _child.stdin.add(Uint8List(35)..[32] = 5);
+      await _child.stdin.flush();
+      final fields = await _reply('STATUS', 8);
+      if (!{'first', 'same', 'absent', 'changed'}.contains(fields[1])) {
+        throw StateError('Invalid path state');
+      }
+      final age = fields[2] == 'absent' ? null : double.parse(fields[2]);
+      final counts = fields.skip(3).map(int.parse).toList();
+      return 'path=${fields[1]} age=$age tx=${counts[0]} rx=${counts[1]} '
+          'submitted=${counts[2]} accepted=${counts[3]} depth=${counts[4]}';
+    });
+    _tail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
   static Future<String?> bundledWorker() async {
     if (!configured) return null;
     if (Platform.isMacOS) return workerInBundle(Platform.resolvedExecutable);
@@ -543,6 +565,15 @@ final class EmbeddedYggdrasil {
     }
   }
 
+  // Snapshot only signed, locally provisioned outgoing routes. Translation
+  // still rechecks the active device and adapter when the join is issued.
+  List<({NodeId device, NodeId owner, String target})> get outboundRoutes => [
+    for (final entry in _owners.entries)
+      if (_routes[entry.key] case final route?)
+        if (route.dialPort != null)
+          (device: route.device, owner: entry.value, target: entry.key),
+  ];
+
   /// The helper assigned this side to accept the authorized inbound session.
   bool listensFor(BootstrapInvite invite) {
     final route = _routes[invite.transport];
@@ -563,7 +594,9 @@ final class EmbeddedYggdrasil {
     if (!listener.canAdvertise ||
         port == null ||
         invite.nodeId != route?.device ||
-        !await _enabled()) {
+        !await _enabled() ||
+        !listener.canAdvertise ||
+        _routes[target] != route) {
       throw StateError('No approved mesh session');
     }
     return BootstrapInvite(

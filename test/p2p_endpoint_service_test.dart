@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
@@ -7,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/crypto/blake3.dart';
+import 'package:xveil/data/node/embedded_yggdrasil.dart';
+import 'package:xveil/data/transport/veil_transport.dart' show NetworkAttachment;
 import 'package:xveil/data/node/yggdrasil.dart';
 import 'package:xveil/data/node/yggdrasil_contacts.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
@@ -54,6 +57,8 @@ class _FakeMessaging implements MessagingService {
   void Function(NodeId device, String body)? onOwnDeviceEndpoints;
   @override
   Future<void> Function(NodeId device)? onOwnDeviceRevoked;
+  @override
+  Future<void> Function(NodeId peer)? onP2PPolicyChanged;
 
   @override
   Future<bool> sendP2PEndpoints(
@@ -105,6 +110,7 @@ class _Harness {
     this.allows = true,
     this.lanListen = true,
     this.ygg,
+    this.mesh,
     this.cache,
     List<String>? addresses,
     this.listenTransports,
@@ -129,6 +135,7 @@ class _Harness {
   bool messagingAllows = false;
   void Function()? duringBinding;
   final YggdrasilListener? ygg;
+  final EmbeddedYggdrasil? mesh;
   final YggdrasilContacts? cache;
   bool lanListen;
   List<String> addresses;
@@ -218,6 +225,7 @@ class _Harness {
         ? null
         : () async => transportIdentity!,
     yggdrasilListener: ygg,
+    embeddedYggdrasil: mesh,
     yggdrasilBinding: () async {
       duringBinding?.call();
       return _FixtureBinding();
@@ -273,6 +281,91 @@ void main() {
         addresses: () async => [address?.call() ?? '0201::1'],
         available: (_, _) async => true,
       );
+
+  test(
+    'returning uplink retries only the authorized mesh endpoint with messaging opt-in',
+    () async {
+      final root = await Directory.systemTemp.createTemp('mesh-return-');
+      addTearDown(() => root.delete(recursive: true));
+      final helper = File('${root.path}/helper');
+      await helper.writeAsString(r'''#!/bin/sh
+/bin/dd bs=1 count=34 of=/dev/null 2>/dev/null
+printf "XVEIL4 %064d 201::1\n" 1
+echo "UPLINK 1" >&2
+/bin/dd bs=1 count=35 of=/dev/null 2>/dev/null
+echo "DIAL 40000"
+for i in 1 2 3; do
+  /bin/dd bs=1 count=35 of=/dev/null 2>/dev/null
+  echo "UPLINK 0" >&2
+  echo "UPLINK 1" >&2
+  echo "RETRY 0"
+done
+/bin/cat >/dev/null
+''');
+      expect(
+        (await Process.run('/bin/chmod', ['700', helper.path])).exitCode,
+        0,
+      );
+      final profile = FakeSettingStorage();
+      await profile.putSetting(yggdrasilSetting, '1');
+      final mesh = (await EmbeddedYggdrasil.start(
+        profile: profile,
+        anonymous: false,
+        lanListen: true,
+        executable: helper.path,
+      ))!;
+      addTearDown(mesh.close);
+      mesh.bindDevice(_identity().nodeId);
+      if (!mesh.listener.canAdvertise) {
+        await mesh.connectivity
+            .firstWhere((v) => v)
+            .timeout(const Duration(seconds: 3));
+      }
+      final network = StreamController<NetworkAttachment>.broadcast(sync: true);
+      addTearDown(network.close);
+      mesh.watchNetwork(network.stream);
+      final h = _Harness(ygg: mesh.listener, mesh: mesh, admitOnJoin: true);
+      addTearDown(h.svc.dispose);
+      final peer = _peer(1);
+      final uri = _inviteUri(1, host: '[201::2]');
+      h.admitted = true;
+      h.messaging.onP2PEndpoints!(
+        peer,
+        jsonEncode({
+          'v': 1,
+          'ts': h.now.millisecondsSinceEpoch,
+          'e': [_inviteUri(1), uri],
+          'd': peer.hex,
+          'y': {'fixture': 'valid'},
+        }),
+      );
+      for (
+        var n = 0;
+        mesh.outboundRoutes.isEmpty || h.admissionReads == 0;
+        n++
+      ) {
+        if (n >= 300) fail('No provisioned mesh dial');
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      h.admitted = false;
+      final announced = h.messaging.sentEndpoints.length;
+      for (final (policy, consent) in [
+        (false, true),
+        (true, false),
+        (true, true),
+      ]) {
+        h.allows = policy;
+        h.messagingAllows = consent;
+        final up = mesh.connectivity.firstWhere((v) => v);
+        network.add(NetworkAttachment.wifi);
+        await up.timeout(const Duration(seconds: 3));
+        await Future<void>.delayed(Duration.zero);
+        expect(h.joined, policy && consent ? [uri] : isEmpty);
+        expect(h.messaging.sentEndpoints, hasLength(announced));
+      }
+    },
+    skip: !EmbeddedYggdrasil.configured || !Platform.isMacOS,
+  );
 
   test('device mailbox requires membership, matching device, target and signed mesh address', () async {
     final h = _Harness(ygg: await listener());

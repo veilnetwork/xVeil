@@ -32,12 +32,27 @@ Future<void> exerciseEmbeddedHandover({
   required bool Function() meshUp,
   required bool Function() bothUp,
   required List<StandGate> inbound,
+  required Future<String> Function(int)? probe,
   required Future<void> Function(
     Future<void> Function(GroupService, HiddenVolumeStorage) verify,
   )
   verifyOffline,
 }) async {
   final clock = Stopwatch()..start();
+  var nextTrace = Duration.zero;
+  Future<void> trace({bool force = false}) async {
+    if (probe == null || (!force && clock.elapsed < nextTrace)) return;
+    nextTrace = clock.elapsed + const Duration(seconds: 1);
+    for (final i in [0, 1]) {
+      final status = await probe(i);
+      final gate = inbound[i];
+      stdout.writeln(
+        'Mesh probe ${clock.elapsedMilliseconds}ms #$i $status '
+        'links=${gate.links.length ~/ 2} serviceBytes=${gate.forwardedBytes}',
+      );
+    }
+  }
+
   Future<void> until(String stage, Future<bool> Function() ready) async {
     final start = clock.elapsed;
     while (!await ready()) {
@@ -351,11 +366,13 @@ Future<void> exerciseEmbeddedHandover({
   await until('regular relay gone', disconnected);
   final deposits = accepted();
   await queue('return');
+  await trace(force: true);
   await restoreMesh();
   stdout.writeln(
     'Handover ${clock.elapsed.inSeconds}s both neighbours restored',
   );
   await until('mesh readmitted without relays', () async {
+    await trace();
     if (!meshUp()) return false;
     for (final i in [0, 1]) {
       if (!(await clients[i].peerPnetStatus(ids[1 - i].bytes)).admitted) {
@@ -365,6 +382,7 @@ Future<void> exerciseEmbeddedHandover({
     return true;
   });
   await meshOnly();
+  await trace(force: true);
   await until('restored mesh histories and receipts', converged);
   await meshOnly();
   await checkPanel(mesh: true, relay: false);

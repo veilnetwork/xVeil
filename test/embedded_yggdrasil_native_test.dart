@@ -924,6 +924,9 @@ done
             meshUp: () => advertised(0) || advertised(1),
             bothUp: () => advertised(0) && advertised(1),
             inbound: [gates[0]!, gates[1]!],
+            probe: Platform.environment['XV_NG_TRACE'] == '1'
+                ? (i) => stacks[i]!.embeddedYggdrasil!.probeForTest()
+                : null,
             verifyOffline: (verify) async {
               for (final service in services) {
                 service.dispose();

@@ -47,6 +47,11 @@ def main(args):
         return build(test_policy=True)
     with tempfile.TemporaryDirectory(prefix="xv-ng-", dir="/private/tmp/") as scratch:
         handover = "--handover" in args
+        trace = handover and "--probe" in args
+        if trace:
+            args.remove("--probe")
+            if "--bundle" in args:
+                raise ValueError("Handover probes require a stand build")
         if handover:
             args.remove("--handover")
             if args != ["--auto"] and not (len(args) == 3 and args[:2] == ["--auto", "--bundle"]):
@@ -130,7 +135,7 @@ def main(args):
             os.environ.update(VEIL_FFI_DYLIB=str(libs / "libveilclient_ffi.dylib"),
                               XVEIL_HV_DYLIB=str(libs / "libhidden_volume_ffi.dylib"))
         else:
-            built = build(probe=probe)
+            built = build(probe=probe or trace)
             if profiles:
                 built = built.with_name("xveil-yggdrasil")
             # Never execute from a shared Cargo target while a later build may
@@ -157,6 +162,7 @@ def main(args):
             env["XV_NG_QUIC_PAIR"] = "1" if quic_pair else "0"
             env.pop("XV_NG_DEVICES", None)
             env["XV_NG_HANDOVER"] = "1" if handover else "0"
+            env["XV_NG_TRACE"] = "1" if trace else "0"
             env["XV_NG_FILE"] = "1" if cold_file else "0"
             if bundle:
                 env["XV_YGG_BUNDLE_HOST"] = str(app / "Contents/MacOS/xveil")

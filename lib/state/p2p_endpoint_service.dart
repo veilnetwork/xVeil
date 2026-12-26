@@ -434,7 +434,7 @@ class P2PEndpointService {
   /// budget) still fits inside the call FSM's signaling window.
   static const _hostDialWindow = Duration(milliseconds: 1500);
 
-  StreamSubscription<bool>? _firstMeshLink;
+  StreamSubscription<bool>? _meshLink;
 
   // Signed local removals are final for a device key. A membership read
   // already in flight must not restore an address after the removal.
@@ -459,23 +459,59 @@ class P2PEndpointService {
       _messaging.onP2PPolicyChanged = (peer) =>
           mesh.recheck(_localAllowsP2P, peer: peer);
       unawaited(mesh.recheck(_localAllowsP2P));
-      // Boot may finish before the pinned neighbour is reachable. Catch up
-      // once when the address becomes usable. Existing sessions reconnect
-      // through the daemon without broadcasting the roster on every flap.
-      if (!mesh.listener.canAdvertise) {
-        _firstMeshLink = mesh.connectivity.listen((connected) {
-          if (!connected || _disposed || !mesh.listener.canAdvertise) return;
-          unawaited(_firstMeshLink?.cancel());
-          _firstMeshLink = null;
+      // Advertise once on late boot. On subsequent returns wake only the
+      // existing connector for each still-authorized outbound adapter.
+      var announced = mesh.listener.canAdvertise;
+      _meshLink = mesh.connectivity.listen((connected) {
+        if (!connected || _disposed || !mesh.listener.canAdvertise) return;
+        if (!announced) {
+          announced = true;
           unawaited(announceLocalEndpoints());
-        });
+          return;
+        }
+        for (final route in mesh.outboundRoutes) {
+          unawaited(_resumeMesh(route.device, route.owner, route.target));
+        }
+      });
+    }
+  }
+
+  Future<void> _resumeMesh(NodeId device, NodeId owner, String target) async {
+    try {
+      // Automatic recovery needs messaging consent even if a call was
+      // previously allowed to use the same address.
+      if (_disposed || !_lanListenEnabled()) return;
+      if (!await _localAllowsP2P(
+            owner,
+          ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
+          _disposed ||
+          !await _messagingAllowsP2P(
+            owner,
+          ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
+          _disposed ||
+          _retiredDevices.contains(device.hex) ||
+          yggdrasilListener?.canAdvertise != true) {
+        return;
       }
+      final uri = _peerEndpoints[device.hex]?.where((uri) {
+        if (!YggdrasilBinding.isAddress(uri)) return false;
+        final invite = BootstrapInvite.parse(uri);
+        return invite.transport == target && invite.nodeId == device;
+      }).singleOrNull;
+      if (uri == null) return;
+      await _dialPeer(
+        device,
+        presentsIdentity: device == owner ? null : owner,
+        resumeMesh: uri,
+      );
+    } catch (_) {
+      // The daemon's ordinary retry loop remains available.
     }
   }
 
   void dispose() {
     _disposed = true;
-    unawaited(_firstMeshLink?.cancel());
+    unawaited(_meshLink?.cancel());
     if (_messaging.onP2PEndpoints == _handler) {
       _messaging.onP2PEndpoints = null;
       _messaging.onOwnDeviceEndpoints = null;
@@ -1630,7 +1666,11 @@ class P2PEndpointService {
   /// [_isOwnDevice] widens it for our own siblings below. It accepts ONLY the
   /// contact whose frame carried the address, so a candidate naming any third
   /// party still dies exactly as before, which is the whole point of the pin.
-  Future<void> _dialPeer(NodeId peer, {NodeId? presentsIdentity}) async {
+  Future<void> _dialPeer(
+    NodeId peer, {
+    NodeId? presentsIdentity,
+    String? resumeMesh,
+  }) async {
     if (_disposed) return;
     final key = peer.hex;
     if ((_peerEndpoints[key]?.isEmpty ?? true) || _dialing.containsKey(key)) {
@@ -1662,6 +1702,8 @@ class P2PEndpointService {
               _disposed) {
             return;
           }
+          // A fresh authenticated announcement supersedes a reconnect.
+          resumeMesh = null;
           changed = _dialing[key] = Completer<void>();
         }
         if (presentsIdentity == null &&
@@ -1671,7 +1713,7 @@ class P2PEndpointService {
         }
         await _dialEndpointBatch(
           peer,
-          _peerEndpoints[key]!,
+          resumeMesh == null ? _peerEndpoints[key]! : [resumeMesh],
           alsoAccepts: alsoAccepts,
           changed: changed,
         );
