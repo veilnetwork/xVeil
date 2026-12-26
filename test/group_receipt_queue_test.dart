@@ -65,6 +65,16 @@ class _Link extends LoopbackTransport {
   }
 }
 
+class _BoundedLink extends _Link implements BoundedReliableTransport {
+  final attempts = <String>[];
+
+  @override
+  Future<void> sendBoundedReliable(NodeId dst, Uint8List payload) async {
+    attempts.add(WireEnvelope.decode(payload).id!);
+    throw TimeoutException('expired while waiting for a send turn');
+  }
+}
+
 class _Capture extends LoopbackTransport {
   _Capture() : super(localNodeId: _id(2));
   final frames = <Uint8List>[];
@@ -105,7 +115,55 @@ Future<void> _until(FutureOr<bool> Function() condition) async {
 }
 
 void main() {
+  test('group ACK retains a one-time reply circuit', () async {
+    final link = _BoundedLink()..hold = false;
+    final r = await _rig(transport: link);
+    r.service.onGroupEntry = (_, body) async => true;
+    await _receive(
+      r.service,
+      (await _frames(chunked: false)).single,
+      reply: 47,
+    );
+    expect(link.replies, [47]);
+    expect(link.attempts, isEmpty);
+  });
+
+  test('anonymous group ACK never uses bounded contact transport', () async {
+    final link = _BoundedLink()..hold = false;
+    final r = await _rig(transport: link, anonymous: true);
+    r.service.onGroupEntry = (_, body) async => true;
+    await _receive(r.service, (await _frames(chunked: false)).single);
+    expect(link.attempts, isEmpty);
+    expect(link.acknowledgements, hasLength(1));
+  });
+
   for (final chunked in [false, true]) {
+    test(
+      'expired group ACK uses ordinary recovery ($chunked chunked)',
+      () async {
+        final link = _BoundedLink()..hold = false;
+        final r = await _rig(transport: link);
+        var applied = 0;
+        r.service.onGroupEntry = (_, body) async {
+          applied++;
+          return true;
+        };
+        final frames = await _frames(chunked: chunked);
+        for (final frame in frames) {
+          await _receive(r.service, frame);
+        }
+        expect(link.attempts, hasLength(1));
+        expect(link.acknowledgements, isEmpty);
+        for (final frame in frames) {
+          expect(link.acknowledgements, isEmpty);
+          await _receive(r.service, frame);
+        }
+        expect(link.attempts, hasLength(1));
+        expect(link.acknowledgements, link.attempts);
+        expect(applied, 1);
+      },
+    );
+
     test(
       'a committed group ACK cannot hold later durable messages ($chunked chunked)',
       () async {
@@ -571,11 +629,11 @@ void main() {
 }
 
 Future<({HiddenVolumeStorage storage, _Link link, MessagingService service})>
-_rig() async {
+_rig({_Link? transport, bool anonymous = false}) async {
   final storage = FakeHvContainer().storage();
   await storage.open(password: 'fixture', createIfMissing: true);
-  final link = _Link();
-  final service = MessagingService(link, storage);
+  final link = transport ?? _Link();
+  final service = MessagingService(link, storage, anonymous: anonymous);
   for (final peer in [_id(2), _id(3)]) {
     await storage.upsertContact(
       Contact(nodeId: peer, status: ContactStatus.accepted),

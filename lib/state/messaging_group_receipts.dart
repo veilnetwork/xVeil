@@ -63,6 +63,7 @@ extension _GroupCommittedReceipts on _MessagingReplication {
           compact,
           id,
           direct: repeat,
+          groupCommit: true,
           repeat: repeat,
           // Device resolution and transport preparation may both yield.
           admitTransport: () => _currentGroupEpoch(epoch),

@@ -1668,6 +1668,7 @@ class MessagingService {
     bool storedPost = false,
     bool endpoint = false,
     bool callControl = false,
+    bool groupCommit = false,
     List<NodeId>? ownDeviceTargets,
     bool Function()? admitTransport,
   }) async {
@@ -1676,12 +1677,16 @@ class MessagingService {
     // The endpoint exchange already tries to establish the direct route.
     // Its receipt should not start another exchange on the receiving device.
     Future<void> sendAck(NodeId destination, {bool retryViaRelay = false}) {
-      final bounded = (callControl || endpoint) && m.provenance.isAuthenticated;
+      // A stalled first commit ACK blocks later receipts on the same
+      // identity lane. The sender retains the snapshot until acknowledged.
+      // Give a replay the full reliable path if the bounded attempt expired.
+      final bounded = (callControl || endpoint || (groupCommit && !repeat)) &&
+          m.provenance.isAuthenticated;
       Future<void> submit() => _send(
         destination,
         ack,
         boundedReliable: bounded,
-        paceControl: bounded && !retryViaRelay,
+        paceControl: bounded && !groupCommit && !retryViaRelay,
         warmDirectRoute: !endpoint && !id.startsWith(_kP2PEndpointFramePrefix),
         retryViaRelay: retryViaRelay,
         admitTransport: admitTransport,

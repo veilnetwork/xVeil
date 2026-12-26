@@ -1539,6 +1539,23 @@ logged nine warnings against seven in the control. We removed the extra
 delay. The final run logged ten warnings, restored synthetic WebRTC on
 all three profiles and delivered both posts without a Veil relay.
 
+An authenticated group snapshot's first commit receipt uses bounded
+reliable transport where supported. Veil 0.12.14 limits local queue
+and first-hop admission to five seconds. This is not a delivery deadline.
+One-time reply circuits and anonymous sends retain their existing paths.
+If the receipt expires, the sender still owns its durable snapshot.
+A recognized replay gets an ordinary reliable receipt. A chunked retry
+must reassemble all parts first. Tests cover expiry and a single apply.
+
+With this change, the three-device `--room-chat --room-stress --room-pressure`
+repeat on 2026-12-26 delivered six posts and all 16,048 synthetic RTP
+packets without a Veil relay. BV6600Pro, Mac and Windows 11 logged at
+least 16, 8 and 32 TX drops respectively. Across the two desktops,
+slow 219-byte sends fell from 24 to 11. Size alone cannot identify
+receipts. Windows still logged a 27.701 s send of 1,049 bytes and a
+21.144 s wait for a send turn. The run does not establish an overall
+latency improvement.
+
 Run `TMPDIR=/private/tmp/ flutter test --no-pub test/group_receipt_queue_test.dart test/group_source_queue_test.dart`.
 Replace the group handlers during receipt routing or while preparing an
 initial or retried snapshot. The old attempt must stop at handoff. The
@@ -4223,6 +4240,25 @@ Yggdrasil прошёл с нижней границей 14 сбросов. Пе�
 при семи в контрольном прогоне. Дополнительную задержку убрали. В итоговом
 прогоне было десять предупреждений. Тестовые звук и видео WebRTC восстановились
 на трёх профилях, оба сообщения доставлены без реле Veil.
+
+Для первой квитанции о фиксации снимка группы от подтверждённого
+отправителя используется надёжная отправка с ограничением времени, если
+транспорт её поддерживает. В Veil 0.12.14 ограничение в пять секунд
+касается локальной очереди и приёма на первом участке пути. Оно не
+гарантирует доставку за пять секунд. Одноразовые каналы ответа и анонимный
+режим работают как прежде. При потере квитанции у отправителя сохраняется
+снимок. На распознанный повтор получатель отвечает обычной надёжной
+отправкой. Для составного снимка он сначала вновь собирает все части.
+Тесты проверяют истечение срока и однократное применение снимка.
+
+26.12.2026 после изменения в повторном прогоне на трёх устройствах с
+`--room-chat --room-stress --room-pressure` без реле Veil дошли шесть
+сообщений и все 16 048 синтетических пакетов RTP. На BV6600Pro, Mac
+и Windows 11 зарегистрировано минимум 16, 8 и 32 отброса TX соответственно.
+На двух компьютерах число медленных отправок по 219 байт снизилось с 24
+до 11. По размеру нельзя однозначно определить квитанции. На Windows
+отправка 1 049 байт заняла 27,701 с, максимальное ожидание очереди
+составило 21,144 с. Общее снижение задержек не подтверждено.
 
 Запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/group_receipt_queue_test.dart test/group_source_queue_test.dart`.
 При смене обработчиков группы во время выбора адресата квитанции, подготовки
