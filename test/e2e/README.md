@@ -833,6 +833,25 @@ saw depth two. All four kept their sessions past one minute. A separate
 five-restart CLI run peaked at 2.16 s from dial and 3.18 s from launch.
 This does not rule out the longer delays observed in earlier trials.
 
+Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --cached`
+and repeat with `--restart-listener`. Both workers are leaves of the same
+isolated routing neighbour. Close the application stream and require EOF
+at its other end before stopping the worker for 22 seconds. Repeat five
+times. Before launching the worker, before attaching its adapter and
+after receiving the current reply, require the survivor to report the
+same last known path and an advancing session clock. The elapsed outage
+must be reflected in that clock. Missing state fails the test. The ten-second
+limit runs from process launch through the seven-byte request and reply.
+The snapshots do not establish continuous availability between samples.
+
+On 26 December 2026 the final five dialer and five listener restarts
+passed on the first attempt. Launch to reply took 1.15–2.57 s and
+1.78–5.18 s respectively. In a separate abrupt shutdown trial the
+listener still had a 22.12 s old session but no path before restart.
+That trial does not qualify as a cached path. The earlier minute-long
+stall during abrupt restarts remains unexplained. This test exercises
+embedded TCP only, before Veil admission or message queue recovery.
+
 Run `python3 -B tool/yggdrasil_ng_stand.py --restart-listener` to kill
 the receiving worker instead. The surviving dialer retains its original
 loopback port, mesh address and peer authorization. Only the listener
@@ -3736,6 +3755,26 @@ Android проверяет, что непрочитанным осталось �
 минуты. В отдельной серии из пяти перезапусков максимальное время от
 начала подключения составило 2,16 с, от запуска процесса — 3,18 с.
 Этот результат не исключает редких задержек из прежних прогонов.
+
+Запустите `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --cached`
+и повторите с `--restart-listener`. Оба узла подключаются к одному
+изолированному соседу, который остаётся корнем дерева. Перед каждой
+из пяти остановок на 22 секунды стенд закрывает прикладной поток
+и ждёт конца данных на другом конце. Перед запуском процесса, перед
+подключением адаптера и после ответа работающий узел должен видеть
+прежний маршрут. Возраст сессии должен учитывать время отключения
+и не уменьшаться. Отсутствие маршрута или сессии означает ошибку.
+От запуска процесса до ответа на семибайтовый запрос допускается
+десять секунд. Между замерами доступность маршрута не проверяется.
+
+26.12.2026 в итоговых сериях все пять перезапусков инициатора и пять
+перезапусков принимающего узла прошли с первой попытки. От запуска до
+ответа прошло 1,15–2,57 с и 1,78–5,18 с соответственно. В отдельном
+прогоне после аварийной остановки перед перезапуском у принимающего
+узла осталась сессия возрастом 22,12 с, но маршрут исчез. Этот прогон
+в результаты для сохранённого маршрута не включён. Причина прежних
+минутных задержек при аварийных остановках остаётся неясной. Проверяется
+только TCP встроенного узла до допуска Veil и обработки очереди сообщений.
 
 Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-listener`
 перезапускает принимающий процесс. Инициатор сохраняет исходный локальный
