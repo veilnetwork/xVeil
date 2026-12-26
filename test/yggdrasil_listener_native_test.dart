@@ -76,7 +76,7 @@ Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
   );
 }
 
-enum _AttachmentRelay { regular, volunteer, pair, roundTrip }
+enum _AttachmentRelay { regular, volunteer, pair, roundTrip, withdraw }
 
 enum _Triangle { room, directory, attachment }
 
@@ -389,6 +389,9 @@ void main() {
   }) {
     return () async {
       final attachment = attachmentRelay != null;
+      final withdraw = attachmentRelay == _AttachmentRelay.withdraw;
+      var directAllowed = true;
+      var refusedDirect = false;
       final env = Platform.environment;
       final stand = IsolatedChatStand(
         verifiedVeilLibrary(lib: DynamicLibrary.open(dylib!)),
@@ -442,7 +445,12 @@ void main() {
         a.client,
         paths.first,
         bob,
-        p2pStreamAllowed: attachment ? (peer) async => peer == bob : null,
+        p2pStreamAllowed: attachment
+            ? (peer) async {
+                if (!directAllowed && peer == bob) refusedDirect = true;
+                return directAllowed && peer == bob;
+              }
+            : null,
       );
       var right = await stand.chatWithId(
         b.client,
@@ -510,7 +518,8 @@ void main() {
       final gid = await exerciseGroupChat(owner, member, bob, waitFor);
       if (attachment) {
         final roundTrip = attachmentRelay == _AttachmentRelay.roundTrip;
-        final pair = roundTrip || attachmentRelay == _AttachmentRelay.pair;
+        final pair =
+            roundTrip || withdraw || attachmentRelay == _AttachmentRelay.pair;
         final size = (pair ? 8 : 4) * 1024 * 1024 + 17;
         const cutAt = 2 * 1024 * 1024;
         final bytes = Uint8List(size);
@@ -583,13 +592,20 @@ void main() {
         Future<void> checkRelayPaths() async {
           final ids = relays.map((entry) => entry.$1.nodeId).toSet();
           for (final client in [a.client, b.client]) {
-            await waitFor('only ${attachmentRelay.name} relay path', () async {
+            await waitFor('verified ${attachmentRelay.name} paths', () async {
               final active = (await client.peers()).where(
                 (peer) => peer.isActive,
               );
-              return active.length == ids.length &&
-                  active.every((peer) => peer.relayCapable == true) &&
-                  active.map((peer) => peer.nodeId).toSet().containsAll(ids);
+              final other = client == a.client ? bob : alice;
+              final expected = {...ids, if (withdraw) other};
+              return active.length == expected.length &&
+                  active.every(
+                    (peer) => peer.relayCapable == ids.contains(peer.nodeId),
+                  ) &&
+                  active
+                      .map((peer) => peer.nodeId)
+                      .toSet()
+                      .containsAll(expected);
             });
           }
         }
@@ -626,8 +642,15 @@ void main() {
             }
             return;
           }
-          gate.cut();
-          mark('direct cut at ${event.done}/${event.total}');
+          if (withdraw) {
+            directAllowed = false;
+            mark(
+              'sender withdrew direct consent at ${event.done}/${event.total}',
+            );
+          } else {
+            gate.cut();
+            mark('direct cut at ${event.done}/${event.total}');
+          }
           cut.complete();
         });
         addTearDown(sub.cancel);
@@ -643,12 +666,22 @@ void main() {
           await right.store.readFileRange(cid, 0, cutAt),
           Uint8List.sublistView(bytes, 0, cutAt),
         );
-        await waitFor(
-          'direct path gone',
-          () async =>
-              !(await a.client.peerPnetStatus(bob.bytes)).admitted &&
-              !(await b.client.peerPnetStatus(alice.bytes)).admitted,
-        );
+        if (withdraw) {
+          await waitFor(
+            'sender denied direct file traffic',
+            () async => refusedDirect,
+          );
+          expect(gate.forwardedBytes, greaterThan(cutAt));
+          expect((await a.client.peerPnetStatus(bob.bytes)).admitted, isTrue);
+          expect((await b.client.peerPnetStatus(alice.bytes)).admitted, isTrue);
+        } else {
+          await waitFor(
+            'direct path gone',
+            () async =>
+                !(await a.client.peerPnetStatus(bob.bytes)).admitted &&
+                !(await b.client.peerPnetStatus(alice.bytes)).admitted,
+          );
+        }
         reads.clear();
         for (final path in pathsToRelay) {
           path.resume();
@@ -1027,6 +1060,13 @@ void main() {
   test(
     'group attachment resumes through a volunteer relay after Yggdrasil loss',
     partitionCase(viaRelay: true, attachmentRelay: _AttachmentRelay.volunteer),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
+
+  test(
+    'group attachment switches to relays when only the sender withdraws P2P',
+    partitionCase(viaRelay: true, attachmentRelay: _AttachmentRelay.withdraw),
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 4)),
   );

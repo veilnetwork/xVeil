@@ -87,9 +87,13 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
     this._inner, {
     required this.ackTimeout,
     this.onCreditWaitCompleted,
+    this.beforeWrite,
   }) : _windowLimit = _inner is NativeFlowControlledReliableStream
            ? ContentStreamCredit.maxFlowControlledWindowBytes
            : ContentStreamCredit.windowBytes;
+
+  /// Revalidate the next slice after queueing and any receiver credit wait.
+  final Future<void> Function()? beforeWrite;
   final ReliableStream _inner;
   final Duration ackTimeout;
   final int _windowLimit;
@@ -187,6 +191,9 @@ class ContentStreamCreditSender implements ProgressiveReliableStream {
         await _waitForCredit();
         onCreditWait?.call(false);
       }
+      final check = beforeWrite;
+      if (check != null) await check();
+      if (_aborting != null) throw StateError('content stream aborted');
       final n = math.min(data.length - offset, _window - (_sent - _confirmed));
       final chunk = Uint8List.sublistView(data, offset, offset + n);
       final inner = _inner;

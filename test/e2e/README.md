@@ -1895,6 +1895,27 @@ over ygg0 using the saved invitation. The receiver must process the same
 serialized update again, retain one copy and drain the sender's queue.
 Reopen offline to verify both histories and repeat the removal checks.
 
+Run `python3 -B tool/yggdrasil_stand.py --plain-name 'group attachment switches to relays' -r expanded`
+to withdraw direct file consent on the sender alone. Start an 8 MiB + 17
+byte group attachment over ygg0 with both relays offline. At 2 MiB disable
+the sender's direct permission while keeping both peer sessions admitted.
+The sender checks the current route policy before writing each block,
+including after a receiver credit wait. Data already handed to the
+transport can still arrive. The group grant remains valid.
+
+After verified progress, if the immediate direct reopen closes before
+its manifest prefix, the receiver can try an anonymous stream at the
+verified offset. The source independently checks file access there.
+An initial refusal without progress does not trigger this retry. Run
+`flutter test --no-pub test/content_stream_transfer_test.dart` for direct
+policy errors, credit waits and withdrawal of the file grant itself.
+
+On 2026-12-26 two system runs with Veil 0.12.14 resumed at byte 2,097,152
+through two returning relays. Each source read exactly 6,291,473 more
+bytes without overlap. Both clients retained the direct session, emptied
+their outboxes and kept one group attachment and no private copy.
+The test toggles the sender policy callback, without changing OS networks.
+
 Run `python3 tool/yggdrasil_stand.py --plain-name 'group attachment resumes through' -r expanded`
 for four recovery cases. The first two use a single regular or volunteer relay. Two accepted
 contacts start one 4 MiB + 17 byte group download over ygg0 with the relay
@@ -3958,6 +3979,29 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 После подключения через ygg0 по сохранённому приглашению получатель должен
 снова обработать те же данные. В истории остаётся одна запись, очередь
 отправителя пустеет. Затем повторяются проверка историй без сети и исключение.
+
+Команда `python3 -B tool/yggdrasil_stand.py --plain-name 'group attachment switches to relays' -r expanded`
+проверяет отзыв согласия на прямую передачу только у отправителя.
+Групповое вложение размером 8 МиБ + 17 байт начинает передаваться через
+ygg0 без реле. На отметке 2 МиБ отправитель запрещает прямую передачу
+файла. Соединение между участниками остаётся открытым. Отправитель
+проверяет разрешение перед записью каждого блока, в том числе после
+ожидания подтверждения получателя. Уже переданные транспорту данные
+могут дойти позже. Право на получение файла в группе сохраняется.
+
+Если после проверки части файла повторный прямой поток закрывается до
+заголовка манифеста, получатель может открыть анонимный поток с последней
+проверенной позиции. Источник отдельно проверяет права на файл. Отказ при
+первом запросе без прогресса не запускает этот повтор. Команда
+`flutter test --no-pub test/content_stream_transfer_test.dart` проверяет
+ошибки чтения политики, ожидание подтверждения и отзыв права на файл.
+
+26.12.2026 в двух прогонах с системным Yggdrasil и Veil 0.12.14 передача
+через два вернувшихся реле продолжилась с позиции 2 097 152. В обоих
+случаях источник прочитал ещё ровно 6 291 473 байта без перекрытий.
+Прямая сессия осталась активной, очереди опустели, у каждого участника
+в группе осталось одно вложение без копии в личном чате. Стенд меняет
+ответ проверки разрешений у отправителя, настройки сети ОС не меняются.
 
 Команда `python3 tool/yggdrasil_stand.py --plain-name 'group attachment resumes through' -r expanded`
 проверяет штатное и временное реле по отдельности. Два принятых контакта

@@ -536,8 +536,7 @@ extension _MessagingContentServer on MessagingService {
       // The mirror of the pull side: a sibling's authenticated session stream
       // is always served — the p2p opt-in governs CONTACTS, and my own device
       // is not one.
-      if ((await isOwnDevice?.call(peer) ?? false) ||
-          await _p2pStreamAllowed(peer)) {
+      if (await _directServeAllowed(peer)) {
         _bulkStreamLog(
           () =>
               'xVeil[content]: stream-accept p2p <- ${peer.short} '
@@ -551,6 +550,22 @@ extension _MessagingContentServer on MessagingService {
         await shutdown.close();
       } catch (_) {}
     });
+  }
+
+  Future<bool> _directServeAllowed(
+    NodeId peer, {
+    bool requireOwnDevice = false,
+  }) async {
+    Future<bool> check() async {
+      if (await isOwnDevice?.call(peer) ?? false) return true;
+      return !requireOwnDevice && !_disposed && await _p2pStreamAllowed(peer);
+    }
+
+    try {
+      return await check().timeout(const Duration(seconds: 2)) && !_disposed;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// Serve one inbound bulk stream: read the 32-byte contentId, then write the
@@ -723,33 +738,45 @@ extension _MessagingContentServer on MessagingService {
       );
       if (_disposed) throw StateError('messaging service disposed');
       final mf = Uint8List.fromList(utf8.encode(jsonEncode(m.toJson())));
-      // Source reopening/hashing and contact storage can await. Do not let a
-      // revocation learned during those awaits publish even a fresh manifest.
-      recheckDeviceProof();
-      if (!permitted()) return;
+      // Direct consent and permission to read this file are independent.
+      // Either can change during source I/O or a receiver credit wait.
+      Future<void> authorizeWrite() async {
+        if (streamKind == FileStreamKind.session &&
+            !await _directServeAllowed(peer, requireOwnDevice: ownDevice)) {
+          throw StateError('direct file route no longer permitted');
+        }
+        if (_disposed) throw StateError('messaging service disposed');
+        recheckDeviceProof();
+        if (!permitted()) throw StateError('content grant no longer active');
+      }
+
+      Future<void> writeChecked(Uint8List data, String label) async {
+        if (!creditRequested) await authorizeWrite();
+        await writeStreamWithIdleTimeout(
+          stream,
+          data,
+          idle: MessagingService._streamPayloadWriteTimeout,
+          timeoutLabel: label,
+        );
+      }
+
       if (creditRequested) {
         stream = ContentStreamCreditSender(
           stream,
+          beforeWrite: authorizeWrite,
           ackTimeout: MessagingService._streamPayloadWriteTimeout,
           onCreditWaitCompleted: diagnosticJournal.enabled
               ? _fileActivity.recordCreditWait
               : null,
         );
       }
-      await writeStreamWithIdleTimeout(
-        stream,
+      await writeChecked(
         MessagingService._u32be(
           mf.length | (creditRequested ? ContentStreamCredit.manifestFlag : 0),
         ),
-        idle: MessagingService._streamPayloadWriteTimeout,
-        timeoutLabel: 'manifest length write idle',
+        'manifest length write idle',
       );
-      await writeStreamWithIdleTimeout(
-        stream,
-        mf,
-        idle: MessagingService._streamPayloadWriteTimeout,
-        timeoutLabel: 'manifest write idle',
-      );
+      await writeChecked(mf, 'manifest write idle');
       _bulkStreamLog(
         () =>
             'xVeil[content]: stream-serve manifest sent '
@@ -807,18 +834,10 @@ extension _MessagingContentServer on MessagingService {
         if (data == null || data.isEmpty) {
           throw StateError('source truncated at $off/$size');
         }
-        if (_disposed) throw StateError('messaging service disposed');
-        recheckDeviceProof();
-        if (!permitted()) return;
         stallStage = FileServeStallStage.payload;
         final writeTimer = _fileActivity.startWork();
         try {
-          await writeStreamWithIdleTimeout(
-            stream,
-            data,
-            idle: MessagingService._streamPayloadWriteTimeout,
-            timeoutLabel: 'payload write idle at $off/$size',
-          );
+          await writeChecked(data, 'payload write idle at $off/$size');
         } finally {
           _fileActivity.finishWork(FileTransferWork.transportWrite, writeTimer);
         }

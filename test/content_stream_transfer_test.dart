@@ -2412,6 +2412,7 @@ void main() {
       'second reset',
       'substantial second reset',
       'consent revoked',
+      'sender withdrew',
       'idle unchanged',
       'idle handover',
       'idle handover revoked',
@@ -2423,12 +2424,13 @@ void main() {
           await mA.dispose();
           await mB.dispose();
           var allowed = true;
+          var senderAllows = true;
           final substantial = scenario == 'substantial second reset';
           mA = MessagingService(
             tA,
             sA,
             contentPacing: Duration.zero,
-            p2pStreamAllowed: (_) async => true,
+            p2pStreamAllowed: (_) async => senderAllows,
           )..start();
           mB = MessagingService(
             tB,
@@ -2456,6 +2458,7 @@ void main() {
               onCut: () {
                 if (scenario.contains('handover')) tB.networkChangeGeneration++;
                 if (scenario.endsWith('revoked')) allowed = false;
+                if (scenario == 'sender withdrew') senderAllows = false;
               },
             );
           };
@@ -3268,6 +3271,110 @@ void main() {
       await stream.close();
     },
   );
+
+  for (final stalled in [false, true]) {
+    test('direct file policy fails closed on open, stalled=$stalled', () async {
+      await mA.dispose();
+      final pending = Completer<bool>();
+      mA = MessagingService(
+        tA,
+        sA,
+        p2pStreamAllowed: (_) async {
+          if (stalled) return pending.future;
+          throw StateError('unavailable');
+        },
+      )..start();
+      final stream = (await tB.openP2PStream(a))!;
+      try {
+        expect(
+          await stream.read(maxBytes: 4).timeout(const Duration(seconds: 4)),
+          isEmpty,
+        );
+      } finally {
+        pending.complete(true);
+        await stream.close();
+      }
+    });
+  }
+
+  for (final change in ['read', 'credit', 'policy error', 'grant']) {
+    test('direct file consent changes during $change', () async {
+      await mA.dispose();
+      var allowed = true;
+      final credit = change == 'credit' || change == 'grant';
+      mA = MessagingService(
+        tA,
+        sA,
+        contentPacing: Duration.zero,
+        plainFileStream: true,
+        p2pStreamAllowed: (peer) async {
+          if (!allowed && change == 'policy error') throw StateError('offline');
+          return allowed && peer == b;
+        },
+      )..start();
+      final data = _rnd(600000, 811);
+      var serving = false;
+      final cid = await mA.registerGroupContentStreaming(
+        'permit.bin',
+        data.length,
+        (offset, length) async {
+          if (serving && !credit) allowed = false;
+          return Uint8List.sublistView(data, offset, offset + length);
+        },
+        close: () async {},
+      );
+      mA.grantGroupContentServe(b, cid, groupId: a);
+      final raw = (await tB.openP2PStream(a))!;
+      final request = Uint8List(48)
+        ..setAll(0, [
+          for (var i = 0; i < cid.length; i += 2)
+            int.parse(cid.substring(i, i + 2), radix: 16),
+        ]);
+      if (credit) {
+        request.buffer.asByteData().setUint64(
+          32,
+          ContentStreamCredit.offsetFlag,
+        );
+      }
+      serving = true;
+      try {
+        await raw.write(request);
+        Future<Uint8List> read(int count) =>
+            raw.read(maxBytes: count).timeout(const Duration(seconds: 3));
+        final header = (await read(4)).buffer.asByteData().getUint32(0);
+        final length = header & ~ContentStreamCredit.manifestFlag;
+        expect(length, greaterThan(0));
+        var remaining = credit ? ContentStreamCredit.windowBytes - 4 : length;
+        while (remaining > 0) {
+          final part = await read(remaining);
+          expect(part, isNotEmpty);
+          remaining -= part.length;
+        }
+        if (credit) {
+          if (change == 'grant') {
+            mA.retainGroupContentGrants(a, (_) => false);
+          } else {
+            allowed = false;
+          }
+          await raw.write(
+            Uint8List(8)
+              ..buffer.asByteData().setUint64(0, ContentStreamCredit.ackBytes),
+          );
+        }
+        expect((await read(1)).length, 0);
+        expect(allowed, change == 'grant');
+      } finally {
+        await raw.close();
+      }
+      // A revoked file grant closes both routes. A direct opt-out does not.
+      final anonymous = await readFromA(cid);
+      if (change == 'grant') {
+        expect(anonymous, isEmpty);
+      } else {
+        expect(_containsSlice(anonymous, data), isTrue);
+      }
+    });
+  }
 
   test('credit-negotiated serve waits for the final acknowledgement', () async {
     // The entire response fits within the initial credit window. The raw

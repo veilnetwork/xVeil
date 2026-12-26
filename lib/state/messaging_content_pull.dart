@@ -2173,6 +2173,7 @@ extension _MessagingContentPull on MessagingService {
       final revision = _pullNetworkRevision;
       final alternate = retryAnonymously;
       final sameRoute = retrySameDirect;
+      var reopeningPrefix = false;
       retryAnonymously = false;
       retrySameDirect = false;
       var openedDirect = false;
@@ -2216,6 +2217,7 @@ extension _MessagingContentPull on MessagingService {
           offset: resumeOffset,
           length: remaining,
         );
+        reopeningPrefix = sameRoute;
         await _writeContentStreamRequest(current, req, cid);
         final lenB = await _readContentManifestPrefix(
           current,
@@ -2225,6 +2227,7 @@ extension _MessagingContentPull on MessagingService {
               ? streamManifestFirstByteTimeout
               : MessagingService._streamManifestTimeout,
         );
+        reopeningPrefix = false;
         final header = _contentStreamHeader(peer, current, req, lenB);
         current = header.stream;
         final mfLen = header.length;
@@ -2330,7 +2333,8 @@ extension _MessagingContentPull on MessagingService {
         // A bad or unwritten piece must be retried from its beginning by
         // the range scheduler. The byte cursor below is only for read errors.
         if (processingPiece) rethrow;
-        if (openedDirect && (manifestValidated || e is TimeoutException)) {
+        if (openedDirect &&
+            (manifestValidated || reopeningPrefix || e is TimeoutException)) {
           // An abrupt reset of a productive direct stream can leave its
           // authenticated peer session usable. Try one fresh stream before
           // spending a manifest/connection deadline on the alternate route.
@@ -2609,6 +2613,7 @@ extension _MessagingContentPull on MessagingService {
         ReliableStream? current;
         final alternate = anonymousRetry;
         final sameRoute = immediateDirectRetry;
+        var reopeningPrefix = false;
         final replacement = nextHolder;
         nextHolder = null;
         anonymousRetry = null;
@@ -2731,6 +2736,7 @@ extension _MessagingContentPull on MessagingService {
               offset: resumeOffset,
               legacy: legacyPeers.contains(attemptPeer),
             );
+            reopeningPrefix = sameRoute != null;
             await _writeContentStreamRequest(
               opened,
               req,
@@ -2763,6 +2769,7 @@ extension _MessagingContentPull on MessagingService {
               opened,
               firstByteTimeout,
             );
+            reopeningPrefix = false;
             return (stream: opened, request: req, prefix: prefix);
           }
 
@@ -3027,9 +3034,11 @@ extension _MessagingContentPull on MessagingService {
           }
           if (openedDirect &&
               canSwitchRoute &&
-              (payloadStarted || e is TimeoutException)) {
-            // Before the manifest, EOF can be an explicit refusal. Switch
-            // routes on silence, or after the holder started serving the file.
+              (payloadStarted || reopeningPrefix || e is TimeoutException)) {
+            // Initial EOF can be a refusal. After verified progress, the
+            // sender may have withdrawn only direct consent. If the single
+            // direct reopen fails before its prefix, try the independently
+            // authorized anonymous route at the same verified offset.
             // A productive stream which was abruptly closed is different:
             // its authenticated direct session may still be usable. Allow
             // one immediate reopen per holder before the alternate route.
