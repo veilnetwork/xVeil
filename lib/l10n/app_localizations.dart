@@ -4220,6 +4220,18 @@ abstract class AppL10n {
   /// **'Connected members whose direct group call permission could not be checked — {count}.'**
   String groupRouteMediaUnknown(int count);
 
+  /// No description provided for @groupRouteFilesDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected members your P2P settings prevent you from downloading attachments from directly — {count}. Another permitted member may have a copy.'**
+  String groupRouteFilesDenied(int count);
+
+  /// No description provided for @groupRouteFilesUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected members whose direct download permission could not be checked — {count}.'**
+  String groupRouteFilesUnknown(int count);
+
   /// No description provided for @groupRouteNostr.
   ///
   /// In en, this message translates to:

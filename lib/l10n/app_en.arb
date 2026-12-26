@@ -1037,6 +1037,22 @@
       }
     }
   },
+  "groupRouteFilesDenied": "Connected members your P2P settings prevent you from downloading attachments from directly — {count}. Another permitted member may have a copy.",
+  "@groupRouteFilesDenied": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteFilesUnknown": "Connected members whose direct download permission could not be checked — {count}.",
+  "@groupRouteFilesUnknown": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "groupRouteNostr": "Other members with a recent Nostr relay response — {count}. Only recipients can confirm delivery.",
   "@groupRouteNostr": {
     "placeholders": {

@@ -2471,6 +2471,16 @@ class AppL10nRu extends AppL10n {
   }
 
   @override
+  String groupRouteFilesDenied(int count) {
+    return 'Участников на связи, у которых настройки P2P запрещают скачивать вложения напрямую, — $count. Копия может быть у другого участника, с которым разрешена передача.';
+  }
+
+  @override
+  String groupRouteFilesUnknown(int count) {
+    return 'Участников на связи, для которых не удалось проверить разрешение на прямое скачивание вложений, — $count.';
+  }
+
+  @override
   String groupRouteNostr(int count) {
     return 'Остальных участников с недавним ответом реле Nostr — $count. Доставку подтверждают сами получатели.';
   }

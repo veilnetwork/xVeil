@@ -26,6 +26,8 @@ class GroupRoutes {
     required this.withoutDirect,
     this.mediaDenied = 0,
     this.mediaUnknown = 0,
+    this.filesDenied = 0,
+    this.filesUnknown = 0,
     this.paused = 0,
     this.disabled = 0,
     this.refreshNeeded = 0,
@@ -43,6 +45,8 @@ class GroupRoutes {
   final int preparationFailed;
   final int mediaDenied;
   final int mediaUnknown;
+  final int filesDenied;
+  final int filesUnknown;
   final int paused;
   final int withoutDirect;
   final int direct;
@@ -72,38 +76,44 @@ class GroupRoutes {
     if (members == null || service.isDisposed) return null;
     final roster = members.toSet();
     if (!roster.contains(service.selfId)) return null;
-    final decisions = <NodeId, bool?>{};
-    if (mediaPolicy != null) {
-      // Room media addresses roster identities, even when the observed
-      // messaging session belongs to a verified linked device. Bound the
-      // entire local lookup, with at most one storage read outstanding.
-      const budget = Duration(seconds: 1);
-      final watch = Stopwatch()..start();
-      for (final peer in peers) {
-        if (!peer.isActive) continue;
-        final member =
-            messaging.verifiedGroupIdentity(peer.nodeId) ?? peer.nodeId;
-        if (member == service.selfId ||
-            !roster.contains(member) ||
-            decisions.containsKey(member)) {
-          continue;
-        }
+    final media = <NodeId, bool?>{};
+    final files = <NodeId, bool?>{};
+    // Room media and signed group attachment requests address members by
+    // roster identity. A linked device session counts for its owner once.
+    final seen = <NodeId>{};
+    const budget = Duration(seconds: 1);
+    final watch = Stopwatch()..start();
+    membersLoop:
+    for (final peer in peers) {
+      if (!peer.isActive) continue;
+      final member =
+          messaging.verifiedGroupIdentity(peer.nodeId) ?? peer.nodeId;
+      if (member == service.selfId ||
+          !roster.contains(member) ||
+          !seen.add(member)) {
+        continue;
+      }
+      for (final (check, results) in [
+        if (mediaPolicy != null) (mediaPolicy, media),
+        (messaging.inspectDirectPullPolicy, files),
+      ]) {
         final remaining = budget - watch.elapsed;
-        if (remaining <= Duration.zero || service.isDisposed) break;
+        if (remaining <= Duration.zero || service.isDisposed) break membersLoop;
         try {
-          decisions[member] = await mediaPolicy(member).timeout(remaining);
+          results[member] = await check(member).timeout(remaining);
         } on TimeoutException {
-          break;
+          break membersLoop;
         } catch (_) {
-          decisions[member] = null;
+          results[member] = null;
         }
       }
-      if (service.isDisposed) return null;
     }
+    if (service.isDisposed) return null;
     return GroupRoutes.inspect(
       self: service.selfId,
       members: roster,
-      mediaDecisions: mediaPolicy == null ? null : decisions,
+      mediaDecisions: mediaPolicy == null ? null : media,
+      fileDecisions: files,
       peers: peers,
       verifiedIdentity: messaging.verifiedGroupIdentity,
       configuration: (member) {
@@ -128,6 +138,7 @@ class GroupRoutes {
     required NodeId? Function(NodeId) verifiedIdentity,
     required Map<String, bool>? fallback,
     Map<NodeId, bool?>? mediaDecisions,
+    Map<NodeId, bool?>? fileDecisions,
     required ({bool alongside, bool cached, NostrWriteFailure? failure})?
     Function(NodeId)
     configuration,
@@ -185,6 +196,10 @@ class GroupRoutes {
       mediaUnknown: mediaDecisions == null
           ? 0
           : live.where((id) => mediaDecisions[id] == null).length,
+      filesDenied: live.where((id) => fileDecisions?[id] == false).length,
+      filesUnknown: fileDecisions == null
+          ? 0
+          : live.where((id) => fileDecisions[id] == null).length,
       paused: paused,
       disabled: disabled,
       refreshNeeded: refreshNeeded,
@@ -199,6 +214,8 @@ class GroupRoutes {
     l.groupRouteDirect(direct, yggdrasil),
     if (mediaDenied > 0) l.groupRouteMediaDenied(mediaDenied),
     if (mediaUnknown > 0) l.groupRouteMediaUnknown(mediaUnknown),
+    if (filesDenied > 0) l.groupRouteFilesDenied(filesDenied),
+    if (filesUnknown > 0) l.groupRouteFilesUnknown(filesUnknown),
     switch (relay) {
       true => l.chatRouteRelay,
       false => l.chatRouteNoRelay,

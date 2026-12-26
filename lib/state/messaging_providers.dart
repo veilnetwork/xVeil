@@ -83,7 +83,7 @@ final messagingServiceProvider = Provider<MessagingService>((ref) {
     streamRangeParallelism: xveilConfiguredStreamRangeParallelism(),
     streamRangeTargetBytes: xveilConfiguredStreamRangeTargetBytes(),
     p2pStreamAllowed: (peer) =>
-        ref.read(p2pPolicyProvider.notifier).allowsPeer(peer),
+        ref.read(p2pPolicyProvider.notifier).inspectPeer(peer),
     videoThumbMaker: makeVideoThumbB64,
     imageThumbMaker: makeMessageThumbB64,
   );

@@ -999,6 +999,22 @@
       }
     }
   },
+  "groupRouteFilesDenied": "Участников на связи, у которых настройки P2P запрещают скачивать вложения напрямую, — {count}. Копия может быть у другого участника, с которым разрешена передача.",
+  "@groupRouteFilesDenied": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "groupRouteFilesUnknown": "Участников на связи, для которых не удалось проверить разрешение на прямое скачивание вложений, — {count}.",
+  "@groupRouteFilesUnknown": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "groupRouteNostr": "Остальных участников с недавним ответом реле Nostr — {count}. Доставку подтверждают сами получатели.",
   "@groupRouteNostr": {
     "placeholders": {

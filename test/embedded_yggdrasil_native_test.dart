@@ -444,6 +444,7 @@ done
           endpoints: true,
         );
         final allowed = [false, true];
+        var denyFirstPull = false;
         VeilFlutterTransport client(int i) =>
             stacks[i]!.transport as VeilFlutterTransport;
         Future<void> wait(String stage, Future<bool> Function() ready) async {
@@ -475,7 +476,10 @@ done
                   store,
                   anonymous: false,
                   p2pStreamAllowed: (p) async =>
-                      !devices && allowed[i] && p == peer,
+                      !devices &&
+                      allowed[i] &&
+                      !(denyFirstPull && i == 0) &&
+                      p == peer,
                 )
                 ..ratchet = ratchetPersistenceFor(stacks[i], store)
                 ..start();
@@ -906,6 +910,7 @@ done
 
         if (handover) {
           await exerciseEmbeddedHandover(
+            denyFirstPull: (value) => denyFirstPull = value,
             stand: stand,
             groups: [await openGroup(0), await openGroup(1)],
             clients: [client(0), client(1)],

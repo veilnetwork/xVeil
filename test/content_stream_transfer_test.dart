@@ -3275,6 +3275,35 @@ void main() {
     },
   );
 
+  test('unknown attachment policy never opens a direct stream', () async {
+    await mB.dispose();
+    bool? decision;
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      plainFileStream: true,
+      p2pStreamAllowed: (_) async => decision,
+    )..start();
+    expect(await mB.inspectDirectPullPolicy(a), isNull);
+    decision = false;
+    expect(await mB.inspectDirectPullPolicy(a), isFalse);
+    decision = true;
+    expect(await mB.inspectDirectPullPolicy(a), isTrue);
+    expect(tB.p2pOpenedStreamCount, 0);
+    expect(tB.openedStreamCount, 0);
+    decision = null;
+    final bytes = _rnd(100000, 761);
+    final cid = await advertiseFromA(bytes);
+    final got = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+    got.ignore();
+    expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+    await got.timeout(const Duration(seconds: 4));
+    expect(await sB.loadFile(cid), bytes);
+    expect(tB.p2pOpenedStreamCount, 0);
+    expect(tB.openedStreamCount, greaterThan(0));
+  });
+
   for (final stalled in [false, true]) {
     test('direct file policy fails closed on open, stalled=$stalled', () async {
       await mA.dispose();
@@ -5364,6 +5393,9 @@ void main() {
     mB.selfIdentityHex = () async => identity.hex;
     mB.isOwnDevice = (p) async => p == a || p == identity;
     mA.isOwnDevice = (p) async => p == b || p == identity;
+
+    expect(await mB.inspectDirectPullPolicy(a), isTrue);
+    expect(await mB.inspectDirectPullPolicy(carol.nodeIdSync), isFalse);
 
     // CONTROL: this device does not know its siblings — nothing to ask.
     expect(

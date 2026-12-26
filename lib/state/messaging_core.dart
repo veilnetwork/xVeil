@@ -213,7 +213,7 @@ class MessagingService {
     Duration? streamOpenWriteGrace,
     Duration? streamRequestTimeout,
     Duration destinationIoTimeout = const Duration(seconds: 15),
-    Future<bool> Function(NodeId peer)? p2pStreamAllowed,
+    Future<bool?> Function(NodeId peer)? p2pStreamAllowed,
     Future<String?> Function(String path)? videoThumbMaker,
     Future<String?> Function(Uint8List bytes)? imageThumbMaker,
   }) : _deviceAuthorization =
@@ -264,7 +264,7 @@ class MessagingService {
            streamRequestTimeout ?? _configuredStreamRequestTimeout(),
        _contentStreams = _MessagingContentStreamLifecycle(destinationIoTimeout),
        _p2pStreamsEnabled = p2pStreamAllowed != null,
-       _p2pStreamAllowed = p2pStreamAllowed ?? _denyP2PStream,
+       _streamPolicy = p2pStreamAllowed ?? _denyP2PStream,
        _videoThumbMaker = videoThumbMaker ?? _noVideoThumb,
        _imageThumbMaker = imageThumbMaker ?? _noImageThumb;
 
@@ -285,7 +285,30 @@ class MessagingService {
   final Storage _storage;
   final PeerDeviceAuthorizationHandle? _deviceAuthorization;
   final bool _p2pStreamsEnabled;
-  final Future<bool> Function(NodeId peer) _p2pStreamAllowed;
+  final Future<bool?> Function(NodeId peer) _streamPolicy;
+
+  Future<bool> _p2pStreamAllowed(NodeId peer) async =>
+      await _streamPolicy(peer) == true;
+
+  /// Local consent only. This never prepares a route, requests a grant,
+  /// or checks whether the peer holds a particular attachment.
+  Future<bool?> inspectDirectPullPolicy(NodeId peer) =>
+      _inspectPullPolicy(peer, () => !_disposed);
+
+  Future<bool?> _inspectPullPolicy(NodeId peer, bool Function() active) async {
+    try {
+      if (_disposed || !active()) return null;
+      final own = await isOwnDevice?.call(peer) ?? false;
+      if (_disposed || !active()) return null;
+      if (own) return true;
+      if (!_p2pStreamsEnabled || _anonymous) return false;
+      final decision = await _streamPolicy(peer);
+      return !_disposed && active() ? decision : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   final Future<String?> Function(String path) _videoThumbMaker;
   final Future<String?> Function(Uint8List bytes) _imageThumbMaker;
 

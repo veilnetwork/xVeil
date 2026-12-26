@@ -44,6 +44,13 @@ class _Messaging extends Fake implements MessagingService {
   @override
   NodeId? verifiedGroupIdentity(NodeId device) => verified[device];
   final verified = <NodeId, NodeId>{};
+  final checks = <NodeId>[];
+  final permissions = <NodeId, bool?>{};
+  @override
+  Future<bool?> inspectDirectPullPolicy(NodeId peer) async {
+    checks.add(peer);
+    return permissions.containsKey(peer) ? permissions[peer] : true;
+  }
 }
 
 class _Local implements VeilFlutterTransport {
@@ -509,6 +516,8 @@ void main() {
     'room media policy counts active roster identities independently of Nostr',
     () async {
       final messaging = _Messaging()..verified[device] = contact;
+      messaging.permissions[contact] = null;
+      messaging.permissions[other] = false;
       final client = _Local()
         ..active = [
           peer(self),
@@ -535,6 +544,7 @@ void main() {
       expect(checked, isEmpty);
       final routes = (await read([self, contact, contact, other]))!;
       expect(checked, [contact, other]);
+      expect(messaging.checks, [contact, other]);
       expect(routes.direct, 2);
       for (final language in ['en', 'ru', 'es']) {
         final l = await AppL10n.delegate.load(Locale(language));
@@ -542,6 +552,8 @@ void main() {
           l.groupRouteDirect(2, 2),
           l.groupRouteMediaDenied(1),
           l.groupRouteMediaUnknown(1),
+          l.groupRouteFilesDenied(1),
+          l.groupRouteFilesUnknown(1),
           l.chatRouteNoRelay,
           l.chatRouteNostrUnknown,
         ]);
@@ -551,9 +563,11 @@ void main() {
       expect((await read([self, contact, other]))!.mediaDenied, 1);
       expect(checked, [contact]);
       messaging.verified.clear();
+      messaging.checks.clear();
       checked.clear();
       expect((await read([self, contact, other]))!.mediaDenied, 0);
       expect(checked, isEmpty);
+      expect(messaging.checks, isEmpty);
     },
   );
 
@@ -582,6 +596,7 @@ void main() {
       expect(checked, [contact]);
       expect(routes.direct, 2);
       expect(routes.mediaUnknown, 2);
+      expect(routes.filesUnknown, 2);
       expect(routes.mediaDenied, 0);
     },
   );

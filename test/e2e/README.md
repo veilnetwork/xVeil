@@ -1197,7 +1197,12 @@ exchange, both profiles post to both conversations at each stage.
 
 1. With Nostr offline each profile must have exactly one active contact
    session over embedded Yggdrasil. Check membership, invitation acceptance,
-   a public join by link, the posts and both outboxes.
+   a public join by link, the posts and both outboxes. Temporarily deny
+   direct attachment downloads on the first profile only. Both connection
+   panels there must report the restriction before and after the first
+   posts, with the session still active. Restore permission and check that
+   the restriction disappears. This step checks policy and message delivery.
+   It does not transfer an attachment.
 2. Enable local Nostr and cut only the inbound loopback paths between
    each worker and its client. Both neighbours must remain available when
    the sessions disappear. Check the route panel, Nostr deposits, posts
@@ -2786,6 +2791,13 @@ the 12-second retry window it must receive no verified source and no
 complete file. The test cancels outstanding retries and requires less
 than 256 KiB of traffic from B to C, including protocol overhead.
 
+On 26 December 2026 both checks passed with pinned Veil 0.12.14 on three
+isolated system Yggdrasil nodes. After the cut at 2,097,152 bytes and C's
+restart, the explicit retry recovered all 6,291,473 original bytes with
+one message. B forwarded 4,705,474 bytes including overhead. In the
+separate revocation run, B rejected the new request. C obtained no verified
+source or complete file. B forwarded 43,362 bytes including control traffic.
+
 Run `python3 -B tool/yggdrasil_stand.py --attachment-legacy-restart -r expanded`
 and repeat with `--attachment-legacy-revoke`. B's test writer omits the
 group scope setting. B closes its encrypted profile and reopens it with
@@ -4085,7 +4097,12 @@ Yggdrasil и обрыв TCP реальные. Проверяются исход�
 
 1. При отключённом Nostr у каждого профиля должна быть одна активная
    сессия через встроенный Yggdrasil. Проверяются членство, принятие
-   приглашения, вступление по публичной ссылке, записи и очереди.
+   приглашения, вступление по публичной ссылке, записи и очереди. Только в первом
+   профиле стенд временно запрещает скачивать вложения напрямую. До и
+   после первых сообщений ограничение должно отображаться на панелях
+   группы и канала только в этом профиле. Сессия остаётся активной.
+   После возврата разрешения предупреждение должно исчезнуть. Здесь
+   проверяется доставка сообщений, само вложение не передаётся.
 2. Стенд включает локальный Nostr и обрывает только входящие соединения
    между встроенными узлами и клиентами. При потере сессий оба подключения
    к соседу должны оставаться активными. Проверяются маршруты в настройках,
@@ -5735,6 +5752,14 @@ Veil через ygg0 без реле Veil. A публикует только с�
 подтверждённого источника или полного файла. Стенд отменяет оставшиеся
 попытки и проверяет, что B передал C менее 256 КиБ с учётом служебных данных.
 
+26.12.2026 обе проверки прошли на трёх изолированных системных узлах
+Yggdrasil с закреплённой Veil 0.12.14. После обрыва на 2 097 152 байтах
+и перезапуска C повторный запрос восстановил все 6 291 473 байта исходного
+файла. В истории осталось одно сообщение. B передал 4 705 474 байта
+с учётом служебного трафика. В отдельном прогоне с отзывом разрешения
+B отклонил новый запрос. C не получил ни подтверждённого источника,
+ни полного файла. Через B прошло 43 362 байта с учётом служебного трафика.
+
 Запустите `python3 -B tool/yggdrasil_stand.py --attachment-legacy-restart -r expanded`
 и повторите с `--attachment-legacy-revoke`. На B тест пропускает запись
 групповой отметки. До начала загрузки на C узел B закрывает зашифрованный
@@ -6156,6 +6181,14 @@ Neither an active session nor local consent proves remote admission.
 The call transport still requires an explicit grant and session admission.
 Run `TMPDIR=/private/tmp/ flutter test --no-pub test/chat_routes_test.dart test/p2p_policy_follows_the_identity_test.dart test/veil_group_call_media_test.dart`.
 
+Check direct attachment downloads separately. The panel uses the
+downloader's local policy for each connected member, including the
+exception for a verified device of the same account. Pending or failed
+reads must not grant a direct stream. The one-second budget is shared
+with the call checks. This snapshot does not request content, open a
+stream or establish that a member has a copy. The actual transfer still
+requires a valid source and grant. Run `TMPDIR=/private/tmp/ flutter test --no-pub test/content_stream_transfer_test.dart test/nostr_group_content_test.dart`.
+
 The group and channel connection panel counts identities once, within the
 current roster. For partial connectivity without a confirmed Veil relay, check the
 number lacking a direct path and the call and file limitations. A chat that
@@ -6263,6 +6296,15 @@ These timings cover a single local run and include connection setup work.
 не гарантируют готовности другой стороны. Для прямой передачи по-прежнему
 требуются разрешение и допуск к сессии.
 Запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/chat_routes_test.dart test/p2p_policy_follows_the_identity_test.dart test/veil_group_call_media_test.dart`.
+
+Отдельно проверьте скачивание вложений. Для каждого участника на связи
+панель применяет те же настройки, что и при загрузке, включая исключение
+для подтверждённого устройства того же пользователя. Пока настройки
+не загружены или при ошибке чтения прямой поток не открывается.
+На проверку звонков и вложений вместе отводится одна секунда. Панель
+не запрашивает файл, не открывает поток и не проверяет наличие копии.
+Для загрузки по-прежнему нужны подходящий источник и разрешение на выдачу.
+Запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/content_stream_transfer_test.dart test/nostr_group_content_test.dart`.
 
 В группе и канале каждый участник текущего состава учитывается один раз.
 Если подключение к реле Veil не подтверждено и связь есть лишь с частью

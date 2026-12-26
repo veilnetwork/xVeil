@@ -2469,6 +2469,16 @@ class AppL10nEs extends AppL10n {
   }
 
   @override
+  String groupRouteFilesDenied(int count) {
+    return 'Miembros conectados de los que tus ajustes P2P impiden descargar adjuntos directamente — $count. Otro miembro con permiso podría tener una copia.';
+  }
+
+  @override
+  String groupRouteFilesUnknown(int count) {
+    return 'Miembros conectados cuyo permiso de descarga directa no se pudo comprobar — $count.';
+  }
+
+  @override
   String groupRouteNostr(int count) {
     return 'Otros miembros con respuesta reciente de un relé Nostr — $count. Solo los destinatarios pueden confirmar la entrega.';
   }

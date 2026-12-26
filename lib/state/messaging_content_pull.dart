@@ -3141,14 +3141,8 @@ extension _MessagingContentPull on MessagingService {
     Duration budget,
   ) {
     var pending = true;
-    Future<bool> checkPolicy() async {
-      final ownDevice = await isOwnDevice?.call(peer) ?? false;
-      return pending &&
-          (ownDevice ||
-              (_p2pStreamsEnabled &&
-                  !_anonymous &&
-                  await _p2pStreamAllowed(peer)));
-    }
+    Future<bool> checkPolicy() async =>
+        await _inspectPullPolicy(peer, () => pending) == true;
 
     const policyBudget = Duration(seconds: 2);
     return Future.any<bool>([checkPolicy(), retired.then((_) => false)])

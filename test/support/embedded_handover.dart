@@ -21,6 +21,7 @@ import 'stand_relay.dart';
 /// connectivity. Do not drain mail, wake the outbox or trigger a new sync.
 Future<void> exerciseEmbeddedHandover({
   required IsolatedChatStand stand,
+  required void Function(bool) denyFirstPull,
   required List<GroupService> groups,
   required List<VeilFlutterTransport> clients,
   required List<HiddenVolumeStorage> stores,
@@ -116,7 +117,11 @@ Future<void> exerciseEmbeddedHandover({
   );
   final streams = <NodeId, NodeId?>{gid: null, room.space: room.channel};
   // Use exactly the reader shown by the group and channel settings tile.
-  Future<void> checkPanel({required bool mesh, required bool relay}) async {
+  Future<void> checkPanel({
+    required bool mesh,
+    required bool relay,
+    bool denied = false,
+  }) async {
     for (final i in [0, 1]) {
       for (final entry in streams.entries) {
         final routes = await GroupRoutes.read(
@@ -132,11 +137,13 @@ Future<void> exerciseEmbeddedHandover({
         expect(routes.yggdrasil, mesh ? 1 : 0);
         expect(routes.withoutDirect, mesh ? 0 : 1);
         expect(routes.relay, relay);
+        expect(routes.filesUnknown, 0);
+        expect(routes.filesDenied, denied && mesh && i == 0 ? 1 : 0);
         expect(routes.paused, relay ? 1 : 0);
         expect(routes.mailboxes, mesh || relay ? 0 : 1);
       }
     }
-    stdout.writeln('Handover panel mesh=$mesh relay=$relay');
+    stdout.writeln('Handover panel mesh=$mesh relay=$relay denied=$denied');
   }
 
   final expected = <NodeId, Set<(String, String, NodeId)>>{};
@@ -187,8 +194,12 @@ Future<void> exerciseEmbeddedHandover({
     return true;
   }
 
+  denyFirstPull(true);
+  await checkPanel(mesh: true, relay: false, denied: true);
   await post('mesh');
   await until('mesh histories and receipts', converged);
+  await checkPanel(mesh: true, relay: false, denied: true);
+  denyFirstPull(false);
   await meshOnly();
   await checkPanel(mesh: true, relay: false);
   // Keep the signed addresses and both uplinks. Fail only the inbound
