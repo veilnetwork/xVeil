@@ -1280,14 +1280,19 @@ durable row pending. With a sibling route or no endpoint resolver both
 paths still start immediately. Run both test files to cover receipt races
 and the fallback timer.
 
-The first group mic, camera or screen update has one exception. On a
-non-anonymous bidirectional realtime transport with no sibling selected,
-even without a resolver, the first realtime copy can request only a fast
+For room departures and changes to the mic, camera or screen, there is
+one exception. On a non-anonymous bidirectional realtime transport with
+no sibling selected, even without a resolver, the first realtime copy
+can request only a fast
 receipt (`ra`, up to 4,096 encoded bytes). Older receivers ignore the hint.
 The sender waits up to 200 ms for the authenticated receipt. The ordinary
 copy, persisted row and every retry omit the hint. Losing the receipt
-therefore restores ordinary delivery and the first retry at 250 ms still
-requests both receipts. Run `TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_ack_test.dart --plain-name track` for both loss directions.
+therefore restores ordinary delivery. The first retry requests both
+receipts. Track changes retry at 250 ms. On these direct identity routes,
+a leave schedules the first retry at 750 ms so the ordinary copy has time
+to get an ACK. A full outbox flush observes the same initial delay. If
+both initial paths fail, the next attempt can take 500 ms longer.
+Run `TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_ack_test.dart` for both loss directions.
 
 On Veil 0.12.14, one `--room-repair` trial per configuration on one Mac
 with `XV_YGG_QUEUE_DIAGNOSTICS=1 XVEIL_LOG_STDOUT=1` gave these totals
@@ -1460,6 +1465,16 @@ departures / drained / follow-up were 1653 / 2472 / 2826 for system
 the local `finished` barrier and includes subsequent waits. The respective
 sums of local drop lower bounds over all phases were 48, 48 and 24.
 These counts do not measure lost chat messages.
+
+After enabling fast leave receipts and spacing the first retry, one
+repeat of each run in the same order recorded 12, 11 and 0 fast leave
+retries (previously 13, 16 and 4). The new cumulative maxima in ms were
+1739 / 2045 / 2317, 2241 / 2459 / 2851 and 408 / 525 / 3003. All six
+departures and the follow-up reached their intended recipients exactly
+once in each trial. The local drop floors were 32, 48 and 10. Embedded
+AppSendSealed attempts rose from 125 to 149 and departure checks took
+longer. Single trials with different traffic volumes do not demonstrate
+a general latency or congestion improvement.
 
 Use `XV_YGG_QUEUE_DIAGNOSTICS=1 python3 -B tool/yggdrasil_stand.py --triangle-video --room-repair -r expanded`
 to compare local submissions during the one-way audio gap. The stand counts
@@ -3712,15 +3727,19 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 не подключён, оба пути начинают отправку сразу. Проверка таймера и
 подтверждения во время отправки охватывает два файла.
 
-Исключение касается первой отправки каждого изменения микрофона, камеры
-или экрана группы. На неанонимном двустороннем транспорте реального времени,
-если не выбрано другое устройство, даже без функции выбора маршрута первая
+Исключение касается первой отправки уведомления о выходе из комнаты
+или изменении микрофона, камеры или экрана. На неанонимном двустороннем
+транспорте реального времени, если не выбрано другое устройство, даже без функции выбора маршрута первая
 быстрая копия может запросить только быструю квитанцию (поле `ra`, до
 4 096 байт после кодирования). Старые версии игнорируют поле. Отправитель
 ждёт проверенную квитанцию до 200 мс. В обычной копии, сохранённой записи
 и повторах поля нет. При потере квитанции уходит обычная копия, а первый
-повтор через 250 мс снова запрашивает обе квитанции. Проверка потери сигнала
-и потери ответа — `TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_ack_test.dart --plain-name track`.
+повтор снова запрашивает обе квитанции. Изменения дорожек повторяются
+через 250 мс. При выходе из комнаты по такому маршруту без переадресации на другое устройство
+первый повтор назначен через 750 мс, чтобы успело прийти подтверждение
+обычной копии. Общий обход очереди учитывает ту же задержку. Если обе
+первые отправки не прошли, следующая попытка может начаться на 500 мс
+позже. Проверка потери сигнала и ответа — `TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_ack_test.dart`.
 
 На Veil 0.12.14 для каждого варианта выполнен один прогон `--room-repair`
 на трёх профилях одного Mac с `XV_YGG_QUEUE_DIAGNOSTICS=1 XVEIL_LOG_STDOUT=1`.
@@ -3909,6 +3928,17 @@ A и B пишет B, после восстановления пишет C. Ка�
 Суммарные нижние оценки числа сбросов в локальных очередях за все этапы
 составили 48, 48 и 24 соответственно. По ним нельзя судить о числе
 потерянных сообщений чата.
+
+После включения быстрых квитанций выхода и увеличения интервала до
+первого повтора в тех же сценариях зарегистрировали 12, 11 и 0 быстрых
+повторов выхода (ранее 13, 16 и 4). Новые максимумы в мс в том же порядке
+составили 1739 / 2045 / 2317, 2241 / 2459 / 2851 и 408 / 525 / 3003.
+В каждом прогоне получатели увидели все шесть уведомлений и сообщение
+после звонка ровно по одному разу. Нижние границы сбросов составили
+32, 48 и 10. На встроенном узле число попыток AppSendSealed выросло со
+125 до 149, проверка выхода заняла больше времени. По единичным прогонам
+с разным объёмом трафика нельзя заключить, что задержка или нагрузка
+на очереди стабильно уменьшилась.
 
 Для сравнения отправок во время одностороннего обрыва звука запустите
 `XV_YGG_QUEUE_DIAGNOSTICS=1 python3 -B tool/yggdrasil_stand.py --triangle-video --room-repair -r expanded`.

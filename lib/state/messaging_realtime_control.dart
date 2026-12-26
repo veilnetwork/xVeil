@@ -1010,23 +1010,32 @@ class _MessagingRealtimeControl {
               signal.type == GroupCallSignalType.join)) {
         unawaited(_lookupCallEndpoints(peer, current, group: true));
       }
-      var firstTrackUpdate =
-          signal.type == GroupCallSignalType.renegotiate &&
+      var firstRoomUpdate =
+          (signal.type == GroupCallSignalType.renegotiate ||
+              signal.type == GroupCallSignalType.leave) &&
           _racesCallPaths &&
           _owner._transport is RealtimeInboundTransport;
       await outbox.send(
         peer,
         frameId,
         envelope,
+        // Leave already has an ordinary fallback at 200 ms. Allow a
+        // full extra retry interval for its receipt before repeating both
+        // paths. Keep setup and track changes on the low-latency ladder.
+        firstCallRetry: firstRoomUpdate &&
+                signal.type == GroupCallSignalType.leave &&
+                (_owner.routeFor?.call(peer) ?? peer) == peer
+            ? const Duration(milliseconds: 750)
+            : _MessagingOutbox._callSignalLiveResend,
         liveSender: (wire) {
-          final first = firstTrackUpdate;
-          firstTrackUpdate = false;
+          final first = firstRoomUpdate;
+          firstRoomUpdate = false;
           return _sendCallLive(
             peer,
             wire,
             contactIdentity: true,
             callFrameId: frameId,
-            firstTrackUpdate: first ? envelope : null,
+            firstRoomUpdate: first ? envelope : null,
             admitTransport: current,
           );
         },
@@ -1056,7 +1065,7 @@ class _MessagingRealtimeControl {
     Uint8List wire, {
     required bool contactIdentity,
     WireEnvelope? presence,
-    WireEnvelope? firstTrackUpdate,
+    WireEnvelope? firstRoomUpdate,
     String? callFrameId,
     bool preferRealtime = false,
     bool Function()? admitTransport,
@@ -1152,11 +1161,11 @@ class _MessagingRealtimeControl {
     // The opt-in is ephemeral. In particular never write it to the durable
     // row, or restore it when the sender cannot receive realtime receipts.
     Uint8List? firstWire;
-    if (firstTrackUpdate != null &&
+    if (firstRoomUpdate != null &&
         callFrameId != null &&
         wire.length <= _roomReceiptLimit &&
         (routeFor?.call(peer) ?? peer) == peer) {
-      final tagged = firstTrackUpdate
+      final tagged = firstRoomUpdate
           .withFrameId(callFrameId, realtimeRoomAckOnly: true)
           .encode();
       if (tagged.length <= _roomReceiptLimit) firstWire = tagged;
@@ -1182,7 +1191,7 @@ class _MessagingRealtimeControl {
       try {
         final rejected = realtimeRejected = Completer<void>();
         await rejected.future.timeout(
-          // Allow a second signaling turn for track updates while keeping
+          // Allow a second signaling turn for room updates while keeping
           // the original fallback ahead of the first 250 ms redrive.
           firstWire == null
               ? const Duration(milliseconds: 120)

@@ -590,12 +590,16 @@ class _MessagingOutbox {
     }
   }
 
-  void recordQueued(String frameId, String peerHex, {bool callSignal = false}) {
+  void recordQueued(
+    String frameId,
+    String peerHex, {
+    Duration firstRetry = _liveResend,
+  }) {
     _invalidateCandidate(peerHex, frameId);
     final now = _owner._retryNow();
     _liveBackoff[_key(peerHex, frameId)] = (
       count: 1,
-      nextAt: now.add(callSignal ? _callSignalLiveResend : _liveResend),
+      nextAt: now.add(firstRetry),
       peer: peerHex,
       lastSentAt: now,
     );
@@ -699,6 +703,7 @@ class _MessagingOutbox {
     String frameId,
     Uint8List wire, {
     DateTime? transientDeadline,
+    Duration firstCallRetry = _callSignalLiveResend,
   }) async {
     final key = _key(peer.hex, frameId);
     final replication = MessagingService._isReplicationFrame(frameId);
@@ -716,7 +721,7 @@ class _MessagingOutbox {
     }
     try {
       await _owner._storage.enqueueOutboxFrame(frameId, peer.hex, wire);
-      _recordEnqueued(peer, frameId, wire);
+      _recordEnqueued(peer, frameId, wire, firstCallRetry: firstCallRetry);
     } finally {
       if (_isTransientFrame(frameId) || replication) _endAgePublish(key);
     }
@@ -800,7 +805,12 @@ class _MessagingOutbox {
     }
   }
 
-  void _recordEnqueued(NodeId peer, String frameId, Uint8List wire) {
+  void _recordEnqueued(
+    NodeId peer,
+    String frameId,
+    Uint8List wire, {
+    Duration firstCallRetry = _callSignalLiveResend,
+  }) {
     _rememberCallReceipt(peer.hex, frameId, wire);
     final tid = _MessagingReplication._canonicalReplicationChunkTransfer(
       frameId,
@@ -821,7 +831,9 @@ class _MessagingOutbox {
     recordQueued(
       frameId,
       peer.hex,
-      callSignal: _MessagingMailboxDelivery.isCallSignalId(frameId),
+      firstRetry: _MessagingMailboxDelivery.isCallSignalId(frameId)
+          ? firstCallRetry
+          : _liveResend,
     );
   }
 
@@ -904,6 +916,7 @@ class _MessagingOutbox {
     bool awaitLive = true,
     bool startLiveBeforeEnqueue = false,
     bool waitForFastRetry = true,
+    Duration firstCallRetry = _callSignalLiveResend,
     bool Function()? canPublish,
     void Function()? onEnqueued,
     Future<void> Function(Future<void> Function())? ownEnqueue,
@@ -993,7 +1006,11 @@ class _MessagingOutbox {
       if (!current()) return;
       Future<void> persist() async {
         await enqueue(
-          peer, frameId, wire, transientDeadline: transientDeadline,
+          peer, frameId, wire,
+          transientDeadline: transientDeadline,
+          // A full outbox flush must respect the same initial grace as
+          // the dedicated fast timer.
+          firstCallRetry: firstCallRetry,
         );
         onEnqueued?.call();
       }
@@ -1061,6 +1078,7 @@ class _MessagingOutbox {
         wire,
         liveSender,
         waitForSubmission: waitForFastRetry,
+        firstDelay: firstCallRetry,
         consentEpoch: consentEpoch,
       );
     }
@@ -1104,6 +1122,7 @@ class _MessagingOutbox {
     Uint8List wire,
     Future<void> Function(Uint8List wire) liveSender, {
     required bool waitForSubmission,
+    required Duration firstDelay,
     required Object? consentEpoch,
   }) {
     _fastCallRetryTimers.remove(frameId)?.cancel();
@@ -1178,7 +1197,7 @@ class _MessagingOutbox {
       });
     }
 
-    schedule(_callSignalLiveResend, _fastCallRetryAttempts);
+    schedule(firstDelay, _fastCallRetryAttempts);
   }
 
   /// Wake queued frames when the overlay regains a usable session.

@@ -455,89 +455,122 @@ void main() {
     }
   });
 
-  Future<void> changeTracks() => sender.sendGroupCallSignal(
-    peer,
-    GroupCallSignal(
-      groupId: _id(9),
-      callId: 'live-room',
-      author: me,
-      membershipEpoch: 1,
-      type: GroupCallSignalType.renegotiate,
-      media: const CallMedia(audio: true),
-      sentAtMs: DateTime.now().millisecondsSinceEpoch,
-      nonce: '000000000000000000000001',
-      signature: Uint8List(64),
-      authorPubKey: Uint8List(32),
-    ),
-    'verified track update',
-    canPublish: () => true,
-  );
+  Future<void> sendRoomUpdate({bool leaving = false}) =>
+      sender.sendGroupCallSignal(
+        peer,
+        GroupCallSignal(
+          groupId: _id(9),
+          callId: 'live-room',
+          author: me,
+          membershipEpoch: 1,
+          type: leaving
+              ? GroupCallSignalType.leave
+              : GroupCallSignalType.renegotiate,
+          media: const CallMedia(audio: true),
+          sentAtMs: DateTime.now().millisecondsSinceEpoch,
+          nonce: '000000000000000000000001',
+          signature: Uint8List(64),
+          authorPubKey: Uint8List(32),
+        ),
+        leaving ? 'verified leave' : 'verified track update',
+        canPublish: leaving ? null : () => true,
+      );
 
-  test('a fast room track update avoids both ordinary copies', () async {
-    a.other = b;
-    b.other = a;
-    receiver.onGroupCallSignal = (_, body) async =>
-        body == 'verified track update';
-    await changeTracks();
-    await pumpEventQueue();
-    expect(b.receipts, isNotEmpty);
-    expect(await aStore.pendingOutboxFrames(), isEmpty);
-    await Future<void>.delayed(const Duration(milliseconds: 260));
-    expect(a.ordinaryRoomSignals, 0);
-    expect(b.ordinaryReceipts, isEmpty);
-  });
+  for (final leaving in [false, true]) {
+    final event = leaving ? 'leave' : 'track update';
+    test('a fast room $event avoids both ordinary copies', () async {
+      a.other = b;
+      b.other = a;
+      receiver.onGroupCallSignal = (_, body) async => body == 'verified $event';
+      await sendRoomUpdate(leaving: leaving);
+      await pumpEventQueue();
+      expect(b.receipts, isNotEmpty);
+      expect(await aStore.pendingOutboxFrames(), isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 260));
+      expect(a.ordinaryRoomSignals, 0);
+      expect(b.ordinaryReceipts, isEmpty);
+    });
 
-  test('lost fast track receipts restore ordinary delivery on retry', () async {
-    a.other = b;
-    receiver.onGroupCallSignal = (_, _) async => true;
-    await changeTracks();
-    await pumpEventQueue();
-    final pending = (await aStore.pendingOutboxFrames()).single;
-    expect(b.ordinaryReceipts, isEmpty);
+    test(
+      'lost fast $event receipts restore ordinary delivery on retry',
+      () async {
+        a.other = b;
+        receiver.onGroupCallSignal = (_, _) async => true;
+        await sendRoomUpdate(leaving: leaving);
+        await pumpEventQueue();
+        final pending = (await aStore.pendingOutboxFrames()).single;
+        expect(b.ordinaryReceipts, isEmpty);
+        final fallback = await a.firstRoomFallback.future.timeout(
+          const Duration(seconds: 2),
+        );
+        expect(a.liveRoomSignals.first.realtimeRoomAckOnly, isTrue);
+        expect(WireEnvelope.decode(pending.wire).realtimeRoomAckOnly, isFalse);
+        expect(fallback.frameId, pending.frameId);
+        expect(fallback.realtimeRoomAckOnly, isFalse);
+        b.other = a;
+        await Future<void>.delayed(Duration(milliseconds: leaving ? 750 : 230));
+        expect(a.liveRoomSignals.last.realtimeRoomAckOnly, isFalse);
+        expect(b.ordinaryReceipts, contains(pending.frameId));
+        expect(await aStore.pendingOutboxFrames(), isEmpty);
+      },
+    );
+
+    test('ordinary $event delivery survives a silent realtime lane', () async {
+      final received = <String>[];
+      receiver.onGroupCallSignal = (_, body) async {
+        received.add(body);
+        return true;
+      };
+      await sendRoomUpdate(leaving: leaving);
+      final fallback = await a.firstRoomFallback.future.timeout(
+        const Duration(seconds: 2),
+      );
+      expect(fallback.realtimeRoomAckOnly, isFalse);
+      b.inbound.add(
+        InboundMessage(
+          src: me,
+          payload: fallback.encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      await pumpEventQueue();
+      expect(received, ['verified $event']);
+      expect(b.ordinaryReceipts, [fallback.frameId]);
+      a.inbound.add(
+        InboundMessage(
+          src: peer,
+          payload: WireEnvelope.ack(b.ordinaryReceipts.single!).encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      await pumpEventQueue();
+      expect(await aStore.pendingOutboxFrames(), isEmpty);
+    });
+  }
+
+  test('a delayed leave ACK prevents a second round of submissions', () async {
+    await sendRoomUpdate(leaving: true);
     final fallback = await a.firstRoomFallback.future.timeout(
       const Duration(seconds: 2),
     );
-    expect(a.liveRoomSignals.first.realtimeRoomAckOnly, isTrue);
-    expect(WireEnvelope.decode(pending.wire).realtimeRoomAckOnly, isFalse);
-    expect(fallback.frameId, pending.frameId);
-    expect(fallback.realtimeRoomAckOnly, isFalse);
-    b.other = a;
-    await Future<void>.delayed(const Duration(milliseconds: 230));
-    expect(a.liveRoomSignals.last.realtimeRoomAckOnly, isFalse);
-    expect(b.ordinaryReceipts, contains(pending.frameId));
-    expect(await aStore.pendingOutboxFrames(), isEmpty);
-  });
-
-  test('ordinary track delivery survives a silent realtime lane', () async {
-    final received = <String>[];
-    receiver.onGroupCallSignal = (_, body) async {
-      received.add(body);
-      return true;
-    };
-    await changeTracks();
-    final fallback = await a.firstRoomFallback.future.timeout(
-      const Duration(seconds: 2),
-    );
-    expect(fallback.realtimeRoomAckOnly, isFalse);
-    b.inbound.add(
-      InboundMessage(
-        src: me,
-        payload: fallback.encode(),
-        provenance: SenderProvenance.sessionPeer,
-      ),
-    );
+    // The fixture exposes both direct and relay realtime lanes.
+    await Future<void>.delayed(const Duration(milliseconds: 180));
+    await sender.flushOutbox();
     await pumpEventQueue();
-    expect(received, ['verified track update']);
-    expect(b.ordinaryReceipts, [fallback.frameId]);
+    expect(a.liveRoomSignals, hasLength(2));
+    expect(a.ordinaryRoomSignals, 1);
     a.inbound.add(
       InboundMessage(
         src: peer,
-        payload: WireEnvelope.ack(b.ordinaryReceipts.single!).encode(),
+        payload: WireEnvelope.ack(fallback.frameId!).encode(),
         provenance: SenderProvenance.sessionPeer,
       ),
     );
     await pumpEventQueue();
     expect(await aStore.pendingOutboxFrames(), isEmpty);
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    expect(a.liveRoomSignals, hasLength(2));
+    expect(a.ordinaryRoomSignals, 1);
   });
 
   test('sibling delivery does not suppress ordinary track receipts', () async {
@@ -545,7 +578,7 @@ void main() {
     a.other = b;
     b.other = a;
     receiver.onGroupCallSignal = (_, _) async => true;
-    await changeTracks();
+    await sendRoomUpdate();
     await pumpEventQueue();
     expect(a.liveRoomSignals.first.realtimeRoomAckOnly, isFalse);
     expect(a.ordinaryRoomSignals, 1);
@@ -556,7 +589,7 @@ void main() {
     a.other = b;
     b.other = a;
     receiver.onGroupCallSignal = (_, _) async => false;
-    await changeTracks();
+    await sendRoomUpdate();
     await pumpEventQueue();
     expect(a.liveRoomSignals.first.realtimeRoomAckOnly, isTrue);
     expect(b.receipts, isEmpty);
