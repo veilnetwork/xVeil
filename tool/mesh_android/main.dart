@@ -159,24 +159,29 @@ Future<void> main() async {
     var read = 0;
     Future<void> transfer(Socket stream, int end) async {
       final start = read;
+      Future<void> reply(int from, int until) async {
+        stream.add(
+          Uint8List.fromList(
+            List.generate(
+              until - from,
+              (i) => ((from + i) * 17 + 3 + ((from + i) >> 16)) & 255,
+            ),
+          ),
+        );
+        await stream.flush();
+      }
+
       final chunks = StreamIterator(stream);
       while (await chunks.moveNext().timeout(const Duration(seconds: 25))) {
         for (final byte in chunks.current) {
           check(byte == ((read * 13 + (read >> 17)) & 255), 'data');
           read++;
+          if (read == start + 24) await reply(start, read);
         }
         if (read >= end) break;
       }
       check(read == end, 'size');
-      stream.add(
-        Uint8List.fromList(
-          List.generate(
-            end - start,
-            (i) => ((start + i) * 17 + 3 + ((start + i) >> 16)) & 255,
-          ),
-        ),
-      );
-      await stream.flush();
+      await reply(start + 24, end);
     }
 
     await waitFor('go');

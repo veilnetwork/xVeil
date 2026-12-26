@@ -401,6 +401,21 @@ def process_present(pid):
     return str(pid) in output("adb", "shell", "ps", "-A", "-o", "PID").split()
 
 
+def transfer(conn, start, end):
+    # Local connect may precede mesh TCP. Verify a bounded prefix before
+    # sending bulk data, including on the replacement stream after a cut.
+    for left, right in ((start, start + 24), (start + 24, end)):
+        conn.sendall(bytes((i * 13 + (i >> 17)) & 255 for i in range(left, right)))
+        data = bytearray()
+        while len(data) < right - left:
+            chunk = conn.recv(min(65536, right - left - len(data)))
+            if not chunk:
+                break
+            data.extend(chunk)
+        if data != bytes((i * 17 + 3 + (i >> 16)) & 255 for i in range(left, right)):
+            raise RuntimeError(f"Wrong response at offset {left}")
+
+
 def exchange(package, worker, server, host, pause, usb, wifi):
     adb = ["adb", "shell", "run-as", package]
 
@@ -460,17 +475,6 @@ def exchange(package, worker, server, host, pause, usb, wifi):
                 socket.create_connection(("::1", int(port)), timeout=15))
         conn.settimeout(25)
         return conn
-
-    def transfer(conn, start, end):
-        conn.sendall(bytes((i * 13 + (i >> 17)) & 255 for i in range(start, end)))
-        data = bytearray()
-        while len(data) < end - start:
-            chunk = conn.recv(65536)
-            if not chunk:
-                break
-            data.extend(chunk)
-        if data != bytes((i * 17 + 3 + (i >> 16)) & 255 for i in range(start, end)):
-            raise RuntimeError("Wrong response")
 
     cut = 256 * 1024
     count = 1024 * 1024 + 17

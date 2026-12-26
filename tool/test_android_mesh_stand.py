@@ -8,12 +8,34 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import android_chat_stand as chat
 import android_mesh_stand as stand
 import yggdrasil_ng_stand as ng
+
+
+class StreamPrefixTest(unittest.TestCase):
+    def test_fragmented_reply_before_bulk_at_both_offsets(self):
+        for start in (0, 256 * 1024):
+            conn = Mock()
+            reply = bytes((i * 17 + 3 + (i >> 16)) & 255 for i in range(start, start + 35))
+            conn.recv.side_effect = [reply[:5], reply[5:24], reply[24:]]
+            stand.transfer(conn, start, start + 35)
+            sent = [call.args[0] for call in conn.sendall.call_args_list]
+            self.assertEqual(list(map(len, sent)), [24, 11])
+            self.assertEqual(b"".join(sent), bytes(
+                (i * 13 + (i >> 17)) & 255 for i in range(start, start + 35)))
+
+    def test_missing_or_old_reply_prevents_bulk(self):
+        for reply in (b"", bytes((i * 17 + 3) & 255 for i in range(24))):
+            conn = Mock()
+            conn.recv.return_value = reply
+            with self.assertRaisesRegex(RuntimeError, "offset 262144"):
+                stand.transfer(conn, 256 * 1024, 1024 * 1024 + 17)
+            conn.sendall.assert_called_once()
+            self.assertEqual(len(conn.sendall.call_args.args[0]), 24)
 
 
 class CellularStandTest(unittest.TestCase):

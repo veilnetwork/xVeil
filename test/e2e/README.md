@@ -362,6 +362,11 @@ The test installs a temporary debug package containing the release worker,
 uses an ephemeral adb reverse mapping to an isolated neighbour and removes
 both afterwards. It checks refusal before consent, force-stop, fresh profile
 startup, link loss and recovery, 1,048,593 bytes each way, revocation and exit.
+A loopback connection can open before mesh TCP is ready. On each stream
+the Mac sends the first 24 bytes of that segment and checks the phone's
+offset-specific response before sending the rest. These bytes count toward
+the transfer total. This keeps the initial write within the worker's
+65,560-byte limit even when the Mac dials.
 The peer is supplied by the fixture. This covers the Dart transport and Android
 launcher with in-memory settings. It does not exercise Veil, Nostr or mobile data.
 
@@ -370,6 +375,9 @@ of an existing file in the app's writable directory before creating a
 mesh seed. Android checks the supplied path against the read-only worker
 in the signed package. The stand interrupted the transfer at 256 KiB,
 verified the resumed bytes and checked process exit after revocation.
+With the prefix exchange, the old stream retired and the route returned
+in 3.3 s with macOS dialing and 2.8 s with Android dialing. These times
+exclude the remaining payload transfer.
 The iOS launch refusal is covered by a source check only.
 
 To test a one-sided USB to Wi-Fi handover, append `--wifi MAC_LAN_IPV4`.
@@ -3556,6 +3564,11 @@ ARM64 с доступом через adb. Выполните `TMPDIR=/private/tm
 reverse. После проверки удаляются пакет и перенаправление. Проверки охватывают
 запрет до согласия, принудительную остановку, новый профиль, обрыв и возврат
 связи, передачу 1 048 593 байтов в каждую сторону, отзыв доступа и завершение.
+Локальное соединение может открыться раньше, чем установится связь через
+Yggdrasil. На каждом новом соединении Mac отправляет первые 24 байта
+отрезка и проверяет ответ телефона с учётом смещения. Только после этого
+Mac передаёт остаток. Первые 24 байта входят в общий объём. Это соблюдает
+лимит 65 560 байт до установления связи, даже когда соединение начинает Mac.
 Настройки хранятся в памяти, адрес собеседника задаёт стенд. Veil, Nostr
 и мобильная сеть в этой проверке не участвуют.
 
@@ -3563,8 +3576,11 @@ reverse. После проверки удаляются пакет и перен
 существующего файла из каталога приложения до создания ключа узла.
 Android сверяет путь с защищённым от записи исполняемым файлом из
 подписанного APK. После обрыва на 256 КиБ стенд проверил продолжение
-передачи и завершение процесса после отзыва разрешения. Отказ от запуска
-на iOS проверен только по исходному коду.
+передачи и завершение процесса после отзыва разрешения. После добавления
+проверки первых 24 байт закрытие старого потока и возврат маршрута заняли
+3,3 с при подключении с Mac и 2,8 с при подключении с Android. Передача
+остатка в замер не входит. Отказ от запуска на iOS проверен только по
+исходному коду.
 
 Для перехода с USB на Wi-Fi добавьте `--wifi MAC_LAN_IPV4` с частным
 IPv4-адресом Mac, доступным напрямую по Wi-Fi с телефона. Стенд открывает
