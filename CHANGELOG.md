@@ -42,7 +42,7 @@ bumps may change behaviour a user notices.
   for each contact. Existing Nostr settings keep this option off.
 - Choose whether to list a new public community in search. Community
   settings show the choice recorded when it was created.
-- [Native chat recovery](doc/CHAT-RECOVERY.md) with Veil 0.12.14. Reuse
+- [Native chat recovery](doc/CHAT-RECOVERY.md) with Veil 0.12.15. Reuse
   responsive Mainline DHT contacts after restart, exchange direct messages
   and receipts over Yggdrasil or Nostr, or join a temporary relay by invitation.
 - Temporary relays can reuse a device-specific identity saved in the encrypted
@@ -50,6 +50,9 @@ bumps may change behaviour a user notices.
   or replace its saved identity. A stable ID can link sessions across IP addresses.
 
 ### Fixed
+
+- Recheck identity data once when it becomes visible during device sync.
+  If the file is still unreadable, stop without using an older copy.
 
 - Use reliable receipts for address updates between linked devices so
   cloud sync can finish while both devices exchange their documents.
