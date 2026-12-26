@@ -472,8 +472,8 @@ For a native Veil change before release, append
 `--veil-probe DIR FULL_COMMIT` to an Android messenger scenario. Use a
 clean checkout at the exact 40-character revision. Both Flutter plugin
 trees must match the xVeil pin. Leave `XV_ANDROID_NATIVE_ROOT` unset.
-The Android build uses a separate external Cargo target per checkout and
-revision and verifies packaged library bytes. This flag only selects the
+Each probe builds Veil in a fresh external Cargo target, removes it after
+staging the JNI library and verifies packaged library bytes. This flag only selects the
 Android library. Verify the Mac `VEIL_FFI_DYLIB` against the same source
 and run the recovery ABI check before comparing both ends. Without this
 flag the Android stand still requires the xVeil dependency pins.
@@ -534,11 +534,36 @@ after receipt of a video RTP marker. This does not test a decoder.
 Each `Room queue` summary covers one process. Role 0 reads only the
 test app PID from Android’s rolling log before teardown. Roles 1 and 2
 read the local Flutter output and the second desktop output respectively.
-`drops_at_least` is the largest cumulative Veil TX drop count observed.
-The warnings are throttled and do not identify the discarded frames.
+Add `--strict-queues` to `--room` to require all three reports. Each
+must contain the start and end markers of its own participant in order
+(`complete`), no malformed drop records and no observed TX rejection.
+A missing PID or an overwritten Android start marker fails the check.
+The markers cover the room exercise, not the entire process lifetime.
+They cannot detect individual log lines lost between them.
+`drops_at_least` takes the larger of the highest cumulative Veil TX drop
+count and the number of individual registry rejections logged by the
+process. The warnings are throttled and do not identify the discarded frames.
 Timing maxima cover logged slow IPC sends and waits for a send turn.
 They may come from different attempts. Missing observations cannot rule
 out congestion or establish end-to-end delay.
+
+On 2026-12-26 BV6600Pro, Mac and Windows 11 used `--room --room-chat
+--room-stress --room-pressure --strict-queues` with a pinned embedded
+Yggdrasil neighbour and no Veil relay. All six posts and all synthetic RTP
+packets arrived exactly once in both completed calls. Local Veil 3ac07cf7
+passed with 4,318 packets and no observed TX rejection. With pinned Veil
+0.12.14 the strict check failed after delivery of 6,074 packets. The three
+logs recorded at least 1, 8 and 8 drops respectively. The longest logged
+IPC sends were 2.004 s and 7.833 s across the two runs. Duration depends
+on queue drain, so packet totals are not a throughput comparison.
+With two Mac profiles and the phone, 3ac07cf7 also passed with all six
+posts, 4,126 packets and no observed TX rejection. Two further Windows
+attempts did not reach the call. One timed out during invitations with a
+cached Android library differing from clean builds in 64 KiB of ELF .got.
+The other used a matching clean build but SSH timed out. Neither counts
+as a media run. The cause of the byte difference is unknown.
+This test does not capture camera or microphone input. The local revision
+is unpublished and does not change the app's dependency pin.
 
 On 2026-12-26 two runs combining `--room --room-chat --room-stress
 --room-pressure` on BV6600Pro, Mac and Windows 11 with Veil 0.12.14 and
@@ -3287,9 +3312,9 @@ Android перезванивает голосом. На обоих устрой�
 `--veil-probe КАТАЛОГ ПОЛНЫЙ_ХЕШ` к сценарию мессенджера на Android.
 Укажите чистую копию репозитория и полный хеш коммита из 40 символов.
 Оба плагина Flutter должны совпадать с версиями, закреплёнными в xVeil.
-Оставьте `XV_ANDROID_NATIVE_ROOT` незаданным. Стенд выделяет отдельный
-внешний каталог Cargo для каждой копии и ревизии и сверяет библиотеки
-в APK побайтно. Параметр выбирает только библиотеку Android. Перед
+Оставьте `XV_ANDROID_NATIVE_ROOT` незаданным. Для каждого запуска стенд
+собирает Veil в новом внешнем каталоге Cargo, удаляет его после копирования
+библиотеки JNI и сверяет библиотеки в APK побайтно. Параметр выбирает только библиотеку Android. Перед
 сравнением убедитесь, что `VEIL_FFI_DYLIB` для Mac собрана из того же
 коммита и проходит проверку ABI восстановления. Без этого параметра
 Android использует закреплённые зависимости xVeil.
@@ -3350,11 +3375,37 @@ Flutter на одном Mac. У каждого профиля свой встр�
 Каждая сводка `Room queue` относится к одному процессу. Для роли 0
 перед остановкой читается кольцевой журнал Android только по PID тестового
 приложения. Роли 1 и 2 соответствуют первому и второму компьютерам.
-`drops_at_least` показывает наибольшее замеченное значение накопительного
-счётчика отбросов Veil. Предупреждения выходят с пропусками и не указывают
+Для `--room` параметр `--strict-queues` требует три сводки. В каждой
+должны быть отметки начала и конца сценария для своего участника в верном
+порядке (`complete`). Повреждённая запись о сбросе, любой замеченный отказ
+очереди отправки, недоступный PID или затёртая начальная отметка Android
+приводят к ошибке проверки. Отметки охватывают проверку комнаты. Потерю
+отдельных строк между отметками по ним обнаружить нельзя.
+`drops_at_least` берёт большее из двух чисел — наибольшего замеченного
+значения общего счётчика и числа отдельных отказов очереди в журнале. Предупреждения выходят с пропусками и не указывают
 тип отброшенного кадра. Максимумы времени медленной отправки IPC и ожидания
 своей очереди могут относиться к разным попыткам. По ним нельзя определить
 сквозную задержку, а отсутствие записей не исключает перегрузку.
+
+26.12.2026 BV6600Pro, Mac и Windows 11 прошли сценарий `--room --room-chat
+--room-stress --room-pressure --strict-queues` через закреплённого соседа
+встроенных узлов Yggdrasil без реле Veil. В обоих состоявшихся звонках
+все шесть сообщений и все синтетические пакеты RTP дошли без дублей.
+С локальной сборкой Veil 3ac07cf7 доставлено 4 318 пакетов без замеченных
+сбросов. Со штатной Veil 0.12.14 после доставки 6 074 пакетов строгая
+проверка завершилась ошибкой. В журналах телефона, Mac и Windows отмечено
+минимум 1, 8 и 8 сбросов соответственно. Самая долгая зарегистрированная
+отправка IPC заняла 2,004 с в первом прогоне и 7,833 с во втором.
+Длительность зависит от опустошения очередей, поэтому число пакетов
+не измеряет пропускную способность. С двумя профилями Mac и телефоном
+3ac07cf7 также прошла проверку. Доставлены все шесть сообщений и 4 126
+пакетов, сбросов не замечено. Ещё две попытки с Windows до звонка не дошли.
+В первой истекло время ожидания приглашений. Библиотека Android из кэша
+отличалась от чистых сборок на 64 КиБ в секции .got ELF, причина неизвестна.
+Во второй хеш чистой сборки совпал, но Windows не ответила по SSH.
+Обе попытки исключены из результатов проверки медиа.
+Камеры и микрофоны не использовались.
+Локальная ревизия не опубликована, версия зависимости в приложении прежняя.
 
 26.12.2026 два прогона `--room --room-chat --room-stress --room-pressure`
 на BV6600Pro, Mac и Windows 11 с Veil 0.12.14 через общего изолированного

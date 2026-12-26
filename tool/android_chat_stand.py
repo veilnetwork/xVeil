@@ -39,11 +39,11 @@ def archive(repo, dest, *paths):
             raise RuntimeError(f"Cannot stage {repo}")
 
 
-def native(repo, crate, *flags, stand_target=None, probe_revision=None):
+def native(repo, crate, *flags, stand_target=None, probe_revision=None, probe_stack=None):
     if output("git", "-C", repo, "status", "--porcelain", "--untracked-files=no"):
         raise RuntimeError(f"Commit changes in {repo} before staging bindings")
     if probe_revision is not None and (
-        stand_target is not None or not probe_revision
+        stand_target is not None or probe_stack is None or not probe_revision
         or output("git", "-C", repo, "rev-parse", "HEAD") != probe_revision
     ):
         raise ValueError("Invalid native probe target or revision")
@@ -71,7 +71,15 @@ def native(repo, crate, *flags, stand_target=None, probe_revision=None):
         key = hashlib.sha256(os.fsencode(repo)).hexdigest()[:12]
         suffix = f"-{probe_revision}" if probe_revision else ""
         target = DISK / "target" / f"xveil-android-stand-{key}{suffix}"
-        target.mkdir(parents=True, exist_ok=True)
+        if probe_revision:
+            # A cached .so can change on disk without a source or mtime change.
+            # Keep each override isolated until its JNI copy has been staged.
+            target.parent.mkdir(exist_ok=True)
+            target = Path(probe_stack.enter_context(tempfile.TemporaryDirectory(
+                dir=target.parent, prefix=target.name + "-"
+            )))
+        else:
+            target.mkdir(parents=True, exist_ok=True)
         guarded_build(repo, target, command)
     else:
         # Only the current checkout's locked submodules, never an override.

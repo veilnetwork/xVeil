@@ -106,16 +106,18 @@ def messenger_inputs(app, fixtures, probe=None):
     receiver = (fixtures / "attachment.dart").read_text().replace("../stand_tls.dart", "stand_tls.dart")
     (app / "lib/main.dart").write_text(receiver.replace("../../test/support/", ""))
     inputs = []
-    for plugin, lib in [
-        ("veil/flutter/veil_flutter",
-         native(veil, "veilclient-ffi", "--no-default-features", "--features",
-                "node-embedded", stand_target=base, probe_revision=probe[1] if probe else None)),
-        ("hidden-volume/experimental/flutter_plugin/hidden_volume",
-         native(HV, "hidden-volume-ffi", "--release", stand_target=base)),
-    ]:
-        dest = app / "third_party" / plugin / "android/src/main/jniLibs" / ABI
-        dest.mkdir(parents=True, exist_ok=True)
-        inputs.append(shutil.copy2(lib, dest / lib.name))
+    with contextlib.ExitStack() as stack:
+        for plugin, lib in [
+            ("veil/flutter/veil_flutter",
+             native(veil, "veilclient-ffi", "--no-default-features", "--features",
+                    "node-embedded", stand_target=base, probe_revision=probe[1] if probe else None,
+                    probe_stack=stack)),
+            ("hidden-volume/experimental/flutter_plugin/hidden_volume",
+             native(HV, "hidden-volume-ffi", "--release", stand_target=base)),
+        ]:
+            dest = app / "third_party" / plugin / "android/src/main/jniLibs" / ABI
+            dest.mkdir(parents=True, exist_ok=True)
+            inputs.append(shutil.copy2(lib, dest / lib.name))
     if probe:
         verified_veil_probe(probe)
         print(f"Android Veil probe {probe[1]}", flush=True)
@@ -229,14 +231,17 @@ def phone(package, apk):
         run("adb", "uninstall", package)
 
 
-def room_stats(lines):
+def room_stats(lines, index=None):
     # All counters belong to one process. Do not combine cumulative warnings
     # or include identifiers, packet bodies or arbitrary log text in the report.
     queue = QueueDiagnostics()
     result = dict(slow_sends=0, turn_waits=0, max_total_ms=None,
                   max_plan_ms=None, max_turn_ms=None)
+    markers = []
     for line in lines:
-        if "LIMIT tx_queue:" in line:
+        if index is not None and "xVeil room queue " in line and len(markers) < 3:
+            markers.append(line.split("xVeil room queue ", 1)[1].strip())
+        if "LIMIT tx_queue:" in line or "veil::queue_full" in line:
             queue.consume(line)
         if "ipc.send_slow " in line:
             result["slow_sends"] += 1
@@ -250,11 +255,23 @@ def room_stats(lines):
             value = re.search(rf"\b{field}=(\d{{1,20}})\b", line)
             if value:
                 result[key] = max(result[key] or 0, int(value[1]))
-    return dict(result, drops_at_least=queue.drops_floor, invalid_limits=queue.invalid)
+    if index is not None:
+        result["complete"] = markers == [f"begin {index}", f"end {index}"]
+    return dict(result, drops_at_least=queue.summary()["drops_at_least"],
+                invalid_limits=queue.invalid)
+
+
+def check_room_queues(reports):
+    for index in range(3):
+        report = reports.get(index)
+        if not report or not report["complete"] or report["invalid_limits"]:
+            raise RuntimeError(f"Incomplete room queue diagnostics for role {index}")
+        if report["drops_at_least"]:
+            raise RuntimeError(f"Room TX queue rejection for role {index}")
 
 
 @contextlib.contextmanager
-def room_output(index):
+def room_output(index, reports=None):
     # Keep the launcher's stdout exclusively for barrier records.
     read, write = os.pipe()
 
@@ -264,7 +281,10 @@ def room_output(index):
                 for line in stream:
                     print(line, end="", flush=True)
                     yield line
-            print(f"Room queue {index} {json.dumps(room_stats(forward()))}", flush=True)
+            report = room_stats(forward(), index)
+            if reports is not None:
+                reports[index] = report
+            print(f"Room queue {index} {json.dumps(report)}", flush=True)
 
     reader = threading.Thread(target=monitor, daemon=True)
     reader.start()
@@ -285,14 +305,16 @@ def phone_stats(package):
         if not re.fullmatch(r"[1-9][0-9]*", pid):
             raise ValueError()
         lines = output("adb", "logcat", "-d", "--pid=" + pid, "-v", "raw")
-        print(f"Room queue 0 {json.dumps(room_stats(lines.splitlines()))}", flush=True)
+        report = room_stats(lines.splitlines(), 0)
+        print(f"Room queue 0 {json.dumps(report)}", flush=True)
+        return report
     except (ValueError, subprocess.SubprocessError, OSError):
         print("Room queue 0 unavailable", flush=True)
 
 
-def room_profiles(work, package, binary, neighbour, launcher=None):
+def room_profiles(work, package, binary, neighbour, launcher=None, reports=None):
     def participant(index):
-        with room_output(index) as diagnostics:
+        with room_output(index, reports) as diagnostics:
             if index == 2 and launcher:
                 from room_peer import coordinate
                 return coordinate(work, launcher, package, neighbour, diagnostics=diagnostics)
@@ -483,12 +505,16 @@ def main():
     parser.add_argument("--room-stress", action="store_true", help="Use increasing RTP sizes with --room")
     parser.add_argument("--room-pressure", action="store_true",
                         help="Apply group video budgets and report pressure during --room-stress")
+    parser.add_argument("--strict-queues", action="store_true",
+                        help="Require complete room logs and no observed TX rejection on any role")
     parser.add_argument("--room-peer", type=Path, help="Local launcher for a remote second desktop role")
     args = parser.parse_args()
     if args.room_peer:
         if not args.room or not args.room_peer.is_file() or not os.access(args.room_peer, os.X_OK):
             parser.error("--room-peer requires --room and an executable launcher")
         args.room_peer = args.room_peer.resolve()
+    if args.strict_queues and not args.room:
+        parser.error("--strict-queues requires --room")
     if args.room_chat and not args.room:
         parser.error("--room-chat requires --room")
     if args.room_pressure and not args.room_stress:
@@ -524,10 +550,13 @@ def main():
             apk = build(work, package, f"{wifi.local}:{port}#{pin}", None, "",
                         room=True, stress=args.room_stress, probe=args.veil_probe)
             with phone(package, apk):
+                reports = {}
                 try:
-                    room_profiles(work, package, binary, neighbour, args.room_peer)
+                    room_profiles(work, package, binary, neighbour, args.room_peer, reports)
                 finally:
-                    phone_stats(package)
+                    reports[0] = phone_stats(package)
+                if args.strict_queues:
+                    check_room_queues(reports)
                 if not wifi.observed.is_set():
                     raise RuntimeError("Missing Wi-Fi uplink from the phone")
             return

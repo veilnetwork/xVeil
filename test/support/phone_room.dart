@@ -37,6 +37,9 @@ Future<void> phoneRoom({
   required GroupService group,
   required Future<List<String>> Function(String, String) sync,
 }) async {
+  // Flutter routes print to the app PID's logcat on Android.
+  // ignore: avoid_print
+  print('xVeil room queue begin $index');
   await roomWait('uplink', () async => mesh.listener.canAdvertise);
   final me = BootstrapInvite.parse(await client.createInvite());
   final own = mesh.listener.invitationFor(me, me)!;
@@ -393,4 +396,6 @@ Future<void> phoneRoom({
     await calls.dispose();
     engine.releaseCallbacks();
   }
+  // ignore: avoid_print
+  print('xVeil room queue end $index');
 }

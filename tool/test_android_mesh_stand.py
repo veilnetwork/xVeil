@@ -136,6 +136,37 @@ class RoomQueueTest(unittest.TestCase):
         self.assertEqual(stand.room_stats([])["drops_at_least"], 0)
         self.assertIsNone(stand.room_stats([])["max_turn_ms"])
 
+    def test_strict_room_requires_all_roles_and_complete_ordered_markers(self):
+        def stats(i, *extra):
+            return stand.room_stats([f"Shell: xVeil room queue begin {i}", *extra,
+                                     f"xVeil room queue end {i}"], i)
+
+        good = {i: stats(i) for i in range(3)}
+        stand.check_room_queues(good)
+        for report in (None, stand.room_stats([], 0),
+                       stand.room_stats(["xVeil room queue end 0"], 0),
+                       stand.room_stats(["xVeil room queue end 0", "xVeil room queue begin 0"], 0),
+                       stand.room_stats(["xVeil room queue begin 2", "xVeil room queue end 2"], 0),
+                       stats(0, "xVeil room queue begin 0"),
+                       stats(0, "LIMIT tx_queue: truncated")):
+            with self.subTest(report=report), self.assertRaisesRegex(RuntimeError, "Incomplete"):
+                stand.check_room_queues({**good, 0: report})
+        for i in range(3):
+            for event in ("LIMIT tx_queue: 1 frames dropped",
+                          "[INFO veil::queue_full] path=single priority=4 kind=4/7"):
+                with self.subTest(role=i, event=event), self.assertRaisesRegex(
+                        RuntimeError, f"rejection for role {i}"):
+                    stand.check_room_queues({**good, i: stats(i, event)})
+
+    def test_strict_room_includes_drops_after_final_marker(self):
+        reports = {}
+        with contextlib.redirect_stdout(io.StringIO()):
+            with stand.room_output(1, reports) as fd:
+                stand.os.write(fd, b"xVeil room queue begin 1\nxVeil room queue end 1\n"
+                                   b"LIMIT tx_queue: 2 frames dropped\n")
+        self.assertTrue(reports[1]["complete"])
+        self.assertEqual(reports[1]["drops_at_least"], 2)
+
     def test_phone_log_is_pid_scoped_and_only_aggregates_are_printed(self):
         with patch.object(stand, "output", side_effect=[
             "125", "private text\nveil_session::tx_registry: LIMIT tx_queue: 8 frames dropped"
@@ -163,6 +194,7 @@ class RoomQueueTest(unittest.TestCase):
 class WifiStandTest(unittest.TestCase):
     def test_room_options_require_their_workload(self):
         for args, message in (
+            (["--strict-queues", "--attachment"], "--strict-queues requires --room"),
             (["--room-chat", "--attachment"], "--room-chat requires --room"),
             (["--room", "--room-pressure"], "--room-pressure requires --room-stress"),
             (["--attachment", "--room-stress", "--room-pressure"], "--room-stress requires --room"),
@@ -205,6 +237,38 @@ class WifiStandTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "checkout pin"):
                     stand.messenger_inputs(Path("app"), Path("fixtures"))
                 archive.assert_not_called()
+
+    def test_probe_builds_in_fresh_targets_and_cleans_up_on_failure(self):
+        revision = "a" * 40
+        targets = []
+
+        def build(repo, target, command):
+            self.assertEqual(list(target.iterdir()), [])
+            targets.append(target)
+            if len(targets) == 2:
+                raise RuntimeError("build failed")
+            lib = target / "aarch64-linux-android/debug/libveilclient_ffi.so"
+            lib.parent.mkdir(parents=True)
+            source = repo / "crates/veilclient-ffi/src/lib.rs"
+            source.parent.mkdir(parents=True)
+            source.touch()
+            lib.touch()
+            lib.with_suffix(".d").write_text(str(source))
+
+        with tempfile.TemporaryDirectory() as work, patch.object(chat, "DISK") as disk, \
+                patch.object(chat, "guarded_build", build), \
+                patch.object(chat, "output", side_effect=["", revision] * 2):
+            disk.__truediv__.return_value = Path(work) / "target"
+            with contextlib.ExitStack() as stack:
+                lib = chat.native(Path(work), "veilclient-ffi", probe_revision=revision,
+                                  probe_stack=stack)
+                self.assertTrue(lib.exists())
+            self.assertFalse(targets[0].exists())
+            with self.assertRaisesRegex(RuntimeError, "build failed"), contextlib.ExitStack() as stack:
+                chat.native(Path(work), "veilclient-ffi", probe_revision=revision,
+                            probe_stack=stack)
+            self.assertNotEqual(*targets)
+            self.assertFalse(targets[1].exists())
 
     def test_probe_requires_exact_clean_commit_and_identical_flutter_trees(self):
         revision = "a" * 40
