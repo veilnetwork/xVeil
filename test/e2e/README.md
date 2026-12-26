@@ -1534,6 +1534,23 @@ messaging preference alone may trigger a join. With both, the service
 must retry only the provisioned outgoing mesh address without another
 address announcement. The daemon still owns the normal retry loop.
 
+Revoke messaging permission while the returning worker waits for the
+session check. The pending join must stop. Restore permission and
+trigger the next return to verify a single retry. On the system route,
+withdraw P2P permission during the same check. Also change policy during
+LAN address discovery and complete a direct connection attempt after
+device revocation. Check that the client neither sends the outdated
+offer nor selects the removed device. These tests use injected policy
+and transport callbacks. They do not cancel a dial already sent to Veil.
+
+On 2026-12-27 the native `--ng --auto --linked` run on macOS with
+Yggdrasil-ng 0.3.3 and Veil 0.12.14 passed in 48 s. The linked device
+synchronized an offline note edit and a cloud file. Both profiles
+applied the signed revocation and the removed device disconnected.
+Separate system Yggdrasil tests restored history after both profiles
+restarted, preserved concurrent edits and resumed a file download after
+restarting the recipient.
+
 On 2026-12-26 the partial failure took 2 s to deliver over Nostr and
 3 s to resume direct sessions after reopening the adapters. After the
 regular relay stopped, the neighbour links returned in 14 s. Direct
@@ -4911,6 +4928,23 @@ TCP-пакетов, открытых локальных соединений и 
 сообщений клиент не должен запрашивать соединение. При обоих разрешениях
 он повторяет попытку только по ранее согласованному исходящему адресу
 Yggdrasil без повторной рассылки адресов. Обычные повторы выполняет Veil.
+
+Отзовите разрешение на прямую доставку, пока встроенный узел после
+возврата сети ждёт проверки сессии. Клиент должен отменить подключение.
+Верните разрешение и проверьте одну попытку при следующем возврате сети.
+В системном режиме во время той же проверки запретите P2P. Отдельно
+измените разрешение при поиске адресов LAN и завершите попытку прямого
+соединения после отзыва устройства. Клиент не должен отправлять старое
+предложение или выбирать отозванное устройство. Тесты имитируют ответы
+служб. Уже переданный в Veil запрос на подключение они не отменяют.
+
+27.12.2026 на macOS с Yggdrasil-ng 0.3.3 и Veil 0.12.14 нативный тест
+`--ng --auto --linked` прошёл за 48 с. Привязанное устройство
+синхронизировало сделанную без сети правку заметки и облачный файл.
+Оба профиля применили подписанный отзыв, удалённое устройство отключилось.
+В отдельных тестах системного Yggdrasil восстановилась история после
+перезапуска двух профилей, сохранились параллельные правки и продолжилась
+загрузка файла после перезапуска получателя.
 
 26.12.2026 при частичном обрыве доставка через Nostr заняла 2 с.
 После открытия адаптеров прямые сессии вернулись за 3 с. После остановки

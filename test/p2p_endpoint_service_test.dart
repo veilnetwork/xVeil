@@ -294,7 +294,7 @@ printf "XVEIL4 %064d 201::1\n" 1
 echo "UPLINK 1" >&2
 /bin/dd bs=1 count=35 of=/dev/null 2>/dev/null
 echo "DIAL 40000"
-for i in 1 2 3; do
+for i in 1 2 3 4; do
   /bin/dd bs=1 count=35 of=/dev/null 2>/dev/null
   echo "UPLINK 0" >&2
   echo "UPLINK 1" >&2
@@ -349,18 +349,29 @@ done
       }
       h.admitted = false;
       final announced = h.messaging.sentEndpoints.length;
-      for (final (policy, consent) in [
-        (false, true),
-        (true, false),
-        (true, true),
+      for (final (policy, consent, revokeDuringAdmission) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+        (true, true, false),
       ]) {
         h.allows = policy;
         h.messagingAllows = consent;
+        h.admissionHandler = revokeDuringAdmission
+            ? () async {
+                h.messagingAllows = false;
+                return false;
+              }
+            : null;
         final up = mesh.connectivity.firstWhere((v) => v);
         network.add(NetworkAttachment.wifi);
         await up.timeout(const Duration(seconds: 3));
         await Future<void>.delayed(Duration.zero);
-        expect(h.joined, policy && consent ? [uri] : isEmpty);
+        if (revokeDuringAdmission) expect(h.messagingAllows, isFalse);
+        expect(
+          h.joined,
+          policy && consent && !revokeDuringAdmission ? [uri] : isEmpty,
+        );
         expect(h.messaging.sentEndpoints, hasLength(announced));
       }
     },
@@ -702,6 +713,31 @@ done
   });
 
   test(
+    'Yggdrasil join rechecks permission after a pending admission read',
+    () async {
+      final h = _Harness(ygg: await listener(), admitOnJoin: true);
+      addTearDown(h.svc.dispose);
+      final pending = Completer<bool>();
+      h.admissionHandler = () => pending.future;
+      final peer = _peer(1);
+      final uri = _inviteUri(1, host: '[201::2]');
+      h.messaging.onP2PEndpoints!(peer, jsonEncode({
+        'v': 1,
+        'ts': h.now.millisecondsSinceEpoch,
+        'e': [uri],
+        'd': peer.hex,
+        'y': {'fixture': 'valid'},
+      }));
+      await Future<void>.delayed(Duration.zero);
+      expect(h.admissionReads, greaterThan(0));
+      h.allows = false;
+      pending.complete(false);
+      await Future<void>.delayed(Duration.zero);
+      expect(h.joined, isEmpty);
+    },
+  );
+
+  test(
     'Yggdrasil dial requires opt-in, permission and the contact key',
     () async {
       final ygg = await listener();
@@ -730,6 +766,31 @@ done
       }
     },
   );
+
+  test('a late direct result cannot restore a retired device', () {
+    fakeAsync((time) {
+      final h = _Harness(injectPunch: true);
+      final device = _peer(0x72);
+      h.ownDevices.add(device.hex);
+      final gate = Completer<P2PPunchResult>();
+      h.punchHandler = (_) => gate.future;
+      bool? ready;
+      unawaited(
+        h.svc
+            .ensureReady(device, budget: Duration.zero)
+            .then((v) => ready = v),
+      );
+      time.flushMicrotasks();
+      expect(h.punchCalls.map(NodeId.new), [device]);
+      h.ownDevices.remove(device.hex);
+      unawaited(h.messaging.onOwnDeviceRevoked!(device));
+      gate.complete((connected: true, reason: 'fixture direct'));
+      time.flushMicrotasks();
+      expect(ready, isFalse);
+      expect(h.svc.routeFor(device), isNull);
+      h.svc.dispose();
+    });
+  });
 
   test('a parked first punch does not delay a reachable second device', () {
     fakeAsync((time) {
@@ -2246,6 +2307,33 @@ void _messagingWarmTests() {
           'share an endpoint — that address is the whole privacy cost',
     );
     expect(h.joined, isEmpty);
+  });
+
+  test(
+    'revocation during address discovery cancels an automatic share and punch',
+    () async {
+      final h = _Harness(injectPunch: true)..messagingAllows = true;
+      addTearDown(h.svc.dispose);
+      h.duringMint = () => h.messagingAllows = false;
+      await h.svc.warmForMessaging(_peer(0x22));
+      expect(h.messagingAllows, isFalse);
+      expect(h.messaging.sentEndpoints, isEmpty);
+      expect(h.punchCalls, isEmpty);
+    },
+  );
+
+  test('LAN endpoint sharing rechecks policy after address discovery', () async {
+    final h = _Harness();
+    addTearDown(h.svc.dispose);
+    final peer = _peer(0x22);
+    h.duringMint = () => h.allows = false;
+    await h.svc.maybeShare(peer);
+    expect(h.allows, isFalse);
+    expect(h.messaging.sentEndpoints, isEmpty);
+    h.duringMint = null;
+    h.allows = true;
+    await h.svc.maybeShare(peer);
+    expect(h.messaging.sentEndpoints, hasLength(1));
   });
 
   test('opted in ⇒ the ladder runs and shares endpoints', () async {

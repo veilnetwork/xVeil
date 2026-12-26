@@ -285,6 +285,7 @@ class P2PEndpointService {
       if (_disposed) return null;
       final live = await _observeAdmission(device);
       if (_disposed || routeFor(peer) != previous) return null;
+      if (_retiredDevices.contains(device.hex)) continue;
       if (live == null && device == previous) previousUnconfirmed = true;
       if (live == true) {
         _liveDevice[peer.hex] = device;
@@ -440,6 +441,26 @@ class P2PEndpointService {
   // already in flight must not restore an address after the removal.
   final _retiredDevices = <String>{};
 
+  // Admission, address discovery and earlier dials may outlive consent.
+  // Recheck the owner of the offer immediately before each network action.
+  Future<bool> _allowsAttempt(NodeId owner, {required bool messaging}) async {
+    bool current() => !_disposed && !_retiredDevices.contains(owner.hex);
+    try {
+      if (!current() ||
+          !await _localAllowsP2P(owner).timeout(_endpointReadDeadline) ||
+          !current()) {
+        return false;
+      }
+      if (messaging &&
+          !await _messagingAllowsP2P(owner).timeout(_endpointReadDeadline)) {
+        return false;
+      }
+      return current();
+    } catch (_) {
+      return false;
+    }
+  }
+
   void start() {
     if (_started) return;
     _started = true;
@@ -503,6 +524,7 @@ class P2PEndpointService {
         device,
         presentsIdentity: device == owner ? null : owner,
         resumeMesh: uri,
+        messaging: true,
       );
     } catch (_) {
       // The daemon's ordinary retry loop remains available.
@@ -562,6 +584,7 @@ class P2PEndpointService {
     required bool force,
     required bool requestReshare,
     bool coalesceAutomatic = false,
+    bool messaging = false,
     Future<List<String>> Function()? mint,
     int? mintedAt,
   }) async {
@@ -626,14 +649,6 @@ class P2PEndpointService {
         uris = uris.where((u) => !YggdrasilBinding.isAddress(u)).toList();
         if (uris.isEmpty) return;
       }
-      if (_disposed ||
-          !await _localAllowsP2P(
-            peer,
-          ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
-          _disposed ||
-          (proof != null && !yggdrasilListener!.canAdvertise)) {
-        return;
-      }
     }
     final body = jsonEncode({
       'y': ?proof,
@@ -649,9 +664,18 @@ class P2PEndpointService {
       }
     }
 
-    Future<bool> send() => _messaging
-        .sendP2PEndpoints(peer, body, sentAtMs: ts)
-        .timeout(_shareDeadline, onTimeout: () => false);
+    Future<bool> send() async {
+      if (!await _allowsAttempt(peer, messaging: messaging) ||
+          _disposed ||
+          !_lanListenEnabled() ||
+          (proof != null && !yggdrasilListener!.canAdvertise)) {
+        return false;
+      }
+      return _messaging
+          .sendP2PEndpoints(peer, body, sentAtMs: ts)
+          .timeout(_shareDeadline, onTimeout: () => false);
+    }
+
     if (!requestReshare) {
       if (await send()) markShared();
       return;
@@ -963,6 +987,7 @@ class P2PEndpointService {
           force: true,
           requestReshare: true,
           coalesceAutomatic: automatic || admitted,
+          messaging: automatic,
         ).catchError((Object error) {
           devLog(() => 'xVeil[p2p]: endpoint preparation failed: $error');
         });
@@ -1050,6 +1075,7 @@ class P2PEndpointService {
       _dialPeer(
         endpointOwner ?? peer,
         presentsIdentity: endpointOwner == null ? null : peer,
+        messaging: automatic,
       ),
     );
     // Real elapsed time, not the injectable wall clock: the poll is bounded
@@ -1084,12 +1110,16 @@ class P2PEndpointService {
             device,
       ];
       if (targets.isEmpty) targets.add(peer); // legacy/no-device exchange
-      final winner = await _racePunches(peer, targets, punch);
+      final winner = await _racePunches(
+        peer,
+        targets,
+        punch,
+        messaging: automatic,
+      );
       if (winner != null &&
+          await _allowsAttempt(peer, messaging: automatic) &&
           !_disposed &&
-          await _localAllowsP2P(
-            peer,
-          ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
+          !_retiredDevices.contains(winner.hex)) {
         // Only a device already pinned above can become a physical route.
         if (winner != peer) {
           _liveDevice[peer.hex] = winner;
@@ -1126,8 +1156,9 @@ class P2PEndpointService {
   Future<NodeId?> _racePunches(
     NodeId peer,
     List<NodeId> targets,
-    Future<P2PPunchResult> Function(Uint8List) punch,
-  ) async {
+    Future<P2PPunchResult> Function(Uint8List) punch, {
+    required bool messaging,
+  }) async {
     final result = Completer<NodeId?>();
     var next = 0;
     var active = 0;
@@ -1142,13 +1173,12 @@ class P2PEndpointService {
         while (!_disposed && !result.isCompleted && next < targets.length) {
           final target = targets[next++];
           try {
-            if (!await _localAllowsP2P(
-              peer,
-            ).timeout(_endpointReadDeadline, onTimeout: () => false)) {
+            if (!await _allowsAttempt(peer, messaging: messaging)) {
               if (!result.isCompleted) result.complete(null);
               return;
             }
             if (_disposed || result.isCompleted) return;
+            if (_retiredDevices.contains(target.hex)) continue;
             final observed = await _sharedPunch(target, punch);
             if (_disposed || result.isCompleted) return;
             if (observed.connected || await _admitted(target)) {
@@ -1670,6 +1700,7 @@ class P2PEndpointService {
     NodeId peer, {
     NodeId? presentsIdentity,
     String? resumeMesh,
+    bool messaging = false,
   }) async {
     if (_disposed) return;
     final key = peer.hex;
@@ -1715,6 +1746,8 @@ class P2PEndpointService {
           peer,
           resumeMesh == null ? _peerEndpoints[key]! : [resumeMesh],
           alsoAccepts: alsoAccepts,
+          policyOwner: presentsIdentity ?? peer,
+          messaging: messaging,
           changed: changed,
         );
         if (!changed.isCompleted) return;
@@ -1778,6 +1811,8 @@ class P2PEndpointService {
     NodeId peer,
     List<String> uris, {
     required NodeId? alsoAccepts,
+    required NodeId policyOwner,
+    required bool messaging,
     required Completer<void> changed,
   }) async {
     bool current() => !_disposed && !changed.isCompleted;
@@ -1831,7 +1866,16 @@ class P2PEndpointService {
       if (!_invitePresents(uri, target, alsoAccepts: alsoAccepts)) continue;
       if (target != peer && await admitted(target)) return;
       if (!current()) break;
-      if (mesh && yggdrasilListener?.canAdvertise != true) continue;
+      if (!await _allowsAttempt(policyOwner, messaging: messaging) ||
+          !current() ||
+          _retiredDevices.contains(peer.hex) ||
+          _retiredDevices.contains(target.hex)) {
+        return;
+      }
+      if (mesh &&
+          (!_lanListenEnabled() || yggdrasilListener?.canAdvertise != true)) {
+        continue;
+      }
       try {
         await _joinUnlessListening(invite);
       } catch (e) {
