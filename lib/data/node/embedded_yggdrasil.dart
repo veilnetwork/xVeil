@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter/services.dart' show MethodChannel;
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
@@ -14,6 +13,7 @@ import '../../domain/p2p_policy.dart';
 import '../storage/storage.dart';
 import '../transport/bootstrap_invite.dart';
 import '../transport/veil_transport.dart' show NetworkAttachment;
+import 'mesh_worker_stub.dart' if (dart.library.ui) 'mesh_worker_flutter.dart';
 import 'yggdrasil.dart';
 
 const yggdrasilSystemOnlySetting = 'p2p.yggdrasil.systemOnly.v1';
@@ -136,9 +136,7 @@ final class EmbeddedYggdrasil {
     // The package manager owns the executable. Never copy it to a writable
     // profile directory or accept a path supplied by a peer.
     try {
-      return await const MethodChannel('xveil/mesh_worker')
-          .invokeMethod<String>('bundledWorker')
-          .timeout(const Duration(seconds: 2));
+      return await androidMeshWorker().timeout(const Duration(seconds: 2));
     } catch (_) {
       return null;
     }
