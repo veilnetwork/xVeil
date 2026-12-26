@@ -111,6 +111,7 @@ def main(args):
         if restart and args[1:] and not repeat_plain:
             modes = {
                 ("--probe", "--repeat"): "repeat",
+                ("--probe", "--fixed"): "fixed",
                 ("--probe", "--cached"): "cached",
                 ("--probe", "--abrupt"): "abrupt",
                 ("--probe", "--pending"): "pending",
@@ -244,6 +245,7 @@ def retry_uplink(binary, pause, *, backoff=False):
         # A normal worker must not expose the diagnostic build's query.
         for bad in [bytes([1]) + hint[1:], hint[:-1] + bytes([1]),
                     bytes(32) + bytes([5, 0, 0]),
+                    bytes(32) + bytes([7, 0, 0]),
                     ipaddress.IPv6Address("201::1").packed + bytes(16)
                     + bytes([6]) + (9000).to_bytes(2, "big")]:
             child.stdin.write(bad)
@@ -316,6 +318,25 @@ def wait_for_slot(ports, departed, survivor, previous):
         time.sleep(.05)
 
 
+def check_slots(ports, previous, addr, other, child, stable, *, timed_out):
+    current = ports()
+    if set(current) != {addr, other} or current[addr] == current[other]:
+        raise RuntimeError("Expected two isolated neighbour links")
+    if previous and current != previous:
+        raise RuntimeError("Routing neighbour changed slots during fixed restart")
+    for role, worker, src, dst in (("restarted", child, addr, other),
+                                   ("surviving", stable, other, addr)):
+        worker.stdin.write(current[src].to_bytes(8, "big") + current[dst].to_bytes(8, "big")
+                           + bytes(16) + bytes([7, 0, 0]))
+        state, = receive(worker, b"SLOTS")
+        if state not in (b"match", b"absent", b"local-mismatch", b"remote-mismatch"):
+            raise RuntimeError("Invalid slot comparison")
+        print(f"{role} slots={state.decode()}", flush=True)
+        if not timed_out and state != b"match":
+            raise RuntimeError("Worker route disagrees with isolated neighbour")
+    return current
+
+
 def restart_worker(binary, neighbour, probe_mode, restart_listener, *, ports, repeat_plain=False):
     """Restart one worker while preserving the other worker and its adapter."""
     pending_write = probe_mode == "pending"
@@ -326,6 +347,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, ports, re
     live_late = probe_mode == "live-late"
     live = live_move or live_late or probe_mode == "live"
     cold_map = probe_mode == "cold-map"
+    fixed = probe_mode == "fixed"
     late = probe_mode == "late-move"
     move = live_move or late or probe_mode == "move"
     reroute = move or probe_mode == "reroute"
@@ -361,7 +383,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, ports, re
         last_age = 0.0
 
         def status(*, timed_out=False):
-            nonlocal last_age
+            nonlocal last_age, previous_ports
             if probe_mode is None:
                 return
             dialer, listener = (stable, child) if restart_listener else (child, stable)
@@ -384,7 +406,11 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, ports, re
                 if (late or live_move) and iteration and worker is stable and path != b"changed":
                     raise RuntimeError("Surviving peer did not learn the new route")
 
-        if reroute or live_late or track_session:
+            if fixed:
+                previous_ports = check_slots(ports, previous_ports, addr, other, child,
+                                             stable, timed_out=timed_out)
+
+        if reroute or live_late or track_session or fixed:
             # Keep the neighbour as root in move mode. The extra leaf
             # takes the departed worker's slot without changing tree depth.
             # In reroute mode the extra leaf becomes the new root.
@@ -418,7 +444,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, ports, re
             attach(stable, addr, b"LISTEN")
         old = None
         # Exercise the same surviving peer beyond the first minute.
-        repeat = repeat_plain or probe_mode == "repeat" or track_session or pending_write
+        repeat = repeat_plain or probe_mode in ("repeat", "fixed") or track_session or pending_write
         restarts = 5 if repeat else 2
         samples = []
         previous_ports = {}
@@ -525,7 +551,8 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, ports, re
                             raise RuntimeError("Rerouted round trip exceeded ten seconds")
                         if iteration == restarts:
                             if repeat:
-                                check_restarts(samples, include_launch=repeat_plain or pending_write)
+                                check_restarts(samples, include_launch=(
+                                    repeat_plain or pending_write or fixed))
                             return
                         if cached:
                             # Close the application first. Keepalive probes to

@@ -246,7 +246,7 @@ impl Node {
     /// Restart stand only. Report aggregate state for its single approved
     /// peer, never keys, packet bytes, addresses or the neighbour's traffic.
     #[cfg(feature = "stand-probe")]
-    pub async fn probe(&self) -> io::Result<String> {
+    async fn probe_peer(&self) -> io::Result<(Ipv6Addr, Option<Vec<u64>>)> {
         let addr = {
             let routes = self.routes.lock().map_err(|_| io::ErrorKind::Other)?;
             if routes.len() != 1 {
@@ -261,6 +261,27 @@ impl Node {
             .into_iter()
             .find(|entry| Self::address_for(&entry.key) == addr)
             .map(|entry| entry.path);
+        Ok((addr, path))
+    }
+
+    // Both endpoints are leaves of the isolated uplink. Compare against
+    // its actual ports, without logging coordinates or changing last_path.
+    #[cfg(feature = "stand-probe")]
+    pub async fn probe_slots(&self, local: u64, remote: u64) -> io::Result<&'static str> {
+        let (_, path) = self.probe_peer().await?;
+        if self.core.tree_coordinates().await != [local] {
+            return Ok("local-mismatch");
+        }
+        Ok(match path {
+            None => "absent",
+            Some(p) if p == [remote] => "match",
+            Some(_) => "remote-mismatch",
+        })
+    }
+
+    #[cfg(feature = "stand-probe")]
+    pub async fn probe(&self) -> io::Result<String> {
+        let (addr, path) = self.probe_peer().await?;
         let depth = path.as_ref().map_or(0, Vec::len);
         // Inspect local routing state without sending a lookup or warming
         // the route. Report only the count, never the transformed key.

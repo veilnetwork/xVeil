@@ -121,6 +121,12 @@ async fn attach(
     let command = if routed && command == 6 { 2 } else { command };
     let (remote, dial) = match (routed, command) {
         #[cfg(feature = "stand-probe")]
+        (true, 7) if record[16..32] == [0; 16] && port == 0 => {
+            let local = u64::from_be_bytes(record[..8].try_into().unwrap());
+            let remote = u64::from_be_bytes(record[8..16].try_into().unwrap());
+            return reply(&format!("SLOTS {}", node.probe_slots(local, remote).await?));
+        }
+        #[cfg(feature = "stand-probe")]
         (true, 5) if peer == [0; 32] && port == 0 => {
             return reply(&format!("STATUS {}", node.probe().await?));
         }

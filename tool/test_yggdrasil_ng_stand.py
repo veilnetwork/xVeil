@@ -1,8 +1,10 @@
 """Local checks for the embedded worker restart stand."""
 
+from io import BytesIO
 from pathlib import Path
 import socket
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +13,31 @@ import yggdrasil_ng_stand as stand
 
 
 class RestartWindowTest(unittest.TestCase):
+    def test_fixed_restart_checks_both_views_without_printing_ports(self):
+        a = SimpleNamespace(stdin=BytesIO())
+        b = SimpleNamespace(stdin=BytesIO())
+        links = {"a": 261, "b": 2**40}
+        with patch.object(stand, "receive", return_value=[b"match"]), \
+                patch.object(stand, "print", create=True) as output:
+            self.assertEqual(stand.check_slots(lambda: links, {}, "a", "b", a, b,
+                                               timed_out=False), links)
+        for src, dst, worker in (("a", "b", a), ("b", "a", b)):
+            self.assertEqual(worker.stdin.getvalue(), links[src].to_bytes(8, "big")
+                             + links[dst].to_bytes(8, "big") + bytes(16) + bytes([7, 0, 0]))
+        self.assertEqual([call.args[0] for call in output.call_args_list],
+                         ["restarted slots=match", "surviving slots=match"])
+
+    def test_fixed_restart_rejects_reassignment_and_stale_paths(self):
+        links = {"a": 1, "b": 2}
+        worker = SimpleNamespace(stdin=BytesIO())
+        with self.assertRaisesRegex(RuntimeError, "changed slots"):
+            stand.check_slots(lambda: links, {"a": 2, "b": 1}, "a", "b",
+                              worker, worker, timed_out=True)
+        with patch.object(stand, "receive", return_value=[b"remote-mismatch"]):
+            with self.assertRaisesRegex(RuntimeError, "disagrees"):
+                stand.check_slots(lambda: links, links, "a", "b",
+                                  worker, worker, timed_out=False)
+
     def test_handover_requires_nostr_before_building_workers(self):
         with patch.dict(stand.os.environ, XVEIL_NOSTR_STAND_PORT=""):
             with self.assertRaisesRegex(ValueError, "nostr_stand.sh"):

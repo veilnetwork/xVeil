@@ -1028,6 +1028,23 @@ saw depth two. All four kept their sessions past one minute. A separate
 five-restart CLI run peaked at 2.16 s from dial and 3.18 s from launch.
 This does not rule out the longer delays observed in earlier trials.
 
+Use `--probe --fixed` instead of `--probe --repeat` for either restart
+direction to check both views of the route against the isolated root.
+Both workers must remain one hop away in their original slots. After
+each reply or ten-second timeout, the stand reads the root's active
+links and asks each worker to compare its position and cached path with
+the two assigned slots. Only comparison results are printed. A mismatch
+after a successful exchange fails the test. A timeout records both
+views before the next attempt. The five restart deadlines include launch.
+These observations do not cover the intervals between samples.
+
+On 2026-12-26 all 30 dialer and 15 listener restarts on nine isolated
+pairs passed on the first attempt. The slowest launch to reply took
+3.17 s and 5.18 s respectively. Both views agreed with the root at
+all 54 exchanges including initial connections. The long delay did
+not recur in this sample. The ordinary worker rejected both diagnostic
+queries in `--retry-uplink`.
+
 Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --cached`
 and repeat with `--restart-listener`. Both workers are leaves of the same
 isolated routing neighbour. Close the application stream and require EOF
@@ -4364,6 +4381,23 @@ Android проверяет, что непрочитанным осталось �
 минуты. В отдельной серии из пяти перезапусков максимальное время от
 начала подключения составило 2,16 с, от запуска процесса — 3,18 с.
 Этот результат не исключает редких задержек из прежних прогонов.
+
+В обоих направлениях перезапуска можно заменить `--probe --repeat` на
+`--probe --fixed`. Оба узла должны сохранять исходные позиции в одном
+переходе от изолированного корня. После каждого ответа или тайм-аута
+в десять секунд стенд получает список активных соединений корня. Каждый
+узел сверяет свою позицию и сохранённый путь к соседу с данными корня.
+В журнал попадают только результаты сравнения. Расхождение после
+успешного обмена прерывает тест. При тайм-ауте стенд фиксирует состояние
+обеих сторон до повтора. Время запуска входит в лимит каждого из пяти
+перезапусков. Между замерами маршрут может меняться.
+
+26.12.2026 на девяти изолированных парах с первой попытки прошли все
+30 перезапусков инициатора и 15 перезапусков принимающей стороны.
+Максимумы от запуска до ответа составили 3,17 и 5,18 с соответственно.
+При всех 54 обменах с учётом первых соединений данные обеих сторон
+совпали с данными корня. Долгая задержка в этой серии не повторилась.
+Обычная сборка отклонила оба диагностических запроса в `--retry-uplink`.
 
 Запустите `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --cached`
 и повторите с `--restart-listener`. Оба узла подключаются к одному
