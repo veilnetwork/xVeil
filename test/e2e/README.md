@@ -1214,6 +1214,31 @@ Counts cover completed admission calls only. A missing session and a
 deadline are separate results.
 Older builds leave these maps empty. No peer IDs or payloads are needed.
 
+`credit_fallbacks` records what happened after an ordinary direct wait
+expired. `relay_Accepted_retry_none` means the alternate first hop accepted
+the submission locally. It does not prove delivery or identify a dedicated
+Veil relay. A missing first hop can lead to one direct retry of the same
+sealed copy within the original time limit. Its outcome appears here and
+in `direct_outcomes`. Do not add these totals together.
+
+For the system WebRTC room with outage and backlog, each profile checks
+active sessions at call setup, isolation, readmission and backlog drain.
+Only the other two participants may be active, with the anonymity relay
+flag off. During isolation C has no active sessions and A and B have only
+each other. These are snapshots. A room participant may still be an
+intermediate hop for ordinary traffic.
+
+On 2026-12-26 both Veil 0.12.14 and local Debug 3ac07cf7 passed all
+12 session checks on system Yggdrasil, restored synthetic WebRTC and
+drained both posts. The release logged at least 14 queue drops. The
+local build logged none. It recorded 74 accepted direct submissions,
+six missing and two 250 ms timeouts. Both timeouts resulted in local
+admission through an alternate hop, without another direct submission.
+Earlier logs lack this evidence. Veil's paused-clock test
+`ordinary_credit_recovers_when_the_alternate_hop_closes` separately
+checks exactly one direct copy when that hop disappears and no retry
+after expiry. The local change has not been released.
+
 For WebRTC rooms, `direct_by_phase` and `top_timeout_bytes_by_phase`
 use the last phase marker seen in each participant's local output.
 `startup` includes establishing all six directions. `connected` starts
@@ -3134,6 +3159,33 @@ A и B пишет B, после восстановления пишет C. Ка�
 завершённые вызовы. Отсутствие сессии
 и истечение срока различаются. Старые сборки оставляют эти поля пустыми.
 Идентификаторы участников и содержимое сообщений для этого не нужны.
+
+`credit_fallbacks` показывает результат после истечения времени ожидания
+прямой отправки. `relay_Accepted_retry_none` означает, что локальная очередь
+приняла отправку через запасной узел. Это не подтверждает доставку и не
+указывает на выделенное реле Veil. При исчезновении узла возможна одна
+повторная прямая отправка того же зашифрованного кадра до исходного срока.
+Результат повтора входит и в `direct_outcomes`. Складывать счётчики нельзя.
+
+В системном тесте комнаты WebRTC с обрывом и очередью каждый профиль
+проверяет активные сессии перед звонком, при изоляции, после восстановления
+связи и опустошения очереди. Допустимы только два других участника с
+выключенным признаком анонимного реле. Во время изоляции у C нет активных
+сессий, у A и B есть только связь друг с другом. Проверки фиксируют
+состояние в эти моменты. Участник комнаты может быть промежуточным узлом
+для обычного трафика.
+
+26.12.2026 в системном Yggdrasil с Veil 0.12.14 и локальной сборкой Debug
+3ac07cf7 прошли все 12 проверок сессий, восстановились синтетические
+потоки WebRTC и доставлены обе записи. В релизе отмечено не менее 14
+сбросов, в локальной сборке предупреждений о переполнении не было.
+Из прямых отправок 74 приняты, шесть вернули Missing, две завершились
+тайм-аутом через 250 мс. В обоих случаях локальная очередь приняла
+отправку через запасной узел без прямого повтора. В прежних журналах
+такой детализации нет. Отдельный тест Veil с управляемыми часами
+`ordinary_credit_recovers_when_the_alternate_hop_closes` проверяет одну
+прямую копию при исчезновении запасного узла и отсутствие повтора после
+истечения срока. Локальное изменение ещё не выпущено.
 
 В комнатах WebRTC поля `direct_by_phase` и `top_timeout_bytes_by_phase`
 используют последнюю отметку в журнале каждого участника. Этап `startup`

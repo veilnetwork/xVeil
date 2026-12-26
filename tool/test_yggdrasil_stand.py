@@ -66,6 +66,26 @@ class SustainedTest(unittest.TestCase):
 
 
 class QueueTest(unittest.TestCase):
+    def test_credit_fallback_reports_only_the_actual_route_transition(self):
+        stats = QueueDiagnostics()
+        prefix = "Shell: [INFO veil::credit_fallback] "
+        for outcome in ("relay=Accepted retry=None", "relay=Missing retry=None",
+                        "relay=Missing retry=Some(Accepted)", "relay=Missing retry=Some(TimedOut)"):
+            self.assertTrue(stats.consume(prefix + outcome + "\n"))
+        result = stats.summary()
+        self.assertEqual(result["credit_fallbacks"], {
+            "relay_Accepted_retry_none": 1, "relay_Missing_retry_none": 1,
+            "relay_Missing_retry_Accepted": 1, "relay_Missing_retry_TimedOut": 1,
+        })
+        self.assertEqual(result["direct_outcomes"], {})
+        self.assertEqual(stats.invalid, 0)
+        for bad in ("relay=Accepted retry=Some(Accepted)", "relay=Rejected retry=Some(Missing)",
+                    "relay=Missing retry=Some(Unknown)", "relay=Missing retry=None extra"):
+            self.assertTrue(stats.consume(prefix + bad))
+        self.assertEqual(stats.invalid, 4)
+        stats.credit_fallbacks[("Accepted", None)] = stats.RECORD_LIMIT
+        self.assertTrue(stats.summary()["limit_reached"])
+
     def test_completed_admissions_follow_local_room_phases(self):
         stats = QueueDiagnostics()
         prefix = "[INFO veil::direct_admission] outcome="

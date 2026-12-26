@@ -95,6 +95,7 @@ class QueueDiagnostics:
         self.source_admissions = Counter()
         self.direct_outcomes = Counter()
         self.direct_windows = Counter()
+        self.credit_fallbacks = Counter()
         self.phase = "startup"
         self.phase_outcomes = {}
         self.phase_timeouts = {}
@@ -113,6 +114,18 @@ class QueueDiagnostics:
             if marker:
                 self.phase = marker[1]
                 return False
+        if "veil::credit_fallback" in line:
+            # One result per fallback. A resumed direct submission has
+            # its own direct_admission row; never count it twice there.
+            match = re.search(
+                r"relay=(Accepted|TimedOut|Missing|Rejected) "
+                r"retry=(?:None|Some\((Accepted|TimedOut|Missing|Rejected)\))\s*$",
+                line)
+            if not match or (match[2] and match[1] != "Missing"):
+                self.invalid += 1
+            else:
+                self.credit_fallbacks[(match[1], match[2])] += 1
+            return True
         if "veil::direct_admission" in line:
             match = re.search(
                 r"outcome=(Accepted|TimedOut|Missing|Rejected) polled=(true|false) "
@@ -172,6 +185,9 @@ class QueueDiagnostics:
                       source_wait_matched=sum((self.source_waits & self.source_admissions).values()),
                       direct_outcomes=dict(self.direct_outcomes),
                       direct_windows=dict(self.direct_windows),
+                      credit_fallbacks={
+                          f"relay_{hop}_retry_{retry or 'none'}": count
+                          for (hop, retry), count in self.credit_fallbacks.items()},
                       direct_by_phase=self.phase_outcomes,
                       top_timeout_bytes_by_phase={
                           phase: dict(counts.most_common(5))
@@ -180,7 +196,8 @@ class QueueDiagnostics:
                       accepted_after_1s=self.after_one_second,
                       top_polled_timeout_bytes=dict(self.timeout_sizes.most_common(5)),
                       invalid=self.invalid, limit_reached=max(
-                          self.records, sum(self.direct_outcomes.values())) >= self.RECORD_LIMIT)
+                          self.records, sum(self.direct_outcomes.values()),
+                          sum(self.credit_fallbacks.values())) >= self.RECORD_LIMIT)
         for kind in self.kinds:
             result["4/" + kind] = {
                 name: sum(n for key, n in counts.items() if key[0] == kind)

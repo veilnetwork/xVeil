@@ -2242,6 +2242,35 @@ void main() {
         }
       }
 
+      // Admission alone cannot exclude an unrelated or relay-capable
+      // session. Check the actual participants at each topology change.
+      Future<void> roomBarrier(String stage) async {
+        if (const {
+          'calls',
+          'isolated',
+          'readmitted',
+          'backlog-drained',
+        }.contains(stage)) {
+          final expected = stage != 'isolated'
+              ? peers
+              : index == 2
+              ? <NodeId>{}
+              : {ids[1 - index]};
+          await waitFor('room peers at $stage', () async {
+            final active = (await node.client.mailboxPeers())
+                .where((peer) => peer.isActive)
+                .toList();
+            for (final peer in active) {
+              expect(peers.contains(peer.nodeId), isTrue);
+              expect(peer.relayCapable, isFalse);
+            }
+            return active.length == expected.length &&
+                expected.every((id) => active.any((peer) => peer.nodeId == id));
+          });
+        }
+        await barrier(stage);
+      }
+
       await exerciseMeshParticipant(
         setThirdPathOffline: outage ? isolateThird : null,
         stand: stand,
@@ -2251,7 +2280,7 @@ void main() {
         ids: ids,
         gid: gid,
         video: env['XV_YGG_ROOM_VIDEO'] == '1',
-        barrier: barrier,
+        barrier: roomBarrier,
         waitFor: waitFor,
       );
     };
