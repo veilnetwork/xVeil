@@ -883,6 +883,15 @@ the neighbour after five refused connections without a wake. The next
 connection must succeed within 25 s, including the handshake. It took
 20.06 s on the same host.
 
+On each neighbour return, xVeil checks admission again for authorized
+outbound devices even when the mesh address is unchanged. An outstanding
+status read from the previous connection cannot delay the new retry.
+An actual native join still runs to completion. The next attempt rechecks
+messaging permission and uses only the latest return. On macOS, run
+`TMPDIR=/private/tmp/ flutter test --no-pub --dart-define=XVEIL_YGG_UPLINK=stand test/p2p_endpoint_service_test.dart --plain-name 'returning uplink'`.
+This test simulates neighbour events and delayed replies. It does not
+measure recovery time inside Yggdrasil.
+
 On 2026-12-21 two runs with network notifications preserved the original
 call and channel. Times are in milliseconds. Uplink and session admission
 are measured from the Wi-Fi event on Android. Packet gaps include the
@@ -4273,6 +4282,16 @@ CallService и нативный зашифрованный канал с тес�
 Команда `python3 -B tool/yggdrasil_ng_stand.py --retry-backoff` возвращает
 соседа после пяти отказов без сигнала ОС. На подключение вместе с
 рукопожатием отводится 25 с. На том же стенде оно заняло 20,06 с.
+
+После возврата соседа xVeil заново проверяет допуск для разрешённых
+исходящих подключений, даже если адрес устройства остался прежним.
+Повторная попытка не ждёт ответа на запрос статуса из предыдущей сети.
+Если подключение уже передано нативному узлу, xVeil ждёт его завершения,
+учитывает только последний возврат сети и снова проверяет разрешение на
+прямую переписку. На macOS это проверяется командой
+`TMPDIR=/private/tmp/ flutter test --no-pub --dart-define=XVEIL_YGG_UPLINK=stand test/p2p_endpoint_service_test.dart --plain-name 'returning uplink'`.
+Тест имитирует смену доступности соседа и задержку ответа. Время
+восстановления внутри Yggdrasil измеряется отдельно.
 
 21.12.2026 в двух прогонах с уведомлениями о смене сети сохранились
 исходный звонок и медиаканал. Время указано в миллисекундах. Подключение

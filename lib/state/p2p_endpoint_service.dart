@@ -263,7 +263,7 @@ class P2PEndpointService {
   // A reconnect cannot replace a native join in flight. Retain at most the
   // latest return for each provisioned device until the dial lane is free.
   final _pendingMeshReturns = <String, ({NodeId owner, String target})>{};
-  int _meshRevision = 0;
+  var _meshChanged = Completer<void>();
 
   void _rememberPeerEndpoints(String key, List<String> uris) {
     if (listEquals(_peerEndpoints[key], uris)) return;
@@ -489,7 +489,8 @@ class P2PEndpointService {
       // existing connector for each still-authorized outbound adapter.
       var announced = mesh.listener.canAdvertise;
       _meshLink = mesh.connectivity.listen((connected) {
-        _meshRevision++;
+        _meshChanged.complete();
+        _meshChanged = Completer<void>();
         _pendingMeshReturns.clear();
         if (!connected || _disposed || !mesh.listener.canAdvertise) return;
         if (!announced) {
@@ -498,6 +499,9 @@ class P2PEndpointService {
           return;
         }
         for (final route in mesh.outboundRoutes) {
+          // A pending admission reply describes the previous uplink, even
+          // when the device still advertises exactly the same mesh address.
+          _admissionInFlight.remove(route.device.hex);
           unawaited(_resumeMesh(route.device, route.owner, route.target));
         }
       });
@@ -508,10 +512,10 @@ class P2PEndpointService {
     try {
       // Automatic recovery needs messaging consent even if a call was
       // previously allowed to use the same address.
-      final revision = _meshRevision;
+      final revision = _meshChanged;
       if (_disposed || !_lanListenEnabled()) return;
       if (!await _allowsAttempt(owner, messaging: true) ||
-          revision != _meshRevision ||
+          revision.isCompleted ||
           _disposed ||
           !_lanListenEnabled() ||
           _retiredDevices.contains(device.hex) ||
@@ -1720,6 +1724,7 @@ class P2PEndpointService {
       return;
     }
     var changed = _dialing[key] = Completer<void>();
+    final link = _meshChanged;
     try {
       // A sibling's invite can present our shared identity key even though
       // the address is stored under the sibling's device ID.
@@ -1761,6 +1766,7 @@ class P2PEndpointService {
           policyOwner: presentsIdentity ?? peer,
           messaging: messaging,
           changed: changed,
+          link: resumeMesh == null ? null : link,
         );
         if (!changed.isCompleted) return;
       }
@@ -1830,9 +1836,16 @@ class P2PEndpointService {
     required NodeId policyOwner,
     required bool messaging,
     required Completer<void> changed,
+    required Completer<void>? link,
   }) async {
-    bool current() => !_disposed && !changed.isCompleted;
-    final superseded = changed.future.then((_) => false);
+    // Cancel only the waits around a return. A native join already in
+    // progress must finish before the next one can take ownership.
+    bool current() =>
+        !_disposed && !changed.isCompleted && link?.isCompleted != true;
+    final superseded = Future.any<void>([
+      changed.future,
+      if (link != null) link.future,
+    ]).then((_) => false);
     Future<bool> admitted(NodeId device) =>
         Future.any([_admitted(device), superseded]);
 
@@ -1905,6 +1918,7 @@ class P2PEndpointService {
         await Future.any([
           Future<void>.delayed(const Duration(milliseconds: 400)),
           changed.future,
+          if (link != null) link.future,
         ]);
         if (!current()) break;
         if (await admitted(target) && current()) {

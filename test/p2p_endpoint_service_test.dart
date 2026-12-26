@@ -294,7 +294,7 @@ printf "XVEIL4 %064d 201::1\n" 1
 echo "UPLINK 1" >&2
 /bin/dd bs=1 count=35 of=/dev/null 2>/dev/null
 echo "DIAL 40000"
-for i in 1 2 3 4 5 6 7 8; do
+for i in 1 2 3 4 5 6 7 8 9; do
   /bin/dd bs=1 count=35 of=/dev/null 2>/dev/null
   echo "UPLINK 0" >&2
   echo "UPLINK 1" >&2
@@ -401,6 +401,23 @@ done
       await Future<void>.delayed(Duration.zero);
       expect(h.joined, [uri, uri, uri], reason: 'coalesce two returns into one');
       expect(h.messaging.sentEndpoints, hasLength(announced));
+
+      // The first admission poll after joining belongs to the old uplink.
+      // A new return needs its own observation even at the same address.
+      final polling = Completer<void>();
+      final previous = Completer<bool>();
+      h.admissionHandler = () {
+        if (!polling.isCompleted) polling.complete();
+        return previous.future;
+      };
+      await polling.future.timeout(const Duration(seconds: 2));
+      h.admissionHandler = null;
+      h.admitted = false;
+      await reconnect();
+      expect(h.joined, hasLength(4), reason: 'do not wait on a stale poll');
+      previous.complete(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(h.joined, hasLength(4));
     },
     skip: !EmbeddedYggdrasil.configured || !Platform.isMacOS,
   );
