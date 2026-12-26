@@ -94,8 +94,13 @@ def main(args):
         auto = bundle or args == ["--auto"]
         if (room or devices) and not auto:
             raise ValueError("--three, --devices and --linked require --auto with optional --bundle PATH")
-        live = args == ["--restart-dialer", "--probe", "--live"]
-        probe = live or args == ["--restart-dialer", "--probe"]
+        probe_mode = {
+            ("--probe",): "maximum",
+            ("--probe", "--short"): "short",
+            ("--probe", "--live"): "live",
+            ("--probe", "--cold-map"): "cold-map",
+        }.get(tuple(args[1:])) if args[:1] == ["--restart-dialer"] else None
+        probe = probe_mode is not None
         restart = probe or args == ["--restart-dialer"]
         backoff = args == ["--retry-backoff"]
         retry = backoff or args == ["--retry-uplink"]
@@ -128,7 +133,7 @@ def main(args):
             return
         if restart:
             with router(Path(scratch) / "pause") as neighbour:
-                restart_dialer(binary, neighbour, probe=probe, live=live)
+                restart_dialer(binary, neighbour, probe_mode)
             return
         if profiles:
             if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
@@ -207,7 +212,9 @@ def retry_uplink(binary, pause, *, backoff=False):
         hint = bytes(32) + bytes([4, 0, 0])
         # A normal worker must not expose the diagnostic build's query.
         for bad in [bytes([1]) + hint[1:], hint[:-1] + bytes([1]),
-                    bytes(32) + bytes([5, 0, 0])]:
+                    bytes(32) + bytes([5, 0, 0]),
+                    ipaddress.IPv6Address("201::1").packed + bytes(16)
+                    + bytes([6]) + (9000).to_bytes(2, "big")]:
             child.stdin.write(bad)
             if receive(child, b"REJECT") != [b"0"]:
                 raise RuntimeError("Unexpected retry payload accepted")
@@ -225,8 +232,11 @@ def retry_uplink(binary, pause, *, backoff=False):
         print(f"Uplink after three refusals: {elapsed:.2f}s", flush=True)
 
 
-def restart_dialer(binary, neighbour, *, probe=False, live=False):
+def restart_dialer(binary, neighbour, probe_mode=None):
     """Leave the passive worker online while the dialer loses its process."""
+    live = probe_mode == "live"
+    cold_map = probe_mode == "cold-map"
+    maximum = probe_mode in ("maximum", "live")
     with contextlib.ExitStack() as stack:
         server = stack.enter_context(socket.socket(socket.AF_INET6))
         server.bind(("::1", 0))
@@ -246,18 +256,20 @@ def restart_dialer(binary, neighbour, *, probe=False, live=False):
             return ipaddress.IPv6Address(addr.decode()), child, seed
 
         def attach(child, remote, expected):
-            child.stdin.write(remote.packed + bytes(16) + bytes([2]) + (9000).to_bytes(2, "big"))
+            command = 6 if cold_map and expected == b"DIAL" else 2
+            child.stdin.write(remote.packed + bytes(16) + bytes([command]) + (9000).to_bytes(2, "big"))
             port, = receive(child, expected)
             return int(port)
 
         def status():
-            if not probe:
+            if probe_mode is None:
                 return
             for role, worker in (("dial", child), ("listen", stable)):
                 worker.stdin.write(bytes(32) + bytes([5, 0, 0]))
-                path, age, tx, rx = receive(worker, b"STATUS")
+                path, age, tx, rx, sent, accepted = receive(worker, b"STATUS")
                 print(f"{role} path={path.decode()} session_s={age.decode()} "
-                      f"tx={int(tx)} rx={int(rx)}", flush=True)
+                      f"tx={int(tx)} rx={int(rx)} submitted={int(sent)} accepted={int(accepted)}",
+                      flush=True)
 
         # Select the actual dial side, without changing production address ordering.
         dial, listen = sorted((start(secrets.token_bytes(32)) for _ in range(2)),
@@ -265,12 +277,12 @@ def restart_dialer(binary, neighbour, *, probe=False, live=False):
         addr, child, seed = dial
         other, stable, _ = listen
         maximum_hello = 24 + 64 * 1024
-        if not probe:
+        if not maximum:
             attach(stable, addr, b"LISTEN")
         old = None
         for iteration in range(3):
             port = attach(child, other, b"DIAL")
-            if probe and iteration == 0:
+            if maximum and iteration == 0:
                 # The remote worker has no listener yet. Require the local
                 # adapter to retire a full cancelled hello before enabling it.
                 with socket.create_connection(("::1", port), timeout=3) as expired:
@@ -298,13 +310,15 @@ def restart_dialer(binary, neighbour, *, probe=False, live=False):
             started = time.monotonic()
             for attempt in range(1, 10):
                 token = bytes([iteration, attempt]) + b"hello"
-                if probe:
+                if maximum:
                     # Exercise EOF at the largest Veil header + handshake body.
                     token = token.ljust(maximum_hello, b"\0")
                 with socket.create_connection(("::1", port), timeout=10) as client:
                     client.sendall(token)
                     if not select.select([server], [], [], 10)[0]:
                         status()
+                        if cold_map:
+                            raise RuntimeError("Cold IPv6 mapping exceeded the first handshake window")
                         if live and iteration:
                             raise RuntimeError("Live restart exceeded the first handshake window")
                         print(f"Dial {iteration + 1} attempt {attempt} timed out", flush=True)

@@ -116,7 +116,10 @@ async fn attach(
     let port = u16::from_be_bytes([record[33], record[34]]);
     const MESH_PORT: u16 = 9000;
     let host = Ipv6Addr::LOCALHOST;
-    let (remote, dial) = match (routed, record[32]) {
+    let command = record[32];
+    #[cfg(feature = "stand-probe")]
+    let command = if routed && command == 6 { 2 } else { command };
+    let (remote, dial) = match (routed, command) {
         #[cfg(feature = "stand-probe")]
         (true, 5) if peer == [0; 32] && port == 0 => {
             return reply(&format!("STATUS {}", node.probe().await?));
@@ -150,6 +153,10 @@ async fn attach(
             node.attach_local(peer, port, true, Duration::from_secs(8))
                 .await?
         };
+        #[cfg(feature = "stand-probe")]
+        if routed && record[32] == 6 {
+            link.cold_outbound_map();
+        }
         workers.insert(
             remote,
             tokio::spawn(async move {

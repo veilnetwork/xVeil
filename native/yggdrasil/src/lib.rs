@@ -23,7 +23,16 @@ use tokio::{net::TcpStream, sync::mpsc};
 
 use yggdrasil::{address::addr_for_key, core::Core, ipv6rwc::ReadWriteCloser};
 
+#[cfg(feature = "stand-probe")]
+#[derive(Default)]
+struct PacketCounts {
+    submitted: std::sync::atomic::AtomicUsize,
+    accepted: std::sync::atomic::AtomicUsize,
+}
+
 struct Packets {
+    #[cfg(feature = "stand-probe")]
+    counts: Arc<PacketCounts>,
     session: Option<Session>,
     incoming: mpsc::Receiver<Vec<u8>>,
     ready: Option<Vec<u8>>,
@@ -62,6 +71,10 @@ impl Device for Packets {
         if !session.permits(&packet, true) {
             return None;
         }
+        #[cfg(feature = "stand-probe")]
+        self.counts
+            .accepted
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some((Packet(packet), Queue(&mut self.outgoing)))
     }
     fn transmit(&mut self, _: Instant) -> Option<Queue<'_>> {
@@ -85,6 +98,8 @@ pub struct Node {
     routes: Routes,
     #[cfg(feature = "stand-probe")]
     last_path: Mutex<Option<Vec<u64>>>,
+    #[cfg(feature = "stand-probe")]
+    counts: Arc<PacketCounts>,
     uplink: Option<[u8; 32]>,
     reader: tokio::task::JoinHandle<()>,
 }
@@ -137,6 +152,8 @@ impl Node {
             routes,
             #[cfg(feature = "stand-probe")]
             last_path: Mutex::default(),
+            #[cfg(feature = "stand-probe")]
+            counts: Arc::default(),
             reader,
             uplink: None,
         }
@@ -252,13 +269,19 @@ impl Node {
             .await
             .into_iter()
             .find(|entry| Self::address_for(&entry.key) == addr);
-        Ok(match session {
+        let summary = match session {
             Some(entry) => format!(
                 "{route} {:.2} {} {}",
                 entry.uptime_seconds, entry.bytes_sent, entry.bytes_recvd
             ),
             None => format!("{route} absent 0 0"),
-        })
+        };
+        use std::sync::atomic::Ordering::Relaxed;
+        Ok(format!(
+            "{summary} {} {}",
+            self.counts.submitted.load(Relaxed),
+            self.counts.accepted.load(Relaxed)
+        ))
     }
 
     pub fn authorize_mesh(&self, peer: Ipv6Addr) -> io::Result<Peer> {
@@ -289,6 +312,8 @@ impl Node {
         routes.insert(peer, tx);
         drop(routes);
         let mut packets = Packets {
+            #[cfg(feature = "stand-probe")]
+            counts: self.counts.clone(),
             session: None,
             ready: None,
             incoming,
@@ -386,6 +411,13 @@ impl PathRecovery {
 }
 
 impl Peer {
+    // Simulate a missed path notification. The node's original adapter
+    // still receives all notifications and validates incoming packets.
+    #[cfg(feature = "stand-probe")]
+    pub fn cold_outbound_map(&mut self) {
+        self.ip = ReadWriteCloser::new(self.core.clone(), self.core.mtu(), None);
+    }
+
     pub fn sent(&self) -> usize {
         self.sent
     }
@@ -597,6 +629,11 @@ impl Peer {
                     continue;
                 }
                 self.ip.write(&bytes).await.map_err(io::Error::other)?;
+                #[cfg(feature = "stand-probe")]
+                self.packets
+                    .counts
+                    .submitted
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 self.sent += bytes.len();
             }
             if let Some((next, started)) = candidate {
@@ -632,6 +669,18 @@ impl Peer {
                 let waiting = pending != 0
                     || matches!(tcp.state(), tcp::State::SynSent | tcp::State::SynReceived);
                 if recovery.due(tokio::time::Instant::now(), waiting, pending < queued) {
+                    // A route may already exist without a matching IPv6
+                    // mapping in the adapter after an uplink restart.
+                    if tcp.state() == tcp::State::SynSent
+                        && let Some(path) = self
+                            .core
+                            .get_paths()
+                            .await
+                            .into_iter()
+                            .find(|path| Node::address_for(&path.key) == self.peer)
+                    {
+                        self.ip.update_key(path.key).await;
+                    }
                     // The address comes from the approved peer record. Neither
                     // the local service nor the packet filter changes here.
                     let target = yggdrasil::address::Address(self.peer.octets()).get_key();

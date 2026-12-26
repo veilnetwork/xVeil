@@ -734,6 +734,34 @@ The path and session snapshots are separate. A missing path does not
 erase the last observation. No coordinates, keys, addresses or application
 data are logged. The default worker rejects this query in `--retry-uplink`.
 
+Use `--restart-dialer --probe --short` to retain the seven-byte token.
+The worker counts IPv6 packets submitted to Yggdrasil and packets accepted
+by the peer/port filter before TCP processing. These cumulative worker
+counts differ from the session byte counters. On 2026-12-26 two of ten
+restarts took 59.99 and 60.01 s. After 50 s each dialer had submitted 50
+packets with zero session TX bytes. The listener's RX count had not moved.
+
+If a routed handshake stalls, the dialer now checks the existing path
+table at the bounded retry points (2, 5 and 8 s). Only a key that maps
+to the approved peer's exact IPv6 address may refresh the adapter mapping.
+The regular path lookup still runs. No new peer or service is authorized.
+
+Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --cold-map`
+to give the dialer a separate outbound adapter that misses path notifications.
+The normal receive adapter and source validation stay active. Each connection
+must deliver the correct token within one ten-second attempt. Before the
+repair the first attempt expired with a known route and ten submissions.
+Afterwards the initial connection and two restarts took 2.12, 2.15 and
+2.16 s. This isolates a missed mapping as one cause of delay. It cannot
+establish the cause of every historical timeout.
+
+After the repair all six default-worker restarts took 1.46–2.16 s.
+Seven of eight `--short` restarts took 1.45–2.19 s. One took 70.12 s.
+For six ten-second samples the dialer reported a path but no session,
+while the listener retained its old session. At the seventh timeout
+both sessions were 0.09 s old. Only the current token arrived. An
+absent session on a known route remains an open recovery issue.
+
 On 2026-12-26 the initial seven-byte probe recovered in 1.46 and 73.20 s.
 On the slower restart the surviving listener kept its original session
 through six timeouts. At the seventh sample both path and session were
@@ -2825,6 +2853,34 @@ Android проверяет, что непрочитанным осталось �
 наблюдение сохраняется. Маршрут и сессия проверяются по отдельности.
 Координаты маршрута, ключи, адреса и данные приложения в журнал не попадают.
 Обычная сборка отклоняет этот запрос в `--retry-uplink`.
+
+Для метки в семь байт используйте `--restart-dialer --probe --short`.
+Стенд считает пакеты IPv6, переданные адаптеру Yggdrasil и принятые
+фильтром адресов и портов перед обработкой TCP. Счётчики пакетов относятся
+ко всему процессу, байтов — к текущей сессии. 26.12.2026 два из десяти
+перезапусков заняли 59,99 и 60,01 с. За 50 с инициатор передал адаптеру
+50 пакетов, но сессия отправила ноль байт. Приём у второй стороны не рос.
+
+При зависании рукопожатия через соседа инициатор теперь проверяет таблицу
+маршрутов на 2-й, 5-й и 8-й секундах. Для восстановления привязки подходит
+только ключ, которому соответствует точный IPv6-адрес разрешённого узла.
+Обычный поиск пути сохраняется. Права узлов и доступ к службам не меняются.
+
+Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --cold-map`
+создаёт отдельный исходящий адаптер, который пропускает уведомления о пути.
+Приём и проверка адреса источника работают как обычно. Каждое подключение
+должно доставить актуальную метку с первой попытки за десять секунд.
+До исправления первая попытка истекла при известном пути и десяти
+переданных адаптеру пакетах. После исправления подключение и два перезапуска
+заняли 2,12, 2,15 и 2,16 с. Так воспроизведена одна причина задержки.
+У остальных зафиксированных ранее тайм-аутов могут быть другие причины.
+
+После исправления все шесть перезапусков штатной сборки заняли 1,46–2,16 с.
+С параметром `--short` семь из восьми перезапусков заняли 1,45–2,19 с.
+Один занял 70,12 с. На шести замерах с шагом в десять секунд инициатор
+видел маршрут без сессии, а принимающий узел сохранял старую сессию.
+На седьмом тайм-ауте возраст обеих сессий составил 0,09 с. Дошла только
+актуальная метка. Задержка при известном пути без сессии пока не устранена.
 
 26.12.2026 с меткой из семи байт связь восстановилась за 1,46 и 73,20 с.
 Во втором случае принимающий узел сохранял исходную сессию в течение
