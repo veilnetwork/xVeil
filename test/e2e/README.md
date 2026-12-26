@@ -569,6 +569,18 @@ as a media run. The cause of the byte difference is unknown.
 This test does not capture camera or microphone input. The local revision
 is unpublished and does not change the app's dependency pin.
 
+On 2026-12-26 the same strict three-device run passed on xVeil
+`f2bc5ab7a` with local Veil 0.12.15 candidate `d95a37e5` on all three
+devices. The BV6600Pro used a fresh Android build, the Mac a Release
+library and Windows 11 a separate Debug build. The Android library in the
+APK had SHA-256 `374bf70d807d96d7cd12b8c1cf73766dcae970675c84df6e11f1b574095b83da`.
+All six posts and 4,622 synthetic RTP packets arrived exactly once.
+Each path from Android carried 633 packets and each of the other four
+carried 839. All three logs contained both markers and no TX rejection.
+The longest logged IPC sends were 3.718 s, 3.654 s and 2.003 s respectively.
+This single Wi-Fi run used embedded Yggdrasil without Veil relays. It
+does not measure codec performance, long calls or carrier handovers.
+
 On 2026-12-26 two runs combining `--room --room-chat --room-stress
 --room-pressure` on BV6600Pro, Mac and Windows 11 with Veil 0.12.14 and
 an isolated embedded Yggdrasil neighbour delivered six posts each and
@@ -3508,6 +3520,19 @@ Flutter на одном Mac. У каждого профиля свой встр�
 Обе попытки исключены из результатов проверки медиа.
 Камеры и микрофоны не использовались.
 Локальная ревизия не опубликована, версия зависимости в приложении прежняя.
+
+26.12.2026 та же строгая проверка на трёх устройствах прошла с xVeil
+`f2bc5ab7a` и локальным кандидатом Veil 0.12.15 `d95a37e5` у всех участников.
+На BV6600Pro использовали свежую сборку Android, на Mac библиотеку Release,
+на Windows 11 отдельную сборку Debug. SHA-256 библиотеки Android в APK
+равен `374bf70d807d96d7cd12b8c1cf73766dcae970675c84df6e11f1b574095b83da`.
+Все шесть сообщений и 4 622 синтетических RTP-пакета дошли ровно один раз.
+С телефона по каждому пути дошло 633 пакета, по каждому из остальных
+четырёх путей — 839. Во всех трёх журналах есть обе контрольные отметки,
+отказов TX не замечено. Максимальное время зарегистрированных отправок
+IPC составило 3,718 с, 3,654 с и 2,003 с соответственно. Этот единичный
+прогон по Wi-Fi через встроенный Yggdrasil без реле Veil не проверяет
+работу кодеков, длительные звонки и переход на мобильную сеть.
 
 26.12.2026 два прогона `--room --room-chat --room-stress --room-pressure`
 на BV6600Pro, Mac и Windows 11 с Veil 0.12.14 через общего изолированного
