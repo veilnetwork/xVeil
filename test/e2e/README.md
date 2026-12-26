@@ -340,7 +340,7 @@ to run all four cloud cases, or select individual cases below.
 
 For the same two-node tests on macOS, run
 `python3 -B tool/yggdrasil_ng_stand.py -r expanded --plain-name cloud`.
-The runner builds [Yggdrasil-ng 0.3.2](https://github.com/Revertron/Yggdrasil-ng/tree/c3a3aa65e2eb14687f087adae9e0a35a7d7ce915)
+The runner builds [Yggdrasil-ng 0.3.3](https://github.com/Revertron/Yggdrasil-ng/tree/0325a5f49593973ed155e5a59052a74c46622a8c)
 with default features disabled and smoltcp 0.12 using the locked Rust
 stand dependencies. Mount the external build disk at `/Volumes/cfb`.
 Two nodes with separate ephemeral keys peer over loopback. Each uses its
@@ -996,6 +996,21 @@ dialer restart took 4.83 s including launch (3.83 s for the exchange).
 The slowest listener restart took 4.17 s including launch (3.16 s for
 the exchange). These isolated TCP checks exclude Veil admission.
 
+On 2026-12-26 the ordinary worker at xVeil `66f7e325f` also took 70.12 s
+and 80.14 s in two additional dialer restarts with Yggdrasil-ng 0.3.2.
+We compared 0.3.2 and [0.3.3](https://github.com/Revertron/Yggdrasil-ng/releases/tag/v0.3.3)
+with the same xVeil code, matching disposable endpoint identities in
+separate networks and two routing topologies. Each version missed the
+ten-second limit once in 20 restarts. The slow exchanges took 71.54 s
+and 78.44 s respectively. Both delivered only the current token after
+retry. The routing update does not guarantee fast session recovery.
+The times above measure TCP round trips, excluding worker launch.
+
+In a separate 0.3.3 run with diagnostics, 19 of 20 restarts met the
+limit. One took 80.15 s. Both peers reported a path, but the dialer
+reported no session and the listener's receive counter did not advance
+during the retries. The stand fails this run even after successful delivery.
+
 Use `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --repeat`
 for five 22-second outages with one surviving listener. Each seven-byte
 request identifies the restart and attempt. A stale token fails immediately.
@@ -1176,15 +1191,24 @@ intermittent delay when a known route has no session.
 Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --move`
 and repeat with `--restart-listener` instead. Both endpoints stay one hop
 from the same tree root. An extra isolated leaf joins during the first
-outage and leaves during the second. The survivor must observe a different
-route at the same depth before each dial. Each request and reply must
-match the current attempt and complete within ten seconds. On 2026-12-26
-the passive changes took 0–1.03 s and the four round trips took 1.45–2.17 s.
+outage. A second leaf joins during the next outage. Release the first
+only after the worker rejoins so the root cannot reuse its former slot.
+The survivor must observe a different route at the same depth before
+each dial. Each request and reply must match the current attempt and
+complete within ten seconds. On 2026-12-26 with 0.3.3, the passive
+changes took 0–2.04 s and the four round trips took 1.46–2.16 s.
+
+With an open stream (`--live --move`), both dialer restarts passed.
+Listener restarts were intermittent. In one failure the old local
+stream remained open after ten seconds. Neither worker reported a path
+at that point. The stand distinguishes this timeout from a reply on
+the old stream or a connection to the service before a fresh dial.
 
 Append `--late` after `--move` to leave the worker down for at least 55 s
 instead of 22 s. Dial immediately after reattaching the returning worker.
 There is no separate wait for a path change. Check the survivor's new
 route after the round trip, with the same ten-second limit.
+With 0.3.3 all four exchanges after the 55 s outage took 1.46–2.16 s.
 
 On 2026-12-26 two late dialer runs with the original 36 s passive window
 took 9.75 and 9.62 s on the first restart. Both second attempts to restart
@@ -2753,11 +2777,17 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 ```
 
 With `--mixed`, system Yggdrasil 0.5.15 in an isolated container dials
-Yggdrasil-ng 0.3.2 over the mesh. The peering link uses a separate local
+Yggdrasil-ng 0.3.3 over the mesh. The peering link uses a separate local
 socket. The runner checks the Go node's public key and ygg0 byte counters.
 Test cloud sync after restart, then Nostr negotiation, attachments in both
 directions, a video call, a return voice call and a two-person room. The
 last command uses three system nodes and three separate Flutter processes.
+
+On 2026-12-26 the three mixed tests passed with 0.3.3 and Veil 0.12.14.
+The room resumed Opus and VP8 after permission was restored. With two
+embedded nodes, linked devices restored cloud sync automatically. During
+handover Nostr drained offline queues by 28 s. At 55 s both histories
+were verified offline with empty queues.
 
 On macOS `--codecs` requires clang and pkg-config packages `opus` and `vpx`.
 For each active direction the test sends ten 20 ms Opus frames and, for
@@ -3600,7 +3630,7 @@ Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` зад
 Эти же проверки на macOS можно запустить командой
 `python3 -B tool/yggdrasil_ng_stand.py -r expanded --plain-name cloud`.
 Для сборки Rust нужен внешний диск в `/Volumes/cfb`. Стенд использует
-[Yggdrasil-ng 0.3.2](https://github.com/Revertron/Yggdrasil-ng/tree/c3a3aa65e2eb14687f087adae9e0a35a7d7ce915)
+[Yggdrasil-ng 0.3.3](https://github.com/Revertron/Yggdrasil-ng/tree/0325a5f49593973ed155e5a59052a74c46622a8c)
 с отключёнными стандартными функциями Cargo и smoltcp 0.12. Два узла
 с отдельными временными ключами и стеками IPv6/TCP соединяются локально.
 Системный VPN, TUN, публичные узлы и Docker для четырёх проверок не нужны.
@@ -4278,6 +4308,21 @@ Android проверяет, что непрочитанным осталось �
 стороны максимум составил 4,17 с, из них 3,16 с на обмен. Изолированная
 проверка TCP не включает допуск Veil.
 
+26.12.2026 в дополнительных проверках обычного узла xVeil `66f7e325f`
+с Yggdrasil-ng 0.3.2 два перезапуска инициатора заняли 70,12 и 80,14 с.
+Для сравнения 0.3.2 и [0.3.3](https://github.com/Revertron/Yggdrasil-ng/releases/tag/v0.3.3)
+использовали одинаковый код xVeil, одни и те же одноразовые профили
+в отдельных сетях и две топологии. На каждой версии один из двадцати
+перезапусков превысил десять секунд. Медленные обмены заняли 71,54 и
+78,44 с соответственно. В обоих случаях после повтора пришла только
+актуальная метка. Обновление маршрутизации не гарантирует быстрого
+восстановления сессии. Время обмена TCP здесь не включает запуск узла.
+
+В отдельной серии с диагностикой на 0.3.3 уложились в лимит 19 из 20
+перезапусков. Один обмен занял 80,15 с. Оба узла видели маршрут, но у
+инициатора отсутствовала сессия, а счётчик принятых байтов у получателя
+не менялся при повторах. Даже после доставки стенд считает прогон неудачным.
+
 Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --repeat`
 проверяет пять отключений по 22 секунды с одним работающим принимающим
 узлом. В семи байтах запроса указаны номера перезапуска и попытки.
@@ -4466,15 +4511,24 @@ Android проверяет, что непрочитанным осталось �
 затем повторите с `--restart-listener` вместо `--restart-dialer`.
 Оба узла остаются на расстоянии одного перехода от корня дерева. При
 первом отключении к сети присоединяется дополнительный узел, при втором
-он уходит. До каждого соединения работающая сторона должна увидеть смену
-маршрута при той же глубине. На запрос и ответ с метками текущей попытки
-отводится десять секунд. 26.12.2026 смена пути заняла от 0 до 1,03 с,
-четыре обмена заняли от 1,45 до 2,17 с.
+добавляется ещё один. Первый уходит только после возврата рабочего узла,
+чтобы корень не назначил ему прежнюю позицию. До каждого соединения
+работающая сторона должна увидеть смену маршрута при той же глубине.
+На запрос и ответ с метками текущей попытки отводится десять секунд.
+26.12.2026 на 0.3.3 смена пути заняла от 0 до 2,04 с, четыре обмена
+заняли от 1,46 до 2,16 с.
+
+С открытым потоком (`--live --move`) оба перезапуска инициатора прошли.
+При перезапуске принимающего узла результат нестабилен. В одном случае
+спустя десять секунд старый локальный поток оставался открытым. В этот
+момент оба узла не видели маршрута. Стенд отличает этот тайм-аут от
+ответа в старом потоке и подключения к сервису до новой попытки.
 
 С параметром `--late` после `--move` простой длится не менее 55 с вместо
 22 с. Попытка соединения начинается сразу после подключения адаптера
 перезапущенного узла. Отдельного ожидания смены пути нет. Новый маршрут
 у работающей стороны проверяется после обмена с тем же лимитом в десять секунд.
+На 0.3.3 все четыре обмена после простоя 55 с заняли от 1,46 до 2,16 с.
 
 26.12.2026 в двух прогонах с длительным простоем и прежним периодом
 проверок 36 с первый перезапуск инициатора дал 9,75 и 9,62 с. Второй
@@ -6133,13 +6187,19 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 ```
 
 С параметром `--mixed` системный Yggdrasil 0.5.15 в изолированном
-контейнере подключается к Yggdrasil-ng 0.3.2 через сеть Yggdrasil.
+контейнере подключается к Yggdrasil-ng 0.3.3 через сеть Yggdrasil.
 Узлы устанавливают соседство через отдельный локальный сокет. Стенд
 проверяет открытый ключ системного узла и счётчики ygg0. Проверяются
 синхронизация облака после перезапуска, согласование через Nostr,
 вложения в обе стороны, видеовызов, обратный голосовой вызов и комната
 на двоих. Последняя команда запускает три системных узла и три отдельных
 процесса Flutter.
+
+26.12.2026 все три смешанных теста прошли с 0.3.3 и Veil 0.12.14.
+После возврата разрешения в комнате восстановились Opus и VP8. На двух
+встроенных узлах привязанные устройства автоматически восстановили
+синхронизацию облака. При смене маршрута Nostr опустошил очереди к 28-й
+секунде. На 55-й секунде без сети проверены обе истории и пустые очереди.
 
 Для `--codecs` на macOS нужны clang и доступные через pkg-config библиотеки
 `opus` и `vpx`. В каждом активном направлении передаются десять кадров Opus

@@ -759,8 +759,8 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "ironwood"
-version = "0.2.2"
-source = "git+https://github.com/Revertron/Yggdrasil-ng.git?rev=c3a3aa65e2eb14687f087adae9e0a35a7d7ce915#c3a3aa65e2eb14687f087adae9e0a35a7d7ce915"
+version = "0.2.3"
+source = "git+https://github.com/Revertron/Yggdrasil-ng.git?rev=0325a5f49593973ed155e5a59052a74c46622a8c#0325a5f49593973ed155e5a59052a74c46622a8c"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1980,8 +1980,8 @@ dependencies = [
 
 [[package]]
 name = "yggdrasil"
-version = "0.3.2"
-source = "git+https://github.com/Revertron/Yggdrasil-ng.git?rev=c3a3aa65e2eb14687f087adae9e0a35a7d7ce915#c3a3aa65e2eb14687f087adae9e0a35a7d7ce915"
+version = "0.3.3"
+source = "git+https://github.com/Revertron/Yggdrasil-ng.git?rev=0325a5f49593973ed155e5a59052a74c46622a8c#0325a5f49593973ed155e5a59052a74c46622a8c"
 dependencies = [
  "arc-swap",
  "blake2",

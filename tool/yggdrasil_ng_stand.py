@@ -416,8 +416,13 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
                 if not pending_write:
                     old.sendall(b"expired")
                 ready = select.select([server, old], [], [], 10)[0]
-                if server in ready or old not in ready or old.recv(1):
-                    raise RuntimeError("Stale dial stream did not retire cleanly")
+                if server in ready:
+                    raise RuntimeError("Unexpected service connection before fresh dial")
+                if old not in ready:
+                    status(timed_out=True)
+                    raise RuntimeError("Stale dial stream still open after ten seconds")
+                if old.recv(1):
+                    raise RuntimeError("Unexpected reply on stale dial stream")
                 old.close()
                 old = None
                 print(f"Previous dial stream retired in {time.monotonic() - retired:.2f}s", flush=True)
@@ -520,6 +525,11 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
             if reroute:
                 if iteration == 0:
                     _, leaf, _ = start(extra)
+                elif move:
+                    # Keep the first slot occupied until the returning peer
+                    # has joined. Freeing two slots together lets the root
+                    # assign the same path again, even after a clean restart.
+                    start(fresh_seed(False))
                 else:
                     leaf.stdin.close()
                     leaf.wait(timeout=5)
@@ -555,6 +565,9 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener, *, repeat_pl
                 time.sleep(40 if late else (1 if live else 7))
             launched = time.monotonic()
             restored, child, _ = start(seed)
+            if move and iteration == 1:
+                leaf.stdin.close()
+                leaf.wait(timeout=5)
             if restored != addr or stable.poll() is not None:
                 raise RuntimeError("Worker identity or stable process changed")
             if live_late or track_session:

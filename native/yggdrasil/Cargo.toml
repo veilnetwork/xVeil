@@ -8,7 +8,7 @@ publish = false
 stand-probe = []
 
 [dependencies]
-yggdrasil = { git = "https://github.com/Revertron/Yggdrasil-ng.git", rev = "c3a3aa65e2eb14687f087adae9e0a35a7d7ce915", default-features = false }
+yggdrasil = { git = "https://github.com/Revertron/Yggdrasil-ng.git", rev = "0325a5f49593973ed155e5a59052a74c46622a8c", default-features = false }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand = "0.8"
 tokio = { version = "1", features = ["full"] }
