@@ -231,11 +231,11 @@ class _MessagingContentStreamLifecycle {
   _TrackedPullStream trackPull(
     String contentId,
     ReliableStream stream, {
-    required bool direct,
+    required Future<bool> Function(Future<void>)? directAllowed,
     required DiagnosticFileActivity activity,
   }) {
     late final _TrackedPullStream tracked;
-    tracked = _TrackedPullStream(stream, direct, activity, () {
+    tracked = _TrackedPullStream(stream, directAllowed, activity, () {
       final active = _pullStreams[contentId];
       active?.remove(tracked);
       if (active?.isEmpty ?? false) _pullStreams.remove(contentId);
@@ -468,15 +468,28 @@ class _ContentPullOperation {
   int users = 0;
 }
 
+/// Local route policy changed after opening. The file may still be available
+/// over an independently authorized anonymous stream.
+class _DirectPullDenied implements Exception {
+  const _DirectPullDenied();
+}
+
 /// Registers a receive-side stream until it closes or aborts. This gives a
 /// user cancellation a concrete native handle to interrupt even while Dart is
 /// blocked in [ReliableStream.read].
 class _TrackedPullStream implements ConnectionAwareReliableStream {
-  _TrackedPullStream(this._inner, this.direct, this._activity, this._onDone)
-    : _shutdown = _ContentStreamShutdown(_inner);
+  _TrackedPullStream(
+    this._inner,
+    this._directAllowed,
+    this._activity,
+    this._onDone,
+  ) : _shutdown = _ContentStreamShutdown(_inner);
 
   final ReliableStream _inner;
-  final bool direct;
+  final Future<bool> Function(Future<void>)? _directAllowed;
+  Completer<void>? _checking;
+  bool get direct => _directAllowed != null;
+  int _sinceCheck = 0;
   final DiagnosticFileActivity _activity;
   final void Function() _onDone;
   bool _done = false;
@@ -489,12 +502,51 @@ class _TrackedPullStream implements ConnectionAwareReliableStream {
     return inner is ConnectionAwareReliableStream ? inner.isConnected : true;
   }
 
-  @override
-  Future<void> write(Uint8List data) => _inner.write(data);
+  Future<void> _checkDirect() async {
+    if (_done || _shutdown._aborting != null) {
+      throw StateError('content stream already closed');
+    }
+    // Reads and credit writes are serialized. Give each check its own signal
+    // so completed checks never accumulate on a long-lived abort future.
+    final retired = _checking = Completer<void>();
+    try {
+      final allowed = await _directAllowed!(retired.future);
+      if (retired.isCompleted) throw StateError('content stream cancelled');
+      if (!allowed) throw const _DirectPullDenied();
+      _sinceCheck = 0;
+    } finally {
+      _checking = null;
+    }
+  }
 
   @override
-  Future<Uint8List> read({int maxBytes = 64 * 1024}) =>
-      _activity.measureTransportRead(() => _inner.read(maxBytes: maxBytes));
+  Future<void> write(Uint8List data, {bool Function()? canRequest}) async {
+    // Includes the content ID after the open grace and every credit ACK.
+    if (direct) await _checkDirect();
+    if (_done || _shutdown._aborting != null || canRequest?.call() == false) {
+      throw StateError('content stream request cancelled');
+    }
+    await _inner.write(data);
+  }
+
+  @override
+  Future<Uint8List> read({int maxBytes = 64 * 1024}) async {
+    // Legacy streams have no ACK boundary. Limit them to the same amount
+    // between checks without consulting storage on every native fragment.
+    if (direct) {
+      if (_sinceCheck >= ContentStreamCredit.ackBytes) await _checkDirect();
+      final remaining = ContentStreamCredit.ackBytes - _sinceCheck;
+      if (maxBytes > remaining) maxBytes = remaining;
+    }
+    if (_done || _shutdown._aborting != null) {
+      throw StateError('content stream already closed');
+    }
+    final bytes = await _activity.measureTransportRead(
+      () => _inner.read(maxBytes: maxBytes),
+    );
+    if (direct) _sinceCheck += bytes.length;
+    return bytes;
+  }
 
   @override
   Future<void> close() async {
@@ -509,6 +561,8 @@ class _TrackedPullStream implements ConnectionAwareReliableStream {
   @override
   Future<void> abort() async {
     if (_done) return;
+    final checking = _checking;
+    if (checking != null && !checking.isCompleted) checking.complete();
     try {
       await _shutdown.abort();
     } finally {

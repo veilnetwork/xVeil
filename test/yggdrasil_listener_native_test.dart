@@ -76,7 +76,14 @@ Future<void> _recordLongSilence(HiddenVolumeStorage store, String peer) async {
   );
 }
 
-enum _AttachmentRelay { regular, volunteer, pair, roundTrip, withdraw }
+enum _AttachmentRelay {
+  regular,
+  volunteer,
+  pair,
+  roundTrip,
+  withdraw,
+  withdrawReceiver,
+}
 
 enum _Triangle { room, directory, attachment }
 
@@ -389,7 +396,11 @@ void main() {
   }) {
     return () async {
       final attachment = attachmentRelay != null;
-      final withdraw = attachmentRelay == _AttachmentRelay.withdraw;
+      final withdrawReceiver =
+          attachmentRelay == _AttachmentRelay.withdrawReceiver;
+      final withdraw =
+          withdrawReceiver || attachmentRelay == _AttachmentRelay.withdraw;
+      final withdrawing = withdrawReceiver ? 'receiver' : 'sender';
       var directAllowed = true;
       var refusedDirect = false;
       final env = Platform.environment;
@@ -441,22 +452,32 @@ void main() {
         );
       }
 
+      Future<bool> allowFile(
+        NodeId peer,
+        NodeId expected, {
+        required bool receiver,
+      }) async {
+        if (peer != expected) return false;
+        if (receiver != withdrawReceiver || directAllowed) return true;
+        refusedDirect = true;
+        return false;
+      }
+
       var left = await stand.chatWithId(
         a.client,
         paths.first,
         bob,
         p2pStreamAllowed: attachment
-            ? (peer) async {
-                if (!directAllowed && peer == bob) refusedDirect = true;
-                return directAllowed && peer == bob;
-              }
+            ? (peer) => allowFile(peer, bob, receiver: false)
             : null,
       );
       var right = await stand.chatWithId(
         b.client,
         paths.last,
         alice,
-        p2pStreamAllowed: attachment ? (peer) async => peer == alice : null,
+        p2pStreamAllowed: attachment
+            ? (peer) => allowFile(peer, alice, receiver: true)
+            : null,
       );
       var owner = await stand.groups(
         0,
@@ -645,7 +666,7 @@ void main() {
           if (withdraw) {
             directAllowed = false;
             mark(
-              'sender withdrew direct consent at ${event.done}/${event.total}',
+              '$withdrawing withdrew direct consent at ${event.done}/${event.total}',
             );
           } else {
             gate.cut();
@@ -668,7 +689,7 @@ void main() {
         );
         if (withdraw) {
           await waitFor(
-            'sender denied direct file traffic',
+            '$withdrawing denied direct file traffic',
             () async => refusedDirect,
           );
           expect(gate.forwardedBytes, greaterThan(cutAt));
@@ -1067,6 +1088,16 @@ void main() {
   test(
     'group attachment switches to relays when only the sender withdraws P2P',
     partitionCase(viaRelay: true, attachmentRelay: _AttachmentRelay.withdraw),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 4)),
+  );
+
+  test(
+    'group attachment switches to relays when only the receiver withdraws P2P',
+    partitionCase(
+      viaRelay: true,
+      attachmentRelay: _AttachmentRelay.withdrawReceiver,
+    ),
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 4)),
   );

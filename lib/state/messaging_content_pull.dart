@@ -22,8 +22,9 @@ extension _MessagingContentPull on MessagingService {
   // same bounded retry as an abrupt reset, only after verified progress.
   // The new opener still checks consent and can fall back if unavailable.
   bool _retryProductiveStream(Object error, int? revision) =>
-      error is! TimeoutException ||
-      (revision != null && revision != _pullNetworkRevision);
+      error is! _DirectPullDenied &&
+      (error is! TimeoutException ||
+          (revision != null && revision != _pullNetworkRevision));
 
   Future<void> _writeContentStreamRequest(
     ReliableStream stream,
@@ -36,7 +37,10 @@ extension _MessagingContentPull on MessagingService {
       throw StateError('content stream request cancelled');
     }
     final setup = Stopwatch()..start();
-    await stream.write(request).timeout(_streamRequestTimeout);
+    final writing = stream is _TrackedPullStream
+        ? stream.write(request, canRequest: canRequest)
+        : stream.write(request);
+    await writing.timeout(_streamRequestTimeout);
     await _waitForContentStreamConnection(
       stream,
       contentId,
@@ -993,7 +997,8 @@ extension _MessagingContentPull on MessagingService {
       return m;
     } catch (e) {
       retryLegacy = e is _LegacyContentStream && !legacy;
-      retryAnonymously = opened.direct && e is TimeoutException;
+      retryAnonymously =
+          opened.direct && (e is TimeoutException || e is _DirectPullDenied);
       if (!retryLegacy &&
           !retryDirect &&
           selectionFinished?.isCompleted != true) {
@@ -2334,7 +2339,10 @@ extension _MessagingContentPull on MessagingService {
         // the range scheduler. The byte cursor below is only for read errors.
         if (processingPiece) rethrow;
         if (openedDirect &&
-            (manifestValidated || reopeningPrefix || e is TimeoutException)) {
+            (manifestValidated ||
+                reopeningPrefix ||
+                e is TimeoutException ||
+                e is _DirectPullDenied)) {
           // An abrupt reset of a productive direct stream can leave its
           // authenticated peer session usable. Try one fresh stream before
           // spending a manifest/connection deadline on the alternate route.
@@ -2491,7 +2499,10 @@ extension _MessagingContentPull on MessagingService {
     final tracked = _contentStreams.trackPull(
       cid,
       stream,
-      direct: openedDirect,
+      directAllowed: openedDirect
+          ? (retired) =>
+                _directPullAllowed(peer, retired, _streamRequestTimeout)
+          : null,
       activity: _fileActivity,
     );
     if (selectionFinished != null) {
@@ -3034,7 +3045,10 @@ extension _MessagingContentPull on MessagingService {
           }
           if (openedDirect &&
               canSwitchRoute &&
-              (payloadStarted || reopeningPrefix || e is TimeoutException)) {
+              (payloadStarted ||
+                  reopeningPrefix ||
+                  e is TimeoutException ||
+                  e is _DirectPullDenied)) {
             // Initial EOF can be a refusal. After verified progress, the
             // sender may have withdrawn only direct consent. If the single
             // direct reopen fails before its prefix, try the independently
@@ -3138,6 +3152,7 @@ extension _MessagingContentPull on MessagingService {
 
     const policyBudget = Duration(seconds: 2);
     return Future.any<bool>([checkPolicy(), retired.then((_) => false)])
+        .catchError((Object _) => false)
         .timeout(
           budget < policyBudget ? budget : policyBudget,
           onTimeout: () => false,
@@ -3240,7 +3255,10 @@ extension _MessagingContentPull on MessagingService {
       return _contentStreams.trackPull(
         cid,
         stream,
-        direct: openedDirect,
+        directAllowed: openedDirect
+            ? (retired) =>
+                  _directPullAllowed(peer, retired, _streamRequestTimeout)
+            : null,
         activity: _fileActivity,
       );
     } catch (e) {

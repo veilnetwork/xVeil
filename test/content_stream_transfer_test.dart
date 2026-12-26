@@ -553,6 +553,7 @@ class _StreamLink
   int p2pOpenStreamAttemptCount = 0;
   int p2pOpenedStreamCount = 0;
   Future<void> Function()? beforeP2POpen;
+  BytesBuilder? directWrites;
   int localP2PStreamCloses = 0;
 
   /// What this node knows about the initiator of a DIRECT stream open. Both of
@@ -716,10 +717,12 @@ class _StreamLink
     final w = p._p2pAcceptWaiter;
     p._p2pAcceptWaiter = null;
     w?.complete();
-    return _OnCloseStream(
+    final local = _OnCloseStream(
       _PipeEnd(aToB, bToA),
       onClose: () => localP2PStreamCloses++,
     );
+    final recording = directWrites;
+    return recording == null ? local : _RecordingStream(local, recording);
   }
 
   @override
@@ -4808,6 +4811,125 @@ void main() {
       },
     );
   }
+
+  for (final range in [false, true]) {
+    for (final change in [
+      'open',
+      'compact',
+      'credit',
+      'error',
+      'stall',
+      'legacy',
+    ]) {
+      test(
+        'receiver revokes direct file access at $change, range=$range',
+        () async {
+          await mA.dispose();
+          await mB.dispose();
+          final writes = tB.directWrites = BytesBuilder();
+          final pending = Completer<bool>();
+          final legacy = change == 'legacy';
+          if (legacy) {
+            tA.wrapAcceptedP2P = (stream) => _LegacyOffsetParser(stream, () {});
+          }
+          // Legacy peers require two requests and send no credit ACKs.
+          final limit = legacy ? 96 : 48 + 4 * 8;
+          var allowed = true;
+          final compact = change == 'compact';
+          final revokeAtOpen = change == 'open' || compact;
+          if (revokeAtOpen) {
+            tB.beforeP2POpen = () async {
+              allowed = false;
+            };
+          }
+          mA = MessagingService(
+            tA,
+            sA,
+            contentPacing: Duration.zero,
+            p2pStreamAllowed: (_) async => true,
+          )..start();
+          mB = MessagingService(
+            tB,
+            sB,
+            contentPacing: Duration.zero,
+            streamRangeEnabled: range,
+            streamRangeParallelism: range ? 1 : null,
+            streamRangeTargetBytes: 1024 * 1024,
+            streamPullMaxAttempts: 1,
+            p2pStreamAllowed: (_) async {
+              if (writes.length >= limit) {
+                if (change == 'stall') return pending.future;
+                allowed = false;
+                if (change == 'error') throw StateError('policy offline');
+              }
+              return allowed;
+            },
+          )..start();
+          final data = _rnd(1000000, 471);
+          const name = 'receiver.bin';
+          if (compact) tA.peer = null;
+          final cid = await advertiseFromA(data, name: name);
+          if (compact) {
+            tA.peer = tB;
+            await mB.deliverInbound(
+              InboundMessage(
+                src: a,
+                payload: contentManifestEnvelope(
+                  jsonEncode({
+                    'ref': 1,
+                    'id': cid,
+                    'name': name,
+                    'size': data.length,
+                  }),
+                ).encode(),
+                provenance: SenderProvenance.sessionPeer,
+              ),
+            );
+          }
+          final got = mB.contentReceived.firstWhere((e) => e.contentId == cid);
+          expect(
+            await mB.downloadContent(a, cid),
+            ContentDownloadResult.started,
+          );
+          await got.timeout(const Duration(seconds: 8));
+          pending.complete(true);
+          await pumpEventQueue();
+          expect(writes.length, revokeAtOpen ? 0 : limit);
+          expect(tB.p2pOpenedStreamCount, legacy ? 2 : 1);
+          expect(tB.openStreamAttemptCount, compact ? 2 : 1);
+          expect(await sB.loadFile(cid), data);
+        },
+      );
+    }
+  }
+
+  test('cancel during direct file recheck ignores late approval', () async {
+    await mB.dispose();
+    final writes = tB.directWrites = BytesBuilder();
+    final checking = Completer<void>();
+    final decision = Completer<bool>();
+    mB = MessagingService(
+      tB,
+      sB,
+      contentPacing: Duration.zero,
+      streamRangeEnabled: false,
+      p2pStreamAllowed: (_) async {
+        if (tB.p2pOpenedStreamCount == 0) return true;
+        if (!checking.isCompleted) checking.complete();
+        return decision.future;
+      },
+    )..start();
+    final cid = await advertiseFromA(_rnd(1000000, 472));
+    expect(await mB.downloadContent(a, cid), ContentDownloadResult.started);
+    await checking.future.timeout(const Duration(seconds: 2));
+    await mB.cancelContentDownload(cid).timeout(const Duration(seconds: 1));
+    decision.complete(true);
+    await pumpEventQueue();
+    expect(writes.length, 0);
+    expect(tB.localP2PStreamCloses, 1);
+    expect(tB.openStreamAttemptCount, 0);
+    expect(await sB.loadFile(cid), isNull);
+  });
 
   test('P2P policy allowed: bulk download opens direct stream first', () async {
     await mA.dispose();
