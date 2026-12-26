@@ -913,6 +913,20 @@ That trial does not qualify as a cached path. The earlier minute-long
 stall during abrupt restarts remains unexplained. This test exercises
 embedded TCP only, before Veil admission or message queue recovery.
 
+Use `--probe --abrupt` instead of `--probe --cached` in either direction
+to kill the worker with its application stream open. The survivor keeps
+the socket for 15 seconds and the stand waits another seven seconds.
+The route may disappear before restart or adapter setup. The session
+clock must still advance across each outage. Each reply must carry the current attempt number and arrive within
+ten seconds of worker launch. Check the original coordinates after each reply. There is no wait for route discovery before dialing.
+
+On 26 December 2026 the path was absent before all ten launches and
+still absent before seven adapter attachments. All ten replies arrived
+on the first attempt. Launch to reply took 3.16–3.18 s for five dialer
+restarts and 1.77–5.16 s for five listener restarts. The survivor reported
+the original coordinates after each reply. This does not explain the
+earlier 73.19 s delay or measure recovery of the Veil send queue.
+
 Run `python3 -B tool/yggdrasil_ng_stand.py --restart-listener` to kill
 the receiving worker instead. The surviving dialer retains its original
 loopback port, mesh address and peer authorization. Only the listener
@@ -3962,6 +3976,23 @@ Android проверяет, что непрочитанным осталось �
 в результаты для сохранённого маршрута не включён. Причина прежних
 минутных задержек при аварийных остановках остаётся неясной. Проверяется
 только TCP встроенного узла до допуска Veil и обработки очереди сообщений.
+
+Для аварийного завершения процесса при открытом соединении замените
+`--probe --cached` на `--probe --abrupt` в любом направлении. Второй узел
+держит сокет открытым ещё 15 секунд. Через следующие семь секунд стенд
+перезапускает процесс. До запуска или подключения адаптера маршрут
+может исчезнуть. Счётчик возраста сессии должен учитывать весь простой.
+Стенд сразу инициирует соединение. За десять секунд от запуска процесса
+он должен получить ответ с номером текущей попытки и затем проверить
+совпадение координат с исходными.
+
+26 декабря 2026 года перед всеми десятью запусками маршрут отсутствовал.
+Перед подключением адаптера он всё ещё отсутствовал в семи случаях.
+Все ответы пришли с первой попытки. От запуска до ответа прошло
+3,16–3,18 с при пяти перезапусках инициатора и 1,77–5,16 с при пяти
+перезапусках принимающей стороны. После каждого ответа второй узел видел
+прежние координаты. Причина задержки в 73,19 с остаётся неизвестной.
+Время восстановления очереди отправки Veil здесь не измерялось.
 
 Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-listener`
 перезапускает принимающий процесс. Инициатор сохраняет исходный локальный

@@ -107,6 +107,7 @@ def main(args):
             modes = {
                 ("--probe", "--repeat"): "repeat",
                 ("--probe", "--cached"): "cached",
+                ("--probe", "--abrupt"): "abrupt",
                 ("--probe", "--live"): "live",
                 ("--probe", "--live", "--move"): "live-move",
                 ("--probe", "--live", "--late"): "live-late",
@@ -255,9 +256,10 @@ def retry_uplink(binary, pause, *, backoff=False):
         print(f"Uplink after three refusals: {elapsed:.2f}s", flush=True)
 
 
-def require_cached(path, age, minimum_age, *, initial=False):
+def require_cached(path, age, minimum_age, *, initial=False, allow_absent=False):
     """Check the last known coordinates and the survivor's session clock."""
-    if path != (b"first" if initial else b"same") or age == b"absent":
+    allowed = (b"first",) if initial else ((b"same", b"absent") if allow_absent else (b"same",))
+    if path not in allowed or age == b"absent":
         raise RuntimeError("Missing cached route or previous mesh session")
     try:
         current = float(age)
@@ -271,6 +273,8 @@ def require_cached(path, age, minimum_age, *, initial=False):
 def restart_worker(binary, neighbour, probe_mode, restart_listener):
     """Restart one worker while preserving the other worker and its adapter."""
     cached = probe_mode == "cached"
+    abrupt = probe_mode == "abrupt"
+    track_session = cached or abrupt
     live_move = probe_mode == "live-move"
     live_late = probe_mode == "live-late"
     live = live_move or live_late or probe_mode == "live"
@@ -323,7 +327,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
 
                 if timed_out:
                     continue
-                if cached and worker is stable:
+                if track_session and worker is stable:
                     last_age = require_cached(path, age, last_age, initial=iteration == 0)
                 if live_late and worker is stable and path != (b"same" if iteration else b"first"):
                     raise RuntimeError("Surviving peer did not retain the same route")
@@ -332,7 +336,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                 if (late or live_move) and iteration and worker is stable and path != b"changed":
                     raise RuntimeError("Surviving peer did not learn the new route")
 
-        if reroute or live_late or cached:
+        if reroute or live_late or track_session:
             # Keep the neighbour as root in move mode. The extra leaf
             # takes the departed worker's slot without changing tree depth.
             # In reroute mode the extra leaf becomes the new root.
@@ -366,7 +370,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
             attach(stable, addr, b"LISTEN")
         old = None
         # Exercise the same surviving peer beyond the first minute.
-        repeat = probe_mode == "repeat" or cached
+        repeat = probe_mode == "repeat" or track_session
         restarts = 5 if repeat else 2
         samples = []
         for iteration in range(restarts + 1):
@@ -451,7 +455,7 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                             samples.append((elapsed, finished - launched))
                         status()
                         print(f"Dial {iteration + 1} round trip: {elapsed:.2f}s", flush=True)
-                        if (live_move or live_late or cached) and iteration:
+                        if (live_move or live_late or track_session) and iteration:
                             print(f"From worker launch: {finished - launched:.2f}s", flush=True)
                             if finished - launched > 10:
                                 raise RuntimeError("Recovery exceeded ten seconds from launch")
@@ -499,16 +503,16 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
             # Cached mode closes the old stream before the outage, so
             # it did not spend the first 15 s waiting for keepalive failure.
             # Do not wait for a route before the first connection attempt.
-            if live_late or cached:
-                time.sleep(22 if cached else 55)
+            if live_late or track_session:
+                time.sleep(55 if live_late else (7 if abrupt else 22))
                 stable.stdin.write(bytes(32) + bytes([5, 0, 0]))
                 path, age, *_ = receive(stable, b"STATUS")
                 print(f"Before restart path={path.decode()} session_s={age.decode()}", flush=True)
                 # Route expiry and session expiry are independent. Compare
                 # restored coordinates to the last known path after the dial.
-                if cached:
+                if track_session:
                     # STATUS rounds the continuous session clock to 10 ms.
-                    last_age = require_cached(path, age, last_age + 22 - .01)
+                    last_age = require_cached(path, age, last_age + 22 - .01, allow_absent=abrupt)
                 elif path not in (b"same", b"absent") or age == b"absent" or not float(age) >= 55:
                     raise RuntimeError("Missing old session or unexpected route before restart")
             else:
@@ -517,12 +521,12 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
             restored, child, _ = start(seed)
             if restored != addr or stable.poll() is not None:
                 raise RuntimeError("Worker identity or stable process changed")
-            if live_late or cached:
+            if live_late or track_session:
                 stable.stdin.write(bytes(32) + bytes([5, 0, 0]))
                 path, age, *_ = receive(stable, b"STATUS")
                 print(f"Before attach path={path.decode()} session_s={age.decode()}", flush=True)
-                if cached:
-                    last_age = require_cached(path, age, last_age)
+                if track_session:
+                    last_age = require_cached(path, age, last_age, allow_absent=abrupt)
                 elif path not in (b"same", b"absent"):
                     raise RuntimeError("Unexpected route before attaching the new adapter")
             if reroute and not (late or live_move):
