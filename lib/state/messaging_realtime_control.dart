@@ -941,25 +941,53 @@ class _MessagingRealtimeControl {
     Uint8List wire, {
     bool Function()? admitTransport,
     String? callFrameId,
-  }) => [
-    _attempt(
+    bool Function()? roomRelayNeeded,
+  }) {
+    final direct = _attempt(
       kind,
       scope,
       'realtime direct',
       peer,
       () => sendRealtime(peer, wire, admitTransport: admitTransport),
       callFrameId: callFrameId,
-    ),
-    if (_owner._transport is RelayRealtimeTransport)
-      _attempt(
+    );
+    if (_owner._transport is! RelayRealtimeTransport) return [direct];
+
+    Future<bool> relay() async {
+      if (roomRelayNeeded != null) {
+        // A live alternative can be another room participant. Give a
+        // verified direct receipt one turn to spare that hop. Local
+        // acceptance alone cannot cancel it, and rejection wakes it now.
+        final rejected = Completer<void>();
+        unawaited(direct.then((accepted) {
+          if (!accepted) rejected.complete();
+        }));
+        await rejected.future.timeout(
+          const Duration(milliseconds: 100),
+          onTimeout: () {},
+        );
+        try {
+          if (!roomRelayNeeded()) {
+            devLog(() => 'xVeil[call-sig]: room relay cancelled');
+            return false;
+          }
+        } catch (_) {
+          // A failed freshness or consent check cannot authorize a send.
+          return false;
+        }
+      }
+      return _attempt(
         kind,
         scope,
         'realtime relay',
         peer,
         () => _sendRelayRealtime(peer, wire, admitTransport: admitTransport),
         callFrameId: callFrameId,
-      ),
-  ];
+      );
+    }
+
+    return [direct, relay()];
+  }
 
   // Look up only addresses already shared with this contact. Membership
   // alone grants neither a mailbox nor permission to use a direct route.
@@ -1155,6 +1183,7 @@ class _MessagingRealtimeControl {
           peer,
           tagged,
           admitTransport: current,
+          roomRelayNeeded: current,
         );
         unawaited(
           _firstSubmission(attempts).then((accepted) {
@@ -1208,6 +1237,7 @@ class _MessagingRealtimeControl {
             (routeFor(peer) ?? peer) == peer;
 
     Completer<void>? realtimeRejected;
+    bool Function()? roomRelayNeeded;
     Future<void> fallback() async {
       final key = _MessagingOutbox._key(peer.hex, callFrameId!);
       final epoch = _consentEpoch(peer);
@@ -1217,6 +1247,7 @@ class _MessagingRealtimeControl {
           admitTransport?.call() != false;
 
       _waitingCallFallbacks.add(key);
+      if (firstWire != null) roomRelayNeeded = current;
       try {
         final rejected = realtimeRejected = Completer<void>();
         await rejected.future.timeout(
@@ -1256,6 +1287,7 @@ class _MessagingRealtimeControl {
       peer,
       firstWire ?? wire,
       admitTransport: admitTransport,
+      roomRelayNeeded: roomRelayNeeded,
       callFrameId: callFrameId,
     );
     if (callFrameId == null) {

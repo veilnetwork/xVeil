@@ -46,6 +46,8 @@ class _Transport
   _Transport? other;
   bool blockOrdinaryAck = false;
   bool rejectRealtime = false;
+  int relayAttempts = 0;
+  Completer<void>? holdDirect;
   int ordinaryRoomSignals = 0;
   final liveRoomSignals = <WireEnvelope>[];
   final ordinaryRoomFrames = <WireEnvelope>[];
@@ -81,6 +83,11 @@ class _Transport
     Uint8List wire, {
     bool anonymous = false,
   }) async {
+    if (holdDirect != null) return holdDirect!.future;
+    return _submitRealtime(wire);
+  }
+
+  Future<void> _submitRealtime(Uint8List wire) async {
     if (rejectRealtime) throw StateError('no active realtime session');
     final env = WireEnvelope.decode(wire);
     if (env.kind == WireKind.ack) receipts.add(env);
@@ -105,8 +112,11 @@ class _Transport
   }
 
   @override
-  Future<void> sendRelayRealtime(NodeId dst, Uint8List wire) =>
-      sendRealtime(dst, wire);
+  Future<void> sendRelayRealtime(NodeId dst, Uint8List wire) {
+    relayAttempts++;
+    return _submitRealtime(wire);
+  }
+
   @override
   Future<void> sendWithReply(NodeId dst, Uint8List wire) async {}
   @override
@@ -370,6 +380,51 @@ void main() {
     },
   );
 
+  test(
+    'an authenticated direct presence receipt cancels relay fanout',
+    () async {
+      a.other = b;
+      b.other = a;
+      receiver.onGroupCallSignal = (_, _) async => true;
+      await presence();
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(a.relayAttempts, 0);
+      expect(a.ordinaryRoomSignals, 0);
+    },
+  );
+
+  test(
+    'a direct rejection starts the relay without the receipt delay',
+    () async {
+      final direct = a.holdDirect = Completer<void>();
+      a.other = b;
+      b.other = a;
+      receiver.onGroupCallSignal = (_, _) async => true;
+      final sending = presence();
+      await pumpEventQueue();
+      expect(a.relayAttempts, 0);
+      direct.completeError(StateError('direct route disappeared'));
+      await pumpEventQueue();
+      expect(a.relayAttempts, 1);
+      await sending;
+      expect(a.ordinaryRoomSignals, 0);
+    },
+  );
+
+  test('a stalled direct send cannot park the relay or the receipt', () async {
+    final gate = a.holdDirect = Completer<void>();
+    addTearDown(gate.complete);
+    a.other = b;
+    b.other = a;
+    receiver.onGroupCallSignal = (_, _) async => true;
+    final sending = presence();
+    await pumpEventQueue();
+    expect(a.relayAttempts, 0);
+    await sending.timeout(const Duration(seconds: 1));
+    expect(a.relayAttempts, 1);
+    expect(a.ordinaryRoomSignals, 0);
+  });
+
   test('rejected presence still uses the ordinary route', () async {
     a.other = b;
     b.other = a;
@@ -385,6 +440,7 @@ void main() {
     await pumpEventQueue();
     current = false;
     await sending;
+    expect(a.relayAttempts, 0);
     expect(a.ordinaryRoomSignals, 0);
   });
 
@@ -419,6 +475,7 @@ void main() {
         a.rt.add(message);
       }
       await sending;
+      expect(a.relayAttempts, 1);
       final fallback = a.ordinaryRoomFrames.single;
       expect(fallback.roomReceipt, isNull);
       expect(fallback.frameId, isNull);
@@ -546,6 +603,7 @@ void main() {
       expect(await aStore.pendingOutboxFrames(), isEmpty);
       await Future<void>.delayed(const Duration(milliseconds: 260));
       expect(a.ordinaryRoomSignals, 0);
+      expect(a.relayAttempts, 0);
       expect(b.ordinaryReceipts, isEmpty);
     });
 

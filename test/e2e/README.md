@@ -1329,6 +1329,35 @@ untagged copy, immediately if every realtime leg rejects. Anonymous mode,
 a selected sibling, repair requests and freshness checks retain their
 existing routing. See `test/realtime_call_ack_test.dart`.
 
+For a tagged room update (`ra`) or presence (`rr`), the direct realtime
+path starts first. A relay attempt can use another participant as its
+first hop even with no dedicated Veil relay. xVeil waits up to 100 ms
+before submitting that copy. Direct rejection ends the wait immediately.
+A stalled or locally accepted direct send still gets the relay attempt
+unless the recipient acknowledged it, the update expired or its permission
+was withdrawn. The ordinary 200/400 ms fallback clocks run concurrently.
+Untagged retries and initial invitations keep both realtime paths immediate.
+When only the relay can deliver and direct rejection is slow, this can
+add up to 100 ms to the relay attempt. Run
+`TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_ack_test.dart`
+to check rejection, a stalled send, authenticated receipts and cancellation.
+
+On 26 December 2026 the four synthetic WebRTC mute scenarios below
+passed on Veil 0.12.14 before and after the change. With
+`XV_YGG_QUEUE_DIAGNOSTICS=1 XVEIL_LOG_STDOUT=1`, count
+`room relay cancelled` across three profiles. This includes obsolete
+updates as well as acknowledgments. Other columns show before → after
+totals for the whole run. These are single trials of different durations.
+Queue drops persist and the embedded run without a relay had a higher
+drop floor.
+
+| Route | Relay copies cancelled | Fast receipt attempts (decision 10) | AppSendSealed attempts | Queue drop floor |
+| --- | ---: | ---: | ---: | ---: |
+| System, no relay | 27 | 34 → 27 | 81 → 56 | 11 → 2 |
+| Embedded, no relay | 13 | 34 → 28 | 54 → 67 | 5 → 7 |
+| System, relay removed | 45 | 34 → 24 | 100 → 69 | 12 → 6 |
+| Embedded and QUIC, relay removed | 19 | 36 → 27 | 132 → 89 | 24 → 18 |
+
 On Veil 0.12.14 with `XVEIL_LOG_STDOUT=1`, the system `--room-repair` run
 logged 10 timely receipts and 20 fallback decisions at 120 ms, then 18
 and 9 at 400 ms in a separate run. Both passed and both recorded a drop
@@ -3829,6 +3858,35 @@ Yggdrasil прошёл с нижней границей 14 сбросов. Пе�
 без метки, при отказе всех быстрых путей сразу. Для анонимного режима,
 маршрута через другое устройство, запросов восстановления и проверок
 свежести маршрутизация прежняя. См. `test/realtime_call_ack_test.dart`.
+
+Для обновлений комнаты с меткой `ra` и сигналов присутствия с меткой
+`rr` первым запускается быстрый прямой путь. Даже без отдельного реле Veil
+промежуточным узлом может стать другой участник. xVeil ждёт до 100 мс
+перед отправкой такой копии. Отказ прямого пути сразу завершает ожидание.
+Если прямая отправка зависла или принята только локально, резервная
+отправка состоится, пока нет подтверждения получателя, отмены обновления
+или отзыва разрешения. Таймеры обычной копии на 200 и 400 мс работают
+параллельно. Для повторов без метки и первых приглашений оба быстрых
+пути запускаются сразу. Если доступен только путь через реле, а прямой
+путь медленно сообщает об отказе, задержка может вырасти на 100 мс.
+Проверка отказа, зависания, подтверждения и отмены выполняется командой
+`TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_ack_test.dart`.
+
+26 декабря 2026 года на Veil 0.12.14 до и после изменения прошли четыре
+описанных ниже сценария WebRTC с отключением синтетического микрофона.
+При `XV_YGG_QUEUE_DIAGNOSTICS=1 XVEIL_LOG_STDOUT=1` число отмен считается
+по строкам `room relay cancelled` на трёх профилях. В него входят как
+подтверждённые, так и потерявшие актуальность обновления. Остальные
+столбцы показывают суммы за весь прогон до и после изменения. Прогоны
+единичные, длительность различалась. Сбросы сохраняются, а во встроенном
+режиме без реле их нижняя граница выросла.
+
+| Маршрут | Отменено резервных копий | Попытки быстрой квитанции (решение 10) | Попытки AppSendSealed | Сбросы очереди, минимум |
+| --- | ---: | ---: | ---: | ---: |
+| Системный без реле | 27 | 34 → 27 | 81 → 56 | 11 → 2 |
+| Встроенный без реле | 13 | 34 → 28 | 54 → 67 | 5 → 7 |
+| Системный с удалением реле | 45 | 34 → 24 | 100 → 69 | 12 → 6 |
+| Встроенный с QUIC и удалением реле | 19 | 36 → 27 | 132 → 89 | 24 → 18 |
 
 С Veil 0.12.14 и `XVEIL_LOG_STDOUT=1` системный прогон `--room-repair`
 зафиксировал 10 своевременных квитанций и 20 решений об отправке резервной
