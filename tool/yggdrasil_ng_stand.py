@@ -106,6 +106,8 @@ def main(args):
             modes = {
                 ("--probe", "--repeat"): "repeat",
                 ("--probe", "--live"): "live",
+                ("--probe", "--live", "--move"): "live-move",
+                ("--probe", "--live", "--late"): "live-late",
                 ("--probe", "--reroute"): "reroute",
                 ("--probe", "--move"): "move",
                 ("--probe", "--move", "--late"): "late-move",
@@ -253,16 +255,18 @@ def retry_uplink(binary, pause, *, backoff=False):
 
 def restart_worker(binary, neighbour, probe_mode, restart_listener):
     """Restart one worker while preserving the other worker and its adapter."""
-    live = probe_mode == "live"
+    live_move = probe_mode == "live-move"
+    live_late = probe_mode == "live-late"
+    live = live_move or live_late or probe_mode == "live"
     cold_map = probe_mode == "cold-map"
     late = probe_mode == "late-move"
-    move = late or probe_mode == "move"
+    move = live_move or late or probe_mode == "move"
     reroute = move or probe_mode == "reroute"
 
     def expected_depth(index):
         return 2 if not move and index == 1 else 1
 
-    maximum = probe_mode in ("maximum", "live")
+    maximum = live or probe_mode == "maximum"
     with contextlib.ExitStack() as stack:
         server = stack.enter_context(socket.socket(socket.AF_INET6))
         server.bind(("::1", 0))
@@ -300,12 +304,14 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
 
                 if timed_out:
                     continue
+                if live_late and worker is stable and path != (b"same" if iteration else b"first"):
+                    raise RuntimeError("Surviving peer did not retain the same route")
                 if reroute and (worker is stable or move) and int(depth) != expected_depth(iteration):
                     raise RuntimeError("Peer path does not match the selected tree")
-                if late and iteration and worker is stable and path != b"changed":
+                if (late or live_move) and iteration and worker is stable and path != b"changed":
                     raise RuntimeError("Surviving peer did not learn the new route")
 
-        if reroute:
+        if reroute or live_late:
             # Keep the neighbour as root in move mode. The extra leaf
             # takes the departed worker's slot without changing tree depth.
             # In reroute mode the extra leaf becomes the new root.
@@ -321,7 +327,8 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                 raise RuntimeError("Could not provision isolated routing topology")
 
             seeds = [fresh_seed(False), fresh_seed(False)]
-            extra = fresh_seed(not move)
+            if reroute:
+                extra = fresh_seed(not move)
         else:
             seeds = [secrets.token_bytes(32) for _ in range(2)]
         # Select the actual dial side, without changing production address ordering.
@@ -368,7 +375,9 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                         raise RuntimeError("Unexpected reply to expired hello")
                 print("Cancelled maximum hello released before listen", flush=True)
                 attach(stable, addr, b"LISTEN")
-            if live and not restart_listener and iteration == 1:
+            # The live move must send its first hello without a warm-up
+            # handshake. The plain live test still exercises idle cancellation.
+            if probe_mode == "live" and not restart_listener and iteration == 1:
                 # A completed TCP handshake without any application bytes
                 # must neither retire the old bridge nor open another one.
                 with socket.create_connection(("::1", port), timeout=10) as idle:
@@ -421,6 +430,10 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                             samples.append((elapsed, finished - launched))
                         status()
                         print(f"Dial {iteration + 1} round trip: {elapsed:.2f}s", flush=True)
+                        if (live_move or live_late) and iteration:
+                            print(f"From worker launch: {finished - launched:.2f}s", flush=True)
+                            if finished - launched > 10:
+                                raise RuntimeError("Live recovery exceeded ten seconds from launch")
                         if reroute and elapsed > 10:
                             raise RuntimeError("Rerouted round trip exceeded ten seconds")
                         if iteration == restarts:
@@ -455,12 +468,28 @@ def restart_worker(binary, neighbour, probe_mode, restart_listener):
                     leaf.wait(timeout=5)
             # Leave the peer down for at least 55 seconds in late mode.
             # Do not wait for a route before the first connection attempt.
-            time.sleep(40 if late else (1 if live else 7))
+            if live_late:
+                time.sleep(55)
+                stable.stdin.write(bytes(32) + bytes([5, 0, 0]))
+                path, age, *_ = receive(stable, b"STATUS")
+                print(f"Before restart path={path.decode()} session_s={age.decode()}", flush=True)
+                # Route expiry and session expiry are independent. Compare
+                # restored coordinates to the last known path after the dial.
+                if path not in (b"same", b"absent") or age == b"absent" or not float(age) >= 55:
+                    raise RuntimeError("Missing old session or unexpected route before restart")
+            else:
+                time.sleep(40 if late else (1 if live else 7))
             launched = time.monotonic()
             restored, child, _ = start(seed)
             if restored != addr or stable.poll() is not None:
                 raise RuntimeError("Worker identity or stable process changed")
-            if reroute and not late:
+            if live_late:
+                stable.stdin.write(bytes(32) + bytes([5, 0, 0]))
+                path, age, *_ = receive(stable, b"STATUS")
+                print(f"Before attach path={path.decode()} session_s={age.decode()}", flush=True)
+                if path not in (b"same", b"absent"):
+                    raise RuntimeError("Unexpected route before attaching the new adapter")
+            if reroute and not (late or live_move):
                 # The replacement has no TCP adapter yet. Require the
                 # surviving peer to learn the new tree depth before any dial.
                 began = time.monotonic()

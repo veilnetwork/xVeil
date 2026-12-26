@@ -813,6 +813,30 @@ restart test passed in 0.16 and 2.15 s. These tests exercise TCP through
 a single isolated routing neighbour. They do not measure Veil session
 admission, mobile network changes or application queue delivery.
 
+For either restart direction append `--probe --live --move` or
+`--probe --live --late` to the restart command. Keep the surviving
+application socket open. Require EOF on that socket, a fresh service
+connection and a byte-exact 65,560-byte hello with the current attempt
+number. The ten-second limit includes worker startup, adapter setup,
+old socket retirement and the reply. No preliminary empty connection
+warms the restored path. This tests embedded TCP, before Veil admission
+and application outbox recovery.
+
+* `--live --move` moves the returned worker to a different tree slot
+  at depth one after a one-second pause. The surviving worker must
+  report a changed path after the exchange. On 2026-12-26 four restarts
+  on the isolated Mac stand took 1.86–5.63 s from launch to reply.
+* `--live --late` waits 55 seconds without moving the worker. Before
+  launch require a surviving session at least 55 seconds old. Record
+  the route before launch and before reattaching the adapter. A missing
+  route during the outage is distinct from losing the session. The
+  restored path must match the original coordinates.
+  Four restarts on 2026-12-26 took 4.27–6.61 s from launch to reply.
+  In all four the route was absent at both checkpoints. The surviving
+  session was 55–116 s old before launch. Both listener restarts found
+  EOF immediately on the old dial socket. This does not reproduce the
+  earlier minute-long stall with a continuously cached path.
+
 Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --live`
 to restart after one second while keeping the original service socket open.
 The first restart also completes and cancels an empty TCP connection.
@@ -3558,6 +3582,30 @@ Android проверяет, что непрочитанным осталось �
 инициатора обмен занял 0,16 и 2,15 с. Здесь проверяется TCP через одного
 изолированного соседа. Установка сессии Veil, смена мобильной сети
 и доставка очереди приложения в эти замеры не входят.
+
+Для обоих направлений перезапуска добавьте к команде `--probe --live --move`
+или `--probe --live --late`. Стенд оставляет открытым сокет приложения на
+работающей стороне. Требуются EOF на старом сокете, новое подключение к
+службе и точное совпадение всех 65 560 байт приветствия с номером текущей
+попытки. В лимит десять секунд входят запуск процесса, настройка адаптера,
+завершение старого соединения и ответ. Предварительного пустого подключения
+нет. Проверяется TCP встроенного узла до допуска Veil и обработки очереди
+приложения.
+
+* `--live --move` после секундной паузы меняет позицию узла в дереве на
+  той же глубине один. После обмена работающая сторона должна подтвердить
+  смену маршрута. 26.12.2026 четыре перезапуска на изолированном стенде Mac
+  заняли 1,86–5,63 с от запуска до ответа.
+* `--live --late` оставляет узел на прежнем месте после паузы 55 секунд.
+  До запуска на работающей стороне нужна сессия возрастом не менее 55 секунд.
+  Маршрут проверяется перед запуском и перед подключением адаптера.
+  Во время обрыва маршрут может исчезнуть при сохранённой сессии.
+  После обмена координаты маршрута должны совпасть с исходными.
+  26.12.2026 четыре перезапуска заняли 4,27–6,61 с от запуска до ответа.
+  Во всех случаях маршрут в обеих контрольных точках отсутствовал.
+  Перед запуском возраст сессии составил 55–116 с. При обоих перезапусках
+  принимающей стороны старый сокет сразу вернул EOF. Прежняя минутная
+  задержка при непрерывно известном маршруте здесь не воспроизведена.
 
 Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --live`
 перезапускает инициатора через секунду. Старый сокет службы остаётся
