@@ -621,6 +621,15 @@ by sample 99. The worker stopped capture before both receivers reached
 ten frames. A direct channel then changed and the test failed. The
 synthetic control passed with 10–11 frames per direction.
 
+The next run with the longer deadline and explicit mic and camera shutdown
+signals passed on Windows 11 x64 with the same Veil candidate. Capture
+stopped after 16.779 s. Each receiver decoded ten camera frames. They
+reported 341 and 359 incoming audio packets from profile 2 at their final
+samples. These were independent snapshots, not a packet loss measurement.
+All profiles received six posts with empty queues. The remaining pair
+decoded five and six fresh frames. No TX queue warnings occurred. One
+datagram arrived without a registered channel after departure began.
+
 A separate run on one Mac with three isolated system ygg0 interfaces used
 the same local Veil candidate and no Veil relay. Run
 `XV_YGG_QUEUE_DIAGNOSTICS=strict XVEIL_LOG_STDOUT=1 python3 -B tool/yggdrasil_stand.py --triangle-video --codecs --sustain --room-outage -r expanded`.
@@ -3848,6 +3857,15 @@ flutter test --no-pub -r expanded -j 3 `
 аудиопакетов. Захват остановился до получения десяти кадров, затем
 изменился прямой канал и проверка завершилась ошибкой. Контрольный прогон
 с тестовыми источниками прошёл с 10–11 кадрами в каждом направлении.
+
+Повторная проверка на Windows 11 x64 с тем же кандидатом Veil, увеличенным
+лимитом и сигналами отключения микрофона и камеры прошла. Захват завершился
+через 16,779 с. Оба получателя декодировали по десять кадров с камеры.
+При последнем замере они приняли 341 и 359 аудиопакетов от профиля 2.
+Замеры сделаны в разные моменты, по ним нельзя судить о потерях. Каждый
+профиль получил шесть сообщений, очереди опустели. Оставшаяся пара
+декодировала ещё пять и шесть новых кадров. Предупреждений об очереди
+отправки не было. После начала выхода один пакет пришёл на закрытый канал.
 
 Отдельный прогон на том же кандидате Veil прошёл без реле Veil на одном
 Mac с тремя изолированными системными интерфейсами ygg0. Команда запуска
