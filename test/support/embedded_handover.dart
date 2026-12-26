@@ -30,6 +30,8 @@ Future<void> exerciseEmbeddedHandover({
   required Future<void> Function(String) disconnect,
   required Future<void> Function() restoreMesh,
   required bool Function() meshUp,
+  required bool Function() bothUp,
+  required List<StandGate> inbound,
   required Future<void> Function(
     Future<void> Function(GroupService, HiddenVolumeStorage) verify,
   )
@@ -56,8 +58,8 @@ Future<void> exerciseEmbeddedHandover({
     }
   }
 
-  Future<void> meshOnly() async {
-    expect(nostr.online, isFalse);
+  Future<void> meshOnly({bool online = false}) async {
+    expect(nostr.online, online);
     for (final i in [0, 1]) {
       final peer = (await clients[i].mailboxPeers())
           .where((p) => p.isActive)
@@ -174,6 +176,48 @@ Future<void> exerciseEmbeddedHandover({
   await until('mesh histories and receipts', converged);
   await meshOnly();
   await checkPanel(mesh: true, relay: false);
+  // Keep the signed addresses and both uplinks. Fail only the inbound
+  // loopback adapters, including any attempts in the opposite direction.
+  expect(inbound.any((gate) => gate.links.isNotEmpty), isTrue);
+  nostr.online = true;
+  await meshOnly(online: true);
+  for (final gate in inbound) {
+    gate.cut();
+  }
+  await until('sessions lost with both neighbours online', () async {
+    expect(bothUp(), isTrue);
+    for (final client in clients) {
+      if ((await client.mailboxPeers()).any((p) => p.isActive)) return false;
+    }
+    return true;
+  });
+  await checkNostr(true);
+  final fallback = accepted();
+  await post('partial');
+  await until('partial outage Nostr histories and receipts', converged);
+  expect(accepted(), greaterThan(fallback));
+  await checkPanel(mesh: false, relay: false);
+  expect(bothUp(), isTrue);
+  for (final gate in inbound) {
+    gate.resume();
+  }
+  await until('direct sessions restored with Nostr online', () async {
+    expect(bothUp(), isTrue);
+    for (final i in [0, 1]) {
+      if (!(await clients[i].peerPnetStatus(ids[1 - i].bytes)).admitted) {
+        return false;
+      }
+    }
+    return true;
+  });
+  await meshOnly(online: true);
+  await checkPanel(mesh: true, relay: false);
+  final restored = accepted();
+  await post('recovered');
+  await until('preferred mesh histories and receipts', converged);
+  await meshOnly(online: true);
+  expect(accepted(), restored);
+  nostr.online = false;
   await disconnect('mesh disconnected before Nostr');
   await noPeers();
   final before = accepted();
@@ -325,8 +369,8 @@ Future<void> exerciseEmbeddedHandover({
   await meshOnly();
   await checkPanel(mesh: true, relay: false);
   expect(accepted(), deposits);
-  expect(expected[gid], hasLength(10));
-  expect(expected[room.space], hasLength(12));
+  expect(expected[gid], hasLength(14));
+  expect(expected[room.space], hasLength(16));
   await verifyOffline((group, store) async {
     expect(await matchesHistory(group, store), isTrue);
   });

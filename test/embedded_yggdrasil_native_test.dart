@@ -54,6 +54,7 @@ import 'support/isolated_chat.dart';
 import 'support/mesh_calls.dart';
 import 'support/embedded_room.dart';
 import 'support/embedded_handover.dart';
+import 'support/stand_gate.dart';
 import 'support/fake_setting_storage.dart';
 
 final worker = Platform.environment['XV_YGG_WORKER_TEST'];
@@ -350,6 +351,7 @@ done
       addTearDown(() => stop(0));
       addTearDown(() => stop(1));
       addTearDown(() => stop(2));
+      final gates = <int, StandGate>{};
       Future<RealVeilStack> boot(int i, {bool fresh = true}) async {
         final storage = stores[i] = HiddenVolumeStorage.async(
           workerSpaceOpener('${root.path}/$i.hv'),
@@ -382,6 +384,9 @@ done
           useBundledSeeds: false,
           meetingPoints: const [],
           yggdrasilWorkerForTest: worker,
+          meshInboundPortForTest: handover
+              ? (port) async => (gates[i] = await StandGate.open(port)).port
+              : null,
         );
         expect(stack.embeddedYggdrasil?.running, isTrue);
         expect(stack.yggdrasilListener!.config, contains('tcp://[::1]:'));
@@ -917,6 +922,8 @@ done
               );
             },
             meshUp: () => advertised(0) || advertised(1),
+            bothUp: () => advertised(0) && advertised(1),
+            inbound: [gates[0]!, gates[1]!],
             verifyOffline: (verify) async {
               for (final service in services) {
                 service.dispose();

@@ -3579,6 +3579,7 @@ class RealVeilStack {
     required Storage storage,
     required String runtimeDirBase,
     @visibleForTesting String? yggdrasilWorkerForTest,
+    @visibleForTesting Future<int> Function(int)? meshInboundPortForTest,
 
     /// Where this space's rollback anchor is kept, OUTSIDE its container.
     ///
@@ -3745,6 +3746,7 @@ class RealVeilStack {
         anonymous: anonymous,
         lanListen: lanListen,
         executable: worker,
+        inboundPortForTest: meshInboundPortForTest,
       );
       return await _startDeniableIn(
         workerPresent: worker != null,

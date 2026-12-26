@@ -1073,23 +1073,29 @@ exchange, both profiles post to both conversations at each stage.
 1. With Nostr offline each profile must have exactly one active contact
    session over embedded Yggdrasil. Check membership, invitation acceptance,
    a public join by link, the posts and both outboxes.
-2. Disconnect the routing neighbour, wait for both peer tables to empty
+2. Enable local Nostr and cut only the inbound loopback paths between
+   each worker and its client. Both neighbours must remain available when
+   the sessions disappear. Check the route panel, Nostr deposits, posts
+   and receipts. Reopen the paths with Nostr still online. After automatic
+   readmission, new posts must arrive without further Nostr deposits.
+   Disable Nostr before the full outage.
+3. Disconnect the routing neighbour, wait for both peer tables to empty
    and restore only the disposable Nostr relay. Check relay acceptance and
    let the normal mailbox poller deliver the messages and receipts.
-3. Disable Nostr. Confirm queued group and channel frames on both profiles
+4. Disable Nostr. Confirm queued group and channel frames on both profiles
    before adding a temporary volunteer relay. Wait for delivery, verify the
    relay identity on both sides and stop it.
-4. Refuse both initial connections to a different regular Veil relay.
+5. Refuse both initial connections to a different regular Veil relay.
    Check the new queued frames and restore only the two relay paths.
    Native retries must recover both sessions without a manual flush.
-5. Cut both regular relay connections and stop the relay. Queue another
+6. Cut both regular relay connections and stop the relay. Queue another
    exchange in both directions. Restore only the pinned Yggdrasil neighbour.
    Wait for direct admission on both sides without dialing or polling Nostr
    manually. Verify the only active peer on each side, the settings panel,
    unchanged Nostr deposit count and delivery of the queued messages.
-6. Stop both workers. Reopen each encrypted store without networking and
+7. Stop both workers. Reopen each encrypted store without networking and
    compare the exact message references, authors and bodies, including
-   the two initial channel posts. Expect ten group and twelve channel rows
+   the two initial channel posts. Expect 14 group and 16 channel rows
    per profile, with both outboxes empty.
 
 During each complete outage verify that each profile sees all earlier
@@ -3624,25 +3630,32 @@ Yggdrasil и обрыв TCP реальные. Проверяются исход�
 1. При отключённом Nostr у каждого профиля должна быть одна активная
    сессия через встроенный Yggdrasil. Проверяются членство, принятие
    приглашения, вступление по публичной ссылке, записи и очереди.
-2. Стенд отключает соседа Yggdrasil и ждёт опустошения обеих таблиц
+2. Стенд включает локальный Nostr и обрывает только входящие соединения
+   между встроенными узлами и клиентами. При потере сессий оба подключения
+   к соседу должны оставаться активными. Проверяются маршруты в настройках,
+   приём событий Nostr, записи и квитанции. После восстановления соединений
+   при работающем Nostr клиенты должны автоматически вернуться на прямой
+   путь и доставить новые записи без дополнительных событий Nostr.
+   Перед полным обрывом стенд отключает Nostr.
+3. Стенд отключает соседа Yggdrasil и ждёт опустошения обеих таблиц
    активных соединений. Возвращается только локальное реле Nostr.
    Проверяются приём событий реле, доставка и квитанции при штатном опросе.
-3. При отключённом Nostr новые записи группы и канала должны остаться
+4. При отключённом Nostr новые записи группы и канала должны остаться
    в обеих очередях. Затем стенд подключает временное реле добровольца,
    проверяет его идентификатор с обеих сторон и останавливает после доставки.
-4. Первые попытки обоих профилей подключиться к другому, штатному реле
+5. Первые попытки обоих профилей подключиться к другому, штатному реле
    Veil завершаются отказом. После проверки новых записей в очередях
    стенд открывает только пути к этому реле. Повторные подключения и
    отправка должны пройти автоматически.
-5. Стенд обрывает оба соединения со штатным реле и останавливает его.
+6. Стенд обрывает оба соединения со штатным реле и останавливает его.
    После новых публикаций в обе стороны возвращается только сосед
    Yggdrasil. Оба профиля должны восстановить прямое соединение без
    ручного подключения и опроса Nostr. Проверяются единственный активный
    собеседник, статус в настройках, неизменное число принятых событий
    Nostr и доставка отложенных сообщений.
-6. После остановки обоих узлов зашифрованные хранилища открываются без
+7. После остановки обоих узлов зашифрованные хранилища открываются без
    сети. Сверяются идентификаторы, авторы и тексты. В каждом профиле
-   ожидаются десять записей группы и двенадцать записей канала, включая две
+   ожидаются 14 записей группы и 16 записей канала, включая две
    начальные публикации. Обе очереди должны быть пусты.
 
 При каждом полном обрыве связи в профиле должны быть видны все прежние

@@ -222,6 +222,7 @@ final class EmbeddedYggdrasil {
     required bool anonymous,
     required bool lanListen,
     required String? executable,
+    Future<int> Function(int)? inboundPortForTest,
   }) async {
     if (anonymous ||
         !lanListen ||
@@ -301,8 +302,13 @@ final class EmbeddedYggdrasil {
           unawaited(owner._connectivity.close());
         }),
       );
+      final inbound =
+          const bool.fromEnvironment('dart.vm.product') ||
+              inboundPortForTest == null
+          ? port
+          : await inboundPortForTest(port);
       child.stdin.add(seed);
-      child.stdin.add([port >> 8, port & 255]);
+      child.stdin.add([inbound >> 8, inbound & 255]);
       await child.stdin.flush();
       final fields = await worker._reply('XVEIL4', 3);
       if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(fields[1]) ||
