@@ -498,6 +498,25 @@ receivers. The adapter limits the encoder to 96 kbit/s, which gives
 ranges per sender. The phone leaves first. This tests two physical
 devices, without camera, microphone, codecs or UI.
 
+Veil 0.12.14 shares 8,192 bytes per 200 ms across secondary datagrams
+under pressure while primary traffic is active. The group controller
+keeps the video limit for two seconds from the pressure sample submitted
+to IPC, even if the next report is healthy or missing. A camera restart
+or roster change recalculates the cost for the current direct peers.
+At the top 15 fps rung, two copies get a 98 kbit/s encoder target
+instead of 150 kbit/s. This conservative limit may also apply if IPC
+rejects the sample. It cannot grant transport credit or prevent bursts
+from a variable-rate encoder. See `group_call_source_priority_test.dart`
+for the 1,999 ms and 2,000 ms boundaries.
+
+On 2026-12-26 the three-profile system Yggdrasil WebRTC run with
+`--room-outage --room-backlog` and no Veil relay passed. After rejoining,
+all three observed audio and video from both peers in 1.22–1.43 s
+from the start of that check. Media continued after backlog delivery
+and the remaining pair continued after one participant left. Nine
+`LIMIT tx_queue` warnings remain. They do not identify the dropped
+traffic as video. This run used synthetic sources.
+
 For a third physical machine add `--room-peer /absolute/path/to/launcher`.
 The Mac remains the caller and runs ADB. The executable receives the
 temporary Android package, the pinned loopback neighbour (host, port and
@@ -2710,6 +2729,25 @@ Flutter на одном Mac. У каждого профиля свой встр�
 растёт с каждым тактом, диапазон зависит от отправителя. Первым выходит
 телефон. Проверка охватывает два физических устройства без камер,
 микрофонов, кодеков и интерфейса.
+
+При перегрузке и активном основном потоке Veil 0.12.14 выделяет
+8 192 байта на 200 мс для всех вторичных датаграмм вместе. Контроллер
+группового звонка сохраняет ограничение видео две секунды от момента
+замера перегрузки, переданного в IPC, даже если следующий отчёт показывает
+норму или отсутствует. При перезапуске камеры и смене участников расчёт
+учитывает текущее число прямых получателей. При 15 кадрах в секунду
+и двух копиях верхняя ступень ограничена 98 кбит/с вместо 150 кбит/с.
+Ограничение может действовать и при отказе IPC. Оно не резервирует
+полосу и не исключает всплесков битрейта кодера. Границы 1 999 и 2 000 мс
+проверены в `group_call_source_priority_test.dart`.
+
+26.12.2026 три профиля прошли проверку WebRTC через системный Yggdrasil
+с `--room-outage --room-backlog` без реле Veil. После восстановления
+связи каждый получил звук и видео обоих собеседников за 1,22–1,43 с
+от начала этой проверки. После доставки очереди обмен продолжился.
+После выхода участника оставшиеся двое сохранили звонок. В журнале
+девять предупреждений `LIMIT tx_queue`. По ним нельзя установить тип
+потерянных кадров. Источники звука и видео синтетические.
 
 Для третьего физического устройства добавьте `--room-peer /путь/к/скрипту`.
 Mac остаётся инициатором и работает с ADB. Скрипт получает имя временного

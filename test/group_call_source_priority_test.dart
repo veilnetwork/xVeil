@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/state/call_bitrate_adapter.dart';
 import 'package:xveil/state/group_call_source_priority.dart';
 
 DateTime at(int n) => DateTime(2026, 10, 19).add(Duration(seconds: n));
@@ -60,6 +61,49 @@ GroupCallSourcePriority pausedSource() {
 }
 
 void main() {
+  test('direct copies share pressure across roster and camera changes', () {
+    final priority = GroupCallSourcePriority();
+    int budget(int ms, int peers, {bool? pressured}) {
+      final now = at(0).add(Duration(milliseconds: ms));
+      // Re-create the encoder as on a camera restart.
+      final adapter = CallBitrateAdapter(
+        baseBitrateKbps: 150,
+        baseFps: 15,
+        initialLevel: 0,
+      );
+      priority.constrainVideo(
+        adapter,
+        now: now,
+        pressured: pressured,
+        directPeers: peers,
+      );
+      return adapter.target.maxBitrateKbps;
+    }
+
+    expect(budget(0, 2), 150);
+    priority.noteTransportPressure(at(0));
+    expect(budget(0, 2), 98);
+    priority.invalidate();
+    expect(budget(1000, 1), 150);
+    expect(budget(1500, 3), lessThan(98));
+    expect(budget(1999, 2, pressured: false), 98);
+    expect(budget(2000, 2), 150);
+    // A current observation constrains even without an IPC submission.
+    expect(budget(2200, 2, pressured: true), 98);
+    expect(budget(2300, 2, pressured: false), 150);
+  });
+
+  test('only new pressure extends the shared video limit', () {
+    final priority = GroupCallSourcePriority();
+    priority.noteTransportPressure(at(0));
+    priority.noteTransportPressure(at(1));
+    expect(priority.transportPressureActive(at(2)), isTrue);
+    expect(priority.transportPressureActive(at(3)), isFalse);
+    priority.noteTransportPressure(at(5));
+    expect(priority.transportPressureActive(at(4)), isFalse);
+    expect(priority.transportPressureActive(at(5)), isFalse);
+  });
+
   test('old loss and already played catch-up do not hold the floor retry', () {
     final p = pausedSource()..acknowledgePause(true, at(2));
     for (var n = 3; n <= 22; n++) {

@@ -6,6 +6,38 @@ import 'group_call_audio_adapter.dart';
 /// Orders real group source reductions before spending audio quality on long
 /// packets. This is an endpoint policy, not a bandwidth estimate or relay QoS.
 class GroupCallSourcePriority {
+  // Veil 0.12.14 local_source_activity.rs retains the shared 8192-byte
+  // window for PRESSURE_GRACE from the sample, even after healthy feedback.
+  // A roster change or camera restart does not reset that transport clock.
+  DateTime? _lastTransportPressure;
+
+  void noteTransportPressure(DateTime sampledAt) {
+    _lastTransportPressure = sampledAt;
+  }
+
+  void constrainVideo(
+    CallBitrateAdapter adapter, {
+    required DateTime now,
+    required bool? pressured,
+    required int directPeers,
+  }) {
+    final limited = transportPressureActive(now) || pressured == true;
+    adapter.constrainSource(
+      floor: floor,
+      paused: paused,
+      pressuredDirectPeers: limited ? directPeers : 0,
+    );
+  }
+
+  bool transportPressureActive(DateTime now) {
+    final at = _lastTransportPressure;
+    if (at == null) return false;
+    final age = now.difference(at);
+    if (!age.isNegative && age < const Duration(seconds: 2)) return true;
+    _lastTransportPressure = null;
+    return false;
+  }
+
   static const settle = Duration(seconds: 2);
   static const quietRecovery = Duration(seconds: 20);
   static const recoverySamples = 8;

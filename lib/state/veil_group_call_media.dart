@@ -1597,6 +1597,7 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
     if (pressureStamp == null || pressure == null || _sourceFeedbackPending) return;
     final epoch = _mediaEpoch;
     bool currentEngine() => _engine == engine && _mediaEpoch == epoch;
+    if (pressure) _sourcePriority.noteTransportPressure(now);
     _sourceFeedbackPending = true;
     unawaited(
       Future<bool>.sync(
@@ -1648,12 +1649,11 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
   }
 
   void _constrainVideoSource(CallBitrateAdapter adapter) {
-    adapter.constrainSource(
-      floor: _sourcePriority.floor,
-      paused: _sourcePriority.paused,
-      pressuredDirectPeers: _sourcePressured == true
-          ? _directPeers.value.length
-          : 0,
+    _sourcePriority.constrainVideo(
+      adapter,
+      now: _elapsedNow(),
+      pressured: _sourcePressured,
+      directPeers: _directPeers.value.length,
     );
     final acknowledged = adapter.acknowledgedTarget;
     if (acknowledged != null && acknowledged.maxFps <= 1) {
