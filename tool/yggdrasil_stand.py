@@ -102,6 +102,8 @@ class QueueDiagnostics:
         self.late_admissions = 0
         self.after_one_second = 0
         self.timeout_sizes = Counter()
+        self.full_by_phase = {}
+        self.full_records = 0
         self.drop_reports = {}
         self.drops_floor = 0
         self.records = 0
@@ -150,6 +152,26 @@ class QueueDiagnostics:
             if outcome == "TimedOut" and stage == "polled":
                 self.timeout_sizes[f"{window}_{size}"] += 1
             return True
+        if "veil::queue_full" in line:
+            # One rejected submission. The registry also contributes to
+            # cumulative warnings, so never add these two counters together.
+            match = re.search(
+                r"veil::queue_full\] path=(single|broadcast) priority=([0-9]{1,3}) "
+                r"kind=(unknown|[0-9]{1,3}/[0-9]{1,5})$", line.rstrip())
+            if not match:
+                self.invalid += 1
+                return True
+            path, priority, kind = match.groups()
+            if int(priority) > 255 or (kind != "unknown" and
+                                       any(int(n) > bound for n, bound in
+                                           zip(kind.split("/"), (255, 65535)))):
+                self.invalid += 1
+                return True
+            self.full_records += 1
+            if self.full_records <= self.RECORD_LIMIT:
+                self.full_by_phase.setdefault(self.phase, Counter())[
+                    f"{path}_p{priority}_{kind}"] += 1
+            return True
         if "LIMIT tx_queue:" in line:
             match = re.search(r"LIMIT tx_queue: (\d{1,20}) frames dropped", line)
             if not match:
@@ -195,6 +217,7 @@ class QueueDiagnostics:
         matched = self.attempts & self.admissions
         result = dict(drops_at_least=self.drops_floor, records=self.records,
                       cumulative_drop_reports=self.drop_reports,
+                      registry_full_by_phase=self.full_by_phase,
                       source_wait_attempts=sum(self.source_waits.values()),
                       source_wait_matched=sum((self.source_waits & self.source_admissions).values()),
                       direct_outcomes=dict(self.direct_outcomes),
@@ -210,7 +233,7 @@ class QueueDiagnostics:
                       accepted_after_1s=self.after_one_second,
                       top_polled_timeout_bytes=dict(self.timeout_sizes.most_common(5)),
                       invalid=self.invalid, limit_reached=max(
-                          self.records, sum(self.direct_outcomes.values()),
+                          self.records, self.full_records, sum(self.direct_outcomes.values()),
                           sum(self.credit_fallbacks.values())) >= self.RECORD_LIMIT)
         for kind in self.kinds:
             result["4/" + kind] = {
@@ -224,6 +247,7 @@ def trace_participant(command, settings, role):
     stats = QueueDiagnostics(settings.get("XV_SUSTAIN_CALLS") == "1")
     settings["VEIL_DIAG_FRAME_METADATA"] = ",".join("4/" + k for k in stats.kinds)
     settings["VEIL_DIAG_DIRECT_ADMISSION"] = "1"
+    settings["VEIL_DIAG_QUEUE_FULL"] = "1"
     with subprocess.Popen(command, env=settings, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, errors="replace") as child:
         for line in child.stdout:

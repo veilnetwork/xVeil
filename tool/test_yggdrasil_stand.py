@@ -198,6 +198,33 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(result["source_wait_matched"], 1)
         self.assertEqual(result["4/7"], {"attempts": 3, "matched": 0})
 
+    def test_queue_rejections_are_independent_of_cumulative_warnings(self):
+        stats = QueueDiagnostics()
+        event = "Shell: [INFO veil::queue_full] path=single priority=2 kind=4/7"
+        self.assertTrue(stats.consume(event))
+        stats.consume("LIMIT tx_queue: 4 frames dropped")
+        stats.consume("Shell: WebRTC phase reconnecting")
+        stats.consume(event)
+        stats.consume(event)
+        stats.consume("Shell: [INFO veil::queue_full] path=broadcast priority=0 kind=unknown")
+        result = stats.summary()
+        self.assertEqual(result["drops_at_least"], 4)
+        self.assertEqual(result["registry_full_by_phase"], {
+            "startup": {"single_p2_4/7": 1},
+            "reconnecting": {"single_p2_4/7": 2, "broadcast_p0_unknown": 1}})
+        self.assertEqual(result["invalid"], 0)
+        stats.RECORD_LIMIT = 5
+        stats.consume(event)
+        self.assertTrue(stats.summary()["limit_reached"])
+
+    def test_queue_rejections_fail_closed_on_invalid_categories(self):
+        stats = QueueDiagnostics()
+        prefix = "[INFO veil::queue_full] path=single priority=1 kind="
+        for bad in ("4/65536", "256/6", "4/7 extra", "private", ""):
+            self.assertTrue(stats.consume(prefix + bad))
+        self.assertEqual(stats.summary()["invalid"], 5)
+        self.assertEqual(stats.summary()["registry_full_by_phase"], {})
+
     def test_sparse_warnings_are_cumulative_not_losses_per_phase(self):
         stats = QueueDiagnostics()
         for phase, count in (("startup", 1), ("recovered", 2), ("relay", 4),

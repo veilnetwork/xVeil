@@ -1339,6 +1339,30 @@ and chat assertions. `drops_at_least` is the highest cumulative
 debug records and sparse warnings share a counter. The stand takes the
 maximum and rejects malformed records. It cannot identify the dropped frame.
 
+With a supporting local Veil build the stand enables
+`VEIL_DIAG_QUEUE_FULL=1`. The `registry_full_by_phase` summary groups
+rejected single and broadcast submissions at the session registry by
+local log phase, priority and outer frame family/type. For example,
+`single_p2_4/7` is one destination at priority 2 with an AppSendSealed
+frame. These events overlap the cumulative counter. Never add them to
+`drops_at_least`. They exclude other queues and expiry paths. A rejection
+can be retried, and the outer type does not identify the encrypted content.
+The diagnostic emits no payload, peer ID or frame fingerprint. An empty
+summary can also mean the build lacks support, including Veil 0.12.14.
+
+On 2026-12-26 two system Yggdrasil trials used `--triangle-video --webrtc
+--room-outage --room-backlog` with queue diagnostics. Both passed the
+synthetic media and chat checks without Veil relays. A local build of
+27166364 with just the diagnostic patch from ae21db12 reported 18
+rejections, all single-destination 4/7 on local recoverable DATA lane 4.
+Two occurred during reconnect, nine after recovery and seven during exit.
+The sparse counters only showed a lower bound of 16. The separate
+ae21db12 build including pending DATA admission changes recorded zero
+registry rejections and six accepted direct submissions taking over
+250 ms. Neither run showed a 4/6 rejection at these sites. This does
+not measure end-to-end RTP loss or prove the issue resolved in a release.
+The xVeil dependency pin is unchanged.
+
 Veil builds with `source_wait` metadata count a submission before waiting
 for local source credit. The summary includes these in `attempts` and
 reports the subset as `source_wait_attempts`. A submission can acquire
@@ -3609,6 +3633,30 @@ A и B пишет B, после восстановления пишет C. Ка�
 и периодические предупреждения используют один счётчик. Стенд берёт
 максимум и отклоняет повреждённые записи. Определить конкретный
 отброшенный кадр по счётчику нельзя.
+
+Для локальных сборок Veil с поддержкой `VEIL_DIAG_QUEUE_FULL=1` стенд
+группирует отказы очереди сессии в `registry_full_by_phase` по этапу
+локального журнала, типу отправки, приоритету и типу внешнего кадра.
+Например, `single_p2_4/7` означает одного адресата, приоритет 2 и
+AppSendSealed. Эти события пересекаются с общим счётчиком, складывать
+их с `drops_at_least` нельзя. Другие очереди и истечение срока здесь
+не учитываются. Отправка может пройти при повторе. Внешний тип не
+раскрывает содержимое. Диагностика не выводит данные, идентификаторы
+участников или отпечатки кадров. В сборках без поддержки этой функции,
+включая Veil 0.12.14, поле тоже будет пустым.
+
+26.12.2026 два прогона системного Yggdrasil с `--triangle-video --webrtc
+--room-outage --room-backlog` и диагностикой очередей прошли проверки
+синтетического медиа и чата без реле Veil. В локальной сборке 27166364
+только с диагностикой из ae21db12 было 18 отказов. Все относились к
+кадрам 4/7 одному адресату на локальной линии 4 для повторяемых отправок
+DATA. Два отказа пришлись на переподключение, девять на этап после
+восстановления, семь на выход. По редким предупреждениям можно было
+подтвердить лишь 16. Отдельная сборка ae21db12 с изменениями допуска
+DATA показала ноль таких отказов и шесть принятых прямых отправок с
+ожиданием свыше 250 мс. В обеих сериях на этих участках не было отказов
+4/6. Это не измеряет сквозные потери RTP и не доказывает устранение
+проблемы в релизе. Версия Veil в xVeil не менялась.
 
 В сборках Veil с меткой `source_wait` попытка учитывается перед ожиданием
 места в очереди. Она входит в `attempts` и отдельно в `source_wait_attempts`.
