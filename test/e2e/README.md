@@ -554,6 +554,43 @@ were muted before audio start and video came from generated I420 frames.
 This checks native media separately from the network and measures neither
 physical capture nor audible speech. All peers were removed before teardown.
 
+For the Windows x64 network check, keep the same media DLL. Set
+`XVEIL_WINDOWS_GROUP_PROBE=mesh`, `VEIL_FFI_DYLIB` to the absolute path
+of the real embedded `veilclient_ffi.dll`, `XVEIL_HV_DYLIB` to the storage
+DLL and `XV_MESH_WORKER` to the embedded Yggdrasil executable. Use a fresh
+private absolute directory in `XV_WINDOWS_ROOM_DIR`. On the Windows 11 stand
+keep the checkout, runtime, test directory, TEMP and TMP on Y: or Z:.
+Use three separate test processes. The native receive registry keys
+callbacks by remote peer, so three local profiles in one process would
+overwrite each other's registrations.
+
+```powershell
+flutter test --no-pub -r expanded -j 3 `
+  test/native/windows_group_media_probe.dart `
+  test/native/windows_group_peer_1.dart `
+  test/native/windows_group_peer_2.dart
+```
+
+Profile 0 pairs three isolated embedded workers on loopback. The fixture
+exchanges local endpoints, test IDs and synchronization markers through
+the directory. xVeil delivers membership, call signaling and messages over
+the mesh and derives media keys from the room. Verify two admitted peers
+per profile, no relay, all six direct channels, new source-specific frames,
+injected Opus silence and audio playout counters. Verify six unique posts
+and empty group delivery queues during the call and after leaving. The
+remaining pair must decode new frames of changed brightness on the same
+channels after profile 2 leaves.
+
+On 2026-12-26 both Windows 11 x64 runs passed these checks. Veil 0.12.14
+logged ten `LIMIT tx_queue` warnings. The local 0.12.15 candidate
+`d95a37e5` logged no TX queue warnings. It delivered 11–12 observed video
+frames per direction before departure and six and five fresh frames to
+the remaining pair. One incoming datagram had no channel after the leave
+sequence started. Check the log separately for `LIMIT tx_queue`,
+`veil::queue_full` and `media.ingress.drop`. Passing Flutter assertions
+does not establish lossless transport. This is a single-host test using
+synthetic inputs with the microphone muted and no camera access.
+
 A separate run on one Mac with three isolated system ygg0 interfaces used
 the same local Veil candidate and no Veil relay. Run
 `XV_YGG_QUEUE_DIAGNOSTICS=strict XVEIL_LOG_STDOUT=1 python3 -B tool/yggdrasil_stand.py --triangle-video --codecs --sustain --room-outage -r expanded`.
@@ -3624,6 +3661,45 @@ x64 декодировали по десять видеокадров с про�
 Микрофоны отключены до запуска аудио, кадры I420 созданы программно.
 Сетевой транспорт, физический захват и слышимость речи здесь не проверялись.
 Перед завершением движков все участники отключены.
+
+Для сетевой проверки на Windows x64 оставьте прежнюю библиотеку
+медиадвижка. Задайте `XVEIL_WINDOWS_GROUP_PROBE=mesh`. В `VEIL_FFI_DYLIB`
+укажите абсолютный путь к настоящей `veilclient_ffi.dll` со встроенным
+узлом, в `XVEIL_HV_DYLIB` — путь к библиотеке хранилища, в `XV_MESH_WORKER`
+— путь к исполняемому файлу встроенного Yggdrasil. Для каждого запуска
+задайте в `XV_WINDOWS_ROOM_DIR` абсолютный путь к новому закрытому каталогу.
+На стенде Windows 11 разместите проект, рабочие и временные файлы, TEMP
+и TMP на Y: или Z:. Нужны три отдельных процесса. В одном процессе
+регистрация обработчика по идентификатору удалённого участника заменяет
+предыдущую регистрацию другого профиля для того же собеседника.
+
+```powershell
+flutter test --no-pub -r expanded -j 3 `
+  test/native/windows_group_media_probe.dart `
+  test/native/windows_group_peer_1.dart `
+  test/native/windows_group_peer_2.dart
+```
+
+Профиль 0 соединяет три изолированных узла через локальные сокеты.
+Стенд передаёт через каталог локальные адреса, тестовые идентификаторы
+и отметки этапов. xVeil доставляет состав группы, сигнализацию звонка
+и сообщения через Yggdrasil и получает ключи из данных комнаты.
+Проверяются два допущенных соседа у каждого профиля, отсутствие реле,
+шесть прямых каналов, источник новых кадров, приём тестовых пакетов
+тишины Opus и счётчики воспроизведения. Во время звонка и после выхода
+проверяются шесть сообщений без дублей и пустые очереди группы. После
+выхода профиля 2 оставшаяся пара должна декодировать на прежних каналах
+новые кадры с изменённой яркостью.
+
+26.12.2026 оба прогона на Windows 11 x64 прошли эти проверки. На Veil
+0.12.14 зарегистрировано десять предупреждений `LIMIT tx_queue`. На
+локальном кандидате 0.12.15 `d95a37e5` предупреждений об очереди отправки
+не было. До выхода участника получено по 11–12 видеокадров в каждом
+направлении, после выхода — шесть и пять новых кадров у оставшейся пары.
+После начала выхода один пакет поступил на уже закрытый канал. Отдельно
+проверьте журнал на `LIMIT tx_queue`, `veil::queue_full` и `media.ingress.drop`.
+Успешные проверки Flutter не доказывают отсутствие потерь. Прогон выполнен
+на одном компьютере с тестовыми данными, без микрофона и камеры.
 
 Отдельный прогон на том же кандидате Veil прошёл без реле Veil на одном
 Mac с тремя изолированными системными интерфейсами ygg0. Команда запуска
