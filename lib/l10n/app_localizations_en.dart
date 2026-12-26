@@ -3498,6 +3498,10 @@ class AppL10nEn extends AppL10n {
   String get cloudSettings => 'Cloud settings';
 
   @override
+  String get cloudSyncRouteHint =>
+      'Files and notes need a direct connection or a Veil relay. Nostr only exchanges addresses between your devices. To check a connection, open the other device’s menu.';
+
+  @override
   String get cloudSort => 'Sort';
 
   @override

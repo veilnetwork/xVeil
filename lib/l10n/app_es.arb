@@ -1455,6 +1455,7 @@
   "cloudSearchHint": "Buscar en el almacenamiento",
   "cloudSearchEmpty": "No se encontró nada",
   "cloudSettings": "Ajustes de la nube",
+  "cloudSyncRouteHint": "Los archivos y las notas necesitan una conexión directa o un relé de Veil. Tus dispositivos solo intercambian direcciones a través de Nostr. Para comprobar la conexión, abre el menú del otro dispositivo.",
   "cloudSort": "Ordenar",
   "cloudSortByName": "Por nombre",
   "cloudSortByDate": "Por fecha",

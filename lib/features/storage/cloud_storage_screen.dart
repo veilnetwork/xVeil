@@ -1112,11 +1112,16 @@ class _CloudStorageScreenState extends ConsumerState<_CloudStorageScreenView> {
       if (mounted) _notice(_cloudStorageUpdateFailure(l, error));
       return;
     }
-    if (!mounted || service.isClosed) return;
-    await showAppModalBottomSheet<void>(
+    if (!mounted ||
+        service.isClosed ||
+        ref.read(cloudServiceProvider) != service) {
+      return;
+    }
+    final openDevices = await showAppModalBottomSheet<bool>(
       context: context,
       showDragHandle: true,
-      builder: (sheet) => SafeArea(
+      isScrollControlled: true,
+      builder: (sheet) => SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1127,10 +1132,24 @@ class _CloudStorageScreenState extends ConsumerState<_CloudStorageScreenView> {
               ),
             ),
             _ReplicationProfile(service: service),
+            ListTile(
+              key: const ValueKey('cloud-sync-routes'),
+              leading: const Icon(Icons.route_outlined),
+              title: Text(l.deviceRouteTitle),
+              subtitle: Text(l.cloudSyncRouteHint),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.pop(sheet, true),
+            ),
           ],
         ),
       ),
     );
+    if (openDevices == true &&
+        mounted &&
+        !service.isClosed &&
+        ref.read(cloudServiceProvider) == service) {
+      context.push('/settings/devices');
+    }
   }
 
   Future<void> _showTrash() async {

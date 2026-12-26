@@ -3532,6 +3532,10 @@ class AppL10nRu extends AppL10n {
   String get cloudSettings => 'Настройки облака';
 
   @override
+  String get cloudSyncRouteHint =>
+      'Для передачи файлов и заметок нужна прямая связь или реле Veil. Через Nostr ваши устройства обмениваются только адресами. Чтобы проверить связь, откройте меню другого устройства.';
+
+  @override
   String get cloudSort => 'Сортировка';
 
   @override

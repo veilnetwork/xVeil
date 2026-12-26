@@ -2548,7 +2548,12 @@ workers exit, the stand reopens the second volume offline and checks the
 document containing the third key's revocation byte for byte. This passed
 on 2026-12-22 in 54 s on one Mac with Veil 0.12.14 and embedded workers.
 
-In Devices, open a linked device’s menu and choose **Sync connection**.
+From **Personal cloud**, open **Cloud settings** and choose **Sync connection**.
+This opens Devices without changing replication mode or sharing addresses.
+Open a linked device’s menu and choose **Sync connection** for that device.
+The shortcut also works before the device has reported a copy of any file.
+The widget test in `test/devices_screen_test.dart` covers the path to this
+menu at 360 × 740 in English, Spanish and Russian.
 The on-demand check reads local session and policy state. It matches the
 physical device key, so another online device under the same identity
 cannot stand in for the selected one. Refresh after changing a permission.
@@ -5827,8 +5832,15 @@ Nostr открытой до 30 секунд. Через неё на штатну
 с отзывом третьего ключа. 22.12.2026 проверка прошла за 54 секунды на
 одном Mac с Veil 0.12.14 и встроенными узлами.
 
-В разделе «Устройства» выберите «Связь для синхронизации» в меню
-нужного устройства. Проверка читает локальные данные о соединениях
+В личном облаке откройте «Настройки облака» и нажмите «Связь для
+синхронизации». Откроется раздел «Устройства». Режим хранения останется
+прежним, публикация адресов не включится. В меню нужного устройства
+выберите «Связь для синхронизации». Переход доступен, даже если устройство
+ещё не сообщило ни об одной копии файла. В `test/devices_screen_test.dart`
+этот путь до меню проверяется на экране 360 × 740 на русском, английском
+и испанском языках.
+
+Проверка читает локальные данные о соединениях
 и разрешениях. Сверяется физический ключ, поэтому подключение другого
 устройства той же личности не засчитывается. После смены разрешений
 нажмите «Проверить ещё раз». Окно показывает прямую связь, доступность

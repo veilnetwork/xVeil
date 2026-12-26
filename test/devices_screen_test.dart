@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:xveil/features/settings/devices_screen.dart';
+import 'package:xveil/features/storage/cloud_storage_screen.dart';
+import 'package:xveil/state/cloud_service.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/transport/nostr_device_code.dart';
 import 'package:xveil/state/nostr_chat.dart';
@@ -420,6 +424,90 @@ void _devicesRowActions() {
         endpoints: true, groups: false,
       ));
     });
+
+    for (final locale in AppL10n.supportedLocales) {
+      testWidgets('cloud sync routes open linked devices ($locale)', (
+        tester,
+      ) async {
+        await tester.binding.setSurfaceSize(const Size(360, 740));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final storage = FakeHvContainer().storage();
+        await storage.open(password: 'pw', createIfMissing: true);
+        final svc = GroupService(storage, _Signer(_id(1)));
+        final peer = _id(3);
+        expect(await svc.linkDevice(peer, sovereign: _Sovereign(_id(9))), isTrue);
+        final content = StreamController<String>.broadcast();
+        final cloud = CloudService(
+          storage,
+          GroupCloudSyncPort(svc),
+          contentReceived: content.stream,
+          integrityChecks: false,
+        );
+        await cloud.start();
+        final router = GoRouter(
+          routes: [
+            GoRoute(path: '/', builder: (_, _) => const CloudStorageScreen()),
+            GoRoute(
+              path: '/settings/devices',
+              builder: (_, _) => const DevicesScreen(),
+            ),
+          ],
+        );
+        addTearDown(router.dispose);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              storageProvider.overrideWithValue(storage as Storage),
+              groupServiceProvider.overrideWithValue(svc),
+              cloudServiceProvider.overrideWithValue(cloud),
+            ],
+            child: MaterialApp.router(
+              locale: locale,
+              localizationsDelegates: AppL10n.localizationsDelegates,
+              supportedLocales: AppL10n.supportedLocales,
+              routerConfig: router,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final l = AppL10n.of(tester.element(find.byType(CloudStorageScreen)));
+        await tester.tap(find.byKey(const ValueKey('cloud-menu')));
+        await tester.pumpAndSettle();
+        final settings = find.byKey(const ValueKey('cloud-settings'));
+        await tester.ensureVisible(settings);
+        await tester.tap(settings);
+        await tester.pumpAndSettle();
+        expect(find.text(l.cloudSyncRouteHint), findsOneWidget);
+        final routes = find.byKey(const ValueKey('cloud-sync-routes'));
+        await tester.ensureVisible(routes);
+        await tester.tap(routes);
+        await tester.pumpAndSettle();
+        expect(find.byType(DevicesScreen), findsOneWidget);
+        expect(find.text(l.cloudSyncRouteHint), findsNothing);
+        final menu = find.descendant(
+          of: find.widgetWithText(ListTile, peer.short),
+          matching: find.byType(PopupMenuButton<String>),
+        );
+        await tester.ensureVisible(menu);
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+        expect(find.text(l.deviceRouteTitle), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+        // Stream cancellation can resume outside the widget clock. Drain
+        // both queues before disposing the device group and backing store.
+        var closed = false;
+        final closing = cloud.close().then((_) => closed = true);
+        for (var i = 0; i < 10 && !closed; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump();
+        }
+        expect(closed, isTrue);
+        await closing;
+        await content.close();
+        await svc.dispose();
+        await storage.close();
+      });
+    }
 
     testWidgets('its row offers to fetch its data', (tester) async {
       final storage = FakeHvContainer().storage();
