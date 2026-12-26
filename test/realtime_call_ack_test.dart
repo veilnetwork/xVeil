@@ -45,7 +45,10 @@ class _Transport
   final receipts = <WireEnvelope>[];
   _Transport? other;
   bool blockOrdinaryAck = false;
+  bool rejectRealtime = false;
   int ordinaryRoomSignals = 0;
+  final liveRoomSignals = <WireEnvelope>[];
+  final ordinaryRoomFrames = <WireEnvelope>[];
   final ordinaryReceipts = <String?>[];
   final ackEntered = Completer<void>(), ackReleased = Completer<void>();
   NodeId? receiptDevice;
@@ -58,7 +61,10 @@ class _Transport
     bool anonymous = false,
   }) async {
     final envelope = WireEnvelope.decode(wire);
-    if (envelope.kind == WireKind.groupCallSignal) ordinaryRoomSignals++;
+    if (envelope.kind == WireKind.groupCallSignal) {
+      ordinaryRoomSignals++;
+      ordinaryRoomFrames.add(envelope);
+    }
     if (envelope.kind == WireKind.ack) ordinaryReceipts.add(envelope.id);
     if (envelope.kind == WireKind.ack && blockOrdinaryAck) {
       if (!ackEntered.isCompleted) ackEntered.complete();
@@ -73,8 +79,10 @@ class _Transport
     Uint8List wire, {
     bool anonymous = false,
   }) async {
+    if (rejectRealtime) throw StateError('no active realtime session');
     final env = WireEnvelope.decode(wire);
     if (env.kind == WireKind.ack) receipts.add(env);
+    if (env.kind == WireKind.groupCallSignal) liveRoomSignals.add(env);
     other?.rt.add(
       InboundMessage(
         src: me,
@@ -266,6 +274,184 @@ void main() {
       expect(b.ordinaryReceipts, ['gcall:first']);
     },
   );
+
+  Future<void> presence({bool Function()? current}) =>
+      sender.sendGroupCallSignal(
+        peer,
+        GroupCallSignal(
+          groupId: _id(9),
+          callId: 'live-room',
+          author: me,
+          membershipEpoch: 1,
+          type: GroupCallSignalType.heartbeat,
+          media: const CallMedia(audio: true),
+          sentAtMs: DateTime.now().millisecondsSinceEpoch,
+          nonce: '000000000000000000000001',
+          signature: Uint8List(64),
+          authorPubKey: Uint8List(32),
+        ),
+        'room presence',
+        canPublish: current,
+      );
+
+  test(
+    'verified live room presence needs no ordinary copy or stored ACK',
+    () async {
+      a.other = b;
+      b.other = a;
+      receiver.onGroupCallSignal = (author, body) async =>
+          author == me && body == 'room presence';
+      await presence();
+      expect(a.ordinaryRoomSignals, 0);
+      expect(b.receipts, isNotEmpty);
+      expect(b.ordinaryReceipts, isEmpty);
+      expect(await aStore.pendingOutboxFrames(), isEmpty);
+      expect(await bStore.pendingOutboxFrames(), isEmpty);
+    },
+  );
+
+  test('rejected presence still uses the ordinary route', () async {
+    a.other = b;
+    b.other = a;
+    receiver.onGroupCallSignal = (_, _) async => false;
+    await presence();
+    expect(b.receipts, isEmpty);
+    expect(a.ordinaryRoomSignals, 1);
+  });
+
+  test('retiring presence during the receipt wait cancels fallback', () async {
+    var current = true;
+    final sending = presence(current: () => current);
+    await pumpEventQueue();
+    current = false;
+    await sending;
+    expect(a.ordinaryRoomSignals, 0);
+  });
+
+  test(
+    'untrusted or mismatched presence replies leave legacy fallback intact',
+    () async {
+      final sending = presence();
+      await pumpEventQueue();
+      final token = a.liveRoomSignals.first.roomReceipt!;
+      final ack = WireEnvelope.ack('room-live:$token').encode();
+      for (final message in [
+        InboundMessage(src: peer, payload: ack),
+        InboundMessage(
+          src: _id(3),
+          payload: ack,
+          provenance: SenderProvenance.sessionPeer,
+        ),
+        InboundMessage(
+          src: peer,
+          srcDevice: _id(4),
+          payload: ack,
+          provenance: SenderProvenance.sessionPeer,
+        ),
+        InboundMessage(
+          src: peer,
+          payload: WireEnvelope.ack(
+            'room-live:$token',
+          ).withFrameId('unrelated').encode(),
+          provenance: SenderProvenance.signed,
+        ),
+      ]) {
+        a.rt.add(message);
+      }
+      await sending;
+      final fallback = a.ordinaryRoomFrames.single;
+      expect(fallback.roomReceipt, isNull);
+      expect(fallback.frameId, isNull);
+      expect(fallback.body, 'room presence');
+      expect(await aStore.pendingOutboxFrames(), isEmpty);
+    },
+  );
+
+  test(
+    'a previous presence receipt cannot cancel the next heartbeat',
+    () async {
+      a.other = b;
+      b.other = a;
+      receiver.onGroupCallSignal = (_, _) async => true;
+      await presence();
+      final old = b.receipts.first.encode();
+      a.other = null;
+      final next = presence();
+      await pumpEventQueue();
+      a.rt.add(
+        InboundMessage(
+          src: peer,
+          payload: old,
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      await next;
+      expect(a.ordinaryRoomSignals, 1);
+      expect(
+        a.liveRoomSignals.first.roomReceipt,
+        isNot(a.liveRoomSignals.last.roomReceipt),
+      );
+    },
+  );
+
+  test(
+    'presence falls back immediately when both realtime sends reject',
+    () async {
+      a.rejectRealtime = true;
+      final sending = presence();
+      await pumpEventQueue();
+      expect(a.ordinaryRoomSignals, 1);
+      await sending;
+    },
+  );
+
+  test(
+    'a route change to a sibling keeps the ordinary presence copy',
+    () async {
+      sender.routeFor = (_) => peer;
+      final sending = presence();
+      await pumpEventQueue();
+      final token = a.liveRoomSignals.first.roomReceipt!;
+      sender.routeFor = (_) => _id(3);
+      a.rt.add(
+        InboundMessage(
+          src: peer,
+          payload: WireEnvelope.ack('room-live:$token').encode(),
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      await sending;
+      expect(a.ordinaryRoomSignals, 1);
+    },
+  );
+
+  test('a sibling route keeps both presence paths immediate', () async {
+    sender.routeFor = (_) => _id(3);
+    await presence();
+    expect(a.ordinaryRoomSignals, 1);
+    expect(a.liveRoomSignals.first.roomReceipt, isNull);
+  });
+
+  test('live receipt request belongs only to unframed room signals', () {
+    const token = '10000000-0000-4000-8000-000000000001';
+    const signal = WireEnvelope.groupCallSignal('body', roomReceipt: token);
+    expect(WireEnvelope.decode(signal.encode()).roomReceipt, token);
+    expect(
+      WireEnvelope.decode(signal.withFrameId('gcall:1').encode()).roomReceipt,
+      isNull,
+    );
+    final raw = jsonDecode(utf8.decode(signal.encode())) as Map;
+    for (final extra in [
+      {'rr': 'malformed'},
+      {'t': WireKind.message.index},
+      {'fid': 'gcall:1'},
+    ]) {
+      final bytes = Uint8List.fromList(
+        utf8.encode(jsonEncode({...raw, ...extra})),
+      );
+      expect(WireEnvelope.decode(bytes).roomReceipt, isNull);
+    }
+  });
 
   test('verified room signal retires while ordinary ACK is blocked', () async {
     sender.routeFor = (id) => id == peer ? peer : null;

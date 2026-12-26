@@ -101,6 +101,12 @@ class _MessagingRealtimeControl {
   // Retirement removes this token even when the ACK beats persistence.
   final _waitingCallFallbacks = <String>{};
 
+  // One random token per recipient and live send. No durable ACK lookup,
+  // inbox deduplication, or shared state across application restarts.
+  static const _roomAckPrefix = 'room-live:';
+  static const _roomReceiptLimit = BoundedReliableTransport.maxPayloadBytes;
+  final _roomReceipts = <(NodeId, String), Completer<bool>>{};
+
   // Veil 0.12.14 has four reliable credits per session. A sealed control
   // frame can use three. Space ordinary copies without blocking realtime
   // or waiting on network I/O. Under overload leave admission to Veil
@@ -450,6 +456,28 @@ class _MessagingRealtimeControl {
             false);
     if (!accepted || !_consentCurrent(message.src, consent.epoch)) return;
     _noteInbound(message.src);
+    final token = envelope.roomReceipt;
+    if (id == null &&
+        token != null &&
+        _racesCallPaths &&
+        message.replyId == 0 &&
+        (message.srcDevice == null || message.srcDevice == message.src) &&
+        message.payload.length <= _roomReceiptLimit) {
+      final ack = WireEnvelope.ack('$_roomAckPrefix$token').encode();
+      unawaited(
+        _attempt(
+          _RealtimeControlKind.call,
+          'call-sig',
+          'room presence receipt',
+          message.src,
+          () => sendRealtime(
+            message.src,
+            ack,
+            admitTransport: () => _consentCurrent(message.src, consent.epoch),
+          ),
+        ),
+      );
+    }
     if (id != null) {
       // Only a verified room event or its accepted duplicate may trigger
       // this receipt. Keep the ordinary fallback for older clients.
@@ -601,6 +629,27 @@ class _MessagingRealtimeControl {
     WireEnvelope envelope,
   ) async {
     final id = envelope.id;
+    if (id != null &&
+        id.length == _roomAckPrefix.length + 36 &&
+        id.startsWith(_roomAckPrefix)) {
+      if (_racesCallPaths &&
+          message.provenance.isAuthenticated &&
+          message.replyId == 0 &&
+          (message.srcDevice == null || message.srcDevice == message.src) &&
+          envelope.body.isEmpty &&
+          envelope.seq == null &&
+          envelope.frameId == null) {
+        final key = (message.src, id.substring(_roomAckPrefix.length));
+        if (!_roomReceipts.containsKey(key) ||
+            (_owner.routeFor?.call(message.src) ?? message.src) !=
+                message.src) {
+          return;
+        }
+        final receipt = _roomReceipts.remove(key);
+        if (receipt != null && !receipt.isCompleted) receipt.complete(true);
+      }
+      return;
+    }
     final group = id?.startsWith('gcall:') ?? false;
     if (_owner._anonymous ||
         id == null ||
@@ -916,14 +965,14 @@ class _MessagingRealtimeControl {
     // contact identity lane. Transport acceptance on an admitted realtime
     // session does not prove the other endpoint can decrypt its ratchet frame.
     // The signed group event and durable id still deduplicate accepted copies.
-    if ((signal.type == GroupCallSignalType.announce && signal.liveRefresh) ||
-        signal.type == GroupCallSignalType.heartbeat ||
-        signal.type.isMediaRepair ||
-        signal.type.isFreshnessControl) {
+    final presence = signal.type == GroupCallSignalType.heartbeat ||
+        (signal.type == GroupCallSignalType.announce && signal.liveRefresh);
+    if (presence || signal.type.isMediaRepair || signal.type.isFreshnessControl) {
       await _sendCallLive(
         peer,
         envelope.encode(),
         contactIdentity: true,
+        presence: presence ? envelope : null,
         admitTransport: canPublish,
       );
       return;
@@ -987,6 +1036,7 @@ class _MessagingRealtimeControl {
     NodeId peer,
     Uint8List wire, {
     required bool contactIdentity,
+    WireEnvelope? presence,
     String? callFrameId,
     bool preferRealtime = false,
     bool Function()? admitTransport,
@@ -1016,6 +1066,64 @@ class _MessagingRealtimeControl {
           paceControl: true,
           admitTransport: allow,
         );
+
+    // Presence is best effort. A verified realtime receipt can spare
+    // the sealed DATA copy. Local acceptance alone cannot. Keep the
+    // original untagged fallback for legacy receivers and route failures.
+    if (presence != null &&
+        _owner._transport is RealtimeInboundTransport &&
+        _roomReceipts.length < 64 &&
+        // The extra JSON field is 8 bytes plus the 36-byte UUID.
+        wire.length <= _roomReceiptLimit - 44 &&
+        (_owner.routeFor?.call(peer) ?? peer) == peer) {
+      final token = _uuid.v4();
+      final tagged = WireEnvelope.groupCallSignal(
+        presence.body,
+        sentAtMs: presence.sentAtMs,
+        roomReceipt: token,
+      ).encode();
+      final receipt = Completer<bool>();
+      final epoch = _consentEpoch(peer);
+      final key = (peer, token);
+      bool current() =>
+          identical(_roomReceipts[key], receipt) &&
+          _consentCurrent(peer, epoch) &&
+          admitTransport?.call() != false;
+      _roomReceipts[key] = receipt;
+      try {
+        final attempts = _realtimeAttempts(
+          _RealtimeControlKind.call,
+          'call-sig',
+          peer,
+          tagged,
+          admitTransport: current,
+        );
+        unawaited(
+          _firstSubmission(attempts).then((accepted) {
+            if (!accepted && !receipt.isCompleted) receipt.complete(false);
+          }),
+        );
+        final accepted = await receipt.future.timeout(
+          const Duration(milliseconds: 400),
+          onTimeout: () => false,
+        );
+        if (accepted) {
+          devLog(() => 'xVeil[room-presence]: acknowledged');
+        } else if (current()) {
+          devLog(() => 'xVeil[room-presence]: fallback');
+          await _attempt(
+            _RealtimeControlKind.call,
+            'call-sig',
+            'contact',
+            peer,
+            () => contact(current),
+          );
+        }
+      } finally {
+        _roomReceipts.remove(key);
+      }
+      return;
+    }
 
     Completer<void>? realtimeRejected;
     Future<void> fallback() async {

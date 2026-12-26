@@ -503,6 +503,7 @@ class WireEnvelope {
     this.replyTo,
     this.forwardedFrom,
     this.frameId,
+    this.roomReceipt,
     this.contactRequestId,
     this.customEmoji = const [],
   });
@@ -527,6 +528,10 @@ class WireEnvelope {
   /// retire the frame from its persistent outbox, and dedups re-deliveries by
   /// it. Optional — older decoders ignore it.
   final String? frameId;
+
+  /// Optional one-shot receipt request for realtime room presence only.
+  /// Never persisted as a frame ID. Older peers ignore the extra JSON key.
+  final String? roomReceipt;
 
   /// Shared by all sends of an outgoing contact request. An acceptance echoes
   /// this ID so a delayed reply cannot approve a replacement request.
@@ -674,8 +679,16 @@ class WireEnvelope {
   const WireEnvelope.spacePublicMediaGrantRequest(String requestJson)
     : this(WireKind.spacePublicMediaGrantRequest, requestJson);
 
-  const WireEnvelope.groupCallSignal(String frameJson, {int? sentAtMs})
-    : this(WireKind.groupCallSignal, frameJson, sentAtMs: sentAtMs);
+  const WireEnvelope.groupCallSignal(
+    String frameJson, {
+    int? sentAtMs,
+    String? roomReceipt,
+  }) : this(
+         WireKind.groupCallSignal,
+         frameJson,
+         sentAtMs: sentAtMs,
+         roomReceipt: roomReceipt,
+       );
 
   const WireEnvelope.cloudDocument(String frameJson)
     : this(WireKind.cloudDocument, frameJson);
@@ -768,6 +781,10 @@ class WireEnvelope {
         if (replyTo != null) 'r': replyTo,
         if (forwardedFrom != null) 'fw': forwardedFrom,
         if (frameId != null) 'fid': frameId,
+        if (kind == WireKind.groupCallSignal &&
+            frameId == null &&
+            roomReceipt != null)
+          'rr': roomReceipt,
         if (contactRequestId != null) 'cr': contactRequestId,
         if (customEmoji.isNotEmpty) 'ce': encodeInlineCustomEmoji(customEmoji),
         if (_isV2) 'v': 2,
@@ -775,14 +792,12 @@ class WireEnvelope {
     ),
   );
 
-  static final _contactRequestIdFormat = RegExp(
+  static final _uuidFormat = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
   );
 
-  static String? _parseContactRequestId(Object? value) =>
-      value is String &&
-          value.length == 36 &&
-          _contactRequestIdFormat.hasMatch(value)
+  static String? _parseUuid(Object? value) =>
+      value is String && value.length == 36 && _uuidFormat.hasMatch(value)
       ? value
       : null;
 
@@ -813,7 +828,12 @@ class WireEnvelope {
                 ? decoded['fw'] as String
                 : null,
             frameId: decoded['fid'] is String ? decoded['fid'] as String : null,
-            contactRequestId: _parseContactRequestId(decoded['cr']),
+            roomReceipt:
+                WireKind.values[t] == WireKind.groupCallSignal &&
+                    decoded['fid'] == null
+                ? _parseUuid(decoded['rr'])
+                : null,
+            contactRequestId: _parseUuid(decoded['cr']),
             customEmoji: parseInlineCustomEmoji(body, decoded['ce']),
           );
         }

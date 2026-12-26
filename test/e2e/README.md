@@ -1290,6 +1290,24 @@ An admitted call reuses an identical mutual endpoint request for up to
 two seconds after submission. A changed address or device, a failed
 submission or a call without admission triggers a fresh attempt.
 
+Periodic room heartbeats and live refreshes use a separate 400 ms window.
+The realtime copy may request a receipt with an optional UUID (`rr`). Only
+after accepting the room event can the recipient echo `room-live:<uuid>`
+over realtime. The sender checks the authenticated peer and pending token.
+At most 64 such requests are tracked in memory. They cannot retire durable
+frames. Old clients ignore the field. Missing receipts trigger the ordinary
+untagged copy, immediately if every realtime leg rejects. Anonymous mode,
+a selected sibling, repair requests and freshness checks retain their
+existing routing. See `test/realtime_call_ack_test.dart`.
+
+On Veil 0.12.14 with `XVEIL_LOG_STDOUT=1`, the system `--room-repair` run
+logged 10 timely receipts and 20 fallback decisions at 120 ms, then 18
+and 9 at 400 ms in a separate run. Both passed and both recorded a drop
+floor of 48. With 400 ms, the embedded repair run logged 19 receipts and
+9 fallbacks. System WebRTC with outage and backlog logged 19 and 5.
+These single runs used synthetic sources. A fallback decision precedes
+transport handoff and does not prove a packet was sent.
+
 On 22 December 2026 four system `--call` runs on one Mac with Veil
 0.12.14 passed video and reverse voice with synthetic packets. With
 `XVEIL_LOG_STDOUT=1`, the first logged ten outbound endpoint offers.
@@ -3664,6 +3682,26 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 адресами можно использовать повторно две секунды после отправки. При
 смене адреса или устройства, ошибке отправки или отсутствии соединения
 звонок сразу инициирует новый запрос.
+
+Для периодических сигналов присутствия в комнате действует отдельное
+окно 400 мс. В копии реального времени можно запросить квитанцию через
+необязательное поле `rr` с UUID. Только после принятия события получатель
+возвращает `room-live:<uuid>` по каналу реального времени. Отправитель
+сверяет подтверждённую личность и идентификатор запроса. В памяти хранится
+до 64 таких запросов. Эти квитанции не удаляют записи постоянной очереди.
+Старые версии игнорируют поле. Без квитанции отправляется обычная копия
+без метки, при отказе всех быстрых путей сразу. Для анонимного режима,
+маршрута через другое устройство, запросов восстановления и проверок
+свежести маршрутизация прежняя. См. `test/realtime_call_ack_test.dart`.
+
+С Veil 0.12.14 и `XVEIL_LOG_STDOUT=1` системный прогон `--room-repair`
+зафиксировал 10 своевременных квитанций и 20 решений об отправке резервной
+копии при окне 120 мс. В отдельном прогоне при 400 мс было 18 и 9.
+Оба прогона прошли, нижняя граница числа сбросов осталась равна 48.
+При 400 мс на встроенных узлах было 19 квитанций и 9 решений о повторе,
+в системном WebRTC с обрывом связи и очередью сообщений — 19 и 5.
+Это единичные прогоны с синтетическими источниками. Решение о повторе
+принимается до передачи транспорту и не доказывает отправку пакета.
 
 22 декабря 2026 года на одном Mac с Veil 0.12.14 прошли четыре системных
 прогона `--call` с видео и обратным голосовым звонком на тестовых пакетах.
