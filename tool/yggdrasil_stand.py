@@ -238,7 +238,10 @@ class QueueDiagnostics:
         for key, count in (self.attempts - matched).items():
             phase = self.attempt_phase[key]
             unmatched.setdefault(phase, Counter())["4/" + key[0]] += count
-        result = dict(drops_at_least=self.drops_floor, records=self.records,
+        # A registry rejection and its cumulative warning can describe the
+        # same drop. Sparse warnings can also miss trailing rejections.
+        result = dict(drops_at_least=max(self.drops_floor, self.full_records),
+                      records=self.records,
                       shared_room_receipts=dict(self.shared_room_receipts),
                       attempts_by_phase=self.phase_attempts,
                       unmatched_by_phase=unmatched,
@@ -286,13 +289,16 @@ def trace_participant(command, settings, role):
     if (stats.invalid or summary["limit_reached"] or
             any(not summary["4/" + k]["attempts"] for k in stats.kinds)):
         raise RuntimeError(f"Incomplete frame diagnostics for {role}")
+    if settings.get("XV_YGG_QUEUE_DIAGNOSTICS") == "strict" and summary["drops_at_least"]:
+        raise RuntimeError(f"TX queue rejected at least {summary['drops_at_least']} "
+                           f"frames for {role}")
 
 
 def three_participants(command, env, directory, *, third_command=None):
     def participant(role):
         cmd = third_command if role == "C" and third_command else command
         settings = dict(env, XV_YGG_ROLE=role)
-        if settings.get("XV_YGG_QUEUE_DIAGNOSTICS") == "1":
+        if settings.get("XV_YGG_QUEUE_DIAGNOSTICS") in ("1", "strict"):
             return trace_participant(cmd, settings, role)
         subprocess.run(cmd, env=settings, check=True)
 

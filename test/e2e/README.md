@@ -1734,10 +1734,29 @@ diagnostics fail the run. Raw metadata lines are consumed locally.
 Each `matched` attempt uses one writer admission with the same destination
 prefix, type and frame fingerprint. Retries, alternate paths and shutdown
 can leave unmatched attempts. Verify delivery separately using the room
-and chat assertions. `drops_at_least` is the highest cumulative
-`LIMIT tx_queue` counter across all traffic in that process. Per-drop
-debug records and sparse warnings share a counter. The stand takes the
-maximum and rejects malformed records. It cannot identify the dropped frame.
+and chat assertions. `drops_at_least` takes the larger of the highest
+cumulative `LIMIT tx_queue` counter in that process and the number of
+individual registry rejections. These observations can overlap. Malformed
+records fail the check.
+
+Use `XV_YGG_QUEUE_DIAGNOSTICS=strict` instead of `1` to fail a three-profile
+run on any observed TX queue rejection, including during reconnect and
+shutdown. Mode `1` still reports drops without failing a successful delivery.
+Neither mode can detect drops invisible to the build's logging.
+
+On 2026-12-26 another system Yggdrasil run with `--triangle-video --webrtc
+--room-outage --room-backlog` delivered the queued messages and restored
+synthetic audio and video on Veil 0.12.14. Two participants each reported
+at least two drops during reconnect. Rejoined media checks took 1.33–7.23 s.
+With the separate local Veil ae21db12 build the same checks took 0.51–1.83 s
+with no observed drops. Each measurement covers one run and starts at the
+media check, excluding the preceding outage. A second ae21db12 run in
+strict mode also had no observed drops but took 6.11–7.44 s to restore
+both media streams. These samples do not establish a latency improvement.
+A third strict-mode trial on ae21db12 added `--return-relay`. All three
+profiles passed relay arrival, removal, leave, drain and follow-up checks.
+The media check before relay arrival took 6.42–6.72 s. No TX rejection
+was observed. The release dependency remains unchanged.
 
 Three-profile calls now continue past local leave. After `leaving`, the
 `draining` phase requires both peer leave events per profile and an empty
@@ -4562,11 +4581,31 @@ A и B пишет B, после восстановления пишет C. Ка�
 передача на запись с тем же префиксом адресата, типом и отпечатком кадра.
 Повтор, смена пути и завершение процесса могут оставить попытки без пары.
 Доставку проверяют отдельно по приёму медиа и сообщениям в чате.
-`drops_at_least` показывает наибольшее значение общего счётчика из
-записей `LIMIT tx_queue` процесса. Отладочные записи при каждом сбросе
-и периодические предупреждения используют один счётчик. Стенд берёт
-максимум и отклоняет повреждённые записи. Определить конкретный
-отброшенный кадр по счётчику нельзя.
+`drops_at_least` берёт большее из двух значений — максимального счётчика
+`LIMIT tx_queue` процесса и числа отдельных отказов очереди сессии.
+Эти наблюдения могут пересекаться. Повреждённые записи прерывают проверку.
+
+В режиме `XV_YGG_QUEUE_DIAGNOSTICS=strict` проверка на трёх профилях
+завершается ошибкой при любом замеченном сбросе очереди отправки, включая
+переподключение и выход. Режим `1` по-прежнему сообщает о сбросах и
+допускает успешный результат при доставке. Оба режима видят только те
+сбросы, которые сборка записывает в журнал.
+
+26.12.2026 в повторном прогоне через системный Yggdrasil с
+`--triangle-video --webrtc --room-outage --room-backlog` на Veil 0.12.14
+сообщения из очереди доставлены, тестовые звук и видео восстановились.
+При переподключении два участника зарегистрировали минимум по два сброса.
+Проверка медиа после возвращения заняла 1,33–7,23 с. На отдельной локальной
+сборке Veil ae21db12 та же проверка заняла 0,51–1,83 с без замеченных
+сбросов. Для каждой сборки указан один прогон. Отсчёт начинается с проверки
+медиа и не включает время предшествующего обрыва. Второй прогон ae21db12
+в строгом режиме тоже прошёл без замеченных сбросов, но восстановление
+обоих потоков заняло 6,11–7,44 с. Ускорение по этим замерам не доказано.
+В третьем прогоне ae21db12 со строгой проверкой и `--return-relay` все
+три профиля прошли возврат и отключение реле, выход из звонка, опустошение
+очередей комнаты и последующую доставку сообщения. Проверка медиа до
+возврата реле заняла 6,42–6,72 с. Сбросов очереди отправки не замечено.
+Версия зависимости в приложении осталась прежней.
 
 После выхода из звонка трёх профилей (`leaving`) каждый профиль ждёт
 уведомлений о выходе обоих собеседников и опустошения очереди комнаты

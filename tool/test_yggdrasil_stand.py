@@ -339,6 +339,22 @@ class QueueTest(unittest.TestCase):
         self.assertNotIn("aaaaaaaa", output.getvalue())
         self.assertNotIn("1234567890abcdef", output.getvalue())
 
+    def test_strict_queue_gate_rejects_either_source_after_successful_exit(self):
+        def run(mode, events):
+            lines = [observation("tx_registry", k) for k in (6, 7)] + events
+            command = [sys.executable, "-c", f"for line in {lines!r}: print(line)"]
+            settings = dict(os.environ, XV_SUSTAIN_CALLS="0", XV_YGG_QUEUE_DIAGNOSTICS=mode)
+            with contextlib.redirect_stdout(io.StringIO()):
+                trace_participant(command, settings, "A")
+
+        run("strict", [])
+        warning = "LIMIT tx_queue: 2 frames dropped"
+        event = "Shell: [INFO veil::queue_full] path=single priority=4 kind=4/7"
+        for lines, floor in (([warning], 2), ([event], 1), ([warning] + [event] * 3, 3)):
+            run("1", lines)
+            with self.assertRaisesRegex(RuntimeError, f"at least {floor} frames for A"):
+                run("strict", lines)
+
     def test_missing_metadata_fails_the_diagnostic_run(self):
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
             trace_participant([sys.executable, "-c", "pass"], os.environ.copy(), "C")
