@@ -120,6 +120,46 @@ class CellularStandTest(unittest.TestCase):
                 chat.cellular_endpoint(value)
 
 
+class RoomQueueTest(unittest.TestCase):
+    def test_cumulative_drops_and_latency_are_per_process(self):
+        stats = stand.room_stats([
+            "Shell: LIMIT tx_queue: 4 frames dropped",
+            "LIMIT tx_queue: 2 frames dropped",
+            "LIMIT tx_queue: truncated",
+            "ipc.send_slow at=1 dst=secret total_ms=1300 plan_ms=234",
+            "ipc.send_slow at=2 dst=secret total_ms=900 plan_ms=900",
+            "ipc.send_turn_wait at=3 ms=321",
+        ])
+        self.assertEqual(stats, dict(drops_at_least=4, invalid_limits=1,
+                                     slow_sends=2, max_total_ms=1300, max_plan_ms=900,
+                                     turn_waits=1, max_turn_ms=321))
+        self.assertEqual(stand.room_stats([])["drops_at_least"], 0)
+        self.assertIsNone(stand.room_stats([])["max_turn_ms"])
+
+    def test_phone_log_is_pid_scoped_and_only_aggregates_are_printed(self):
+        with patch.object(stand, "output", side_effect=[
+            "125", "private text\nveil_session::tx_registry: LIMIT tx_queue: 8 frames dropped"
+        ]) as output, contextlib.redirect_stdout(io.StringIO()) as capture:
+            stand.phone_stats("test.app")
+        output.assert_called_with("adb", "logcat", "-d", "--pid=125", "-v", "raw")
+        self.assertNotIn("private", capture.getvalue())
+        self.assertIn('"drops_at_least": 8', capture.getvalue())
+
+    def test_invalid_pid_never_reads_an_unfiltered_log(self):
+        with patch.object(stand, "output", return_value="1 2") as output, \
+                contextlib.redirect_stdout(io.StringIO()) as capture:
+            stand.phone_stats("test.app")
+        output.assert_called_once()
+        self.assertIn("unavailable", capture.getvalue())
+
+    def test_desktop_pipe_drains_before_summary(self):
+        with contextlib.redirect_stdout(io.StringIO()) as capture:
+            with stand.room_output(2) as fd:
+                stand.os.write(fd, b"ipc.send_turn_wait at=5 ms=220\n")
+        self.assertIn("Room queue 2", capture.getvalue())
+        self.assertIn('"max_turn_ms": 220', capture.getvalue())
+
+
 class WifiStandTest(unittest.TestCase):
     def test_room_options_require_their_workload(self):
         for args, message in (

@@ -23,6 +23,7 @@ import zipfile
 
 from android_chat_stand import install_qa
 from yggdrasil_ng_stand import router, receive
+from yggdrasil_stand import QueueDiagnostics
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -228,16 +229,79 @@ def phone(package, apk):
         run("adb", "uninstall", package)
 
 
+def room_stats(lines):
+    # All counters belong to one process. Do not combine cumulative warnings
+    # or include identifiers, packet bodies or arbitrary log text in the report.
+    queue = QueueDiagnostics()
+    result = dict(slow_sends=0, turn_waits=0, max_total_ms=None,
+                  max_plan_ms=None, max_turn_ms=None)
+    for line in lines:
+        if "LIMIT tx_queue:" in line:
+            queue.consume(line)
+        if "ipc.send_slow " in line:
+            result["slow_sends"] += 1
+            fields = (("total_ms", "max_total_ms"), ("plan_ms", "max_plan_ms"))
+        elif "ipc.send_turn_wait " in line:
+            result["turn_waits"] += 1
+            fields = (("ms", "max_turn_ms"),)
+        else:
+            continue
+        for field, key in fields:
+            value = re.search(rf"\b{field}=(\d{{1,20}})\b", line)
+            if value:
+                result[key] = max(result[key] or 0, int(value[1]))
+    return dict(result, drops_at_least=queue.drops_floor, invalid_limits=queue.invalid)
+
+
+@contextlib.contextmanager
+def room_output(index):
+    # Keep the launcher's stdout exclusively for barrier records.
+    read, write = os.pipe()
+
+    def monitor():
+        with os.fdopen(read, encoding="utf-8", errors="replace") as stream:
+            def forward():
+                for line in stream:
+                    print(line, end="", flush=True)
+                    yield line
+            print(f"Room queue {index} {json.dumps(room_stats(forward()))}", flush=True)
+
+    reader = threading.Thread(target=monitor, daemon=True)
+    reader.start()
+    try:
+        yield write
+    finally:
+        os.close(write)
+        reader.join(timeout=5)
+        if reader.is_alive():
+            print(f"Room queue {index} unavailable", flush=True)
+
+
+def phone_stats(package):
+    # logcat is a rolling buffer. Restrict reads to this disposable app,
+    # discard unrelated lines and never print the raw Android log.
+    try:
+        pid = output("adb", "shell", "pidof", package)
+        if not re.fullmatch(r"[1-9][0-9]*", pid):
+            raise ValueError()
+        lines = output("adb", "logcat", "-d", "--pid=" + pid, "-v", "raw")
+        print(f"Room queue 0 {json.dumps(room_stats(lines.splitlines()))}", flush=True)
+    except (ValueError, subprocess.SubprocessError, OSError):
+        print("Room queue 0 unavailable", flush=True)
+
+
 def room_profiles(work, package, binary, neighbour, launcher=None):
     def participant(index):
-        if index == 2 and launcher:
-            from room_peer import coordinate
-            return coordinate(work, launcher, package, neighbour)
-        run("flutter", "test", "--no-pub", "-r", "expanded",
-            "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
-            "test/android_room_native_test.dart", cwd=ROOT,
-            env=dict(os.environ, XV_MESH_QA=package, XV_MESH_WORKER=str(binary),
-                     XV_PHONE_ROOM=str(work), XV_PHONE_ROLE=str(index)))
+        with room_output(index) as diagnostics:
+            if index == 2 and launcher:
+                from room_peer import coordinate
+                return coordinate(work, launcher, package, neighbour, diagnostics=diagnostics)
+            run("flutter", "test", "--no-pub", "-r", "expanded",
+                "--dart-define=XVEIL_YGG_UPLINK=" + neighbour,
+                "test/android_room_native_test.dart", cwd=ROOT,
+                stdout=diagnostics, stderr=subprocess.STDOUT,
+                env=dict(os.environ, XV_MESH_QA=package, XV_MESH_WORKER=str(binary),
+                         XV_PHONE_ROOM=str(work), XV_PHONE_ROLE=str(index)))
 
     # Serialize compilation until the first Flutter process has loaded its
     # native assets. Each receiver needs its own native callback registry.
@@ -460,7 +524,10 @@ def main():
             apk = build(work, package, f"{wifi.local}:{port}#{pin}", None, "",
                         room=True, stress=args.room_stress, probe=args.veil_probe)
             with phone(package, apk):
-                room_profiles(work, package, binary, neighbour, args.room_peer)
+                try:
+                    room_profiles(work, package, binary, neighbour, args.room_peer)
+                finally:
+                    phone_stats(package)
                 if not wifi.observed.is_set():
                     raise RuntimeError("Missing Wi-Fi uplink from the phone")
             return

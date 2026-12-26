@@ -531,6 +531,24 @@ tick count. Receivers verify every sequence number and size, including
 the extra interval. The synthetic video watchdog gets a frame signal only
 after receipt of a video RTP marker. This does not test a decoder.
 
+Each `Room queue` summary covers one process. Role 0 reads only the
+test app PID from Android’s rolling log before teardown. Roles 1 and 2
+read the local Flutter output and the second desktop output respectively.
+`drops_at_least` is the largest cumulative Veil TX drop count observed.
+The warnings are throttled and do not identify the discarded frames.
+Timing maxima cover logged slow IPC sends and waits for a send turn.
+They may come from different attempts. Missing observations cannot rule
+out congestion or establish end-to-end delay.
+
+On 2026-12-26 two runs combining `--room --room-chat --room-stress
+--room-pressure` on BV6600Pro, Mac and Windows 11 with Veil 0.12.14 and
+an isolated embedded Yggdrasil neighbour delivered six posts each and
+15,916 then 15,802 synthetic RTP packets exactly once without Veil relays.
+In the second run, the respective TX drop counters reached at least
+16, 32 and 16. The longest logged IPC sends took 13.917, 7.688 and
+18.892 s. The longest logged waits for a send turn took 11.268, 3.930
+and 15.402 s. Complete delivery did not eliminate queue saturation.
+
 On 2026-12-26 the BV6600Pro, Mac and Windows 11 ran `--room-chat`
 with Veil 0.12.14 over the shared isolated neighbour. All six posts
 and all 13,788 audio and 6,896 video packets arrived exactly once.
@@ -3152,6 +3170,24 @@ Flutter на одном Mac. У каждого профиля свой встр�
 аудио- и 25 видеопакетов в секунду. Получатели проверяют номера и размеры
 всех пакетов, включая дополнительный интервал. Стенд сообщает о новом
 кадре только при получении видеопакета RTP. Декодер здесь не проверяется.
+
+Каждая сводка `Room queue` относится к одному процессу. Для роли 0
+перед остановкой читается кольцевой журнал Android только по PID тестового
+приложения. Роли 1 и 2 соответствуют первому и второму компьютерам.
+`drops_at_least` показывает наибольшее замеченное значение накопительного
+счётчика отбросов Veil. Предупреждения выходят с пропусками и не указывают
+тип отброшенного кадра. Максимумы времени медленной отправки IPC и ожидания
+своей очереди могут относиться к разным попыткам. По ним нельзя определить
+сквозную задержку, а отсутствие записей не исключает перегрузку.
+
+26.12.2026 два прогона `--room --room-chat --room-stress --room-pressure`
+на BV6600Pro, Mac и Windows 11 с Veil 0.12.14 через общего изолированного
+соседа встроенных узлов Yggdrasil прошли без реле Veil. Без дублей дошли
+по шесть сообщений и 15 916, затем 15 802 синтетических пакета RTP.
+Во втором прогоне счётчики отбросов TX достигли как минимум 16, 32 и 16
+соответственно. Самые долгие зарегистрированные отправки IPC заняли
+13,917, 7,688 и 18,892 с. Максимальное ожидание очереди отправки составило
+11,268, 3,930 и 15,402 с. При полной доставке переполнение очередей осталось.
 
 26.12.2026 в режиме `--room-chat` на BV6600Pro, Mac и Windows 11 с
 Veil 0.12.14 и общим изолированным соседом без повторов дошли все шесть

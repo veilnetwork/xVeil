@@ -65,10 +65,10 @@ def wait_marker(path, child):
         time.sleep(.05)
 
 
-def coordinate(work, launcher, package, neighbour):
+def coordinate(work, launcher, package, neighbour, *, diagnostics=None):
     # The helper's stdout is reserved for role 2, diagnostics go to stderr.
     with subprocess.Popen([launcher, package, neighbour, os.environ["XV_ROOM_STRESS"]],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=diagnostics) as child:
         messages = queue.Queue()
 
         def read():
