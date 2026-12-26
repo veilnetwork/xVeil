@@ -220,6 +220,56 @@ void main() {
     }
   }
 
+  for (final restart in [false, true]) {
+    test('direct fanout limits the applied cadence, restart=$restart', () {
+      final a = CallBitrateAdapter(
+        baseBitrateKbps: 150,
+        baseFps: 15,
+        initialLevel: 0,
+      )..constrainSource(floor: true, paused: false);
+      apply(a);
+      expect(a.acknowledgedTarget, (maxBitrateKbps: 10, maxFps: 1.0));
+      if (restart) a.invalidateAppliedState();
+      // The room expands while the encoder is still at its one-fps floor.
+      const peers = 5;
+      a.constrainSource(
+        floor: false,
+        paused: false,
+        pressuredDirectPeers: peers,
+      );
+      expect(a.target.maxFps, 15);
+      expect(a.targetForStart.maxBitrateKbps, 4);
+      expect(a.applyPendingTarget((_) => false), isFalse);
+      expect(a.acknowledgedTarget?.maxBitrateKbps, restart ? isNull : 10);
+      apply(a);
+      expect(a.acknowledgedTarget, (maxBitrateKbps: 4, maxFps: 1.0));
+      for (var n = 1; n <= 35; n++) {
+        native(
+          a,
+          stats: {
+            ...healthy(),
+            'audio_feedback_reports': peers,
+            'video_feedback_reports': peers,
+          },
+          audioReceivers: peers,
+          videoReceivers: peers,
+          peerSequence: n,
+          currentPeerDelay: 60,
+        );
+        final actual = a.acknowledgedTarget!;
+        final frames = (actual.maxFps / 5).ceil() + 1;
+        final payload = (actual.maxBitrateKbps * 1000 / (8 * actual.maxFps))
+            .ceil();
+        expect(
+          (payload + 200) * peers * frames,
+          lessThanOrEqualTo(8192),
+          reason: 'step $n: $actual',
+        );
+      }
+      expect(a.acknowledgedTarget!.maxFps, greaterThan(5));
+    });
+  }
+
   test('first reports from separate listeners cannot stop group video', () {
     final a = direct(level: 4);
     apply(a);

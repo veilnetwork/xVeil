@@ -1128,6 +1128,11 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       final nextMediaPeers = call.participants.keys
           .where((key) => key != _localIdHex)
           .toSet();
+      final newListener = !_microphoneState.muted &&
+          nextMediaPeers.any((key) => !_expectedMediaPeers.contains(key));
+      final newSender = nextAudioPeers.any(
+        (key) => !_expectedAudioPeers.contains(key),
+      );
       if (!setEquals(nextMediaPeers, _expectedMediaPeers) ||
           !setEquals(nextAudioPeers, _expectedAudioPeers)) {
         // A new/unmuted/replaced receiver cannot spend the old roster's earned
@@ -1140,17 +1145,16 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
       _expectedMediaPeers
         ..clear()
         ..addAll(nextMediaPeers);
-      if (_audioEnabled &&
-          _videoRunning &&
-          nextAudioPeers.any((key) => !_expectedAudioPeers.contains(key))) {
-        // Reduce BEFORE opening/adding the fanout, including an existing peer
-        // that unmutes. The next fresh samples must establish this peer's audio
-        // health rather than spending the old roster's earned video budget.
+      if (_audioEnabled && _videoRunning && (newListener || newSender)) {
+        // Reduce before adding the channel. A listener with a muted mic still
+        // receives our audio and needs fresh playout measurements. An existing
+        // peer that unmutes also introduces a new incoming audio stream.
         final adapter = _bitrateAdapter;
         if (adapter != null && engine.supportsVideoSendPause) {
           adapter.prepareVideoSend(
             const {},
-            audioReceiveQuality: (expected: true, ageMs: null),
+            requirePeerAudioPlayout: newListener,
+            audioReceiveQuality: (expected: newSender, ageMs: null),
           );
           _applyVideoPolicy(engine, adapter);
         }

@@ -1468,6 +1468,25 @@ before the stand restores C's path (`isolatedMs`), time to mutual admission
 (`readmitMs`) and time until all media checks finish (`mediaMs`). These
 times include synchronization between the three processes.
 
+On 2026-12-26, three system Yggdrasil nodes with synthetic WebRTC
+sources recovered all six directions in 11.920 s including isolation
+on Veil 0.12.14. Group queues drained without duplicate posts. With
+`XV_YGG_QUEUE_DIAGNOSTICS=1` the transport reported at least 16 frame
+drops across the three processes. A repeat after the muted-listener
+change took 5.032 s with at least 14 drops. Mutual admission alone
+varied from 0.419 to 5.406 s. A separate trial with unpublished
+Veil `3ac07cf7` took 12.032 s. It logged no full-queue warnings, but
+four direct admission attempts timed out. These counts do not measure
+decoded media loss.
+
+Run `flutter test --no-pub test/call_bitrate_adapter_test.dart
+test/veil_group_call_media_test.dart` with `TMPDIR=/private/tmp/` on Mac.
+The tests cover the outgoing encoder limit at each recovery step and
+after a restart with five direct listeners. A new listener who receives
+our audio but has a muted microphone must also start with a sparse
+video trial before joining the live stream. The bitrate limit estimates
+average frame size. Bursts and keyframes can still exceed it.
+
 A late native admission can arrive while a different peer has kept the
 session count positive. For pending group snapshots and chunks xVeil
 reads the local peer list and advances the retry deadline for active
@@ -3501,6 +3520,28 @@ WebRTC. Пока C изолирован, A и C пишут в группу. Ст
 показаны время до восстановления пути C стендом (`isolatedMs`), ожидание
 взаимного допуска (`readmitMs`) и ожидание всех медиапотоков (`mediaMs`).
 Время включает синхронизацию трёх процессов.
+
+26.12.2026 на трёх узлах системного Yggdrasil с синтетическими
+источниками WebRTC все шесть направлений восстановились за 11,920 с
+с учётом изоляции на Veil 0.12.14. Очереди группы опустели, дублей
+сообщений не было. При `XV_YGG_QUEUE_DIAGNOSTICS=1` транспорт сообщил
+минимум о 16 сбросах кадров суммарно по трём процессам. После изменения
+для слушателя с выключенным микрофоном повтор занял 5,032 с, сбросов
+было минимум 14. Время взаимного допуска в двух прогонах различалось
+от 0,419 до 5,406 с. В отдельном
+прогоне на неопубликованной версии Veil `3ac07cf7` восстановление заняло
+12,032 с. Предупреждений о переполнении не было, четыре попытки допуска
+к прямой отправке истекли по тайм-ауту. Эти счётчики не измеряют потери
+декодированного видео.
+
+На Mac запустите `flutter test --no-pub test/call_bitrate_adapter_test.dart
+test/veil_group_call_media_test.dart` с `TMPDIR=/private/tmp/`. Тесты
+проверяют ограничения битрейта для пяти прямых получателей на каждом
+шаге восстановления и после перезапуска. Если новый слушатель получает
+наш звук, но выключил свой микрофон, перед добавлением его канала
+приложение временно снижает частоту кадров и битрейт. Расчёт учитывает
+средний размер кадра. При пиковых нагрузках и передаче ключевых кадров
+возможны превышения.
 
 При позднем подключении участника число активных сессий может всё время
 оставаться положительным за счёт других участников. Для ожидающих снимков

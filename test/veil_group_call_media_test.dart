@@ -2550,6 +2550,48 @@ void main() {
     });
   });
 
+  test('a new direct listener with a muted mic gets a fresh video trial', () {
+    fakeAsync((clock) {
+      final self = _id(1), alice = _id(2), bob = _id(3);
+      final sdk = _LinkedSdkTransport(self, self)..admitted.addAll([alice, bob]);
+      final engine = _FakeEngine()
+        ..stats = {
+          ..._sourceStats([alice]),
+          'audio_feedback_reports': 1,
+          'rtt_ms': 80,
+        };
+      final controller = VeilGroupCallMediaController(
+        VeilGroupMediaChannelTransport(sdk, allowDirect: (_) async => true),
+        networkActivity: CallNetworkActivity(setActive: (_) async => false),
+        now: test_clock.clock.now,
+        roomMediaSecret: _room(),
+        engineFactory: (_) => engine,
+        requestMicrophone: () async => true,
+        requestCamera: () async => true,
+      );
+      controller.start(_call(self, [alice], video: true));
+      clock.flushMicrotasks();
+      clock.elapse(const Duration(seconds: 120));
+      expect(engine.targets.last, (maxBitrateKbps: 150, maxFps: 15));
+      final room = _call(self, [alice, bob], video: true);
+      final expanded = room.copyWith(
+        participants: {
+          ...room.participants,
+          bob.hex: room.participants[bob.hex]!.copyWith(
+            media: const CallMedia(audio: false, video: true),
+          ),
+        },
+      );
+      controller.update(expanded);
+      clock.flushMicrotasks();
+      expect(controller.directPeers.value, {alice, bob});
+      expect(engine.peerAddTargets.last, (maxBitrateKbps: 8, maxFps: 1.0));
+      expect(engine.peerAddPauses.last, isFalse);
+      controller.stop();
+      clock.flushMicrotasks();
+    });
+  });
+
   test('a new audio peer limits live video before joining its fanout', () {
     fakeAsync((clock) {
       final self = _id(1), alice = _id(2), bob = _id(3);

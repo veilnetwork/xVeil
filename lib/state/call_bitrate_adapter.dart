@@ -492,14 +492,14 @@ class CallBitrateAdapter {
     final previous = _appliedTarget ?? _restartTarget;
     final desired = target;
     if (previous == null) return desired;
-    return (
+    return _limitDirectFanout((
       maxBitrateKbps: previous.maxBitrateKbps < desired.maxBitrateKbps
           ? previous.maxBitrateKbps
           : desired.maxBitrateKbps,
       maxFps: previous.maxFps < desired.maxFps
           ? previous.maxFps
           : desired.maxFps,
-    );
+    ));
   }
 
   /// Small source-owned snapshot for anonymous reports, including release AOT.
@@ -645,6 +645,9 @@ class CallBitrateAdapter {
             ? desired.maxFps.clamp(0.02, upFps)
             : previous.maxFps,
       );
+      // Cadence and bitrate ramp independently. The final rung's byte
+      // allowance may be too large for the frames actually sent this step.
+      proposed = _limitDirectFanout(proposed);
       if (proposed == previous) return null;
       grows =
           proposed.maxBitrateKbps > previous.maxBitrateKbps ||
@@ -1102,14 +1105,18 @@ class CallBitrateAdapter {
 
   int _pressuredDirectPeers = 0;
 
+  ({int maxBitrateKbps, double maxFps}) get target =>
+      _limitDirectFanout(_uncappedTarget);
+
   /// Under audio pressure Veil shares one 8192-byte allowance per 200 ms
   /// across all locally produced video copies (local_source_activity.rs).
   /// Reserve an extra frame for scheduling jitter. Allow 200 bytes per
   /// packet for RTP and encapsulation (165 bytes beyond RTP observed on
   /// the ordered mesh path). This is an encoder hint, not admission.
-  ({int maxBitrateKbps, double maxFps}) get target {
-    final desired = _uncappedTarget;
-    if (_pressuredDirectPeers < 2 || desired.maxFps <= 1) return desired;
+  ({int maxBitrateKbps, double maxFps}) _limitDirectFanout(
+    ({int maxBitrateKbps, double maxFps}) desired,
+  ) {
+    if (_pressuredDirectPeers < 2 || desired.maxFps < 1) return desired;
     final frames = (desired.maxFps / 5).ceil() + 1;
     final bytes = 8192 ~/ (_pressuredDirectPeers * frames);
     final payload = (bytes - 200).clamp(0, 1000);
