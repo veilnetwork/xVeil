@@ -35,7 +35,7 @@ An empty queue does not prove that anyone has read the message.
 1. On each device, open **Settings → Privacy → Direct connections and
    signatures** in a non-anonymous identity. Check the Yggdrasil mode.
    - **Built-in** is selected for new profiles. Leave **Use system Yggdrasil**
-     off. On macOS and Android builds with the worker and a configured
+     off. On Linux, Windows, macOS and Android builds with the worker and a configured
      neighbour, xVeil starts the node with the profile once you enable it
      and allow P2P. No separate app is needed. The neighbour sees your IP
      address. A connection to it does not guarantee your contact is online.

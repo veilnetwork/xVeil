@@ -16,6 +16,27 @@ import 'package:xveil/domain/p2p_policy.dart';
 import 'support/fake_setting_storage.dart';
 
 void main() {
+  test('Linux only accepts the executable bundled alongside xveil', () async {
+    final root = await Directory.systemTemp.createTemp('xv-linux-worker-');
+    addTearDown(() => root.delete(recursive: true));
+    final runner = File.fromUri(root.uri.resolve('xveil'));
+    final worker = File.fromUri(root.uri.resolve('xveil-yggdrasil'));
+    final lookup = EmbeddedYggdrasil.linuxWorkerInBundle;
+    await runner.create();
+    expect(lookup(runner.path), isNull);
+    await worker.create();
+    expect(lookup(runner.path), isNull);
+    for (final mode in ['775', '757', '4755', '755']) {
+      expect((await Process.run('chmod', [mode, worker.path])).exitCode, 0);
+      expect(lookup(runner.path), mode == '755' ? worker.path : null);
+    }
+    expect(lookup('xveil'), isNull);
+    expect(lookup(worker.path), isNull);
+    await worker.delete();
+    await Link(worker.path).create(runner.path);
+    expect(lookup(runner.path), isNull);
+  }, skip: Platform.isWindows);
+
   test('Windows mesh worker must be beside the xVeil runner', () async {
     final root = await Directory.systemTemp.createTemp('xv-win-worker-');
     addTearDown(() => root.delete(recursive: true));

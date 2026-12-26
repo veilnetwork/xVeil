@@ -130,6 +130,9 @@ final class EmbeddedYggdrasil {
   static Future<String?> bundledWorker() async {
     if (!configured) return null;
     if (Platform.isMacOS) return workerInBundle(Platform.resolvedExecutable);
+    if (Platform.isLinux) {
+      return linuxWorkerInBundle(Platform.resolvedExecutable);
+    }
     if (Platform.isWindows) {
       return windowsWorkerInBundle(Platform.resolvedExecutable);
     }
@@ -141,6 +144,21 @@ final class EmbeddedYggdrasil {
     } catch (_) {
       return null;
     }
+  }
+
+  @visibleForTesting
+  static String? linuxWorkerInBundle(String executable) {
+    if (!p.isAbsolute(executable) || p.basename(executable) != 'xveil') {
+      return null;
+    }
+    final worker = p.join(p.dirname(executable), 'xveil-yggdrasil');
+    if (FileSystemEntity.typeSync(worker, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return null;
+    }
+    final mode = FileStat.statSync(worker).mode;
+    // Require an executable with no special bits or group/other writes.
+    return mode & 0x49 != 0 && mode & 0xe12 == 0 ? worker : null;
   }
 
   @visibleForTesting

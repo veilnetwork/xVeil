@@ -32,6 +32,19 @@ class AotWorkspaceTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, result["workspace"])
         return result, Path(result["source"])
 
+    def test_locked_mesh_worker_without_stand_tools_or_build_cache(self):
+        inputs = ("tool/yggdrasil_ng/Cargo.toml", "tool/yggdrasil_ng/Cargo.lock",
+                  "tool/yggdrasil_ng/src/main.rs", "native/yggdrasil/src/worker.rs")
+        for name in inputs:
+            self.write(name)
+        self.write("tool/yggdrasil_ng/target/debug/xveil-yggdrasil")
+        self.write("tool/room_peer.py")
+        _, staged = self.prepare()
+        for name in inputs:
+            self.assertEqual((staged / name).read_bytes(), b"fixture")
+        self.assertFalse((staged / "tool/yggdrasil_ng/target").exists())
+        self.assertFalse((staged / "tool/room_peer.py").exists())
+
     def test_native_call_assets_without_the_web_build(self):
         modules = ("browser/src/web-calls.js", "browser/src/rtc-wire.js")
         for module in modules:

@@ -1078,6 +1078,10 @@ _LINUX_ENGINE_STAGE = os.path.join(
 
 
 def _linux(release: bool) -> list[Step]:
+    import macos_yggdrasil
+    neighbour = macos_yggdrasil.uplink()
+    arch = _flutter_host_arch()
+    profile = "release" if release else "debug"
     steps = [
         *([Step("current call media provenance", call=lambda: _check_staged_media_provenance('linux'))]
           if release else []),
@@ -1109,6 +1113,7 @@ def _linux(release: bool) -> list[Step]:
                 "build",
                 "linux",
                 "--release" if release else "--debug",
+                *([f"--dart-define=XVEIL_YGG_UPLINK={neighbour}"] if neighbour else []),
                 f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                 *_native_version_defines(),
                 *_network_define(),
@@ -1122,6 +1127,15 @@ def _linux(release: bool) -> list[Step]:
                 *_diagnostic_report_define(release),
             ],
             env=_build_env(**_engine_policy_env(release)),
+        )
+    )
+    steps.append(
+        Step(
+            "Linux Yggdrasil worker",
+            argv=[sys.executable, os.path.join(ROOT, "scripts", "linux_yggdrasil.py"),
+                  os.path.join("build", "linux", arch, profile, "bundle"),
+                  arch, profile, "1" if neighbour else "0"],
+            env=_build_env(XVEIL_YGG_UPLINK=neighbour),
         )
     )
     if release:

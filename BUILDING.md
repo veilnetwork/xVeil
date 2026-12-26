@@ -291,6 +291,21 @@ that is absent and the feature that goes with it. That last check is the
 reason to prefer it: a bundle can be built successfully and still be missing
 the library a feature needs.
 
+**Embedded Yggdrasil on Linux**
+
+For GitHub release builds the repository variable `XVEIL_YGG_UPLINK`
+supplies the same public pin to the Linux, Windows and Android builders.
+An unset variable leaves those builds without a bundled node. Never put
+private key material in this value. The address and public key ship in the app.
+
+Set `XVEIL_YGG_UPLINK` to a trusted neighbour in the format described
+below. Run `python3 builder.py linux --release` on a Linux x64 or arm64
+host with its GNU Rust target installed. Distribute the complete bundle.
+The builder checks the runner and worker ELF architectures and installs
+`xveil-yggdrasil` and its licence alongside `xveil`. Without the setting
+the builder removes both files. The app ignores linked workers and
+workers writable by other users. System mode remains a separate choice.
+
 **Embedded Yggdrasil on Android**
 
 Set `XVEIL_YGG_UPLINK` to a trusted neighbour in the format described
@@ -1105,6 +1120,22 @@ dylib'ы и в конце проверяет РЕЗУЛЬТАТ: что обе �
 функцией, которая с ней пропала. Ради этой проверки его и стоит предпочесть:
 бандл может собраться успешно и всё равно остаться без библиотеки, которой
 нужна функция.
+
+**Встроенный Yggdrasil на Linux**
+
+В GitHub Actions переменная репозитория `XVEIL_YGG_UPLINK` задаёт общего
+соседа для выпуска под Linux, Windows и Android. Если она не задана,
+сборки выходят без встроенного узла. Адрес и публичный ключ входят в
+состав приложения. Не указывайте в этой переменной закрытый ключ.
+
+Задайте доверенного соседа в `XVEIL_YGG_UPLINK` в формате ниже.
+На Linux x64 или arm64 с установленной целевой платформой GNU для Rust
+выполните `python3 builder.py linux --release`. Распространяйте каталог
+сборки целиком. Сборщик сверяет архитектуры ELF и помещает
+`xveil-yggdrasil` и лицензию рядом с `xveil`. При сборке без заданного
+соседа оба файла удаляются. Приложение отклоняет символьные ссылки и
+исполняемые файлы узла, доступные на запись группе или остальным
+пользователям. Системный режим выбирается отдельно.
 
 **Встроенный Yggdrasil на Android**
 

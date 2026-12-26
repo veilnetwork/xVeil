@@ -24,6 +24,7 @@ from check_aot_source_paths import source_home_uri_count, directory_alias
 
 SOURCE_TREES = (
     "lib", "assets", "android", "ios", "linux", "macos", "windows", "native", "scripts",
+    "tool/yggdrasil_ng",
     "third_party/veil", "third_party/hidden-volume", "third_party/video_player_win",
 )
 # The installed app also bundles two browser modules declared in pubspec.yaml.
