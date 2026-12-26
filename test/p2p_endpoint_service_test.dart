@@ -294,7 +294,7 @@ printf "XVEIL4 %064d 201::1\n" 1
 echo "UPLINK 1" >&2
 /bin/dd bs=1 count=35 of=/dev/null 2>/dev/null
 echo "DIAL 40000"
-for i in 1 2 3 4; do
+for i in 1 2 3 4 5 6 7 8; do
   /bin/dd bs=1 count=35 of=/dev/null 2>/dev/null
   echo "UPLINK 0" >&2
   echo "UPLINK 1" >&2
@@ -349,6 +349,18 @@ done
       }
       h.admitted = false;
       final announced = h.messaging.sentEndpoints.length;
+      var stalled = Completer<void>();
+      h.joinHandler = (_) async {
+        await stalled.future;
+        throw StateError('previous network disappeared');
+      };
+      Future<void> reconnect() async {
+        final up = mesh.connectivity.firstWhere((v) => v);
+        network.add(NetworkAttachment.wifi);
+        await up.timeout(const Duration(seconds: 3));
+        await Future<void>.delayed(Duration.zero);
+      }
+
       for (final (policy, consent, revokeDuringAdmission) in [
         (false, true, false),
         (true, false, false),
@@ -363,10 +375,7 @@ done
                 return false;
               }
             : null;
-        final up = mesh.connectivity.firstWhere((v) => v);
-        network.add(NetworkAttachment.wifi);
-        await up.timeout(const Duration(seconds: 3));
-        await Future<void>.delayed(Duration.zero);
+        await reconnect();
         if (revokeDuringAdmission) expect(h.messagingAllows, isFalse);
         expect(
           h.joined,
@@ -374,6 +383,24 @@ done
         );
         expect(h.messaging.sentEndpoints, hasLength(announced));
       }
+      await reconnect();
+      expect(h.joined, [uri]);
+      h.messagingAllows = false;
+      stalled.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(h.joined, [uri], reason: 'queued return must recheck consent');
+
+      stalled = Completer<void>();
+      h.messagingAllows = true;
+      await reconnect();
+      await reconnect();
+      await reconnect();
+      expect(h.joined, [uri, uri], reason: 'native joins must not overlap');
+      h.joinHandler = null;
+      stalled.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(h.joined, [uri, uri, uri], reason: 'coalesce two returns into one');
+      expect(h.messaging.sentEndpoints, hasLength(announced));
     },
     skip: !EmbeddedYggdrasil.configured || !Platform.isMacOS,
   );

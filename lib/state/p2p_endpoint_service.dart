@@ -260,9 +260,14 @@ class P2PEndpointService {
 
   /// Per-peer dial ownership and notification of a changed address list.
   final Map<String, Completer<void>> _dialing = {};
+  // A reconnect cannot replace a native join in flight. Retain at most the
+  // latest return for each provisioned device until the dial lane is free.
+  final _pendingMeshReturns = <String, ({NodeId owner, String target})>{};
+  int _meshRevision = 0;
 
   void _rememberPeerEndpoints(String key, List<String> uris) {
     if (listEquals(_peerEndpoints[key], uris)) return;
+    _pendingMeshReturns.remove(key);
     _peerEndpoints[key] = List.unmodifiable(uris);
     _admissionInFlight.remove(key);
     final active = _dialing[key];
@@ -484,6 +489,8 @@ class P2PEndpointService {
       // existing connector for each still-authorized outbound adapter.
       var announced = mesh.listener.canAdvertise;
       _meshLink = mesh.connectivity.listen((connected) {
+        _meshRevision++;
+        _pendingMeshReturns.clear();
         if (!connected || _disposed || !mesh.listener.canAdvertise) return;
         if (!announced) {
           announced = true;
@@ -501,17 +508,17 @@ class P2PEndpointService {
     try {
       // Automatic recovery needs messaging consent even if a call was
       // previously allowed to use the same address.
+      final revision = _meshRevision;
       if (_disposed || !_lanListenEnabled()) return;
-      if (!await _localAllowsP2P(
-            owner,
-          ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
+      if (!await _allowsAttempt(owner, messaging: true) ||
+          revision != _meshRevision ||
           _disposed ||
-          !await _messagingAllowsP2P(
-            owner,
-          ).timeout(_endpointReadDeadline, onTimeout: () => false) ||
-          _disposed ||
+          !_lanListenEnabled() ||
           _retiredDevices.contains(device.hex) ||
-          yggdrasilListener?.canAdvertise != true) {
+          yggdrasilListener?.canAdvertise != true ||
+          !embeddedYggdrasil!.outboundRoutes.contains(
+            (device: device, owner: owner, target: target),
+          )) {
         return;
       }
       final uri = _peerEndpoints[device.hex]?.where((uri) {
@@ -520,6 +527,10 @@ class P2PEndpointService {
         return invite.transport == target && invite.nodeId == device;
       }).singleOrNull;
       if (uri == null) return;
+      if (_dialing.containsKey(device.hex)) {
+        _pendingMeshReturns[device.hex] = (owner: owner, target: target);
+        return;
+      }
       await _dialPeer(
         device,
         presentsIdentity: device == owner ? null : owner,
@@ -533,6 +544,7 @@ class P2PEndpointService {
 
   void dispose() {
     _disposed = true;
+    _pendingMeshReturns.clear();
     unawaited(_meshLink?.cancel());
     if (_messaging.onP2PEndpoints == _handler) {
       _messaging.onP2PEndpoints = null;
@@ -1754,6 +1766,10 @@ class P2PEndpointService {
       }
     } finally {
       _dialing.remove(key);
+      final pending = _pendingMeshReturns.remove(key);
+      if (pending != null && !_disposed) {
+        unawaited(_resumeMesh(peer, pending.owner, pending.target));
+      }
     }
   }
 

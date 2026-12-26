@@ -1543,6 +1543,15 @@ device revocation. Check that the client neither sends the outdated
 offer nor selects the removed device. These tests use injected policy
 and transport callbacks. They do not cancel a dial already sent to Veil.
 
+Hold an outgoing mesh join open while the worker reports another
+disconnect and return. Previously xVeil discarded the return because
+a join was in progress. Now two returns during that join must produce
+only one retry after the previous attempt fails, with no overlapping
+joins or fresh announcement. Revoke messaging consent before releasing
+the first join to suppress that retry. The retry still waits for the
+original join to settle. This test does not measure Yggdrasil session
+recovery inside the worker.
+
 On 2026-12-27 the native `--ng --auto --linked` run on macOS with
 Yggdrasil-ng 0.3.3 and Veil 0.12.14 passed in 48 s. The linked device
 synchronized an offline note edit and a cloud file. Both profiles
@@ -4937,6 +4946,15 @@ Yggdrasil без повторной рассылки адресов. Обычн�
 соединения после отзыва устройства. Клиент не должен отправлять старое
 предложение или выбирать отозванное устройство. Тесты имитируют ответы
 служб. Уже переданный в Veil запрос на подключение они не отменяют.
+
+Пока исходящее подключение через встроенный узел ждёт ответа, имитируйте
+ещё один обрыв и возврат сети. Раньше xVeil терял уведомление о возврате
+из-за занятого соединения. Теперь после двух возвратов и ошибки старого
+запроса должна начаться одна повторная попытка без параллельных вызовов
+и повторной рассылки адресов. Отзыв разрешения на прямую доставку до
+завершения старого запроса должен отменить повтор. Клиент по-прежнему
+ждёт завершения первого запроса. Время восстановления сессии внутри
+Yggdrasil в этом тесте не измеряется.
 
 27.12.2026 на macOS с Yggdrasil-ng 0.3.3 и Veil 0.12.14 нативный тест
 `--ng --auto --linked` прошёл за 48 с. Привязанное устройство
