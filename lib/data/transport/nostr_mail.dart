@@ -738,13 +738,6 @@ class NostrChatRoute {
     }
   }
 
-  Future<bool> _accepts(Uint8List wire) async {
-    if (wire.length > 16384) return false;
-    final envelope = WireEnvelope.decode(wire);
-    return _mailId(envelope, sending: false)?.isNotEmpty == true &&
-        await _endpointPermitted(envelope);
-  }
-
   // A policy change recreates the route, but the same mailbox still has
   // the same history. Replaying a full page can crowd out fresh receipts.
   void retainConsumedFrom(NostrChatRoute previous) {
@@ -1201,16 +1194,17 @@ class NostrChatRoute {
     }
     lookup.busy = true;
     lookup.next = _elapsed.elapsed + const Duration(seconds: 5);
-    Future<bool> permitted() async {
+    Future<bool> currentRoute() async {
       if (!pending() || !await _active() || !pending()) return false;
-      if (allowStream != null &&
-          !await allowStream().timeout(const Duration(seconds: 2))) {
-        return false;
-      }
-      return await consent().timeout(const Duration(seconds: 2)) &&
-          !_closed &&
-          pending();
+      return allowStream == null ||
+          await allowStream().timeout(const Duration(seconds: 2));
     }
+
+    Future<bool> permitted() async =>
+        await currentRoute() &&
+        await consent().timeout(const Duration(seconds: 2)) &&
+        !_closed &&
+        pending();
 
     try {
       // Deliver each response as it arrives. A silent relay can otherwise
@@ -1227,7 +1221,7 @@ class NostrChatRoute {
               rows,
               deliver,
               lookupPending: pending,
-              allowDelivery: allowStream,
+              allowDelivery: currentRoute,
             );
           } catch (_) {
             // Other relays and the normal mailbox poll remain independent.
@@ -1290,6 +1284,7 @@ class NostrChatRoute {
     bool groupReplies = false,
     Future<bool> Function()? allowDelivery,
   }) async {
+    var deferOffers = false;
     for (final MapEntry(key: eventId, value: blob) in rows.entries) {
       if (_consumed.contains(eventId)) continue;
       if (_closed || lookupPending?.call() == false) return;
@@ -1309,9 +1304,11 @@ class NostrChatRoute {
           }
           data = opened.data;
         }
+        if (data.length > 16384) continue;
+        final reply = WireEnvelope.decode(data);
+        final offer = reply.kind == WireKind.p2pEndpoints;
         if (groupReplies) {
-          if (device != null || !groups || data.length > 16384) continue;
-          final reply = WireEnvelope.decode(data);
+          if (device != null || !groups) continue;
           final id = switch (reply.kind) {
             WireKind.groupEntry || WireKind.groupEntryChunk => reply.frameId,
             WireKind.ack => reply.id,
@@ -1321,26 +1318,39 @@ class NostrChatRoute {
               !_watchedGroups.contains(_groupPrefix.firstMatch(id)?.group(1))) {
             continue;
           }
-        } else if ((lookupPending != null || device != null) &&
-            (data.length > 16384 ||
-                WireEnvelope.decode(data).kind != WireKind.p2pEndpoints)) {
+        } else if ((lookupPending != null || device != null) && !offer) {
           continue;
         }
+        // Stale mailbox history must not trigger peer table reads.
+        if (offer && (deferOffers || !_freshEndpoint(reply))) continue;
         // Check local consent again for each delivery. A live subscription
         // also renews the route decision before handing off each reply.
         // Outbound receipts go through their own send gate.
         if (_closed || !await accepted() || _closed) return;
-        if (allowDelivery != null &&
-            !await allowDelivery().timeout(const Duration(seconds: 2))) {
-          return;
+        // An offer can initiate a dial. A direct session or relay may have
+        // returned while a poll was waiting. Leave deferred offers unread
+        // and keep processing already fetched chat and receipts.
+        if (allowDelivery != null) {
+          // Lookups and live watches also own cancellation of their work.
+          if (!await allowDelivery().timeout(const Duration(seconds: 2))) {
+            return;
+          }
+        } else if (offer) {
+          deferOffers = true;
+          if (!await _active()) continue;
+          deferOffers = false;
         }
-        if (!await _accepts(data) || _closed) continue;
+        if (_mailId(reply, sending: false)?.isNotEmpty != true ||
+            !await _endpointPermitted(reply) ||
+            _closed) {
+          continue;
+        }
         if (lookupPending?.call() == false) return;
         // A normal poll and several relays can return the same event.
         if (_consumed.contains(eventId) || !_delivering.add(eventId)) continue;
         try {
           if (device != null) {
-            if (!device.offer(WireEnvelope.decode(data).body)) continue;
+            if (!device.offer(reply.body)) continue;
           } else {
             var declined = false;
             await deliver(
@@ -1354,8 +1364,7 @@ class NostrChatRoute {
             if (declined) continue;
           }
           _consumed.add(eventId);
-          if (_replies != null &&
-              WireEnvelope.decode(data).kind == WireKind.p2pEndpoints) {
+          if (_replies != null && offer) {
             stopEndpointReplies();
           }
           if (_consumed.length > 1024) _consumed.remove(_consumed.first);

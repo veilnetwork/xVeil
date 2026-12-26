@@ -1998,6 +1998,25 @@ bytes, the group reference, absence of a private file message and removal
 of the request from the outbox. The 2026-12-21 system test on one Mac with
 two Docker peers established the session in 1.01 seconds in both runs.
 
+#### Route return during Nostr discovery
+
+Run `TMPDIR=/private/tmp/ flutter test --no-pub test/nostr_call_lookup_test.dart`.
+Hold a mailbox response, then restore a route that suspends Nostr under
+the current settings. A late offer must not reach the call or attachment
+handler, regular address exchange or linked-device verifier. A subsequent
+permitted poll may deliver the offer once if it is still fresh. Text
+already fetched for an accepted contact must still arrive exactly once.
+These tests control the timing with a simulated relay. The native tests
+below check discovery separately.
+
+On 2026-12-26 the system Yggdrasil runs passed on one Mac with local
+WSS and two Docker peers. The direct video and return voice test took
+8 s, the attachment test 23 s and the two-member room 19 s. The room
+recovered synthetic audio and video after permission was restored.
+The separate embedded `--ng --auto --linked` run passed in 48 s,
+including queued edits, file replication, revocation and offline reopen.
+These are test durations, not connection latencies.
+
 #### Call before the first scheduled mailbox poll
 
 Run `bash tool/nostr_stand.sh --call -r expanded`. After both profiles
@@ -3786,6 +3805,25 @@ P2PEndpointService.ensureReady. Стенд проверяет входящий �
 1 МиБ + 17 байт, ссылку в группе, отсутствие файла в личной переписке
 и удаление запроса из очереди. 21.12.2026 в двух прогонах с системным
 Yggdrasil на одном Mac с двумя узлами Docker соединение заняло 1,01 с.
+
+#### Возврат связи во время поиска адреса через Nostr
+
+Выполните `TMPDIR=/private/tmp/ flutter test --no-pub test/nostr_call_lookup_test.dart`.
+Задержите ответ почтового реле и восстановите маршрут, при котором настройки
+приостанавливают Nostr. Запоздалый адрес не должен попасть в обработчики
+звонка, вложения, обычного обмена адресами или проверки связанного устройства.
+При следующем разрешённом опросе ещё актуальный адрес можно принять один раз.
+Уже полученный текст от принятого контакта должен дойти ровно один раз.
+Задержка воспроизводится на имитации реле. Нативные проверки обнаружения
+описаны отдельно.
+
+26.12.2026 на одном Mac с локальным WSS и двумя системными узлами Yggdrasil
+в Docker прошли видеозвонок с обратным голосовым вызовом за 8 с, проверка
+вложения за 23 с и комнаты на двоих за 19 с. После возврата разрешения
+в комнате снова пошли тестовые звук и видео. Отдельный прогон встроенных
+узлов `--ng --auto --linked` за 48 с проверил правку из очереди, копирование
+файла, отзыв доступа и открытие без сети. Указана длительность тестов,
+включая подготовку соединений.
 
 #### Звонок до первого планового опроса почты
 

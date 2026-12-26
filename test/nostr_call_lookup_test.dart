@@ -102,9 +102,10 @@ class _Relay extends Fake implements NostrMailRelay {
       }),
     ).withFrameId('p2p:ep:$time').encode();
     return {
-      'chat': const WireEnvelope.message('later', id: 'm').encode(),
       'expired': offer(ts - 180000),
       'endpoint': offer(ts),
+      // A deferred offer must not starve the rest of the fetched page.
+      'chat': const WireEnvelope.message('later', id: 'm').encode(),
     };
   }
 }
@@ -407,6 +408,7 @@ void main() {
     'wrong id',
     'stream off',
     'revoke stream',
+    'route restored',
     'cancel',
     'revoke endpoints',
     'call',
@@ -440,6 +442,7 @@ void main() {
       await relay.sent.future.timeout(const Duration(seconds: 2));
       if (mode == 'cancel') pending = false;
       if (mode == 'revoke stream') stream = false;
+      if (mode == 'route restored') active = false;
       if (mode == 'revoke endpoints') consent = false;
       final call = mode == 'call'
           ? route.lookupCallEndpoints(receive, callPending: () => true)
@@ -449,7 +452,7 @@ void main() {
       await call;
       expect(relay.requests, call == null ? 1 : 2);
       expect(delivered, call == null ? isEmpty : [WireKind.p2pEndpoints]);
-      consent = true;
+      consent = active = true;
       await route.drain(receive);
       expect(
         delivered,
@@ -533,6 +536,56 @@ void main() {
     },
   );
 
+  for (final linked in [false, true]) {
+    test(
+      'route return during a poll defers only addresses (linked=$linked)',
+      () async {
+        final offers = <String>[];
+        var routeChecks = 0;
+        final route = NostrChatRoute(
+          me: _me,
+          peer: _peer,
+          crypto: _Crypto(),
+          allowed: () async {
+            routeChecks++;
+            return active;
+          },
+          accepted: () async => true,
+          allowEndpoints: () async => true,
+          deviceRoute: linked
+              ? (
+                  identity: _peer,
+                  offer: (String body) {
+                    offers.add(body);
+                    return true;
+                  },
+                )
+              : null,
+          outgoing: Uint8List(32),
+          incoming: Uint8List(32)..first = 1,
+          relays: [relay],
+        );
+        addTearDown(route.close);
+        final reading = route.drain(receive);
+        await relay.sent.future.timeout(const Duration(seconds: 2));
+        active = false;
+        relay.release.complete();
+        await reading;
+        expect(routeChecks, 2, reason: 'subscribe and one fresh offer');
+        expect(offers, isEmpty);
+        expect(delivered, linked ? isEmpty : [WireKind.message]);
+        active = true;
+        await route.drain(receive);
+        await route.drain(receive);
+        expect(offers, hasLength(linked ? 1 : 0));
+        expect(
+          delivered,
+          linked ? isEmpty : [WireKind.message, WireKind.p2pEndpoints],
+        );
+      },
+    );
+  }
+
   test('denying endpoints leaves ordinary chat subscriptions intact', () async {
     final route = create();
     consent = false;
@@ -556,7 +609,7 @@ void main() {
     });
   }
 
-  for (final mode in ['cancel', 'revoke', 'close']) {
+  for (final mode in ['cancel', 'revoke', 'close', 'route restored']) {
     test('ignore a delayed endpoint after $mode', () async {
       final route = create();
       final lookup = route.lookupCallEndpoints(
@@ -566,6 +619,7 @@ void main() {
       await relay.sent.future;
       if (mode == 'cancel') pending = false;
       if (mode == 'revoke') consent = false;
+      if (mode == 'route restored') active = false;
       if (mode == 'close') route.close();
       relay.release.complete();
       await lookup;
