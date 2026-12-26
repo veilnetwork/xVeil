@@ -1998,6 +1998,29 @@ bytes, the group reference, absence of a private file message and removal
 of the request from the outbox. The 2026-12-21 system test on one Mac with
 two Docker peers established the session in 1.01 seconds in both runs.
 
+#### Revoking Nostr access during transfer
+
+Run `TMPDIR=/private/tmp/ flutter test --no-pub test/nostr_call_lookup_test.dart test/nostr_group_queue_test.dart`.
+The simulated relay pauses just before a socket write, during a poll or
+before acknowledging an event. Revoking contact access invalidates the
+pending poll, all four active chunk checks and both queued chunks even
+if access returns immediately. Changing only address sharing must leave
+ordinary chat available. A cancelled write must not count as a relay
+failure. An event already submitted can still be accepted, but its late
+acknowledgement must not reopen a cancelled subscription. A new poll can
+deliver previously deferred mail once.
+
+On 2026-12-26 the system Yggdrasil stand with two Docker peers and local
+WSS passed `--p2p` in 40 s. After Nostr shutdown the group attachment,
+bidirectional file transfers and synthetic video and voice calls completed.
+Veil logged three `LIMIT tx_queue` warnings in this combined run. The
+separate `--call`, `--room` and `--file` runs passed in 9, 20 and 23 s
+without that warning. The room restored both media streams after P2P
+permission returned. The separate `nostr_mail_native_test.dart` run
+passed in 3 min 43 s, including community admission, channel receipts,
+profile restart, direct route recovery and delivery from the queue via
+a replacement volunteer after Nostr was disabled.
+
 #### Route return during Nostr discovery
 
 Run `TMPDIR=/private/tmp/ flutter test --no-pub test/nostr_call_lookup_test.dart`.
@@ -3805,6 +3828,30 @@ P2PEndpointService.ensureReady. Стенд проверяет входящий �
 1 МиБ + 17 байт, ссылку в группе, отсутствие файла в личной переписке
 и удаление запроса из очереди. 21.12.2026 в двух прогонах с системным
 Yggdrasil на одном Mac с двумя узлами Docker соединение заняло 1,01 с.
+
+#### Отзыв разрешений во время обмена через Nostr
+
+Выполните `TMPDIR=/private/tmp/ flutter test --no-pub test/nostr_call_lookup_test.dart test/nostr_group_queue_test.dart`.
+Имитатор реле задерживает запись в сокет, ответ на опрос или подтверждение
+публикации. При отзыве доступа у контакта должны отмениться текущий опрос,
+четыре активные проверки фрагментов и два фрагмента в очереди, даже если
+доступ сразу вернуть. Изменение разрешения только на обмен адресами должно
+сохранить обычную переписку. Отменённая отправка не считается сбоем реле.
+Реле может принять уже отправленное событие, но его позднее подтверждение
+не должно возобновить отменённую подписку. При новом опросе отложенные
+сообщения должны дойти один раз.
+
+26.12.2026 на двух системных узлах Yggdrasil в Docker с локальным WSS
+прошёл тест `--p2p` за 40 с. После отключения Nostr удалось получить
+групповое вложение, передать файлы в обе стороны и провести видео- и
+голосовой звонки с синтетическими данными. В общем прогоне Veil выдал
+три предупреждения `LIMIT tx_queue`. По отдельности `--call`, `--room`
+и `--file` прошли за 9, 20 и 23 с без этого предупреждения. В комнате
+после возврата разрешения на P2P восстановились и звук, и видео.
+Отдельно за 3 мин 43 с прошёл `nostr_mail_native_test.dart`, включая
+вступление в сообщество, подтверждения в канале, перезапуск профиля,
+возврат прямого маршрута и доставку из очереди через сменное временное
+реле после отключения Nostr.
 
 #### Возврат связи во время поиска адреса через Nostr
 

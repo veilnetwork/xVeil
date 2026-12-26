@@ -557,10 +557,6 @@ class NostrChatRoute {
   void close() {
     _closed = true;
     stopReplies();
-    for (final waiter in _waitingChunks.values) {
-      waiter.complete(false);
-    }
-    _waitingChunks.clear();
   }
 
   // Selection hint only. Every actual deposit still checks current policy.
@@ -590,9 +586,10 @@ class NostrChatRoute {
 
   Future<bool> _active() async {
     final check = ++_check;
+    final contact = _contactRevision;
     var permitted = false;
     try {
-      permitted = !_closed && await allowed() && !_closed;
+      permitted = !_closed && await allowed() && contact == _contactRevision;
       return permitted;
     } finally {
       if (_check == check) _lastPermitted = permitted;
@@ -805,6 +802,13 @@ class NostrChatRoute {
       id = _mailId(envelope, sending: true);
     }
     if (id == null || id.isEmpty) return 0;
+    // A revoke followed by a new grant must not authorize old work.
+    final contact = _contactRevision;
+    final endpoint = _isEndpoint(envelope) ? _endpointRevision : null;
+    bool current() =>
+        !_closed &&
+        contact == _contactRevision &&
+        (endpoint == null || endpoint == _endpointRevision);
     final key = '${envelope.kind.name}:$id';
     // Keep the first retry in a fresh second for relays with capped history.
     // After that, at most one successful deposit per normal mailbox poll.
@@ -822,7 +826,10 @@ class NostrChatRoute {
       if (!await ready.future) return 0;
     }
     try {
-      final accepted = await _publish(wire, envelope);
+      final accepted = await _publish(wire, envelope, current);
+      // A relay can confirm an event already sent after consent changed.
+      // Report that acceptance without opening a new subscription.
+      if (!current()) return accepted;
       if (accepted > 0 && id.length <= 340) {
         _published.remove(key);
         _published[key] =
@@ -853,9 +860,16 @@ class NostrChatRoute {
     }
   }
 
-  Future<int> _publish(Uint8List wire, WireEnvelope envelope) async {
+  Future<int> _publish(
+    Uint8List wire,
+    WireEnvelope envelope,
+    bool Function() current,
+  ) async {
     Future<bool> permitted() async {
-      if (!await _active() || !await _endpointPermitted(envelope) || _closed) {
+      if (!current() ||
+          !await _active() ||
+          !await _endpointPermitted(envelope) ||
+          !current()) {
         return false;
       }
       if (envelope.kind == WireKind.ack && envelope.id!.startsWith('gcr:')) {
@@ -871,13 +885,7 @@ class NostrChatRoute {
     }
 
     if (!await permitted()) return 0;
-    return _send(
-      wire,
-      _outgoing,
-      chatAppIdFor(peer),
-      permitted,
-      guardSocket: groups || _isEndpoint(envelope),
-    );
+    return _send(wire, _outgoing, chatAppIdFor(peer), permitted);
   }
 
   static Uint8List _offerLabel(Uint8List label) =>
@@ -887,11 +895,13 @@ class NostrChatRoute {
 
   Future<int> shareOffer(VolunteerOffer offer, bool Function() consent) async {
     if (deviceRoute != null) return 0;
+    final contact = _contactRevision;
+    bool current() => contact == _contactRevision && consent();
     Future<bool> permitted() async =>
-        consent() &&
+        current() &&
         offer.current &&
         await _active() &&
-        consent() &&
+        current() &&
         offer.current;
     if (!await permitted()) return 0;
     return _send(
@@ -899,13 +909,14 @@ class NostrChatRoute {
       _offerLabel(_outgoing),
       _offerApp(peer),
       permitted,
-      guardSocket: true,
     );
   }
 
   Future<VolunteerOffer?> findOffer(bool Function() consent) async {
     if (deviceRoute != null) return null;
-    Future<bool> permitted() async => consent() && await _active() && consent();
+    final contact = _contactRevision;
+    bool current() => contact == _contactRevision && consent();
+    Future<bool> permitted() async => current() && await _active() && current();
     if (!await permitted()) return null;
     final batches = await Future.wait(
       _relays.map((relay) async {
@@ -923,7 +934,7 @@ class NostrChatRoute {
     VolunteerOffer? best;
     final rows = {for (final batch in batches) ...batch};
     for (final blob in rows.values) {
-      if (_closed || !consent()) return null;
+      if (_closed || !current()) return null;
       try {
         final opened = await crypto.open(blob: blob, ourCertVersion: 0);
         if (opened.verifiedSender != peer ||
@@ -950,9 +961,8 @@ class NostrChatRoute {
     Uint8List wire,
     Uint8List label,
     Uint8List app,
-    Future<bool> Function() permitted, {
-    bool guardSocket = false,
-  }) async {
+    Future<bool> Function() permitted,
+  ) async {
     final sequence = ++_startedWrite;
     final Map<String, dynamic>? event;
     try {
@@ -976,26 +986,38 @@ class NostrChatRoute {
       return 0;
     }
     if (!await permitted()) return 0;
-    final results = await Future.wait(
+    final results = <NostrWriteFailure?>[];
+    await Future.wait(
       _relays.map((relay) async {
         var rejected = false;
+        var withheld = false;
         try {
           final ok = await relay.publish(
             signed,
-            allowed: guardSocket ? permitted : null,
+            // TLS setup can outlive the route decision made before dialing.
+            allowed: () async {
+              withheld = !await permitted();
+              return !withheld;
+            },
             onRejected: () => rejected = true,
           );
-          if (ok) return null;
-          return rejected
-              ? NostrWriteFailure.rejected
-              : NostrWriteFailure.unconfirmed;
+          if (withheld) return;
+          results.add(
+            ok
+                ? null
+                : rejected
+                ? NostrWriteFailure.rejected
+                : NostrWriteFailure.unconfirmed,
+          );
         } on TimeoutException {
-          return NostrWriteFailure.timeout;
+          results.add(NostrWriteFailure.timeout);
         } catch (_) {
-          return NostrWriteFailure.transport;
+          results.add(NostrWriteFailure.transport);
         }
       }),
     );
+    // Local cancellation is not an unconfirmed relay publication.
+    if (results.isEmpty) return 0;
     final accepted = results.where((failure) => failure == null).length;
     _observeWrite(
       sequence,
@@ -1011,8 +1033,18 @@ class NostrChatRoute {
   Completer<void>? _replies;
   Duration _nextWatch = Duration.zero;
 
+  int _contactRevision = 0;
+  int _endpointRevision = 0;
+
   /// Losing contact consent also stops group delivery on the open socket.
   void stopReplies() {
+    _contactRevision++;
+    _check++;
+    _lastPermitted = false;
+    for (final waiter in _waitingChunks.values) {
+      waiter.complete(false);
+    }
+    _waitingChunks.clear();
     stopEndpointReplies();
     final group = _groupReplies;
     if (group != null && !group.isCompleted) group.complete();
@@ -1020,6 +1052,11 @@ class NostrChatRoute {
 
   /// A P2P preference change only affects endpoint exchanges.
   void stopEndpointReplies() {
+    _endpointRevision++;
+    _finishEndpointWatch();
+  }
+
+  void _finishEndpointWatch() {
     final active = _replies;
     if (active != null && !active.isCompleted) active.complete();
   }
@@ -1123,7 +1160,7 @@ class NostrChatRoute {
             await _deliverRows(
               {id: blob},
               deliver,
-              lookupPending: pending,
+              current: pending,
               groupReplies: groupReplies,
               allowDelivery: () async {
                 if (await permitted()) return true;
@@ -1192,10 +1229,12 @@ class NostrChatRoute {
         _elapsed.elapsed < lookup.next) {
       return;
     }
+    final revision = _endpointRevision;
+    bool current() => revision == _endpointRevision && pending();
     lookup.busy = true;
     lookup.next = _elapsed.elapsed + const Duration(seconds: 5);
     Future<bool> currentRoute() async {
-      if (!pending() || !await _active() || !pending()) return false;
+      if (!current() || !await _active() || !current()) return false;
       return allowStream == null ||
           await allowStream().timeout(const Duration(seconds: 2));
     }
@@ -1204,7 +1243,7 @@ class NostrChatRoute {
         await currentRoute() &&
         await consent().timeout(const Duration(seconds: 2)) &&
         !_closed &&
-        pending();
+        current();
 
     try {
       // Deliver each response as it arrives. A silent relay can otherwise
@@ -1220,7 +1259,7 @@ class NostrChatRoute {
             await _deliverRows(
               rows,
               deliver,
-              lookupPending: pending,
+              current: current,
               allowDelivery: currentRoute,
             );
           } catch (_) {
@@ -1235,6 +1274,20 @@ class NostrChatRoute {
 
   Future<void> drain(Future<void> Function(InboundMessage) deliver) async {
     if (_reading || _closed) return;
+    final contact = _contactRevision;
+    final endpoint = _endpointRevision;
+    bool current() => contact == _contactRevision;
+    bool endpointsCurrent() => endpoint == _endpointRevision;
+    Future<bool> permitted() async {
+      if (!current() || !await _active() || !current()) return false;
+      if (deviceRoute == null) return true;
+      final consent = allowEndpoints;
+      return consent != null &&
+          endpointsCurrent() &&
+          await consent().timeout(const Duration(seconds: 2)) &&
+          endpointsCurrent();
+    }
+
     _reading = true;
     try {
       var timeouts = 0, errors = 0;
@@ -1247,15 +1300,7 @@ class NostrChatRoute {
             return await relay.fetch(
               _incoming,
               latestOffers: paired,
-              allowed: !paired
-                  ? _active
-                  : () async {
-                      final consent = allowEndpoints;
-                      return consent != null &&
-                          await _active() &&
-                          await consent().timeout(const Duration(seconds: 2)) &&
-                          !_closed;
-                    },
+              allowed: permitted,
             );
           } on TimeoutException {
             timeouts++;
@@ -1267,7 +1312,13 @@ class NostrChatRoute {
         }),
       );
       final rows = {for (final batch in batches) ...batch};
-      await _deliverRows(rows, deliver);
+      await _deliverRows(
+        rows,
+        deliver,
+        current: current,
+        mailbox: true,
+        endpointsCurrent: endpointsCurrent,
+      );
       assert(() {
         onPollForTest?.call(rows.length, timeouts, errors);
         return true;
@@ -1280,14 +1331,16 @@ class NostrChatRoute {
   Future<void> _deliverRows(
     Map<String, Uint8List> rows,
     Future<void> Function(InboundMessage) deliver, {
-    bool Function()? lookupPending,
+    required bool Function() current,
+    bool Function()? endpointsCurrent,
+    bool mailbox = false,
     bool groupReplies = false,
     Future<bool> Function()? allowDelivery,
   }) async {
     var deferOffers = false;
     for (final MapEntry(key: eventId, value: blob) in rows.entries) {
       if (_consumed.contains(eventId)) continue;
-      if (_closed || lookupPending?.call() == false) return;
+      if (!current()) return;
       try {
         final device = deviceRoute;
         final code = deviceCode;
@@ -1318,11 +1371,16 @@ class NostrChatRoute {
               !_watchedGroups.contains(_groupPrefix.firstMatch(id)?.group(1))) {
             continue;
           }
-        } else if ((lookupPending != null || device != null) && !offer) {
+        } else if ((!mailbox || device != null) && !offer) {
           continue;
         }
         // Stale mailbox history must not trigger peer table reads.
-        if (offer && (deferOffers || !_freshEndpoint(reply))) continue;
+        if (offer &&
+            (deferOffers ||
+                endpointsCurrent?.call() == false ||
+                !_freshEndpoint(reply))) {
+          continue;
+        }
         // Check local consent again for each delivery. A live subscription
         // also renews the route decision before handing off each reply.
         // Outbound receipts go through their own send gate.
@@ -1345,7 +1403,8 @@ class NostrChatRoute {
             _closed) {
           continue;
         }
-        if (lookupPending?.call() == false) return;
+        if (!current()) return;
+        if (offer && endpointsCurrent?.call() == false) continue;
         // A normal poll and several relays can return the same event.
         if (_consumed.contains(eventId) || !_delivering.add(eventId)) continue;
         try {
@@ -1365,7 +1424,7 @@ class NostrChatRoute {
           }
           _consumed.add(eventId);
           if (_replies != null && offer) {
-            stopEndpointReplies();
+            _finishEndpointWatch();
           }
           if (_consumed.length > 1024) _consumed.remove(_consumed.first);
         } finally {

@@ -85,17 +85,30 @@ void main() {
     expect(gates, hasLength(16));
   });
 
-  test(
-    'closing discards queued chunks before in-flight checks finish',
-    () async {
-      final writes = List.generate(6, (i) => route.deposit(chunk(i)));
-      route.close();
-      expect(await Future.wait(writes.skip(4)), [0, 0]);
-      for (final gate in gates) {
-        gate.complete(true);
-      }
-      expect(await Future.wait(writes.take(4)), [0, 0, 0, 0]);
-      expect(gates, hasLength(4));
-    },
-  );
+  for (final close in [true, false]) {
+    test(
+      'revocation (close=$close) discards queued chunks before in-flight checks finish',
+      () async {
+        final writes = List.generate(6, (i) => route.deposit(chunk(i)));
+        if (close) {
+          route.close();
+        } else {
+          route.stopReplies();
+        }
+        expect(await Future.wait(writes.skip(4)), [0, 0]);
+        for (final gate in gates) {
+          gate.complete(true);
+        }
+        expect(await Future.wait(writes.take(4)), [0, 0, 0, 0]);
+        expect(gates, hasLength(4));
+        expect(route.groupRelayResponded, isFalse);
+        if (!close) {
+          final retry = route.deposit(chunk(0));
+          expect(gates, hasLength(5));
+          gates.last.complete(false);
+          expect(await retry, 0);
+        }
+      },
+    );
+  }
 }

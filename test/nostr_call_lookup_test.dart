@@ -47,6 +47,8 @@ class _Relay extends Fake implements NostrMailRelay {
   @override
   bool get recentlyResponded => true;
   bool acceptWrites = true;
+  void Function()? beforeWrite;
+  int submissions = 0;
   Future<bool> Function()? delayedWrite;
   int watches = 0;
   bool stopped = false;
@@ -72,7 +74,9 @@ class _Relay extends Fake implements NostrMailRelay {
     Future<bool> Function()? allowed,
     void Function()? onRejected,
   }) async {
+    beforeWrite?.call();
     if (allowed != null && !await allowed()) return false;
+    submissions++;
     final accepted = await delayedWrite?.call() ?? acceptWrites;
     if (!accepted) onRejected?.call();
     return accepted;
@@ -191,6 +195,53 @@ void main() {
       expect(route.groupRelayResponded, isTrue);
     },
   );
+
+  for (final mode in ['route', 'contact', 'endpoint']) {
+    test('a change during socket setup cancels a stale $mode write', () async {
+      final route = create(replies: receive);
+      final wire = mode == 'endpoint'
+          ? endpoint(DateTime.now().millisecondsSinceEpoch)
+          : const WireEnvelope.message('pending', id: 'm').encode();
+      relay.beforeWrite = () {
+        if (mode == 'route') active = false;
+        if (mode == 'contact') route.stopReplies();
+        if (mode == 'endpoint') route.stopEndpointReplies();
+      };
+      expect(await route.deposit(wire), 0);
+      expect(relay.submissions, 0);
+      expect(route.writeFailure, isNull);
+      expect(route.hasAcceptedDeposit, isFalse);
+      relay.beforeWrite = null;
+      active = true;
+      expect(await route.deposit(wire), 1);
+      expect(relay.submissions, 1);
+    });
+  }
+
+  test('a late relay OK cannot restart a revoked address watch', () async {
+    final route = create(replies: receive);
+    relay.delayedWrite = () async {
+      route.stopEndpointReplies();
+      return true;
+    };
+    expect(
+      await route.deposit(endpoint(DateTime.now().millisecondsSinceEpoch)),
+      1,
+    );
+    await pumpEventQueue();
+    expect(relay.submissions, 1);
+    expect(relay.watches, 0);
+  });
+
+  test('changing address consent does not cancel private text', () async {
+    final route = create();
+    relay.beforeWrite = route.stopEndpointReplies;
+    expect(
+      await route.deposit(const WireEnvelope.message('chat', id: 'm').encode()),
+      1,
+    );
+    expect(relay.submissions, 1);
+  });
 
   test('an unacknowledged write is not an explicit relay rejection', () async {
     final route = create(groups: true);
@@ -385,6 +436,18 @@ void main() {
     expect(relay.stopped, isTrue);
     await relay.push!('late', snapshot(_me));
     expect(delivered, isEmpty);
+  });
+
+  test('a contact policy change prevents a late group subscription', () async {
+    final route = create(groups: true);
+    relay.delayedWrite = () async {
+      route.stopReplies();
+      return true;
+    };
+    expect(await route.deposit(snapshot(_peer)), 1);
+    await pumpEventQueue();
+    expect(relay.watches, 0);
+    expect(route.groupRelayResponded, isFalse);
   });
 
   WireEnvelope request() {
@@ -609,7 +672,39 @@ void main() {
     });
   }
 
-  for (final mode in ['cancel', 'revoke', 'close', 'route restored']) {
+  for (final contact in [true, false]) {
+    test(
+      'a poll started before a policy change (contact=$contact) leaves stale work unread',
+      () async {
+        final route = create();
+        final poll = route.drain(receive);
+        await relay.sent.future;
+        if (contact) {
+          route.stopReplies();
+        } else {
+          route.stopEndpointReplies();
+        }
+        relay.release.complete();
+        await poll;
+        expect(delivered, contact ? isEmpty : [WireKind.message]);
+        await route.drain(receive);
+        await route.drain(receive);
+        expect(
+          delivered,
+          unorderedEquals([WireKind.message, WireKind.p2pEndpoints]),
+        );
+      },
+    );
+  }
+
+  for (final mode in [
+    'cancel',
+    'revoke',
+    'close',
+    'route restored',
+    'policy change',
+    'contact change',
+  ]) {
     test('ignore a delayed endpoint after $mode', () async {
       final route = create();
       final lookup = route.lookupCallEndpoints(
@@ -619,6 +714,8 @@ void main() {
       await relay.sent.future;
       if (mode == 'cancel') pending = false;
       if (mode == 'revoke') consent = false;
+      if (mode == 'policy change') route.stopEndpointReplies();
+      if (mode == 'contact change') route.stopReplies();
       if (mode == 'route restored') active = false;
       if (mode == 'close') route.close();
       relay.release.complete();
