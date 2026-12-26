@@ -22453,6 +22453,7 @@ class GroupService implements ArchiveGroups {
   int _deviceJournalMembershipEpoch = 0;
   static const _legacyDevicePointer = 'devices.gid';
   static const _causalDevicePointer = 'devices.gid.v4';
+  static const _deviceCreatorRoute = 'devices.creatorRoute.v1';
 
   /// Identity-local durable pointer, including the version boundary. A
   /// missing new bundle must never redirect a device to its legacy journal.
@@ -23151,11 +23152,14 @@ class GroupService implements ArchiveGroups {
         readRevocations: readRevocations,
       );
       if (master == null) {
-        // Sovereign groups already list the identity as a member. A legacy
-        // group may have omitted it as the owner; restore only that fallback.
+        // A group created before promotion already lists its creator by
+        // physical key. Adding the shared identity on that same device
+        // would fan every delta back out to the same siblings a second time.
+        // This local hint can only suppress a fallback, never admit a peer.
         if (owner == _signer.selfId &&
             _signer.selfId != myDevice &&
-            !ids.contains(owner)) {
+            !ids.contains(owner) &&
+            !await _createdAsPhysicalDevice(b.manifest, me)) {
           ids.add(owner);
         }
       } else {
@@ -23692,6 +23696,19 @@ class GroupService implements ArchiveGroups {
       sovereign.publicKey.length == 929 &&
       _listEquals(manifest.genesisPubKey, sovereign.publicKey.sublist(0, 32));
 
+  Future<bool> _createdAsPhysicalDevice(
+    SpaceManifest manifest,
+    NodeId? me,
+  ) async {
+    if (me == null || !manifest.isSovereignDevice) return false;
+    try {
+      return await _storage.getSetting(_deviceCreatorRoute) ==
+          '${manifest.groupId.hex}:${manifest.owner.hex}:${me.hex}';
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<NodeId?> _mintSovereignDeviceGroup(
     SovereignGroupSigner sovereign,
     Iterable<NodeId> devices, {
@@ -23708,7 +23725,20 @@ class GroupService implements ArchiveGroups {
     if (!await _publishDeviceGroup(prepared.bundle, prepared.state)) {
       return null;
     }
-    final gid = prepared.bundle.manifest.groupId;
+    final manifest = prepared.bundle.manifest;
+    final gid = manifest.groupId;
+    if (!_disposed && migrateFrom == null && manifest.owner != _signer.selfId) {
+      // Only a fresh local mint establishes this fact. Adoption and
+      // migration can run on a sibling holding the same credential.
+      try {
+        await _storage.putSetting(
+          _deviceCreatorRoute,
+          '${gid.hex}:${manifest.owner.hex}:${_signer.selfId.hex}',
+        );
+      } catch (_) {
+        // The group is already committed. Keep the legacy fallback.
+      }
+    }
     if (broadcastSnapshot) await broadcast(gid, reseed: true);
     return gid;
   }

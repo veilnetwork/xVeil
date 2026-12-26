@@ -19419,6 +19419,40 @@ void main() {
     },
   );
 
+  test('promotion does not add the shared identity to its creator’s fanout',
+      () async {
+    final store = FakeHvContainer().storage();
+    await store.open(password: 'pw', createIfMissing: true);
+    addTearDown(store.close);
+    final physical = _id(0xD7);
+    final creator = GroupService(store, _FakeSigner(physical));
+    expect(await creator.linkDevice(bob, sovereign: _FakeSovereign(owner),
+        broadcastSnapshot: false), isTrue);
+    final gid = NodeId.fromHex((await creator.deviceGroupIdHex())!);
+    await creator.dispose();
+
+    final sent = <NodeId>[];
+    final promoted = GroupService(
+      store,
+      _FakeSigner(owner),
+      myDevice: physical,
+      send: (peer, group, json) async => sent.add(peer),
+    );
+    addTearDown(promoted.dispose);
+    expect(await promoted.addressableOwnDevices(), [bob]);
+    expect(await promoted.broadcast(gid), 1);
+    expect(sent, [bob]);
+    // A copy opened on a different physical device still needs the
+    // identity fallback until it learns which device represents the owner.
+    final sibling = GroupService(store, _FakeSigner(owner), myDevice: bob);
+    addTearDown(sibling.dispose);
+    expect(await sibling.addressableOwnDevices(),
+        unorderedEquals([physical, owner]));
+    await store.putSetting('devices.creatorRoute.v1', '');
+    expect(await promoted.addressableOwnDevices(), unorderedEquals([bob, owner]),
+        reason: 'older profiles have no local evidence of creation');
+  });
+
   test('a linked device pulls referenced content from its master device',
       () async {
     final masterStore = FakeHvContainer().storage();

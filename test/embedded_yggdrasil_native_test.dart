@@ -579,7 +579,15 @@ done
           chats[i]!.myOtherDevices = group.addressableOwnDevices;
           expect(stack.myInvite.nodeId, master);
           expect(await group.isMyDeviceOrMaster(other), isTrue);
-          expect(await group.addressableOwnDevices(), contains(other));
+          final targets = await group.addressableOwnDevices();
+          expect(targets, contains(other));
+          if (i == 0) {
+            expect(
+              targets.length,
+              1,
+              reason: 'creator must only address the sibling',
+            );
+          }
           return group;
         }
 

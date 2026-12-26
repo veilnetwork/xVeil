@@ -1762,6 +1762,23 @@ only wakes device routes. It cannot grant membership or consent. Test
 coalescing, disconnection and default policy loading with
 `test/nostr_poll_test.dart` and `test/p2p_policy_follows_the_identity_test.dart`.
 
+When a creator links devices before adopting the shared identity, it
+records the new group, owner and creator IDs in the local profile setting
+`devices.creatorRoute.v1`. On that same physical device, the identity
+fallback would duplicate sends to the devices already in the roster.
+The hint only suppresses that fallback. It grants no permissions and
+does not determine who may sign for the owner. Older groups, missing
+settings and other physical devices keep the previous fallback.
+Both embedded device tests require exactly one remote address on the
+creator after reopening the two-device profile.
+
+In one pair of `--linked` runs on 2026-12-26, the shared identity accounted
+for 49 live send attempts before the fix and 26 afterwards. Slow IPC sends
+to it fell from 16 to 9. These counts include both profiles and retries.
+Each run still reported a queue drop. The warning cannot identify which
+frame was dropped. The linked device can still use the identity while
+it lacks an authenticated physical owner address.
+
 After the wake-up fix on 2026-12-26, the repeat runs took 54 s
 (`--linked`), 44 s (`--devices`) and 46 s (system `--cloud`). Only
 `--linked` logged a queue warning. All three excluded the revoked device.
@@ -3982,6 +3999,22 @@ Nostr открытой до 30 секунд. Через неё на штатну
 проверяются заново. Объединение повторов, отмену при обрыве и загрузку
 настроек проверяют `test/nostr_poll_test.dart` и
 `test/p2p_policy_follows_the_identity_test.dart`.
+
+Если группу создали до перехода на общий идентификатор, создатель
+сохраняет в локальной настройке `devices.creatorRoute.v1` идентификаторы
+группы, владельца и своего устройства. На том же устройстве общий адрес
+дублировал рассылку участникам. Запись позволяет лишь убрать этот повтор.
+Она не даёт прав доступа или подписи за владельца. Старые группы,
+профили без записи и другие физические устройства сохраняют прежний
+запасной маршрут. В двух сценариях со встроенным узлом после повторного
+открытия профиля у создателя должен остаться один адрес второго устройства.
+
+В паре прогонов `--linked` 26.12.2026 число попыток отправки на общий
+адрес снизилось с 49 до 26, медленных отправок IPC — с 16 до 9.
+Учтены оба профиля и повторы. Оба прогона зарегистрировали сброс в
+очереди. По предупреждению нельзя определить конкретный кадр. Привязанное
+устройство может использовать общий адрес, пока физический адрес
+владельца не подтверждён.
 
 После исправления 26.12.2026 повторные прогоны заняли 54 с
 (`--linked`), 44 с (`--devices`) и 46 с (системный `--cloud`). Только
