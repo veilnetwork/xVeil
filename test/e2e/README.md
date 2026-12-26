@@ -2567,8 +2567,16 @@ restarts both nodes and reopens the encrypted profiles. Before redial,
 each history must contain the two initial posts and only its own new post.
 The stand dials the saved invitation and signals direct session admission
 to both messaging services. Expect the same four author/sequence references
-and bodies per conversation, no duplicates and empty queues after another
-offline restart.
+and bodies per conversation, no duplicates and empty queues.
+
+Next, publish a fifth channel post and cut the only direct path after
+the receiver commits it but before either receipt can leave. Restart
+both nodes offline. Compare every queued channel snapshot for that peer
+by frame ID and exact wire bytes. Require the committed snapshot to match
+a queued frame and its embedded ID. Check the stored post reference,
+reconnect through ygg0 and observe the same serialized update again.
+After another offline restart both clients must still have four group
+messages, five channel posts and empty queues.
 
 While still offline, the owner removes the other member from both groups
 and writes again. Restart both nodes before reconnecting. Check both
@@ -2584,10 +2592,17 @@ dials and then open both paths. Native retries must connect both clients
 to that relay alone and drain both conversations without a manual flush.
 Cut the recipient's link after it commits another channel post but before
 it acknowledges the frame. Stop the relay and reopen both profiles. Check
-the original pending frame IDs and the recipient's stored post. Reconnect
+the pending channel frame IDs, bytes and the recipient's stored post. Reconnect
 over ygg0 using the saved invitation. The receiver must process the same
 serialized update again, retain one copy and drain the sender's queue.
 Reopen offline to verify both histories and repeat the removal checks.
+
+On 2026-12-26 both system Yggdrasil scenarios passed with Veil 0.12.14.
+The recorded interval from direct admission to matching histories and
+empty queues after replay was 2.232 s after direct loss and 2.435 s after
+relay loss. Both runs preserved the queued bytes across profile reopen,
+kept a single channel post and enforced removal after restart. The stand
+restarts native nodes in one test process. It does not simulate power loss.
 
 Run `python3 -B tool/yggdrasil_stand.py --plain-name 'group attachment switches to relays' -r expanded`
 to withdraw direct file consent on the sender and receiver in separate runs.
@@ -5392,8 +5407,17 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 и открывает зашифрованные профили. В каждой истории должны быть два
 исходных сообщения и только своё новое. Стенд подключается по сохранённому
 приглашению и сообщает обеим службам обмена сообщениями об открытии сеанса.
-После следующего запуска без сети в каждой беседе сверяются четыре пары
-«автор и номер сообщения», тексты, отсутствие дублей и пустые очереди.
+После подключения в каждой беседе сверяются четыре пары «автор и номер
+сообщения», тексты, отсутствие дублей и пустые очереди.
+
+Затем стенд публикует пятое сообщение канала и разрывает прямую связь после
+сохранения у получателя, до отправки быстрой или обычной квитанции. После
+перезапуска обоих узлов без сети сверяются идентификаторы и все байты
+каждого снимка канала в очереди для этого получателя. В очереди должен
+быть сохранённый снимок с тем же идентификатором в кадре. Проверяются
+ссылка на запись у получателя и повторный приём того же снимка через
+ygg0. После ещё одного перезапуска без сети у обоих участников должны
+остаться четыре сообщения группы и пять сообщений канала, очереди пусты.
 
 Пока связи нет, владелец исключает участника из группы и сообщества
 и снова пишет в обе беседы. До подключения перезапускаются оба узла.
@@ -5409,10 +5433,18 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 сами подключиться только к этому реле и доставить обе очереди. После
 сохранения следующего сообщения канала, до отправки подтверждения,
 стенд отключает получателя, останавливает реле и открывает оба профиля
-заново. Проверяются исходные ID в очереди и сохранённая запись у получателя.
+заново. Проверяются ID и байты кадров канала в очереди и запись у получателя.
 После подключения через ygg0 по сохранённому приглашению получатель должен
 снова обработать те же данные. В истории остаётся одна запись, очередь
 отправителя пустеет. Затем повторяются проверка историй без сети и исключение.
+
+26.12.2026 оба сценария с системным Yggdrasil и Veil 0.12.14 прошли.
+После допуска прямого соединения до совпадения историй и опустошения
+очередей при повторе прошло 2,232 с после потери прямой связи и 2,435 с
+после потери реле. В обоих случаях байты очереди сохранились после
+открытия профилей, сообщение осталось в одном экземпляре, исключение
+участника сохранилось после перезапуска. Стенд перезапускает узлы внутри
+одного тестового процесса. Отключение питания не моделируется.
 
 Команда `python3 -B tool/yggdrasil_stand.py --plain-name 'group attachment switches to relays' -r expanded`
 проверяет отзыв согласия у отправителя и получателя в отдельных прогонах.

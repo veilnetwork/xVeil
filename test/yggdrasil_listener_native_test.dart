@@ -919,11 +919,18 @@ void main() {
       }
 
       await waitFor('histories match and queues empty', converged);
-      if (relay != null) {
-        await verifyRelay();
+      Future<void> replayAfterLostReceipt() async {
+        if (relay != null) {
+          await verifyRelay();
+        } else {
+          expect((await a.client.peerPnetStatus(bob.bytes)).admitted, isTrue);
+          expect((await b.client.peerPnetStatus(alice.bytes)).admitted, isTrue);
+        }
+        final link = relay == null ? gate : relayPaths.last;
+        final route = relay == null ? 'direct' : 'relay';
         // Cut the receiver's sole link after the real group handler has
         // committed the post, before ingestGroupFrame can send its ACK.
-        const body = 'channel post before relay loss';
+        final body = 'channel post before $route loss';
         final ingest = right.service.onGroupEntry!;
         String? committed;
         right.service.onGroupEntry = (peer, json) async {
@@ -935,7 +942,7 @@ void main() {
                 room.space,
                 channelId: room.channel,
               )).any((m) => m.body == body)) {
-            relayPaths.last.cut();
+            link.cut();
             committed = json;
           }
           return applied;
@@ -945,7 +952,7 @@ void main() {
           isTrue,
         );
         await waitFor(
-          'post saved before relay ACK',
+          'post saved before $route ACK',
           () async => committed != null,
         );
         final sent = (await owner.messagesOf(
@@ -953,24 +960,28 @@ void main() {
           channelId: room.channel,
         )).singleWhere((m) => m.body == body);
         expect(expected[room.space]!.add((sent.ref, sent.body)), isTrue);
-        Future<Set<String>> pending() async => {
+        Future<Map<String, Uint8List>> pending() async => {
           for (final row in await left.store.pendingOutboxFrames())
             if (row.peerHex == bob.hex &&
                 row.frameId.startsWith('grp:${room.space.hex}:'))
-              row.frameId,
+              row.frameId: Uint8List.fromList(row.wire),
         };
-        final originalIds = await pending();
-        expect(originalIds, isNotEmpty);
-        await relay.stop();
+        final original = await pending();
+        expect(original, isNotEmpty);
+        final copy = original.entries.singleWhere(
+          (entry) => WireEnvelope.decode(entry.value).body == committed,
+        );
+        expect(WireEnvelope.decode(copy.value).frameId, copy.key);
+        await relay?.stop();
         await waitFor(
-          'relay gone',
+          '$route gone',
           () async =>
               !(await a.client.peers()).any((p) => p.isActive) &&
               !(await b.client.peers()).any((p) => p.isActive),
         );
         await close();
         await reopen();
-        expect(await pending(), originalIds);
+        expect(await pending(), equals(original));
         final stored = (await member.messagesOf(
           room.space,
           channelId: room.channel,
@@ -993,6 +1004,8 @@ void main() {
         );
         await waitFor('no duplicates on direct return', converged);
       }
+
+      await replayAfterLostReceipt();
       await close();
       await reopen();
       expect(await converged(), isTrue);
