@@ -3255,6 +3255,20 @@ verified the group attachment and receipt after Nostr disconnected.
 The room rang in 1.85 s with `--room-request`. Synthetic audio and video
 resumed after direct permission was withdrawn and granted again.
 
+Run `bash tool/nostr_stand.sh --file-resume -r expanded` for a 16 MiB + 17
+byte group attachment. Add `--ng` before `--file-resume` for embedded nodes.
+The receiver requests the file once after opting in. The stand disables
+Nostr once the direct route opens, cuts the connection at the first
+progress report of at least 4 MiB and checks the saved prefix. Both peers
+must lose the session and reconnect automatically with Nostr still offline.
+The source must read a contiguous suffix starting at or beyond 4 MiB.
+The receiver checks every byte, a single group entry and the receipt.
+
+On 2026-12-26 with Veil 0.12.14 the route opened in 5.32 s on system
+Yggdrasil and 5.06 s on embedded nodes. In both tests the source resumed
+at byte 4,194,304 and read the remaining 12,582,929 bytes exactly once.
+This measures source reads within a running process, not wire traffic.
+
 Run `bash tool/nostr_stand.sh --room -r expanded` for two group members.
 Deliver membership through Nostr while the caller still denies endpoint
 exchange. With no active peers or cached endpoints, enable consent and
@@ -6358,6 +6372,22 @@ Veil, но закрывается при прямом соединении с э
 вложение и квитанция. С параметром `--room-request` звонок поступил
 за 1,85 с. После отзыва и повторной выдачи разрешения возобновились
 оба потока синтетических медиаданных.
+
+Для вложения группы размером 16 МиБ + 17 байт выполните
+`bash tool/nostr_stand.sh --file-resume -r expanded`. Для встроенных узлов
+добавьте `--ng` перед `--file-resume`. После выдачи разрешения получатель
+запрашивает файл один раз. Стенд отключает Nostr при установке прямого
+соединения, разрывает соединение при первом отчёте о получении хотя бы
+4 МиБ и сверяет сохранённые первые 4 МиБ. Оба узла должны потерять сессию
+и автоматически восстановить её без Nostr. Источник должен прочитать
+остаток подряд со смещения не менее 4 МиБ. Получатель проверяет все байты,
+единственную запись в группе и квитанцию.
+
+26.12.2026 с Veil 0.12.14 маршрут установился за 5,32 с на системном
+Yggdrasil и за 5,06 с на встроенном. В обоих случаях источник продолжил
+со смещения 4 194 304 и однократно прочитал оставшиеся 12 582 929 байт.
+Измеряли чтение файла без перезапуска процесса. Повторные отправки
+сетевых пакетов в этот счётчик не входят.
 
 Для двух участников группы выполните
 `bash tool/nostr_stand.sh --room -r expanded`. Состав группы приходит

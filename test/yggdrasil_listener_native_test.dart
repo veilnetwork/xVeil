@@ -2554,6 +2554,10 @@ void main() {
       final coldCall = env['XV_NOSTR_COLD_CALL'] == '1';
       final requestOnly = env['XV_NOSTR_REQUEST_ONLY'] == '1';
       final coldFile = env['XV_NOSTR_COLD_FILE'] == '1';
+      final resume = env['XV_NOSTR_FILE_RESUME'] == '1';
+      if (resume) expect(coldFile && requestOnly, isTrue);
+      int bridge() => int.parse(env['XV_YGG_BRIDGE']!);
+      final fileGate = resume ? await StandGate.open(bridge()) : null;
       final coldRoom = env['XV_NOSTR_COLD_ROOM'] == '1';
       final relay = await AndroidNostrStand.start(
         InternetAddress.loopbackIPv4,
@@ -2703,7 +2707,7 @@ void main() {
             throw StateError('unexpected Nostr endpoint');
           }
           await a.client.joinP2PEndpoint(
-            loopback(candidate, int.parse(env['XV_YGG_BRIDGE']!)),
+            loopback(candidate, fileGate?.port ?? bridge()),
           );
         },
       )..start();
@@ -2931,16 +2935,34 @@ void main() {
         expect(await direct(), isTrue);
         return;
       }
+      final reads = <(int, int)>[];
       final (groupCid, groupData) = await postStandAttachment(
         gid,
         coldFile ? right.service : left.service,
         coldFile ? member : owner,
         coldFile ? owner : member,
         groupWait,
+        size: (resume ? 16 : 1) * 1024 * 1024 + 17,
+        onRead: resume ? (offset, length) => reads.add((offset, length)) : null,
       );
       if (coldFile) {
         if (requestOnly) expect(sender.knownEndpoints(alice), isEmpty);
         relay.endpointReadsOnly = true;
+        const cutAt = 4 * 1024 * 1024;
+        final cut = Completer<void>();
+        if (fileGate != null) {
+          reads.clear();
+          final sub = left.service.contentProgress.listen((event) {
+            if (event.contentId != groupCid ||
+                event.done < cutAt ||
+                cut.isCompleted) {
+              return;
+            }
+            fileGate.cut();
+            cut.complete();
+          });
+          addTearDown(sub.cancel);
+        }
         await fetchColdAttachment(
           gid: gid,
           groupCid: groupCid,
@@ -2956,8 +2978,49 @@ void main() {
             if (requestOnly) expect(sender.knownEndpoints(alice), isNotEmpty);
           },
           disconnectRelay: () => relay.online = false,
+          interrupt: fileGate == null
+              ? null
+              : () async {
+                  await cut.future.timeout(const Duration(seconds: 45));
+                  await waitFor(
+                    'both endpoints disconnected',
+                    () async =>
+                        !(await a.client.peerPnetStatus(bob.bytes)).admitted &&
+                        !(await b.client.peerPnetStatus(alice.bytes)).admitted,
+                  );
+                  expect(relay.online, isFalse);
+                  expect(await left.store.hasFile(groupCid), isFalse);
+                  expect(
+                    await left.store.readFileRange(groupCid, 0, cutAt),
+                    Uint8List.sublistView(groupData, 0, cutAt),
+                  );
+                  expect(reads, isNotEmpty);
+                  reads.clear();
+                  fileGate.resume();
+                  await waitFor(
+                    'automatic direct readmission without Nostr',
+                    direct,
+                  );
+                },
           waitFor: waitFor,
         );
+        if (fileGate != null) {
+          expect(relay.online, isFalse);
+          expect(await direct(), isTrue);
+          expect(reads, isNotEmpty);
+          final offset = reads.map((r) => r.$1).reduce((a, b) => a < b ? a : b);
+          final bytes = reads.fold<int>(0, (n, r) => n + r.$2);
+          stdout.writeln(
+            'Nostr file resumed at $offset, read $bytes of ${groupData.length}',
+          );
+          expect(offset, greaterThanOrEqualTo(cutAt));
+          var cursor = offset;
+          for (final (start, length) in reads) {
+            expect(start, cursor);
+            cursor += length;
+          }
+          expect(cursor, groupData.length);
+        }
         await stand.closeGroups(left.service, owner);
         await stand.closeGroups(right.service, member);
         return;

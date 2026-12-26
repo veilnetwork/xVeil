@@ -28,17 +28,18 @@ if [[ "${1:-}" == --ng ]]; then
   shift
   case "${1:-}" in
     --auto) python3 -B "$runner" "$@"; exit ;;
-    --cloud|--p2p|--call|--call-request|--call-handover|--room|--room-request|--file|--file-request|--yggdrasil) ;;
+    --cloud|--p2p|--call|--call-request|--call-handover|--room|--room-request|--file|--file-request|--file-resume|--yggdrasil) ;;
     *) echo "Select a two-node scenario after --ng" >&2; exit 2 ;;
   esac
 fi
 case "${1:-}" in
-  --p2p|--call|--call-request|--call-handover|--room|--room-request|--file|--file-request)
-    unset XV_NOSTR_CALL_HANDOVER XV_NOSTR_REQUEST_ONLY XV_NOSTR_COLD_CALL XV_NOSTR_COLD_ROOM XV_NOSTR_COLD_FILE
+  --p2p|--call|--call-request|--call-handover|--room|--room-request|--file|--file-request|--file-resume)
+    unset XV_NOSTR_FILE_RESUME XV_NOSTR_CALL_HANDOVER XV_NOSTR_REQUEST_ONLY XV_NOSTR_COLD_CALL XV_NOSTR_COLD_ROOM XV_NOSTR_COLD_FILE
     if [[ "$1" == *-request ]]; then export XV_NOSTR_REQUEST_ONLY=1; fi
     case "${1%-request}" in
       --call-handover) export XV_NOSTR_CALL_HANDOVER=1 XV_NOSTR_REQUEST_ONLY=1 XV_NOSTR_COLD_CALL=1 ;;
       --call) export XV_NOSTR_COLD_CALL=1 ;;
+      --file-resume) export XV_NOSTR_FILE_RESUME=1 XV_NOSTR_REQUEST_ONLY=1 XV_NOSTR_COLD_FILE=1 ;;
       --file) export XV_NOSTR_COLD_FILE=1 ;;
       --room) export XV_NOSTR_COLD_ROOM=1 ;;
     esac

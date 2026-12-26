@@ -405,16 +405,26 @@ Future<(String, Uint8List)> postStandAttachment(
   MessagingService holder,
   GroupService author,
   GroupService reader,
-  AttachmentStandWait groupWait,
-) async {
+  AttachmentStandWait groupWait, {
+  int size = 1024 * 1024 + 17,
+  void Function(int, int)? onRead,
+}) async {
   const groupName = 'nostr-ygg.bin';
-  final groupData = Uint8List.fromList(
-    List.generate(1024 * 1024 + 17, (i) => (i ^ (i >> 8)) & 255),
-  );
-  final groupCid = await holder.registerGroupContent(
-    groupData,
-    name: groupName,
-  );
+  final groupData = Uint8List(size);
+  for (var i = 0; i < groupData.length; i++) {
+    groupData[i] = (i ^ (i >> 8) ^ (i >> 16)) & 255;
+  }
+  final groupCid = onRead == null
+      ? await holder.registerGroupContent(groupData, name: groupName)
+      : await holder.registerGroupContentStreaming(
+          groupName,
+          groupData.length,
+          (offset, length) async {
+            onRead(offset, length);
+            return Uint8List.sublistView(groupData, offset, offset + length);
+          },
+          close: () async {},
+        );
   expect(
     await author.postMessage(
       gid,
@@ -454,6 +464,7 @@ Future<void> fetchColdAttachment({
   required Future<bool> Function() direct,
   required void Function(Iterable<String>) verifyRoute,
   required void Function() disconnectRelay,
+  Future<void> Function()? interrupt,
   required AttachmentStandWait waitFor,
 }) async {
   expect(addresses(), isEmpty);
@@ -470,6 +481,7 @@ Future<void> fetchColdAttachment({
   verifyRoute(addresses());
   disconnectRelay();
   stdout.writeln('Cold Nostr attachment route in ${started.elapsed}');
+  await interrupt?.call();
   expect(await download, isTrue);
   await waitFor('verified group attachment', () => store.hasFile(groupCid));
   expect(await store.loadFile(groupCid), groupData);
