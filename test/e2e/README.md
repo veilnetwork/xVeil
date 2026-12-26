@@ -2156,6 +2156,15 @@ while the fallback is allowed. A disconnected subscription leaves ordinary
 polling in place. A call may time out if the recipient is offline or the
 subscription is interrupted.
 
+Use `--room-request` or `--file-request` instead of `--call-request` to skip
+address publication before a two-person video room or a group attachment
+download. Ordinary Nostr polling prepares membership and the attachment
+reference while the initiator still refuses address exchange. Both endpoint
+caches must be empty before the action. Require both sides to learn the
+other's address without further manual polls. The file test allows only
+latest-offer reads during setup. Disconnect Nostr once the direct route
+is established and verify the bytes and receipt as in `--file`.
+
 Run `bash tool/nostr_stand.sh --room -r expanded` for two group members.
 Deliver membership through Nostr while the caller still denies endpoint
 exchange. With no active peers or cached endpoints, enable consent and
@@ -4098,6 +4107,16 @@ Nostr, при каждом опросе раз в 30 секунд xVeil може
 на объявления адресов до 29 секунд на каждом реле. При обрыве подписки
 остаётся обычный опрос. Если подписка прервалась или получатель не в сети,
 вызов может не успеть дойти.
+
+Для видеозвонка двух участников группы или загрузки группового вложения
+без предварительной публикации адреса замените `--call-request` на
+`--room-request` или `--file-request`. Пока инициатор запрещает обмен
+адресами, опрос Nostr доставляет состав группы и при необходимости
+ссылку на вложение. В начале проверки оба кэша адресов пусты.
+Оба участника должны получить адрес друг друга без дальнейшего ручного
+опроса. При загрузке стенд разрешает только запросы последних объявлений,
+отключает Nostr после установки прямого соединения и проверяет содержимое
+файла и квитанцию, как в `--file`.
 
 Для двух участников группы выполните
 `bash tool/nostr_stand.sh --room -r expanded`. Состав группы приходит

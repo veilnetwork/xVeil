@@ -2317,7 +2317,7 @@ void main() {
     () async {
       final env = Platform.environment;
       final coldCall = env['XV_NOSTR_COLD_CALL'] == '1';
-      final requestOnly = coldCall && env['XV_NOSTR_CALL_REQUEST'] == '1';
+      final requestOnly = env['XV_NOSTR_REQUEST_ONLY'] == '1';
       final coldFile = env['XV_NOSTR_COLD_FILE'] == '1';
       final coldRoom = env['XV_NOSTR_COLD_ROOM'] == '1';
       final relay = await AndroidNostrStand.start(
@@ -2513,6 +2513,7 @@ void main() {
         (msg) => left.service.deliverInbound(msg, waitForReceipts: false),
       );
       if (requestOnly) {
+        expect(relay.accepted, isEmpty);
         expect(route.hasAcceptedDeposit, isFalse);
         expect(inbound.hasAcceptedDeposit, isFalse);
       } else {
@@ -2635,6 +2636,7 @@ void main() {
           expect(started.elapsed, lessThan(const Duration(seconds: 12)));
           expect(receiver.knownEndpoints(bob), contains(offer.toUri()));
           expect(await direct(), isTrue);
+          if (requestOnly) expect(sender.knownEndpoints(alice), isNotEmpty);
           relay.online = false;
           stdout.writeln(
             'Cold Nostr room ring in ${started.elapsedMilliseconds} ms',
@@ -2651,6 +2653,7 @@ void main() {
         groupWait,
       );
       if (coldFile) {
+        if (requestOnly) expect(sender.knownEndpoints(alice), isEmpty);
         relay.endpointReadsOnly = true;
         await fetchColdAttachment(
           gid: gid,
@@ -2662,7 +2665,10 @@ void main() {
           addresses: () => receiver.knownEndpoints(bob),
           permit: () => permitAlice = true,
           direct: direct,
-          verifyRoute: (addresses) => expect(addresses, contains(offer.toUri())),
+          verifyRoute: (addresses) {
+            expect(addresses, contains(offer.toUri()));
+            if (requestOnly) expect(sender.knownEndpoints(alice), isNotEmpty);
+          },
           disconnectRelay: () => relay.online = false,
           waitFor: waitFor,
         );
