@@ -227,11 +227,11 @@ change or disconnection xVeil reassesses the route on the next check,
 normally every five seconds. Without a direct link or Veil relays, a
 participant may be inaudible even when text chat works.
 
-On Windows, xVeil cannot start or join a group call or a voice channel.
-Select the crossed-out phone in a group chat or open a voice channel
-to see the platform limitation. Switching relays will not enable group
-audio or video. You can still try a one-to-one call if the call buttons
-are available in a private chat.
+On Windows, group calls and voice channels require the x64 build with
+the native media engine. Native Windows ARM64 builds do not yet offer
+these calls. If the group shows a crossed-out phone, select it for details.
+Changing relays cannot add platform support. You can still call one
+contact if the call buttons are available in a private chat.
 
 If you can hear only one other person in a three-way call, check that
 you and the missing participant both allow direct connections to each

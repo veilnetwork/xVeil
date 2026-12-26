@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -292,8 +293,12 @@ abstract interface class GroupAudioEngine {
 typedef GroupAudioEngineFactory = GroupAudioEngine? Function(Uint8List localId);
 
 @visibleForTesting
-bool supportsNativeGroupMedia(String operatingSystem) =>
-    const {'macos', 'ios', 'android', 'linux'}.contains(operatingSystem);
+bool supportsNativeGroupMedia(String operatingSystem, {Abi? abi}) {
+  if (operatingSystem == 'windows') {
+    return (abi ?? Abi.current()) == Abi.windowsX64;
+  }
+  return const {'macos', 'ios', 'android', 'linux'}.contains(operatingSystem);
+}
 
 class NativeGroupAudioEngine implements GroupAudioEngine {
   NativeGroupAudioEngine._(this._engine, {this._syntheticCamera = false});
@@ -461,7 +466,8 @@ class VeilGroupCallMediaController implements GroupCallMediaController {
 
   // Keep this in sync with the platforms that bundle the group-engine ABI.
   static bool get isSupportedPlatform =>
-      supportsNativeGroupMedia(Platform.operatingSystem);
+      supportsNativeGroupMedia(Platform.operatingSystem) &&
+      (!Platform.isWindows || VeilMediaNative.available());
 
   bool _noiseSuppressionEnabled = true;
   bool setNoiseSuppression(bool enabled) {

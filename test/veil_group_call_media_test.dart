@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -1943,12 +1944,15 @@ void main() {
     },
   );
 
-  test('native group media capability includes iOS and rebuilt Linux ABI', () {
+  test('native group media supports Windows x64 and existing platforms', () {
     expect(supportsNativeGroupMedia('macos'), isTrue);
     expect(supportsNativeGroupMedia('ios'), isTrue);
     expect(supportsNativeGroupMedia('android'), isTrue);
     expect(supportsNativeGroupMedia('linux'), isTrue);
-    expect(supportsNativeGroupMedia('windows'), isFalse);
+    expect(supportsNativeGroupMedia('windows', abi: Abi.windowsX64), isTrue);
+    expect(supportsNativeGroupMedia('windows', abi: Abi.windowsArm64), isFalse);
+    expect(supportsNativeGroupMedia('windows', abi: Abi.windowsIA32), isFalse);
+    expect(supportsNativeGroupMedia('unknown'), isFalse);
   });
 
   test(

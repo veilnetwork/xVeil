@@ -537,6 +537,23 @@ expected frame decoded exactly once and all three queue logs passed
 to arrive. The three-device run used the same Android Veil library hash
 as the raw pressure test below.
 
+For a separate Windows x64 native engine check, build
+`test/native/windows_camera_loopback_transport.cpp` as a shared library
+with `-DXVEIL_GROUP_PROBE` and static runtime linkage. Name the fixture
+`veilclient_ffi.dll` in an isolated test directory. Never ship this stub.
+Place the verified `engine-2026.12.13.1` Windows x64 `veil_media.dll` there
+and set `VEIL_MEDIA_DYLIB` to its absolute path. Set
+`XVEIL_WINDOWS_GROUP_PROBE=1` and run
+`flutter test --no-pub -r expanded test/native/windows_group_media_probe.dart`.
+
+On 2026-12-26 three xVeil native group engines in one Windows 11 x64
+process decoded ten source-checked video frames per direction across six
+loopback channels. Each receiver counted 440 injected Opus silence packets
+and 419,520 samples emitted by its jitter buffer per source. Microphones
+were muted before audio start and video came from generated I420 frames.
+This checks native media separately from the network and measures neither
+physical capture nor audible speech. All peers were removed before teardown.
+
 A separate run on one Mac with three isolated system ygg0 interfaces used
 the same local Veil candidate and no Veil relay. Run
 `XV_YGG_QUEUE_DIAGNOSTICS=strict XVEIL_LOG_STDOUT=1 python3 -B tool/yggdrasil_stand.py --triangle-video --codecs --sustain --room-outage -r expanded`.
@@ -3590,6 +3607,23 @@ WebRTC в этой проверке не участвуют.
 2,002 с. Число кадров зависит от времени доставки записей и подтверждений.
 В прогоне с тремя устройствами хеш библиотеки Veil на Android совпал
 с хешем в описанной ниже проверке перегрузки без кодеков.
+
+Для отдельной проверки нативного движка Windows x64 соберите
+`test/native/windows_camera_loopback_transport.cpp` как DLL с флагом
+`-DXVEIL_GROUP_PROBE` и статической компоновкой библиотек среды выполнения.
+Поместите тестовую `veilclient_ffi.dll` в отдельную папку стенда. Её нельзя
+включать в приложение. Положите рядом проверенную `veil_media.dll`
+для Windows x64 из `engine-2026.12.13.1`. Укажите её абсолютный путь
+в `VEIL_MEDIA_DYLIB`, задайте `XVEIL_WINDOWS_GROUP_PROBE=1` и выполните
+`flutter test --no-pub -r expanded test/native/windows_group_media_probe.dart`.
+
+26.12.2026 три нативных групповых движка xVeil в одном процессе Windows 11
+x64 декодировали по десять видеокадров с проверкой источника в каждом
+из шести направлений. Для каждого источника получатель учёл 440 тестовых
+пакетов тишины Opus. Буфер воспроизведения выдал 419 520 отсчётов.
+Микрофоны отключены до запуска аудио, кадры I420 созданы программно.
+Сетевой транспорт, физический захват и слышимость речи здесь не проверялись.
+Перед завершением движков все участники отключены.
 
 Отдельный прогон на том же кандидате Veil прошёл без реле Veil на одном
 Mac с тремя изолированными системными интерфейсами ygg0. Команда запуска
