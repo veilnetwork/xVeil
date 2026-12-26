@@ -2050,12 +2050,21 @@ class _MessagingOutbox {
           admitTransport: admitTransport,
         );
       default:
+        var allowed = admitTransport;
+        if (kind == WireKind.groupEntry || kind == WireKind.groupEntryChunk) {
+          final replication = _owner._replication;
+          replication._refreshGroupHandlers();
+          final epoch = replication._groupEpoch;
+          allowed = () =>
+              admitTransport() &&
+              replication._canSendGroupFrame(peer, frame.frameId, epoch);
+        }
         return _owner._send(
           peer,
           wire,
-          background: _backgroundWire(wire),
+          background: kind != null && _usesBackgroundLane(kind),
           warmDirectRoute: warmDirectRoute,
-          admitTransport: admitTransport,
+          admitTransport: allowed,
         );
     }
   }

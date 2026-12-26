@@ -573,6 +573,38 @@ void main() {
     );
   }
 
+  for (final wait in [false, true]) {
+    test(
+      'group rebinding during initial route preparation (wait=$wait)',
+      () async {
+        final r = await _rig();
+        r.link.hold = false;
+        final prepared = Completer<void>();
+        r.service.prepareDirectRoute = (_) {
+          r.service.prepareDirectRoute = null;
+          r.service.onGroupEntry = (_, _) async => true;
+          prepared.complete();
+        };
+        for (final name in ['obsolete', 'current']) {
+          await r.service.sendGroupSnapshot(
+            _id(2),
+            'ab' * 32,
+            jsonEncode({'fixture': name}),
+            awaitInitialSend: wait,
+          );
+          await prepared.future.timeout(const Duration(seconds: 2));
+        }
+        await _until(
+          () async => r.link.sent.any((w) => w.body.contains('current')),
+        );
+        expect(r.link.sent.map((w) => jsonDecode(w.body)['fixture']), [
+          'current',
+        ]);
+        expect(await r.store.pendingOutboxFrames(), hasLength(2));
+      },
+    );
+  }
+
   test(
     'queued source work cannot run in a replacement group context',
     () async {
@@ -634,6 +666,30 @@ void main() {
       expect(await r.store.pendingOutboxFrames(), hasLength(200));
     },
   );
+
+  test('a retry rechecks the group binding at transport handoff', () async {
+    var now = DateTime.now();
+    final r = await _rig(now: () => now);
+    r.link
+      ..hold = false
+      ..failGroups = true;
+    await r.service.sendGroupSnapshot(_id(2), 'ab' * 32, '{}');
+    r.link.failGroups = false;
+    var prepared = false;
+    r.service.prepareDirectRoute = (_) {
+      r.service.prepareDirectRoute = null;
+      r.service.onGroupEntry = (_, _) async => true;
+      prepared = true;
+    };
+    now = now.add(const Duration(seconds: 21));
+    await r.service.debugFlushOutboxFrames();
+    expect(prepared, isTrue);
+    expect(r.link.sent, isEmpty);
+    expect(await r.store.pendingOutboxFrames(), hasLength(1));
+    now = now.add(const Duration(minutes: 2));
+    await r.service.debugFlushOutboxFrames();
+    expect(r.link.sent, hasLength(1));
+  });
 
   test('initial transport failure leaves a complete durable retry', () async {
     var now = DateTime.now();

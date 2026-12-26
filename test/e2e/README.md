@@ -1106,6 +1106,18 @@ passed on system Yggdrasil with nine warnings. The embedded run with
 `--quic-pair --return-relay` also passed, with 14 warnings. The log
 samples rejections and does not give a total dropped frame count.
 
+On 2026-12-26 an experiment also delayed group retries and receipts
+during bursts of call control. The system room with outage and backlog
+logged nine warnings against seven in the control. We removed the extra
+delay. The final run logged ten warnings, restored synthetic WebRTC on
+all three profiles and delivered both posts without a Veil relay.
+
+Run `TMPDIR=/private/tmp/ flutter test --no-pub test/group_receipt_queue_test.dart test/group_source_queue_test.dart`.
+Replace the group handlers during receipt routing or while preparing an
+initial or retried snapshot. The old attempt must stop at handoff. The
+durable row remains available to a subsequent authorized retry. These
+tests simulate a provider change separately from the room outage.
+
 ```bash
 TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_signal_test.dart test/realtime_call_ack_test.dart
 ```
@@ -2897,6 +2909,19 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 встроенных узлов с `--quic-pair --return-relay` также прошёл, с 14
 предупреждениями. Журнал отмечает только часть отказов, по нему нельзя
 подсчитать все потери.
+
+26.12.2026 в эксперименте повторные отправки групповых сообщений и квитанции
+дополнительно задерживались при одновременной отправке сигналов звонка.
+На системном стенде с обрывом связи и очередью было девять предупреждений
+при семи в контрольном прогоне. Дополнительную задержку убрали. В итоговом
+прогоне было десять предупреждений. Тестовые звук и видео WebRTC восстановились
+на трёх профилях, оба сообщения доставлены без реле Veil.
+
+Запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/group_receipt_queue_test.dart test/group_source_queue_test.dart`.
+При смене обработчиков группы во время выбора адресата квитанции, подготовки
+первой отправки или повтора снимка группы старая попытка должна остановиться
+до передачи транспорту. Запись в очереди остаётся для следующей разрешённой
+попытки. Смена обработчиков проверяется отдельно от обрыва связи в звонке.
 
 ```bash
 TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_signal_test.dart test/realtime_call_ack_test.dart

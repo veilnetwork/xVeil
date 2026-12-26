@@ -278,6 +278,32 @@ void main() {
     },
   );
 
+  test('a binding change during ACK routing cancels the old handoff', () async {
+    final r = await _rig();
+    r.link.hold = false;
+    final entered = Completer<void>();
+    final release = Completer<String?>();
+    r.service.onGroupEntry = (_, body) async {
+      r.service.selfIdentityHex = () {
+        if (!entered.isCompleted) entered.complete();
+        return release.future;
+      };
+      return true;
+    };
+    final wire = (await _frames(chunked: false)).single;
+    final first = _receive(r.service, wire);
+    try {
+      await entered.future.timeout(const Duration(seconds: 2));
+      r.service.onGroupEntry = (_, body) async => true;
+    } finally {
+      release.complete(null);
+    }
+    await first;
+    expect(r.link.acknowledgements, isEmpty);
+    await _receive(r.service, wire);
+    expect(r.link.acknowledgements, [WireEnvelope.decode(wire).frameId]);
+  });
+
   test('queued group receipts retain the original physical sender', () async {
     final r = await _rig();
     r.service.onGroupEntry = (_, body) async => true;

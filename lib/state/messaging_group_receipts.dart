@@ -59,6 +59,8 @@ extension _GroupCommittedReceipts on _MessagingReplication {
           id,
           direct: repeat,
           repeat: repeat,
+          // Device resolution and transport preparation may both yield.
+          admitTransport: () => _currentGroupEpoch(epoch),
           ownDeviceTargets: targets,
         );
       },

@@ -65,6 +65,15 @@ extension _GroupSourceSending on _MessagingReplication {
           peer,
           frames.single.frameId,
           frames.single.envelope,
+          // A provider change cancels only the live attempt. The outbox
+          // still owns the durable record for a later authorized retry.
+          liveSender: (wire) => _owner._send(
+            peer,
+            wire,
+            background: prepared.single.background,
+            admitTransport: () =>
+                _canSendGroupFrame(peer, frames.single.frameId, epoch),
+          ),
         );
         return;
       }
@@ -134,16 +143,22 @@ extension _GroupSourceSending on _MessagingReplication {
     )) {
       return;
     }
-    if (!_currentGroupEpoch(epoch) ||
-        _expiry.blocks(peer.hex, frameId) ||
-        _owner._expiryLifecycle.deferSource(peer.hex, frameId)) {
-      return;
-    }
+    if (!_canSendGroupFrame(peer, frameId, epoch)) return;
     // Admission already owns the complete durable image. Never enqueue here:
     // TTL/ACK may have retired it while a preceding live attempt was pending.
     _owner._outbox.recordQueued(frameId, peer.hex);
-    await _owner._send(peer, wire, background: background);
+    await _owner._send(
+      peer,
+      wire,
+      background: background,
+      admitTransport: () => _canSendGroupFrame(peer, frameId, epoch),
+    );
   }
+
+  bool _canSendGroupFrame(NodeId peer, String frameId, int epoch) =>
+      _currentGroupEpoch(epoch) &&
+      !_expiry.blocks(peer.hex, frameId) &&
+      !_owner._expiryLifecycle.deferSource(peer.hex, frameId);
 
   void _queueStoredGroupWire(
     NodeId peer,
