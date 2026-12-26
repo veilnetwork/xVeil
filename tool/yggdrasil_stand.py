@@ -99,6 +99,7 @@ class QueueDiagnostics:
         self.phase_outcomes = {}
         self.phase_timeouts = {}
         self.late_admissions = 0
+        self.after_one_second = 0
         self.timeout_sizes = Counter()
         self.drops_floor = 0
         self.records = 0
@@ -126,10 +127,12 @@ class QueueDiagnostics:
             self.phase_outcomes.setdefault(self.phase, Counter())[outcome] += 1
             if outcome == "TimedOut":
                 self.phase_timeouts.setdefault(self.phase, Counter())[size] += 1
-            window = {250_000: "250ms", 1_000_000: "1s"}.get(int(budget), "other")
+            window = {250_000: "250ms", 1_000_000: "1s", 2_000_000: "2s"}.get(int(budget), "other")
             self.direct_windows[f"{window}_{outcome}"] += 1
             if outcome == "Accepted" and int(budget) > 250_000 and int(elapsed) > 250_000:
                 self.late_admissions += 1
+                if int(budget) > 1_000_000 and int(elapsed) > 1_000_000:
+                    self.after_one_second += 1
             if outcome == "TimedOut" and stage == "polled":
                 self.timeout_sizes[f"{window}_{size}"] += 1
             return True
@@ -174,6 +177,7 @@ class QueueDiagnostics:
                           phase: dict(counts.most_common(5))
                           for phase, counts in self.phase_timeouts.items()},
                       accepted_after_250ms=self.late_admissions,
+                      accepted_after_1s=self.after_one_second,
                       top_polled_timeout_bytes=dict(self.timeout_sizes.most_common(5)),
                       invalid=self.invalid, limit_reached=max(
                           self.records, sum(self.direct_outcomes.values())) >= self.RECORD_LIMIT)

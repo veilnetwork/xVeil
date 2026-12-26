@@ -87,10 +87,16 @@ class QueueTest(unittest.TestCase):
         for outcome, budget, elapsed in [
             ("Accepted", 1000000, 250001), ("Accepted", 1000000, 250000),
             ("Accepted", 250000, 250001), ("TimedOut", 1000000, 1000150),
+            ("Accepted", 2000000, 1000000), ("Accepted", 2000000, 1000001),
+            ("TimedOut", 2000000, 2000001), ("Accepted", 1000000, 1000001),
         ]:
             stats.consume(f"[INFO veil::direct_admission] outcome={outcome} polled=true "
                           f"bytes=3650 budget_us={budget} elapsed_us={elapsed}")
-        self.assertEqual(stats.summary()["accepted_after_250ms"], 1)
+        result = stats.summary()
+        self.assertEqual(result["accepted_after_250ms"], 4)
+        self.assertEqual(result["accepted_after_1s"], 1)
+        self.assertEqual(result["direct_windows"]["2s_Accepted"], 2)
+        self.assertEqual(result["direct_windows"]["2s_TimedOut"], 1)
 
     def test_direct_outcomes_are_separate_from_writer_observations(self):
         stats = QueueDiagnostics(sustained=True)

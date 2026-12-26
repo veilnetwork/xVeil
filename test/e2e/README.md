@@ -1208,6 +1208,8 @@ by the available wait budget. A shorter remaining lifetime can reduce it.
 `top_polled_timeout_bytes` shows the five most frequent budget and sealed
 frame size pairs for timeouts after polling. `accepted_after_250ms` counts
 accepted submissions with both a budget and elapsed time over 250 ms.
+`accepted_after_1s` applies the same test at one second. The `2s`
+bucket is separate from shorter waits capped by the original lifetime.
 Counts cover completed admission calls only. A missing session and a
 deadline are separate results.
 Older builds leave these maps empty. No peer IDs or payloads are needed.
@@ -1310,6 +1312,25 @@ least 20 dropped submissions. Local 1a1097af reported no full queue but
 recorded 81 accepted, eight timed out and one missing direct admission.
 Seven timeouts completed during reconnection and one during departure.
 These results do not demonstrate reduced queue pressure.
+
+Local Veil 94b7e17c keeps a proven public direct DATA submission in
+its original queue position for up to two seconds within the original
+deadline. Ordinary sends still check for a live alternative at 250 ms.
+Private networks retain the 250 ms cap. The queue size is unchanged.
+On 2026-12-26 two local Debug builds passed the same three-profile
+system Yggdrasil WebRTC outage and backlog test on one Mac. With
+1a1097af, direct admission recorded 64 accepted, five timed out and
+six missing. With 94b7e17c the counts were 82, four and four. Four
+accepted frames waited longer than one second. All four timeouts were
+at the 250 ms fallback check. Neither run logged a full queue. Different
+attempt counts and recovery times preclude a loss-rate comparison.
+Direct admission does not measure subsequent relay delivery. xVeil
+still pins the published Veil 0.12.14.
+
+With local 94b7e17c, the two-peer system `--p2p` test passed in 40 s.
+All 36 observed direct admissions succeeded. After Nostr shutdown the
+pair verified group and personal attachments, a reverse download and
+authenticated packets in synthetic video and voice calls.
 
 Every 60 seconds, an active room announces its capabilities again. After
 checking membership and channel access for each recipient, xVeil uses a
@@ -3107,7 +3128,9 @@ A и B пишет B, после восстановления пишет C. Ка�
 В `top_polled_timeout_bytes` показаны пять наиболее частых сочетаний
 времени ожидания и размера зашифрованного кадра при тайм-ауте после
 обращения. В `accepted_after_250ms` входят принятые кадры, у которых
-доступное и фактическое время превысили 250 мс. Учитываются только
+доступное и фактическое время превысили 250 мс. Для `accepted_after_1s`
+порог составляет одну секунду. Время ожидания в две секунды (`2s`)
+учитывается отдельно от сокращённого по сроку жизни кадра. Учитываются только
 завершённые вызовы. Отсутствие сессии
 и истечение срока различаются. Старые сборки оставляют эти поля пустыми.
 Идентификаторы участников и содержимое сообщений для этого не нужны.
@@ -3216,6 +3239,25 @@ A и B пишет B, после восстановления пишет C. Ка�
 закончились тайм-аутом, одна вернула Missing. Семь тайм-аутов пришлись
 на восстановление связи и один на выход. Снижение нагрузки на очередь
 не подтверждено.
+
+В локальной Veil 94b7e17c прямая отправка DATA по подтверждённой сессии
+публичной сети сохраняет место в очереди до двух секунд в пределах
+исходного срока. Для обычной отправки через 250 мс проверяется наличие
+запасного пути. В частных сетях предел остался 250 мс. Размер очереди
+не менялся. 26.12.2026 две локальные сборки Debug прошли одинаковый тест
+обрыва и очереди WebRTC на трёх профилях с системным Yggdrasil на одном Mac.
+На 1a1097af приняты 64 прямые отправки, пять тайм-аутов, шесть Missing.
+На 94b7e17c приняты 82, четыре тайм-аута и четыре Missing. Четыре принятых
+кадра ждали дольше секунды. Все четыре тайм-аута пришлись на проверку
+запасного пути через 250 мс. Предупреждений о переполнении не было.
+Число попыток и время восстановления различались, поэтому сравнивать
+долю потерь по этим прогонам нельзя. Счётчик прямых отправок не отражает
+последующую доставку через реле. В xVeil остаётся опубликованная Veil 0.12.14.
+
+С локальной 94b7e17c тест `--p2p` на двух системных узлах прошёл за 40 с.
+Очередь приняла все 36 наблюдавшихся прямых отправок. После отключения
+Nostr проверены групповое и личное вложения, обратная передача файла и
+подлинность пакетов в синтетических видео- и голосовом звонках.
 
 Каждые 60 секунд участники повторно объявляют возможности комнаты.
 Для каждого адресата xVeil проверяет членство и доступ к каналу. Если
