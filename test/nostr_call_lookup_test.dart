@@ -630,6 +630,82 @@ void main() {
   );
 
   testWidgets(
+    'an explicit refusal then acceptance of the same snapshot recovers once',
+    (tester) async {
+      final other = _Relay();
+      final route = create(groups: true, second: other);
+      for (final n in ['01', '03']) {
+        final lost = relay.disconnect = Completer<void>();
+        expect(await route.deposit(snapshot(_peer, gid: n * 32)), 2);
+        await tester.pump();
+        lost.complete();
+        await tester.pump();
+      }
+      expect(relay.watches, 2);
+      expect(other.watches, 1);
+      await tester.pump(const Duration(seconds: 20));
+      final queued = snapshot(_peer, gid: '04' * 32);
+      other.acceptWrites = relay.acceptWrites = false;
+      final refused = <String>[];
+      expect(await route.deposit(queued, onGroupRefused: refused.add), 0);
+      expect(await route.deposit(queued, onGroupRefused: refused.add), 0);
+      expect(refused, [transfer(_peer, gid: '04' * 32)]);
+      expect(relay.watches, 2);
+      other.acceptWrites = relay.acceptWrites = true;
+      expect(await route.deposit(snapshot(_peer, gid: '05' * 32)), 2);
+      expect(relay.watches, 2);
+      final last = relay.disconnect = Completer<void>();
+      expect(await route.deposit(queued), 2);
+      await tester.pump();
+      expect(relay.watches, 3);
+      expect(other.watches, 1);
+      await relay.push!('recovered', snapshot(_me, gid: '04' * 32));
+      expect(delivered, [WireKind.groupEntry]);
+      last.complete();
+      await tester.pump();
+      final more = snapshot(_peer, gid: '06' * 32);
+      other.acceptWrites = relay.acceptWrites = false;
+      expect(await route.deposit(more), 0);
+      other.acceptWrites = relay.acceptWrites = true;
+      expect(await route.deposit(more), 2);
+      await tester.pump(const Duration(seconds: 10));
+      expect(relay.watches, 3);
+      expect(other.stopped, isTrue);
+    },
+  );
+
+  for (final pause in [false, true]) {
+    testWidgets(
+      'group refusal cannot cross relays or route changes (pause: $pause)',
+      (tester) async {
+        final other = _Relay();
+        final route = create(groups: true, second: other);
+        for (final n in ['01', '03']) {
+          final lost = relay.disconnect = Completer<void>();
+          expect(await route.deposit(snapshot(_peer, gid: n * 32)), 2);
+          await tester.pump();
+          lost.complete();
+          await tester.pump();
+        }
+        final queued = snapshot(_peer, gid: '04' * 32);
+        other.acceptWrites = relay.acceptWrites = false;
+        expect(await route.deposit(queued), 0);
+        if (pause) {
+          route.observeFallback(false);
+          await tester.pump();
+          route.observeFallback(true);
+          relay.acceptWrites = true;
+        } else {
+          other.acceptWrites = true;
+        }
+        expect(await route.deposit(queued), 1);
+        await tester.pump(const Duration(seconds: 30));
+        expect(relay.watches, 2);
+      },
+    );
+  }
+
+  testWidgets(
     'group fallback return needs a new accepted write and retains the deadline',
     (tester) async {
       final route = create(groups: true);
@@ -653,6 +729,28 @@ void main() {
       expect(relay.stopped, isFalse);
       await tester.pump(const Duration(seconds: 8));
       expect(relay.stopped, isTrue);
+    },
+  );
+
+  testWidgets(
+    'early retry excludes partial success, chunks and a closed window',
+    (tester) async {
+      final other = _Relay();
+      final route = create(groups: true, second: other);
+      final refused = <String>[];
+      Future<int> send(Uint8List wire) =>
+          route.deposit(wire, onGroupRefused: refused.add);
+      expect(await send(snapshot(_peer)), 2);
+      relay.acceptWrites = false;
+      expect(await send(snapshot(_peer, gid: '03' * 32)), 1);
+      other.acceptWrites = false;
+      final chunk = const WireEnvelope.groupEntryChunk(
+        '{}',
+      ).withFrameId('grpc:${transfer(_peer)}:0').encode();
+      expect(await send(chunk), 0);
+      await tester.pump(const Duration(seconds: 30));
+      expect(await send(snapshot(_peer, gid: '04' * 32)), 0);
+      expect(refused, isEmpty);
     },
   );
 

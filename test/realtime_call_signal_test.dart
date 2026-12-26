@@ -46,7 +46,10 @@ class _CallRoute extends Fake implements NostrChatRoute {
   }
 
   @override
-  Future<int> deposit(Uint8List wire) async => 0;
+  Future<int> deposit(
+    Uint8List wire, {
+    void Function(String frameId)? onGroupRefused,
+  }) async => 0;
 }
 
 class _RealtimeProbe

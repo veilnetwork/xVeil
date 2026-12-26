@@ -7,6 +7,7 @@ import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
 import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
+import 'package:xveil/data/transport/nostr_mail.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/chat.dart';
@@ -68,6 +69,23 @@ class _Link extends LoopbackTransport {
   Future<void> dispose() async {
     await input.close();
     await super.dispose();
+  }
+}
+
+class _RefusingRoute extends Fake implements NostrChatRoute {
+  @override
+  NodeId get peer => _id(2);
+
+  final refusals = <void Function()>[];
+
+  @override
+  Future<int> deposit(
+    Uint8List wire, {
+    void Function(String frameId)? onGroupRefused,
+  }) async {
+    final id = WireEnvelope.decode(wire).frameId!;
+    refusals.add(() => onGroupRefused!(id));
+    return 0;
   }
 }
 
@@ -141,6 +159,38 @@ _rig({
 }
 
 void main() {
+  test(
+    'only the first refused snapshot retries after its receipt grace',
+    () async {
+      var now = DateTime.now();
+      final link = _Link()..hold = false;
+      final r = await _rig(transport: link, now: () => now);
+      final route = _RefusingRoute();
+      r.service.nostrRouteFor = (_) => route;
+      for (final gid in ['ab', 'cd']) {
+        await r.service.sendGroupSnapshot(_id(2), gid * 32, '{}');
+      }
+      expect(route.refusals, hasLength(2));
+      route.refusals.first();
+      r.service.nostrRouteFor = (_) => _RefusingRoute();
+      route.refusals.last();
+      r.service.nostrRouteFor = (_) => route;
+      now = now.add(const Duration(milliseconds: 2999));
+      await r.service.debugFlushOutboxFrames();
+      expect(link.sent, hasLength(2));
+      now = now.add(const Duration(milliseconds: 1));
+      await r.service.debugFlushOutboxFrames();
+      expect(link.sent, hasLength(3));
+      expect(link.sent.last.encode(), link.sent.first.encode());
+      expect(route.refusals, hasLength(3));
+      route.refusals.last();
+      now = now.add(const Duration(seconds: 4));
+      await r.service.debugFlushOutboxFrames();
+      expect(link.sent, hasLength(3));
+      expect(await r.store.pendingOutboxFrames(), hasLength(2));
+    },
+  );
+
   for (final wait in [true, false]) {
     test(
       'expired initial group send retains ordinary retry (wait=$wait)',

@@ -1172,6 +1172,12 @@ exchange, both profiles post to both conversations at each stage.
    and live events. When the second exchange starts less than 20 s after the
    first fallback posts, require at least two fresh recent inbox reads and
    convergence in under 30 s. Later exchanges may need ordinary polling.
+   Disable Nostr again. Queue a new exchange and wait for at least two
+   negative EVENT responses for each of two mailbox labels. With no peers,
+   restore only Nostr. Require both histories and empty queues without
+   sending anything else or polling manually. When the relay comes back
+   within 15 s of the first fallback posts, require at least two recent
+   inbox reads and convergence within 30 s of restoration.
 4. Disable Nostr. Confirm queued group and channel frames on both profiles
    before adding a temporary volunteer relay. Wait for delivery, verify the
    relay identity on both sides and stop it.
@@ -1185,7 +1191,7 @@ exchange, both profiles post to both conversations at each stage.
    unchanged Nostr deposit count and delivery of the queued messages.
 7. Stop both workers. Reopen each encrypted store without networking and
    compare the exact message references, authors and bodies, including
-   the two initial channel posts. Expect 14 group and 16 channel rows
+   the two initial channel posts. Expect 16 group and 18 channel rows
    per profile, with both outboxes empty.
 
 Append `--probe` to this handover command to use the isolated diagnostic
@@ -1224,6 +1230,14 @@ local runs with bounded renewal completed that exchange in 1.809 and
 2.077 s. The proxy saw two recent inbox reads and eight live events in
 each run. These counters include all recent mailbox activity. The checks
 for actual delivery use the saved message identities and outboxes.
+
+On the additional return from explicit Nostr refusals, queued group and
+channel delivery took 64.083 s on the original build. Socket renewal alone
+took 6.176 s and 63.469 s in two runs. With the earlier first retry, both
+profiles converged in 7.057 s and 5.290 s on 2026-12-26. Each run recorded
+four recent inbox reads across both profiles. These are local WSS timings
+starting at relay restoration. Public relay availability and later returns
+outside the subscription window can still require ordinary polling.
 
 During each complete outage verify that each profile sees all earlier
 posts and only its own new posts, with pending frames for both streams.
@@ -2473,9 +2487,18 @@ minute per route. Up to 16 groups with accepted publications can share
 that window on a route. Each configured relay gets at most one extra
 active WebSocket for these replies. If it disconnects, a new accepted
 snapshot or chunk may reopen the lost subscription once within the same
-window. Other live subscriptions stay open. Each connection exposes its
+window. A third and final connection requires the same relay to have
+explicitly rejected and then accepted the same previously unpublished
+frame ID during that window. The route retains up to 16 refused relay
+and frame ID pairs in memory. Closing the window or pausing the route
+clears them. Other live subscriptions stay open. Each connection exposes its
 timing and the existing incoming mailbox label to that relay. The group ID stays inside the sealed message.
-A rejected write does not start a subscription. Retries do not extend
+If no relay accepts a new single-frame snapshot and at least one explicitly
+refuses it during an open group window, the next periodic outbox pass can
+retry that row once three seconds have elapsed since the first attempt.
+The contact route must still be current when the refusal arrives. The
+normal outbox checks run again. Chunks and subsequent retries keep their
+schedule. A rejected write does not start a subscription. Retries do not extend
 the deadline. The route checks consent before subscribing and delivering.
 Other groups and ordinary chat still use the scheduled poll. Test with
 `flutter test --no-pub test/nostr_call_lookup_test.dart`.
@@ -3991,6 +4014,12 @@ Yggdrasil и обрыв TCP реальные. Проверяются исход�
    Если между началами двух обменов через Nostr прошло менее 20 с, нужны
    минимум два новых запроса последних событий и доставка с квитанциями
    быстрее чем за 30 с. Позже может понадобиться обычный опрос.
+   Затем Nostr снова отключается. После новой отправки нужны хотя бы два
+   отказа записи для каждой из двух меток ящиков. Возвращается только
+   Nostr. Обе истории должны совпасть, обе очереди опустеть без новых
+   сообщений и ручного опроса. Если реле вернулось менее чем через 15 с
+   от первых публикаций по запасному пути, нужны минимум два запроса
+   последних событий и доставка за 30 с после возврата.
 4. При отключённом Nostr новые записи группы и канала должны остаться
    в обеих очередях. Затем стенд подключает временное реле добровольца,
    проверяет его идентификатор с обеих сторон и останавливает после доставки.
@@ -4006,7 +4035,7 @@ Yggdrasil и обрыв TCP реальные. Проверяются исход�
    Nostr и доставка отложенных сообщений.
 7. После остановки обоих узлов зашифрованные хранилища открываются без
    сети. Сверяются идентификаторы, авторы и тексты. В каждом профиле
-   ожидаются 14 записей группы и 16 записей канала, включая две
+   ожидаются 16 записей группы и 18 записей канала, включая две
    начальные публикации. Обе очереди должны быть пусты.
 
 Для диагностики добавьте `--probe` к этой команде с `--handover`.
@@ -4046,6 +4075,14 @@ Yggdrasil без повторной рассылки адресов. Обычн�
 В каждом случае прокси зафиксировал два запроса последних событий и
 восемь событий по подписке. Счётчики относятся ко всему ящику.
 Доставка подтверждается сверкой записей и очередей.
+
+При отдельном возврате Nostr после явных отказов записи доставка очередей
+группы и канала заняла 64,083 с на исходной сборке. Одно восстановление
+подписки дало 6,176 и 63,469 с. После переноса первого повтора на более
+ранний срок два прогона 26.12.2026 дали 7,057 и 5,290 с. Каждый раз
+зафиксированы четыре запроса последних событий на два профиля. Замеры
+начинаются с возврата локального реле WSS. На публичных реле и после
+закрытия подписки может потребоваться плановый опрос.
 
 При каждом полном обрыве связи в профиле должны быть видны все прежние
 записи и только собственные новые публикации. Для группы и канала
@@ -5365,11 +5402,20 @@ python3 -B tool/yggdrasil_stand.py --triangle-video --codecs -r expanded
 На одном маршруте это время делят до 16 групп. Для ответов от каждого
 реле одновременно используется не более одного дополнительного WebSocket.
 После обрыва новая принятая публикация снимка или его части позволяет
-один раз восстановить подписку до истечения исходного срока. Действующие
-соединения с другими реле сохраняются. Реле видит время каждого
+один раз восстановить подписку до истечения исходного срока. Третье и
+последнее подключение возможно, если за это время то же реле явно
+отклонило и затем приняло кадр с тем же ранее не опубликованным
+идентификатором. В памяти маршрута хранится до 16 пар из реле и
+идентификатора отклонённого кадра. При остановке маршрута и по истечении
+срока список очищается. Действующие соединения с другими реле сохраняются. Реле видит время каждого
 дополнительного подключения WebSocket и прежнюю метку
 входящего ящика. Идентификатор группы остаётся внутри зашифрованного
-сообщения. Отказ записи не запускает подписку, повторы не продлевают её.
+сообщения. Если в открытом окне ни одно реле не приняло новый одиночный
+кадр снимка и хотя бы одно явно отказало, плановая проверка очереди может
+повторить эту отправку через три секунды после первой попытки. При получении
+отказа маршрут контакта должен оставаться прежним. Перед отправкой заново
+проверяются разрешения. Части снимка и последующие повторы сохраняют
+прежний график. Отказ записи не запускает подписку, повторы не продлевают её.
 Перед подпиской и доставкой повторно проверяются разрешения. Остальные
 группы и личные сообщения забираются при обычном опросе. Проверка
 выполняется командой `flutter test --no-pub test/nostr_call_lookup_test.dart`.

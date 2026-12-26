@@ -35,6 +35,7 @@ class AndroidNostrStand {
   }
 
   int refused = 0;
+  final refusedByLabel = <String, int>{};
   int upgrades = 0;
   String? withheldLabel;
   int withheldReads = 0;
@@ -166,6 +167,8 @@ class AndroidNostrStand {
       if (!online) {
         if (msg.first == 'EVENT') {
           refused++;
+          final label = msg[1]['tags'][0][1] as String;
+          refusedByLabel.update(label, (n) => n + 1, ifAbsent: () => 1);
           socket.add(jsonEncode(['OK', msg[1]['id'], false, 'error: offline']));
         } else {
           socket.add(jsonEncode(['EOSE', msg[1]]));

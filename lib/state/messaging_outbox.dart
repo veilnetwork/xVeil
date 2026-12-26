@@ -605,6 +605,28 @@ class _MessagingOutbox {
     );
   }
 
+  // A negative Nostr OK inside an existing reply window can leave less
+  // than the ordinary 20s until it closes. Let the next periodic pass
+  // recheck the exact durable snapshot after the usual 3s receipt grace.
+  // Never start a new timer, reset the exponent or accelerate chunks.
+  void _retryRefusedGroup(NodeId peer, String frameId) {
+    if (!frameId.startsWith('grp:')) return;
+    final key = _key(peer.hex, frameId);
+    final backoff = _liveBackoff[key];
+    if (backoff == null || backoff.count != 1 || !_pendingKeys.contains(key)) {
+      return;
+    }
+    final due = backoff.lastSentAt.add(const Duration(seconds: 3));
+    if (due.isBefore(backoff.nextAt)) {
+      _liveBackoff[key] = (
+        count: backoff.count,
+        nextAt: due,
+        peer: backoff.peer,
+        lastSentAt: backoff.lastSentAt,
+      );
+    }
+  }
+
   bool hasLiveEntry(String peerHex, String frameId) =>
       _liveBackoff.containsKey(_key(peerHex, frameId));
 

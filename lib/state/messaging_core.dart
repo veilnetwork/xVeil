@@ -1453,7 +1453,14 @@ class MessagingService {
     try {
       final route = nostrRouteFor?.call(peer);
       if (route != null && route.peer == peer && !_disposed) {
-        final published = await route.deposit(payload);
+        final published = await route.deposit(
+          payload,
+          onGroupRefused: (id) {
+            if (!_disposed && identical(nostrRouteFor?.call(peer), route)) {
+              _outbox._retryRefusedGroup(peer, id);
+            }
+          },
+        );
         if (published == 0 ||
             _disposed ||
             !route.groups ||

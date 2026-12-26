@@ -784,7 +784,10 @@ class NostrChatRoute {
       proof['sig'] is String &&
       (proof['sig'] as String).length == 88;
 
-  Future<int> deposit(Uint8List wire) async {
+  Future<int> deposit(
+    Uint8List wire, {
+    void Function(String frameId)? onGroupRefused,
+  }) async {
     if (_closed || wire.length > 16384) return 0;
     var envelope = WireEnvelope.decode(wire);
     final device = deviceRoute;
@@ -842,7 +845,15 @@ class NostrChatRoute {
     }
     try {
       final fallback = _fallbackRevision;
-      final accepted = await _publish(wire, envelope, current);
+      final freshGroup =
+          next == null &&
+          (envelope.kind == WireKind.groupEntry ||
+              envelope.kind == WireKind.groupEntryChunk);
+      final window = _groupWindow;
+      final results = freshGroup && window != null
+          ? <NostrMailRelay, bool>{}
+          : null;
+      final accepted = await _publish(wire, envelope, current, results);
       // A relay can confirm an event already sent after consent changed.
       // Report that acceptance without opening a new subscription.
       if (!current()) return accepted;
@@ -859,12 +870,23 @@ class NostrChatRoute {
       }
       if (accepted > 0 && envelope.kind == WireKind.p2pEndpoints) {
         _watchReplies(envelope);
-      } else if (accepted > 0 &&
-          fallback == _fallbackRevision &&
-          next == null &&
-          (envelope.kind == WireKind.groupEntry ||
-              envelope.kind == WireKind.groupEntryChunk)) {
-        _watchGroupReplies(id);
+      } else if (freshGroup && fallback == _fallbackRevision) {
+        final recovered = <NostrMailRelay>{};
+        if (results != null && identical(window, _groupWindow)) {
+          var refused = false;
+          for (final entry in results.entries) {
+            final key = (entry.key, id);
+            if (entry.value) {
+              if (_refusedGroups.remove(key)) recovered.add(entry.key);
+            } else if (accepted == 0 && _refusedGroups.length < 16) {
+              if (_refusedGroups.add(key)) refused = true;
+            }
+          }
+          if (refused && envelope.kind == WireKind.groupEntry) {
+            onGroupRefused?.call(id);
+          }
+        }
+        if (accepted > 0) _watchGroupReplies(id, recovered);
       }
       return accepted;
     } finally {
@@ -881,6 +903,7 @@ class NostrChatRoute {
     Uint8List wire,
     WireEnvelope envelope,
     bool Function() current,
+    Map<NostrMailRelay, bool>? results,
   ) async {
     Future<bool> permitted() async {
       final fallback = _fallbackRevision;
@@ -904,7 +927,13 @@ class NostrChatRoute {
     }
 
     if (!await permitted()) return 0;
-    return _send(wire, _outgoing, chatAppIdFor(peer), permitted);
+    return _send(
+      wire,
+      _outgoing,
+      chatAppIdFor(peer),
+      permitted,
+      confirmed: results,
+    );
   }
 
   static Uint8List _offerLabel(Uint8List label) =>
@@ -980,8 +1009,9 @@ class NostrChatRoute {
     Uint8List wire,
     Uint8List label,
     Uint8List app,
-    Future<bool> Function() permitted,
-  ) async {
+    Future<bool> Function() permitted, {
+    Map<NostrMailRelay, bool>? confirmed,
+  }) async {
     final sequence = ++_startedWrite;
     final Map<String, dynamic>? event;
     try {
@@ -1021,6 +1051,7 @@ class NostrChatRoute {
             onRejected: () => rejected = true,
           );
           if (withheld) return;
+          if (ok || rejected) confirmed?[relay] = ok;
           results.add(
             ok
                 ? null
@@ -1182,7 +1213,8 @@ class NostrChatRoute {
   Timer? _groupWindow;
   final _groupReplies = <NostrMailRelay, Completer<void>>{};
   final _groupAttempts = <NostrMailRelay, int>{};
-  final _renewGroups = <NostrMailRelay>{};
+  final _renewGroups = <NostrMailRelay, bool>{};
+  final _refusedGroups = <(NostrMailRelay, String)>{};
   Duration _nextGroupWatch = Duration.zero;
   final _watchedGroups = <String>{};
 
@@ -1192,7 +1224,7 @@ class NostrChatRoute {
   // A committed snapshot can trigger a reciprocal snapshot and its receipt.
   // Avoid a full poll interval per leg. Only a new accepted group publication
   // starts a window. Chunks and retries cannot prolong it.
-  void _watchGroupReplies(String id) {
+  void _watchGroupReplies(String id, Set<NostrMailRelay> recovered) {
     final deliver = onGroupReply;
     if (_closed || !groups || deviceRoute != null || deliver == null) return;
     final group = _groupPrefix.firstMatch(id)?.group(1);
@@ -1205,12 +1237,13 @@ class NostrChatRoute {
     if (_watchedGroups.length >= 16 && !_watchedGroups.contains(group)) return;
     _watchedGroups.add(group);
     for (final relay in _relays) {
-      _watchGroupRelay(relay, deliver);
+      _watchGroupRelay(relay, deliver, recovered.contains(relay));
     }
   }
 
   void _stopGroupWatches() {
     _renewGroups.clear();
+    _refusedGroups.clear();
     for (final done in _groupReplies.values) {
       if (!done.isCompleted) done.complete();
     }
@@ -1224,17 +1257,23 @@ class NostrChatRoute {
     _stopGroupWatches();
   }
 
-  // A new accepted write after a disconnect can replace a lost socket
-  // once per relay. Never reopen a healthy relay or extend the window.
+  // One ordinary renewal. A final reconnect requires this relay to
+  // explicitly reject then accept the very same queued frame in this window.
+  // Never reopen a healthy socket or extend the original deadline.
   void _watchGroupRelay(
     NostrMailRelay relay,
     Future<void> Function(InboundMessage) deliver,
+    bool recovered,
   ) {
     final attempts = _groupAttempts[relay] ?? 0;
-    if (_closed || _groupWindow == null || attempts >= 2) return;
+    if (_closed || _groupWindow == null || attempts >= (recovered ? 3 : 2)) {
+      return;
+    }
     final active = _groupReplies[relay];
     if (active != null) {
-      if (active.isCompleted) _renewGroups.add(relay);
+      if (active.isCompleted) {
+        _renewGroups[relay] = recovered || _renewGroups[relay] == true;
+      }
       return;
     }
     _groupAttempts[relay] = attempts + 1;
@@ -1246,7 +1285,8 @@ class NostrChatRoute {
       groupRelay: relay,
       clear: () {
         _groupReplies.remove(relay);
-        if (_renewGroups.remove(relay)) _watchGroupRelay(relay, deliver);
+        final retry = _renewGroups.remove(relay);
+        if (retry != null) _watchGroupRelay(relay, deliver, retry);
       },
     );
   }

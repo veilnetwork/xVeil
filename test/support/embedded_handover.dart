@@ -298,6 +298,40 @@ Future<void> exerciseEmbeddedHandover({
     }
   }
 
+  // Cut WSS after successful delivery, then require actual negative OK
+  // responses. Neither a stale subscription nor a new user send can rescue
+  // the next batch. Only the outbox and the normal inbox schedule are live.
+  final rejectedBefore = Map.of(nostr.refusedByLabel);
+  final acceptedBefore = accepted();
+  await queue('nostr-return');
+  await until(
+    'Nostr refused offline writes',
+    () async =>
+        nostr.refusedByLabel.entries
+            .where((e) => e.value - (rejectedBefore[e.key] ?? 0) >= 2)
+            .length >=
+        2,
+  );
+  expect(accepted(), acceptedBefore);
+  await noPeers();
+  final retryStarted = clock.elapsed;
+  final retryReads = nostr.endpointReads;
+  nostr.online = true;
+  await until('Nostr alone drained offline queues', converged);
+  await noPeers();
+  expect(accepted() - acceptedBefore, greaterThanOrEqualTo(4));
+  // Leave room for the first ordinary outbox retry in the existing window.
+  if (retryStarted - partialStarted < const Duration(seconds: 15)) {
+    expect(nostr.endpointReads - retryReads, greaterThanOrEqualTo(2));
+    expect(clock.elapsed - retryStarted, lessThan(const Duration(seconds: 30)));
+  }
+  stdout.writeln(
+    'Handover Nostr queue recovery ${(clock.elapsed - retryStarted).inMilliseconds}ms '
+    'recentReads=${nostr.endpointReads - retryReads}',
+  );
+  await checkPanel(mesh: false, relay: false);
+  nostr.online = false;
+
   final parent = await Directory.systemTemp.createTemp('xv-temporary-');
   addTearDown(() => parent.delete(recursive: true));
   final socket = await ServerSocket.bind(InternetAddress.loopbackIPv6, 0);
@@ -401,8 +435,8 @@ Future<void> exerciseEmbeddedHandover({
   await meshOnly();
   await checkPanel(mesh: true, relay: false);
   expect(accepted(), deposits);
-  expect(expected[gid], hasLength(14));
-  expect(expected[room.space], hasLength(16));
+  expect(expected[gid], hasLength(16));
+  expect(expected[room.space], hasLength(18));
   await verifyOffline((group, store) async {
     expect(await matchesHistory(group, store), isTrue);
   });
