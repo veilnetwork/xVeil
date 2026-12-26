@@ -2317,6 +2317,7 @@ void main() {
     () async {
       final env = Platform.environment;
       final coldCall = env['XV_NOSTR_COLD_CALL'] == '1';
+      final requestOnly = coldCall && env['XV_NOSTR_CALL_REQUEST'] == '1';
       final coldFile = env['XV_NOSTR_COLD_FILE'] == '1';
       final coldRoom = env['XV_NOSTR_COLD_ROOM'] == '1';
       final relay = await AndroidNostrStand.start(
@@ -2403,7 +2404,7 @@ void main() {
       await b.stop();
       a = await stand.start(0);
       b = await stand.start(1, listenPort: int.parse(env['XV_YGG_PORT']!));
-      var permitAlice = false, permitBob = false;
+      var permitAlice = false, permitBob = requestOnly;
       left = await stand.chatWithId(
         a.client,
         paths.$1,
@@ -2508,25 +2509,30 @@ void main() {
         }),
       ).withFrameId('p2p:ep:$ts').encode();
       final now = DateTime.now().millisecondsSinceEpoch;
-      expect(await route.deposit(wire(now)), 0);
-      permitBob = true;
-      expect(await route.deposit(wire(now - 130000)), 0);
-      expect(await route.deposit(wire(now + 60000)), 0);
-      // Revoke between sealing and the last check on the opened socket.
-      revokeOnCheck = 3;
-      expect(await route.deposit(wire(now)), 0);
-      expect(permitBob, isFalse);
-      expect(relay.accepted, isEmpty);
-      permitBob = true;
-      await sender.announceLocalEndpoints();
-      await waitFor(
-        'sealed endpoint announcement',
-        () async => relay.accepted.isNotEmpty,
-      );
       Future<void> poll() => inbound.drain(
         (msg) => left.service.deliverInbound(msg, waitForReceipts: false),
       );
-      await poll();
+      if (requestOnly) {
+        expect(route.hasAcceptedDeposit, isFalse);
+        expect(inbound.hasAcceptedDeposit, isFalse);
+      } else {
+        expect(await route.deposit(wire(now)), 0);
+        permitBob = true;
+        expect(await route.deposit(wire(now - 130000)), 0);
+        expect(await route.deposit(wire(now + 60000)), 0);
+        // Revoke between sealing and the last check on the opened socket.
+        revokeOnCheck = 3;
+        expect(await route.deposit(wire(now)), 0);
+        expect(permitBob, isFalse);
+        expect(relay.accepted, isEmpty);
+        permitBob = true;
+        await sender.announceLocalEndpoints();
+        await waitFor(
+          'sealed endpoint announcement',
+          () async => relay.accepted.isNotEmpty,
+        );
+        await poll();
+      }
       expect(receiver.knownEndpoints(bob), isEmpty);
       expect(await direct(), isFalse);
       Future<void> calls(
@@ -2558,6 +2564,11 @@ void main() {
             expect(started.elapsed, lessThan(const Duration(seconds: 12)));
             expect(receiver.knownEndpoints(bob), contains(offer.toUri()));
             expect(await direct(), isTrue);
+            if (requestOnly) {
+              expect(inbound.hasAcceptedDeposit, isTrue);
+              expect(route.hasAcceptedDeposit, isTrue);
+              expect(sender.knownEndpoints(alice), isNotEmpty);
+            }
             relay.online = false;
             stdout.writeln(
               'Cold Nostr ring in ${started.elapsedMilliseconds} ms',

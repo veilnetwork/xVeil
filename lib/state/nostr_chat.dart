@@ -540,6 +540,9 @@ class NostrChats {
   }
 
   Future<void> _poll() async {
+    for (final route in _routes.values) {
+      route.listenForOffers();
+    }
     for (final route in _routes.values.toList()) {
       if (_closed) return;
       try {

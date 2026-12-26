@@ -319,6 +319,52 @@ void main() {
     expect(route.groupRelayResponded, isTrue);
   });
 
+  test('live offer subscription requires both permissions', () async {
+    create(enabled: false, replies: receive).listenForOffers();
+    await pumpEventQueue();
+    final route = create(replies: receive);
+    consent = false;
+    route.listenForOffers();
+    await pumpEventQueue();
+    consent = true;
+    active = false;
+    route.listenForOffers();
+    await pumpEventQueue();
+    expect(relay.watches, 0);
+    active = true;
+    route.listenForOffers();
+    await pumpEventQueue();
+    expect(relay.watches, 1);
+    consent = false;
+    await relay.push!('late', endpoint(DateTime.now().millisecondsSinceEpoch));
+    await pumpEventQueue();
+    expect(delivered, isEmpty);
+    expect(relay.stopped, isTrue);
+  });
+
+  test('live offers share one watch and stop on revocation', () async {
+    final route = create(replies: receive);
+    route.listenForOffers();
+    route.listenForOffers();
+    await pumpEventQueue();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await relay.push!('first', endpoint(now));
+    await relay.push!('first', endpoint(now));
+    await relay.push!(
+      'chat',
+      const WireEnvelope.message('later', id: 'm').encode(),
+    );
+    expect(await route.deposit(endpoint(now + 1)), 1);
+    await relay.push!('second', endpoint(now + 2));
+    expect(relay.watches, 1);
+    expect(relay.stopped, isFalse);
+    route.stopEndpointReplies();
+    await relay.push!('late', endpoint(now + 3));
+    await pumpEventQueue();
+    expect(relay.stopped, isTrue);
+    expect(delivered, [WireKind.p2pEndpoints, WireKind.p2pEndpoints]);
+  });
+
   test(
     'only an accepted reciprocal mesh request starts a bounded watch',
     () async {

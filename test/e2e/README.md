@@ -2145,6 +2145,17 @@ address and direct session. Disable Nostr before answering. Check synthetic
 RTP and hangup in both directions, including a return voice call.
 This scenario requires a fresh, reachable address in the mailbox.
 
+Run `bash tool/nostr_stand.sh --call-request -r expanded` for an empty
+mailbox after restart. The callee permits address exchange at startup.
+Neither profile has published an offer. Check that the call triggers both
+sealed publications, both sides learn addresses and ringing starts within
+the same 12 seconds. The media checks still run with Nostr offline.
+For contacts with P2P and Nostr address exchange enabled, each 30-second
+poll can open a live offer subscription for up to 29 seconds per relay
+while the fallback is allowed. A disconnected subscription leaves ordinary
+polling in place. A call may time out if the recipient is offline or the
+subscription is interrupted.
+
 Run `bash tool/nostr_stand.sh --room -r expanded` for two group members.
 Deliver membership through Nostr while the caller still denies endpoint
 exchange. With no active peers or cached endpoints, enable consent and
@@ -4076,6 +4087,17 @@ Yggdrasil на одном Mac с двумя узлами Docker соединен
 прямое соединение и отключает Nostr до ответа. Проверяются тестовые пакеты
 RTP и отбой в обе стороны, включая обратный голосовой вызов. Для сценария
 нужен свежий доступный адрес в почте.
+
+Выполните `bash tool/nostr_stand.sh --call-request -r expanded` для
+проверки с пустой почтой после перезапуска. У получателя обмен адресами
+разрешён при запуске. До вызова ни один профиль не публиковал адрес.
+Стенд проверяет обе зашифрованные публикации, получение адресов обеими
+сторонами и входящий вызов за те же 12 секунд. Медиа по-прежнему проверяются
+при отключённом Nostr. Если разрешены P2P, обмен адресами и сам маршрут
+Nostr, при каждом опросе раз в 30 секунд xVeil может открывать подписку
+на объявления адресов до 29 секунд на каждом реле. При обрыве подписки
+остаётся обычный опрос. Если подписка прервалась или получатель не в сети,
+вызов может не успеть дойти.
 
 Для двух участников группы выполните
 `bash tool/nostr_stand.sh --room -r expanded`. Состав группы приходит

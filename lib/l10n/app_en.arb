@@ -1954,7 +1954,7 @@
   "nostrChatGroups": "Groups and communities over Nostr",
   "nostrChatGroupsHelp": "Enable on both sides. Relays carry encrypted group and channel updates, attachment requests and availability notices. Between your linked devices they also carry encrypted cloud metadata. Relays see sizes and timing. Files travel separately. xVeil can keep an extra connection to each relay open for up to 30 seconds to receive replies.",
   "nostrChatEndpoints": "Arrange P2P over Nostr",
-  "nostrChatEndpointsHelp": "Allow P2P and enable this setting on both sides. Your contact can learn your IP addresses and ports. The relay receives a sealed offer. A reachable address is required.",
+  "nostrChatEndpointsHelp": "Allow P2P and enable this setting on both sides. Your contact can learn your IP addresses and ports. The relay receives a sealed offer. A reachable address is required. When address exchange is allowed, xVeil may stay connected to each selected relay between polls to receive address requests.",
   "nostrChatAlongside": "Use Nostr even when Veil relays are available",
   "nostrChatAlongsideHelp": "Enable on both sides if Veil relays are reachable but messages do not arrive. Until you have a direct connection to your contact, xVeil will also send and receive messages via Nostr.",
   "nostrChatPrivacy": "When using Nostr, the selected relays see your IP address, timing, size and chat label. They may retain encrypted data. The code includes both participants’ IDs.",

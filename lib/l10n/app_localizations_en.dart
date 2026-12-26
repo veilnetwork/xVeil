@@ -4676,7 +4676,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get nostrChatEndpointsHelp =>
-      'Allow P2P and enable this setting on both sides. Your contact can learn your IP addresses and ports. The relay receives a sealed offer. A reachable address is required.';
+      'Allow P2P and enable this setting on both sides. Your contact can learn your IP addresses and ports. The relay receives a sealed offer. A reachable address is required. When address exchange is allowed, xVeil may stay connected to each selected relay between polls to receive address requests.';
 
   @override
   String get nostrChatAlongside =>

@@ -8111,7 +8111,7 @@ abstract class AppL10n {
   /// No description provided for @nostrChatEndpointsHelp.
   ///
   /// In en, this message translates to:
-  /// **'Allow P2P and enable this setting on both sides. Your contact can learn your IP addresses and ports. The relay receives a sealed offer. A reachable address is required.'**
+  /// **'Allow P2P and enable this setting on both sides. Your contact can learn your IP addresses and ports. The relay receives a sealed offer. A reachable address is required. When address exchange is allowed, xVeil may stay connected to each selected relay between polls to receive address requests.'**
   String get nostrChatEndpointsHelp;
 
   /// No description provided for @nostrChatAlongside.

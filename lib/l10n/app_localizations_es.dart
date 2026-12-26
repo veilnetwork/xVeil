@@ -4719,7 +4719,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get nostrChatEndpointsHelp =>
-      'Permite P2P y activa esta opción en ambos dispositivos. Tu contacto podrá conocer tus direcciones IP y puertos. El relé recibe una oferta cifrada. Se requiere una dirección accesible.';
+      'Permite P2P y activa esta opción en ambos dispositivos. Tu contacto podrá conocer tus direcciones IP y puertos. El relé recibe una oferta cifrada. Se requiere una dirección accesible. Si se permite el intercambio de direcciones, xVeil puede mantener una conexión con cada relé seleccionado entre consultas para recibir solicitudes de dirección.';
 
   @override
   String get nostrChatAlongside =>

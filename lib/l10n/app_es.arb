@@ -1850,7 +1850,7 @@
   "nostrChatGroups": "Grupos y comunidades por Nostr",
   "nostrChatGroupsHelp": "Actívalo en ambos dispositivos. Los relés transmiten actualizaciones de grupos y canales, solicitudes de archivos y avisos de disponibilidad. Entre tus dispositivos vinculados también transmiten metadatos de la nube. Estos datos se cifran. Los relés ven el tamaño y la hora del intercambio. Los archivos se transfieren por separado. Para recibir respuestas, xVeil puede mantener abierta una conexión adicional con cada relé durante un máximo de 30 segundos.",
   "nostrChatEndpoints": "Acordar P2P por Nostr",
-  "nostrChatEndpointsHelp": "Permite P2P y activa esta opción en ambos dispositivos. Tu contacto podrá conocer tus direcciones IP y puertos. El relé recibe una oferta cifrada. Se requiere una dirección accesible.",
+  "nostrChatEndpointsHelp": "Permite P2P y activa esta opción en ambos dispositivos. Tu contacto podrá conocer tus direcciones IP y puertos. El relé recibe una oferta cifrada. Se requiere una dirección accesible. Si se permite el intercambio de direcciones, xVeil puede mantener una conexión con cada relé seleccionado entre consultas para recibir solicitudes de dirección.",
   "nostrChatAlongside": "Usar Nostr aunque haya relés de Veil disponibles",
   "nostrChatAlongsideHelp": "Activad esta opción en ambos dispositivos si hay relés de Veil disponibles pero los mensajes no llegan. Mientras no haya conexión directa con el contacto, xVeil también enviará y recibirá mensajes por Nostr.",
   "nostrChatPrivacy": "Al usar Nostr, los relés elegidos verán tu IP, el horario, el tamaño y la etiqueta del chat. Pueden conservar datos cifrados. El código incluye los ID de ambos participantes.",

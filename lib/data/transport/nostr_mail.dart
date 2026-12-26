@@ -1061,6 +1061,35 @@ class NostrChatRoute {
     if (active != null && !active.isCompleted) active.complete();
   }
 
+  // Keep the latest offers live between ordinary inbox polls. Otherwise
+  // a caller without a cached address can time out before we see its request.
+  bool _listeningForOffers = false;
+
+  void listenForOffers() {
+    final consent = allowEndpoints;
+    final deliver = onEndpointReply;
+    if (_closed ||
+        deviceRoute != null ||
+        consent == null ||
+        deliver == null ||
+        _replies != null) {
+      return;
+    }
+    final done = _replies = Completer<void>();
+    _listeningForOffers = true;
+    _watchMailbox(
+      done,
+      // Leave time for socket teardown before the 30-second poll.
+      const Duration(seconds: 29),
+      deliver,
+      consent: () => consent().timeout(const Duration(seconds: 2)),
+      clear: () {
+        _listeningForOffers = false;
+        _replies = null;
+      },
+    );
+  }
+
   // Both embedded workers must authorize the other device before either
   // can connect. Only the publisher asking for a reciprocal mesh address
   // needs this short window. Retries never extend it or stack subscriptions.
@@ -1423,7 +1452,7 @@ class NostrChatRoute {
             if (declined) continue;
           }
           _consumed.add(eventId);
-          if (_replies != null && offer) {
+          if (_replies != null && !_listeningForOffers && offer) {
             _finishEndpointWatch();
           }
           if (_consumed.length > 1024) _consumed.remove(_consumed.first);
