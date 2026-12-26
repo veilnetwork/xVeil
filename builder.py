@@ -1113,10 +1113,10 @@ def _linux(release: bool) -> list[Step]:
                 "build",
                 "linux",
                 "--release" if release else "--debug",
-                *([f"--dart-define=XVEIL_YGG_UPLINK={neighbour}"] if neighbour else []),
                 f"--dart-define=XVEIL_VERSION={_pubspec_version()}",
                 *_native_version_defines(),
                 *_network_define(),
+                *([f"--dart-define=XVEIL_YGG_UPLINK={neighbour}"] if neighbour else []),
                 *_publication_time_define(),
                 # See _debug_hook_define. This was called "the third host and
                 # the last one that was missing it" — it was not: the SIGNED
