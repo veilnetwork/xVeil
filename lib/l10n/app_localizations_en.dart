@@ -4349,6 +4349,14 @@ class AppL10nEn extends AppL10n {
   String get chatRouteDirect => 'Direct connection with this contact.';
 
   @override
+  String get chatRouteFilesDenied =>
+      'Your P2P settings block direct file transfers in this chat.';
+
+  @override
+  String get chatRouteFilesUnknown =>
+      'Could not check P2P permission for direct file transfers.';
+
+  @override
   String get chatRouteYgg => 'Direct connection over Yggdrasil.';
 
   @override

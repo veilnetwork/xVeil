@@ -4387,6 +4387,14 @@ class AppL10nRu extends AppL10n {
   String get chatRouteDirect => 'Есть прямое соединение с собеседником.';
 
   @override
+  String get chatRouteFilesDenied =>
+      'Ваши настройки P2P запрещают прямую передачу файлов в этом чате.';
+
+  @override
+  String get chatRouteFilesUnknown =>
+      'Не удалось проверить разрешение P2P для прямой передачи файлов.';
+
+  @override
   String get chatRouteYgg => 'Есть прямая связь через Yggdrasil.';
 
   @override

@@ -168,6 +168,61 @@ void main() {
   );
 
   test(
+    'file permission follows verified physical peers without Nostr',
+    () async {
+      final client = _Local();
+      final checked = <NodeId>[];
+      var verified = true;
+      Future<ChatRoutes> read(Future<bool?> Function(NodeId) policy) =>
+          ChatRoutes.read(
+            peer: contact,
+            client: client,
+            chats: null,
+            networkState: _Network().current,
+            verifiedDevice: (id) => verified && id == other,
+            filePolicy: (id) {
+              checked.add(id);
+              return policy(id);
+            },
+          );
+
+      client.active = [peer(other), peer(other), peer(contact)];
+      final denied = await read((_) async => false);
+      expect(checked, [other, contact]);
+      expect(denied.fileAllowed, isFalse);
+      final mixed = await read((id) async => id == contact);
+      expect(mixed.fileAllowed, isTrue);
+      final unknown = await read((id) async => id == contact ? false : null);
+      expect(unknown.fileAllowed, isNull);
+      expect(
+        (await read((_) async => throw StateError('closed'))).fileAllowed,
+        isNull,
+      );
+      for (final language in ['en', 'ru', 'es']) {
+        final l = await AppL10n.delegate.load(Locale(language));
+        expect(
+          denied.describe(l),
+          containsAll([l.chatRouteYgg, l.chatRouteFilesDenied]),
+        );
+        expect(mixed.describe(l), isNot(contains(l.chatRouteFilesDenied)));
+        expect(unknown.describe(l), contains(l.chatRouteFilesUnknown));
+      }
+      final changed = await read((_) async {
+        verified = false;
+        return false;
+      });
+      expect(changed.fileAllowed, isNull);
+      checked.clear();
+      client.active = [peer(other, relay: true)];
+      final relay = await read((_) async => false);
+      expect(checked, isEmpty);
+      expect(relay.direct, DirectLink.absent);
+      final l = await AppL10n.delegate.load(const Locale('en'));
+      expect(relay.describe(l), isNot(contains(l.chatRouteFilesUnknown)));
+    },
+  );
+
+  test(
     'default network status cannot overrule an authenticated local session',
     () {
       final local = inspect(
@@ -852,7 +907,11 @@ void main() {
             supportedLocales: AppL10n.supportedLocales,
             home: Scaffold(
               body: SingleChildScrollView(
-                child: ChatRoutesTile(peer: contact, chats: null),
+                child: ChatRoutesTile(
+                  peer: contact,
+                  chats: null,
+                  filePolicy: (_) async => false,
+                ),
               ),
             ),
           ),
@@ -868,6 +927,10 @@ void main() {
       await tester.tap(find.text('Check again'));
       await tester.pumpAndSettle();
       expect(find.textContaining('Yggdrasil'), findsOneWidget);
+      expect(
+        find.textContaining('block direct file transfers'),
+        findsOneWidget,
+      );
       expect(find.textContaining('201::1'), findsNothing);
       expect(find.textContaining(contact.hex), findsNothing);
       expect(find.textContaining('temporary relay invitation'), findsNothing);

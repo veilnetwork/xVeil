@@ -15,6 +15,7 @@ import '../../domain/p2p_policy.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/identity_guard.dart';
 import '../../state/messaging.dart';
+import '../../state/p2p_policy_controller.dart';
 import '../../state/workspace_folders.dart';
 
 /// Shared conversation-management actions, reused by the in-chat AppBar menu AND
@@ -195,6 +196,8 @@ Future<void> showConversationActions(
               ChatRoutesTile(
                 peer: peer,
                 chats: nostr,
+                filePolicy: (device) =>
+                    ref.read(p2pPolicyProvider.notifier).inspectPeer(device),
                 verifiedDevice: (device) => svc.deviceProofAllowed(peer, device),
               ),
             if (nostr != null)

@@ -1778,6 +1778,8 @@
   "chatRouteAttached": "Red conectada. Se desconoce si hay acceso a internet.",
   "chatRouteUnknown": "Estado de la red desconocido.",
   "chatRouteDirect": "Conexión directa con este contacto.",
+  "chatRouteFilesDenied": "Tus ajustes de P2P bloquean la transferencia directa de archivos en este chat.",
+  "chatRouteFilesUnknown": "No se pudo comprobar el permiso P2P para la transferencia directa de archivos.",
   "chatRouteYgg": "Conexión directa por Yggdrasil.",
   "chatRouteNoDirect": "Sin conexión directa con este contacto.",
   "chatRoutePeersUnknown": "No se pudieron comprobar las conexiones directas ni los relés Veil.",

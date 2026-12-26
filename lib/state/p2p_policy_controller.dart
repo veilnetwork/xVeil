@@ -131,8 +131,8 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
   /// for what that widens and what it does not. A denial is normal and costs
   /// latency only, so it is logged at the same level as the call-path denial
   /// but must never surface as an error.
-  Future<bool> allowsMessagingPeer(NodeId peer) =>
-      _allowsPeer(peer, messaging: true);
+  Future<bool> allowsMessagingPeer(NodeId peer) async =>
+      await _allowsPeer(peer, messaging: true) == true;
 
   /// Membership does not confer contact status. A pending policy read
   /// cannot grant access using the fresh-install default on another profile.
@@ -155,17 +155,23 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
     );
   }
 
-  Future<bool> allowsPeer(NodeId peer) => _allowsPeer(peer, messaging: false);
+  Future<bool> allowsPeer(NodeId peer) async => await inspectPeer(peer) == true;
 
-  Future<bool> _allowsPeer(NodeId peer, {required bool messaging}) async {
+  /// Only a definite grant authorizes transport. The UI distinguishes a
+  /// pending or failed read from a decision to deny.
+  Future<bool?> inspectPeer(NodeId peer) => _allowsPeer(peer, messaging: false);
+
+  Future<bool?> _allowsPeer(NodeId peer, {required bool messaging}) async {
     try {
       final generation = _generation;
       final storage = _storage;
       final group = ref.read(groupServiceProvider);
       if (group != null) {
         final own = await group.isMyDeviceOrMaster(peer);
-        if (!_current(generation)) return false;
-        if (own) return allowsOwnDeviceEndpoints;
+        if (!_current(generation)) return null;
+        if (own) {
+          return _loaded || _userSet ? allowsOwnDeviceEndpoints : null;
+        }
       }
       final service = ref.read(messagingServiceProvider);
       final contact = await policyContactFor(
@@ -174,7 +180,7 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
         identityOfDevice: service.identityOfDevice,
         deviceProofAllowed: service.deviceProofAllowed,
       );
-      if (!_current(generation) || (!_loaded && !_userSet)) return false;
+      if (!_current(generation) || (!_loaded && !_userSet)) return null;
       final override = contact?.p2pOverride ?? kDefaultContactP2POverride;
       final accepted = contact?.status == ContactStatus.accepted;
       final blocked = contact?.status == ContactStatus.blocked;
@@ -202,7 +208,7 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
       return allowed;
     } catch (e) {
       devLog(() => 'xVeil[p2p]: policy check failed for ${peer.short}: $e');
-      return false;
+      return null;
     }
   }
 }

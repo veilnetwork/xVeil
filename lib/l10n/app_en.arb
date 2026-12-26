@@ -1882,6 +1882,8 @@
   "chatRouteAttached": "Network connected. Internet access unknown.",
   "chatRouteUnknown": "Network status unavailable.",
   "chatRouteDirect": "Direct connection with this contact.",
+  "chatRouteFilesDenied": "Your P2P settings block direct file transfers in this chat.",
+  "chatRouteFilesUnknown": "Could not check P2P permission for direct file transfers.",
   "chatRouteYgg": "Direct connection over Yggdrasil.",
   "chatRouteNoDirect": "No direct connection with this contact.",
   "chatRoutePeersUnknown": "Could not check direct connections or Veil relays.",

@@ -65,9 +65,11 @@ void main() {
         final policy = _RoomPolicy();
         setup(policy, () => store);
         expect(await allowed(policy), isFalse);
+        if (!messaging) expect(await policy.inspectPeer(peer), isNull);
         store.release();
         await Future<void>.delayed(Duration.zero);
         expect(await allowed(policy), !fail);
+        if (!messaging) expect(await policy.inspectPeer(peer), fail ? null : true);
       });
     }
 

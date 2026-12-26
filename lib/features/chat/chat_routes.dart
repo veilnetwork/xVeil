@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -67,6 +68,7 @@ class ChatRoutes {
     this.groups = false,
     this.endpoints = false,
     this.endpointAllowed,
+    this.fileAllowed,
   });
 
   final InternetCheck internet;
@@ -77,6 +79,7 @@ class ChatRoutes {
   final bool groups;
   final bool endpoints;
   final bool? endpointAllowed;
+  final bool? fileAllowed;
 
   static Future<ChatRoutes> read({
     required NodeId peer,
@@ -84,6 +87,7 @@ class ChatRoutes {
     required NostrChats? chats,
     required Future<NetworkObservation?> Function() networkState,
     required bool Function(NodeId)? verifiedDevice,
+    Future<bool?> Function(NodeId)? filePolicy,
   }) async {
     final (network, peers, ready) = await (
       _read(networkState),
@@ -95,13 +99,39 @@ class ChatRoutes {
     // The address-sharing toggle alone cannot override the local P2P
     // policy. Ask the same gate as the sender without publishing an offer.
     final consent = route?.allowEndpoints;
-    final allowed =
-        ready == true && settings?.endpoints == true && consent != null
-        ? await _read(consent)
-        : null;
+    // File streams target a physical key. Only report denial if every
+    // currently verified direct destination has explicitly failed the gate.
+    Set<NodeId> activeDevices() => {
+      for (final p in peers ?? const <PeerInfo>[])
+        if (p.isActive &&
+            (p.nodeId == peer || verifiedDevice?.call(p.nodeId) == true))
+          p.nodeId,
+    };
+    final devices = activeDevices();
+    final (allowed, files) = await (
+      _read(
+        () async =>
+            ready == true && settings?.endpoints == true && consent != null
+            ? await consent()
+            : null,
+      ),
+      _read(() async {
+        if (filePolicy == null || devices.isEmpty) return null;
+        final timer = Stopwatch()..start();
+        bool? result = false;
+        for (final device in devices) {
+          if (timer.elapsed >= _readTimeout) return null;
+          final decision = await filePolicy(device);
+          if (decision == true) return true;
+          if (decision == null) result = null;
+        }
+        return result;
+      }),
+    ).wait;
     final current =
         identical(route, chats?.volunteerRoute(peer)) &&
         settings == chats?.settings(peer);
+    final currentDevices = activeDevices();
     return ChatRoutes.inspect(
       contact: peer,
       network: network,
@@ -110,11 +140,12 @@ class ChatRoutes {
       groups: settings?.groups ?? false,
       endpoints: settings?.endpoints ?? false,
       endpointAllowed: current ? allowed : null,
+      fileAllowed: setEquals(devices, currentDevices) ? files : null,
       nostrLoaded: ready == true && current,
       responded: route?.recentlyResponded == true,
       writeFailure: route?.writeFailure,
       cached: chats?.hasCheckpoint(peer) == true,
-      verifiedDevice: verifiedDevice,
+      verifiedDevice: currentDevices.contains,
     );
   }
 
@@ -130,6 +161,7 @@ class ChatRoutes {
     bool groups = false,
     bool endpoints = false,
     bool? endpointAllowed,
+    bool? fileAllowed,
     bool Function(NodeId)? verifiedDevice,
   }) {
     final internet = switch (network) {
@@ -177,6 +209,7 @@ class ChatRoutes {
       groups: groups,
       endpoints: endpoints,
       endpointAllowed: endpointAllowed,
+      fileAllowed: fileAllowed,
     );
   }
 
@@ -194,6 +227,11 @@ class ChatRoutes {
       DirectLink.absent => l.chatRouteNoDirect,
       DirectLink.unknown => l.chatRoutePeersUnknown,
     },
+    if (direct == DirectLink.direct || direct == DirectLink.yggdrasil)
+      if (fileAllowed == null)
+        l.chatRouteFilesUnknown
+      else if (fileAllowed == false)
+        l.chatRouteFilesDenied,
     if (direct != DirectLink.unknown)
       switch (relay) {
         RelayLink.connected => l.chatRouteRelay,
@@ -241,9 +279,11 @@ class ChatRoutes {
   ];
 }
 
+const _readTimeout = Duration(seconds: 3);
+
 Future<T?> _read<T>(Future<T> Function() load) async {
   try {
-    return await load().timeout(const Duration(seconds: 3));
+    return await load().timeout(_readTimeout);
   } catch (_) {
     return null;
   }
@@ -257,8 +297,10 @@ class ChatRoutesTile extends ConsumerStatefulWidget {
     required this.peer,
     required this.chats,
     this.verifiedDevice,
+    this.filePolicy,
   });
   final bool Function(NodeId)? verifiedDevice;
+  final Future<bool?> Function(NodeId)? filePolicy;
   final NodeId peer;
   final NostrChats? chats;
   @override
@@ -284,6 +326,7 @@ class _ChatRoutesTileState extends ConsumerState<ChatRoutesTile> {
     chats: widget.chats,
     networkState: ref.read(networkObservationSourceProvider).current,
     verifiedDevice: widget.verifiedDevice,
+    filePolicy: widget.filePolicy,
   );
 
   @override

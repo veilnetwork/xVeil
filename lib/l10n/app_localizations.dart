@@ -7550,6 +7550,18 @@ abstract class AppL10n {
   /// **'Direct connection with this contact.'**
   String get chatRouteDirect;
 
+  /// No description provided for @chatRouteFilesDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Your P2P settings block direct file transfers in this chat.'**
+  String get chatRouteFilesDenied;
+
+  /// No description provided for @chatRouteFilesUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not check P2P permission for direct file transfers.'**
+  String get chatRouteFilesUnknown;
+
   /// No description provided for @chatRouteYgg.
   ///
   /// In en, this message translates to:

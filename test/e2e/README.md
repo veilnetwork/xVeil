@@ -5937,6 +5937,13 @@ event on this route within the preceding minute counts as a relay response.
 A response cannot substitute for a recipient receipt. No endpoint, relay
 URL or contact ID is shown in this snapshot.
 
+With Nostr disabled, refresh while a direct link is active. The file
+warning must appear if local P2P settings deny all connected devices of
+the contact. A failed or pending lookup or a changed device list leaves
+permission unknown. One local grant removes the warning but cannot confirm
+the other party's permission or delivery. A relay alone triggers no file
+policy lookup.
+
 When Nostr address exchange is enabled, expanding or refreshing the
 snapshot reads the sender's current local P2P policy. Denial and an
 unavailable policy are distinct. A changed route invalidates a delayed
@@ -6023,6 +6030,14 @@ These timings cover a single local run and include connection setup work.
 за последнюю минуту считается успешная публикация, завершение выборки
 или проверенное событие этого маршрута. Доставку подтверждает получатель.
 Адреса, URL и ID в разделе не показываются.
+
+При выключенном Nostr обновите сведения во время прямого соединения.
+Если местные настройки P2P запрещают прямую передачу файлов всем
+подключённым устройствам собеседника, появится предупреждение. При
+ошибке чтения, незавершённой загрузке или смене списка устройств
+разрешение остаётся неизвестным. Достаточно одного разрешённого устройства,
+чтобы предупреждение исчезло. Согласие получателя и доставка проверяются
+отдельно. При связи только с реле эта проверка не запускается.
 
 Если включён обмен адресами через Nostr, при открытии или обновлении
 сведений о связи xVeil проверяет локальное разрешение P2P тем же способом,
