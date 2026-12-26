@@ -525,6 +525,27 @@ void main() {
           containsAll([l.chatRoutePeersUnknown, l.deviceRouteDenied]),
         );
         expect(unknown, isNot(contains(l.deviceRouteWaiting)));
+        for (final entry in {
+          DeviceDiscoveryStatus.preparationFailed:
+              l.deviceRoutePreparationFailed,
+          DeviceDiscoveryStatus.rejected: l.deviceRouteRejected,
+          DeviceDiscoveryStatus.unconfirmed: l.deviceRouteUnconfirmed,
+        }.entries) {
+          expect(
+            DeviceRoutes(
+              DirectLink.absent,
+              RelayLink.absent,
+              entry.key,
+            ).describe(l),
+            [
+              l.deviceRouteAbsent,
+              l.chatRouteNoRelay,
+              entry.value,
+              l.deviceRouteWaiting,
+              l.deviceRouteScope,
+            ],
+          );
+        }
         for (final status in DeviceDiscoveryStatus.values) {
           final connected = DeviceRoutes(
             DirectLink.direct,

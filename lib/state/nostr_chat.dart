@@ -65,6 +65,21 @@ enum DeviceDiscoveryStatus {
   suspended,
   configured,
   responded,
+  rejected,
+  unconfirmed,
+  preparationFailed;
+
+  // Reading from a relay does not prove that it accepted our address.
+  // Consult these observations only after permission and fallback checks.
+  static DeviceDiscoveryStatus observed(NostrChatRoute route) =>
+      switch (route.writeFailure) {
+        NostrWriteFailure.preparation => preparationFailed,
+        NostrWriteFailure.rejected => rejected,
+        NostrWriteFailure.timeout ||
+        NostrWriteFailure.transport ||
+        NostrWriteFailure.unconfirmed => unconfirmed,
+        null => route.recentlyResponded ? responded : configured,
+      };
 }
 
 typedef NostrChatSettings = ({
@@ -192,9 +207,7 @@ class NostrChats {
     } else if (!_permitsFallback(peer, peers, config)) {
       status = DeviceDiscoveryStatus.suspended;
     } else {
-      status = route.recentlyResponded
-          ? DeviceDiscoveryStatus.responded
-          : DeviceDiscoveryStatus.configured;
+      status = DeviceDiscoveryStatus.observed(route);
     }
     return identical(_lookup(peer), route)
         ? status

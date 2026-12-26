@@ -4449,6 +4449,18 @@ class AppL10nEn extends AppL10n {
       'Address exchange via Nostr is paused while an existing connection takes priority.';
 
   @override
+  String get deviceRouteRejected =>
+      'Nostr relays rejected the last address update. Check the relays selected for this device.';
+
+  @override
+  String get deviceRouteUnconfirmed =>
+      'No Nostr relay confirmed the last address update for this device.';
+
+  @override
+  String get deviceRoutePreparationFailed =>
+      'xVeil could not prepare the signed address for publication via Nostr.';
+
+  @override
   String get deviceRouteScope =>
       'For this pair, Nostr can only exchange signed addresses. File and note contents need a direct connection or a route through Veil. A connection alone does not confirm sync.';
 

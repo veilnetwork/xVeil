@@ -4490,6 +4490,18 @@ class AppL10nEs extends AppL10n {
       'El intercambio de direcciones por Nostr está en pausa porque una conexión existente tiene prioridad.';
 
   @override
+  String get deviceRouteRejected =>
+      'Los relés de Nostr rechazaron la última actualización de la dirección. Revisa los relés seleccionados para este dispositivo.';
+
+  @override
+  String get deviceRouteUnconfirmed =>
+      'Ningún relé de Nostr confirmó la última actualización de la dirección de este dispositivo.';
+
+  @override
+  String get deviceRoutePreparationFailed =>
+      'xVeil no pudo preparar la dirección firmada para publicarla en Nostr.';
+
+  @override
   String get deviceRouteScope =>
       'Esta pareja solo puede usar Nostr para intercambiar direcciones firmadas. El contenido de archivos y notas requiere una conexión directa o una ruta por Veil. La conexión por sí sola no confirma la sincronización.';
 

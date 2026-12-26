@@ -7718,6 +7718,24 @@ abstract class AppL10n {
   /// **'Address exchange via Nostr is paused while an existing connection takes priority.'**
   String get deviceRoutePaused;
 
+  /// No description provided for @deviceRouteRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr relays rejected the last address update. Check the relays selected for this device.'**
+  String get deviceRouteRejected;
+
+  /// No description provided for @deviceRouteUnconfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'No Nostr relay confirmed the last address update for this device.'**
+  String get deviceRouteUnconfirmed;
+
+  /// No description provided for @deviceRoutePreparationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'xVeil could not prepare the signed address for publication via Nostr.'**
+  String get deviceRoutePreparationFailed;
+
   /// No description provided for @deviceRouteScope.
   ///
   /// In en, this message translates to:

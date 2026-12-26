@@ -1499,6 +1499,19 @@ state of Nostr address exchange. A relay response alone cannot confirm
 delivery of a note or file. The check neither publishes addresses nor
 opens a connection to a relay.
 
+When address exchange is allowed, the dialog reports a local preparation
+failure, an explicit relay rejection or a missing confirmation for up to
+one minute. A successful read alone cannot clear these warnings. Check
+with `test/nostr_call_lookup_test.dart` (simulated relay) and
+`test/chat_routes_test.dart` (English, Russian and Spanish). An accepted
+publication clears the warning. Current policy restrictions take priority.
+
+On 2026-12-26 the embedded `--linked` run on one Mac passed in 54 s,
+including queued edits, automatic file replication and revocation. Veil
+logged one `LIMIT tx_queue` warning. The separate system `--cloud` test
+passed in 45 s without this warning. Only metadata arrived through Nostr
+after restart. The body arrived and queues emptied after ygg0 reconnected.
+
 On 2026-12-21 both `--devices` (44 s) and `--linked` (46 s) checked
 the snapshot with two profiles on one Mac using the earlier signed Debug
 worker. They covered an unavailable neighbour, denied permission, direct
@@ -3363,6 +3376,20 @@ Nostr открытой до 30 секунд. Через неё на штатну
 реле Veil и состояние обмена адресами через Nostr. Ответ реле сам по себе
 не подтверждает доставку заметки или файла. Проверка не публикует адреса
 и не открывает соединений с реле.
+
+Если обмен адресами разрешён, окно до минуты показывает ошибку подготовки
+адреса, явный отказ реле или отсутствие подтверждения. Успешное чтение с
+реле не снимает предупреждение. При принятой публикации оно исчезает.
+Ограничения текущих настроек имеют приоритет. Проверки с имитатором реле
+есть в `test/nostr_call_lookup_test.dart`, тексты на русском, английском
+и испанском проверяются в `test/chat_routes_test.dart`.
+
+26.12.2026 на одном Mac за 54 с прошёл сценарий `--linked` со встроенными
+узлами, включая правки из очереди, автоматическую передачу файла и отзыв
+доступа. Veil выдал одно предупреждение `LIMIT tx_queue`. Отдельный тест
+`--cloud` на системных узлах прошёл за 45 с без этого предупреждения.
+После перезапуска через Nostr пришли только метаданные. Содержимое пришло
+и очереди опустели после восстановления связи через ygg0.
 
 21.12.2026 оба сценария, `--devices` (44 с) и `--linked` (46 с), проверили
 эти данные на двух профилях одного Mac с ранее подписанным процессом Debug.

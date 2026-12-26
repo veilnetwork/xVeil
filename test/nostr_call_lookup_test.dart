@@ -10,6 +10,7 @@ import 'package:xveil/data/transport/veil_mailbox.dart';
 import 'package:xveil/data/transport/veil_transport.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
 import 'package:xveil/domain/group_content.dart';
+import 'package:xveil/state/nostr_chat.dart' show DeviceDiscoveryStatus;
 
 final _me = NodeId.fromHex('ab' * 32);
 final _peer = NodeId.fromHex('cd' * 32);
@@ -37,13 +38,15 @@ class _Crypto extends Fake implements VeilMailboxCrypto {
 }
 
 class _Events extends Fake implements NostrMailEvents {
+  bool ready = true;
   @override
-  Map<String, dynamic> signSealed(Uint8List label, Uint8List sealed) => {};
+  Map<String, dynamic>? signSealed(Uint8List label, Uint8List sealed) =>
+      ready ? {} : null;
 }
 
 class _Relay extends Fake implements NostrMailRelay {
   @override
-  final events = _Events();
+  final _Events events = _Events();
   @override
   bool get recentlyResponded => true;
   bool acceptWrites = true;
@@ -157,10 +160,12 @@ void main() {
     bool request = true,
     bool mesh = true,
     NodeId? target,
+    bool device = false,
   }) => WireEnvelope.p2pEndpoints(
     jsonEncode({
       'v': 1,
       'ts': time,
+      if (device) 'd': _me.hex,
       'e': ['test'],
       if (request) 'r': 1,
       if (mesh)
@@ -172,6 +177,50 @@ void main() {
         },
     }),
   ).withFrameId('p2p:ep:$time').encode();
+
+  test(
+    'device discovery distinguishes read replies from address publication',
+    () async {
+      final route = NostrChatRoute(
+        me: _me,
+        peer: _peer,
+        crypto: _Crypto(),
+        allowed: () async => true,
+        accepted: () async => true,
+        allowEndpoints: () async => true,
+        deviceRoute: (identity: _me, offer: (_) => true),
+        outgoing: Uint8List(32),
+        incoming: Uint8List(32)..first = 1,
+        relays: [relay],
+      );
+      addTearDown(route.close);
+      final wire = endpoint(
+        DateTime.now().millisecondsSinceEpoch,
+        device: true,
+        request: false,
+      );
+      DeviceDiscoveryStatus status() => DeviceDiscoveryStatus.observed(route);
+      relay.events.ready = false;
+      expect(await route.deposit(wire), 0);
+      expect(relay.submissions, 0);
+      expect(status(), DeviceDiscoveryStatus.preparationFailed);
+      relay.events.ready = true;
+      relay.acceptWrites = false;
+      expect(await route.deposit(wire), 0);
+      relay.release.complete();
+      await route.drain(receive);
+      expect(relay.requests, 1);
+      expect(route.recentlyResponded, isTrue);
+      expect(status(), DeviceDiscoveryStatus.rejected);
+      relay.delayedWrite = () => throw TimeoutException('test timeout');
+      expect(await route.deposit(wire), 0);
+      expect(status(), DeviceDiscoveryStatus.unconfirmed);
+      relay.delayedWrite = null;
+      relay.acceptWrites = true;
+      expect(await route.deposit(wire), 1);
+      expect(status(), DeviceDiscoveryStatus.responded);
+    },
+  );
 
   test(
     'one accepting relay suffices and late refusals cannot override it',

@@ -69,6 +69,9 @@ class DeviceRoutes {
       DeviceDiscoveryStatus.suspended => l.deviceRoutePaused,
       DeviceDiscoveryStatus.configured => l.chatRouteNostrWaiting,
       DeviceDiscoveryStatus.responded => l.chatRouteNostrReply,
+      DeviceDiscoveryStatus.rejected => l.deviceRouteRejected,
+      DeviceDiscoveryStatus.unconfirmed => l.deviceRouteUnconfirmed,
+      DeviceDiscoveryStatus.preparationFailed => l.deviceRoutePreparationFailed,
     },
     if (direct == DirectLink.absent && relay == RelayLink.absent)
       l.deviceRouteWaiting,
