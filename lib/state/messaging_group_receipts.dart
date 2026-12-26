@@ -17,7 +17,9 @@ extension _GroupCommittedReceipts on _MessagingReplication {
       src: message.src,
       srcDevice: message.srcDevice,
       provenance: message.provenance,
-      replyId: message.replyId,
+      // Replays always take the direct path. Their unused reply circuits
+      // must not create separate jobs for the same pending direct ACK.
+      replyId: repeat ? 0 : message.replyId,
       payload: Uint8List(0),
     );
     final targets = ownDeviceTargets == null
@@ -49,6 +51,9 @@ extension _GroupCommittedReceipts on _MessagingReplication {
     final dropped = queue.dropped;
     final done = queue.submit(
       key: key,
+      // Identity-scoped ACKs can fan out to several devices. Preserve their
+      // order without stalling receipts for unrelated group members.
+      lane: compact.src.hex,
       bytes: bytes,
       send: () async {
         // Provider replacement/rebinding can happen while another ACK waits.

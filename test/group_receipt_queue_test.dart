@@ -24,6 +24,8 @@ class _Link extends LoopbackTransport {
   final replies = <int>[];
   final input = StreamController<InboundMessage>.broadcast();
   bool hold = true;
+  bool holdAll = false;
+  final started = <NodeId>[];
 
   @override
   Stream<InboundMessage> messages() => input.stream;
@@ -36,6 +38,8 @@ class _Link extends LoopbackTransport {
   }) async {
     final frame = WireEnvelope.decode(payload);
     if (frame.kind != WireKind.ack) return;
+    started.add(dst);
+    if (holdAll) await release.future;
     if (hold && !entered.isCompleted) {
       entered.complete();
       await release.future;
@@ -304,6 +308,79 @@ void main() {
     expect(r.link.acknowledgements, [WireEnvelope.decode(wire).frameId]);
   });
 
+  test(
+    'a stalled group receipt leaves other identities free to acknowledge',
+    () async {
+      final r = await _rig();
+      r.service.onGroupEntry = (_, body) async => true;
+      final wire = (await _frames(chunked: false)).single;
+      final first = _receive(r.service, wire);
+      try {
+        await r.link.entered.future.timeout(const Duration(seconds: 2));
+        await _receive(
+          r.service,
+          wire,
+          sender: _id(3),
+        ).timeout(const Duration(seconds: 2));
+        expect(r.link.destinations, [_id(3)]);
+      } finally {
+        r.link.release.complete();
+      }
+      await first;
+      expect(r.link.destinations, [_id(3), _id(2)]);
+    },
+  );
+
+  test('group receipts run for at most four identities at once', () async {
+    final r = await _rig();
+    r.service.onGroupEntry = (_, body) async => true;
+    final wire = (await _frames(chunked: false)).single;
+    final senders = [for (var i = 2; i <= 6; i++) _id(i)];
+    r.link.holdAll = true;
+    try {
+      for (final sender in senders) {
+        await r.storage.upsertContact(
+          Contact(nodeId: sender, status: ContactStatus.accepted),
+        );
+        await _receive(r.service, wire, sender: sender, waitForReceipts: false);
+      }
+      await _until(() => r.link.started.length >= 4);
+      expect(r.link.started, senders.take(4).toList());
+      expect(r.link.destinations, isEmpty);
+    } finally {
+      r.link.release.complete();
+    }
+    await _until(() => r.link.destinations.length == senders.length);
+    expect(r.link.destinations, unorderedEquals(senders));
+  });
+
+  test(
+    'changing unused reply circuits does not multiply pending direct retries',
+    () async {
+      final r = await _rig();
+      r.service.onGroupEntry = (_, body) async => true;
+      final wire = (await _frames(chunked: false)).single;
+      final first = _receive(r.service, wire, reply: 41);
+      await r.link.entered.future;
+      for (var i = 42; i < 48; i++) {
+        await _receive(r.service, wire, reply: i, waitForReceipts: false);
+      }
+      expect(r.link.destinations, isEmpty);
+      r.link.release.complete();
+      await first;
+      // A distinct job in the same lane waits for all prior jobs to settle.
+      final fence = WireEnvelope.decode(
+        wire,
+      ).withFrameId('legacy-fence').encode();
+      await _receive(r.service, fence);
+      expect(r.link.replies, [41]);
+      expect(r.link.destinations, [_id(2), _id(2)]);
+      expect(r.link.acknowledgements.last, 'legacy-fence');
+      await _receive(r.service, wire, reply: 48);
+      expect(r.link.destinations, [_id(2), _id(2), _id(2)]);
+    },
+  );
+
   test('queued group receipts retain the original physical sender', () async {
     final r = await _rig();
     r.service.onGroupEntry = (_, body) async => true;
@@ -516,14 +593,17 @@ _rig() async {
 Future<void> _receive(
   MessagingService service,
   Uint8List wire, {
+  NodeId? sender,
+  bool waitForReceipts = true,
   NodeId? device,
   int reply = 0,
 }) => service.deliverInbound(
   InboundMessage(
-    src: _id(2),
+    src: sender ?? _id(2),
     srcDevice: device,
     replyId: reply,
     provenance: SenderProvenance.sessionPeer,
     payload: wire,
   ),
+  waitForReceipts: waitForReceipts,
 );

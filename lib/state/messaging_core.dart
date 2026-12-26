@@ -306,6 +306,7 @@ class MessagingService {
     ),
   );
   late final _groupReceiptQueue = PostReceiptQueue(
+    maxConcurrent: 4,
     onError: (error, _) => devLog(
       () =>
           'xVeil[group]: committed receipt send FAILED (${error.runtimeType}); sender retry retained',

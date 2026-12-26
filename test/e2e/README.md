@@ -1118,6 +1118,24 @@ initial or retried snapshot. The old attempt must stop at handoff. The
 durable row remains available to a subsequent authorized retry. These
 tests simulate a provider change separately from the room outage.
 
+Hold the first group receipt for one identity. A second identity must
+receive its own receipt before the first send completes. Up to four
+identities can progress concurrently within the shared 128-job, 128 KiB
+limit. Within an identity, keep the first one-time reply separate from
+the direct retry. Six overlapping retries with different unused reply
+circuits must produce one direct receipt. A replay after completion must
+produce another, so a lost receipt can still be recovered.
+
+On 2026-12-26 three system Yggdrasil peers on one Mac passed the
+synthetic WebRTC outage and backlog test with queue diagnostics. Both
+posts converged and all three profiles recovered media. With Veil 0.12.14
+the observed lower bounds were 12 drops before and 17 after separating
+receipt queues. These single runs include all traffic and do not establish
+a change in loss rate. With the new queues and local Veil 1a1097af (Debug)
+there were no full-queue warnings. Direct admission recorded 78 accepted,
+two missing and seven timed out after polling. Five timeouts completed
+during reconnection and two during departure. This build remains unpinned.
+
 ```bash
 TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_signal_test.dart test/realtime_call_ack_test.dart
 ```
@@ -2977,6 +2995,26 @@ Opus и 750 кадров VP8. Всего проверяется 36 000 кадр�
 первой отправки или повтора снимка группы старая попытка должна остановиться
 до передачи транспорту. Запись в очереди остаётся для следующей разрешённой
 попытки. Смена обработчиков проверяется отдельно от обрыва связи в звонке.
+
+Задержите первую групповую квитанцию для одной личности. Другая должна
+получить свою до завершения первой отправки. Одновременно обслуживаются
+до четырёх личностей при общем ограничении в 128 заданий и 128 КиБ.
+Для одной личности первый ответ по одноразовому пути и последующий прямой
+ответ отправляются по очереди. Шесть одновременных повторов с разными
+неиспользуемыми обратными путями должны дать одну прямую квитанцию.
+После завершения отправки повтор должен снова получить квитанцию на случай
+потери предыдущей.
+
+26.12.2026 на одном Mac с тремя системными узлами Yggdrasil прошёл тест
+обрыва и очереди с синтетическим WebRTC и диагностикой очередей.
+Обе записи дошли, на всех профилях восстановились звук и видео.
+На Veil 0.12.14 до разделения очередей квитанций отмечено минимум
+12 сбросов, после разделения минимум 17. По одному прогону со всеми
+видами трафика нельзя судить об изменении доли потерь. С новыми очередями
+и локальной Veil 1a1097af (Debug) предупреждений о переполнении не было.
+Из 87 прямых отправок в очередь приняты 78, два результата Missing,
+семь тайм-аутов после начала ожидания. Пять тайм-аутов зафиксированы
+при восстановлении связи, два при выходе. Версия зависимости не менялась.
 
 ```bash
 TMPDIR=/private/tmp/ flutter test --no-pub test/realtime_call_signal_test.dart test/realtime_call_ack_test.dart
