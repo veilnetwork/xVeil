@@ -755,6 +755,19 @@ Afterwards the initial connection and two restarts took 2.12, 2.15 and
 2.16 s. This isolates a missed mapping as one cause of delay. It cannot
 establish the cause of every historical timeout.
 
+Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --reroute`
+with Python `cryptography` 40 or later. The stand starts and then removes
+an extra routing node during two dialer outages. The routing tree root
+changes without changing either endpoint's identity or pinned neighbour.
+The extra worker has no authorized application peer. Before each new dial,
+the listener must observe a changed path at the expected tree depth within
+nine seconds of uplink readiness. The test checks depths 1 → 2 → 1 and
+requires the current token on the first ten-second handshake attempt.
+These windows are separate. The normal worker exposes no status query.
+On 2026-12-26 the listener observed the changes after 0.52 and 1.03 s.
+Each subsequent round trip took 2.16 s. This run does not explain the
+intermittent delay when a known route has no session.
+
 After the repair all six default-worker restarts took 1.46–2.16 s.
 Seven of eight `--short` restarts took 1.45–2.19 s. One took 70.12 s.
 For six ten-second samples the dialer reported a path but no session,
@@ -2894,6 +2907,18 @@ Android проверяет, что непрочитанным осталось �
 переданных адаптеру пакетах. После исправления подключение и два перезапуска
 заняли 2,12, 2,15 и 2,16 с. Так воспроизведена одна причина задержки.
 У остальных зафиксированных ранее тайм-аутов могут быть другие причины.
+
+Для `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --reroute`
+нужен Python с `cryptography` версии 40 или новее. При двух перезапусках
+инициатора стенд сначала добавляет, затем убирает узел без доступа к
+приложению. Корень дерева меняется, ключи участников и их сосед остаются
+прежними. До первого подключения принимающий узел должен увидеть новый
+путь за девять секунд после появления связи с соседом. Стенд проверяет
+глубину пути 1 → 2 → 1, затем отдельно требует доставить актуальную метку
+за одну десятисекундную попытку. В штатной сборке запроса статуса нет.
+26.12.2026 принимающий узел увидел изменения через 0,52 и 1,03 с.
+Каждый последующий обмен занял 2,16 с. Редкую задержку при известном
+маршруте без сессии этот прогон не объясняет.
 
 После исправления все шесть перезапусков штатной сборки заняли 1,46–2,16 с.
 С параметром `--short` семь из восьми перезапусков заняли 1,45–2,19 с.

@@ -99,6 +99,7 @@ def main(args):
             ("--probe", "--short"): "short",
             ("--probe", "--live"): "live",
             ("--probe", "--cold-map"): "cold-map",
+            ("--probe", "--reroute"): "reroute",
         }.get(tuple(args[1:])) if args[:1] == ["--restart-dialer"] else None
         probe = probe_mode is not None
         restart = probe or args == ["--restart-dialer"]
@@ -236,6 +237,7 @@ def restart_dialer(binary, neighbour, probe_mode=None):
     """Leave the passive worker online while the dialer loses its process."""
     live = probe_mode == "live"
     cold_map = probe_mode == "cold-map"
+    reroute = probe_mode == "reroute"
     maximum = probe_mode in ("maximum", "live")
     with contextlib.ExitStack() as stack:
         server = stack.enter_context(socket.socket(socket.AF_INET6))
@@ -266,13 +268,33 @@ def restart_dialer(binary, neighbour, probe_mode=None):
                 return
             for role, worker in (("dial", child), ("listen", stable)):
                 worker.stdin.write(bytes(32) + bytes([5, 0, 0]))
-                path, age, tx, rx, sent, accepted = receive(worker, b"STATUS")
+                path, age, tx, rx, sent, accepted, depth = receive(worker, b"STATUS")
+                if reroute and role == "listen" and int(depth) != (2 if iteration == 1 else 1):
+                    raise RuntimeError("Return path does not match the selected tree")
                 print(f"{role} path={path.decode()} session_s={age.decode()} "
                       f"tx={int(tx)} rx={int(rx)} submitted={int(sent)} accepted={int(accepted)}",
                       flush=True)
 
+        if reroute:
+            # Elect the pinned neighbour first, then a leaf with a smaller
+            # public key. Both endpoints retain their original identities.
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+            pin = bytes.fromhex(neighbour.split("#")[1])
+
+            def fresh_seed(smaller):
+                for _ in range(4096):
+                    candidate = secrets.token_bytes(32)
+                    public = Ed25519PrivateKey.from_private_bytes(candidate).public_key()
+                    if (public.public_bytes_raw() < pin) == smaller:
+                        return candidate
+                raise RuntimeError("Could not provision isolated routing topology")
+
+            seeds = [fresh_seed(False), fresh_seed(False)]
+            extra = fresh_seed(True)
+        else:
+            seeds = [secrets.token_bytes(32) for _ in range(2)]
         # Select the actual dial side, without changing production address ordering.
-        dial, listen = sorted((start(secrets.token_bytes(32)) for _ in range(2)),
+        dial, listen = sorted((start(key) for key in seeds),
                               key=lambda row: row[0])
         addr, child, seed = dial
         other, stable, _ = listen
@@ -319,6 +341,8 @@ def restart_dialer(binary, neighbour, probe_mode=None):
                         status()
                         if cold_map:
                             raise RuntimeError("Cold IPv6 mapping exceeded the first handshake window")
+                        if reroute:
+                            raise RuntimeError("Rerouted dial exceeded the first handshake window")
                         if live and iteration:
                             raise RuntimeError("Live restart exceeded the first handshake window")
                         print(f"Dial {iteration + 1} attempt {attempt} timed out", flush=True)
@@ -352,10 +376,31 @@ def restart_dialer(binary, neighbour, probe_mode=None):
                         break
             else:
                 raise RuntimeError("Mesh did not recover within nine attempts")
+            if reroute:
+                if iteration == 0:
+                    _, leaf, _ = start(extra)
+                else:
+                    leaf.stdin.close()
+                    leaf.wait(timeout=5)
             time.sleep(1 if live else 7)
             restored, child, _ = start(seed)
             if restored != addr or stable.poll() is not None:
                 raise RuntimeError("Worker identity or stable process changed")
+            if reroute:
+                # The replacement has no TCP adapter yet. Require the
+                # listener to learn the new tree depth before any dial.
+                began = time.monotonic()
+                changed = False
+                while time.monotonic() - began < 9:
+                    stable.stdin.write(bytes(32) + bytes([5, 0, 0]))
+                    path, *_, depth = receive(stable, b"STATUS")
+                    changed |= path == b"changed"
+                    if changed and int(depth) == (2 if iteration == 0 else 1):
+                        print(f"Passive reroute in {time.monotonic() - began:.2f}s", flush=True)
+                        break
+                    time.sleep(.25)
+                else:
+                    raise RuntimeError("Passive return path did not change before dial")
 
 
 def forward(container, sock, target):
