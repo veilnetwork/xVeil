@@ -394,6 +394,7 @@ void main() {
   Future<void> Function() partitionCase({
     required bool viaRelay,
     bool viaNostr = false,
+    bool volunteerFirst = false,
     _AttachmentRelay? attachmentRelay,
   }) {
     return () async {
@@ -927,11 +928,27 @@ void main() {
           );
         }
       }
-      final relay = viaRelay ? await stand.start(2, regularRelay: true) : null;
+      final temporary = volunteerFirst ? await _startVolunteer(stand) : null;
+      final temporaryPaths = <StandGate>[];
+      final relay = viaRelay
+          ? await stand.start(
+              2,
+              regularRelay: true,
+              identityFixture: volunteerFirst
+                  ? 'test/native/fixtures/public_discovery_identity_0.toml'
+                  : null,
+            )
+          : null;
       final relayPaths = <StandGate>[];
-      Future<void> verifyRelay() async {
+      Future<void> verifyRelay({bool volunteer = false}) async {
         if (relay == null) return;
-        await expectOnlyStandRelay([a.client, b.client], relay.invite);
+        await expectOnlyStandRelay(
+          [a.client, b.client],
+          volunteer ? temporary!.$1.invite : relay.invite,
+          timeout: volunteerFirst && !volunteer
+              ? const Duration(seconds: 90)
+              : const Duration(seconds: 15),
+        );
         expect((await a.client.peerPnetStatus(bob.bytes)).admitted, isFalse);
         expect((await b.client.peerPnetStatus(alice.bytes)).admitted, isFalse);
       }
@@ -948,13 +965,24 @@ void main() {
           () async => relayPaths.every((p) => p.refused > 0),
         );
         expect(await queued(), isTrue);
-        for (final path in relayPaths) {
-          path.resume();
+        if (temporary != null) {
+          expect(temporary.$1.invite.nodeId, isNot(relay.invite.nodeId));
+          for (final client in [a.client, b.client]) {
+            final path = await StandGate.open(temporary.$2);
+            temporaryPaths.add(path);
+            await registerStandRelay(temporary.$1.invite, client, path);
+          }
+          await verifyRelay(volunteer: true);
+          mark('both clients recovered via temporary relay alone');
+        } else {
+          for (final path in relayPaths) {
+            path.resume();
+          }
+          // Only native seed retries can reach the relay. Do not send a
+          // direct-session notification or manually flush either client.
+          await verifyRelay();
+          mark('both clients recovered via Veil alone');
         }
-        // Only native seed retries can reach the relay. Do not send a
-        // direct-session notification or manually flush either client.
-        await verifyRelay();
-        mark('both clients recovered via Veil alone');
       } else if (mailbox != null) {
         final refused = Map.of(mailbox.refusedByLabel);
         await openMail();
@@ -1078,15 +1106,26 @@ void main() {
         }
       }
 
-      Future<void> replayAfterLostReceipt({bool throughMail = false}) async {
+      Future<void> replayAfterLostReceipt({
+        bool throughMail = false,
+        bool fromVolunteer = false,
+      }) async {
         if (relay != null) {
-          await verifyRelay();
+          await verifyRelay(volunteer: fromVolunteer);
         } else {
           expect((await a.client.peerPnetStatus(bob.bytes)).admitted, isTrue);
           expect((await b.client.peerPnetStatus(alice.bytes)).admitted, isTrue);
         }
-        final link = relay == null ? gate : relayPaths.last;
-        final route = relay == null ? 'direct' : 'relay';
+        final link = fromVolunteer
+            ? temporaryPaths.last
+            : relay == null
+            ? gate
+            : relayPaths.last;
+        final route = fromVolunteer
+            ? 'volunteer'
+            : relay == null
+            ? 'direct'
+            : 'relay';
         // Cut the receiver's sole link after the real group handler has
         // committed the post, before ingestGroupFrame can send its ACK.
         final body = throughMail
@@ -1133,13 +1172,50 @@ void main() {
           (entry) => WireEnvelope.decode(entry.value).body == committed,
         );
         expect(WireEnvelope.decode(copy.value).frameId, copy.key);
-        await relay?.stop();
+        if (fromVolunteer) {
+          for (final path in temporaryPaths) {
+            path.cut();
+          }
+          await temporary!.$1.stop();
+        } else {
+          await relay?.stop();
+        }
         await waitFor(
           '$route gone',
           () async =>
               !(await a.client.peers()).any((p) => p.isActive) &&
               !(await b.client.peers()).any((p) => p.isActive),
         );
+        if (fromVolunteer) {
+          // The receiving process can re-ACK a committed frame from RAM.
+          // Keep both nodes running and restore only the pre-registered
+          // regular paths. No fresh invitation, flush or session callback.
+          final refused = [for (final path in relayPaths) path.refused];
+          // Outlast the generated client's one-minute reconnect cap.
+          final until = clock.elapsed + const Duration(seconds: 75);
+          while (clock.elapsed < until) {
+            expect(await pending(), equals(original));
+            for (final client in [a.client, b.client]) {
+              expect((await client.peers()).where((p) => p.isActive), isEmpty);
+            }
+            await Future<void>.delayed(const Duration(seconds: 1));
+          }
+          expect(await pending(), equals(original));
+          for (final (index, path) in relayPaths.indexed) {
+            expect(path.refused, greaterThan(refused[index]));
+            expect(path.forwardedBytes, 0);
+          }
+          mark('regular paths open after prolonged outage');
+          for (final path in relayPaths) {
+            path.resume();
+          }
+          await verifyRelay();
+          mark('regular relay reconnected automatically');
+          await waitFor('regular relay drained volunteer replay', converged);
+          await verifyRelay();
+          right.service.onGroupEntry = ingest;
+          return;
+        }
         await close();
         await reopen();
         expect(await pending(), equals(original));
@@ -1179,6 +1255,9 @@ void main() {
         }
       }
 
+      if (temporary != null) {
+        await replayAfterLostReceipt(fromVolunteer: true);
+      }
       await replayAfterLostReceipt();
       if (mailbox != null) {
         await replayAfterLostReceipt(throughMail: true);
@@ -1292,6 +1371,13 @@ void main() {
     partitionCase(viaRelay: true),
     skip: dylib == null || hv == null,
     timeout: const Timeout(Duration(minutes: 4)),
+  );
+
+  test(
+    'group recovery through a volunteer then regular relay and Yggdrasil',
+    partitionCase(viaRelay: true, volunteerFirst: true),
+    skip: dylib == null || hv == null,
+    timeout: const Timeout(Duration(minutes: 5)),
   );
 
   test(

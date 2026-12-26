@@ -2939,6 +2939,30 @@ relay loss. Both runs preserved the queued bytes across profile reopen,
 kept a single channel post and enforced removal after restart. The stand
 restarts native nodes in one test process. It does not simulate power loss.
 
+Run `python3 -B tool/yggdrasil_stand.py --plain-name 'group recovery through a volunteer' -r expanded`
+to lose two successive channel receipts. After both profiles reopen,
+reject both dials to the regular relay. Only the temporary relay may
+carry the queued group and channel updates. Stop it after the recipient
+commits another channel post, before its ACK. Keep both clients running
+with every path closed for 75 seconds. Sample the pending channel IDs
+and bytes and the absence of live peers once per second. Require both
+clients to retry the regular relay during the outage. Open only those
+two gates and check automatic reconnection, matching histories and
+empty queues without another invitation or a manual flush. Lose the
+next receipt on the regular relay and repeat the offline restart,
+ygg0 replay and removal checks above. Both relays use different pinned
+test identities on loopback. The outage is real elapsed time, while
+the earlier five-hour silence is simulated in the retry records.
+
+On 2026-12-26 both runs passed. With Veil 0.12.14 the two regular
+sessions opened 26.7 s apart. The stand saw both connected 62.5 s after
+opening the gates and empty queues another 53.6 s later. With the local
+candidate d95a37e5 the corresponding intervals were 5.3 s, 49.1 s
+and 3.7 s. Both runs preserved a single copy after the second lost ACK
+and enforced removal after restart. These single runs include independent
+retry timers and do not establish a performance difference between builds.
+The sender can regain a relay session while the recipient is still offline.
+
 Run `python3 -B tool/yggdrasil_stand.py --plain-name 'group attachment switches to relays' -r expanded`
 to withdraw direct file consent on the sender and receiver in separate runs.
 Start an 8 MiB + 17 byte group attachment over ygg0 with both relays offline.
@@ -6161,6 +6185,31 @@ Yggdrasil при потере подтверждения. Для другой з
 открытия профилей, сообщение осталось в одном экземпляре, исключение
 участника сохранилось после перезапуска. Стенд перезапускает узлы внутри
 одного тестового процесса. Отключение питания не моделируется.
+
+Команда `python3 -B tool/yggdrasil_stand.py --plain-name 'group recovery through a volunteer' -r expanded`
+проверяет потерю двух подтверждений подряд. После перезапуска профилей
+стенд отклоняет обе попытки подключения к штатному реле. Очереди группы
+и канала должны опустеть через временное реле. Получатель сохраняет ещё
+одну запись канала, но до подтверждения стенд отключает временное реле.
+Оба клиента продолжают работать 75 секунд без связи. Каждую секунду
+стенд сверяет идентификаторы и байты кадров канала в очереди и проверяет
+отсутствие активных соседей. Оба клиента должны повторить подключение
+к штатному реле ещё во время обрыва. После открытия путей к нему истории
+должны совпасть, а очереди опустеть без нового приглашения и ручной
+отправки. Следующее подтверждение теряется на штатном реле. Затем стенд
+повторяет перезапуск без сети, доставку через ygg0 и проверку исключения.
+Реле работают на локальном интерфейсе с разными закреплёнными ключами.
+Обрыв длится реальные 75 секунд. Предыдущие пять часов тишины имитируются
+в записях о повторных попытках.
+
+26.12.2026 оба прогона прошли. На Veil 0.12.14 клиенты подключились
+к штатному реле с разницей 26,7 с. Стенд увидел обе сессии через 62,5 с
+после открытия путей. Ещё через 53,6 с очереди опустели. На локальной
+сборке d95a37e5 эти интервалы составили 5,3 с, 49,1 с и 3,7 с. В обоих
+случаях после второй потери подтверждения осталась одна копия записи,
+а исключение сохранилось после перезапуска. У клиентов независимые таймеры
+повтора. Отправитель может восстановить связь с реле раньше получателя.
+По одному прогону на версию нельзя судить о разнице в быстродействии.
 
 Команда `python3 -B tool/yggdrasil_stand.py --plain-name 'group attachment switches to relays' -r expanded`
 проверяет отзыв согласия у отправителя и получателя в отдельных прогонах.
