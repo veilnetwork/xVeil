@@ -238,7 +238,15 @@ class NostrMailRelay {
               for (var i = range.first; i < range.end; i++)
                 i.toRadixString(16).padLeft(2, '0'),
             };
-      if (!await allowed()) throw const _SubscriptionStopped();
+      // A route may be restored or revoked while WSS connects. Never send
+      // the mailbox label in that case, or advance a history cursor as if
+      // a withheld page were an empty reply.
+      Future<bool> permitted() async {
+        if (!await allowed()) throw const _SubscriptionStopped();
+        return true;
+      }
+
+      await permitted();
       await _exchange(
         [
           'REQ',
@@ -298,7 +306,7 @@ class NostrMailRelay {
           }
           return result.ids.length >= limit;
         },
-        allowed: latestOffers ? allowed : null,
+        allowed: permitted,
         stop: live?.stop,
       );
       return result;
@@ -312,6 +320,8 @@ class NostrMailRelay {
     try {
       await page(32, partial: head);
       _stalledHead = null;
+    } on _SubscriptionStopped {
+      return rows;
     } on TimeoutException {
       if (rows.isEmpty) rethrow;
       // Deliver a partial head promptly. If the same prefix keeps arriving
@@ -587,9 +597,14 @@ class NostrChatRoute {
   Future<bool> _active() async {
     final check = ++_check;
     final contact = _contactRevision;
+    final fallback = _fallbackRevision;
     var permitted = false;
     try {
-      permitted = !_closed && await allowed() && contact == _contactRevision;
+      permitted =
+          !_closed &&
+          await allowed() &&
+          contact == _contactRevision &&
+          fallback == _fallbackRevision;
       return permitted;
     } finally {
       if (_check == check) _lastPermitted = permitted;
@@ -866,9 +881,11 @@ class NostrChatRoute {
     bool Function() current,
   ) async {
     Future<bool> permitted() async {
+      final fallback = _fallbackRevision;
       if (!current() ||
           !await _active() ||
           !await _endpointPermitted(envelope) ||
+          fallback != _fallbackRevision ||
           !current()) {
         return false;
       }
@@ -1049,21 +1066,26 @@ class NostrChatRoute {
   }
 
   bool? _observedFallback;
+  int _fallbackRevision = 0;
 
   /// Peer inventory only prompts a recheck. The mailbox connection still
   /// obtains its own fresh route and consent decisions before subscribing.
-  void observeFallback(bool permitted) {
-    if (_closed || _observedFallback == permitted) return;
+  /// Returns true only when an ordinary inbox also needs an early poll.
+  bool observeFallback(bool permitted) {
+    if (_closed || _observedFallback == permitted) return false;
     final previous = _observedFallback;
     _observedFallback = permitted;
     if (!permitted) {
+      _fallbackRevision++;
       _check++;
       _lastPermitted = false;
       // Preserve text and receipts already fetched by ordinary polling.
       _stopSubscriptions();
     } else if (previous == false) {
       listenForOffers();
+      return true;
     }
+    return false;
   }
 
   void _stopSubscriptions() {
@@ -1347,46 +1369,55 @@ class NostrChatRoute {
     Future<bool> permitted() async {
       if (!current() || !await _active() || !current()) return false;
       if (deviceRoute == null) return true;
+      final fallback = _fallbackRevision;
       final consent = allowEndpoints;
       return consent != null &&
           endpointsCurrent() &&
           await consent().timeout(const Duration(seconds: 2)) &&
+          fallback == _fallbackRevision &&
           endpointsCurrent();
     }
 
     _reading = true;
     try {
       var timeouts = 0, errors = 0;
-      final batches = await Future.wait(
+      final batches = Stream.fromFutures(
         _relays.map((relay) async {
           try {
-            // A device route has no chat history. Even subscribing exposes
-            // the IP and label, so recheck consent before and after TLS.
-            final paired = deviceRoute != null;
             return await relay.fetch(
               _incoming,
-              latestOffers: paired,
+              latestOffers: deviceRoute != null,
               allowed: permitted,
             );
           } on TimeoutException {
             timeouts++;
-            return <String, Uint8List>{};
+          } on _SubscriptionStopped {
+            // The local route decision changed during a device poll.
           } catch (_) {
             errors++;
-            return <String, Uint8List>{};
           }
+          return <String, Uint8List>{};
         }),
       );
-      final rows = {for (final batch in batches) ...batch};
-      await _deliverRows(
-        rows,
-        deliver,
-        current: current,
-        mailbox: true,
-        endpointsCurrent: endpointsCurrent,
-      );
+      // Fetch concurrently but hand batches to the inbox one at a time,
+      // in completion order. A stalled relay must not hold back the rest.
+      // Even declined events get only one attempt per poll.
+      final seen = <String>{};
+      await for (final batch in batches) {
+        final rows = {
+          for (final row in batch.entries)
+            if (seen.add(row.key)) row.key: row.value,
+        };
+        await _deliverRows(
+          rows,
+          deliver,
+          current: current,
+          mailbox: true,
+          endpointsCurrent: endpointsCurrent,
+        );
+      }
       assert(() {
-        onPollForTest?.call(rows.length, timeouts, errors);
+        onPollForTest?.call(seen.length, timeouts, errors);
         return true;
       }());
     } finally {

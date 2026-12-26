@@ -2337,11 +2337,22 @@ can stay open alongside a relay, but not a direct session to this contact.
 Use `--room-request` or `--file-request` instead of `--call-request` to skip
 address publication before a two-person video room or a group attachment
 download. Ordinary Nostr polling prepares membership and the attachment
-reference while the initiator still refuses address exchange. Both endpoint
-caches must be empty before the action. Require both sides to learn the
+reference while the initiator still refuses address exchange. In these
+request-only fixtures, outbound group receipts cannot start automatic
+endpoint sharing on the responder before the first inbound offer. Otherwise
+the initiator can dial a prepublished address without exercising the reply.
+The live responder, both consent checks and normal application behaviour
+outside the fixture are unchanged. Both endpoint caches must be empty
+before the action. Require both sides to learn the
 other's address without further manual polls. The file test allows only
 latest-offer reads during setup. Disconnect Nostr once the direct route
 is established and verify the bytes and receipt as in `--file`.
+
+On 2026-12-26 the isolated system Yggdrasil stand established the file
+route in 5.31 s with `--file-request` and 1.01 s with `--file`. Both runs
+verified the group attachment and receipt after Nostr disconnected.
+The room rang in 1.85 s with `--room-request`. Synthetic audio and video
+resumed after direct permission was withdrawn and granted again.
 
 Run `bash tool/nostr_stand.sh --room -r expanded` for two group members.
 Deliver membership through Nostr while the caller still denies endpoint
@@ -4481,11 +4492,23 @@ Veil, но закрывается при прямом соединении с э
 без предварительной публикации адреса замените `--call-request` на
 `--room-request` или `--file-request`. Пока инициатор запрещает обмен
 адресами, опрос Nostr доставляет состав группы и при необходимости
-ссылку на вложение. В начале проверки оба кэша адресов пусты.
+ссылку на вложение. Только в этих сценариях стенд запрещает отвечающей
+стороне автоматически начинать обмен адресами при отправке квитанций
+до получения первого адреса. Иначе инициатор мог бы использовать заранее
+опубликованный адрес и не проверить ответ на запрос. Подписка на запросы,
+проверки согласия и поведение приложения вне стенда сохранены.
+В начале проверки оба кэша адресов пусты.
 Оба участника должны получить адрес друг друга без дальнейшего ручного
 опроса. При загрузке стенд разрешает только запросы последних объявлений,
 отключает Nostr после установки прямого соединения и проверяет содержимое
 файла и квитанцию, как в `--file`.
+
+26.12.2026 на изолированном стенде с системным Yggdrasil маршрут для
+файла установился за 5,31 с с параметром `--file-request` и за 1,01 с
+с параметром `--file`. В обоих случаях после отключения Nostr проверены
+вложение и квитанция. С параметром `--room-request` звонок поступил
+за 1,85 с. После отзыва и повторной выдачи разрешения возобновились
+оба потока синтетических медиаданных.
 
 Для двух участников группы выполните
 `bash tool/nostr_stand.sh --room -r expanded`. Состав группы приходит
@@ -4694,6 +4717,22 @@ With the native libraries above, matching bindings, the embedded Veil Nostr
 mail API and OpenSSL on PATH, run
 `flutter test --no-pub test/nostr_mail_native_test.dart`. Check that the
 test actually ran. A skipped case provides no evidence of delivery.
+
+Run `TMPDIR=/private/tmp/ flutter test --no-pub test/nostr_poll_test.dart test/nostr_call_lookup_test.dart`
+for polling during route changes. A transition to permitted fallback prompts
+one early poll. Repeated notifications during a poll coalesce. A restored
+direct route cancels a queued wake and invalidates a pending publication
+check. Independent contacts keep polling if another contact stalls. The
+ordinary interval remains 30 seconds.
+
+The native stand revokes permission during the WSS upgrade. The socket
+must close without a REQ or mailbox label. A relay can still observe the
+connection itself. Check for `Nostr mirrored group and community poll passed`.
+Two WSS paths on one local test server serve the same signed events. One
+path waits until the group entry and community invitation arrive through
+the other. Releasing it must not duplicate either event. Each relay batch
+is processed in completion order. If local delivery declines an event, a
+later poll can retry it. Mirrors cannot retry it within the same poll.
 
 Check for `Nostr signed file request and holder metadata passed`. With
 direct transport down, the request leaves the outbox and the holder replies.
@@ -4943,6 +4982,22 @@ used the development Veil checkout at 8ab94038 and no optional load phase.
 почты Nostr во встроенном Veil и доступным через PATH OpenSSL запустите
 `flutter test --no-pub test/nostr_mail_native_test.dart`. Убедитесь, что тест
 выполнился. Пропущенный тест не подтверждает доставку.
+
+Команда `TMPDIR=/private/tmp/ flutter test --no-pub test/nostr_poll_test.dart test/nostr_call_lookup_test.dart`
+проверяет опрос при смене маршрута. Когда резервная доставка становится
+доступна, клиент назначает внеочередной опрос. Повторные запросы во время
+чтения объединяются. Возврат прямой связи отменяет отложенный опрос и
+делает устаревший результат проверки перед публикацией недействительным.
+Задержка одного контакта не мешает остальным. Обычный интервал — 30 секунд.
+
+На нативном стенде разрешение отзывается во время установки WSS-соединения.
+Сокет должен закрыться без отправки REQ и метки ящика. Сам факт подключения
+реле по-прежнему видит. Проверьте строку `Nostr mirrored group and community poll passed`.
+Два WSS-адреса одного локального сервера отдают одинаковые подписанные
+события. Один адрес ждёт, пока через другой придут запись группы и приглашение
+в сообщество. После снятия задержки оба события должны остаться в одном
+экземпляре. Клиент обрабатывает ответы по мере поступления. Если приложение
+отклонило событие, повтор возможен со следующего опроса.
 
 Проверьте строку `Nostr signed file request and holder metadata passed`.
 Без прямого соединения запрос уходит из очереди, а участник с копией

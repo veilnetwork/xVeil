@@ -2597,8 +2597,13 @@ void main() {
       right.service.routeFor = sender.routeFor;
       left.service.prepareDirectRoute = (peer) =>
           unawaited(receiver.warmForMessaging(peer));
-      right.service.prepareDirectRoute = (peer) =>
-          unawaited(sender.warmForMessaging(peer));
+      right.service.prepareDirectRoute = (peer) {
+        // Group setup sends receipts and can publish the responder's address
+        // before the user action. In request-only runs leave the live responder
+        // enabled, but do not initiate an exchange from that side.
+        if (requestOnly && sender.knownEndpoints(peer).isEmpty) return;
+        unawaited(sender.warmForMessaging(peer));
+      };
       final route = right.service.nostrRouteFor!(alice)!;
       final inbound = left.service.nostrRouteFor!(bob)!;
       final offer = b.listener.invitationFor(b.invite, b.invite)!;

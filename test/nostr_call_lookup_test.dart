@@ -85,6 +85,7 @@ class _Relay extends Fake implements NostrMailRelay {
     return accepted;
   }
 
+  Map<String, Uint8List>? page;
   final sent = Completer<void>();
   final release = Completer<void>();
   int requests = 0;
@@ -100,6 +101,7 @@ class _Relay extends Fake implements NostrMailRelay {
     latest = latestOffers;
     if (!sent.isCompleted) sent.complete();
     await release.future;
+    if (page != null) return page!;
     final ts = DateTime.now().millisecondsSinceEpoch;
     Uint8List offer(int time) => WireEnvelope.p2pEndpoints(
       jsonEncode({
@@ -133,6 +135,7 @@ void main() {
 
   NostrChatRoute create({
     bool enabled = true,
+    Future<bool> Function()? policy,
     bool groups = false,
     Future<void> Function(InboundMessage)? replies,
     _Relay? second,
@@ -144,7 +147,7 @@ void main() {
       groups: groups,
       onEndpointReply: replies,
       onGroupReply: groups ? receive : null,
-      allowed: () async => active,
+      allowed: policy ?? () async => active,
       accepted: () async => true,
       allowEndpoints: enabled ? () async => consent : null,
       outgoing: Uint8List(32),
@@ -903,6 +906,98 @@ void main() {
       expect(delivered, isEmpty);
     });
   }
+
+  test('a returning direct route invalidates a late publish check', () async {
+    final started = Completer<void>();
+    final decision = Completer<bool>();
+    var writing = false;
+    relay.beforeWrite = () => writing = true;
+    final route = create(
+      policy: () async {
+        if (!writing) return true;
+        started.complete();
+        return decision.future;
+      },
+    );
+    final send = route.deposit(
+      const WireEnvelope.message('pending', id: 'm').encode(),
+    );
+    await started.future.timeout(const Duration(seconds: 1));
+    route.observeFallback(false);
+    decision.complete(true);
+    expect(await send, 0);
+    expect(relay.submissions, 0);
+  });
+
+  for (final revoke in [false, true]) {
+    test('mailbox delivers before a silent relay, revoke=$revoke', () async {
+      final fast = _Relay();
+      final route = create(second: fast, groups: true);
+      final group = const WireEnvelope.groupEntry(
+        '{}',
+      ).withFrameId('grp:${'12' * 32}:${'34' * 32}:${_me.hex}').encode();
+      final invite = const WireEnvelope.spaceInvite(
+        '{}',
+      ).withFrameId('space-invite:${'56' * 32}').encode();
+      fast.page = {'group': group, 'invite': invite};
+      relay.page = {
+        ...fast.page!,
+        'chat': const WireEnvelope.message('later', id: 'm').encode(),
+      };
+      final counts = <int>[];
+      route.onPollForTest = (verified, timeouts, errors) =>
+          counts.addAll([verified, timeouts, errors]);
+      final poll = route.drain(receive);
+      await Future.wait([relay.sent.future, fast.sent.future]);
+      fast.release.complete();
+      await pumpEventQueue();
+      final early = [...delivered];
+      if (revoke) route.stopReplies();
+      relay.release.complete();
+      await poll;
+      expect(early, [WireKind.groupEntry, WireKind.spaceInvite]);
+      expect(delivered, [...early, if (!revoke) WireKind.message]);
+      expect(counts, [3, 0, 0]);
+      await route.drain(receive);
+      expect(delivered, [...early, WireKind.message]);
+    });
+  }
+
+  test('mirror duplicates wait for the next poll after a decline', () async {
+    final fast = _Relay();
+    final route = create(second: fast);
+    final frame = const WireEnvelope.message('first', id: 'm').encode();
+    fast.page = {'first': frame};
+    relay.page = {
+      'first': frame,
+      'second': const WireEnvelope.message('next', id: 'n').encode(),
+    };
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final ids = <String>[];
+    Future<void> deliver(InboundMessage message) async {
+      final id = WireEnvelope.decode(message.payload).id!;
+      ids.add(id);
+      if (id == 'm' && !entered.isCompleted) {
+        entered.complete();
+        await release.future;
+        message.onDeclined!('try again');
+      }
+    }
+
+    final poll = route.drain(deliver);
+    fast.release.complete();
+    await entered.future.timeout(const Duration(seconds: 1));
+    relay.release.complete();
+    await pumpEventQueue();
+    expect(ids, ['m']);
+    release.complete();
+    await poll;
+    expect(ids, ['m', 'n']);
+    await route.drain(deliver);
+    await route.drain(deliver);
+    expect(ids, ['m', 'n', 'm']);
+  });
 
   test('a fast relay wins once, leaving chat for the regular poll', () async {
     final slow = _Relay();

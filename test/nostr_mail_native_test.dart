@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -163,10 +164,30 @@ void main() {
       Map<String, dynamic>? stalledEvent;
       Map<String, dynamic>? behindStall;
       var stalledHeads = 0;
+      var pollAllowed = true;
+      final revokedFrames = <String>[];
+      final revokedClosed = Completer<void>();
+      final mirrorWaiting = Completer<void>();
+      final releaseMirror = Completer<void>();
       server.listen((request) async {
+        if (request.uri.path == '/revoke') {
+          pollAllowed = false;
+          final ws = await WebSocketTransformer.upgrade(request);
+          await for (final frame in ws) {
+            final message = jsonDecode(frame as String) as List;
+            revokedFrames.add(message.first as String);
+            ws.add(jsonEncode(['EOSE', message[1]]));
+          }
+          revokedClosed.complete();
+          return;
+        }
         final ws = await WebSocketTransformer.upgrade(request);
         await for (final frame in ws) {
           final msg = jsonDecode(frame as String) as List;
+          if (request.uri.path == '/mirror' && msg.first == 'REQ') {
+            if (!mirrorWaiting.isCompleted) mirrorWaiting.complete();
+            await releaseMirror.future;
+          }
           final stalled = stalledEvent;
           if (msg.first == 'REQ' &&
               stalled != null &&
@@ -281,6 +302,18 @@ void main() {
       expect(
         () => NostrMailRelay(Uri.parse('wss://user@example.org'), events),
         throwsFormatException,
+      );
+      final revoked = NostrMailRelay(
+        Uri.parse('wss://127.0.0.1:${server.port}/revoke'),
+        events,
+      );
+      await revoked.fetch(Uint8List(32), allowed: () async => pollAllowed);
+      await revokedClosed.future.timeout(const Duration(seconds: 2));
+      expect(pollAllowed, isFalse);
+      expect(
+        revokedFrames,
+        isEmpty,
+        reason: 'permission changed during upgrade',
       );
       var left = await stand.chat(a.client, a.path, b.invite);
       var right = await stand.chat(b.client, b.path, a.invite);
@@ -487,6 +520,43 @@ void main() {
         (msg) async => declined.add(WireEnvelope.decode(msg.payload).kind),
       );
       expect(declined, isEmpty);
+      // Same signed events over two WSS connections. Keep the first mirror
+      // silent until both group and community frames arrive on the second.
+      final mirror = NostrChatRoute(
+        me: bob,
+        peer: alice,
+        crypto: reader.crypto,
+        allowed: reader.allowed,
+        accepted: reader.accepted,
+        groups: true,
+        outgoing: stress.incoming,
+        incoming: stress.outgoing,
+        relays: [
+          NostrMailRelay(Uri.parse('${settings.urls}/mirror'), events),
+          NostrMailRelay(Uri.parse(settings.urls), events),
+        ],
+      );
+      addTearDown(mirror.close);
+      final mirroredKinds = <WireKind>[];
+      final both = Completer<void>();
+      final poll = mirror.drain((msg) async {
+        mirroredKinds.add(WireEnvelope.decode(msg.payload).kind);
+        if (mirroredKinds.length == 2) both.complete();
+      });
+      try {
+        await Future.wait([
+          mirrorWaiting.future,
+          both.future,
+        ]).timeout(const Duration(seconds: 5));
+      } finally {
+        releaseMirror.complete();
+        await poll;
+      }
+      expect(
+        mirroredKinds,
+        unorderedEquals([WireKind.groupEntry, WireKind.spaceInvite]),
+      );
+      debugPrint('Nostr mirrored group and community poll passed');
       final earlierWire = await writer.crypto.seal(
         recipient: bob,
         appId: chatAppIdFor(bob),

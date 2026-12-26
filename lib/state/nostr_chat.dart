@@ -498,6 +498,8 @@ class NostrChats {
       if (_closed) return false;
       final previous = _routes.remove(peer.hex);
       if (previous != null) {
+        _polling.remove(previous);
+        _wake.remove(previous);
         previous.close();
         route?.retainConsumedFrom(previous);
       }
@@ -536,11 +538,8 @@ class NostrChats {
     _startPeerObserver?.call();
     _startPeerObserver = null;
     _service.nostrRouteFor = _lookup;
-    unawaited(_poll());
-    _timer = Timer.periodic(
-      const Duration(seconds: 30),
-      (_) => unawaited(_poll()),
-    );
+    _poll();
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _poll());
   }
 
   void observePeers(List<PeerInfo> peers) {
@@ -548,25 +547,53 @@ class NostrChats {
     for (final route in _routes.values) {
       final config = settings(route.peer);
       if (config == null) continue;
-      route.observeFallback(_permitsFallback(route.peer, peers, config));
+      final permitted = _permitsFallback(route.peer, peers, config);
+      if (route.observeFallback(permitted)) {
+        if (_polling.contains(route)) {
+          _wake.add(route);
+        } else {
+          _startPoll(route);
+        }
+      } else if (!permitted) {
+        _wake.remove(route);
+      }
     }
   }
 
-  Future<void> _poll() async {
-    for (final route in _routes.values) {
-      route.listenForOffers();
-    }
+  // One poll per configured route. A slow contact must not delay another
+  // inbox or accumulate new checkpoint jobs every 30 seconds.
+  final _polling = <NostrChatRoute>{};
+  final _wake = <NostrChatRoute>{};
+
+  void _startPoll(NostrChatRoute route) {
+    if (_polling.add(route)) unawaited(_pollRoute(route));
+  }
+
+  void _poll() {
+    if (_closed) return;
     for (final route in _routes.values.toList()) {
-      if (_closed) return;
+      route.listenForOffers();
+      _startPoll(route);
+    }
+  }
+
+  Future<void> _pollRoute(NostrChatRoute route) async {
+    try {
       try {
         await _checkpoint(route.peer);
-      } catch (_) {}
-      try {
-        await route.drain(
-          (msg) => _service.deliverInbound(msg, waitForReceipts: false),
-        );
       } catch (_) {
-        // Retry on the next tick without logging contact or relay addresses.
+        // An unavailable snapshot does not prevent reading sealed mail.
+      }
+      if (!identical(_lookup(route.peer), route)) return;
+      await route.drain(
+        (msg) => _service.deliverInbound(msg, waitForReceipts: false),
+      );
+    } catch (_) {
+      // Retry on the next tick without logging contact or relay addresses.
+    } finally {
+      _polling.remove(route);
+      if (_wake.remove(route) && identical(_lookup(route.peer), route)) {
+        _startPoll(route);
       }
     }
   }
@@ -574,6 +601,8 @@ class NostrChats {
   void close() {
     _closed = true;
     _timer?.cancel();
+    _polling.clear();
+    _wake.clear();
     for (final route in _routes.values) {
       route.close();
     }
