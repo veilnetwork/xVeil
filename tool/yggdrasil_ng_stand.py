@@ -254,8 +254,8 @@ def restart_dialer(binary, neighbour, *, probe=False):
                 return
             for role, worker in (("dial", child), ("listen", stable)):
                 worker.stdin.write(bytes(32) + bytes([5, 0, 0]))
-                path, session, tx, rx = receive(worker, b"STATUS")
-                print(f"{role} path={path.decode()} session={session.decode()} "
+                path, age, tx, rx = receive(worker, b"STATUS")
+                print(f"{role} path={path.decode()} session_s={age.decode()} "
                       f"tx={int(tx)} rx={int(rx)}", flush=True)
 
         # Select the actual dial side, without changing production address ordering.
@@ -263,14 +263,29 @@ def restart_dialer(binary, neighbour, *, probe=False):
                               key=lambda row: row[0])
         addr, child, seed = dial
         other, stable, _ = listen
-        attach(stable, addr, b"LISTEN")
+        maximum_hello = 24 + 64 * 1024
+        if not probe:
+            attach(stable, addr, b"LISTEN")
         for iteration in range(3):
             port = attach(child, other, b"DIAL")
+            if probe and iteration == 0:
+                # The remote worker has no listener yet. Require the local
+                # adapter to retire a full cancelled hello before enabling it.
+                with socket.create_connection(("::1", port), timeout=3) as expired:
+                    expired.sendall(b"expired".ljust(maximum_hello, b"\0"))
+                    expired.shutdown(socket.SHUT_WR)
+                    if expired.recv(1):
+                        raise RuntimeError("Unexpected reply to expired hello")
+                print("Cancelled maximum hello released before listen", flush=True)
+                attach(stable, addr, b"LISTEN")
             # Match Veil's 10 s handshake window. A late connection must
             # never deliver bytes belonging to an expired local caller.
             started = time.monotonic()
             for attempt in range(1, 10):
                 token = bytes([iteration, attempt]) + b"hello"
+                if probe:
+                    # Exercise EOF at the largest Veil header + handshake body.
+                    token = token.ljust(maximum_hello, b"\0")
                 with socket.create_connection(("::1", port), timeout=10) as client:
                     client.sendall(token)
                     if not select.select([server], [], [], 10)[0]:

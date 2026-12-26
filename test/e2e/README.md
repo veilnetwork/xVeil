@@ -659,11 +659,31 @@ TCP recovery separately from Veil admission and application retries.
 
 Append `--probe` to `--restart-dialer` for a separately built worker.
 Only this build accepts a local status query for its sole approved peer.
-After a timeout or successful round trip, it reports whether Yggdrasil
-lists a path and a session, plus the session's TX and RX byte counters.
-These are separate observations. Neither flag proves delivery. No keys,
-addresses or application data are logged. The default worker must reject
-the query in `--retry-uplink`.
+After a timeout or successful round trip it compares the route with
+the last observed one and reports session age and TX/RX counters.
+The path and session snapshots are separate. A missing path does not
+erase the last observation. No coordinates, keys, addresses or application
+data are logged. The default worker rejects this query in `--retry-uplink`.
+
+On 2026-12-26 the initial seven-byte probe recovered in 1.46 and 73.20 s.
+On the slower restart the surviving listener kept its original session
+through six timeouts. At the seventh sample both path and session were
+absent. On success it reported the same path and a 1.67 s old session.
+The dialer's session was 72.15 s old. This does not isolate the cause.
+
+The probe now pads each distinct token to 65,560 bytes, the largest
+Veil 0.12.14 handshake body plus its 24-byte header. Before mesh TCP
+connects, the adapter accepts one such frame and checks for EOF even
+when full. One extra byte retires that caller. This limit does not apply
+to the established stream. In `--test-policy`, a cancelled 16 KiB
+preface previously kept the next attempt waiting beyond 500 ms.
+Two maximum-size trials on 2026-12-26 took 1.56/2.24 s and 1.56/2.26 s
+after restart without any timeouts. To make cancellation reproducible,
+the probe now first closes a full local hello while the remote listener
+is disabled. It requires EOF within three seconds before enabling the
+listener and comparing the next token byte for byte. The cancellation
+trial passed with restarts in 1.56 and 2.26 s. This check is
+independent of the intermittent minute-long mesh recovery delay.
 
 On 2026-12-22 the default worker recovered in 1.46 and 62.18 s. Two
 instrumented runs took 1.46 s for the first restart and 74.19 or 73.25 s
@@ -2409,11 +2429,33 @@ Android проверяет, что непрочитанным осталось �
 С параметром `--restart-dialer --probe` стенд отдельно собирает процесс
 с диагностикой. Только эта сборка принимает локальный запрос о состоянии
 единственного разрешённого собеседника. После тайм-аута или успешного
-обмена стенд показывает наличие маршрута и сессии по данным Yggdrasil,
-а также счётчики отправленных и полученных байтов. Показания снимаются
-по отдельности. Наличие маршрута и сессии не гарантирует доставку.
-Ключи, адреса и данные приложения в журнал не выводятся. Отказ обычной
-сборки от диагностической команды проверяется в `--retry-uplink`.
+обмена стенд сравнивает маршрут с последним известным и выводит возраст
+сессии и счётчики передачи и приёма. При исчезновении маршрута предыдущее
+наблюдение сохраняется. Маршрут и сессия проверяются по отдельности.
+Координаты маршрута, ключи, адреса и данные приложения в журнал не попадают.
+Обычная сборка отклоняет этот запрос в `--retry-uplink`.
+
+26.12.2026 с меткой из семи байт связь восстановилась за 1,46 и 73,20 с.
+Во втором случае принимающий узел сохранял исходную сессию в течение
+шести тайм-аутов. При седьмой проверке и маршрут, и сессия отсутствовали.
+После восстановления маршрут совпал с прежним. Возраст сессии составил
+1,67 с у получателя и 72,15 с у инициатора. Причину задержки установить
+по этим данным нельзя.
+
+Теперь в режиме `--probe` каждая уникальная метка дополнена до 65 560 байт.
+Это максимальный размер начального кадра Veil 0.12.14 с заголовком в 24 байта.
+До установки TCP-соединения в сети Yggdrasil адаптер принимает один такой
+кадр и замечает закрытие сокета даже при полном буфере. Лишний байт
+завершает только эту попытку. На установленное соединение лимит не действует.
+До исправления в `--test-policy` отмена после 16 КиБ данных не освобождала
+соединение за 500 мс.
+В двух опытах 26.12.2026 с максимальным размером кадра после перезапуска
+потребовалось 1,56/2,24 с и 1,56/2,26 с без тайм-аутов. Для воспроизводимой
+проверки отмены стенд теперь сначала завершает запись полного кадра при
+отключённом приёме на другой стороне. Он ждёт закрытия локального соединения
+до трёх секунд, затем включает приём и побайтно сверяет следующую метку.
+Проверка с отменой прошла, перезапуски заняли 1,56 и 2,26 с.
+Это не исключает минутных задержек восстановления сети.
 
 22.12.2026 обычная сборка восстановила обмен за 1,46 и 62,18 с. В двух
 прогонах с диагностикой первый перезапуск занял 1,46 с, второй 74,19 и

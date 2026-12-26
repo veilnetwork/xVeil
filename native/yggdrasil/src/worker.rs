@@ -119,8 +119,7 @@ async fn attach(
     let (remote, dial) = match (routed, record[32]) {
         #[cfg(feature = "stand-probe")]
         (true, 5) if peer == [0; 32] && port == 0 => {
-            let (path, session, tx, rx) = node.probe().await?;
-            return reply(&format!("STATUS {path} {session} {tx} {rx}"));
+            return reply(&format!("STATUS {}", node.probe().await?));
         }
         (true, 4) if port == 0 && peer == [0; 32] => {
             node.retry_uplink().await?;

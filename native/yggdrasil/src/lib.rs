@@ -72,12 +72,19 @@ impl Device for Packets {
 // A slow or unreachable neighbour must never stall packet delivery for
 // another one. Limit memory and let TCP recover lost packets by retransmission.
 pub const MAX_PEERS: usize = 32;
+
+// Veil 0.12.14 sends one framed hello before waiting for a response.
+// veil_proto::header::HEADER_SIZE + veil_session::handshake::MAX_HANDSHAKE_FRAME_BODY.
+const MAX_PREFACE: usize = 24 + 64 * 1024;
+
 type Routes = Arc<Mutex<HashMap<Ipv6Addr, mpsc::Sender<Vec<u8>>>>>;
 
 pub struct Node {
     core: Arc<Core>,
     ip: Arc<ReadWriteCloser>,
     routes: Routes,
+    #[cfg(feature = "stand-probe")]
+    last_path: Mutex<Option<Vec<u64>>>,
     uplink: Option<[u8; 32]>,
     reader: tokio::task::JoinHandle<()>,
 }
@@ -127,6 +134,8 @@ impl Node {
             core,
             ip,
             routes,
+            #[cfg(feature = "stand-probe")]
+            last_path: Mutex::default(),
             reader,
             uplink: None,
         }
@@ -206,7 +215,7 @@ impl Node {
     /// Restart stand only. Report aggregate state for its single approved
     /// peer, never keys, packet bytes, addresses or the neighbour's traffic.
     #[cfg(feature = "stand-probe")]
-    pub async fn probe(&self) -> io::Result<(bool, bool, u64, u64)> {
+    pub async fn probe(&self) -> io::Result<String> {
         let addr = {
             let routes = self.routes.lock().map_err(|_| io::ErrorKind::Other)?;
             if routes.len() != 1 {
@@ -218,8 +227,24 @@ impl Node {
             .core
             .get_paths()
             .await
-            .iter()
-            .any(|entry| Self::address_for(&entry.key) == addr);
+            .into_iter()
+            .find(|entry| Self::address_for(&entry.key) == addr)
+            .map(|entry| entry.path);
+        // Keep coordinates local. Compare to the last observed route even
+        // across a gap in which the path was absent.
+        let route = match path {
+            None => "absent",
+            Some(current) => {
+                let mut last = self.last_path.lock().map_err(|_| io::ErrorKind::Other)?;
+                let state = match last.as_ref() {
+                    None => "first",
+                    Some(previous) if previous == &current => "same",
+                    Some(_) => "changed",
+                };
+                *last = Some(current);
+                state
+            }
+        };
         let session = self
             .core
             .get_sessions()
@@ -227,8 +252,11 @@ impl Node {
             .into_iter()
             .find(|entry| Self::address_for(&entry.key) == addr);
         Ok(match session {
-            Some(entry) => (path, true, entry.bytes_sent, entry.bytes_recvd),
-            None => (path, false, 0, 0),
+            Some(entry) => format!(
+                "{route} {:.2} {} {}",
+                entry.uptime_seconds, entry.bytes_sent, entry.bytes_recvd
+            ),
+            None => format!("{route} absent 0 0"),
         })
     }
 
@@ -448,7 +476,8 @@ impl Peer {
             let client = pending.take().unwrap().await?;
             client.set_nodelay(true)?;
             stream = Some(client);
-            preface.reserve_exact(16 * 1024);
+            // Leave room to observe EOF even for the largest valid hello.
+            preface.reserve_exact(MAX_PREFACE + 1);
         } else {
             tcp.listen(port).map_err(io::Error::other)?;
         }
@@ -486,9 +515,12 @@ impl Peer {
                 && peer.is_some()
                 && sockets.get::<tcp::Socket>(handle).state() == tcp::State::SynSent
             {
-                while preface.len() < preface.capacity() {
+                loop {
                     match client.try_read_buf(&mut preface) {
                         Ok(0) => return Ok(()),
+                        // Retire only this local caller. Never forward a
+                        // partial oversized preface or stall the next dial.
+                        Ok(_) if preface.len() > MAX_PREFACE => return Ok(()),
                         Ok(_) => {}
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                         Err(e) => return Err(e),
@@ -556,6 +588,9 @@ impl Peer {
                 preface.drain(..n);
             }
             if tcp.can_send() && preface.is_empty() {
+                if preface.capacity() != 0 {
+                    preface = Vec::new();
+                }
                 let stream = stream.as_ref().ok_or(io::ErrorKind::NotConnected)?;
                 let result = tcp
                     .send(|dst| {
@@ -738,16 +773,30 @@ mod tests {
         let remote = SigningKey::generate(&mut OsRng).verifying_key().to_bytes();
         let mut peer = node.authorize(remote).unwrap();
         let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await.unwrap();
-        for _ in 0..2 {
+        for size in [16 * 1024, MAX_PREFACE, MAX_PREFACE + 1, 5] {
             let mut caller = TcpStream::connect(listener.local_addr().unwrap())
                 .await
                 .unwrap();
             let (client, _) = listener.accept().await.unwrap();
-            caller.write_all(b"hello").await.unwrap();
             let sent = peer.sent();
             {
                 let pump = peer.pump(async { Ok(client) }, Some(Node::address_for(&remote)), 9000);
                 tokio::pin!(pump);
+                let hello = vec![1; size];
+                let write = caller.write_all(&hello);
+                if size > MAX_PREFACE {
+                    let (result, _) = timeout(Duration::from_secs(2), async {
+                        tokio::join!(&mut pump, write)
+                    })
+                    .await
+                    .unwrap();
+                    result.unwrap();
+                    continue;
+                }
+                tokio::select! {
+                    result = write => result.unwrap(),
+                    result = &mut pump => panic!("premature close: {result:?}"),
+                }
                 assert!(timeout(Duration::from_millis(40), &mut pump).await.is_err());
                 caller.shutdown().await.unwrap();
                 timeout(Duration::from_millis(500), pump)
