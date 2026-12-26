@@ -4196,6 +4196,18 @@ abstract class AppL10n {
   /// **'Neighbours: {count}'**
   String groupSyncNeighborsLabel(int count);
 
+  /// No description provided for @groupRouteSyncPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Group sync is still pending. Updates or receipts are still queued. Messages may already have reached their recipients.'**
+  String get groupRouteSyncPending;
+
+  /// No description provided for @communityRouteSyncPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Community sync is still pending. Updates or receipts are still queued. Messages may already have reached their recipients.'**
+  String get communityRouteSyncPending;
+
   /// No description provided for @groupRouteCheck.
   ///
   /// In en, this message translates to:

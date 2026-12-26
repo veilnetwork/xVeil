@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/node/node_controller.dart';
+import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/data/transport/bootstrap_invite.dart';
 import 'package:xveil/data/transport/nostr_mail.dart'
     show NostrChatRoute, NostrWriteFailure;
@@ -22,8 +23,20 @@ import 'package:xveil/l10n/app_localizations.dart';
 import 'package:xveil/state/network_observation.dart';
 import 'package:xveil/state/providers.dart';
 
+class _Queue extends Fake implements Storage, GroupOutboxReader {
+  NodeId? pending;
+  bool unavailable = false;
+  @override
+  Future<bool> hasPendingGroupSync(NodeId group) async {
+    if (unavailable) throw StateError('closed');
+    return pending == group;
+  }
+}
+
 class _Groups extends Fake implements GroupService {
   _Groups(this.selfId, this.members);
+  @override
+  final _Queue storage = _Queue();
   @override
   final NodeId selfId;
   final List<NodeId> members;
@@ -401,6 +414,31 @@ void main() {
   final self = NodeId.fromHex('cc' * 32);
   final outside = NodeId.fromHex('dd' * 32);
   final device = NodeId.fromHex('ee' * 32);
+  test('channel checks report community sync independently of connectivity', () async {
+    final service = _Groups(self, [self, contact]);
+    final client = _Local()..active = [peer(contact)];
+    Future<GroupRoutes> read() async => (await GroupRoutes.read(
+      service: service,
+      group: outside,
+      channel: other,
+      client: client,
+      messaging: _Messaging(),
+      chats: null,
+    ))!;
+    service.storage.pending = outside;
+    final queued = await read();
+    expect(queued.direct, 1);
+    service.storage.pending = other;
+    final unrelated = await read();
+    for (final language in ['en', 'ru', 'es']) {
+      final l = await AppL10n.delegate.load(Locale(language));
+      expect(queued.describe(l), contains(l.communityRouteSyncPending));
+      expect(queued.describe(l), isNot(contains(l.groupRouteSyncPending)));
+      expect(unrelated.describe(l), isNot(contains(l.communityRouteSyncPending)));
+    }
+    service.storage.unavailable = true;
+    expect((await read()).direct, 1);
+  });
   testWidgets('group selection bounds mailbox reads during a chat outage', (
     tester,
   ) async {

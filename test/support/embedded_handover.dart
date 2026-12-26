@@ -121,6 +121,7 @@ Future<void> exerciseEmbeddedHandover({
     required bool mesh,
     required bool relay,
     bool denied = false,
+    bool? pending,
   }) async {
     for (final i in [0, 1]) {
       for (final entry in streams.entries) {
@@ -133,6 +134,10 @@ Future<void> exerciseEmbeddedHandover({
           chats: mail[i],
         );
         expect(routes, isNotNull);
+        if (pending != null) {
+          expect(routes!.syncPending, pending);
+          expect(routes.community, entry.value != null);
+        }
         expect(routes!.direct, mesh ? 1 : 0);
         expect(routes.yggdrasil, mesh ? 1 : 0);
         expect(routes.withoutDirect, mesh ? 0 : 1);
@@ -140,7 +145,17 @@ Future<void> exerciseEmbeddedHandover({
         expect(routes.filesUnknown, 0);
         expect(routes.filesDenied, denied && mesh && i == 0 ? 1 : 0);
         expect(routes.paused, relay ? 1 : 0);
-        expect(routes.mailboxes, mesh || relay ? 0 : 1);
+        if (pending == true) {
+          // A refused write can arrive between queuing and inspection.
+          // The queued state remains visible with either relay outcome.
+          expect(
+            routes.mailboxes! + routes.rejected + routes.unconfirmed +
+                routes.waiting,
+            1,
+          );
+        } else {
+          expect(routes.mailboxes, mesh || relay ? 0 : 1);
+        }
       }
     }
     stdout.writeln('Handover panel mesh=$mesh relay=$relay denied=$denied');
@@ -318,6 +333,7 @@ Future<void> exerciseEmbeddedHandover({
       return true;
     });
     await noPeers();
+    await checkPanel(mesh: false, relay: false, pending: true);
     for (final entry in streams.entries) {
       for (final i in [0, 1]) {
         final rows = await groups[i].messagesOf(
@@ -470,7 +486,7 @@ Future<void> exerciseEmbeddedHandover({
   await trace(force: true);
   await until('restored mesh histories and receipts', converged);
   await meshOnly();
-  await checkPanel(mesh: true, relay: false);
+  await checkPanel(mesh: true, relay: false, pending: false);
   expect(accepted(), deposits);
   expect(expected[gid], hasLength(longOutage ? 20 : 16));
   expect(expected[room.space], hasLength(longOutage ? 22 : 18));

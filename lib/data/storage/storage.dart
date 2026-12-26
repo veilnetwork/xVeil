@@ -1299,6 +1299,12 @@ typedef ContactAcceptanceAdmission = ({
   List<String> retiredFrameIds,
 });
 
+/// Local sync work for a whole group or community, including receipts.
+/// An empty queue does not prove that every member has read a post.
+abstract interface class GroupOutboxReader {
+  Future<bool> hasPendingGroupSync(NodeId group);
+}
+
 /// Optional atomic retirement of moot state, guarded by a retained successor.
 /// All rows must still exist with the exact peer and wire bytes. A missing or
 /// changed successor returns false; it must never be recreated after its ACK.

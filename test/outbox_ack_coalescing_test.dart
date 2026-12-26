@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/async_kv_log_store.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
 import 'package:xveil/data/storage/hidden_volume_storage.dart';
@@ -71,6 +72,24 @@ void main() {
       storage.enqueueOutboxFrame(id, peer, Uint8List.fromList(utf8.encode(id)));
   Future<Set<String>> pending() async =>
       (await storage.pendingOutboxFrames()).map((f) => f.frameId).toSet();
+
+  test('group sync follows the last pending update or chunk only', () async {
+    final group = NodeId.fromHex('12' * 32);
+    final other = NodeId.fromHex('34' * 32);
+    final update = 'grp:${group.hex}:snapshot:peer';
+    final chunk = 'grpc:grp:${group.hex}:transfer:peer:1';
+    await put('gcall:${group.hex}:room:leave');
+    await put('grp:${other.hex}:snapshot:peer');
+    expect(await storage.hasPendingGroupSync(group), isFalse);
+    await put(update);
+    expect(await storage.hasPendingGroupSync(group), isTrue);
+    await put(chunk);
+    await storage.ackOutboxFrame(update, fromPeerHex: 'peer');
+    expect(await storage.hasPendingGroupSync(group), isTrue);
+    await storage.ackOutboxFrame(chunk, fromPeerHex: 'peer');
+    expect(await storage.hasPendingGroupSync(group), isFalse);
+    expect(await storage.hasPendingGroupSync(other), isTrue);
+  });
 
   for (final failure in ['refused', 'uncertain', 'none']) {
     test('a cancellation ACK retires its offer in the same commit ($failure)',

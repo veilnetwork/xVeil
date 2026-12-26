@@ -2430,6 +2430,14 @@ class AppL10nEn extends AppL10n {
   }
 
   @override
+  String get groupRouteSyncPending =>
+      'Group sync is still pending. Updates or receipts are still queued. Messages may already have reached their recipients.';
+
+  @override
+  String get communityRouteSyncPending =>
+      'Community sync is still pending. Updates or receipts are still queued. Messages may already have reached their recipients.';
+
+  @override
   String get groupRouteCheck => 'Check group connections';
 
   @override

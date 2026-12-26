@@ -971,6 +971,8 @@
       }
     }
   },
+  "groupRouteSyncPending": "La sincronización del grupo sigue pendiente. Hay actualizaciones o confirmaciones en cola. Es posible que los destinatarios ya hayan recibido los mensajes.",
+  "communityRouteSyncPending": "La sincronización de la comunidad sigue pendiente. Hay actualizaciones o confirmaciones en cola. Es posible que los destinatarios ya hayan recibido los mensajes.",
   "groupRouteCheck": "Comprobar conexiones del grupo",
   "groupRouteDirect": "Miembros con conexión directa — {count}. Por Yggdrasil — {ygg}.",
   "@groupRouteDirect": {

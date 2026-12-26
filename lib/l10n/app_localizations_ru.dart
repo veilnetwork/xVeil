@@ -2453,6 +2453,14 @@ class AppL10nRu extends AppL10n {
   }
 
   @override
+  String get groupRouteSyncPending =>
+      'Синхронизация группы ещё идёт. В очереди есть обновления или квитанции. Сообщения уже могли дойти до получателей.';
+
+  @override
+  String get communityRouteSyncPending =>
+      'Синхронизация сообщества ещё идёт. В очереди есть обновления или квитанции. Сообщения уже могли дойти до получателей.';
+
+  @override
   String get groupRouteCheck => 'Проверить связь с участниками';
 
   @override

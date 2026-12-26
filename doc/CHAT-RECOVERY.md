@@ -24,6 +24,12 @@ received the queued messages after restart without duplicates. If the owner
 removed you while you were offline, the app disables posting once it
 receives the removal decision.
 
+In group or channel settings, select **Check group connections**. A pending
+sync means the local queue still holds updates or receipts. Recipients may
+already have seen your post. Wait for connectivity and refresh the check
+before resending it. In a channel, the notice covers the whole community.
+An empty queue does not prove that anyone has read the message.
+
 ## Prepare a direct connection over Yggdrasil
 
 1. On each device, open **Settings → Privacy → Direct connections and

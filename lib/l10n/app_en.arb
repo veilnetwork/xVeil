@@ -1009,6 +1009,8 @@
       }
     }
   },
+  "groupRouteSyncPending": "Group sync is still pending. Updates or receipts are still queued. Messages may already have reached their recipients.",
+  "communityRouteSyncPending": "Community sync is still pending. Updates or receipts are still queued. Messages may already have reached their recipients.",
   "groupRouteCheck": "Check group connections",
   "groupRouteDirect": "Members connected directly — {count}. Connected via Yggdrasil — {ygg}.",
   "@groupRouteDirect": {

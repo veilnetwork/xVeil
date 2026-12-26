@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/ids.dart';
 import '../../data/node/yggdrasil.dart';
+import '../../data/storage/storage.dart' show GroupOutboxReader;
 import '../../data/transport/nostr_mail.dart' show NostrWriteFailure;
 import '../../data/transport/veil_flutter_transport.dart';
 import '../../data/transport/veil_transport.dart';
@@ -24,6 +25,8 @@ class GroupRoutes {
     this.relay,
     this.mailboxes, {
     required this.withoutDirect,
+    this.syncPending = false,
+    this.community = false,
     this.mediaDenied = 0,
     this.mediaUnknown = 0,
     this.filesDenied = 0,
@@ -38,6 +41,8 @@ class GroupRoutes {
   });
 
   final int disabled;
+  final bool syncPending;
+  final bool community;
   final int refreshNeeded;
   final int waiting;
   final int rejected;
@@ -76,6 +81,17 @@ class GroupRoutes {
     if (members == null || service.isDisposed) return null;
     final roster = members.toSet();
     if (!roster.contains(service.selfId)) return null;
+    var pending = false;
+    if (service.storage case GroupOutboxReader reader) {
+      try {
+        pending = await reader
+            .hasPendingGroupSync(group)
+            .timeout(const Duration(milliseconds: 500));
+      } catch (_) {
+        // A busy or closing outbox must not hide the route observations.
+      }
+    }
+    if (service.isDisposed) return null;
     final media = <NodeId, bool?>{};
     final files = <NodeId, bool?>{};
     // Room media and signed group attachment requests address members by
@@ -112,6 +128,8 @@ class GroupRoutes {
     return GroupRoutes.inspect(
       self: service.selfId,
       members: roster,
+      syncPending: pending,
+      community: channel != null,
       mediaDecisions: mediaPolicy == null ? null : media,
       fileDecisions: files,
       peers: peers,
@@ -137,6 +155,8 @@ class GroupRoutes {
     required List<PeerInfo> peers,
     required NodeId? Function(NodeId) verifiedIdentity,
     required Map<String, bool>? fallback,
+    bool syncPending = false,
+    bool community = false,
     Map<NodeId, bool?>? mediaDecisions,
     Map<NodeId, bool?>? fileDecisions,
     required ({bool alongside, bool cached, NostrWriteFailure? failure})?
@@ -192,6 +212,8 @@ class GroupRoutes {
       snapshot.relay,
       fallback == null ? null : count,
       withoutDirect: remaining.length,
+      syncPending: syncPending,
+      community: community,
       mediaDenied: live.where((id) => mediaDecisions?[id] == false).length,
       mediaUnknown: mediaDecisions == null
           ? 0
@@ -212,6 +234,8 @@ class GroupRoutes {
 
   List<String> describe(AppL10n l) => [
     l.groupRouteDirect(direct, yggdrasil),
+    if (syncPending)
+      community ? l.communityRouteSyncPending : l.groupRouteSyncPending,
     if (mediaDenied > 0) l.groupRouteMediaDenied(mediaDenied),
     if (mediaUnknown > 0) l.groupRouteMediaUnknown(mediaUnknown),
     if (filesDenied > 0) l.groupRouteFilesDenied(filesDenied),

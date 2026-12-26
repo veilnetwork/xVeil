@@ -2451,6 +2451,14 @@ class AppL10nEs extends AppL10n {
   }
 
   @override
+  String get groupRouteSyncPending =>
+      'La sincronización del grupo sigue pendiente. Hay actualizaciones o confirmaciones en cola. Es posible que los destinatarios ya hayan recibido los mensajes.';
+
+  @override
+  String get communityRouteSyncPending =>
+      'La sincronización de la comunidad sigue pendiente. Hay actualizaciones o confirmaciones en cola. Es posible que los destinatarios ya hayan recibido los mensajes.';
+
+  @override
   String get groupRouteCheck => 'Comprobar conexiones del grupo';
 
   @override

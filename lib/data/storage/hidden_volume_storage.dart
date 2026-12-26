@@ -178,6 +178,7 @@ class HiddenVolumeStorage
         IncomingContentSourceLookup,
         MessageSendReadFence,
         MessageHistoryWindowReader,
+        GroupOutboxReader,
         GuardedOutboxRetirement {
   /// Default (SYNC opener) — the in-memory fake, tests, and any path not yet
   /// given its own worker. The sync opener is lifted to async (run INLINE on
@@ -8468,6 +8469,16 @@ class HiddenVolumeStorage
     } catch (_) {}
     return ids.toList();
   }
+
+  @override
+  Future<bool> hasPendingGroupSync(NodeId group) => _outboxSerialized(() async {
+    if (!_outboxLoaded) await _loadIndexedOutboxCritical();
+    final update = 'grp:${group.hex}:';
+    final chunk = 'grpc:$update';
+    return _outboxById.keys.any(
+      (id) => id.startsWith(update) || id.startsWith(chunk),
+    );
+  });
 
   @override
   Future<List<OutboxFrame>> pendingOutboxFrames() =>
