@@ -565,7 +565,7 @@ impl Peer {
             tcp.listen(port).map_err(io::Error::other)?;
         }
         let mut sockets = SocketSet::new(vec![]);
-        let handle = sockets.add(tcp);
+        let mut handle = sockets.add(tcp);
         let mut candidate = None;
         #[cfg(feature = "stand-probe")]
         let mut reported_idle = false;
@@ -621,7 +621,11 @@ impl Peer {
                 // Only allocate a second socket on a new SYN from this
                 // authorized peer. The established socket stays first in
                 // dispatch order. smoltcp still validates both handshakes.
-                if peer.is_none() && stream.is_some() && candidate.is_none() {
+                if peer.is_none()
+                    && candidate.is_none()
+                    && (stream.is_some()
+                        || sockets.get::<tcp::Socket>(handle).state() == tcp::State::SynReceived)
+                {
                     if self.packets.ready.is_none() {
                         self.packets.ready = self.packets.incoming.try_recv().ok();
                     }
@@ -643,6 +647,18 @@ impl Peer {
                     == PollIngressSingleResult::None
                 {
                     break;
+                }
+                // A local caller can expire before its final ACK. Only
+                // retire a half-open handshake once smoltcp has validated
+                // a fresh SYN. A live bridge still requires application data.
+                if let Some((next, _)) = candidate
+                    && stream.is_none()
+                    && sockets.get::<tcp::Socket>(handle).state() == tcp::State::SynReceived
+                    && sockets.get::<tcp::Socket>(next).state() == tcp::State::SynReceived
+                {
+                    sockets.remove(handle);
+                    handle = next;
+                    candidate = None;
                 }
                 // A cancelled replacement and the next SYN can arrive in
                 // one batch. Retire the closed slot before the next packet.
@@ -940,6 +956,60 @@ mod tests {
         assert!(!peer.recover_path);
         assert_eq!(peer.sent(), 0);
         node.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unfinished_handshakes_do_not_block_a_fresh_dial() {
+        use smoltcp::wire::TcpPacket;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = Node::new(SigningKey::generate(&mut OsRng)).await;
+        let client = Node::new(SigningKey::generate(&mut OsRng)).await;
+        let bind = || TcpListener::bind((Ipv6Addr::LOCALHOST, 0));
+        let port = bind().await.unwrap().local_addr().unwrap().port();
+        let wait = Duration::from_secs(5);
+        let mut inbound = server
+            .attach_local(*client.core.public_key(), port, false, wait)
+            .await
+            .unwrap();
+        let mut outbound = client
+            .attach_local(*server.core.public_key(), port, true, wait)
+            .await
+            .unwrap();
+        let host = bind().await.unwrap();
+        let endpoint = host.local_addr().unwrap();
+        let remote = outbound.peer;
+        // Let an actual dial reach the listener but lose the caller before
+        // it can complete the handshake. Replay two such expired attempts
+        // outside the ephemeral range so the next dial cannot collide.
+        let _expired = TcpStream::connect(endpoint).await.unwrap();
+        let (old, _) = host.accept().await.unwrap();
+        let mut syn = tokio::select! {
+            result = outbound.pump(async { Ok(old) }, Some(remote), 9000) => panic!("{result:?}"),
+            packet = timeout(wait, inbound.packets.incoming.recv()) => packet.unwrap().unwrap(),
+        };
+        let queue = server.routes.lock().unwrap()[&inbound.peer].clone();
+        for port in [40001, 40002] {
+            let mut tcp = TcpPacket::new_unchecked(&mut syn[40..]);
+            assert!(tcp.syn());
+            tcp.set_src_port(port);
+            tcp.fill_checksum(&inbound.peer.into(), &remote.into());
+            queue.try_send(syn.clone()).unwrap();
+        }
+        let mut caller = TcpStream::connect(endpoint).await.unwrap();
+        let (new, _) = host.accept().await.unwrap();
+        caller.write_all(b"fresh").await.unwrap();
+        let receive = async {
+            let (mut service, _) = host.accept().await.unwrap();
+            let mut bytes = [0; 5];
+            service.read_exact(&mut bytes).await.unwrap();
+            assert_eq!(&bytes, b"fresh");
+        };
+        tokio::select! {
+            result = inbound.pump(TcpStream::connect(endpoint), None, 9000) => panic!("listener stopped: {result:?}"),
+            result = outbound.pump(async { Ok(new) }, Some(remote), 9000) => panic!("dial stopped: {result:?}"),
+            result = timeout(wait, receive) => result.unwrap(),
+        }
+        tokio::try_join!(server.close(), client.close()).unwrap();
     }
 
     #[tokio::test]

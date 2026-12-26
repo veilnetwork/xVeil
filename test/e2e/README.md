@@ -882,6 +882,15 @@ listener and comparing the next token byte for byte. The cancellation
 trial passed with restarts in 1.56 and 2.26 s. This check is
 independent of the intermittent minute-long mesh recovery delay.
 
+The listener can also lose the last ACK of a handshake. In
+`--test-policy`, two expired attempts from different ports used to
+cause the next dial to close without delivering data. The test uses
+two isolated nodes and checks the new caller's bytes within five seconds.
+A new SYN may replace a half-open handshake only after smoltcp accepts
+it for the authorized peer and service. On an established bridge the
+replacement still has to deliver data. This test isolates TCP recovery
+and does not measure how long Yggdrasil takes to restore a path.
+
 On 2026-12-22 the default worker recovered in 1.46 and 62.18 s. Two
 instrumented runs took 1.46 s for the first restart and 74.19 or 73.25 s
 for the second. During repeated ten-second timeouts the dialer reported
@@ -1097,6 +1106,12 @@ exchange, both profiles post to both conversations at each stage.
    compare the exact message references, authors and bodies, including
    the two initial channel posts. Expect 14 group and 16 channel rows
    per profile, with both outboxes empty.
+
+On 2026-12-26 the partial failure took 2 s to deliver over Nostr and
+3 s to resume direct sessions after reopening the adapters. After the
+regular relay stopped, the neighbour links returned in 14 s. Direct
+admission needed another 30 s. The TCP fix for incomplete handshakes
+did not eliminate this delay. Offline history and queue checks passed.
 
 During each complete outage verify that each profile sees all earlier
 posts and only its own new posts, with pending frames for both streams.
@@ -3430,6 +3445,16 @@ Android проверяет, что непрочитанным осталось �
 Проверка с отменой прошла, перезапуски заняли 1,56 и 2,26 с.
 Это не исключает минутных задержек восстановления сети.
 
+На принимающем узле может потеряться последнее подтверждение при
+установке TCP-соединения. В `--test-policy` после двух незавершённых
+попыток с разных портов следующее соединение закрывалось без доставки.
+Тест на двух изолированных узлах проверяет данные нового клиента в течение
+пяти секунд. Заменить незавершённое соединение можно только после того,
+как smoltcp примет новый SYN от разрешённого узла на тот же порт службы.
+Для замены действующего соединения по-прежнему нужны данные.
+Этот тест проверяет TCP. Время восстановления маршрута Yggdrasil
+измеряется отдельно.
+
 22.12.2026 обычная сборка восстановила обмен за 1,46 и 62,18 с. В двух
 прогонах с диагностикой первый перезапуск занял 1,46 с, второй 74,19 и
 73,25 с. Во время повторных десятисекундных тайм-аутов инициатор видел
@@ -3657,6 +3682,12 @@ Yggdrasil и обрыв TCP реальные. Проверяются исход�
    сети. Сверяются идентификаторы, авторы и тексты. В каждом профиле
    ожидаются 14 записей группы и 16 записей канала, включая две
    начальные публикации. Обе очереди должны быть пусты.
+
+26.12.2026 при частичном обрыве доставка через Nostr заняла 2 с.
+После открытия адаптеров прямые сессии вернулись за 3 с. После остановки
+штатного реле связь с соседом восстановилась за 14 с, а прямое соединение
+потребовало ещё 30 с. Исправление незавершённых TCP-соединений эту
+задержку не устранило. Проверка истории и очередей без сети прошла.
 
 При каждом полном обрыве связи в профиле должны быть видны все прежние
 записи и только собственные новые публикации. Для группы и канала
