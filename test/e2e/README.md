@@ -6146,6 +6146,16 @@ response can influence selection only under the current contact policy.
 An unknown relay capability requires explicit parallel permission. A failed
 peer read gives no route preference. Ordinary durable sends remain eligible.
 
+With all members connected, deny P2P for one accepted contact. Check that
+the direct session stays in the count while the panel reports the local
+restriction on group call audio and video. A verified device and its owner
+count once under the owner's room policy. Missing contacts are ineligible.
+A failed or pending policy read is unknown. The panel spends at most one
+second on these local policy reads and leaves unqueried permissions unknown.
+Neither an active session nor local consent proves remote admission.
+The call transport still requires an explicit grant and session admission.
+Run `TMPDIR=/private/tmp/ flutter test --no-pub test/chat_routes_test.dart test/p2p_policy_follows_the_identity_test.dart test/veil_group_call_media_test.dart`.
+
 The group and channel connection panel counts identities once, within the
 current roster. For partial connectivity without a confirmed Veil relay, check the
 number lacking a direct path and the call and file limitations. A chat that
@@ -6241,6 +6251,18 @@ These timings cover a single local run and include connection setup work.
 при действующем разрешении. Если возможности реле неизвестны, требуется
 явное разрешение на параллельный обмен. При ошибке чтения таблицы узлов
 отправка через очередь сохраняется без предпочтения маршрута.
+
+При прямой связи со всеми участниками запретите P2P для одного
+подтверждённого контакта. Число соединений должно остаться прежним,
+а на панели должно появиться ограничение прямой передачи звука и видео
+в групповом звонке. Проверенное устройство и его владелец учитываются
+один раз по правилам владельца. Без подтверждённого контакта передача
+запрещена. При ошибке чтения или загрузке настроек разрешение неизвестно.
+На все местные проверки отводится одна секунда. Для остальных участников
+разрешение остаётся неизвестным. Локальное согласие и наличие соединения
+не гарантируют готовности другой стороны. Для прямой передачи по-прежнему
+требуются разрешение и допуск к сессии.
+Запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/chat_routes_test.dart test/p2p_policy_follows_the_identity_test.dart test/veil_group_call_media_test.dart`.
 
 В группе и канале каждый участник текущего состава учитывается один раз.
 Если подключение к реле Veil не подтверждено и связь есть лишь с частью

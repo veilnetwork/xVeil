@@ -136,23 +136,29 @@ class P2PPolicyController extends Notifier<P2PGlobalPolicy> {
 
   /// Membership does not confer contact status. A pending policy read
   /// cannot grant access using the fresh-install default on another profile.
-  Future<bool> allowsGroupMediaPeer(NodeId peer) async {
+  Future<bool> allowsGroupMediaPeer(NodeId peer) async =>
+      await inspectGroupMediaPeer(peer) == true;
+
+  /// A missing contact is a decision. A failed or stale read is not.
+  Future<bool?> inspectGroupMediaPeer(NodeId peer) async {
     final generation = _generation;
-    final contact = await _storage.getContact(peer);
-    if (!_current(generation) ||
-        (!_loaded && !_userSet) ||
-        contact == null ||
-        contact.status != ContactStatus.accepted) {
-      return false;
+    try {
+      final contact = await _storage.getContact(peer);
+      if (!_current(generation) || (!_loaded && !_userSet)) return null;
+      if (contact == null || contact.status != ContactStatus.accepted) {
+        return false;
+      }
+      return p2pPolicyAllows(
+        global: state,
+        override: contact.p2pOverride,
+        contactKnown: true,
+        contactAccepted: true,
+        contactBlocked: false,
+        localAnonymous: localAnonymous,
+      );
+    } catch (_) {
+      return null;
     }
-    return p2pPolicyAllows(
-      global: state,
-      override: contact.p2pOverride,
-      contactKnown: true,
-      contactAccepted: true,
-      contactBlocked: false,
-      localAnonymous: localAnonymous,
-    );
   }
 
   Future<bool> allowsPeer(NodeId peer) async => await inspectPeer(peer) == true;

@@ -2459,6 +2459,16 @@ class AppL10nEs extends AppL10n {
   }
 
   @override
+  String groupRouteMediaDenied(int count) {
+    return 'Miembros conectados sin permiso para audio y vídeo directos en llamadas grupales — $count. Se requiere un contacto aceptado y permiso en tus ajustes P2P.';
+  }
+
+  @override
+  String groupRouteMediaUnknown(int count) {
+    return 'Miembros conectados cuyo permiso de conexión directa en llamadas grupales no se pudo comprobar — $count.';
+  }
+
+  @override
   String groupRouteNostr(int count) {
     return 'Otros miembros con respuesta reciente de un relé Nostr — $count. Solo los destinatarios pueden confirmar la entrega.';
   }

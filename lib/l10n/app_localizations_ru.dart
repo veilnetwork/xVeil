@@ -2461,6 +2461,16 @@ class AppL10nRu extends AppL10n {
   }
 
   @override
+  String groupRouteMediaDenied(int count) {
+    return 'Участников на связи, с которыми запрещена прямая передача звука и видео в групповом звонке, — $count. Нужны подтверждённый контакт и разрешение в настройках P2P.';
+  }
+
+  @override
+  String groupRouteMediaUnknown(int count) {
+    return 'Участников на связи, для которых не удалось проверить разрешение P2P на групповой звонок, — $count.';
+  }
+
+  @override
   String groupRouteNostr(int count) {
     return 'Остальных участников с недавним ответом реле Nostr — $count. Доставку подтверждают сами получатели.';
   }

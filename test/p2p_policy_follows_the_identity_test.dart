@@ -171,14 +171,21 @@ void main() {
       addTearDown(container.dispose);
       container.read(p2pPolicyProvider);
       expect(await policy.allowsGroupMediaPeer(peer), isFalse);
+      expect(await policy.inspectGroupMediaPeer(peer), isNull);
       gate.release();
       await Future<void>.delayed(Duration.zero);
       expect(await policy.allowsGroupMediaPeer(peer), isTrue);
+      expect(await policy.inspectGroupMediaPeer(peer), isTrue);
+      gate.failContact = true;
+      expect(await policy.inspectGroupMediaPeer(peer), isNull);
+      expect(await policy.allowsGroupMediaPeer(peer), isFalse);
+      gate.failContact = false;
       policy.anonymous = true;
       expect(await policy.allowsGroupMediaPeer(peer), isFalse);
       policy.anonymous = false;
       await policy.set(P2PGlobalPolicy.denied);
       expect(await policy.allowsGroupMediaPeer(peer), isFalse);
+      expect(await policy.inspectGroupMediaPeer(peer), isFalse);
       await policy.set(P2PGlobalPolicy.allowAll);
       expect(
         await policy.allowsGroupMediaPeer(NodeId.fromHex('cd' * 32)),
@@ -449,6 +456,7 @@ class _RoomPolicy extends P2PPolicyController {
 class _GatedStorage implements Storage {
   @override
   Future<Contact?> getContact(NodeId peer) async {
+    if (failContact) throw StateError('contact unavailable');
     final hold = pauseContact;
     if (hold != null) {
       if (!readStarted.isCompleted) readStarted.complete();
@@ -457,6 +465,7 @@ class _GatedStorage implements Storage {
     return inner.getContact(peer);
   }
 
+  bool failContact = false;
   bool failRead = false;
   final readStarted = Completer<void>();
   Completer<void>? pauseContact;

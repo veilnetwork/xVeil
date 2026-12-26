@@ -4208,6 +4208,18 @@ abstract class AppL10n {
   /// **'Members connected directly — {count}. Connected via Yggdrasil — {ygg}.'**
   String groupRouteDirect(int count, int ygg);
 
+  /// No description provided for @groupRouteMediaDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected members blocked from direct group call audio and video by your settings — {count}. Direct calls require an accepted contact and P2P permission.'**
+  String groupRouteMediaDenied(int count);
+
+  /// No description provided for @groupRouteMediaUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Connected members whose direct group call permission could not be checked — {count}.'**
+  String groupRouteMediaUnknown(int count);
+
   /// No description provided for @groupRouteNostr.
   ///
   /// In en, this message translates to:

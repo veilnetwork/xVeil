@@ -42,7 +42,8 @@ class _Messaging extends Fake implements MessagingService {
   @override
   NodeId? identityOfDevice(NodeId device) => null;
   @override
-  NodeId? verifiedGroupIdentity(NodeId device) => null;
+  NodeId? verifiedGroupIdentity(NodeId device) => verified[device];
+  final verified = <NodeId, NodeId>{};
 }
 
 class _Local implements VeilFlutterTransport {
@@ -501,6 +502,87 @@ void main() {
           containsAll([l.chatRouteNostrUnknown, l.chatRouteRelayUnknown]),
         );
       }
+    },
+  );
+
+  test(
+    'room media policy counts active roster identities independently of Nostr',
+    () async {
+      final messaging = _Messaging()..verified[device] = contact;
+      final client = _Local()
+        ..active = [
+          peer(self),
+          peer(device),
+          peer(contact),
+          peer(other),
+          peer(outside),
+        ];
+      final checked = <NodeId>[];
+      Future<GroupRoutes?> read(List<NodeId> members) => GroupRoutes.read(
+        service: _Groups(self, members),
+        group: outside,
+        channel: other,
+        client: client,
+        messaging: messaging,
+        chats: null,
+        mediaPolicy: (member) async {
+          checked.add(member);
+          if (member == other) throw StateError('unavailable');
+          return false;
+        },
+      );
+      expect(await read([contact, other]), isNull);
+      expect(checked, isEmpty);
+      final routes = (await read([self, contact, contact, other]))!;
+      expect(checked, [contact, other]);
+      expect(routes.direct, 2);
+      for (final language in ['en', 'ru', 'es']) {
+        final l = await AppL10n.delegate.load(Locale(language));
+        expect(routes.describe(l), [
+          l.groupRouteDirect(2, 2),
+          l.groupRouteMediaDenied(1),
+          l.groupRouteMediaUnknown(1),
+          l.chatRouteNoRelay,
+          l.chatRouteNostrUnknown,
+        ]);
+      }
+      checked.clear();
+      client.active = [peer(device), peer(other, state: PeerState.closed)];
+      expect((await read([self, contact, other]))!.mediaDenied, 1);
+      expect(checked, [contact]);
+      messaging.verified.clear();
+      checked.clear();
+      expect((await read([self, contact, other]))!.mediaDenied, 0);
+      expect(checked, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'a stalled policy read preserves routes and bounds the entire roster',
+    (tester) async {
+      final pending = Completer<bool?>();
+      final checked = <NodeId>[];
+      final result = GroupRoutes.read(
+        service: _Groups(self, [self, contact, other]),
+        group: outside,
+        channel: other,
+        client: _Local()..active = [peer(contact), peer(other)],
+        messaging: _Messaging(),
+        chats: _Routes()..me = self,
+        mediaPolicy: (id) {
+          checked.add(id);
+          return pending.future;
+        },
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      pending.complete(true);
+      await tester.pump();
+      final routes = (await result)!;
+      expect(checked, [contact]);
+      expect(routes.direct, 2);
+      expect(routes.mediaUnknown, 2);
+      expect(routes.mediaDenied, 0);
     },
   );
 

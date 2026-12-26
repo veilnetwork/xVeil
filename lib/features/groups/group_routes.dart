@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -10,6 +12,7 @@ import '../../l10n/app_localizations.dart';
 import '../../state/group_service_providers.dart';
 import '../../state/messaging.dart';
 import '../../state/nostr_chat.dart';
+import '../../state/p2p_policy_controller.dart';
 import '../../state/providers.dart';
 
 /// Aggregate observations only. Neither a connected relay nor a response
@@ -21,6 +24,8 @@ class GroupRoutes {
     this.relay,
     this.mailboxes, {
     required this.withoutDirect,
+    this.mediaDenied = 0,
+    this.mediaUnknown = 0,
     this.paused = 0,
     this.disabled = 0,
     this.refreshNeeded = 0,
@@ -36,6 +41,8 @@ class GroupRoutes {
   final int rejected;
   final int unconfirmed;
   final int preparationFailed;
+  final int mediaDenied;
+  final int mediaUnknown;
   final int paused;
   final int withoutDirect;
   final int direct;
@@ -51,6 +58,7 @@ class GroupRoutes {
     required VeilFlutterTransport client,
     required MessagingService messaging,
     required NostrChats? chats,
+    Future<bool?> Function(NodeId)? mediaPolicy,
   }) async {
     final (members, peers, ready) = await (
       channel == null
@@ -62,9 +70,40 @@ class GroupRoutes {
       chats?.ready ?? Future.value(false),
     ).wait;
     if (members == null || service.isDisposed) return null;
+    final roster = members.toSet();
+    if (!roster.contains(service.selfId)) return null;
+    final decisions = <NodeId, bool?>{};
+    if (mediaPolicy != null) {
+      // Room media addresses roster identities, even when the observed
+      // messaging session belongs to a verified linked device. Bound the
+      // entire local lookup, with at most one storage read outstanding.
+      const budget = Duration(seconds: 1);
+      final watch = Stopwatch()..start();
+      for (final peer in peers) {
+        if (!peer.isActive) continue;
+        final member =
+            messaging.verifiedGroupIdentity(peer.nodeId) ?? peer.nodeId;
+        if (member == service.selfId ||
+            !roster.contains(member) ||
+            decisions.containsKey(member)) {
+          continue;
+        }
+        final remaining = budget - watch.elapsed;
+        if (remaining <= Duration.zero || service.isDisposed) break;
+        try {
+          decisions[member] = await mediaPolicy(member).timeout(remaining);
+        } on TimeoutException {
+          break;
+        } catch (_) {
+          decisions[member] = null;
+        }
+      }
+      if (service.isDisposed) return null;
+    }
     return GroupRoutes.inspect(
       self: service.selfId,
-      members: members,
+      members: roster,
+      mediaDecisions: mediaPolicy == null ? null : decisions,
       peers: peers,
       verifiedIdentity: messaging.verifiedGroupIdentity,
       configuration: (member) {
@@ -88,6 +127,7 @@ class GroupRoutes {
     required List<PeerInfo> peers,
     required NodeId? Function(NodeId) verifiedIdentity,
     required Map<String, bool>? fallback,
+    Map<NodeId, bool?>? mediaDecisions,
     required ({bool alongside, bool cached, NostrWriteFailure? failure})?
     Function(NodeId)
     configuration,
@@ -141,6 +181,10 @@ class GroupRoutes {
       snapshot.relay,
       fallback == null ? null : count,
       withoutDirect: remaining.length,
+      mediaDenied: live.where((id) => mediaDecisions?[id] == false).length,
+      mediaUnknown: mediaDecisions == null
+          ? 0
+          : live.where((id) => mediaDecisions[id] == null).length,
       paused: paused,
       disabled: disabled,
       refreshNeeded: refreshNeeded,
@@ -153,6 +197,8 @@ class GroupRoutes {
 
   List<String> describe(AppL10n l) => [
     l.groupRouteDirect(direct, yggdrasil),
+    if (mediaDenied > 0) l.groupRouteMediaDenied(mediaDenied),
+    if (mediaUnknown > 0) l.groupRouteMediaUnknown(mediaUnknown),
     switch (relay) {
       true => l.chatRouteRelay,
       false => l.chatRouteNoRelay,
@@ -244,6 +290,9 @@ class _GroupRoutesTileState extends ConsumerState<GroupRoutesTile> {
               channel: widget.channel,
               client: client,
               messaging: ref.read(messagingServiceProvider),
+              mediaPolicy: ref
+                  .read(p2pPolicyProvider.notifier)
+                  .inspectGroupMediaPeer,
               chats: ref.exists(nostrChatsProvider)
                   ? ref.read(nostrChatsProvider)
                   : null,

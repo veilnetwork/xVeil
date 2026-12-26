@@ -2438,6 +2438,16 @@ class AppL10nEn extends AppL10n {
   }
 
   @override
+  String groupRouteMediaDenied(int count) {
+    return 'Connected members blocked from direct group call audio and video by your settings — $count. Direct calls require an accepted contact and P2P permission.';
+  }
+
+  @override
+  String groupRouteMediaUnknown(int count) {
+    return 'Connected members whose direct group call permission could not be checked — $count.';
+  }
+
+  @override
   String groupRouteNostr(int count) {
     return 'Other members with a recent Nostr relay response — $count. Only recipients can confirm delivery.';
   }
