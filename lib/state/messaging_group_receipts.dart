@@ -48,6 +48,11 @@ extension _GroupCommittedReceipts on _MessagingReplication {
                 ),
               )
               .toString();
+    final realtime = _owner._realtimeControl;
+    final consent = realtime._consentEpoch(compact.src);
+    bool current() =>
+        _currentGroupEpoch(epoch) &&
+        realtime._consentCurrent(compact.src, consent);
     final dropped = queue.dropped;
     final done = queue.submit(
       key: key,
@@ -58,8 +63,12 @@ extension _GroupCommittedReceipts on _MessagingReplication {
       send: () async {
         // Provider replacement/rebinding can happen while another ACK waits.
         // An old receipt must not execute in its successor's group context.
-        if (!_currentGroupEpoch(epoch)) return;
-        if (!repeat) _owner._realtimeControl._sendSnapshotReceipt(compact, id);
+        if (!current()) return;
+        if (!repeat && await realtime._sendSnapshotReceipt(compact, id)) {
+          devLog(() => 'xVeil[group]: direct snapshot receipt confirmed');
+          return;
+        }
+        if (!current()) return;
         await _owner._ackTo(
           compact,
           id,
@@ -67,7 +76,7 @@ extension _GroupCommittedReceipts on _MessagingReplication {
           groupCommit: true,
           repeat: repeat,
           // Device resolution and transport preparation may both yield.
-          admitTransport: () => _currentGroupEpoch(epoch),
+          admitTransport: current,
           ownDeviceTargets: targets,
         );
       },
@@ -124,36 +133,79 @@ extension _DirectSnapshotReceipts on _MessagingRealtimeControl {
       (m.srcDevice == null || m.srcDevice == m.src) &&
       _singleRoute(m.src);
 
-  void _sendSnapshotReceipt(InboundMessage m, String id) {
-    if (_sendingSnapshotReceipts >= 16 ||
-        !_MessagingReplication._canonicalGroupTransfer(id) ||
-        !isAccepted(m.src) ||
-        !_directReceiptPeer(m)) {
-      return;
-    }
-    // The ordinary ACK runs independently even on successful submission.
+  // Neither a successful IPC submission nor a transport timeout proves
+  // delivery. Only a matching direct response may suppress the first ACK.
+  // Never wait on a stuck transport, or free its slot before it settles.
+  void _submitSnapshotToken(
+    NodeId peer,
+    String token, {
+    void Function()? refused,
+  }) {
     _sendingSnapshotReceipts++;
     unawaited(
       Future<void>.sync(
-        () =>
-            sendRealtime(m.src, WireEnvelope.ack(_snapshotToken(id)).encode()),
-      ).catchError((Object _) {}).whenComplete(() {
-        _sendingSnapshotReceipts--;
-      }),
+            () => sendRealtime(peer, WireEnvelope.ack(token).encode()),
+          )
+          .catchError((Object _) {
+            refused?.call();
+          })
+          .whenComplete(() {
+            _sendingSnapshotReceipts--;
+          }),
     );
+  }
+
+  Future<bool> _sendSnapshotReceipt(InboundMessage m, String id) async {
+    if (_sendingSnapshotReceipts >= 16 ||
+        _snapshotConfirmations.length >= 16 ||
+        !_MessagingReplication._canonicalGroupTransfer(id) ||
+        !isAccepted(m.src) ||
+        !_directReceiptPeer(m)) {
+      return false;
+    }
+    final token = _snapshotToken(id);
+    final key = (m.src.hex, 'gs2:${token.substring(4)}');
+    if (_snapshotConfirmations.containsKey(key)) return false;
+    final confirmation = Completer<bool>();
+    final consent = _consentEpoch(m.src);
+    _snapshotConfirmations[key] = confirmation;
+    try {
+      _submitSnapshotToken(
+        m.src,
+        token,
+        refused: () {
+          if (!confirmation.isCompleted) confirmation.complete(false);
+        },
+      );
+      final received = await confirmation.future.timeout(
+        const Duration(milliseconds: 100),
+        onTimeout: () => false,
+      );
+      return received && _consentCurrent(m.src, consent) && _singleRoute(m.src);
+    } finally {
+      _snapshotConfirmations.remove(key);
+    }
   }
 
   Future<void> _receiveSnapshotReceipt(InboundMessage m, String token) async {
     if (token.length != 68 || !_directReceiptPeer(m)) return;
     final key = (m.src.hex, token);
     final pending = _snapshotReceipts[key];
-    if (pending == null) return;
+    final confirmation = _snapshotConfirmations[key];
+    if (pending == null && confirmation == null) return;
     final expected = WireEnvelope.ack(token).encode();
     if (m.payload.length != expected.length) return;
     for (var i = 0; i < expected.length; i++) {
       if (m.payload[i] != expected[i]) return;
     }
-    if (!identical(await _acceptedContactEpoch(m.src), pending.consent)) {
+    // A confirmation can only end this short wait. It can never retire
+    // an outbox row or trigger another response.
+    if (confirmation != null) {
+      if (!confirmation.isCompleted) confirmation.complete(true);
+      return;
+    }
+    if (pending == null ||
+        !identical(await _acceptedContactEpoch(m.src), pending.consent)) {
       return;
     }
     if (!_consentCurrent(m.src, pending.consent) ||
@@ -164,6 +216,9 @@ extension _DirectSnapshotReceipts on _MessagingRealtimeControl {
     }
     _snapshotReceipts.remove(key);
     _owner._outbox.retire(m.src.hex, pending.id);
+    if (_sendingSnapshotReceipts < 16) {
+      _submitSnapshotToken(m.src, 'gs2:${token.substring(4)}');
+    }
     devLog(() => 'xVeil[group]: direct snapshot receipt accepted');
   }
 }

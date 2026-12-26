@@ -174,6 +174,7 @@ class _MessagingRealtimeControl {
   final _snapshotReceipts =
       <(String, String), ({String id, Object consent, int epoch})>{};
   int _sendingSnapshotReceipts = 0;
+  final _snapshotConfirmations = <(String, String), Completer<bool>>{};
 
   bool isAccepted(NodeId peer) => _acceptedPeers.contains(peer.hex);
 
@@ -323,7 +324,8 @@ class _MessagingRealtimeControl {
       return;
     }
     if (envelope.kind == WireKind.ack) {
-      if (envelope.id?.startsWith('gs1:') == true) {
+      if (envelope.id?.startsWith('gs1:') == true ||
+          envelope.id?.startsWith('gs2:') == true) {
         await _receiveSnapshotReceipt(message, envelope.id!);
         return;
       }

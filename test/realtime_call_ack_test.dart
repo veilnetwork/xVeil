@@ -181,6 +181,118 @@ void main() {
     await aStore.close();
     await bStore.close();
   });
+  for (final confirm in [true, false]) {
+    test(
+      'only confirmed direct snapshot ACK skips ordinary send ($confirm)',
+      () async {
+        b.other = a;
+        if (confirm) a.other = b;
+        var applied = 0;
+        receiver.onGroupEntry = (_, _) async {
+          applied++;
+          return true;
+        };
+        await sender.sendGroupSnapshot(peer, 'ab' * 32, '{"entry":42}');
+        final wire = await a.firstSnapshot.future.timeout(
+          const Duration(seconds: 3),
+        );
+        final row = WireEnvelope.decode(wire).frameId!;
+        final message = InboundMessage(
+          src: me,
+          payload: wire,
+          provenance: SenderProvenance.sessionPeer,
+        );
+        await receiver.deliverInbound(message);
+        await pumpEventQueue();
+        expect(await aStore.pendingOutboxFrames(), isEmpty);
+        expect(b.receipts.single.id, startsWith('gs1:'));
+        expect(a.receipts.single.id, startsWith('gs2:'));
+        expect(b.ordinaryReceipts, confirm ? isEmpty : equals([row]));
+        expect(a.relayAttempts + b.relayAttempts, 0);
+        await receiver.deliverInbound(message);
+        expect(applied, 1);
+        expect(b.ordinaryReceipts, confirm ? [row] : [row, row]);
+        expect(b.receipts, hasLength(1));
+        expect(a.receipts, hasLength(1));
+      },
+    );
+  }
+
+  test(
+    'untrusted or mismatched confirmations cannot suppress fallback',
+    () async {
+      receiver.onGroupEntry = (_, _) async => true;
+      await sender.sendGroupSnapshot(peer, 'ab' * 32, '{"entry":12}');
+      final wire = await a.firstSnapshot.future.timeout(
+        const Duration(seconds: 3),
+      );
+      final delivery = receiver.deliverInbound(
+        InboundMessage(
+          src: me,
+          payload: wire,
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      await pumpEventQueue();
+      final response = 'gs2:${b.receipts.single.id!.substring(4)}';
+      for (final invalid in [
+        'claimed',
+        'sender',
+        'device',
+        'reply',
+        'shape',
+        'token',
+      ]) {
+        b.rt.add(
+          InboundMessage(
+            src: invalid == 'sender' ? _id(3) : me,
+            srcDevice: invalid == 'device' ? _id(4) : null,
+            replyId: invalid == 'reply' ? 8 : 0,
+            payload: switch (invalid) {
+              'shape' => WireEnvelope(
+                WireKind.ack,
+                'extra',
+                id: response,
+              ).encode(),
+              'token' => WireEnvelope.ack('gs2:${'0' * 64}').encode(),
+              _ => WireEnvelope.ack(response).encode(),
+            },
+            provenance: invalid == 'claimed'
+                ? SenderProvenance.claimed
+                : SenderProvenance.sessionPeer,
+          ),
+        );
+      }
+      await delivery;
+      expect(b.ordinaryReceipts, [WireEnvelope.decode(wire).frameId]);
+      expect(await aStore.pendingOutboxFrames(), hasLength(1));
+    },
+  );
+
+  test(
+    'blocking during the direct wait cancels the delayed ordinary ACK',
+    () async {
+      receiver.onGroupEntry = (_, _) async => true;
+      await sender.sendGroupSnapshot(peer, 'ab' * 32, '{"entry":4}');
+      final wire = await a.firstSnapshot.future.timeout(
+        const Duration(seconds: 3),
+      );
+      final delivery = receiver.deliverInbound(
+        InboundMessage(
+          src: me,
+          payload: wire,
+          provenance: SenderProvenance.sessionPeer,
+        ),
+      );
+      await pumpEventQueue();
+      expect(b.receipts.single.id, startsWith('gs1:'));
+      await receiver.blockContact(me);
+      await delivery;
+      expect(b.ordinaryReceipts, isEmpty);
+      expect(await aStore.pendingOutboxFrames(), hasLength(1));
+    },
+  );
+
   test(
     'direct snapshot ACK retires only the pending authenticated row',
     () async {

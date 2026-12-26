@@ -1578,8 +1578,8 @@ post after departure. The summed lower bounds on TX drops were two and
 four. These runs used synthetic audio and video on one Mac.
 
 A committed single-frame group snapshot can additionally return a direct
-realtime ACK. The ordinary receipt is still sent, including to older
-clients. The realtime payload contains a domain-separated digest of the
+realtime ACK. The first implementation always sent an ordinary receipt
+as well. The realtime payload contains a domain-separated digest of the
 snapshot frame ID. The digest selects a live pending entry, never proves
 identity. A sender tracks at most 512 entries across initial sends and
 retries. Retirement requires an exact ACK, authenticated source, current
@@ -1609,6 +1609,30 @@ synthetic RTP packets exactly once. Android, Mac and Windows each
 reported at least 16, 4 and 8 TX drops respectively. The longest
 logged waits for a send turn were 4.907 s on Android and 1.564 s on
 Windows. Mac logged no such wait. Saturation is still reproducible.
+
+The current implementation skips the first ordinary receipt only when
+the snapshot sender confirms acceptance of the direct receipt within
+100 ms. A `gs1:` receipt can retire a pending snapshot and elicit one
+`gs2:` response. That response only completes the matching authenticated
+wait. It cannot retire a frame or generate a further reply. A missing,
+malformed or late response leaves the ordinary path in place. Replays
+use ordinary receipts. A contact or group binding change invalidates
+the delayed send. At most 16 confirmations can be pending at once.
+
+On 2026-12-26 the three-profile system Yggdrasil WebRTC outage and
+backlog repeat without Veil relays logged 11 accepted direct receipts,
+10 confirmations in time and one ordinary group ACK. The three profiles
+recovered synthetic media in 4.971–5.027 s including isolation, drained
+the backlog and passed the follow-up check. There were at least two
+TX drops. The stand recorded 44 sealed sends compared with 54 in the
+preceding trial. These totals cover all phases and application traffic.
+
+The physical three-device repeat with direct confirmation delivered all
+six posts and 7,392 synthetic RTP packets exactly once. Android, Mac and
+Windows logged at least 2, 8 and 16 TX drops respectively. Windows
+recorded a 2.385 s wait for a send turn and a 10.806 s send. Neither
+Android nor Mac logged a wait for a turn. These runs differ in duration
+and do not establish that queue saturation is resolved.
 
 Run `TMPDIR=/private/tmp/ flutter test --no-pub test/group_receipt_queue_test.dart test/group_source_queue_test.dart`.
 Replace the group handlers during receipt routing or while preparing an
@@ -4339,8 +4363,8 @@ Yggdrasil без реле Veil в режиме
 TX соответственно. Звук и видео синтетические, все профили на одном Mac.
 
 После фиксации снимка группы из одного кадра получатель может дополнительно
-отправить прямую квитанцию по каналу реального времени. Обычная квитанция
-сохраняется, в том числе для старых клиентов. Хеш идентификатора кадра
+отправить прямую квитанцию по каналу реального времени. В первой версии
+обычная квитанция отправлялась всегда. Хеш идентификатора кадра
 с отдельным префиксом служит только для поиска среди 512 последних
 отслеживаемых отправок и повторов. Для снятия записи с очереди проверяются
 точное содержимое квитанции, подтверждённый отправитель, адресат, принятый
@@ -4369,6 +4393,30 @@ TX соответственно. Звук и видео синтетически
 16 на Android, 4 на Mac и 8 на Windows. Максимальное зарегистрированное
 ожидание очереди составило 4,907 с на Android и 1,564 с на Windows.
 На Mac таких записей не было. Перегрузка по-прежнему воспроизводится.
+
+Теперь первая обычная квитанция пропускается, только если отправитель
+снимка за 100 мс подтвердил приём прямой квитанции. Квитанция `gs1:`
+может снять ожидающий снимок с очереди и вызвать один ответ `gs2:`.
+Этот ответ завершает только соответствующее ожидание после проверки
+отправителя. Он не снимает записи с очереди и не вызывает новых ответов.
+При потере, ошибке или опоздании ответа и при повторной доставке работает
+обычный путь. Смена разрешения контакта или обработчика группы отменяет
+отложенную отправку. Одновременно ожидаются не более 16 ответов.
+
+26.12.2026 в повторном прогоне WebRTC с обрывом связи и очередью через
+системный Yggdrasil без реле Veil три профиля приняли 11 прямых квитанций.
+Вовремя пришло 10 ответов, одна квитанция ушла обычным путём. Синтетические
+звук и видео восстановились за 4,971–5,027 с с учётом изоляции. Очереди
+опустели, проверка после выхода участника прошла. Зарегистрировано минимум
+два отброса TX. За все этапы стенд зафиксировал 44 попытки отправить
+AppSendSealed против 54 в прошлом прогоне, включая другой трафик приложения.
+
+В повторе с подтверждением прямых квитанций на трёх физических устройствах
+без дублей дошли шесть сообщений и 7 392 синтетических пакета RTP. На Android,
+Mac и Windows отмечено минимум 2, 8 и 16 отбросов TX соответственно.
+На Windows ожидание очереди достигло 2,385 с, отправка заняла до 10,806 с.
+Android и Mac не записали ожидания очереди. Длительность прогонов различается,
+перегрузка сохраняется.
 
 Запустите `TMPDIR=/private/tmp/ flutter test --no-pub test/group_receipt_queue_test.dart test/group_source_queue_test.dart`.
 При смене обработчиков группы во время выбора адресата квитанции, подготовки
