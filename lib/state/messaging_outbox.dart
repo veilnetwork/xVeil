@@ -202,6 +202,7 @@ class _MessagingOutbox {
     ({int count, DateTime nextAt, String peer, DateTime lastSentAt})
   >
   _liveBackoff = {};
+  DateTime? _lastOverlayRecovery;
 
   // A silent peer can still have a reachable store-and-forward mailbox.
   // Mail attempts must neither spend its probe nor delay a later live dial.
@@ -1270,6 +1271,7 @@ class _MessagingOutbox {
   void onOverlayRestored({required bool afterOutage}) {
     _wakeWaitingCalls(requireGrace: !afterOutage);
     if (_owner._disposed || !_owner._storage.isOpen) return;
+    if (afterOutage) _lastOverlayRecovery = _owner._retryNow();
     if (!afterOutage && !_owner._anonymous) {
       unawaited(_wakeMeshSnapshots());
     }
@@ -2157,16 +2159,44 @@ class _MessagingOutbox {
     return Duration(milliseconds: delayMs);
   }
 
+  static bool _singleGroupUpdate(OutboxFrame frame) {
+    if (!frame.frameId.startsWith('grp:') || frame.wire.length > 16384) {
+      return false;
+    }
+    try {
+      final envelope = WireEnvelope.decode(frame.wire);
+      return envelope.kind == WireKind.groupEntry &&
+          envelope.frameId == frame.frameId;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _recordLiveRedrive(
     OutboxFrame frame,
     DateTime now, {
     bool callSignal = false,
   }) {
     final key = _key(frame.peerHex, frame.frameId);
-    final count = (_liveBackoff[key]?.count ?? 0) + 1;
+    final previous = _liveBackoff[key];
+    final count = (previous?.count ?? 0) + 1;
+    // The local relay can return before the recipient. Its later admission
+    // on that relay produces no local wake-up. Give a pre-outage single
+    // snapshot one follow-up at the second rung (30–40 s with jitter).
+    // The actual count keeps growing. Recording lastSentAt below consumes
+    // the opportunity even if the attempt fails or the ACK never arrives.
+    final recovered = _lastOverlayRecovery;
+    final followUp =
+        recovered != null &&
+        previous != null &&
+        previous.lastSentAt.isBefore(recovered) &&
+        !now.isBefore(recovered) &&
+        now.difference(recovered) <= _liveResend &&
+        count > 2 &&
+        _singleGroupUpdate(frame);
     _liveBackoff[key] = (
       count: count,
-      nextAt: now.add(_redriveDelay(frame, count, callSignal)),
+      nextAt: now.add(_redriveDelay(frame, followUp ? 2 : count, callSignal)),
       peer: frame.peerHex,
       lastSentAt: now,
     );
@@ -2174,6 +2204,7 @@ class _MessagingOutbox {
       () =>
           'xVeil[durable]: re-drive fid=${frame.frameId} '
           'dst=${frame.peerHex.substring(0, 8)} attempt=$count '
+          'followUp=$followUp '
           't=${DateTime.now().millisecondsSinceEpoch}',
     );
   }

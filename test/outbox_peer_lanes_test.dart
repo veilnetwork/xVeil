@@ -681,6 +681,69 @@ void main() {
     });
   }
 
+  test('a late relay recipient gets one more small group retry', () async {
+    final peer = _id(2);
+    var clock = DateTime.now();
+    service = MessagingService(transport, storage, now: () => clock);
+    await storage.upsertContact(
+      Contact(nodeId: peer, status: ContactStatus.accepted),
+    );
+    final id = 'grp:${_id(3).hex}:${_id(4).hex}:${peer.hex}';
+    final chunk = 'grpc:$id:0';
+    final confirmed = 'grp:${_id(3).hex}:${_id(5).hex}:${peer.hex}';
+    final frames = {
+      id: const WireEnvelope.groupEntry('{}'),
+      confirmed: const WireEnvelope.groupEntry('{"confirmed":true}'),
+      'grp:wrong-type': WireEnvelope.edit('message', 'text', seq: 1),
+      chunk: const WireEnvelope.groupEntryChunk('{}'),
+      'edit:ordinary': WireEnvelope.edit('message', 'text', seq: 1),
+    };
+    for (final entry in frames.entries) {
+      await storage.enqueueOutboxFrame(
+        entry.key,
+        peer.hex,
+        entry.value.withFrameId(entry.key).encode(),
+      );
+    }
+    expect(await storage.pendingOutboxFrames(), hasLength(frames.length));
+    service.start();
+    await pumpEventQueue();
+    for (var attempt = 0; attempt < 4; attempt++) {
+      if (attempt > 0) clock = clock.add(const Duration(seconds: 90));
+      await service.debugFlushOutboxFrames();
+    }
+    expect(transport.sent, hasLength(4 * frames.length));
+
+    // The local session recovers first. The peer misses that flush and
+    // connects 27 seconds later without any further local session event.
+    transport.peerCounts.add(0);
+    clock = clock.add(const Duration(seconds: 12));
+    transport.peerCounts.add(1);
+    final recovered = 5 * frames.length;
+    await _until(() => transport.sent.length == recovered);
+    await pumpEventQueue();
+    await service.deliverInbound(
+      InboundMessage(src: peer, payload: WireEnvelope.ack(confirmed).encode()),
+    );
+    clock = clock.add(const Duration(seconds: 27));
+    await service.debugFlushOutboxFrames();
+    expect(transport.sent, hasLength(recovered));
+    clock = clock.add(const Duration(seconds: 13));
+    await service.debugFlushOutboxFrames();
+    expect(transport.sent.skip(recovered).map((frame) => frame.id), [id]);
+
+    // Additional admissions must not reset the exponent or rearm the retry.
+    transport.admissions.add(null);
+    await pumpEventQueue();
+    clock = clock.add(const Duration(seconds: 90));
+    await service.debugFlushOutboxFrames();
+    expect(transport.sent, hasLength(recovered + 1));
+    expect(
+      (await storage.pendingOutboxFrames()).map((f) => f.frameId),
+      unorderedEquals(frames.keys.where((key) => key != confirmed)),
+    );
+  });
+
   for (final graceExpired in [false, true]) {
     test(
       'overlay recovery advances ordinary durable retries (grace=$graceExpired)',

@@ -2963,6 +2963,24 @@ and enforced removal after restart. These single runs include independent
 retry timers and do not establish a performance difference between builds.
 The sender can regain a relay session while the recipient is still offline.
 
+After a zero-to-positive session transition, a pending single-frame
+group update retried within 20 s gets one shorter interval if already
+past its second attempt. The next retry becomes due 30–40 s after that
+send, with the usual per-frame jitter. The attempt counter keeps growing.
+The normal flush still checks the queue, policy, expiry and lane limits.
+This is a scheduling interval, not a delivery deadline. Run
+`TMPDIR=/private/tmp/ flutter test --no-pub test/outbox_peer_lanes_test.dart --plain-name 'a late relay recipient'`
+to check a 27 s gap with a controlled clock, including ACK retirement,
+unchanged chunk pacing and a frame with a misleading group ID prefix.
+
+In the updated 75 s outage test, both versions retried the same unconfirmed
+frame after the first endpoint reconnected. On 0.12.14 the two sessions
+opened 18.9 s apart, the follow-up ran after 35.1 s and both queues were
+empty 16.2 s after both clients were online. On d95a37e5 the corresponding
+intervals were 14.9 s, 34.2 s and 19.4 s. Both runs passed the subsequent
+direct replay and offline removal checks. The follow-up cannot guarantee
+delivery if the other endpoint remains disconnected beyond that attempt.
+
 Run `python3 -B tool/yggdrasil_stand.py --plain-name 'group attachment switches to relays' -r expanded`
 to withdraw direct file consent on the sender and receiver in separate runs.
 Start an 8 MiB + 17 byte group attachment over ygg0 with both relays offline.
@@ -6210,6 +6228,26 @@ Yggdrasil при потере подтверждения. Для другой з
 а исключение сохранилось после перезапуска. У клиентов независимые таймеры
 повтора. Отправитель может восстановить связь с реле раньше получателя.
 По одному прогону на версию нельзя судить о разнице в быстродействии.
+
+Если число сессий выросло с нуля и клиент за первые 20 с повторил
+отправку групповой записи одним кадром, после третьей или более поздней
+попытки очередь один раз сокращает интервал. Следующая попытка назначается
+через 30–40 с с учётом разброса по кадрам. Счётчик попыток продолжает
+расти. Проверки очереди, разрешений, срока действия и занятости транспорта
+сохраняются. Это интервал планирования, срок доставки не гарантирован.
+Команда `TMPDIR=/private/tmp/ flutter test --no-pub test/outbox_peer_lanes_test.dart --plain-name 'a late relay recipient'`
+проверяет разницу в 27 с на управляемых часах. Отдельно проверяются
+полученное подтверждение, прежний график фрагментов и кадр другого типа
+с префиксом групповой записи.
+
+После изменения в тесте с обрывом на 75 с обе версии повторно отправили
+тот же неподтверждённый кадр. На 0.12.14 разница между подключениями
+составила 18,9 с, повтор состоялся через 35,1 с после первой отправки
+при восстановлении. Обе очереди опустели за 16,2 с после подключения
+второго клиента. На d95a37e5 эти интервалы составили 14,9 с, 34,2 с
+и 19,4 с. В обоих случаях прошли последующие проверки повтора через
+Yggdrasil и сохранения исключения без сети. Если получатель к моменту
+повтора ещё не подключился, доставка может занять больше времени.
 
 Команда `python3 -B tool/yggdrasil_stand.py --plain-name 'group attachment switches to relays' -r expanded`
 проверяет отзыв согласия у отправителя и получателя в отдельных прогонах.
