@@ -2152,6 +2152,24 @@ It checks both direct media peers in the same call and waits for pending
 group updates to drain in each phase. This tests explicit registration.
 It does not exercise discovery of a public relay.
 
+On 26 December 2026 both short runs passed on one Mac with the local
+Veil 0.12.15 candidate `d95a37e5`. For the mixed QUIC and embedded run,
+add `--room-backlog` to the command above. Both runs used synthetic
+WebRTC media and `XV_YGG_QUEUE_DIAGNOSTICS=strict`. The library was
+built in a separate target with `MACOSX_DEPLOYMENT_TARGET=12.0` and
+`CARGO_PROFILE_RELEASE_STRIP=none` using `cargo build --locked --release
+-p veilclient-ffi --features node-embedded,allow-empty-seeds,packet-tunnel`.
+The unmodified library passed the xVeil recovery ABI check. Cargo's
+default release stripping produced an unloadable LINKEDIT on this host.
+
+All six logs reported zero observed TX drops. All profiles drained the
+isolated posts before relay admission and verified chat with the relay
+present and gone. The longest recovery including isolation was 3.143 s
+on system Yggdrasil and 20.880 s on mixed routes. The latter includes
+12.654 s of isolation on that profile. Two submissions on C took more
+than one second in the mixed run. These are individual runs with a local
+dependency override. The xVeil pin remains unchanged.
+
 In three-profile WebRTC runs B mutes its synthetic microphone. With
 `--return-relay`, B mutes while the relay is active and stays muted across
 its removal. Without this flag the entire check runs without a Veil relay.
@@ -5105,6 +5123,26 @@ Veil микрофон B остался выключенным, затем пер
 и повторяет проверку с другим автором. На каждом этапе проверяются
 два прямых медиаканала в том же звонке и опустошение очереди обновлений
 группы. Обнаружение публичного реле здесь не проверяется.
+
+26.12.2026 оба коротких прогона прошли на одном Mac с локальным кандидатом
+Veil 0.12.15 `d95a37e5`. Для смешанного режима QUIC и встроенного Yggdrasil
+к команде выше добавили `--room-backlog`. В обоих случаях использовали
+синтетические потоки WebRTC и `XV_YGG_QUEUE_DIAGNOSTICS=strict`.
+Библиотеку собрали в отдельном каталоге с `MACOSX_DEPLOYMENT_TARGET=12.0`
+и `CARGO_PROFILE_RELEASE_STRIP=none` командой `cargo build --locked --release
+-p veilclient-ffi --features node-embedded,allow-empty-seeds,packet-tunnel`.
+Проверка ABI восстановления xVeil прошла без обработки полученной библиотеки.
+При стандартном удалении символов Cargo на этом Mac загрузке мешало
+неверное выравнивание LINKEDIT.
+
+Во всех шести журналах сбросов отправки не обнаружено. Все профили
+доставили накопившиеся сообщения до подключения реле и сверили чат
+при подключённом реле и после его отключения. Восстановление с учётом
+изоляции заняло до 3,143 с на системном Yggdrasil и до 20,880 с в смешанном
+режиме. В последнем случае на изоляцию этого профиля пришлось 12,654 с.
+У C в смешанном режиме две отправки ждали принятия более секунды.
+Это отдельные прогоны с локальной заменой библиотеки. Закреплённая
+в xVeil версия Veil не менялась.
 
 В WebRTC с тремя профилями B отключает синтетический микрофон. С флагом
 `--return-relay` он делает это при работающем реле и сохраняет состояние
