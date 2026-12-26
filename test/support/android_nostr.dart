@@ -34,8 +34,11 @@ class AndroidNostrStand {
     }
   }
 
+  bool stallNextWrite = false;
+  int stalledWrites = 0;
   int refused = 0;
   final refusedByLabel = <String, int>{};
+  final acceptedByLabel = <String, int>{};
   int upgrades = 0;
   String? withheldLabel;
   int withheldReads = 0;
@@ -175,6 +178,13 @@ class AndroidNostrStand {
         }
         return;
       }
+      if (stallNextWrite && msg.first == 'EVENT') {
+        stallNextWrite = false;
+        // Simulate an unresponsive relay. No forwarding and no synthetic OK.
+        await disconnected.future.timeout(const Duration(seconds: 12));
+        stalledWrites++;
+        return;
+      }
       relay = await WebSocket.connect('ws://127.0.0.1:$_port/');
       relay.add(frame);
       if (msg.first == 'REQ' && msg[2]['limit'] == 8) {
@@ -205,6 +215,8 @@ class AndroidNostrStand {
         final packet = jsonDecode(reply as String) as List;
         if (packet.first == 'OK' && packet[2] == true) {
           expect(packet[1], msg[1]['id']);
+          final label = msg[1]['tags'][0][1] as String;
+          acceptedByLabel.update(label, (n) => n + 1, ifAbsent: () => 1);
           accepted.putIfAbsent(source!, () => {}).add(packet[1] as String);
         }
         socket.add(reply);

@@ -2716,6 +2716,33 @@ owner should see the new posts. The former member cannot post. This tests
 stored membership and visible history on two desktop clients. It does
 not simulate automatic endpoint discovery or a physical five-hour wait.
 
+Run `bash tool/nostr_stand.sh --group-handover -r expanded` with the same
+two system Yggdrasil nodes and a disposable loopback Nostr relay. Enable
+group mail on both contacts before the partition. After the simulated
+five-hour silence and both restarts, require rejected writes for both
+mailbox labels and pending group and channel frames on both profiles.
+Enable only Nostr. Drop its first incoming write without a response and
+wait for the client to disconnect. Allow up to 100 s per recovery stage
+to include the retry backoff. Without flushing manually, require events for
+both labels, identical histories and empty queues while the direct path
+remains closed. Redial the saved Yggdrasil invitation with Nostr still
+online. Two new posts must arrive without another accepted Nostr write.
+Then disable Nostr and repeat the lost receipt and removal checks.
+
+For accepted contacts with group mail enabled, the periodic outbox can
+offer a queued group entry or chunk to Nostr while a live probe is deferred.
+It uses a separate retry timer per frame and leaves the persisted probe
+time unchanged. A direct session returning before a receipt opens a 10 s
+window for one live attempt per pending mail-only frame within normal
+queue limits. Relay acceptance alone never retires the frame.
+
+On Veil 0.12.14 the injected loss run drained both queues 27.8 s after
+enabling Nostr. Direct delivery, replay without duplication and persisted
+removals passed in the same run (55.6 s total). An earlier run had an
+unplanned upstream timeout and missed the 60 s convergence deadline.
+The injected loss check covers client recovery from a missing response.
+It does not establish a latency bound for a public relay.
+
 Run `python3 tool/yggdrasil_stand.py --plain-name 'group recovery through a returning' -r expanded`
 to repeat the partition with the direct route still closed after restart.
 Each client registers one pinned test relay on loopback. Reject the first
@@ -5700,6 +5727,36 @@ ygg0. После ещё одного перезапуска без сети у �
 сети. Новые сообщения видит только владелец. Исключённый участник не может
 писать. Проверяются сохранённые права и видимая история двух настольных
 клиентов. Автопоиск адреса и реальное ожидание пяти часов в тест не входят.
+
+Выполните `bash tool/nostr_stand.sh --group-handover -r expanded` с двумя
+системными узлами Yggdrasil и одноразовым локальным реле Nostr. Оба контакта
+разрешают групповую почту до разрыва. После имитации пяти часов тишины и
+перезапуска обоих профилей стенд ждёт отказов по обеим меткам Nostr и
+проверяет обе очереди группы и канала. Затем включается только Nostr.
+Стенд оставляет первую запись без ответа и ждёт, пока клиент закроет
+соединение. На каждый этап восстановления с учётом повторов отводится до 100 с.
+Без ручной отправки реле должно принять события по обеим меткам, истории
+должны совпасть, а очереди опустеть при отключённом прямом пути. Стенд
+повторно подключает Yggdrasil по сохранённому приглашению. Две новые записи
+должны дойти без дополнительных публикаций на доступном реле Nostr. Затем
+стенд отключает Nostr и повторяет проверки потери подтверждения и исключения
+участника.
+
+Если принятый контакт разрешил групповую почту, очередь может отправить
+запись группы или её фрагмент через Nostr во время ожидания прямой связи.
+Интервал повторов рассчитывается отдельно для каждого кадра. Сохранённое
+время проверки связи при этом не меняется. Если прямая сессия вернулась до
+подтверждения, в течение 10 с очередь может один раз отправить каждый такой
+кадр напрямую с обычными ограничениями очереди. Приём события реле сам по
+себе не удаляет кадр из очереди.
+
+На Veil 0.12.14 при намеренной потере ответа обе очереди опустели за 27,8 с
+после включения Nostr. В том же прогоне проверены прямая доставка, повтор
+без дублей и сохранение исключений участников после перезапуска. Весь
+сценарий занял 55,6 с. В одном предыдущем прогоне локальное реле неожиданно
+не ответило, и истории не совпали за 60 с. Проверка с намеренной потерей
+ответа показывает восстановление клиента. Время доставки через публичное
+реле может отличаться.
 
 Команда `python3 tool/yggdrasil_stand.py --plain-name 'group recovery through a returning' -r expanded`
 повторяет разрыв, оставляя прямой путь закрытым после перезапуска.

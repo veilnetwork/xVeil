@@ -7,6 +7,8 @@ typedef _OutboxRedrive = ({
   bool contactIdentity,
   Object consentEpoch,
   String? restoreRequestId,
+  NostrChatRoute? groupMailbox,
+  bool returningGroup,
 });
 
 typedef _OutboxLiveLane = ({String peerHex, bool call});
@@ -200,6 +202,47 @@ class _MessagingOutbox {
     ({int count, DateTime nextAt, String peer, DateTime lastSentAt})
   >
   _liveBackoff = {};
+
+  // A silent peer can still have a reachable store-and-forward mailbox.
+  // Mail attempts must neither spend its probe nor delay a later live dial.
+  final _groupMailBackoff = <String, ({int count, DateTime nextAt})>{};
+
+  final _groupSessionUntil = <String, DateTime>{};
+
+  bool _returningGroup(OutboxFrame frame, DateTime now) {
+    final until = _groupSessionUntil[frame.peerHex];
+    if (until == null || !now.isBefore(until)) return false;
+    final key = _key(frame.peerHex, frame.frameId);
+    return _groupMailBackoff.containsKey(key) && !_liveBackoff.containsKey(key);
+  }
+
+  NostrChatRoute? _silentGroupMailbox(
+    NodeId peer,
+    OutboxFrame frame,
+    DateTime now,
+  ) {
+    if (_owner._anonymous ||
+        !(frame.frameId.startsWith('grp:') ||
+            frame.frameId.startsWith('grpc:')) ||
+        frame.wire.length > 16384) {
+      return null;
+    }
+    final route = _owner.nostrRouteFor?.call(peer);
+    if (route == null || route.peer != peer || !route.groups) return null;
+    final backoff = _groupMailBackoff[_key(peer.hex, frame.frameId)];
+    if (backoff != null && now.isBefore(backoff.nextAt)) return null;
+    try {
+      final envelope = WireEnvelope.decode(frame.wire);
+      if (envelope.frameId != frame.frameId ||
+          (envelope.kind != WireKind.groupEntry &&
+              envelope.kind != WireKind.groupEntryChunk)) {
+        return null;
+      }
+      return route;
+    } catch (_) {
+      return null;
+    }
+  }
 
   final Set<String> _seenFrames = {};
 
@@ -1297,6 +1340,20 @@ class _MessagingOutbox {
   void onDirectSessionUp(NodeId peer) {
     _wakeWaitingCalls(directPeer: peer);
     _wakeWaitingRequestsAndAcceptances(peer);
+    // A session can return before the first mailbox receipt. Give each
+    // pending mail-only snapshot one live attempt, without treating the
+    // session hint as a message or resetting the stored silence.
+    if (_groupMailBackoff.keys.any(
+      (key) =>
+          key.startsWith('${peer.hex}|') &&
+          _pendingKeys.contains(key) &&
+          !_liveBackoff.containsKey(key),
+    )) {
+      _groupSessionUntil[peer.hex] = _owner._retryNow().add(
+        const Duration(seconds: 10),
+      );
+      unawaited(_flushAfterRecovery(_OutboxRecovery.full));
+    }
   }
 
   // Give the last copy time to be acknowledged and slow down repeated
@@ -1569,6 +1626,10 @@ class _MessagingOutbox {
         _pendingByPeer[frame.peerHex] =
             (_pendingByPeer[frame.peerHex] ?? 0) + 1;
       }
+      _groupSessionUntil.removeWhere(
+        (peer, _) => !_pendingByPeer.containsKey(peer),
+      );
+      _groupMailBackoff.removeWhere((key, _) => !_pendingKeys.contains(key));
       _checkedRequestRoutes.removeWhere(
         (peer, _) => !_pendingByPeer.containsKey(peer),
       );
@@ -1870,8 +1931,17 @@ class _MessagingOutbox {
       // retry ladder advance when the actual attempt starts, not while it is
       // waiting behind another peer. A cancelled candidate spends neither.
       String? restoreRequestId;
+      NostrChatRoute? groupMailbox;
+      var returningGroup = false;
       if (!isCallSignal) {
-        if (!_canTakeSilentProbe(frame.peerHex, now)) {
+        final silent = !_canTakeSilentProbe(frame.peerHex, now);
+        if (silent && contact?.status == ContactStatus.accepted) {
+          returningGroup = _returningGroup(frame, now);
+          if (!returningGroup) {
+            groupMailbox = _silentGroupMailbox(peer, frame, now);
+          }
+        }
+        if (silent && !returningGroup && groupMailbox == null) {
           if (_owner._anonymous ||
               _owner.restorePendingRequest == null ||
               contact?.outgoingRequestId == null ||
@@ -1898,6 +1968,8 @@ class _MessagingOutbox {
         contactIdentity: contact?.status == ContactStatus.accepted,
         consentEpoch: consentEpoch,
         restoreRequestId: restoreRequestId,
+        groupMailbox: groupMailbox,
+        returningGroup: returningGroup,
       ));
     }
     // Give each due recipient a slot before taking another from its backlog.
@@ -1994,7 +2066,10 @@ class _MessagingOutbox {
     if (restoreId != null) {
       if (_checkedRequestRoutes[entry.peer.hex] == restoreId) return true;
       _checkedRequestRoutes[entry.peer.hex] = restoreId;
+    } else if (entry.returningGroup) {
+      if (!_returningGroup(entry.frame, now)) return true;
     } else if (!entry.callSignal &&
+        entry.groupMailbox == null &&
         !_takeSilentProbe(entry.frame.peerHex, now)) {
       return true;
     }
@@ -2005,6 +2080,24 @@ class _MessagingOutbox {
     var completed = false;
     Future<void> send() async {
       try {
+        final mailbox = entry.groupMailbox;
+        if (mailbox != null) {
+          if (!await mailbox.allowed() ||
+              attempt.invalidated ||
+              !inSnapshot() ||
+              !identical(mailbox, _owner.nostrRouteFor?.call(entry.peer))) {
+            return;
+          }
+          final count = (_groupMailBackoff[key]?.count ?? 0) + 1;
+          _groupMailBackoff[key] = (
+            count: count,
+            nextAt: _owner._retryNow().add(
+              _redriveDelay(entry.frame, count, false),
+            ),
+          );
+          await _owner._depositNostr(entry.peer, entry.frame.wire);
+          return;
+        }
         if (restoreId != null) {
           final restore = _owner.restorePendingRequest;
           if (restore == null) return;
@@ -2050,13 +2143,7 @@ class _MessagingOutbox {
     return completed;
   }
 
-  void _recordLiveRedrive(
-    OutboxFrame frame,
-    DateTime now, {
-    bool callSignal = false,
-  }) {
-    final key = _key(frame.peerHex, frame.frameId);
-    final count = (_liveBackoff[key]?.count ?? 0) + 1;
+  Duration _redriveDelay(OutboxFrame frame, int count, bool callSignal) {
     final baseMs = callSignal
         ? _callSignalLiveResend.inMilliseconds
         : _liveResend.inMilliseconds;
@@ -2067,9 +2154,19 @@ class _MessagingOutbox {
       ),
       frame.frameId,
     );
+    return Duration(milliseconds: delayMs);
+  }
+
+  void _recordLiveRedrive(
+    OutboxFrame frame,
+    DateTime now, {
+    bool callSignal = false,
+  }) {
+    final key = _key(frame.peerHex, frame.frameId);
+    final count = (_liveBackoff[key]?.count ?? 0) + 1;
     _liveBackoff[key] = (
       count: count,
-      nextAt: now.add(Duration(milliseconds: delayMs)),
+      nextAt: now.add(_redriveDelay(frame, count, callSignal)),
       peer: frame.peerHex,
       lastSentAt: now,
     );
@@ -2775,6 +2872,7 @@ class _MessagingOutbox {
       _owner._mailboxDelivery.removeStashed(destination.hex, id);
       final key = _key(destination.hex, id);
       _liveBackoff.remove(key);
+      _groupMailBackoff.remove(key);
       if (_pendingKeys.remove(key)) {
         final left = (_pendingByPeer[destination.hex] ?? 0) - 1;
         if (left > 0) {
@@ -2947,7 +3045,8 @@ class _MessagingOutbox {
     }
     _fastCallRetryTimers.remove(frameId)?.cancel();
     _owner._mailboxDelivery.removeStashed(peerHex, frameId);
-    _liveBackoff.remove(_key(peerHex, frameId));
+    _liveBackoff.remove(key);
+    _groupMailBackoff.remove(key);
     if (_pendingKeys.remove(key)) {
       final left = (_pendingByPeer[peerHex] ?? 0) - 1;
       if (left > 0) {

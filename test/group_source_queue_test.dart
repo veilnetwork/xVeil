@@ -76,6 +76,11 @@ class _RefusingRoute extends Fake implements NostrChatRoute {
   @override
   NodeId get peer => _id(2);
 
+  @override
+  bool groups = true;
+  @override
+  Future<bool> Function() allowed = () async => true;
+
   final refusals = <void Function()>[];
 
   @override
@@ -159,6 +164,60 @@ _rig({
 }
 
 void main() {
+  test(
+    'silent group mail respects consent, pacing and the live probe',
+    () async {
+      var now = DateTime.now();
+      final r = await _rig(transport: _Link()..hold = false, now: () => now);
+      final peer = _id(2);
+      final quiet = now.subtract(const Duration(hours: 5));
+      final last = now.subtract(const Duration(minutes: 1));
+      final probe =
+          '${quiet.millisecondsSinceEpoch},${last.millisecondsSinceEpoch}';
+      await r.store.putSetting('peer_probe:${peer.hex}', probe);
+      const id = 'grp:pending';
+      await r.store.enqueueOutboxFrame(
+        id,
+        peer.hex,
+        const WireEnvelope.groupEntry('{}').withFrameId(id).encode(),
+      );
+      final route = _RefusingRoute()..groups = false;
+      r.service.nostrRouteFor = (_) => route;
+      final flush = r.service.debugFlushOutboxFrames;
+      await flush();
+      route.groups = true;
+      route.allowed = () async => false;
+      await flush();
+      route.allowed = () async {
+        r.service.nostrRouteFor = null;
+        return true;
+      };
+      await flush();
+      expect(route.refusals, isEmpty);
+      route.allowed = () async => true;
+      r.service.nostrRouteFor = (_) => route;
+      await flush();
+      await flush();
+      expect(route.refusals, hasLength(1));
+      expect(r.link.sent, isEmpty);
+      expect(await r.store.getSetting('peer_probe:${peer.hex}'), probe);
+      expect(await r.store.pendingOutboxFrames(), hasLength(1));
+      now = now.add(const Duration(seconds: 30));
+      await flush();
+      expect(route.refusals, hasLength(2));
+      expect(r.link.sent, isEmpty);
+      r.service.nostrRouteFor = null;
+      r.service.onDirectSessionUp(peer);
+      await _until(() async => r.link.sent.isNotEmpty);
+      expect(r.link.sent.single.frameId, id);
+      r.service.onDirectSessionUp(peer);
+      now = now.add(const Duration(seconds: 30));
+      await flush();
+      expect(r.link.sent, hasLength(1));
+      expect(await r.store.getSetting('peer_probe:${peer.hex}'), probe);
+    },
+  );
+
   test(
     'only the first refused snapshot retries after its receipt grace',
     () async {

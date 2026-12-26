@@ -392,6 +392,7 @@ void main() {
   );
   Future<void> Function() partitionCase({
     required bool viaRelay,
+    bool viaNostr = false,
     _AttachmentRelay? attachmentRelay,
   }) {
     return () async {
@@ -412,7 +413,8 @@ void main() {
       void mark(String stage) =>
           stdout.writeln('Partition $stage at ${clock.elapsedMilliseconds} ms');
       Future<void> waitFor(String stage, Future<bool> Function() ready) async {
-        final deadline = clock.elapsed + Duration(seconds: viaRelay ? 60 : 25);
+        final deadline =
+            clock.elapsed + Duration(seconds: viaNostr ? 100 : viaRelay ? 60 : 25);
         while (clock.elapsed < deadline) {
           if (await ready()) {
             mark(stage);
@@ -493,7 +495,12 @@ void main() {
         right.store,
         right.service,
       );
+      final mail = <NostrChats>[];
       Future<void> close() async {
+        for (final m in mail) {
+          m.close();
+        }
+        mail.clear();
         await stand.closeGroups(left.service, owner);
         await stand.closeGroups(right.service, member);
         await left.close();
@@ -802,6 +809,52 @@ void main() {
           (await left.store.pendingOutboxFrames()).isEmpty &&
           (await right.store.pendingOutboxFrames()).isEmpty;
       await waitFor('initial queues empty', drained);
+      final mailbox = viaNostr
+          ? await AndroidNostrStand.start(
+              InternetAddress.loopbackIPv4,
+              loopbackPort: int.parse(env['XVEIL_NOSTR_STAND_PORT']!),
+            )
+          : null;
+      void openMail() {
+        final crypto = NostrMailEvents.load(
+          library: DynamicLibrary.open(dylib),
+        )!;
+        mail.addAll([
+          NostrChats(
+            alice,
+            left.store,
+            a.client,
+            left.service,
+            crypto,
+            a.handle,
+          ),
+          NostrChats(
+            bob,
+            right.store,
+            b.client,
+            right.service,
+            crypto,
+            b.handle,
+          ),
+        ]);
+        for (final m in mail) {
+          addTearDown(m.close);
+        }
+      }
+
+      if (mailbox != null) {
+        mailbox.online = false;
+        openMail();
+        final settings = (
+          code: NostrChatCode.create(alice, bob),
+          urls: mailbox.localUrl.toString(),
+          alongsideRelays: false,
+          groups: true,
+          endpoints: false,
+        );
+        expect(await mail.first.save(bob, settings), isTrue);
+        expect(await mail.last.save(alice, settings), isTrue);
+      }
       gate.cut();
       await waitFor(
         'disconnected',
@@ -896,6 +949,28 @@ void main() {
         // direct-session notification or manually flush either client.
         await verifyRelay();
         mark('both clients recovered via Veil alone');
+      } else if (mailbox != null) {
+        final refused = Map.of(mailbox.refusedByLabel);
+        openMail();
+        for (final m in mail) {
+          expect(await m.ready, isTrue);
+        }
+        await waitFor(
+          'both restored mailboxes refused writes',
+          () async =>
+              mailbox.refusedByLabel.entries
+                  .where((e) => e.value > (refused[e.key] ?? 0))
+                  .length >=
+              2,
+        );
+        expect(await queued(), isTrue);
+        expect(mailbox.accepted, isEmpty);
+        mailbox.stallNextWrite = true;
+        mailbox.online = true;
+        await waitFor(
+          'client abandoned an unanswered Nostr write',
+          () async => mailbox.stalledWrites == 1,
+        );
       } else {
         gate.resume();
         await reconnect();
@@ -919,6 +994,39 @@ void main() {
       }
 
       await waitFor('histories match and queues empty', converged);
+      if (mailbox != null) {
+        for (final client in [a.client, b.client]) {
+          expect((await client.peers()).where((p) => p.isActive), isEmpty);
+        }
+        expect(
+          mailbox.refusedByLabel.keys.every(
+            mailbox.acceptedByLabel.containsKey,
+          ),
+          isTrue,
+        );
+        expect(
+          mailbox.accepted.values.expand((events) => events).toSet().length,
+          greaterThanOrEqualTo(4),
+        );
+        final deposits = Map.of(mailbox.acceptedByLabel);
+        gate.resume();
+        await reconnect();
+        for (final entry in streams.entries) {
+          final body = 'direct return ${entry.key.hex}';
+          expect(
+            await member.postMessage(entry.key, body, channelId: entry.value),
+            isTrue,
+          );
+          final post = (await member.messagesOf(
+            entry.key,
+            channelId: entry.value,
+          )).singleWhere((m) => m.body == body);
+          expect(expected[entry.key]!.add((post.ref, body)), isTrue);
+        }
+        await waitFor('direct posts after Nostr recovery', converged);
+        expect(mailbox.acceptedByLabel, deposits);
+        mailbox.online = false;
+      }
       Future<void> replayAfterLostReceipt() async {
         if (relay != null) {
           await verifyRelay();
@@ -1077,6 +1185,15 @@ void main() {
     partitionCase(viaRelay: false),
     skip: dylib == null || hv == null,
     timeout: Timeout(Duration(minutes: sustainCalls ? 6 : 3)),
+  );
+  test(
+    'group recovery through Nostr after both Yggdrasil peers restart',
+    partitionCase(viaRelay: false, viaNostr: true),
+    skip:
+        dylib == null ||
+        hv == null ||
+        Platform.environment['XVEIL_NOSTR_STAND_PORT'] == null,
+    timeout: const Timeout(Duration(minutes: 5)),
   );
   test(
     'group recovery through a returning Veil relay after Yggdrasil loss',

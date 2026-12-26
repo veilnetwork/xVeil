@@ -47,6 +47,12 @@ case "${1:-}" in
     exit
     ;;
 esac
+if [[ "${1:-}" == --group-handover ]]; then
+  [[ "$runner" == tool/yggdrasil_stand.py ]] || exit 2
+  shift
+  python3 -B "$runner" --plain-name 'group recovery through Nostr' "$@"
+  exit
+fi
 if [[ "${1:-}" == --cloud ]]; then
   shift
   python3 -B "$runner" --plain-name 'cloud metadata via Nostr' "$@"
