@@ -10,6 +10,13 @@ bumps may change behaviour a user notices.
 
 ### Added
 
+- Prefer the built-in Yggdrasil node for new profiles. Linux, Windows,
+  macOS and Android builds can include the worker with a pinned neighbour.
+  Users must enable Yggdrasil and permit direct connections. System
+  Yggdrasil remains available by explicit choice.
+- Show pending sync in group and channel settings even while connected.
+  After an abrupt node restart, direct delivery can take over a minute
+  to resume. Keep the original queued message to avoid duplicates.
 - Look up recent addresses when starting or joining a group call for contacts
   who enabled both group updates and P2P address sharing over Nostr.
 - Look up recent encrypted endpoint offers when placing a direct call

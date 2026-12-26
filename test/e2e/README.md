@@ -316,6 +316,12 @@ used the permitted direct connection.
 | `--file-resume` | After 4,194,304 bytes, the receiver read only the remaining 12,582,929 bytes without Nostr and confirmed the attachment. |
 | `--yggdrasil` | Both clients reconnected automatically 68 s after Veil paths opened. The queued ID settled, Nostr paused and each reopened history held seven unique IDs. |
 
+On 2026-12-27 all six rows passed again on macOS with xVeil `6f5d53977`
+and local Veil 0.12.15 `d95a37e5`. The table timings refer to 0.12.14.
+The separate embedded `--ng --auto --linked` test exposed a stalled
+receipt queue. With the fix in `a6677d495`, both repeats drained the queue
+under the original per-stage deadline (72 s and 71 s for the full runs).
+
 Set `VEIL_FFI_DYLIB` to an embedded Veil library matching the Dart bindings.
 Set `HIDDEN_VOLUME_FFI_DYLIB` and `XVEIL_HV_DYLIB` to the same storage
 library. On macOS use `TMPDIR=/private/tmp/`. The standalone Flutter test
@@ -3745,6 +3751,13 @@ contact address is eligible for restore for seven days after local recording.
 | `--group-handover` | После потери прямого подтверждения повторная доставка не создала дубля. Исключение из группы и сообщества сохранилось после перезапуска без сети. |
 | `--file-resume` | После первых 4 194 304 байт получатель без Nostr дочитал только оставшиеся 12 582 929 байт и подтвердил вложение. |
 | `--yggdrasil` | Оба клиента автоматически вернулись к Veil через 68 с после открытия маршрутов. Последнее сообщение подтверждено, Nostr приостановлен. В каждой истории после перезапуска семь уникальных ID. |
+
+27.12.2026 все шесть сценариев повторно прошли на macOS с xVeil
+`6f5d53977` и локальной сборкой Veil 0.12.15 `d95a37e5`. Время в таблице
+относится к версии 0.12.14. В отдельной проверке встроенного узла
+`--ng --auto --linked` зависли подтверждения. После исправления
+`a6677d495` очередь опустела в обоих прогонах за отведённое на этап
+время. Прогоны целиком заняли 72 и 71 секунду.
 
 Укажите в `VEIL_FFI_DYLIB` библиотеку встроенного узла Veil, соответствующую
 Dart-привязкам. В `HIDDEN_VOLUME_FFI_DYLIB` и `XVEIL_HV_DYLIB` задайте путь

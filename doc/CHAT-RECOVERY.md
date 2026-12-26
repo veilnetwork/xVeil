@@ -58,6 +58,12 @@ xVeil reads that address from the network interface. Switching xVeil
 identities on the same node keeps the address. Contacts can link profiles
 by that address.
 
+After an abrupt restart of the built-in node, the direct connection can
+take more than a minute to recover. In one test it took 80 seconds.
+Keep the profile open and let xVeil retry queued messages. If you enabled
+Nostr for this conversation, eligible updates can arrive there while you
+wait. Calls and file data still need a working media or file route.
+
 ### How xVeil checks an address
 
 During automatic exchange the device signs the addresses and ports,
