@@ -1069,7 +1069,7 @@
       }
     }
   },
-  "groupRouteLimit": "Nostr can carry group messages and channel updates. Calls and files need a separate connection. Queued messages retry automatically.",
+  "groupRouteLimit": "Nostr can carry group and channel updates, attachment requests and availability notices. Calls and file transfers need a separate connection. Queued messages retry automatically.",
   "groupSyncNeighborsHint": "How many members this device exchanges chat history with. More neighbours improve redundancy but use more traffic. This setting is local to this device.",
   "groupRenameTitle": "Rename group",
   "groupRenameAction": "Rename",
@@ -1866,7 +1866,7 @@
   "chatRouteRelayUnknown": "A connected node has not reported its relay capability.",
   "chatRouteNostrOff": "Nostr fallback is off for this chat.",
   "chatRouteNostrScope": "Nostr can carry private texts, receipts and temporary relay invitations. Calls and file transfers need a separate connection.",
-  "chatRouteGroupsOn": "You allow group and channel messages over Nostr. Your contact must enable this too.",
+  "chatRouteGroupsOn": "You allow group and channel updates, attachment requests and availability notices over Nostr. Your contact must enable this too. Files travel separately.",
   "chatRouteGroupsOff": "Group and channel messages over Nostr are off for this contact.",
   "chatRouteEndpointUnknown": "Could not check P2P permission for address exchange over Nostr.",
   "chatRouteEndpointsOn": "You allow address exchange over Nostr. A direct connection needs P2P consent on both sides and a reachable address.",
@@ -1875,7 +1875,9 @@
   "chatRouteNostrRejected": "All selected Nostr relays rejected the last publication. Check the relay settings in this chat.",
   "chatRouteNostrUnconfirmed": "No Nostr relay confirmed the last publication. Queued messages will retry automatically.",
   "chatRouteNostrReply": "A Nostr relay responded successfully in the last minute.",
-  "chatRouteNostrPaused": "Nostr is paused by this chat’s connection settings.",
+  "chatRouteNostrPausedDirect": "Nostr is paused while this contact is connected directly.",
+  "chatRouteNostrPausedRelay": "Nostr is paused because this chat uses it only when no Veil relay is connected.",
+  "chatRouteNostrPausedUnknown": "Nostr is paused until xVeil can rule out a connected Veil relay. This chat does not allow parallel use.",
   "chatRouteNostrUnknown": "Could not check Nostr fallback.",
   "chatRouteNoPath": "xVeil retries queued texts automatically. Ask someone you trust for a temporary relay invitation.",
   "chatRouteReceipt": "Only the recipient confirms delivery. xVeil retries queued texts automatically.",

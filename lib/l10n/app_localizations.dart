@@ -4247,7 +4247,7 @@ abstract class AppL10n {
   /// No description provided for @groupRouteLimit.
   ///
   /// In en, this message translates to:
-  /// **'Nostr can carry group messages and channel updates. Calls and files need a separate connection. Queued messages retry automatically.'**
+  /// **'Nostr can carry group and channel updates, attachment requests and availability notices. Calls and file transfers need a separate connection. Queued messages retry automatically.'**
   String get groupRouteLimit;
 
   /// No description provided for @groupSyncNeighborsHint.
@@ -7583,7 +7583,7 @@ abstract class AppL10n {
   /// No description provided for @chatRouteGroupsOn.
   ///
   /// In en, this message translates to:
-  /// **'You allow group and channel messages over Nostr. Your contact must enable this too.'**
+  /// **'You allow group and channel updates, attachment requests and availability notices over Nostr. Your contact must enable this too. Files travel separately.'**
   String get chatRouteGroupsOn;
 
   /// No description provided for @chatRouteGroupsOff.
@@ -7634,11 +7634,23 @@ abstract class AppL10n {
   /// **'A Nostr relay responded successfully in the last minute.'**
   String get chatRouteNostrReply;
 
-  /// No description provided for @chatRouteNostrPaused.
+  /// No description provided for @chatRouteNostrPausedDirect.
   ///
   /// In en, this message translates to:
-  /// **'Nostr is paused by this chat’s connection settings.'**
-  String get chatRouteNostrPaused;
+  /// **'Nostr is paused while this contact is connected directly.'**
+  String get chatRouteNostrPausedDirect;
+
+  /// No description provided for @chatRouteNostrPausedRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr is paused because this chat uses it only when no Veil relay is connected.'**
+  String get chatRouteNostrPausedRelay;
+
+  /// No description provided for @chatRouteNostrPausedUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Nostr is paused until xVeil can rule out a connected Veil relay. This chat does not allow parallel use.'**
+  String get chatRouteNostrPausedUnknown;
 
   /// No description provided for @chatRouteNostrUnknown.
   ///

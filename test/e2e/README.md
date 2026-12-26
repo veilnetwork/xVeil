@@ -3842,9 +3842,12 @@ Local links can work even with no default network.
 Check a direct Yggdrasil session, a connected relay without the contact,
 and a failed peer query separately. Only an active session with the contact
 or its currently verified device counts as direct. The same rule pauses
-Nostr even when parallel relay use is on. A connected relay can be on the wrong side of a partition.
-A failed query must not display a confirmed outage. Nostr uses the saved
-chat policy. Successful publication, subscription completion or a verified
+Nostr even when parallel relay use is on. The direct connection takes
+precedence in the pause explanation. Without it, check the separate
+messages for a confirmed relay and an unclassified peer. Neither blocks
+parallel use if explicitly allowed. A failed peer query must show unknown
+status without attributing a pause to a relay or reporting an outage.
+Nostr uses the saved chat policy. Successful publication, subscription completion or a verified
 event on this route within the preceding minute counts as a relay response.
 A response cannot substitute for a recipient receipt. No endpoint, relay
 URL or contact ID is shown in this snapshot.
@@ -3871,7 +3874,7 @@ An unknown relay capability requires explicit parallel permission. A failed
 peer read gives no route preference. Ordinary durable sends remain eligible.
 
 The group and channel connection panel counts identities once, within the
-current roster. For partial connectivity without a Veil relay, check the
+current roster. For partial connectivity without a confirmed Veil relay, check the
 number lacking a direct path and the call and file limitations. A chat that
 allows Nostr only without Veil relays is shown as paused when a relay is
 connected or its capability is unknown. The panel does not probe the network.
@@ -3914,9 +3917,11 @@ These timings cover a single local run and include connection setup work.
 прямой связи и ошибку чтения таблицы узлов. Учитывается только активная
 сессия с самим контактом или его устройством с действующим подтверждением.
 В обоих случаях обмен через Nostr приостанавливается даже при разрешении
-параллельной отправки. Подключённое реле может оказаться в другом
-сегменте сети. Ошибка чтения не должна выглядеть как подтверждённая
-потеря сети. Для Nostr действуют сохранённые настройки чата. Ответом реле
+параллельной отправки. В пояснении паузы приоритет у прямого соединения.
+При его отсутствии проверьте отдельные сообщения для подтверждённого реле
+и узла с неизвестными возможностями. Оба допускают параллельный обмен,
+если он явно разрешён. При ошибке чтения таблицы статус неизвестен.
+Интерфейс не должен сообщать о паузе из-за реле или потере сети. Для Nostr действуют сохранённые настройки чата. Ответом реле
 за последнюю минуту считается успешная публикация, завершение выборки
 или проверенное событие этого маршрута. Доставку подтверждает получатель.
 Адреса, URL и ID в разделе не показываются.
@@ -3944,8 +3949,8 @@ These timings cover a single local run and include connection setup work.
 отправка через очередь сохраняется без предпочтения маршрута.
 
 В группе и канале каждый участник текущего состава учитывается один раз.
-Если реле Veil отсутствует и связь есть лишь с частью участников, проверьте
-число остальных и пояснение об ограничениях звонков и файлов. Если в чате
+Если подключение к реле Veil не подтверждено и связь есть лишь с частью
+участников, проверьте число остальных и пояснение об ограничениях звонков и файлов. Если в чате
 Nostr разрешён только при отсутствии реле Veil, при подключённом реле или
 неизвестных возможностях узла отображается пауза. Проверка не создаёт
 сетевых запросов. При выборе получателей таблица соединений хранится три
@@ -4001,6 +4006,14 @@ persists. The sender's opt-in survives the earlier restart. The test
 withholds the fourth Nostr receipt until direct Veil service returns.
 Both routes must then suspend Nostr, and the fourth text must be confirmed
 through Veil.
+
+Look for `Chat routes matched partition, opt-in and direct return`.
+The native test reads the same snapshot as the chat menu with no OS
+network signal. It compares the real peer table and Nostr status with
+the receiver's permission check before and after parallel use is enabled
+and after direct reconnection. These observations do not initiate delivery.
+On 2026-12-26 the local WSS run passed in 3 min 35 s on macOS with
+Veil 0.12.14 and hidden-volume 2.8.0. The direct return used loopback TCP.
 
 The stand then corrupts the saved contact certificates in the sender's
 test profile and restarts the sender. Sealing must fail and the fifth
@@ -4242,6 +4255,14 @@ used the development Veil checkout at 8ab94038 and no optional load phase.
 через Nostr до восстановления прямой связи Veil. После этого оба клиента
 приостанавливают использование Nostr для чата. Четвёртое сообщение получает
 подтверждение через Veil.
+
+Проверьте строку `Chat routes matched partition, opt-in and direct return`.
+Стенд использует ту же проверку, что и меню чата, без данных о сети от ОС.
+Он сверяет таблицу соединений и состояние Nostr с разрешением на обмен
+у получателя до и после включения параллельной доставки, а затем после
+возврата прямой связи. Проверка состояния не запускает отправку.
+26.12.2026 на macOS с Veil 0.12.14 и hidden-volume 2.8.0 проверка через
+локальный WSS прошла за 3 мин 35 с. Прямая связь вернулась по локальному TCP.
 
 Затем стенд повреждает сохранённые сертификаты контакта в тестовом профиле
 отправителя и перезапускает клиент. Шифрование должно завершиться ошибкой,

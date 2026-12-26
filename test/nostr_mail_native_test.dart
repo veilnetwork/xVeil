@@ -15,6 +15,7 @@ import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
 import 'package:xveil/domain/media_object.dart';
 import 'package:xveil/data/transport/wire_envelope.dart';
+import 'package:xveil/features/chat/chat_routes.dart';
 import 'package:xveil/state/nostr_chat.dart';
 
 import 'support/isolated_chat.dart';
@@ -863,6 +864,14 @@ void main() {
       addTearDown(receiver.close);
       expect(await receiver.ready, isTrue);
       expect(receiver.settings(alice), settings);
+      Future<ChatRoutes> receiverRoutes() => ChatRoutes.read(
+        peer: alice,
+        client: b.client,
+        chats: receiver,
+        networkState: () async => null,
+        verifiedDevice: (device) =>
+            right.service.deviceProofAllowed(alice, device),
+      );
       var inbound = right.service.nostrRouteFor!(alice)!;
       // Match the production poller. Do not block a subscription on the
       // independent attempt to send a receipt through the partition.
@@ -1123,6 +1132,10 @@ void main() {
           );
       await until('isolated relay missing', partitioned);
       expect(await inbound.allowed(), isFalse);
+      final paused = await receiverRoutes();
+      expect(paused.direct, DirectLink.absent);
+      expect(paused.relay, RelayLink.connected);
+      expect(paused.nostr, NostrLink.suspended);
       const split = 'Across a partition with one visible Veil relay';
       final beforeSplit = stored.length;
       await left.service.sendText(bob, split);
@@ -1143,6 +1156,9 @@ void main() {
       expect(await receiver.save(alice, parallel), isTrue);
       inbound = right.service.nostrRouteFor!(alice)!;
       expect(await inbound.allowed(), isTrue);
+      final enabled = await receiverRoutes();
+      expect(enabled.relay, RelayLink.connected);
+      expect(enabled.nostr, anyOf(NostrLink.configured, NostrLink.responded));
       // Rely on the real startup and periodic subscriptions for this
       // exchange, including the sender's 30-second background poll.
       await until('partitioned delivery failed', () async {
@@ -1196,6 +1212,10 @@ void main() {
         'direct sessions did not suspend Nostr',
         () async => !await outbound.allowed() && !await inbound.allowed(),
       );
+      final restored = await receiverRoutes();
+      expect(restored.direct, DirectLink.direct);
+      expect(restored.nostr, NostrLink.suspended);
+      stdout.writeln('Chat routes matched partition, opt-in and direct return');
       // Let the running client settle delivery without test-side nudges.
       await until(
         'no receipt after Veil recovery',

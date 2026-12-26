@@ -140,7 +140,7 @@ class GroupRoutes {
     if (refreshNeeded > 0) l.groupRouteRefreshNeeded(refreshNeeded),
     if (disabled > 0) l.groupRouteDisabled(disabled),
     if (paused > 0) l.groupRoutePaused(paused),
-    if (withoutDirect > 0 && relay == false) ...[
+    if (withoutDirect > 0 && relay != true) ...[
       if (direct > 0) l.groupRoutePartial(withoutDirect),
       l.groupRouteLimit,
     ],

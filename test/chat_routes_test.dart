@@ -197,6 +197,31 @@ void main() {
     },
   );
 
+  test('the pause reason follows the current route and chat policy', () async {
+    for (final language in ['en', 'ru', 'es']) {
+      final l = await AppL10n.delegate.load(Locale(language));
+      final reasons = {
+        l.chatRouteNostrPausedDirect,
+        l.chatRouteNostrPausedRelay,
+        l.chatRouteNostrPausedUnknown,
+      };
+      expect(reasons, hasLength(3));
+      Iterable<String> pauses(ChatRoutes routes) =>
+          routes.describe(l).where(reasons.contains);
+      final relay = peer(other, relay: true);
+      final unknown = peer(other, relay: null);
+      expect(pauses(inspect([peer(contact), relay])), [
+        l.chatRouteNostrPausedDirect,
+      ]);
+      expect(pauses(inspect([relay])), [l.chatRouteNostrPausedRelay]);
+      expect(pauses(inspect([unknown])), [l.chatRouteNostrPausedUnknown]);
+      expect(pauses(inspect([unknown], alongside: true)), isEmpty);
+      expect(pauses(inspect([relay], alongside: true)), isEmpty);
+      expect(pauses(inspect(null)), isEmpty);
+      expect(pauses(inspect([])), isEmpty);
+    }
+  });
+
   test('only live peers count and partition policy controls Nostr', () {
     final peers = [
       peer(contact, state: PeerState.closed),
@@ -466,6 +491,8 @@ void main() {
         l.groupRouteDirect(1, 1),
         l.chatRouteRelayUnknown,
         l.chatRouteNostrUnknown,
+        l.groupRoutePartial(5),
+        l.groupRouteLimit,
       ]);
     }
   });

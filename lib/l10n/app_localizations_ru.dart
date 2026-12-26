@@ -2492,7 +2492,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get groupRouteLimit =>
-      'Nostr может передать сообщения групп и обновления каналов. Для звонков и файлов нужна отдельная связь. xVeil повторит отправку из очереди автоматически.';
+      'Через Nostr можно передавать сообщения групп и каналов, запросы вложений и сведения об их доступности. Для звонков и передачи файлов нужно отдельное соединение. xVeil повторит отправку сообщений из очереди автоматически.';
 
   @override
   String get groupSyncNeighborsHint =>
@@ -4400,7 +4400,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get chatRouteGroupsOn =>
-      'Вы разрешили обмен сообщениями групп и каналов через Nostr. Собеседнику тоже нужно включить эту настройку.';
+      'Вы разрешили передавать через Nostr сообщения групп и каналов, запросы вложений и сведения об их доступности. Собеседнику тоже нужно включить эту настройку. Файлы передаются отдельно.';
 
   @override
   String get chatRouteGroupsOff =>
@@ -4435,8 +4435,16 @@ class AppL10nRu extends AppL10n {
       'Реле Nostr успешно ответило за последнюю минуту.';
 
   @override
-  String get chatRouteNostrPaused =>
-      'Обмен через Nostr приостановлен по настройкам чата.';
+  String get chatRouteNostrPausedDirect =>
+      'Обмен через Nostr приостановлен, пока есть прямая связь с собеседником.';
+
+  @override
+  String get chatRouteNostrPausedRelay =>
+      'Обмен через Nostr приостановлен. В этом чате он разрешён только при отсутствии подключённых реле Veil.';
+
+  @override
+  String get chatRouteNostrPausedUnknown =>
+      'Обмен через Nostr приостановлен, пока xVeil не подтвердит отсутствие подключённых реле Veil. Параллельная отправка в этом чате выключена.';
 
   @override
   String get chatRouteNostrUnknown =>

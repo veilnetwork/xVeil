@@ -2469,7 +2469,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get groupRouteLimit =>
-      'Nostr can carry group messages and channel updates. Calls and files need a separate connection. Queued messages retry automatically.';
+      'Nostr can carry group and channel updates, attachment requests and availability notices. Calls and file transfers need a separate connection. Queued messages retry automatically.';
 
   @override
   String get groupSyncNeighborsHint =>
@@ -4362,7 +4362,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get chatRouteGroupsOn =>
-      'You allow group and channel messages over Nostr. Your contact must enable this too.';
+      'You allow group and channel updates, attachment requests and availability notices over Nostr. Your contact must enable this too. Files travel separately.';
 
   @override
   String get chatRouteGroupsOff =>
@@ -4397,8 +4397,16 @@ class AppL10nEn extends AppL10n {
       'A Nostr relay responded successfully in the last minute.';
 
   @override
-  String get chatRouteNostrPaused =>
-      'Nostr is paused by this chat’s connection settings.';
+  String get chatRouteNostrPausedDirect =>
+      'Nostr is paused while this contact is connected directly.';
+
+  @override
+  String get chatRouteNostrPausedRelay =>
+      'Nostr is paused because this chat uses it only when no Veil relay is connected.';
+
+  @override
+  String get chatRouteNostrPausedUnknown =>
+      'Nostr is paused until xVeil can rule out a connected Veil relay. This chat does not allow parallel use.';
 
   @override
   String get chatRouteNostrUnknown => 'Could not check Nostr fallback.';

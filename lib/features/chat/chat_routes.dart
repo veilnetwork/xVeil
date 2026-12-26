@@ -77,6 +77,46 @@ class ChatRoutes {
   final bool endpoints;
   final bool? endpointAllowed;
 
+  static Future<ChatRoutes> read({
+    required NodeId peer,
+    required VeilFlutterTransport client,
+    required NostrChats? chats,
+    required Future<NetworkObservation?> Function() networkState,
+    required bool Function(NodeId)? verifiedDevice,
+  }) async {
+    final (network, peers, ready) = await (
+      _read(networkState),
+      _read(client.mailboxPeers),
+      _read(() async => chats == null || await chats.ready),
+    ).wait;
+    final route = chats?.volunteerRoute(peer);
+    final settings = chats?.settings(peer);
+    // The address-sharing toggle alone cannot override the local P2P
+    // policy. Ask the same gate as the sender without publishing an offer.
+    final consent = route?.allowEndpoints;
+    final allowed =
+        ready == true && settings?.endpoints == true && consent != null
+        ? await _read(consent)
+        : null;
+    final current =
+        identical(route, chats?.volunteerRoute(peer)) &&
+        settings == chats?.settings(peer);
+    return ChatRoutes.inspect(
+      contact: peer,
+      network: network,
+      peers: peers,
+      alongside: settings?.alongsideRelays,
+      groups: settings?.groups ?? false,
+      endpoints: settings?.endpoints ?? false,
+      endpointAllowed: current ? allowed : null,
+      nostrLoaded: ready == true && current,
+      responded: route?.recentlyResponded == true,
+      writeFailure: route?.writeFailure,
+      cached: chats?.hasCheckpoint(peer) == true,
+      verifiedDevice: verifiedDevice,
+    );
+  }
+
   factory ChatRoutes.inspect({
     required NodeId contact,
     required NetworkObservation? network,
@@ -163,7 +203,12 @@ class ChatRoutes {
       NostrLink.responded => l.chatRouteNostrReply,
       NostrLink.rejected => l.chatRouteNostrRejected,
       NostrLink.unconfirmed => l.chatRouteNostrUnconfirmed,
-      NostrLink.suspended => l.chatRouteNostrPaused,
+      NostrLink.suspended => switch ((direct, relay)) {
+        (DirectLink.direct || DirectLink.yggdrasil, _) =>
+          l.chatRouteNostrPausedDirect,
+        (_, RelayLink.connected) => l.chatRouteNostrPausedRelay,
+        _ => l.chatRouteNostrPausedUnknown,
+      },
       NostrLink.unknown => l.chatRouteNostrUnknown,
     },
     if (nostr == NostrLink.configured ||
@@ -228,43 +273,13 @@ class _ChatRoutesTileState extends ConsumerState<ChatRoutesTile> {
     }
   }
 
-  Future<ChatRoutes> load(VeilFlutterTransport client) async {
-    final peer = widget.peer;
-    final verifiedDevice = widget.verifiedDevice;
-    final source = ref.read(networkObservationSourceProvider);
-    final chats = widget.chats;
-    final (network, peers, ready) = await (
-      _read(source.current),
-      _read(client.mailboxPeers),
-      _read(() async => chats == null || await chats.ready),
-    ).wait;
-    final route = chats?.volunteerRoute(peer);
-    final settings = chats?.settings(peer);
-    // The address-sharing toggle alone cannot override the local P2P
-    // policy. Ask the same gate as the sender without publishing an offer.
-    final consent = route?.allowEndpoints;
-    final allowed =
-        ready == true && settings?.endpoints == true && consent != null
-        ? await _read(consent)
-        : null;
-    final current =
-        identical(route, chats?.volunteerRoute(peer)) &&
-        settings == chats?.settings(peer);
-    return ChatRoutes.inspect(
-      contact: peer,
-      network: network,
-      peers: peers,
-      alongside: settings?.alongsideRelays,
-      groups: settings?.groups ?? false,
-      endpoints: settings?.endpoints ?? false,
-      endpointAllowed: current ? allowed : null,
-      nostrLoaded: ready == true && current,
-      responded: route?.recentlyResponded == true,
-      writeFailure: route?.writeFailure,
-      cached: chats?.hasCheckpoint(peer) == true,
-      verifiedDevice: verifiedDevice,
-    );
-  }
+  Future<ChatRoutes> load(VeilFlutterTransport client) => ChatRoutes.read(
+    peer: widget.peer,
+    client: client,
+    chats: widget.chats,
+    networkState: ref.read(networkObservationSourceProvider).current,
+    verifiedDevice: widget.verifiedDevice,
+  );
 
   @override
   Widget build(BuildContext context) {
