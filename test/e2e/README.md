@@ -1778,15 +1778,37 @@ It checks both direct media peers in the same call and waits for pending
 group updates to drain in each phase. This tests explicit registration.
 It does not exercise discovery of a public relay.
 
-In both three-profile WebRTC runs with `--return-relay`, B mutes its
-synthetic microphone while the relay is active. Each profile checks B's
-audio-off/video-on roster state both before and after relay removal.
-Only then may B unmute. All three profiles must see the update and
-receive advancing audio samples and video frames from both peers in
-the original call and media epoch. This checks signaling and recovery.
-It does not measure microphone capture or silence during the mute.
+In three-profile WebRTC runs B mutes its synthetic microphone. With
+`--return-relay`, B mutes while the relay is active and stays muted across
+its removal. Without this flag the entire check runs without a Veil relay.
+All profiles must agree on B's audio-off/video-on state. The stand waits
+for the native statistics timestamp to advance at least two seconds for
+each of two samples. The first allows in-flight packets to drain. Between
+samples B's transmitted audio packet and payload byte counts must stay
+constant, as must the audio packet counts from B at A and C. As a control,
+C → A, A → B and A → C must keep receiving audio packets.
 
-On 26 December 2026 both runs passed on one Mac with Veil 0.12.14.
+After B unmutes, its transmit counters must advance. All profiles must
+receive fresh audio samples and video frames from both peers in the same
+call and media epoch. These counters cover the sampled interval only.
+They cannot establish silence during the initial drain or verify physical
+microphone capture, speaker output or sound levels.
+
+Four runs on one Mac with Veil 0.12.14 passed on 26 December 2026.
+For the two relay-free runs omit `--return-relay` and, on embedded,
+`--quic-pair` from the commands above. B's audio counters and both
+receivers' counts from B had zero delta in all four sampled windows.
+The control column shows the smallest increase across the three other
+streams checked. The last column is a lower bound for all phases combined.
+
+| Route | B packets at both samples | B payload bytes at both samples | Minimum control packets added | Queue drop floor |
+| --- | ---: | ---: | ---: | ---: |
+| System, no relay | 449 | 65,064 | 24 | 11 |
+| Embedded, no relay | 214 | 14,332 | 40 | 5 |
+| System, relay removed | 216 | 18,595 | 10 | 12 |
+| Embedded and QUIC, relay removed | 968 | 137,444 | 10 | 24 |
+
+Earlier on 26 December 2026 both relay transition runs passed on one Mac with Veil 0.12.14.
 The final media checks after the second post took at most 1,833 ms
 (system) and 1,728 ms (embedded with QUIC). This excludes relay removal
 and roster convergence. The respective queue drop floors were 13 and 24.
@@ -4289,16 +4311,38 @@ WebRTC не зарегистрировал прерываний звука. Ис
 два прямых медиаканала в том же звонке и опустошение очереди обновлений
 группы. Обнаружение публичного реле здесь не проверяется.
 
-В обоих сценариях WebRTC с тремя профилями и `--return-relay` участник B
-отключает синтетический микрофон при работающем реле. До и после удаления
-реле каждый профиль должен видеть в списке участников выключенный звук
-и включённое видео B. Только после этого B включает микрофон. Все три
-профиля должны увидеть обновление и снова принимать звуковые отсчёты
-и видеокадры от обоих собеседников без смены звонка и медиасеанса.
-Проверяются сигнализация и восстановление. Захват реального микрофона
-и уровень звука при отключении здесь не измеряются.
+В WebRTC с тремя профилями B отключает синтетический микрофон. С флагом
+`--return-relay` он делает это при работающем реле и сохраняет состояние
+после его удаления. Без флага вся проверка идёт без реле Veil. Все профили
+должны видеть выключенный звук и включённое видео B. Для каждого из двух
+замеров стенд ждёт, пока отметка времени статистики WebRTC продвинется
+хотя бы на две секунды. До первого замера могут дойти пакеты в пути.
+Между замерами у B не должны расти счётчики отправленных аудиопакетов
+и байтов полезной нагрузки, а у A и C — счётчики аудиопакетов от B.
+Для контроля проверяется продолжение приёма звука по путям C → A,
+A → B и A → C.
 
-26 декабря 2026 года оба прогона на одном Mac с Veil 0.12.14 прошли.
+После включения микрофона счётчики отправки у B должны расти. Все профили
+должны снова получать звуковые отсчёты и видеокадры от обоих собеседников
+в том же звонке и медиасеансе. Счётчики относятся только к интервалу между
+замерами. Они не подтверждают тишину сразу после нажатия кнопки, работу
+физического микрофона, воспроизведение на динамике или уровень звука.
+
+26 декабря 2026 года все четыре прогона на одном Mac с Veil 0.12.14
+прошли. Для прогона без реле уберите из команд выше `--return-relay`,
+а для встроенного узла также `--quic-pair`. Во всех четырёх интервалах
+прирост счётчиков аудио B на отправке и у обоих получателей равен нулю.
+В колонке контроля указан минимальный прирост по трём проверенным потокам.
+Последняя колонка даёт нижнюю границу сбросов за все этапы прогона.
+
+| Маршрут | Пакеты B в обоих замерах | Байты нагрузки B в обоих замерах | Минимальный прирост контрольных пакетов | Сбросы очереди, минимум |
+| --- | ---: | ---: | ---: | ---: |
+| Системный без реле | 449 | 65 064 | 24 | 11 |
+| Встроенный без реле | 214 | 14 332 | 40 | 5 |
+| Системный с удалением реле | 216 | 18 595 | 10 | 12 |
+| Встроенный с QUIC и удалением реле | 968 | 137 444 | 10 | 24 |
+
+Ранее 26 декабря 2026 года оба прогона со сменой маршрута на одном Mac с Veil 0.12.14 прошли.
 Заключительные проверки медиа после второй публикации при смене маршрута
 заняли до 1 833 мс в системном режиме и 1 728 мс во встроенном с QUIC.
 В это время не входят удаление реле и обновление списка участников.

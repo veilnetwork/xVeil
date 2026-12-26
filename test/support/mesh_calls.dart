@@ -994,37 +994,92 @@ Future<void> exerciseMeshParticipant({
       await check('backlog-drained', peers);
       await barrier('backlog-drained');
     }
-    if (setRoomRelay != null) {
-      // B changes only its synthetic microphone. All three profiles
-      // must retain the muted roster across removal, before B resumes.
-      bool micMatches(bool enabled) {
-        final call = calls.current;
-        final tracks = call?.participants[ids[1].hex]?.media;
-        return call?.callId == roomId &&
-            call?.status == GroupCallStatus.active &&
-            call?.micOn == (index != 1 || enabled) &&
-            tracks?.audio == enabled &&
-            tracks?.video == true &&
-            media.debugMediaEpoch == epoch;
-      }
+    // B changes only its synthetic microphone. All three profiles
+    // must retain the muted roster across removal, before B resumes.
+    bool micMatches(bool enabled) {
+      final call = calls.current;
+      final tracks = call?.participants[ids[1].hex]?.media;
+      return call?.callId == roomId &&
+          call?.status == GroupCallStatus.active &&
+          call?.micOn == (index != 1 || enabled) &&
+          tracks?.audio == enabled &&
+          tracks?.video == true &&
+          media.debugMediaEpoch == epoch;
+    }
 
-      Future<void> changeMic(bool enabled) async {
-        final stage = enabled ? 'resumed-without-relay' : 'muted-with-relay';
-        if (index == 1) await calls.setMicEnabled(enabled);
-        await waitFor(stage, () async => micMatches(enabled));
-        await barrier(stage);
-        stdout.writeln('WebRTC microphone $index $stage');
-      }
+    Future<void> changeMic(bool enabled) async {
+      final stage = enabled
+          ? 'resumed-without-relay'
+          : setRoomRelay == null
+          ? 'muted-without-relay'
+          : 'muted-with-relay';
+      if (index == 1) await calls.setMicEnabled(enabled);
+      await waitFor(stage, () async => micMatches(enabled));
+      await barrier(stage);
+      stdout.writeln('WebRTC microphone $index $stage');
+    }
 
+    // Read B's outbound payload counters on B and B's inbound packet
+    // count on A and C. A cached sample cannot establish silence.
+    Future<({int packets, int bytes, int control})> mutedSample(
+      String stage,
+    ) async {
+      final start = media.debugNativeStatsAt!;
+      await waitFor(stage, () async {
+        expect(micMatches(false), isTrue);
+        final sampled = media.debugNativeStatsAt;
+        return sampled != null &&
+            sampled.difference(start) >= const Duration(seconds: 2);
+      });
+      final stats = media.debugNativeStats;
+      final receivers = stats['audio_receivers'] as Map;
+      int received(int i) => receivers[ids[i].hex]['audio_rx_pkts'] as int;
+      final packets = index == 1
+          ? stats['audio_tx_payload_pkts'] as int
+          : received(1);
+      final bytes = index == 1 ? stats['audio_tx_payload_bytes'] as int : 0;
+      // A stalled room would also appear silent. Require a live audio
+      // stream from C to A, and from A to both B and C.
+      final control = received(index == 0 ? 2 : 0);
+      stdout.writeln(
+        'WebRTC mute $index $stage packets=$packets bytes=$bytes control=$control',
+      );
+      expect(packets, greaterThan(0));
+      expect(control, greaterThan(0));
+      if (index == 1) expect(bytes, greaterThan(0));
+      return (packets: packets, bytes: bytes, control: control);
+    }
+
+    late final ({int packets, int bytes, int control}) muted;
+    Future<void> startMute() async {
+      await changeMic(false);
+      muted = await mutedSample('muted-baseline');
+      await barrier('muted-baseline');
+    }
+
+    Future<void> endMute() async {
+      expect(micMatches(false), isTrue);
+      final after = await mutedSample('still-muted-without-relay');
+      expect(after.packets, muted.packets);
+      expect(after.bytes, muted.bytes);
+      expect(after.control, greaterThan(muted.control));
+      await barrier('still-muted-without-relay');
+      await changeMic(true);
+    }
+
+    if (setRoomRelay == null) {
+      await startMute();
+      await endMute();
+      await check('mic-resumed', peers);
+      await barrier('mic-resumed');
+    } else {
       stdout.writeln('WebRTC phase relay');
       for (final online in [true, false]) {
         final stage = online ? 'with-relay' : 'relay-gone';
         await setRoomRelay(online);
         if (!online) {
           stdout.writeln('WebRTC phase relay-gone');
-          expect(micMatches(false), isTrue);
-          await barrier('still-muted-without-relay');
-          await changeMic(true);
+          await endMute();
         }
         await _roomPost(
           group,
@@ -1042,8 +1097,13 @@ Future<void> exerciseMeshParticipant({
         );
         await check(stage, peers);
         await barrier(stage);
-        if (online) await changeMic(false);
+        if (online) await startMute();
       }
+    }
+    if (index == 1) {
+      final stats = media.debugNativeStats;
+      expect(stats['audio_tx_payload_pkts'], greaterThan(muted.packets));
+      expect(stats['audio_tx_payload_bytes'], greaterThan(muted.bytes));
     }
     stdout.writeln('WebRTC phase leaving');
     if (index == 2) {
