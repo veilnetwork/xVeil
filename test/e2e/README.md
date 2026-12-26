@@ -699,6 +699,33 @@ attempt sends a distinct token. The stand allows nine 10-second attempts
 per connection and fails on stale data or a missing reply. This checks
 TCP recovery separately from Veil admission and application retries.
 
+Run `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --live`
+to restart after one second while keeping the original service socket open.
+The first restart also completes and cancels an empty TCP connection.
+Neither the handshake nor its cancellation may touch the service. Each
+new 65,560-byte hello must reach a fresh service socket in the first
+ten-second attempt, with EOF on the old socket. The timer starts at the
+data-bearing attempt, excluding worker startup and the empty connection.
+
+Before the change both quick restarts took 28.49 s despite bidirectional
+mesh traffic. The dialer now picks a dynamic TCP source port. A listener
+can hold one extra handshake for up to ten seconds on the same approved
+peer and service. Only an established stream with data replaces the old
+bridge. The normal Veil admission check still applies. This handles a
+stale TCP connection, independently of mesh stalls with no traffic.
+
+On 2026-12-26 all six quick restarts across three runs succeeded on the
+first attempt. After the empty connection the round trip took 0.16–0.17 s,
+and without that warm-up it took 1.58–2.65 s. The separate
+`bash tool/nostr_stand.sh --ng --auto --file` run on Veil 0.12.14 found
+the cold route in 1.83 s, verified the group attachment and its receipt
+without Veil relays. It used a local Nostr relay.
+
+With a 22-second pause, the default seven-byte test still took 1.46 s
+and 62.20 s (six timeouts). Only the current token arrived. A separate
+maximum-size probe took 1.56 s and 2.29 s. These trials do not establish
+a causal relation between payload length and recovery time.
+
 Append `--probe` to `--restart-dialer` for a separately built worker.
 Only this build accepts a local status query for its sole approved peer.
 After a timeout or successful round trip it compares the route with
@@ -2762,6 +2789,33 @@ Android проверяет, что непрочитанным осталось �
 Принимающий узел продолжает работать. На каждое подключение отводится
 до девяти попыток по десять секунд. У каждой попытки своя метка. Получение
 устаревших данных или отсутствие ответа означает ошибку.
+
+Команда `python3 -B tool/yggdrasil_ng_stand.py --restart-dialer --probe --live`
+перезапускает инициатора через секунду. Старый сокет службы остаётся
+открытым. После первого перезапуска стенд также устанавливает и отменяет
+пустое TCP-соединение. Эти действия не должны затронуть службу.
+Новый кадр размером 65 560 байт должен прийти на новый сокет с первой
+попытки за десять секунд, а старый сокет должен закрыться. Замер начинается
+с попытки передачи данных и исключает запуск узла и пустое подключение.
+
+До исправления оба быстрых перезапуска заняли по 28,49 с, хотя пакеты
+шли в обе стороны. Теперь инициатор выбирает динамический исходящий порт.
+Принимающий узел до десяти секунд допускает одно дополнительное подключение
+того же разрешённого участника к той же службе. Старое соединение сменяется
+только после установки нового и получения данных. Проверка допуска Veil
+сохраняется. Это исправляет задержку из-за старого TCP-соединения.
+Задержка при отсутствии трафика в самой сети Yggdrasil исследуется отдельно.
+
+26.12.2026 все шесть быстрых перезапусков за три прогона прошли с первой
+попытки. После пустого подключения обмен занял 0,16–0,17 с, без него —
+1,58–2,65 с. Отдельно `bash tool/nostr_stand.sh --ng --auto --file`
+на Veil 0.12.14 нашёл маршрут с нуля за 1,83 с. Групповое вложение
+и квитанция проверены без реле Veil, с локальным реле Nostr.
+
+При паузе в 22 секунды со штатной меткой в семь байт восстановление
+заняло 1,46 с и 62,20 с (шесть тайм-аутов). Дошла только актуальная
+метка. Отдельный прогон с максимальным кадром занял 1,56 с и 2,29 с.
+Зависимость времени восстановления от размера данных не установлена.
 
 С параметром `--restart-dialer --probe` стенд отдельно собирает процесс
 с диагностикой. Только эта сборка принимает локальный запрос о состоянии

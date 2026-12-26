@@ -62,6 +62,16 @@ impl Session {
         })
     }
 
+    pub fn new_syn(&self, bytes: &[u8], current_port: u16) -> bool {
+        // Plain IPv6 has a fixed 40-byte header. Reject ordinary traffic
+        // before parsing it a second time on the established connection.
+        if bytes.get(53).is_none_or(|flags| flags & 2 == 0) || !self.permits(bytes, true) {
+            return false;
+        }
+        let tcp = TcpPacket::new_unchecked(&bytes[40..]);
+        tcp.src_port() != current_port && !tcp.ack() && !tcp.fin() && !tcp.rst()
+    }
+
     // Only plain IPv6/TCP. Keep extension headers, fragments, routed /64s
     // and non-mesh addresses out of both the socket stack and the mesh.
     // smoltcp checks checksums and binds the accepted socket to its peer port.
@@ -116,6 +126,29 @@ mod tests {
         assert!(c.node_info_privacy && c.firewall.enable);
         assert!(c.firewall.open_tcp.is_empty() && c.firewall.open_udp.is_empty());
         assert!(c.firewall.open_all_for.is_empty() && !c.firewall.allow_icmp_echo);
+    }
+
+    #[test]
+    fn only_a_fresh_syn_on_the_same_authorized_service_can_start_a_replacement() {
+        let session = Session::new(LOCAL, PEER, 9000, None).unwrap();
+        let mut bytes = frame(PEER, LOCAL, 51001, 9000);
+        assert!(!session.new_syn(&bytes, 51000));
+        TcpPacket::new_unchecked(&mut bytes[40..]).set_syn(true);
+        assert!(session.new_syn(&bytes, 51000));
+        assert!(!session.new_syn(&bytes, 51001));
+        for n in 0..bytes.len() {
+            assert!(!session.new_syn(&bytes[..n], 51000));
+        }
+        for extra in [1, 4, 16] {
+            let mut changed = bytes;
+            changed[53] |= extra;
+            assert!(!session.new_syn(&changed, 51000));
+        }
+        let mut wrong = bytes;
+        TcpPacket::new_unchecked(&mut wrong[40..]).set_dst_port(9001);
+        assert!(!session.new_syn(&wrong, 51000));
+        Ipv6Packet::new_unchecked(&mut bytes[..]).set_src_addr(LOCAL);
+        assert!(!session.new_syn(&bytes, 51000));
     }
 
     #[test]

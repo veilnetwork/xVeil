@@ -99,6 +99,7 @@ pub struct Peer {
     sent: usize,
     // Set only after a routed, inbound TCP session reaches the local service.
     recover_listener: bool,
+    replacement: Option<tcp::Socket<'static>>,
 }
 
 impl Node {
@@ -306,6 +307,7 @@ impl Node {
             interface,
             sent: 0,
             recover_listener: false,
+            replacement: None,
         })
     }
 
@@ -438,6 +440,17 @@ impl Peer {
         self.packets.incoming.recv().await
     }
 
+    fn new_socket() -> tcp::Socket<'static> {
+        let buffer = || tcp::SocketBuffer::new(vec![0; 256 * 1024]);
+        let mut tcp = tcp::Socket::new(buffer(), buffer());
+        // Veil multiplexes small call packets on this stream. Match the
+        // loopback socket so a pending ACK cannot hold the next audio frame.
+        tcp.set_nagle_enabled(false);
+        tcp.set_timeout(Some(smoltcp::time::Duration::from_secs(30)));
+        tcp.set_keep_alive(Some(smoltcp::time::Duration::from_secs(8)));
+        tcp
+    }
+
     /// Dialers supply an already accepted local socket. For listeners the
     /// host connection is deferred until the authorized mesh TCP handshake.
     pub async fn pump(
@@ -451,7 +464,14 @@ impl Peer {
             if remote != self.peer {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            port.checked_add(1).ok_or(io::ErrorKind::InvalidInput)?
+            // A restarted worker must not reuse the previous TCP tuple while
+            // the other end still has the old connection open.
+            let ephemeral = 49152 | (rand::random::<u16>() & 0x3fff);
+            if ephemeral == port {
+                ephemeral ^ 1
+            } else {
+                ephemeral
+            }
         } else {
             port
         };
@@ -463,13 +483,14 @@ impl Peer {
         let mut pending = Some(stream);
         let mut stream = None;
         let mut preface = Vec::new();
-        let buffer = || tcp::SocketBuffer::new(vec![0; 256 * 1024]);
-        let mut tcp = tcp::Socket::new(buffer(), buffer());
-        // Veil multiplexes small call packets on this stream. Match the
-        // loopback socket so a pending ACK cannot hold the next audio frame.
-        tcp.set_nagle_enabled(false);
-        tcp.set_timeout(Some(smoltcp::time::Duration::from_secs(30)));
-        tcp.set_keep_alive(Some(smoltcp::time::Duration::from_secs(8)));
+        let mut tcp = match self.replacement.take() {
+            Some(socket)
+                if peer.is_none() && socket.local_endpoint().is_some_and(|e| e.port == port) =>
+            {
+                socket
+            }
+            _ => Self::new_socket(),
+        };
         if let Some(remote) = peer {
             tcp.connect(self.interface.context(), (remote, port), local_port)
                 .map_err(io::Error::other)?;
@@ -478,11 +499,14 @@ impl Peer {
             stream = Some(client);
             // Leave room to observe EOF even for the largest valid hello.
             preface.reserve_exact(MAX_PREFACE + 1);
-        } else {
+        } else if !tcp.is_open() {
             tcp.listen(port).map_err(io::Error::other)?;
         }
         let mut sockets = SocketSet::new(vec![]);
         let handle = sockets.add(tcp);
+        let mut candidate = None;
+        #[cfg(feature = "stand-probe")]
+        let mut reported_idle = false;
         let mut attempts = if std::mem::take(&mut self.recover_listener) && peer.is_none() {
             12
         } else {
@@ -532,10 +556,36 @@ impl Peer {
             let queued = sockets.get::<tcp::Socket>(handle).send_queue();
             let now = Instant::now();
             while sockets.get::<tcp::Socket>(handle).is_open() {
+                // Only allocate a second socket on a new SYN from this
+                // authorized peer. The established socket stays first in
+                // dispatch order. smoltcp still validates both handshakes.
+                if peer.is_none() && stream.is_some() && candidate.is_none() {
+                    if self.packets.ready.is_none() {
+                        self.packets.ready = self.packets.incoming.try_recv().ok();
+                    }
+                    let Some(packet) = self.packets.ready.as_deref() else {
+                        break;
+                    };
+                    let active = sockets.get::<tcp::Socket>(handle).remote_endpoint();
+                    if active.is_some_and(|e| session.new_syn(packet, e.port)) {
+                        let mut listener = Self::new_socket();
+                        listener.listen(port).map_err(io::Error::other)?;
+                        // Do not pin the only replacement slot indefinitely
+                        // if an unfinished attempt disappears as well.
+                        candidate = Some((sockets.add(listener), now));
+                    }
+                }
                 if self
                     .interface
                     .poll_ingress_single(now, &mut self.packets, &mut sockets)
                     == PollIngressSingleResult::None
+                {
+                    break;
+                }
+                // A cancelled replacement and the next SYN can arrive in
+                // one batch. Retire the closed slot before the next packet.
+                if let Some((next, _)) = candidate
+                    && !sockets.get::<tcp::Socket>(next).is_open()
                 {
                     break;
                 }
@@ -548,6 +598,30 @@ impl Peer {
                 }
                 self.ip.write(&bytes).await.map_err(io::Error::other)?;
                 self.sent += bytes.len();
+            }
+            if let Some((next, started)) = candidate {
+                let socket = sockets.get::<tcp::Socket>(next);
+                // A SYN alone cannot evict a live session. Wait for data
+                // from the new connection before retiring the old bridge.
+                if socket.state() == tcp::State::Established && socket.can_recv() {
+                    let smoltcp::socket::Socket::Tcp(socket) = sockets.remove(next);
+                    self.replacement = Some(socket);
+                    return Ok(());
+                }
+                #[cfg(feature = "stand-probe")]
+                if !reported_idle && socket.state() == tcp::State::Established {
+                    eprintln!("REPLACEMENT IDLE");
+                    reported_idle = true;
+                }
+                if now - started >= smoltcp::time::Duration::from_secs(10)
+                    || !matches!(
+                        socket.state(),
+                        tcp::State::SynReceived | tcp::State::Established
+                    )
+                {
+                    sockets.remove(next);
+                    candidate = None;
+                }
             }
             let tcp = sockets.get_mut::<tcp::Socket>(handle);
             if !tcp.is_open() {

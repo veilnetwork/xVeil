@@ -94,7 +94,8 @@ def main(args):
         auto = bundle or args == ["--auto"]
         if (room or devices) and not auto:
             raise ValueError("--three, --devices and --linked require --auto with optional --bundle PATH")
-        probe = args == ["--restart-dialer", "--probe"]
+        live = args == ["--restart-dialer", "--probe", "--live"]
+        probe = live or args == ["--restart-dialer", "--probe"]
         restart = probe or args == ["--restart-dialer"]
         backoff = args == ["--retry-backoff"]
         retry = backoff or args == ["--retry-uplink"]
@@ -127,7 +128,7 @@ def main(args):
             return
         if restart:
             with router(Path(scratch) / "pause") as neighbour:
-                restart_dialer(binary, neighbour, probe=probe)
+                restart_dialer(binary, neighbour, probe=probe, live=live)
             return
         if profiles:
             if not os.environ.get("VEIL_FFI_DYLIB") or not os.environ.get("XVEIL_HV_DYLIB"):
@@ -224,7 +225,7 @@ def retry_uplink(binary, pause, *, backoff=False):
         print(f"Uplink after three refusals: {elapsed:.2f}s", flush=True)
 
 
-def restart_dialer(binary, neighbour, *, probe=False):
+def restart_dialer(binary, neighbour, *, probe=False, live=False):
     """Leave the passive worker online while the dialer loses its process."""
     with contextlib.ExitStack() as stack:
         server = stack.enter_context(socket.socket(socket.AF_INET6))
@@ -266,6 +267,7 @@ def restart_dialer(binary, neighbour, *, probe=False):
         maximum_hello = 24 + 64 * 1024
         if not probe:
             attach(stable, addr, b"LISTEN")
+        old = None
         for iteration in range(3):
             port = attach(child, other, b"DIAL")
             if probe and iteration == 0:
@@ -278,6 +280,19 @@ def restart_dialer(binary, neighbour, *, probe=False):
                         raise RuntimeError("Unexpected reply to expired hello")
                 print("Cancelled maximum hello released before listen", flush=True)
                 attach(stable, addr, b"LISTEN")
+            if live and iteration == 1:
+                # A completed TCP handshake without any application bytes
+                # must neither retire the old bridge nor open another one.
+                with socket.create_connection(("::1", port), timeout=10) as idle:
+                    if (not select.select([stable.stderr], [], [], 10)[0]
+                            or stable.stderr.readline() != b"REPLACEMENT IDLE\n"):
+                        raise RuntimeError("Idle replacement handshake not observed")
+                    if select.select([server, old, idle], [], [], .25)[0]:
+                        raise RuntimeError("Idle replacement disturbed the previous service")
+                    idle.shutdown(socket.SHUT_WR)
+                    if idle.recv(1):
+                        raise RuntimeError("Unexpected data on empty replacement")
+                    print("Idle replacement cancelled without service change", flush=True)
             # Match Veil's 10 s handshake window. A late connection must
             # never deliver bytes belonging to an expired local caller.
             started = time.monotonic()
@@ -290,8 +305,16 @@ def restart_dialer(binary, neighbour, *, probe=False):
                     client.sendall(token)
                     if not select.select([server], [], [], 10)[0]:
                         status()
+                        if live and iteration:
+                            raise RuntimeError("Live restart exceeded the first handshake window")
                         print(f"Dial {iteration + 1} attempt {attempt} timed out", flush=True)
                         continue
+                    if old is not None:
+                        if not select.select([old], [], [], 0)[0] or old.recv(1):
+                            raise RuntimeError("Previous service connection still active")
+                        old.close()
+                        old = None
+                        print("Previous service stream retired", flush=True)
                     with server.accept()[0] as incoming:
                         incoming.settimeout(10)
                         if incoming.recv(len(token), socket.MSG_WAITALL) != token:
@@ -306,12 +329,16 @@ def restart_dialer(binary, neighbour, *, probe=False):
                             return
                         child.kill()
                         child.wait(timeout=5)
+                        if live:
+                            # Keep the application end alive across the crash.
+                            old = stack.enter_context(incoming.dup())
+                            break
                         # Simulate the surviving host detecting keepalive failure.
                         time.sleep(15)
                         break
             else:
                 raise RuntimeError("Mesh did not recover within nine attempts")
-            time.sleep(7)
+            time.sleep(1 if live else 7)
             restored, child, _ = start(seed)
             if restored != addr or stable.poll() is not None:
                 raise RuntimeError("Worker identity or stable process changed")
