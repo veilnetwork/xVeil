@@ -21,6 +21,15 @@ bumps may change behaviour a user notices.
   independent fallback neighbours remain available.
 - Mobile GitHub release checks now require opt-in on fresh installs.
 
+### Fixed
+
+- Stop desktop update checks when locking or switching profiles, even
+  after a rapid unlock. Turning off automatic downloads or peer discovery
+  takes effect immediately for the session if saving preferences fails.
+- Allow subsequent desktop updates after an interrupted installation.
+- Restore clean iOS builds with external Cargo output and Xcode 27.
+  SDK 27 builds require iOS 15 or newer.
+
 ## [0.14.13] - 2026-12-27
 
 ### Added
