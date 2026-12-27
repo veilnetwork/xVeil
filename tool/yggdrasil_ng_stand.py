@@ -62,8 +62,6 @@ def main(args):
             args.remove("--handover")
             if args != ["--auto"] and not (len(args) == 3 and args[:2] == ["--auto", "--bundle"]):
                 raise ValueError("--handover requires --auto with optional --bundle PATH")
-            if not os.environ.get("XVEIL_NOSTR_STAND_PORT"):
-                raise ValueError("Start handover with bash tool/nostr_stand.sh --ng --auto --handover")
         lock = "--lock" in args
         if lock:
             args.remove("--lock")
@@ -107,6 +105,12 @@ def main(args):
         auto = bundle or args == ["--auto"]
         if (room or devices) and not auto:
             raise ValueError("--three, --devices and --linked require --auto with optional --bundle PATH")
+        # Every automatic pair exchanges signed offers over the local relay.
+        # Room and lock runs return before starting that exchange.
+        if auto and not (room or lock):
+            port = os.environ.get("XVEIL_NOSTR_STAND_PORT", "")
+            if not (port.isascii() and port.isdecimal() and len(port) <= 5 and 1 <= int(port) <= 65535):
+                raise ValueError("Start the pair with bash tool/nostr_stand.sh --ng --auto and the same options")
         restart_listener = args[:1] == ["--restart-listener"]
         restart = restart_listener or args[:1] == ["--restart-dialer"]
         probe_mode = None

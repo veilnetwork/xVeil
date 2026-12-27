@@ -44,6 +44,22 @@ class RestartWindowTest(unittest.TestCase):
                 with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "nostr_stand.sh"):
                     stand.main(["--auto", "--handover", flag])
 
+    def test_pair_requires_loopback_relay_before_starting_workers(self):
+        for port in ("", "invalid", "0", "65536"):
+            with self.subTest(port=port), patch.dict(
+                stand.os.environ, XVEIL_NOSTR_STAND_PORT=port
+            ), patch.object(stand, "build", side_effect=AssertionError("unexpected build")):
+                with self.assertRaisesRegex(ValueError, "nostr_stand.sh"):
+                    stand.main(["--auto"])
+
+    def test_relay_preflight_allows_configured_pair_and_standalone_lock(self):
+        for args, port in [(["--auto"], "12000"), (["--auto", "--lock"], "")]:
+            with self.subTest(args=args), patch.dict(
+                stand.os.environ, XVEIL_NOSTR_STAND_PORT=port
+            ), patch.object(stand, "build", side_effect=RuntimeError("build reached")):
+                with self.assertRaisesRegex(RuntimeError, "build reached"):
+                    stand.main(args.copy())
+
     def test_long_outage_requires_handover(self):
         with self.assertRaisesRegex(ValueError, "requires --handover"):
             stand.main(["--auto", "--long-outage"])
