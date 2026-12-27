@@ -91,3 +91,39 @@ func TestControl(t *testing.T) {
 		t.Fatal("cancel")
 	}
 }
+
+func TestCommitAfterInterruptedActivation(t *testing.T) {
+	root := t.TempDir()
+	// Older launchers could leave this directory behind on power loss.
+	if err := os.Mkdir(filepath.Join(root, "activating"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := commit(root, bundle{"1.0.2", "bundle-234"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "current.json")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOnlyOneActivationOwner(t *testing.T) {
+	root := t.TempDir()
+	lock, err := activationLock(filepath.Join(root, "activation.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	b := bundle{"1.0.2", "bundle-234"}
+	if err = commit(root, b); err == nil {
+		t.Fatal("concurrent activation")
+	}
+	if _, err = os.Stat(filepath.Join(root, "current.json")); !os.IsNotExist(err) {
+		t.Fatal("pointer changed")
+	}
+	if err = lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = commit(root, b); err != nil {
+		t.Fatal(err)
+	}
+}

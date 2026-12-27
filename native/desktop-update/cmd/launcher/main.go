@@ -154,11 +154,13 @@ func active(root string) bundle {
 	return b
 }
 func commit(root string, b bundle) error {
-	lock := filepath.Join(root, "activating")
-	if e := os.Mkdir(lock, 0700); e != nil {
-		return e
+	// The OS releases ownership even if the machine restarts mid-commit.
+	// Keep the lock file in place so competing launchers lock the same inode.
+	lock, err := activationLock(filepath.Join(root, "activation.lock"))
+	if err != nil {
+		return err
 	}
-	defer os.Remove(lock)
+	defer lock.Close()
 	if update.Version(active(root).Version) >= update.Version(b.Version) {
 		return update.ErrInvalid
 	}
