@@ -2,6 +2,7 @@
 // unlocked test profile, reusing the services that negotiated the signed path.
 import 'dart:async';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,6 +16,7 @@ import 'package:xveil/features/chat/chat_screen.dart';
 import 'package:xveil/routing/router.dart';
 import 'package:xveil/state/app_controller.dart';
 import 'package:xveil/state/messaging.dart';
+import 'package:xveil/state/network_observation.dart';
 import 'package:xveil/state/nostr_chat.dart';
 import 'package:xveil/state/p2p_endpoint_service.dart';
 import 'package:xveil/state/providers.dart';
@@ -40,9 +42,12 @@ class PhysicalApp {
     required MessagingService service,
     required NostrChats mail,
     required P2PEndpointService endpoints,
+    Connectivity? testConnectivity,
   }) : scope = ProviderContainer(
          retry: (_, _) => null,
          overrides: [
+           if (testConnectivity != null)
+             networkConnectivityProvider.overrideWithValue(testConnectivity),
            appControllerProvider.overrideWith(() => _ReadyProfile(self)),
            prefsProvider.overrideWith((_) => SharedPreferences.getInstance()),
            storageProvider.overrideWithValue(store),

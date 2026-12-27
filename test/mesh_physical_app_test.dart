@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -17,6 +18,17 @@ import 'package:xveil/state/p2p_endpoint_service.dart';
 
 import '../tool/mesh_android/physical_app.dart';
 
+class _Wifi extends Fake implements Connectivity {
+  @override
+  Future<List<ConnectivityResult>> checkConnectivity() async => [
+    ConnectivityResult.wifi,
+  ];
+
+  @override
+  Stream<List<ConnectivityResult>> get onConnectivityChanged =>
+      const Stream.empty();
+}
+
 class _Mail extends Fake implements NostrChats {}
 
 class _Routes extends Fake implements P2PEndpointService {}
@@ -30,14 +42,6 @@ void main() {
     messenger.setMockMethodCallHandler(
       const MethodChannel('plugins.flutter.io/path_provider'),
       (call) async => root.path,
-    );
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('dev.fluttercommunity.plus/connectivity_status'),
-      (_) async => null,
-    );
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('dev.fluttercommunity.plus/connectivity'),
-      (_) async => ['wifi'],
     );
     final store = HiddenVolumeStorage(
       ({required password, required bool create}) => FakeKvLogStore(),
@@ -67,6 +71,7 @@ void main() {
       service: chat,
       mail: _Mail(),
       endpoints: _Routes(),
+      testConnectivity: _Wifi(),
     );
     // The app also starts filesystem-backed providers. Let real IO finish
     // while advancing the widget clock for navigation and storage debouncing.
