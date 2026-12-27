@@ -30,6 +30,16 @@ class ArtifactScanTest(unittest.TestCase):
         self.assertNotIn(str(directory), result.stdout + result.stderr)
         return result
 
+    def test_go_metadata_is_exact_and_launcher_only(self):
+        pattern = SCAN._GO_METHOD[:7].decode()
+        code = b"MZ\0\xff Go buildinf:\0" + SCAN._GO_METHOD + b"\0" + SCAN._GO_SYMBOL + b"\0"
+        self.assertTrue(SCAN.hits(code, [pattern], []))
+        self.assertFalse(SCAN.hits(code, [pattern], [], launcher=True))
+        for value in (b"/home/" + SCAN._GO_METHOD, SCAN._GO_METHOD + b"@example.org",
+                      SCAN._GO_SYMBOL + b"/file", pattern.encode("utf-16le")):
+            self.assertTrue(SCAN.hits(code + value, [pattern], [], launcher=True))
+        self.assertTrue(SCAN.hits(SCAN._GO_METHOD, [pattern], [], launcher=True))
+
     def test_time_config_blocks_private_values_without_printing_them(self):
         for endpoint, scope, expected in [
             ('192.0.2.1:123', 'demo', 0),

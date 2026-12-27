@@ -51,13 +51,22 @@ def load_patterns(text: str) -> tuple[list[str], list[str]]:
     return literals, allow
 
 
-def hits(blob: bytes, literals: list[str], allow: list[str]) -> list[str]:
+# Go emits both the exported method name and the full standard-library
+# symbol. Only those two complete ASCII records are toolchain metadata.
+_GO_METHOD = b"Var" + b"TimeDoubleScalarBaseMult"
+_GO_SYMBOL = b"crypto/internal/fips140/edwards25519.(*Point)." + _GO_METHOD
+
+
+def hits(blob: bytes, literals: list[str], allow: list[str], *, launcher=False) -> list[str]:
     """Every printable run that carries a forbidden string, with context."""
     found: list[str] = []
     # Windows resources and manifests may use UTF-16 even when the binary's
     # diagnostic paths use ASCII. Treat both as the same literal protocol.
+    ascii_runs = RUN.findall(blob)
+    if launcher and b"\xff Go buildinf:" in blob and _GO_SYMBOL in ascii_runs:
+        ascii_runs = [r for r in ascii_runs if r not in (_GO_METHOD, _GO_SYMBOL)]
     runs = (
-        RUN.findall(blob)
+        ascii_runs
         + [match[::2] for match in RUN16_LE.findall(blob)]
         + [match[1::2] for match in RUN16_BE.findall(blob)]
     )
@@ -157,7 +166,10 @@ def main() -> int:
             try:
                 for label, blob in blobs(path):
                     scanned += 1
-                    count = len(hits(blob, literals, allow)) + len(
+                    launcher = label.partition(":")[2] in (
+                        "xveil-start.exe", "bundle/xveil-start",
+                    ) and blob.startswith((b"MZ", b"\x7fELF"))
+                    count = len(hits(blob, literals, allow, launcher=launcher)) + len(
                         hits(label.encode(), literals, allow)
                     )
                     if count:

@@ -3,10 +3,44 @@
 name: release-preflight
 on:
   workflow_dispatch:
+    inputs:
+      release_run:
+        description: Optional release run ID for a read-only artifact privacy recheck
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
+  recheck:
+    if: github.ref == 'refs/heads/main' && inputs.release_run != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Require a completed release workflow for a stable tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.release_run }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || exit 1
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+            jq -e '.path == ".github/workflows/release.yml" and .event == "push" and .status == "completed" and (.head_branch | test("^v[0-9]+[.][0-9]+[.][0-9]+$"))'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: artifacts
+          run-id: ${{ inputs.release_run }}
+          github-token: ${{ github.token }}
+      - name: Scan for leaked identifiers
+        env:
+          PATTERNS: |
+            ${{ secrets.LEAK_PATTERNS }}
+            ${{ secrets.RELEASE_PRIVATE_PATTERNS }}
+        run: python3 scripts/scan-artifacts.py artifacts
   linux-packages:
+    if: inputs.release_run == ''
     strategy:
       fail-fast: false
       matrix:
