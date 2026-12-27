@@ -293,13 +293,13 @@ the library a feature needs.
 
 **Embedded Yggdrasil on Linux**
 
-For GitHub release builds the repository variable `XVEIL_YGG_UPLINK`
-supplies the same public pin to the Linux, Windows and Android builders.
-An unset variable leaves those builds without a bundled node. Never put
-private key material in this value. The address and public key ship in the app.
+GitHub release builds set `XVEIL_YGG_UPLINK=auto` for Linux, Windows and
+Android. Set the same environment variable for local builds on these
+platforms or macOS. Leave it empty for a system-only package. A fixed
+`IPv4:port#publickey` selects a single pinned neighbour for isolated builds
+and disables directory lookup. Never supply a private key.
 
-Set `XVEIL_YGG_UPLINK` to a trusted neighbour in the format described
-below. Run `python3 builder.py linux --release` on a Linux x64 or arm64
+Run `python3 builder.py linux --release` on a Linux x64 or arm64
 host with its GNU Rust target installed. Distribute the complete bundle.
 The builder checks the runner and worker ELF architectures and installs
 `xveil-yggdrasil` and its licence alongside `xveil`. Without the setting
@@ -308,8 +308,7 @@ workers writable by other users. System mode remains a separate choice.
 
 **Embedded Yggdrasil on Android**
 
-Set `XVEIL_YGG_UPLINK` to a trusted neighbour in the format described
-below and run `python3 builder.py android --debug` or use `--release`.
+Set `XVEIL_YGG_UPLINK=auto` and run `python3 builder.py android --debug` or use `--release`.
 Install cargo-ndk, the Android NDK and the Rust targets
 `aarch64-linux-android`, `armv7-linux-androideabi` and `x86_64-linux-android`.
 The builder stages a locked executable per ABI and checks the exact bytes
@@ -322,9 +321,9 @@ and P2P permission. The system mode uses the external node's own policy.
 **Embedded Yggdrasil on macOS**
 
 To include the worker, set `XVEIL_YGG_UPLINK` before invoking the builder.
-Use a trusted neighbour's IPv4 address, TCP port and 64 lowercase hex
+Use `auto` or a trusted neighbour's IPv4 address, TCP port and 64 lowercase hex
 characters for its public key, in the form `IPv4:port#publickey`.
-The neighbour sees the connecting IP address. No public peer is preselected.
+The neighbour sees the connecting IP address. Only automatic builds include public discovery.
 If building by hand, also pass
 `"--dart-define=XVEIL_YGG_UPLINK=$XVEIL_YGG_UPLINK"` to Flutter.
 The bundler checks the Flutter configuration, builds the locked Rust worker
@@ -1123,12 +1122,12 @@ dylib'ы и в конце проверяет РЕЗУЛЬТАТ: что обе �
 
 **Встроенный Yggdrasil на Linux**
 
-В GitHub Actions переменная репозитория `XVEIL_YGG_UPLINK` задаёт общего
-соседа для выпуска под Linux, Windows и Android. Если она не задана,
-сборки выходят без встроенного узла. Адрес и публичный ключ входят в
-состав приложения. Не указывайте в этой переменной закрытый ключ.
+Релизные сборки Linux, Windows и Android задают `XVEIL_YGG_UPLINK=auto`.
+Для локальной сборки, включая macOS, используйте то же значение. Пустое
+значение оставляет только системный режим. Для изолированной сборки можно
+указать одного соседа в формате `IPv4:порт#публичный_ключ`. В этом случае
+поиск отключён. Закрытый ключ передавать нельзя.
 
-Задайте доверенного соседа в `XVEIL_YGG_UPLINK` в формате ниже.
 На Linux x64 или arm64 с установленной целевой платформой GNU для Rust
 выполните `python3 builder.py linux --release`. Распространяйте каталог
 сборки целиком. Сборщик сверяет архитектуры ELF и помещает
@@ -1139,7 +1138,7 @@ dylib'ы и в конце проверяет РЕЗУЛЬТАТ: что обе �
 
 **Встроенный Yggdrasil на Android**
 
-Задайте доверенного соседа в `XVEIL_YGG_UPLINK` в формате, описанном ниже.
+Укажите `XVEIL_YGG_UPLINK=auto` для автоматического поиска.
 Выполните `python3 builder.py android --debug` или укажите `--release`.
 Нужны cargo-ndk, Android NDK и целевые платформы Rust
 `aarch64-linux-android`, `armv7-linux-androideabi` и `x86_64-linux-android`.
@@ -1153,10 +1152,9 @@ dylib'ы и в конце проверяет РЕЗУЛЬТАТ: что обе �
 
 **Встроенный Yggdrasil на macOS**
 
-Перед сборкой укажите доверенного соседа в `XVEIL_YGG_UPLINK`. Формат
+Задайте `XVEIL_YGG_UPLINK=auto` или укажите одного соседа в формате
 `IPv4:порт#публичный_ключ`, ключ состоит из 64 строчных шестнадцатеричных
-символов. Сосед видит IP-адрес подключения. Публичный узел по умолчанию
-не задан. При ручной сборке передайте Flutter также
+символов. Сосед видит IP-адрес подключения. Поиск доступен в режиме `auto`. При ручной сборке передайте Flutter также
 `"--dart-define=XVEIL_YGG_UPLINK=$XVEIL_YGG_UPLINK"`. Упаковщик сверит
 параметр с конфигурацией Flutter, соберёт процесс для каждой архитектуры
 приложения и подпишет его в `Contents/Helpers`. В релизе процесс наследует

@@ -10069,3 +10069,33 @@ on-behalf-of sibling offer for a previously finished logical call, with a fresh
 transport frame ID. It uses the existing anonymous send and native authorization;
 this is not a production API or a raw ciphertext-replay test. The receiver must
 record replay rejection without any transient callState, then accept fresh calls.
+
+### Embedded neighbour directory, 2026-12-27
+
+Run `TMPDIR=/private/tmp/ flutter test --no-pub test/mesh_directory_test.dart`
+offline. Set `XV_DIRECTORY_TEST_WORKER` to the verified standalone worker
+and add `--dart-define=XVEIL_YGG_UPLINK=auto` only for an intentional
+public test. This sends requests to GitHub and public TCP neighbours.
+Both fresh and cached launches on macOS reached a pinned neighbour and
+closed the worker. A separate pipe test changed an unreachable loopback
+neighbour to a public one and refused to replace a connected peer. All
+15 native tests passed. The DHT test used a separate publisher and reader.
+Twelve nodes acknowledged the public snapshot and the reader verified it.
+
+The pinned source snapshot comes from yggdrasil-network/public-peers
+at b457700c4f34db5e940f6fa6fd66a5995bb1ebfd. The client refreshes five
+pages containing compatible pinned TCP entries. Hostnames resolve to
+public IPv4 before provisioning. Unpinned entries, redirects, private
+addresses and other transports are excluded. The source remains trusted
+for the initial pin. The DHT path accepts a signed record for the bundled
+publisher with a nondecreasing sequence. It expires after 180 days.
+The release workflow for the directory republishes only public data from
+the latest stable native release every hour. Availability depends on UDP,
+scheduled jobs and other DHT nodes. To republish manually after resolving
+dependencies, run `dart --packages=.dart_tool/package_config.json tool/mesh_directory.dart publish`.
+Use `lookup` instead to verify retrieval. New snapshots use
+`python3 tool/mesh_snapshot.py reviewed-public-peers.txt` with 3–11
+reviewed public IPv4:port#key lines, the first three as offline reserves.
+The generator discards the signing key. Ship a new snapshot and its
+verification key together, before expiry. Older snapshots stop being
+refreshed after a key change. GitHub and the bundled reserves remain usable.

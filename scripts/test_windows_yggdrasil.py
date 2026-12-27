@@ -21,7 +21,7 @@ def pe(machine):
 class WindowsMesh(unittest.TestCase):
     def test_flutter_and_stager_agree(self):
         for release in (False, True):
-            for value in ("", PIN):
+            for value in ("", "auto", PIN):
                 with patch.dict(os.environ, XVEIL_YGG_UPLINK=value):
                     steps = builder._windows(release)
                     flutter, = (s for s in steps if s.argv[:3] == ["flutter", "build", "windows"])

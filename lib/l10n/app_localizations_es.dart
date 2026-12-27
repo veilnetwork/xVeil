@@ -4268,6 +4268,34 @@ class AppL10nEs extends AppL10n {
       'Vuelve a abrir el perfil para cerrar el puerto de xVeil en la dirección de Yggdrasil del sistema y finalizar las conexiones actuales.';
 
   @override
+  String get meshNeighbours => 'Pares de enrutamiento';
+
+  @override
+  String get meshAutomatic => 'Automático';
+
+  @override
+  String get meshOnly => 'Solo mis pares';
+
+  @override
+  String get meshMixed => 'Primero mis pares';
+
+  @override
+  String get meshDisclosure =>
+      'La búsqueda automática consulta GitHub y, si está permitido, Mainline DHT. Estos servicios y el par seleccionado ven tu dirección IP.';
+
+  @override
+  String get meshPrivate =>
+      'Sin buscar pares en GitHub ni en DHT. Reinicia xVeil después de guardar.';
+
+  @override
+  String get meshAddress =>
+      'Hasta 8 direcciones TCP públicas, una por línea. Usa IPv4:puerto#clave con una clave pública hexadecimal de 64 caracteres en minúsculas.';
+
+  @override
+  String get meshInvalid =>
+      'Comprueba la dirección, el puerto y la clave pública.';
+
+  @override
   String get yggdrasilSystemOnly => 'Usar Yggdrasil del sistema';
 
   @override

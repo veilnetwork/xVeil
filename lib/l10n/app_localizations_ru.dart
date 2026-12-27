@@ -4269,6 +4269,33 @@ class AppL10nRu extends AppL10n {
       'Чтобы закрыть порт xVeil на системном адресе Yggdrasil и завершить текущие соединения, перезапустите профиль.';
 
   @override
+  String get meshNeighbours => 'Соседи Yggdrasil';
+
+  @override
+  String get meshAutomatic => 'Автоматически';
+
+  @override
+  String get meshOnly => 'Только свои';
+
+  @override
+  String get meshMixed => 'Сначала свои';
+
+  @override
+  String get meshDisclosure =>
+      'Автопоиск обращается к GitHub и, если разрешено, к Mainline DHT. Эти службы и выбранный сосед видят ваш IP-адрес.';
+
+  @override
+  String get meshPrivate =>
+      'Без поиска соседей через GitHub и DHT. После сохранения перезапустите xVeil.';
+
+  @override
+  String get meshAddress =>
+      'До 8 публичных TCP-адресов, по одному в строке. Формат IPv4:порт#ключ. Открытый ключ — 64 шестнадцатеричных символа в нижнем регистре.';
+
+  @override
+  String get meshInvalid => 'Проверьте адрес, порт и открытый ключ.';
+
+  @override
   String get yggdrasilSystemOnly => 'Использовать системный Yggdrasil';
 
   @override

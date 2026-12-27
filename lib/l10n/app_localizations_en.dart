@@ -4233,6 +4233,33 @@ class AppL10nEn extends AppL10n {
       'Reopen this profile to close the xVeil port on the system Yggdrasil address and end existing connections.';
 
   @override
+  String get meshNeighbours => 'Routing neighbours';
+
+  @override
+  String get meshAutomatic => 'Automatic';
+
+  @override
+  String get meshOnly => 'Only my neighbours';
+
+  @override
+  String get meshMixed => 'My neighbours first';
+
+  @override
+  String get meshDisclosure =>
+      'Automatic discovery contacts GitHub and, if allowed, Mainline DHT. These services and the selected neighbour see your IP address.';
+
+  @override
+  String get meshPrivate =>
+      'No GitHub or DHT lookup for neighbours. Restart xVeil after saving.';
+
+  @override
+  String get meshAddress =>
+      'Up to 8 public TCP addresses, one per line. Use IPv4:port#key with a 64-digit lowercase hexadecimal public key.';
+
+  @override
+  String get meshInvalid => 'Check the address, port and public key.';
+
+  @override
   String get yggdrasilSystemOnly => 'Use system Yggdrasil';
 
   @override

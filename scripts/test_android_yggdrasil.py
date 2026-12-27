@@ -17,7 +17,7 @@ PIN = "127.0.0.1:19001#" + "12" * 32
 class AndroidMesh(unittest.TestCase):
     def test_build_plan(self):
         for release in (False, True):
-            for pin in ("", PIN):
+            for pin in ("", "auto", PIN):
                 with self.subTest(release=release, pin=pin), patch.dict(
                     os.environ, XVEIL_YGG_UPLINK=pin, XVEIL_ANDROID_MESH_DIR="/stale"
                 ):

@@ -114,12 +114,15 @@ pub struct Node {
     #[cfg(feature = "stand-probe")]
     counts: Arc<PacketCounts>,
     uplink: Option<[u8; 32]>,
+    uplink_uri: Option<String>,
+    active_pin: Arc<Mutex<Option<[u8; 32]>>>,
     reader: tokio::task::JoinHandle<()>,
 }
 
 pub struct Peer {
     peer: Ipv6Addr,
     link_key: [u8; 32],
+    routed_pin: Option<Arc<Mutex<Option<[u8; 32]>>>>,
     core: Arc<Core>,
     ip: Arc<ReadWriteCloser>,
     packets: Packets,
@@ -169,6 +172,8 @@ impl Node {
             counts: Arc::default(),
             reader,
             uplink: None,
+            uplink_uri: None,
+            active_pin: Arc::default(),
         }
     }
 
@@ -197,8 +202,7 @@ impl Node {
         let addr = addr
             .parse::<std::net::SocketAddrV4>()
             .map_err(|_| invalid)?;
-        if self.uplink.is_some()
-            || addr.port() == 0
+        if addr.port() == 0
             || addr.ip().is_unspecified()
             || addr.ip().is_multicast()
             || addr.ip().is_broadcast()
@@ -215,13 +219,37 @@ impl Node {
         if verifying.is_weak() || Self::address_for(&key) == self.address() {
             return Err(invalid.into());
         }
+        if self
+            .routes
+            .lock()
+            .unwrap()
+            .contains_key(&Self::address_for(&key))
+        {
+            return Err(invalid.into());
+        }
+        let uri = format!("tcp://{addr}?key={pin}&maxbackoff=20s");
+        if let Some(old) = &self.uplink_uri {
+            if old == &uri {
+                return self.retry_uplink().await;
+            }
+            if self.uplink_connected().await {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            // Tear down the old reconnect loop before admitting a new neighbour.
+            self.core.remove_peer(old).await.map_err(io::Error::other)?;
+            self.uplink_uri = None;
+            self.uplink = None;
+            *self.active_pin.lock().unwrap() = None;
+        }
+        if !self.core.get_peer_keys().await.is_empty() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
         // The neighbour can recover without a local OS network change.
         // Keep exponential retries, but avoid the upstream 4096 s ceiling
         // for the single pinned uplink while the profile is running.
-        self.core
-            .add_peer(&format!("tcp://{addr}?key={pin}&maxbackoff=20s"))
-            .await
-            .map_err(io::Error::other)?;
+        self.core.add_peer(&uri).await.map_err(io::Error::other)?;
+        self.uplink_uri = Some(uri);
+        *self.active_pin.lock().unwrap() = Some(key);
         self.uplink = Some(key);
         Ok(())
     }
@@ -364,6 +392,7 @@ impl Node {
         interface.update_ip_addrs(|ips| ips.push(IpCidr::new(IpAddress::Ipv6(addr), 7)).unwrap());
         Ok(Peer {
             link_key,
+            routed_pin: self.uplink.map(|_| self.active_pin.clone()),
             peer,
             core: self.core.clone(),
             ip: self.ip.clone(),
@@ -462,7 +491,12 @@ impl Peer {
     }
 
     pub async fn linked(&self) -> bool {
-        self.core.get_peer_keys().await.contains(&self.link_key)
+        let key = match &self.routed_pin {
+            Some(pin) => *pin.lock().unwrap(),
+            None => Some(self.link_key),
+        };
+        let Some(key) = key else { return false };
+        self.core.get_peer_keys().await.contains(&key)
     }
 
     // Links checks the key= pin during the handshake in BOTH directions.
@@ -868,6 +902,31 @@ mod tests {
             others.push(node.authorize(key()).unwrap());
         }
         assert!(node.authorize(key()).is_err());
+        node.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn routed_peer_tracks_the_new_pin_after_a_failed_uplink() {
+        let mut node = Node::new(SigningKey::generate(&mut OsRng)).await;
+        let addr = std::net::Ipv4Addr::LOCALHOST;
+        let held = TcpListener::bind((addr, 0)).await.unwrap();
+        let spec = |key: [u8; 32]| {
+            let pin: String = key.iter().map(|b| format!("{b:02x}")).collect();
+            format!("{}#{pin}", held.local_addr().unwrap())
+        };
+        let key = || SigningKey::generate(&mut OsRng).verifying_key().to_bytes();
+        let (first, second, contact) = (key(), key(), key());
+        node.join_uplink(&spec(first)).await.unwrap();
+        let route = node.authorize_mesh(Node::address_for(&contact)).unwrap();
+        assert!(node.join_uplink(&spec(contact)).await.is_err());
+        assert_eq!(node.uplink, Some(first));
+        node.join_uplink(&spec(second)).await.unwrap();
+        assert_eq!(
+            *route.routed_pin.as_ref().unwrap().lock().unwrap(),
+            Some(second)
+        );
+        assert!(node.authorize_mesh(Node::address_for(&second)).is_err());
+        assert_eq!(node.routes.lock().unwrap().len(), 1);
         node.close().await.unwrap();
     }
 

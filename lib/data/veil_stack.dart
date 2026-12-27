@@ -3746,6 +3746,7 @@ class RealVeilStack {
         anonymous: anonymous,
         lanListen: lanListen,
         executable: worker,
+        allowMainline: points == null || points.contains('dht_bit_torrent'),
         inboundPortForTest: meshInboundPortForTest,
       );
       return await _startDeniableIn(

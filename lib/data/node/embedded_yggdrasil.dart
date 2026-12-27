@@ -15,6 +15,7 @@ import '../transport/bootstrap_invite.dart';
 import '../transport/veil_transport.dart' show NetworkAttachment;
 import 'mesh_worker_stub.dart' if (dart.library.ui) 'mesh_worker_flutter.dart';
 import 'yggdrasil.dart';
+import 'yggdrasil_peers.dart';
 
 const yggdrasilSystemOnlySetting = 'p2p.yggdrasil.systemOnly.v1';
 
@@ -217,8 +218,9 @@ final class EmbeddedYggdrasil {
     return '1';
   }
 
-  // Public routing neighbour supplied by the build. Never parse host
-  // destinations from a peer, an invitation or a restored profile.
+  // 'auto' selects the release directory. A fixed pin isolates test builds
+  // from public discovery. No chat or invitation can choose an uplink.
+  static bool get automatic => _uplink == 'auto';
   static const _uplink = String.fromEnvironment('XVEIL_YGG_UPLINK');
   static bool get configured => _uplink.isNotEmpty;
 
@@ -261,6 +263,7 @@ final class EmbeddedYggdrasil {
     required bool anonymous,
     required bool lanListen,
     required String? executable,
+    bool allowMainline = false,
     Future<int> Function(int)? inboundPortForTest,
   }) async {
     // Guard the launch itself, including callers that supply a path instead
@@ -285,6 +288,9 @@ final class EmbeddedYggdrasil {
           !await _permitted(profile)) {
         return null;
       }
+      final preferences = automatic
+          ? await MeshPreferences.read(profile)
+          : null;
       const key = _seedKey;
       final saved = await profile.getSetting(key);
       if (saved == null) {
@@ -345,6 +351,7 @@ final class EmbeddedYggdrasil {
       unawaited(
         child.exitCode.then((_) {
           owner._exited = true;
+          owner._discovery?.close();
           owner._updateLink(false);
           unawaited(owner._connectivity.close());
         }),
@@ -372,12 +379,82 @@ final class EmbeddedYggdrasil {
             owner.running &&
             (_uplink.isNotEmpty ? owner._connected : owner._routes.isNotEmpty),
       );
+      if (preferences != null) {
+        final directory = MeshDiscovery(profile, preferences, allowMainline);
+        owner._discovery = directory;
+        unawaited(owner._rotate(directory));
+      }
       return worker;
     } catch (_) {
       await worker?.close();
       return null;
     } finally {
       wipeSecretBytes(seed);
+    }
+  }
+
+  MeshDiscovery? _discovery;
+  Timer? _sleepTimer;
+  Completer<void>? _sleep;
+
+  Future<void> _delay(int seconds) async {
+    if (!running) return;
+    final wake = Completer<void>();
+    _sleep = wake;
+    _sleepTimer = Timer(Duration(seconds: seconds), () => wake.complete());
+    await wake.future;
+    _sleep = null;
+  }
+
+  Future<bool> _select(MeshPeer peer) {
+    final result = _tail.then((_) async {
+      if (!await _enabled() || _connected) return false;
+      _child.stdin.add(peer.record());
+      await _child.stdin.flush();
+      if (!await _lines.moveNext().timeout(const Duration(seconds: 10))) {
+        throw StateError('Worker stopped');
+      }
+      if (_lines.current == 'REJECT 0') return false;
+      if (_lines.current != 'PEER 0') {
+        throw StateError('Unexpected neighbour response');
+      }
+      return true;
+    });
+    _tail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
+  Future<void> _rotate(MeshDiscovery directory) async {
+    try {
+      while (await _enabled()) {
+        await for (final candidate in directory.candidates()) {
+          if (!await _enabled()) return;
+          if (!_connected && await _select(candidate)) {
+            for (var i = 0; i < 8 && !_connected && running; i++) {
+              await _delay(1);
+            }
+            if (_connected && running) {
+              try {
+                await directory.remember(candidate);
+              } catch (_) {
+                /* Optional cache. */
+              }
+            }
+          }
+          // Do not rotate on a short interruption. Keep the existing
+          // reconnect loop while a network interface is changing.
+          while (_connected && running) {
+            await _delay(3);
+            if (!_connected && running) await _delay(8);
+          }
+          if (!running) return;
+        }
+        if (running) await _delay(30);
+      }
+    } catch (_) {
+      if (running) await close();
+    } finally {
+      directory.close();
     }
   }
 
@@ -636,6 +713,9 @@ final class EmbeddedYggdrasil {
 
   Future<void> _stop() async {
     _networkRevision++;
+    _discovery?.close();
+    _sleepTimer?.cancel();
+    if (_sleep?.isCompleted == false) _sleep?.complete();
     unawaited(_network?.cancel());
     unawaited(_child.stdin.close().catchError((Object _) {}));
     try {

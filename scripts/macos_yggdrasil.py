@@ -22,8 +22,8 @@ ARCHS = {"arm64": "aarch64-apple-darwin", "x86_64": "x86_64-apple-darwin"}
 
 def uplink() -> str:
     value = os.environ.get(KEY, "")
-    if not value:
-        return ""
+    if not value or value == "auto":
+        return value
     match = re.fullmatch(r"([0-9.]+):([1-9][0-9]{0,4})#([0-9a-f]{64})", value)
     if not match or int(match[2]) > 65535 or not int(match[3], 16):
         raise ValueError(f"{KEY} requires IPv4:port#64-lowercase-hex-public-key")

@@ -20,7 +20,7 @@ def elf(machine):
 class LinuxMesh(unittest.TestCase):
     def test_flutter_and_stager_agree(self):
         for release in (False, True):
-            for value in ("", PIN):
+            for value in ("", "auto", PIN):
                 with patch.dict(os.environ, XVEIL_YGG_UPLINK=value):
                     steps = builder._linux(release)
                     flutter = next(s for s in steps if "flutter bundle" == s.title)

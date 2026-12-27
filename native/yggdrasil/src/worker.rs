@@ -42,6 +42,7 @@ fn run() -> io::Result<()> {
     let service = u16::from_be_bytes(bytes);
     let mut args = std::env::args().skip(1);
     let uplink = args.next();
+    let dynamic = uplink.as_deref() == Some("auto");
     if !(1024..65535).contains(&service) || args.next().is_some() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
@@ -52,7 +53,11 @@ fn run() -> io::Result<()> {
     std::thread::spawn(move || {
         let mut record = [0; 35];
         while input.read_exact(&mut record).is_ok() {
-            if send.blocking_send(record).is_err() {
+            let mut ip = [0; 4];
+            if dynamic && record[32] == 8 && input.read_exact(&mut ip).is_err() {
+                break;
+            }
+            if send.blocking_send((record, ip)).is_err() {
                 break;
             }
         }
@@ -64,7 +69,7 @@ fn run() -> io::Result<()> {
         .build()?;
     runtime.block_on(async {
         let mut node = Node::new(key).await;
-        if let Some(spec) = &uplink {
+        if let Some(spec) = uplink.as_ref().filter(|_| !dynamic) {
             node.join_uplink(spec).await?;
         }
         reply(&format!("XVEIL4 {hex} {}", node.address()))?;
@@ -72,11 +77,32 @@ fn run() -> io::Result<()> {
         let result = tokio::select! {
             biased;
             _ = stopped => Ok(()),
-            result = monitor(&node), if uplink.is_some() => result,
             result = async {
-                while let Some(record) = records.recv().await {
-                    if attach(&node, service, uplink.is_some(), record, &mut workers).await.is_err() {
-                        reply("REJECT 0")?;
+                let mut last = false;
+                let mut timer = tokio::time::interval(Duration::from_secs(1));
+                loop {
+                    tokio::select! {
+                        _ = timer.tick(), if uplink.is_some() => {
+                            let up = node.uplink_connected().await;
+                            if last != up {
+                                writeln!(io::stderr(), "UPLINK {}", u8::from(up))?;
+                                last = up;
+                            }
+                        }
+                        next = records.recv() => {
+                            let Some((record,ip)) = next else {break};
+                            if dynamic && record[32] == 8 {
+                                let key:String = record[..32].iter().map(|b|format!("{b:02x}")).collect();
+                                let port = u16::from_be_bytes([record[33],record[34]]);
+                                let addr = std::net::Ipv4Addr::from(ip);
+                                let spec = format!("{addr}:{port}#{key}");
+                                if node.join_uplink(&spec).await.is_ok() {
+                                    reply("PEER 0")?;
+                                } else { reply("REJECT 0")?; }
+                            } else if attach(&node,service,uplink.is_some(),record,&mut workers).await.is_err() {
+                                reply("REJECT 0")?;
+                            }
+                        }
                     }
                 }
                 Ok(())
@@ -89,20 +115,6 @@ fn run() -> io::Result<()> {
         node.close().await.map_err(io::Error::other)?;
         result
     })
-}
-
-// Status has its own pipe so changes cannot be mistaken for replies to
-// provisioning commands. Never include a key, address or profile identifier.
-async fn monitor(node: &Node) -> io::Result<()> {
-    let mut previous = false;
-    loop {
-        let connected = node.uplink_connected().await;
-        if connected != previous {
-            writeln!(io::stderr(), "UPLINK {}", u8::from(connected))?;
-            previous = connected;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
 }
 
 async fn attach(

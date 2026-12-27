@@ -7322,6 +7322,54 @@ abstract class AppL10n {
   /// **'Reopen this profile to close the xVeil port on the system Yggdrasil address and end existing connections.'**
   String get yggdrasilSystemRestart;
 
+  /// No description provided for @meshNeighbours.
+  ///
+  /// In en, this message translates to:
+  /// **'Routing neighbours'**
+  String get meshNeighbours;
+
+  /// No description provided for @meshAutomatic.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic'**
+  String get meshAutomatic;
+
+  /// No description provided for @meshOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Only my neighbours'**
+  String get meshOnly;
+
+  /// No description provided for @meshMixed.
+  ///
+  /// In en, this message translates to:
+  /// **'My neighbours first'**
+  String get meshMixed;
+
+  /// No description provided for @meshDisclosure.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic discovery contacts GitHub and, if allowed, Mainline DHT. These services and the selected neighbour see your IP address.'**
+  String get meshDisclosure;
+
+  /// No description provided for @meshPrivate.
+  ///
+  /// In en, this message translates to:
+  /// **'No GitHub or DHT lookup for neighbours. Restart xVeil after saving.'**
+  String get meshPrivate;
+
+  /// No description provided for @meshAddress.
+  ///
+  /// In en, this message translates to:
+  /// **'Up to 8 public TCP addresses, one per line. Use IPv4:port#key with a 64-digit lowercase hexadecimal public key.'**
+  String get meshAddress;
+
+  /// No description provided for @meshInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the address, port and public key.'**
+  String get meshInvalid;
+
   /// No description provided for @yggdrasilSystemOnly.
   ///
   /// In en, this message translates to:

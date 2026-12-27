@@ -1,6 +1,6 @@
 # Keep chatting during a Veil outage
 
-In development for the native xVeil app. These settings are unavailable in
+Available in native xVeil 0.14.13. These settings are unavailable in
 0.14.12 and the browser preview. This guide covers messaging, files,
 calls and note sync between linked devices.
 
@@ -35,8 +35,8 @@ An empty queue does not prove that anyone has read the message.
 1. On each device, open **Settings → Privacy → Direct connections and
    signatures** in a non-anonymous identity. Check the Yggdrasil mode.
    - **Built-in** is selected for new profiles. Leave **Use system Yggdrasil**
-     off. On Linux, Windows, macOS and Android builds with the worker and a configured
-     neighbour, xVeil starts the node with the profile once you enable it
+     off. On Linux, Windows, macOS and Android builds with the bundled
+     worker, xVeil starts the node with the profile once you enable it
      and allow P2P. No separate app is needed. The neighbour sees your IP
      address. A connection to it does not guarantee your contact is online.
    - **System** is an explicit choice if the built-in node is unavailable
@@ -63,6 +63,26 @@ take more than a minute to recover. In one test it took 80 seconds.
 Keep the profile open and let xVeil retry queued messages. If you enabled
 Nostr for this conversation, eligible updates can arrive there while you
 wait. Calls and file data still need a working media or file route.
+
+### Choose routing neighbours
+
+Open **Routing neighbours** before enabling the built-in node. Restart
+xVeil after saving. Only one routing neighbour is active at a time.
+
+- **Automatic** tries the last working address for up to seven days and
+  refreshes pinned TCP entries from [public-peers](https://github.com/yggdrasil-network/public-peers).
+  If those fail, it tries a signed list from Mainline DHT when BitTorrent
+  discovery is allowed, then three bundled addresses.
+- **Only my neighbours** skips public discovery and the cache. Enter up
+  to eight public IPv4 TCP addresses, one per line, as `IPv4:port#key`.
+  Use the 64 lowercase hexadecimal digits of the neighbour's public key.
+- **My neighbours first** tries those entries before public discovery.
+
+The neighbour, GitHub and DHT respondents can see your IP when contacted.
+Selecting only your neighbours affects this lookup. Other Veil discovery
+settings remain independent. A key pin checks the responding node against
+the selected source. It cannot guarantee the operator's availability.
+An isolated node has no TUN interface or LAN forwarding.
 
 ### How xVeil checks an address
 
