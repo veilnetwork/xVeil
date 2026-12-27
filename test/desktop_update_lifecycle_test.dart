@@ -23,12 +23,13 @@ class _App extends AppController {
   AppState build() => const AppState(AppPhase.ready);
   @override
   bool get activeIsAnonymous => false;
+  void unlockTest() => state = const AppState(AppPhase.ready);
   void lockTest() => state = const AppState(AppPhase.locked);
 }
 
 class _Host implements DesktopHost {
-  final began = Completer<void>();
-  final reply = Completer<({String status, String? version})>();
+  var began = Completer<void>();
+  var reply = Completer<({String status, String? version})>();
   int cancels = 0;
   int checks = 0;
   @override
@@ -96,4 +97,27 @@ void main() {
       expect(manager.version, isNull);
     },
   );
+  test('a late reply cannot disable cancellation after unlock', () async {
+    final old = manager.check(manual: true);
+    await host.began.future;
+    final lateReply = host.reply;
+    app.lockTest();
+    await container.pump();
+    app.unlockTest();
+    await container.pump();
+    host.began = Completer<void>();
+    host.reply = Completer<({String status, String? version})>();
+    final fresh = manager.check(manual: true);
+    await host.began.future;
+    lateReply.complete((status: 'current', version: null));
+    await old;
+    expect(container.read(desktopUpdates), DesktopPhase.checking);
+    app.lockTest();
+    await container.pump();
+    host.reply.complete((status: 'downloaded', version: '1.2.3'));
+    await fresh;
+    expect(host.cancels, 2);
+    expect(container.read(desktopUpdates), DesktopPhase.idle);
+    expect(manager.version, isNull);
+  });
 }

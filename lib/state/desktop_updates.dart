@@ -31,7 +31,7 @@ class DesktopUpdates extends Notifier<DesktopPhase> {
   bool automatic = false;
   String? version;
   bool _disposed = false;
-  bool _checkingHost = false;
+  int? _hostGeneration;
   int _generation = 0;
   MeshDht? _directory;
   DateTime? _last;
@@ -45,7 +45,7 @@ class DesktopUpdates extends Notifier<DesktopPhase> {
     ref.onDispose(() {
       _disposed = true;
       _directory?.close();
-      if (_checkingHost) _host?.cancel().ignore();
+      if (_hostGeneration != null) _host?.cancel().ignore();
     });
     if (_host == null) return DesktopPhase.notManaged;
     ref.listen(appControllerProvider, (previous, next) {
@@ -58,7 +58,7 @@ class DesktopUpdates extends Notifier<DesktopPhase> {
       }
       ++_generation;
       _directory?.close();
-      if (_checkingHost) {
+      if (_hostGeneration != null) {
         _cancelling = _host.cancel().catchError((Object _) {});
       }
       state = DesktopPhase.idle;
@@ -183,10 +183,8 @@ class DesktopUpdates extends Notifier<DesktopPhase> {
         state = DesktopPhase.idle;
         return;
       }
-      _checkingHost = true;
-      final result = await host
-          .check(peers)
-          .whenComplete(() => _checkingHost = false);
+      _hostGeneration = generation;
+      final result = await host.check(peers);
       if (_disposed || generation != _generation) return;
       version = result.version;
       state = switch (result.status) {
@@ -198,6 +196,9 @@ class DesktopUpdates extends Notifier<DesktopPhase> {
       if (!_disposed && generation == _generation) {
         state = DesktopPhase.unavailable;
       }
+    } finally {
+      // A cancelled check can finish after the next profile starts a check.
+      if (_hostGeneration == generation) _hostGeneration = null;
     }
   }
 
