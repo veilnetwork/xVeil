@@ -1652,6 +1652,11 @@ def _release_aot_plan(steps: list[Step], target: str) -> list[Step]:
         versions = dict(define.removeprefix("--dart-define=").split("=", 1)
                         for define in _native_version_defines())
         result = run_neutral_build(Path(ROOT), target, native_versions=versions)
+        if target in {"linux", "macos", "windows"} and not _diagnostic_report_define(True):
+            from aot_build import artifact_directory
+            import desktop_launcher
+            desktop_launcher.build(Path(ROOT), target, _flutter_host_arch(),
+                                   Path(ROOT) / artifact_directory(target), _pubspec_version())
         print(f"    neutral AOT artifact verified ({result['privacy']['members_scanned']} members)")
 
     return steps[:start] + [Step(

@@ -4,8 +4,7 @@ import 'dart:io';
 import '../../core/boot_session_clock.dart';
 import 'app_update.dart';
 
-/// The two facts about update checks that belong to the INSTALL, not to a
-/// profile.
+/// Update preferences shared by all profiles of this installation.
 ///
 /// Everything else this app remembers is per profile, and rightly so: profiles
 /// are meant to be independent. These two are different, because what they
@@ -26,7 +25,7 @@ import 'app_update.dart';
 /// the profile anybody can see. The alternative — a stamp per profile — is
 /// what let each of them announce itself.
 ///
-/// One choice and one last-attempt record, no history or profile identifiers.
+/// Optional peer discovery and automatic downloading are separate choices.
 class InstallUpdatePrefs {
   InstallUpdatePrefs(this.path, {this._bootClock, this._elapsed});
 
@@ -152,6 +151,22 @@ class InstallUpdatePrefs {
       values.remove('lastCheckElapsed');
     }
     _write(values);
+  }
+
+  bool get discoverUpdateMirrors => _read()['desktopDht'] == true;
+  bool get desktopAutomatic {
+    final values = _read();
+    if (_unreadable) return false;
+    final setting = values['desktopAutomatic'] ?? values['enabled'];
+    return setting == null || setting == true;
+  }
+
+  bool configureDesktop({required bool dht, required bool automatic}) {
+    final values = _read();
+    if (_unreadable) return false;
+    values['desktopDht'] = dht;
+    values['desktopAutomatic'] = automatic;
+    return _write(values);
   }
 
   /// Whether to look for a newer release at all. Null when nobody has said.

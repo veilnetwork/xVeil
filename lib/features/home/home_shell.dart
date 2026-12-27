@@ -9,6 +9,9 @@ import '../../core/continuous_elapsed_clock.dart';
 
 import '../../state/local_ipc_recovery.dart';
 import '../../state/app_update_controller.dart';
+import '../../data/update/desktop_channel.dart';
+import '../../state/desktop_updates.dart';
+import '../settings/desktop_update_tile.dart';
 import '../../state/whisper_model_controller.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/folder_panel_controller.dart';
@@ -81,7 +84,15 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       // Once a day at most, and silent unless there is something to say. The
       // check itself decides whether to ask at all — see [checkIfDue] — so
       // calling it on every launch costs nothing on the days it declines.
-      unawaited(_offerUpdateIfAny());
+      if (DesktopHost.desktop) {
+        _updateTimer = Timer.periodic(
+          const Duration(seconds: 20),
+          (_) => unawaited(_pollDesktop()),
+        );
+        unawaited(_pollDesktop());
+      } else {
+        unawaited(_offerUpdateIfAny());
+      }
       // A container that has grown into gigabytes of dead padding, said where
       // somebody will see it. This is the only automatic path a container with
       // SEVERAL identities has: compaction keeps exactly the spaces whose
@@ -95,6 +106,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   @override
   void dispose() {
+    _updateTimer?.cancel();
     _delegationRetryTimer?.cancel();
     super.dispose();
   }
@@ -322,6 +334,15 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     );
   }
 
+  Timer? _updateTimer;
+  Future<void> _pollDesktop() async {
+    if (!mounted ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    await ref.read(desktopUpdates.notifier).check();
+  }
+
   /// Say that a newer release exists, where a person will actually see it.
   ///
   /// A banner rather than a dialog: an update is not urgent, and this is a
@@ -495,30 +516,36 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               ],
             ),
           ),
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: _tab,
-            onDestinationSelected: (i) {
-              setState(() => _tab = i);
-            },
-            destinations: [
-              NavigationDestination(
-                icon: const Icon(Icons.chat_bubble_outline),
-                selectedIcon: const Icon(Icons.chat_bubble),
-                label: l.navChats,
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.campaign_outlined),
-                selectedIcon: const Icon(Icons.campaign),
-                label: l.navCommunities,
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.dynamic_feed_outlined),
-                selectedIcon: const Icon(Icons.dynamic_feed),
-                label: l.navFeed,
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.apps_outlined),
-                label: l.navMenuTiles,
+          bottomNavigationBar: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (DesktopHost.desktop) const DesktopUpdateButton(),
+              NavigationBar(
+                selectedIndex: _tab,
+                onDestinationSelected: (i) {
+                  setState(() => _tab = i);
+                },
+                destinations: [
+                  NavigationDestination(
+                    icon: const Icon(Icons.chat_bubble_outline),
+                    selectedIcon: const Icon(Icons.chat_bubble),
+                    label: l.navChats,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.campaign_outlined),
+                    selectedIcon: const Icon(Icons.campaign),
+                    label: l.navCommunities,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.dynamic_feed_outlined),
+                    selectedIcon: const Icon(Icons.dynamic_feed),
+                    label: l.navFeed,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.apps_outlined),
+                    label: l.navMenuTiles,
+                  ),
+                ],
               ),
             ],
           ),

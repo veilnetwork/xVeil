@@ -78,7 +78,7 @@ Future<void> migrateUpdatePrefs(Ref ref) async {
   }
 }
 
-/// Whether the app looks for a newer release. On by default; the switch exists
+/// Whether the app looks for a newer release. Off by default; the switch exists
 /// because the request is an outbound connection to github.com that says this
 /// device runs xVeil, and in this app that is a choice worth leaving open.
 class UpdateCheckEnabledController extends Notifier<bool> {
@@ -91,14 +91,14 @@ class UpdateCheckEnabledController extends Notifier<bool> {
   @override
   bool build() {
     _load();
-    return true;
+    return false;
   }
 
   Future<void> _load() async {
     try {
       await migrateUpdatePrefs(ref);
       final prefs = await ref.read(installUpdatePrefsProvider.future);
-      if (!_userSet) state = prefs.enabled ?? true;
+      if (!_userSet) state = prefs.enabled ?? false;
     } catch (_) {
       // No store to read (tests) — keep the default.
     }
@@ -106,11 +106,7 @@ class UpdateCheckEnabledController extends Notifier<bool> {
 
   /// The answer to act on before touching the network.
   ///
-  /// [state] starts at the default and the stored value arrives later, so a
-  /// launch that asks the plain provider sees "on" for a person who turned it
-  /// off — and the request goes out before their choice has finished loading.
-  /// A setting whose whole purpose is to stop an outbound connection cannot be
-  /// read optimistically.
+  /// Wait for explicit install-wide consent before any automatic request.
   ///
   /// A choice made in THIS session wins over the stored one, which may still
   /// be being written.
@@ -123,7 +119,7 @@ class UpdateCheckEnabledController extends Notifier<bool> {
       final prefs = await ref.read(installUpdatePrefsProvider.future);
       final stored = prefs.enabled;
       if (!_userSet && stored != null) state = stored;
-      return _userSet ? state : (stored ?? true);
+      return _userSet ? state : (stored ?? false);
     } catch (_) {
       // No prefs to consult (tests, a broken store). The default stands, and
       // it is the one the switch shows.

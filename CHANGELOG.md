@@ -8,6 +8,19 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+### Added
+
+- Desktop releases include xveil-start. It downloads developer-signed
+  updates from official GitHub releases with optional peer delivery of
+  verified archives. The Update button restarts after calls and transfers.
+
+### Changed
+
+- Discover Yggdrasil neighbours through voluntary Mainline DHT announcements
+  without relying on a periodically signed directory. Personal pins and
+  independent fallback neighbours remain available.
+- Mobile GitHub release checks now require opt-in on fresh installs.
+
 ## [0.14.13] - 2026-12-27
 
 ### Added

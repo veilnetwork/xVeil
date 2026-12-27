@@ -3929,6 +3929,15 @@ class MessagingService {
     customEmoji: customEmoji,
   );
 
+  int _fileSends = 0;
+
+  bool get busyForDesktopRestart =>
+      _fileSends != 0 ||
+      _fileTransfer._inFlight.isNotEmpty ||
+      _activeStreamServes.isNotEmpty ||
+      _contentStreams._pullJobs.isNotEmpty ||
+      _contentStreams._serveJobs.isNotEmpty;
+
   /// Send a file to [dst] (gated to accepted contacts). Stores a local copy,
   /// records an outgoing file message (filePost, on the seq stream), then streams
   /// the bytes as fileMeta + fileChunk envelopes — the meta carrying the file's
@@ -3938,7 +3947,14 @@ class MessagingService {
     Uint8List bytes,
     String name, {
     String? sourcePath,
-  }) => _fileTransfer.send(dst, bytes, name, sourcePath: sourcePath);
+  }) async {
+    _fileSends++;
+    try {
+      await _fileTransfer.send(dst, bytes, name, sourcePath: sourcePath);
+    } finally {
+      _fileSends--;
+    }
+  }
 
   // ── Content layer: decentralized, hash-verified piece transfer (Stage 2) ────
   // Sender: advertise a manifest, then serve requested pieces as paced chunks.

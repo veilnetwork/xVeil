@@ -219,7 +219,7 @@ final class EmbeddedYggdrasil {
     return '1';
   }
 
-  // 'auto' selects the release directory. A fixed pin isolates test builds
+  // 'auto' selects open neighbour discovery. A fixed pin isolates test builds
   // from public discovery. No chat or invitation can choose an uplink.
   static bool get automatic => _uplink == 'auto';
   static const _uplink = String.fromEnvironment('XVEIL_YGG_UPLINK');

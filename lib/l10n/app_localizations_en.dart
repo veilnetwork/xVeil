@@ -5238,6 +5238,34 @@ class AppL10nEn extends AppL10n {
   String get updateSectionTitle => 'Updates';
 
   @override
+  String get desktopChannel => 'Desktop updates';
+
+  @override
+  String get desktopLauncher =>
+      'Open xVeil via xveil-start to enable automatic updates.';
+
+  @override
+  String get desktopTrust =>
+      'GitHub sees your IP. Only releases signed by the developer can be installed. Restart with the Update button.';
+
+  @override
+  String get desktopDht =>
+      'Download verified archives from peers via public DHT (reveals your IP)';
+
+  @override
+  String get desktopAuto => 'Automatically download updates from GitHub';
+
+  @override
+  String get desktopRestart => 'Update';
+
+  @override
+  String get desktopBusy =>
+      'Finish calls and file transfers before restarting.';
+
+  @override
+  String get desktopPaused => 'Updates paused in anonymous mode';
+
+  @override
   String get updateCheckSwitch => 'Check for updates';
 
   @override

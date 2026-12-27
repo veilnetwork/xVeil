@@ -18,6 +18,7 @@ import 'core/diagnostic_background.dart';
 
 import 'app.dart';
 import 'desktop/desktop_tray.dart';
+import 'data/update/desktop_channel.dart';
 import 'domain/content_manifest.dart';
 import 'data/node/network_flavor.dart';
 import 'data/node/bundled_seeds.dart' show resolveBootstrapPeers;
@@ -627,6 +628,12 @@ Future<void> _runBootstrappedApplication({
   }
 
   present(applicationForBootstrap(boot, shipped: kReleaseMode || kProfileMode));
+  final host = DesktopHost.instance;
+  if (host != null && !boot.managedErasurePending &&
+      !mustRefuseInsecureStorage(shipped: kReleaseMode || kProfileMode,
+        secureStorageReady: boot.secureStorageReady, managedStorage: managedStorageEnabled)) {
+    WidgetsBinding.instance.addPostFrameCallback((_) => host.ready().ignore());
+  }
 }
 
 Future<void> _discardStartupRuntime(String? path) async {

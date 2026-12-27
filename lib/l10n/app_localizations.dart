@@ -9068,6 +9068,54 @@ abstract class AppL10n {
   /// **'Updates'**
   String get updateSectionTitle;
 
+  /// No description provided for @desktopChannel.
+  ///
+  /// In en, this message translates to:
+  /// **'Desktop updates'**
+  String get desktopChannel;
+
+  /// No description provided for @desktopLauncher.
+  ///
+  /// In en, this message translates to:
+  /// **'Open xVeil via xveil-start to enable automatic updates.'**
+  String get desktopLauncher;
+
+  /// No description provided for @desktopTrust.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub sees your IP. Only releases signed by the developer can be installed. Restart with the Update button.'**
+  String get desktopTrust;
+
+  /// No description provided for @desktopDht.
+  ///
+  /// In en, this message translates to:
+  /// **'Download verified archives from peers via public DHT (reveals your IP)'**
+  String get desktopDht;
+
+  /// No description provided for @desktopAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically download updates from GitHub'**
+  String get desktopAuto;
+
+  /// No description provided for @desktopRestart.
+  ///
+  /// In en, this message translates to:
+  /// **'Update'**
+  String get desktopRestart;
+
+  /// No description provided for @desktopBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish calls and file transfers before restarting.'**
+  String get desktopBusy;
+
+  /// No description provided for @desktopPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Updates paused in anonymous mode'**
+  String get desktopPaused;
+
   /// No description provided for @updateCheckSwitch.
   ///
   /// In en, this message translates to:

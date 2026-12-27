@@ -100,48 +100,51 @@ void main() {
     expect(asked, isEmpty);
   });
 
-  test(
-    'a fresh install checks once, remembers it, and checks again the next day',
-    () async {
-      expect(
-        installPrefs.enabled,
-        isNull,
-        reason: 'a missing file is a fresh install',
-      );
-      final container = withInstallPrefs();
-      addTearDown(container.dispose);
-      final asked = <Uri>[];
-      final controller = container.read(appUpdateProvider.notifier);
-      final now = DateTime.utc(2026, 8, 26, 12);
+  test('a fresh install waits for consent and then checks daily', () async {
+    expect(
+      installPrefs.enabled,
+      isNull,
+      reason: 'a missing file is a fresh install',
+    );
+    final container = withInstallPrefs();
+    addTearDown(container.dispose);
+    final asked = <Uri>[];
+    final controller = container.read(appUpdateProvider.notifier);
+    final now = DateTime.utc(2026, 8, 26, 12);
 
-      await controller.checkIfDue(
-        now: now,
-        checker: answering(body, asked: asked),
-      );
+    await controller.checkIfDue(
+      now: now,
+      checker: answering(body, asked: asked),
+    );
+    expect(asked, isEmpty);
+    installPrefs.enabled = true;
+    await controller.checkIfDue(
+      now: now,
+      checker: answering(body, asked: asked),
+    );
 
-      expect(asked, hasLength(1));
-      expect(container.read(appUpdateProvider)?.tag, 'v9.9.9');
-      expect(installPrefs.lastCheck, isNotNull);
-      final firstCheck = installPrefs.lastCheck;
-      await controller.checkIfDue(
-        now: now.add(const Duration(hours: 3)),
-        checker: answering(body, asked: asked),
-      );
+    expect(asked, hasLength(1));
+    expect(container.read(appUpdateProvider)?.tag, 'v9.9.9');
+    expect(installPrefs.lastCheck, isNotNull);
+    final firstCheck = installPrefs.lastCheck;
+    await controller.checkIfDue(
+      now: now.add(const Duration(hours: 3)),
+      checker: answering(body, asked: asked),
+    );
 
-      expect(asked, hasLength(1), reason: 'once a day, not once a launch');
-      expect(
-        installPrefs.lastCheck,
-        firstCheck,
-        reason: 'skipping a check does not defer the next one',
-      );
-      await controller.checkIfDue(
-        now: now.add(const Duration(hours: 25)),
-        checker: answering(body, asked: asked),
-      );
+    expect(asked, hasLength(1), reason: 'once a day, not once a launch');
+    expect(
+      installPrefs.lastCheck,
+      firstCheck,
+      reason: 'skipping a check does not defer the next one',
+    );
+    await controller.checkIfDue(
+      now: now.add(const Duration(hours: 25)),
+      checker: answering(body, asked: asked),
+    );
 
-      expect(asked, hasLength(2), reason: 'a day later it checks again');
-    },
-  );
+    expect(asked, hasLength(2), reason: 'a day later it checks again');
+  });
 
   test(
     'daily automatic check follows elapsed time across same-boot restart',
@@ -156,6 +159,7 @@ void main() {
         elapsed: () => elapsed,
       );
       installPrefs = open();
+      installPrefs.enabled = true;
       final asked = <Uri>[];
       final first = withInstallPrefs();
       await first
@@ -264,6 +268,7 @@ void main() {
   });
 
   test('a check that FAILS still counts as asked today', () async {
+    installPrefs.enabled = true;
     // Otherwise a device that cannot reach github.com asks on every launch —
     // exactly the traffic pattern the interval exists to prevent.
     final container = withInstallPrefs();
@@ -317,6 +322,7 @@ void main() {
   });
 
   test('pressing check now ignores the interval', () async {
+    installPrefs.enabled = true;
     final container = withInstallPrefs();
     addTearDown(container.dispose);
     final controller = container.read(appUpdateProvider.notifier);
@@ -334,6 +340,7 @@ void main() {
   test(
     'dismissing puts the offer away without forgetting the release',
     () async {
+      installPrefs.enabled = true;
       final container = withInstallPrefs();
       addTearDown(container.dispose);
       final controller = container.read(appUpdateProvider.notifier);
@@ -410,6 +417,7 @@ void main() {
     test(
       'and the daily throttle is not restarted by switching profile',
       () async {
+        installPrefs.enabled = true;
         final now = DateTime(2026, 8, 26, 9);
         final a = withInstallPrefs();
         final askedA = <Uri>[];
@@ -730,6 +738,7 @@ void main() {
   test(
     'a slow automatic check does not erase what a manual one found',
     () async {
+      installPrefs.enabled = true;
       // The automatic look starts first and finishes LAST, with nothing to
       // offer. It used to write that over the release the person had just found
       // by pressing Check.
@@ -762,6 +771,7 @@ void main() {
   );
 
   test('and the newest look wins when it is the automatic one', () async {
+    installPrefs.enabled = true;
     // The mirror image: the manual look starts first and answers last. Its
     // answer is the older question's, so it must not take the state.
     final container = withInstallPrefs();

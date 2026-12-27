@@ -5,6 +5,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/app_update_controller.dart';
 import '../common/shown_cause.dart';
+import '../../data/update/desktop_channel.dart';
+import 'desktop_update_tile.dart';
 
 /// Update checking, said plainly and switchable.
 ///
@@ -57,6 +59,7 @@ class _AppUpdateTileState extends ConsumerState<AppUpdateTile> {
 
   @override
   Widget build(BuildContext context) {
+    if (DesktopHost.desktop) return const DesktopUpdateTile();
     final l = AppL10n.of(context);
     final scheme = Theme.of(context).colorScheme;
     final enabled = ref.watch(updateCheckEnabledProvider);

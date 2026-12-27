@@ -5,6 +5,10 @@
 
 ## English
 
+Standard desktop release builds require Go 1.24+ for xveil-start. Keep the
+launcher beside the original application. See the [desktop update guide](native/desktop-update/README.md)
+for offline release signing, macOS distribution and optional ZIP mirrors.
+
 ### Build model
 
 xVeil is a Flutter application with two Rust native dependencies:
@@ -833,6 +837,10 @@ If Android cannot find a linker or target, verify `ANDROID_NDK_HOME`,
 ---
 
 ## Русский
+
+Для обычной релизной сборки на компьютере требуется Go 1.24+.
+Оставьте xveil-start рядом с приложением. [Инструкция по обновлению](native/desktop-update/README.md)
+описывает подпись релиза, распространение на macOS и раздачу архивов.
 
 ### Схема сборки
 

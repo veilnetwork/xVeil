@@ -5283,6 +5283,34 @@ class AppL10nRu extends AppL10n {
   String get updateSectionTitle => 'Обновления';
 
   @override
+  String get desktopChannel => 'Обновления xVeil';
+
+  @override
+  String get desktopLauncher =>
+      'Для автообновлений запускайте xVeil через xveil-start.';
+
+  @override
+  String get desktopTrust =>
+      'GitHub увидит ваш IP. Устанавливаются только сборки с подписью разработчика. Перезапуск по кнопке «Обновить».';
+
+  @override
+  String get desktopDht =>
+      'Разрешить загрузку архивов от пиров через публичную DHT (виден ваш IP)';
+
+  @override
+  String get desktopAuto => 'Автоматически скачивать обновления с GitHub';
+
+  @override
+  String get desktopRestart => 'Обновить';
+
+  @override
+  String get desktopBusy =>
+      'Перед перезапуском завершите звонки и передачу файлов.';
+
+  @override
+  String get desktopPaused => 'Обновления приостановлены в анонимном режиме';
+
+  @override
   String get updateCheckSwitch => 'Проверять обновления';
 
   @override
