@@ -8,6 +8,8 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.14.14] - 2026-12-27
+
 ### Added
 
 - Desktop releases include xveil-start. It downloads developer-signed
