@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:xveil/data/node/embedded_node.dart';
 
+import '../support/flutter_worker_start.dart';
 import 'e2e_env.dart';
 import 'relay_cluster.dart';
 
@@ -79,10 +80,9 @@ class ProcessDevice {
     }
     final nonce = '${++_clockSequence}';
     final request = File('${dir.path}/application-clock.new');
-    await request.writeAsString(jsonEncode({
-      'nonce': nonce,
-      'offsetSeconds': offset.inSeconds,
-    }));
+    await request.writeAsString(
+      jsonEncode({'nonce': nonce, 'offsetSeconds': offset.inSeconds}),
+    );
     await request.rename('${dir.path}/application-clock.json');
     await waitUntil(() async {
       final file = File('${dir.path}/application-clock-applied.json');
@@ -93,19 +93,7 @@ class ProcessDevice {
     }, what: '$label applied the application clock offset');
   }
 
-  Future<void> start() async {
-    // Worker builds share NativeAssetsManifest.json on Linux and signed
-    // dylibs on macOS. Serialize only startup across test processes.
-    final lock = await File(
-      '.dart_tool/xveil-worker-start.lock',
-    ).open(mode: FileMode.append);
-    try {
-      await lock.lock(FileLock.blockingExclusive);
-      await _startWorker();
-    } finally {
-      await lock.close();
-    }
-  }
+  Future<void> start() => serializedFlutterWorker(_startWorker)();
 
   Future<void> _startWorker() async {
     lastExitCode = null;
@@ -136,8 +124,8 @@ class ProcessDevice {
         clock == null
             ? 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])'
             : 'import os,sys; os.setsid(); '
-              'os.environ["DYLD_INSERT_LIBRARIES"]=os.environ["XVEIL_TEST_NATIVE_CLOCK_LIBRARY"]; '
-              'os.execv(sys.argv[1], sys.argv[1:])',
+                  'os.environ["DYLD_INSERT_LIBRARIES"]=os.environ["XVEIL_TEST_NATIVE_CLOCK_LIBRARY"]; '
+                  'os.execv(sys.argv[1], sys.argv[1:])',
         ...flutter,
         'test',
         '--no-pub',
@@ -221,7 +209,9 @@ class ProcessDevice {
       }
       directory = directory.parent;
     }
-    throw StateError('Flutter SDK cache not found for the native wall-clock stand');
+    throw StateError(
+      'Flutter SDK cache not found for the native wall-clock stand',
+    );
   }
 
   Future<Map<String, dynamic>> call(

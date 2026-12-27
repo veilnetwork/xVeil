@@ -15,6 +15,7 @@ import 'package:xveil/data/storage/hv_native.dart';
 import 'package:xveil/data/transport/loopback_transport.dart';
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/state/messaging.dart';
+import '../support/flutter_worker_start.dart';
 
 class _Offline extends LoopbackTransport {
   @override
@@ -64,7 +65,7 @@ void main() {
 
   test(
     'acknowledged download intents survive an immediate process kill',
-    () async {
+    serializedFlutterWorker(() async {
       expect(ensureHiddenVolumeLoaded(), true);
       final dir = await Directory.systemTemp.createTemp(
         'xveil-download-crash-',
@@ -176,7 +177,7 @@ void main() {
       } finally {
         await dir.delete(recursive: true);
       }
-    },
+    }),
     skip: Platform.environment['XVEIL_NATIVE_DOWNLOAD_RESUME'] != '1',
   );
 }

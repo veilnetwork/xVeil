@@ -15,11 +15,12 @@ import 'package:xveil/data/storage/storage.dart';
 import 'package:xveil/domain/storage_locator.dart';
 
 import 'mixed_identity_session_crash_writer.dart' as fixture;
+import '../support/flutter_worker_start.dart';
 
 void main() {
   test(
     'ACKed concurrent ingress survives process death in all three storage modes',
-    () async {
+    serializedFlutterWorker(() async {
       expect(ensureHiddenVolumeLoaded(), isTrue);
       final root = Directory.systemTemp.createTempSync(
         'xveil-mixed-session-crash-',
@@ -191,7 +192,7 @@ void main() {
         await awaitGroupExit();
         root.deleteSync(recursive: true);
       }
-    },
+    }),
     skip: !(Platform.isMacOS || Platform.isLinux),
   );
 }

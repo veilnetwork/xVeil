@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/flutter_worker_start.dart';
 import 'device_process_fixture.dart';
 import 'e2e_env.dart';
 import 'multi_device_process_e2e_test.dart'
@@ -14,7 +15,7 @@ import 'multi_device_process_e2e_test.dart'
 Future<void> writeThenKill(
   ProcessDevice target,
   Map<String, dynamic> entry,
-) async {
+) => serializedFlutterWorker(() async {
   final marker = File('${target.dir.path}/call-write-committed');
   if (await marker.exists()) await marker.delete();
   final log = File('${target.dir.path}/call-crash-writer.log').openWrite();
@@ -68,7 +69,7 @@ Future<void> writeThenKill(
       ).copy('$evidence/crash-writer-private.log');
     }
   }
-}
+})();
 
 void main() {
   final gate = E2eGate.read();

@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'native_ratchet_storage_crash_writer.dart' show messagesPerDirection;
+import '../support/flutter_worker_start.dart';
 
 class _Writer {
   _Writer(this.process) {
@@ -109,7 +110,7 @@ void main() {
   for (final mode in ['hidden', 'encrypted', 'unencrypted']) {
     test(
       'native peer ACK and ratchet survive real process death ($mode)',
-      () async {
+      serializedFlutterWorker(() async {
         final root = Directory.systemTemp.createTempSync('xvrc-');
         _Writer? before, after;
         try {
@@ -124,8 +125,8 @@ void main() {
           await before.kill();
           expect(before.status, -9);
 
-        // A fresh native runtime imports the actual stored roots before
-        // traffic, burns durable reservations and resumes bidirectional traffic.
+          // A fresh native runtime imports the actual stored roots before
+          // traffic, burns durable reservations and resumes bidirectional traffic.
           after = await _Writer.start(root, mode, cold: true);
           await after.join().timeout(const Duration(minutes: 3));
           expect(after.status, 0, reason: after.output.toString());
@@ -141,7 +142,7 @@ void main() {
           await before?.kill();
           root.deleteSync(recursive: true);
         }
-      },
+      }),
       skip: enabled && (Platform.isMacOS || Platform.isLinux)
           ? false
           : 'set XVEIL_NATIVE_RATCHET_CRASH=1 and both native libraries on POSIX',
