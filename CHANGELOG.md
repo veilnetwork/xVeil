@@ -8,12 +8,19 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.14.13] - 2026-12-27
+
 ### Added
 
-- Prefer the built-in Yggdrasil node for new profiles. Linux, Windows,
-  macOS and Android builds can include the worker with a pinned neighbour.
-  Users must enable Yggdrasil and permit direct connections. System
+- Use the built-in Yggdrasil node on Android, Linux and Windows when
+  Yggdrasil and direct connections are enabled. Choose automatic routing
+  neighbours, your own pinned TCP addresses or a combination. System
   Yggdrasil remains available by explicit choice.
+- Retry the last working neighbour, refresh pinned entries from GitHub
+  and fall back to a signed directory over Mainline DHT when allowed.
+  Three bundled addresses remain available if discovery fails. Public
+  services see your IP when contacted. Choose **Only my neighbours**
+  to disable external neighbour lookup.
 - Show pending sync in group and channel settings even while connected.
   After an abrupt node restart, direct delivery can take over a minute
   to resume. Keep the original queued message to avoid duplicates.
