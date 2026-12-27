@@ -7349,13 +7349,13 @@ abstract class AppL10n {
   /// No description provided for @meshDisclosure.
   ///
   /// In en, this message translates to:
-  /// **'Automatic discovery contacts GitHub and, if allowed, Mainline DHT. These services and the selected neighbour see your IP address.'**
+  /// **'With Mainline DHT enabled, anyone can suggest a neighbour. Its key is learned on first connection. DHT nodes and neighbours see your IP.'**
   String get meshDisclosure;
 
   /// No description provided for @meshPrivate.
   ///
   /// In en, this message translates to:
-  /// **'No GitHub or DHT lookup for neighbours. Restart xVeil after saving.'**
+  /// **'Only your pinned neighbours, without public discovery. Restart xVeil after saving.'**
   String get meshPrivate;
 
   /// No description provided for @meshAddress.

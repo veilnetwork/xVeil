@@ -1,27 +1,29 @@
 import 'dart:io';
-import 'dart:convert';
 import 'package:xveil/data/node/mesh_dht.dart';
 
 Future<void> main(List<String> args) async {
-  if (args.length != 1 || !['publish', 'lookup'].contains(args.single)) {
-    throw ArgumentError('Expected publish or lookup');
+  final lookup = args.length == 1 && args.first == 'lookup';
+  final publish =
+      args.length == 3 &&
+      args.first == 'announce' &&
+      args.last == '--public-ip';
+  final port = publish ? int.tryParse(args[1]) : null;
+  if (!lookup && (port == null || port < 1024 || port > 65535)) {
+    stderr.writeln(
+      'Use lookup or announce <public Yggdrasil TCP port 1024-65535> --public-ip. Only announce your own listening node. This exposes your public IP.',
+    );
+    exitCode = 64;
+    return;
   }
   final dht = MeshDht();
-  final publish = args.single == 'publish';
-  final snapshot = MeshRecord.snapshot;
-  if (int.parse(ascii.decode(snapshot.value).split('\n').first) <=
-      DateTime.now().millisecondsSinceEpoch ~/ 1000) {
-    throw StateError('Expired snapshot');
-  }
   try {
-    final result = await dht.query(
-      snapshot.seq,
-      publish: publish ? snapshot : null,
-    );
+    final result = await dht.query(meshTopic, announcePort: port);
     stdout.writeln(
-      'Signed record found: ${result.record != null}, acknowledged puts: ${result.puts}',
+      'Candidates: ${result.peers.length}, DHT replies: ${result.contacts.length}, announcements: ${result.announcements}',
     );
-    if (publish ? result.puts == 0 : result.record == null) exitCode = 1;
+    if (result.contacts.isEmpty || publish && result.announcements == 0) {
+      exitCode = 1;
+    }
   } finally {
     dht.close();
   }

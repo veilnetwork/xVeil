@@ -4246,11 +4246,11 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get meshDisclosure =>
-      'Automatic discovery contacts GitHub and, if allowed, Mainline DHT. These services and the selected neighbour see your IP address.';
+      'With Mainline DHT enabled, anyone can suggest a neighbour. Its key is learned on first connection. DHT nodes and neighbours see your IP.';
 
   @override
   String get meshPrivate =>
-      'No GitHub or DHT lookup for neighbours. Restart xVeil after saving.';
+      'Only your pinned neighbours, without public discovery. Restart xVeil after saving.';
 
   @override
   String get meshAddress =>

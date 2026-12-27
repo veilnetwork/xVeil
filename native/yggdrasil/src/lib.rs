@@ -194,6 +194,49 @@ impl Node {
         self.reserve(peer, link_key)
     }
 
+    /// BEP 5 advertises an endpoint only. Read a bounded signed greeting
+    /// without writing any application data or identity to an unknown host.
+    /// The actual link is always a separate normal key-pinned handshake.
+    pub async fn announced_key(addr: std::net::SocketAddrV4) -> io::Result<[u8; 32]> {
+        use tokio::io::AsyncReadExt;
+        let ip = addr.ip();
+        if addr.port() < 1024
+            || ip.is_private()
+            || ip.is_loopback()
+            || ip.is_link_local()
+            || ip.is_documentation()
+            || ip.octets()[0] == 0
+            || ip.octets()[0] >= 224
+            || matches!(
+                ip.octets(),
+                [100, 64..=127, _, _] | [198, 18..=19, _, _] | [192, 0, 0, _] | [192, 88, 99, _]
+            )
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let mut socket = TcpStream::connect(addr).await?;
+            let mut buf = [0u8; 1024];
+            socket.read_exact(&mut buf[..6]).await?;
+            let end = 6 + usize::from(u16::from_be_bytes([buf[4], buf[5]]));
+            if &buf[..4] != b"meta" || !(70..=buf.len()).contains(&end) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            socket.read_exact(&mut buf[6..end]).await?;
+            Self::greeting_key(&buf[..end])
+        })
+        .await?
+    }
+
+    fn greeting_key(mut bytes: &[u8]) -> io::Result<[u8; 32]> {
+        let meta = yggdrasil::version::Metadata::decode(&mut bytes, &[])
+            .map_err(|_| io::ErrorKind::InvalidData)?;
+        if !meta.check() || !bytes.is_empty() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(meta.public_key)
+    }
+
     /// The uplink is provisioned by the application, never by an offer.
     /// Its key authenticates a routing neighbour, not an xVeil session.
     pub async fn join_uplink(&mut self, spec: &str) -> io::Result<()> {
@@ -903,6 +946,38 @@ mod tests {
         }
         assert!(node.authorize(key()).is_err());
         node.close().await.unwrap();
+    }
+
+    #[test]
+    fn dht_requires_a_complete_authenticated_yggdrasil_greeting() {
+        let key = SigningKey::generate(&mut OsRng);
+        let pin = key.verifying_key().to_bytes();
+        let mut bytes = yggdrasil::version::Metadata::new(pin, 0).encode(&key, &[]);
+        assert_eq!(Node::greeting_key(&bytes).unwrap(), pin);
+        bytes.push(0);
+        assert!(Node::greeting_key(&bytes).is_err());
+        bytes.pop();
+        *bytes.last_mut().unwrap() ^= 1;
+        assert!(Node::greeting_key(&bytes).is_err());
+    }
+
+    #[tokio::test]
+    async fn no_private_announced_neighbours() {
+        for ip in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "10.0.0.2",
+            "100.65.1.1",
+            "192.0.2.1",
+            "192.168.10.1",
+            "224.0.0.1",
+        ] {
+            let addr = std::net::SocketAddrV4::new(ip.parse().unwrap(), 19999);
+            assert_eq!(
+                Node::announced_key(addr).await.unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
     }
 
     #[tokio::test]

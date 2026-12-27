@@ -3741,7 +3741,24 @@ class RealVeilStack {
       final worker = const bool.fromEnvironment('dart.vm.product')
           ? await EmbeddedYggdrasil.bundledWorker()
           : yggdrasilWorkerForTest ?? await EmbeddedYggdrasil.bundledWorker();
+      final scope = rememberedPeerScope(rendezvous);
+      final hints = <(String, int)>[];
+      if (scope != null &&
+          EmbeddedYggdrasil.automatic &&
+          worker != null &&
+          !anonymous &&
+          (points == null || points.contains('dht_bit_torrent'))) {
+        try {
+          for (final s in await MainlineSeeds.read(storage, scope)) {
+            final parts = s.split(':');
+            if (parts.length == 2) hints.add((parts[0], int.parse(parts[1])));
+          }
+        } catch (_) {
+          /* Optional bootstrap hints. */
+        }
+      }
       mesh = await EmbeddedYggdrasil.start(
+        mainlineSeeds: hints,
         profile: storage,
         anonymous: anonymous,
         lanListen: lanListen,

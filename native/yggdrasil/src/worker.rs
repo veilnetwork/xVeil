@@ -54,7 +54,7 @@ fn run() -> io::Result<()> {
         let mut record = [0; 35];
         while input.read_exact(&mut record).is_ok() {
             let mut ip = [0; 4];
-            if dynamic && record[32] == 8 && input.read_exact(&mut ip).is_err() {
+            if dynamic && matches!(record[32], 8 | 9) && input.read_exact(&mut ip).is_err() {
                 break;
             }
             if send.blocking_send((record, ip)).is_err() {
@@ -91,7 +91,17 @@ fn run() -> io::Result<()> {
                         }
                         next = records.recv() => {
                             let Some((record,ip)) = next else {break};
-                            if dynamic && record[32] == 8 {
+                            if dynamic && record[32] == 9 {
+                                let port = u16::from_be_bytes([record[33],record[34]]);
+                                let addr = std::net::SocketAddrV4::new(ip.into(),port);
+                                match Node::announced_key(addr).await {
+                                    Ok(pin)=>{
+                                        let key:String=pin.iter().map(|b|format!("{b:02x}")).collect();
+                                        reply(&format!("KEY {key}"))?;
+                                    }
+                                    Err(_)=>reply("REJECT 0")?,
+                                }
+                            } else if dynamic && record[32] == 8 {
                                 let key:String = record[..32].iter().map(|b|format!("{b:02x}")).collect();
                                 let port = u16::from_be_bytes([record[33],record[34]]);
                                 let addr = std::net::Ipv4Addr::from(ip);

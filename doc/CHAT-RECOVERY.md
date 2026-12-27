@@ -69,16 +69,19 @@ wait. Calls and file data still need a working media or file route.
 Open **Routing neighbours** before enabling the built-in node. Restart
 xVeil after saving. Only one routing neighbour is active at a time.
 
-- **Automatic** tries the last working address for up to seven days and
-  refreshes pinned TCP entries from [public-peers](https://github.com/yggdrasil-network/public-peers).
-  If those fail, it tries a signed list from Mainline DHT when BitTorrent
-  discovery is allowed, then three bundled addresses.
+- **Automatic** tries the last working address for up to seven days,
+  then asks Mainline DHT for voluntary announcements when BitTorrent
+  discovery is allowed. Anyone can announce an address. The client
+  verifies a signed Yggdrasil greeting, connects with that key pinned
+  and remembers up to twelve recent address/key pairs. This is trust
+  on first use. Supply your own pins for stronger assurance. Bundled
+  independent neighbours remain the last resort.
 - **Only my neighbours** skips public discovery and the cache. Enter up
   to eight public IPv4 TCP addresses, one per line, as `IPv4:port#key`.
   Use the 64 lowercase hexadecimal digits of the neighbour's public key.
 - **My neighbours first** tries those entries before public discovery.
 
-The neighbour, GitHub and DHT respondents can see your IP when contacted.
+The neighbour and DHT respondents can see your IP when contacted.
 Selecting only your neighbours affects this lookup. Other Veil discovery
 settings remain independent. A key pin checks the responding node against
 the selected source. It cannot guarantee the operator's availability.

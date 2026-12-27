@@ -13,6 +13,7 @@ import '../../domain/p2p_policy.dart';
 import '../storage/storage.dart';
 import '../transport/bootstrap_invite.dart';
 import '../transport/veil_transport.dart' show NetworkAttachment;
+import 'mesh_dht.dart';
 import 'mesh_worker_stub.dart' if (dart.library.ui) 'mesh_worker_flutter.dart';
 import 'yggdrasil.dart';
 import 'yggdrasil_peers.dart';
@@ -264,6 +265,7 @@ final class EmbeddedYggdrasil {
     required bool lanListen,
     required String? executable,
     bool allowMainline = false,
+    List<DhtEndpoint> mainlineSeeds = const [],
     Future<int> Function(int)? inboundPortForTest,
   }) async {
     // Guard the launch itself, including callers that supply a path instead
@@ -380,7 +382,12 @@ final class EmbeddedYggdrasil {
             (_uplink.isNotEmpty ? owner._connected : owner._routes.isNotEmpty),
       );
       if (preferences != null) {
-        final directory = MeshDiscovery(profile, preferences, allowMainline);
+        final directory = MeshDiscovery(
+          profile,
+          preferences,
+          allowMainline,
+          seeds: mainlineSeeds,
+        );
         owner._discovery = directory;
         unawaited(owner._rotate(directory));
       }
@@ -406,6 +413,28 @@ final class EmbeddedYggdrasil {
     _sleep = null;
   }
 
+  // Learn the first pin from the Yggdrasil protocol, never from a DHT
+  // response. Only persist it after the normal pinned link comes up.
+  Future<MeshPeer?> _resolve(MeshPeer peer) {
+    if (peer.key.isNotEmpty) return Future.value(peer);
+    final result = _tail.then<MeshPeer?>((_) async {
+      if (!await _enabled() || _connected) return null;
+      _child.stdin.add(peer.record());
+      await _child.stdin.flush();
+      if (!await _lines.moveNext().timeout(const Duration(seconds: 6))) {
+        throw StateError('Worker stopped');
+      }
+      final line = _lines.current;
+      if (line == 'REJECT 0') return null;
+      if (!line.startsWith('KEY ')) {
+        throw StateError('Unexpected neighbour response');
+      }
+      return MeshPeer.parse('${peer.endpoint}#${line.substring(4)}');
+    });
+    _tail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
   Future<bool> _select(MeshPeer peer) {
     final result = _tail.then((_) async {
       if (!await _enabled() || _connected) return false;
@@ -427,7 +456,9 @@ final class EmbeddedYggdrasil {
   Future<void> _rotate(MeshDiscovery directory) async {
     try {
       while (await _enabled()) {
-        await for (final candidate in directory.candidates()) {
+        await for (final entry in directory.candidates()) {
+          final candidate = await _resolve(entry);
+          if (candidate == null) continue;
           if (!await _enabled()) return;
           if (!_connected && await _select(candidate)) {
             for (var i = 0; i < 8 && !_connected && running; i++) {

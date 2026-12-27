@@ -4281,11 +4281,11 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get meshDisclosure =>
-      'La búsqueda automática consulta GitHub y, si está permitido, Mainline DHT. Estos servicios y el par seleccionado ven tu dirección IP.';
+      'Con Mainline DHT, cualquiera puede sugerir un par. Se recuerda la clave al conectar por primera vez. Los nodos DHT y los pares ven tu IP.';
 
   @override
   String get meshPrivate =>
-      'Sin buscar pares en GitHub ni en DHT. Reinicia xVeil después de guardar.';
+      'Solo tus pares con claves fijadas, sin búsqueda pública. Reinicia xVeil después de guardar.';
 
   @override
   String get meshAddress =>

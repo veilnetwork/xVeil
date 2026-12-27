@@ -10070,7 +10070,7 @@ transport frame ID. It uses the existing anonymous send and native authorization
 this is not a production API or a raw ciphertext-replay test. The receiver must
 record replay rejection without any transient callState, then accept fresh calls.
 
-### Embedded neighbour directory, 2026-12-27
+### Historical signed neighbour directory, xVeil 0.14.13
 
 Run `TMPDIR=/private/tmp/ flutter test --no-pub test/mesh_directory_test.dart`
 offline. Set `XV_DIRECTORY_TEST_WORKER` to the verified standalone worker
@@ -10082,20 +10082,23 @@ neighbour to a public one and refused to replace a connected peer. All
 15 native tests passed. The DHT test used a separate publisher and reader.
 Twelve nodes acknowledged the public snapshot and the reader verified it.
 
-The pinned source snapshot comes from yggdrasil-network/public-peers
-at b457700c4f34db5e940f6fa6fd66a5995bb1ebfd. The client refreshes five
-pages containing compatible pinned TCP entries. Hostnames resolve to
-public IPv4 before provisioning. Unpinned entries, redirects, private
-addresses and other transports are excluded. The source remains trusted
-for the initial pin. The DHT path accepts a signed record for the bundled
-publisher with a nondecreasing sequence. It expires after 180 days.
-The release workflow for the directory republishes only public data from
-the latest stable native release every hour. Availability depends on UDP,
-scheduled jobs and other DHT nodes. To republish manually after resolving
-dependencies, run `dart --packages=.dart_tool/package_config.json tool/mesh_directory.dart publish`.
-Use `lookup` instead to verify retrieval. New snapshots use
-`python3 tool/mesh_snapshot.py reviewed-public-peers.txt` with 3–11
-reviewed public IPv4:port#key lines, the first three as offline reserves.
-The generator discards the signing key. Ship a new snapshot and its
-verification key together, before expiry. Older snapshots stop being
-refreshed after a key change. GitHub and the bundled reserves remain usable.
+### Open neighbour rendezvous
+
+The current client uses BEP 5 with topic `xveil-yggdrasil-bootstrap-v1`.
+Run `dart --packages=.dart_tool/package_config.json tool/mesh_directory.dart lookup`.
+An operator with a reachable public TCP Yggdrasil listener can replace
+`lookup` with `announce 12345 --public-ip` using their forwarded port.
+Repeat approximately every 15 minutes while serving. This announces the
+source address as seen by DHT nodes. It does not publish an arbitrary
+third party IP. The app never announces its own address to this swarm.
+Explicit Mainline seeds and cached routers can bootstrap without DNS.
+An empty cold cache otherwise tries three independent BitTorrent routers.
+Only public IPv4 ports above 1023 are tried, one address per /24 and six
+candidates per round. Unknown endpoints must first send a valid signed
+Yggdrasil greeting. Discovery cannot prove operator reputation.
+
+The cold/warm worker test now uses Mainline plus the offline reserves.
+Connection success by itself does not identify which candidate succeeded.
+The standalone public lookup received 12 distinct router replies without
+announcing. Seventeen native tests cover pin rotation, signed greetings,
+private address refusal and route isolation.

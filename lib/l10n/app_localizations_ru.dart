@@ -4282,11 +4282,11 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get meshDisclosure =>
-      'Автопоиск обращается к GitHub и, если разрешено, к Mainline DHT. Эти службы и выбранный сосед видят ваш IP-адрес.';
+      'Если включена Mainline DHT, предложить соседа может любой. Ключ запоминается при первом подключении. Узлы DHT и соседи видят ваш IP.';
 
   @override
   String get meshPrivate =>
-      'Без поиска соседей через GitHub и DHT. После сохранения перезапустите xVeil.';
+      'Только ваши соседи с заданными ключами, без публичного поиска. После сохранения перезапустите xVeil.';
 
   @override
   String get meshAddress =>

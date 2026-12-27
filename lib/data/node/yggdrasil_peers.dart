@@ -6,7 +6,7 @@ import 'dart:typed_data';
 
 import '../storage/storage.dart';
 import 'mesh_dht.dart';
-import 'mesh_snapshot.dart';
+import 'mesh_seeds.dart';
 
 const meshPreferencesKey = 'node.yggdrasil.neighbours.v1';
 const _cacheKey = 'node.yggdrasil.lastGood.v1';
@@ -18,6 +18,7 @@ class MeshPeer {
   final InternetAddress ip;
   final int port;
   final String key;
+  String get endpoint => '${ip.address}:$port';
   String get spec => '${ip.address}:$port#$key';
   static final _pattern = RegExp(
     r'^([0-9.]+):([1-9][0-9]{0,4})#([0-9a-f]{64})$',
@@ -38,12 +39,20 @@ class MeshPeer {
     return MeshPeer._(ip, port, m[3]!);
   }
 
+  static MeshPeer? referral(DhtEndpoint addr) {
+    final ip = InternetAddress.tryParse(addr.$1);
+    if (ip == null || !publicMeshIp(ip) || addr.$2 < 1024 || addr.$2 > 65535) {
+      return null;
+    }
+    return MeshPeer._(ip, addr.$2, '');
+  }
+
   Uint8List record() {
     final data = Uint8List(39);
-    for (var i = 0; i < 32; i++) {
+    for (var i = 0; key.isNotEmpty && i < 32; i++) {
       data[i] = int.parse(key.substring(2 * i, 2 * i + 2), radix: 16);
     }
-    data[32] = 8;
+    data[32] = key.isEmpty ? 9 : 8;
     data[33] = port >> 8;
     data[34] = port & 255;
     data.setRange(35, 39, ip.rawAddress);
@@ -91,7 +100,6 @@ typedef MeshSource = Future<List<MeshPeer>> Function();
 Stream<MeshPeer> meshCandidates(
   MeshPreferences preferences, {
   required MeshPeer? cached,
-  required MeshSource github,
   required MeshSource? dht,
   required List<MeshPeer> reserve,
   required bool Function() active,
@@ -102,7 +110,6 @@ Stream<MeshPeer> meshCandidates(
       () async => preferences.peers,
     if (preferences.choice != MeshChoice.custom) ...[
       () async => [?cached],
-      github,
       ?dht,
       () async => reserve,
     ],
@@ -116,35 +123,64 @@ Stream<MeshPeer> meshCandidates(
     }
     for (final peer in list) {
       if (!active()) return;
-      if (seen.add(peer.spec)) yield peer;
+      if (seen.add(peer.endpoint)) yield peer;
     }
   }
 }
 
 class MeshDiscovery {
-  MeshDiscovery(this.storage, this.preferences, this.allowDht);
+  MeshDiscovery(
+    this.storage,
+    this.preferences,
+    this.allowDht, {
+    this.seeds = const [],
+  });
   final Storage storage;
   final MeshPreferences preferences;
   final bool allowDht;
-  final _client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
   final directory = MeshDht();
+  final List<DhtEndpoint> seeds;
   bool closed = false;
   void close() {
     closed = true;
-    _client.close(force: true);
     directory.close();
+  }
+
+  static const _pins = 'node.yggdrasil.knownPeers.v1';
+  static const _contacts = 'node.yggdrasil.routers.v1';
+
+  Future<List<MeshPeer>> known() async {
+    final entries = await storage.getSetting(_pins);
+    return (entries ?? '')
+        .split('\n')
+        .map(MeshPeer.parse)
+        .whereType<MeshPeer>()
+        .take(12)
+        .toList();
   }
 
   Future<void> remember(MeshPeer p) async {
     if (closed ||
         preferences.choice == MeshChoice.custom ||
-        preferences.peers.any((v) => v.spec == p.spec)) {
+        p.key.isEmpty ||
+        preferences.peers.any((v) => v.endpoint == p.endpoint)) {
       return;
     }
+    final old = await known();
+    if (closed) return;
     await storage.putSetting(
-      _cacheKey,
-      '${DateTime.now().millisecondsSinceEpoch} ${p.spec}',
+      _pins,
+      [
+        p,
+        ...old.where((v) => v.endpoint != p.endpoint),
+      ].take(12).map((v) => v.spec).join('\n'),
     );
+    if (!closed) {
+      await storage.putSetting(
+        _cacheKey,
+        '${DateTime.now().millisecondsSinceEpoch} ${p.spec}',
+      );
+    }
   }
 
   Future<MeshPeer?> _cached() async {
@@ -156,109 +192,50 @@ class MeshDiscovery {
     return MeshPeer.parse(fields[1]);
   }
 
-  Future<List<MeshPeer>> _page(String path) async {
-    final url = Uri.https(
-      'raw.githubusercontent.com',
-      '/yggdrasil-network/public-peers/master/$path.md',
-    );
-    final request = await _client.getUrl(url);
-    request.followRedirects = false;
-    final response = await request.close();
-    final bytes = BytesBuilder(copy: false);
-    await for (final block in response) {
-      if (closed ||
-          response.statusCode != 200 ||
-          bytes.length + block.length > 65536) {
-        throw const FormatException();
-      }
-      bytes.add(block);
-    }
-    return parsePage(utf8.decode(bytes.takeBytes()), (host) async {
-      if (closed) return [];
-      return InternetAddress.lookup(host, type: InternetAddressType.IPv4);
-    });
-  }
-
-  static Future<List<MeshPeer>> parsePage(
-    String text,
-    Future<List<InternetAddress>> Function(String) resolve,
-  ) async {
-    final matches = RegExp(
-      r'`tcp://([a-z0-9.-]{1,253}):([1-9][0-9]{0,4})\?key=([a-f0-9]{64})`',
-    ).allMatches(text);
-    final results = await Future.wait(
-      matches.take(10).map((m) async {
-        final host = m[1]!;
-        if (int.parse(m[2]!) > 65535) return null;
-        final literal = InternetAddress.tryParse(host);
-        if (literal == null &&
-            (!RegExp(
-                  r'^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}$',
-                ).hasMatch(host) ||
-                host.endsWith('.local') ||
-                host.endsWith('.internal') ||
-                host.endsWith('.localhost'))) {
-          return null;
-        }
-        try {
-          for (final ip in literal != null ? [literal] : await resolve(host)) {
-            final p = MeshPeer.parse('${ip.address}:${m[2]}#${m[3]}');
-            if (p != null) return p;
-          }
-        } catch (_) {}
-        return null;
-      }),
-    );
-    return results.whereType<MeshPeer>().toList();
-  }
-
-  Future<List<MeshPeer>> github() async {
-    // Only the upstream pages with pinned TCP neighbours. Never follow
-    // links in markdown or send profile identifiers to a directory.
-    final pages = await Future.wait(
-      [
-        'europe/cyprus',
-        'europe/germany',
-        'europe/poland',
-        'europe/sweden',
-        'north-america/united-states',
-      ].map((path) async {
-        try {
-          return await _page(path).timeout(const Duration(seconds: 6));
-        } catch (_) {
-          return <MeshPeer>[];
-        }
-      }),
-    );
-    return pages.expand((v) => v).toList()..shuffle(Random.secure());
-  }
-
   Future<List<MeshPeer>> _dht() async {
-    const seqKey = 'node.yggdrasil.directorySeq.v1';
-    final floor = int.parse(await storage.getSetting(seqKey) ?? '0');
-    if (closed) return [];
-    final item = (await directory.query(floor)).record;
-    if (item == null || closed) return [];
-    final peers = decodeMeshList(item);
-    if (peers.isNotEmpty && !closed) {
-      await storage.putSetting(seqKey, item.seq.toString());
+    final saved = await storage.getSetting(_contacts);
+    final routers = <DhtEndpoint>[];
+    for (final value in (saved ?? '').split('\n')) {
+      final pair = value.split(':');
+      if (pair.length == 2) {
+        routers.add((pair.first, int.tryParse(pair.last) ?? 0));
+      }
     }
-    return peers;
+    if (closed) return [];
+    var result = await directory.query(
+      meshTopic,
+      bootstrap: [...seeds, ...routers],
+    );
+    if (result.contacts.isEmpty &&
+        routers.isNotEmpty &&
+        seeds.isEmpty &&
+        !closed) {
+      result = await directory.query(meshTopic);
+    }
+    if (closed) return [];
+    if (result.contacts.isNotEmpty) {
+      await storage.putSetting(
+        _contacts,
+        result.contacts.map((r) => '${r.$1}:${r.$2}').join('\n'),
+      );
+    }
+    final pins = await known();
+    return meshReferrals(result.peers, [
+      ...preferences.peers,
+      ...reservePeers.map((v) => MeshPeer.parse(v)!),
+      ...pins,
+    ]);
   }
 
   Stream<MeshPeer> candidates() async* {
-    final automatic = preferences.choice != MeshChoice.custom;
-    final cached = automatic ? await _cached() : null;
+    final cached = preferences.choice == MeshChoice.custom
+        ? null
+        : await _cached();
     if (closed) return;
-    // Refresh while the last known neighbour connects.
-    final refresh = cached != null && preferences.choice == MeshChoice.automatic
-        ? github()
-        : null;
     yield* meshCandidates(
       preferences,
       cached: cached,
-      github: () => refresh ?? github(),
-      dht: allowDht ? () => _dht() : null,
+      dht: allowDht ? _dht : null,
       reserve: reservePeers.map((v) => MeshPeer.parse(v)!).toList()
         ..shuffle(Random.secure()),
       active: () => !closed,
@@ -266,13 +243,15 @@ class MeshDiscovery {
   }
 }
 
-List<MeshPeer> decodeMeshList(MeshRecord record) {
-  final fields = ascii.decode(record.value).split('\n');
-  final expires = int.tryParse(fields.first);
-  if (expires == null ||
-      DateTime.now().millisecondsSinceEpoch ~/ 1000 >= expires) {
-    return [];
-  }
-  return fields.skip(1).map(MeshPeer.parse).whereType<MeshPeer>().toList()
-    ..shuffle(Random.secure());
+List<MeshPeer> meshReferrals(
+  List<DhtEndpoint> addresses,
+  List<MeshPeer> existing,
+) {
+  final pins = {for (final p in existing.reversed) p.endpoint: p};
+  return addresses
+      .map(MeshPeer.referral)
+      .whereType<MeshPeer>()
+      .map((p) => pins[p.endpoint] ?? p)
+      .take(6)
+      .toList();
 }

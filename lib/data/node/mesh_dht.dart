@@ -1,6 +1,5 @@
-// BEP 44 mutable item lookup. No provider, peer announcements, incoming
-// service, profile identifiers or torrent searches. Publication is a separate
-// operator command. Each lookup has a fresh random read-only KRPC identity.
+// BEP 5 rendezvous. No profile identity, server, publisher or catalog.
+// Only the explicit operator tool supplies a port to announce.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -8,11 +7,10 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as hashes;
-import 'package:cryptography/cryptography.dart';
 
-import 'mesh_snapshot.dart';
+const meshTopic = 'xveil-yggdrasil-bootstrap-v1';
 
-typedef _Endpoint = (String, int);
+typedef DhtEndpoint = (String, int);
 
 Uint8List _encode(Object v) {
   final out = BytesBuilder();
@@ -105,33 +103,23 @@ bool publicMeshIp(InternetAddress address) {
       a == 203 && n == 0 && b[2] == 113);
 }
 
-class MeshRecord {
-  const MeshRecord(this.seq, this.value, this.signature);
-  final int seq;
-  final Uint8List value, signature;
-  static final key = base64Decode(meshPublisher);
-  static final target = hashes.sha1.convert(key).bytes;
-  static MeshRecord get snapshot => MeshRecord(
-    snapshotSeq,
-    base64Decode(snapshotData),
-    base64Decode(snapshotSignature),
-  );
-  Future<bool> valid(int floor) async {
-    if (seq < floor ||
-        seq < snapshotSeq ||
-        value.isEmpty ||
-        value.length > 1000 ||
-        signature.length != 64) {
-      return false;
+/// Referrals carry no trust. Keep at most one candidate per IPv4 /24.
+/// Only public unicast high ports are eligible for automatic dialing.
+class DhtCandidates {
+  final _items = <String, DhtEndpoint>{};
+  List<DhtEndpoint> get items =>
+      _items.values.toList()..shuffle(Random.secure());
+
+  void add(Object? values) {
+    if (values is! List || values is Uint8List) return;
+    for (final compact in values) {
+      if (_items.length >= 32) return;
+      if (compact is! Uint8List || compact.length != 6) continue;
+      final ip = InternetAddress.fromRawAddress(compact.sublist(0, 4));
+      final port = compact[4] * 256 + compact[5];
+      if (!publicMeshIp(ip) || port < 1024) continue;
+      _items.putIfAbsent(compact.take(3).join('.'), () => (ip.address, port));
     }
-    final bytes = _encode({'seq': seq, 'v': value});
-    return Ed25519().verify(
-      bytes.sublist(1, bytes.length - 1),
-      signature: Signature(
-        signature,
-        publicKey: SimplePublicKey(key, type: KeyPairType.ed25519),
-      ),
-    );
   }
 }
 
@@ -146,49 +134,71 @@ class MeshDht {
     _socket?.close();
   }
 
-  // Record validation is separate from network parsing to bound verification
-  // work on unsolicited replies. Transactions include both address and port.
-  Future<({MeshRecord? record, int puts})> query(
-    int floor, {
-    MeshRecord? publish,
+  Future<
+    ({List<DhtEndpoint> peers, int announcements, List<DhtEndpoint> contacts})
+  >
+  query(
+    String topic, {
+    int? announcePort,
+    List<DhtEndpoint> bootstrap = const [],
   }) async {
-    if (publish != null && !await publish.valid(floor)) {
-      throw const FormatException();
+    if (topic.isEmpty ||
+        topic.length > 192 ||
+        (announcePort != null &&
+            (announcePort < 1024 || announcePort > 65535))) {
+      throw const FormatException('Invalid rendezvous');
     }
-    final seeds = await Future.wait(
-      [
-        'router.bittorrent.com',
-        'dht.transmissionbt.com',
-        'router.utorrent.com',
-      ].map((host) async {
-        try {
-          return await InternetAddress.lookup(
-            host,
-            type: InternetAddressType.IPv4,
-          ).timeout(const Duration(seconds: 3));
-        } catch (_) {
-          return <InternetAddress>[];
-        }
-      }),
+    const empty = (
+      peers: <DhtEndpoint>[],
+      announcements: 0,
+      contacts: <DhtEndpoint>[],
     );
-    if (_closed) return (record: null, puts: 0);
+    final seeds = bootstrap.isNotEmpty
+        ? <List<InternetAddress>>[]
+        : await Future.wait(
+            [
+              'router.bittorrent.com',
+              'dht.transmissionbt.com',
+              'router.utorrent.com',
+            ].map((host) async {
+              try {
+                return await InternetAddress.lookup(
+                  host,
+                  type: InternetAddressType.IPv4,
+                ).timeout(const Duration(seconds: 3));
+              } catch (_) {
+                return <InternetAddress>[];
+              }
+            }),
+          );
+    if (_closed) return empty;
     final socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
     if (_closed) {
       socket.close();
-      return (record: null, puts: 0);
+      return empty;
     }
     _socket = socket;
     final id = _random(20);
-    final queue = <_Endpoint, List<int>>{};
+    final queue = <DhtEndpoint, List<int>>{};
     for (final addr in seeds.expand((a) => a).where(publicMeshIp)) {
       queue[(addr.address, 6881)] = List.filled(20, 255);
     }
-    final sent = <_Endpoint>{};
-    final pending = <String, (_Endpoint, bool)>{};
-    final tokens = <_Endpoint, (Uint8List, List<int>)>{};
-    final candidates = <MeshRecord>[];
+    for (final entry in bootstrap.take(16)) {
+      final ip = InternetAddress.tryParse(entry.$1);
+      if (ip != null &&
+          publicMeshIp(ip) &&
+          entry.$2 >= 1 &&
+          entry.$2 <= 65535) {
+        queue[(ip.address, entry.$2)] = List.filled(20, 255);
+      }
+    }
+    final contacts = <String, DhtEndpoint>{};
+    final sent = <DhtEndpoint>{};
+    final pending = <String, (DhtEndpoint, bool)>{};
+    final tokens = <DhtEndpoint, (Uint8List, List<int>)>{};
+    final candidates = DhtCandidates();
     var puts = 0, received = 0;
-    final target = MeshRecord.target;
+    final target = hashes.sha1.convert(utf8.encode(topic)).bytes;
     List<int> distance(List<int> other) =>
         List.generate(20, (i) => target[i] ^ other[i]);
     int compare(List<int> a, List<int> b) {
@@ -198,27 +208,19 @@ class MeshDht {
       return 0;
     }
 
-    void send(_Endpoint peer, [Uint8List? token]) {
+    void send(DhtEndpoint peer, [Uint8List? token]) {
       final tx = _random(6);
       final isPut = token != null;
-      final a = <String, Object>{'id': id};
+      final a = <String, Object>{'id': id, 'info_hash': target};
       if (isPut) {
-        a.addAll({
-          'token': token,
-          'k': MeshRecord.key,
-          'seq': publish!.seq,
-          'sig': publish.signature,
-          'v': publish.value,
-        });
-      } else {
-        a['target'] = target;
+        a.addAll({'token': token, 'port': announcePort!, 'implied_port': 0});
       }
       pending[base64Encode(tx)] = (peer, isPut);
       try {
         socket.send(
           _encode({
             'a': a,
-            'q': isPut ? 'put' : 'get',
+            'q': isPut ? 'announce_peer' : 'get_peers',
             'ro': 1,
             't': tx,
             'y': 'q',
@@ -255,6 +257,8 @@ class MeshDht {
           puts++;
           return;
         }
+        contacts[attempt.$1.$1.split('.').take(3).join('.')] = attempt.$1;
+        candidates.add(r['values']);
         final token = r['token'];
         if (token is Uint8List && token.isNotEmpty && token.length <= 64) {
           tokens[attempt.$1] = (token, distance(node));
@@ -272,23 +276,11 @@ class MeshDht {
             }
           }
         }
-        if (r['k'] is Uint8List &&
-            base64Encode(r['k'] as Uint8List) == meshPublisher &&
-            candidates.length < 16) {
-          candidates.add(
-            MeshRecord(
-              r['seq'] as int,
-              r['v'] as Uint8List,
-              r['sig'] as Uint8List,
-            ),
-          );
-        }
       } catch (_) {
         /* Ignore malformed or unrelated datagrams. */
       }
     }, onError: (Object _) {});
     try {
-      MeshRecord? best;
       for (int round = 0; round < 16 && !_closed; round++) {
         final next = queue.keys.toList()
           ..sort((a, b) => compare(queue[a]!, queue[b]!));
@@ -297,19 +289,9 @@ class MeshDht {
           if (sent.add(addr)) send(addr);
         }
         await Future<void>.delayed(const Duration(milliseconds: 330));
-        while (candidates.isNotEmpty && !_closed) {
-          final item = candidates.removeLast();
-          if ((best == null || item.seq > best.seq) &&
-              await item.valid(floor)) {
-            best = item;
-          }
-        }
-        if (best != null && publish == null && round >= 5) break;
         if (queue.isEmpty && pending.isEmpty) break;
       }
-      if (!_closed &&
-          publish != null &&
-          (best == null || best.seq <= publish.seq)) {
+      if (!_closed && announcePort != null) {
         final nearest = tokens.entries.toList()
           ..sort((a, b) => compare(a.value.$2, b.value.$2));
         for (final entry in nearest.take(12)) {
@@ -317,7 +299,11 @@ class MeshDht {
         }
         await Future<void>.delayed(const Duration(seconds: 2));
       }
-      return (record: best, puts: puts);
+      return (
+        peers: candidates.items,
+        announcements: puts,
+        contacts: contacts.values.take(12).toList(),
+      );
     } finally {
       await sub.cancel();
       socket.close();
