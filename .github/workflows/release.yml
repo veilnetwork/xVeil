@@ -197,6 +197,7 @@ jobs:
       - name: Native media provenance guard regressions
         run: |
           python3 -m unittest discover -s scripts -p test_prepare_native_tests.py
+          python3 -m unittest discover -s scripts -p test_ios_storage.py
           python3 -m unittest discover -s scripts -p test_verify_media_provenance.py
           python3 -m unittest discover -s scripts -p test_builder_media_provenance.py
           python3 -m unittest discover -s scripts -p test_stage_macos_media.py

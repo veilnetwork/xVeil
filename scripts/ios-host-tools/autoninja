@@ -1,0 +1,4 @@
+#!/bin/bash
+set -eu
+export DEPOT_TOOLS="$XVEIL_DEPOT_TOOLS"
+exec "$DEPOT_TOOLS/autoninja" "$@"

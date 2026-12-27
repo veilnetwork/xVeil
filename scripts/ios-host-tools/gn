@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""Pin the SDK for macOS host tools in the iOS WebRTC GN invocation."""
+import os
+from pathlib import Path
+import sys
+
+gn = Path(os.environ["XVEIL_DEPOT_TOOLS"]) / "gn"
+sdk = str(Path(os.environ["XVEIL_WEBRTC_HOST_SDK"]).resolve(strict=True))
+if any(c in sdk for c in '"$\\\n\r'):
+    sys.exit("Unsupported GN SDK path")
+args = [arg + f' mac_sdk_path="{sdk}"' if arg.startswith("--args=") else arg
+        for arg in sys.argv[1:]]
+os.execv(gn, [str(gn), *args])

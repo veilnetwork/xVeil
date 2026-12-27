@@ -41,5 +41,15 @@ end
 post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)
+    # SDK 27 rejects deployment targets below 15, including privacy bundles.
+    # Preserve the pod's own minimum for earlier SDKs and for newer pods.
+    target.build_configurations.each do |config|
+      minimum = config.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+      # Flutter deletes this field for pods inheriting the iOS 13 project minimum.
+      next if minimum && minimum.to_f >= 15
+      %w[iphoneos iphonesimulator].each do |sdk|
+        config.build_settings["IPHONEOS_DEPLOYMENT_TARGET[sdk=#{sdk}27.*]"] ||= '15.0'
+      end
+    end
   end
 end

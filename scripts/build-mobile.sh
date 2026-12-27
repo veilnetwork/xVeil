@@ -43,7 +43,51 @@ SIM=false
 
 die() { echo "error: $*" >&2; exit 1; }
 
+# The Flutter plugin resolves its FFI exports at runtime. It needs the
+# archives only. The standalone Swift packager requires generated headers
+# and reads a fixed target/ even when Cargo writes to an external directory.
+build_ios_storage() (
+  cd "$HV"
+  export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-13.0}"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HV/target}/hidden-volume"
+  local profile=release
+  local flags=(--locked -p hidden-volume-ffi)
+  if [[ "$PROFILE" == release ]]; then
+    flags+=(--release)
+  else
+    profile=debug
+  fi
+  local target
+  local libs=()
+  for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios; do
+    cargo build "${flags[@]}" --target "$target"
+    libs+=("$CARGO_TARGET_DIR/$target/$profile/libhidden_volume_ffi.a")
+  done
+
+  local plugin="$HV/experimental/flutter_plugin/hidden_volume/ios"
+  local bundle=HiddenVolumeFFI.xcframework
+  local stage
+  mkdir -p "$plugin"
+  stage=$(mktemp -d "$plugin/ios-storage.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  lipo -create "${libs[1]}" "${libs[2]}" -output "$stage/libhidden_volume_ffi.a"
+  xcodebuild -create-xcframework -library "${libs[0]}" \
+    -library "$stage/libhidden_volume_ffi.a" -output "$stage/$bundle"
+  if [[ -d "$plugin/$bundle" ]]; then
+    mv "$plugin/$bundle" "$stage/previous"
+  fi
+  if ! mv "$stage/$bundle" "$plugin/$bundle"; then
+    if [[ -d "$stage/previous" ]]; then
+      mv "$stage/previous" "$plugin/$bundle" || trap - EXIT
+    fi
+    exit 1
+  fi
+)
+
 build_ios() {
+  if [[ -n "${CARGO_TARGET_DIR:-}" && "$CARGO_TARGET_DIR" != /* ]]; then
+    export CARGO_TARGET_DIR="$PWD/$CARGO_TARGET_DIR"
+  fi
   command -v xcodebuild >/dev/null || die "Xcode not found (xcodebuild missing)"
 
   # veil: device by default; simulator slice with --sim (the veil_flutter
@@ -74,17 +118,31 @@ build_ios() {
   # Group-call media is another process-global FFI surface. Its archive must
   # match the currently selected device/simulator slice exactly, just like
   # veilclient_ffi above.
-  echo "==> veil_media for $veil_triple (Opus + VP8, native RTP path)"
-  if $SIM; then
-    "$VEIL/flutter/veil_media/ios/build_veil_media_ios.sh" --sim
-  else
-    "$VEIL/flutter/veil_media/ios/build_veil_media_ios.sh"
+  # WebRTC forces lld for host protoc even when use_lld=false. The
+  # bundled linker cannot read arm64e.x1 in macOS 27 SDK stubs. Select
+  # a compatible host SDK without changing the iOS SDK or the checkout.
+  local sdk host_sdk
+  sdk=$(xcrun --sdk macosx --show-sdk-version)
+  host_sdk="${XVEIL_WEBRTC_HOST_SDK:-}"
+  if [[ -z "$host_sdk" && "${sdk%%.*}" -ge 27 && -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk ]]; then
+    host_sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
   fi
+  echo "==> veil_media for $veil_triple (Opus + VP8, native RTP path)"
+  (
+    if [[ -n "$host_sdk" ]]; then
+      [[ -d "$host_sdk" ]] || die "macOS host SDK missing: $host_sdk"
+      export XVEIL_WEBRTC_HOST_SDK="$host_sdk"
+      export XVEIL_DEPOT_TOOLS="${DEPOT_TOOLS:-${WEBRTC_ROOT:-$HOME/Projects/veilnetwork/webrtc-checkout}/depot_tools}"
+      export DEPOT_TOOLS="$ROOT/scripts/ios-host-tools"
+    fi
+    if $SIM; then
+      "$VEIL/flutter/veil_media/ios/build_veil_media_ios.sh" --sim
+    else
+      "$VEIL/flutter/veil_media/ios/build_veil_media_ios.sh"
+    fi
+  )
 
-  # hidden-volume: build-ios.sh self-stages the xcframework into the plugin
-  # (device + arm64/x86_64 simulator slices, all platforms in one bundle).
-  echo "==> hidden_volume_ffi xcframework (device + simulator)"
-  ( cd "$HV" && ./scripts/build-ios.sh )
+  build_ios_storage
 
   echo
   echo "iOS artifacts staged. Next:"

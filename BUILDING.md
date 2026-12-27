@@ -524,6 +524,20 @@ scripts/build-ios-simulator.sh
 
 Output: `build/ios/iphonesimulator/Runner.app`.
 
+When using an external Cargo target, select a separate directory for each
+checkout. The iOS storage build uses the `hidden-volume` subdirectory of
+that target for all three architectures. Flutter resolves these symbols
+through Dart FFI and does not require generated Swift reference bindings.
+
+On hosts with the macOS 27 SDK, WebRTC forces its bundled linker for the
+host protoc tool. That linker rejects the SDK's arm64e.x1 TAPI targets.
+The wrapper selects the Command Line Tools MacOSX26.sdk when installed.
+Set `XVEIL_WEBRTC_HOST_SDK` to an absolute path to a compatible macOS SDK
+to override that selection. The iOS device and Simulator SDKs are unchanged.
+With iOS SDK 27, Runner, PacketTunnel and CocoaPods use a minimum of iOS
+15. Older SDKs retain the existing deployment settings. The simulator
+build targets ARM64, matching the bundled native libraries.
+
 The helper builds the production dependency graph, including `mobile_scanner 7`
 and its Apple Vision implementation; dependency overrides are rejected so a
 simulator-only scanner cannot accidentally enter a verified build. It also
@@ -1353,6 +1367,21 @@ scripts/build-ios-simulator.sh
 ```
 
 Результат: `build/ios/iphonesimulator/Runner.app`.
+
+Для каждой рабочей копии выбирайте отдельный внешний каталог Cargo.
+Библиотеки хранилища для трёх архитектур iOS собираются в его подкаталоге
+`hidden-volume`. Flutter обращается к ним через Dart FFI. Генерировать
+отдельные привязки Swift для этой сборки не требуется.
+
+Для сборки утилиты protoc на Mac WebRTC принудительно выбирает свой
+линковщик. Он не распознаёт arm64e.x1 в файлах TAPI из macOS SDK 27.
+Если установлена MacOSX26.sdk из Command Line Tools, скрипт выбирает
+её для инструментов Mac. Абсолютный путь к другой совместимой macOS SDK
+можно задать через `XVEIL_WEBRTC_HOST_SDK`. Выбор SDK устройства и
+симулятора iOS при этом сохраняется. Для iOS SDK 27 минимальная версия
+системы для Runner, PacketTunnel и CocoaPods составляет 15. Для прежних
+SDK настройки сохранены. Архитектура симулятора ARM64 совпадает с
+архитектурой встроенных нативных библиотек.
 
 Скрипт собирает production-граф зависимостей, включая `mobile_scanner 7` и его
 реализацию на Apple Vision; dependency overrides запрещены, чтобы в проверенную
