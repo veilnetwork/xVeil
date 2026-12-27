@@ -7,6 +7,7 @@ import '../node/mesh_dht.dart';
 class DesktopHost {
   DesktopHost._(this._port, this._credential);
   final int _port;
+  HttpClient? _checking;
   final String _credential;
   static const build = String.fromEnvironment(
     'XVEIL_VERSION',
@@ -33,6 +34,7 @@ class DesktopHost {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 3)
       ..findProxy = (_) => 'DIRECT';
+    if (route == 'check') _checking = client;
     try {
       return await (() async {
         final request = await client.postUrl(
@@ -61,6 +63,7 @@ class DesktopHost {
             : const Duration(seconds: 8),
       );
     } finally {
+      if (identical(_checking, client)) _checking = null;
       client.close(force: true);
     }
   }
@@ -71,6 +74,7 @@ class DesktopHost {
   }
 
   Future<void> cancel() async {
+    _checking?.close(force: true);
     await _post('cancel', {});
   }
 

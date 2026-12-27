@@ -36,7 +36,9 @@ class DesktopUpdates extends Notifier<DesktopPhase> {
   MeshDht? _directory;
   DateTime? _last;
   Future<void>? _loading;
-  final _host = DesktopHost.instance;
+  Future<void>? _cancelling;
+  DesktopUpdates({DesktopHost? host}) : _host = host ?? DesktopHost.instance;
+  final DesktopHost? _host;
 
   @override
   DesktopPhase build() {
@@ -46,6 +48,21 @@ class DesktopUpdates extends Notifier<DesktopPhase> {
       if (_checkingHost) _host?.cancel().ignore();
     });
     if (_host == null) return DesktopPhase.notManaged;
+    ref.listen(appControllerProvider, (previous, next) {
+      if (state != DesktopPhase.checking) return;
+      if (next.phase == AppPhase.ready &&
+          previous?.identity?.nodeId == next.identity?.nodeId &&
+          previous?.activeIdentity == next.activeIdentity &&
+          _eligible) {
+        return;
+      }
+      ++_generation;
+      _directory?.close();
+      if (_checkingHost) {
+        _cancelling = _host.cancel().catchError((Object _) {});
+      }
+      state = DesktopPhase.idle;
+    });
     _loading = Future.microtask(_load);
     return DesktopPhase.loading;
   }
@@ -66,12 +83,22 @@ class DesktopUpdates extends Notifier<DesktopPhase> {
 
   Future<bool> configure({required bool discovery, required bool auto}) async {
     await _loading;
-    if (_disposed || state == DesktopPhase.restarting || _host == null) {
+    if (_disposed ||
+        state == DesktopPhase.loading ||
+        state == DesktopPhase.restarting ||
+        _host == null) {
       return false;
     }
     ++_generation;
+    // A failed disk write must never keep sending requests the user stopped.
+    // Grant new permissions only after the setting is durable.
+    automatic = automatic && auto;
+    dht = dht && discovery;
+    version = null;
     state = DesktopPhase.loading;
     _directory?.close();
+    await _cancelling;
+    if (_disposed) return false;
     await _host.cancel().catchError((Object _) {});
     if (_disposed) return false;
     try {
@@ -116,6 +143,7 @@ class DesktopUpdates extends Notifier<DesktopPhase> {
 
   Future<void> check({bool manual = false}) async {
     await _loading;
+    await _cancelling;
     final host = _host;
     if (_disposed ||
         host == null ||
@@ -147,7 +175,7 @@ class DesktopUpdates extends Notifier<DesktopPhase> {
           /* Explicit mirrors remain usable. */
         } finally {
           lookup.close();
-          _directory = null;
+          if (identical(_directory, lookup)) _directory = null;
         }
       }
       if (_disposed || generation != _generation) return;
