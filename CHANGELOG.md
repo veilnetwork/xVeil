@@ -8,6 +8,8 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.14.15] - 2026-12-28
+
 ### Added
 
 - Public search can find a listed community from its first verified
