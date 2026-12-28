@@ -25,6 +25,8 @@ import 'space_recommendation.dart';
 import 'space_retention.dart';
 import 'space_rules.dart';
 
+part 'space_succession.dart';
+
 /// A member's role. Higher [rank] can manage lower ranks (see policy).
 enum GroupRole {
   owner(3),
@@ -720,7 +722,21 @@ class ControlEntry {
           version == 20 ||
           version == 21 ||
           version == 22 ||
-          version == 23) &&
+          version == 23 ||
+          version == 24 ||
+          version == 25) &&
+      (version < 24 ||
+          (groupId != null &&
+              role == null &&
+              text != null &&
+              text!.length <= 384 &&
+              epochDescriptor == null &&
+              channel == null &&
+              channelControl == null &&
+              postBoundary == null &&
+              (version == 24
+                  ? op == ControlOp.setPolicy && target == null
+                  : op == ControlOp.transferOwnership && target == author))) &&
       _validRetirement &&
       seq >= 0 &&
       policyVersion >= 0 &&
@@ -749,12 +765,12 @@ class ControlEntry {
                 channelControl != null &&
                 channelControl!.isStructurallyValid
           : channelControl == null) &&
-      (version == 6
+      (version == 6 || version == 25
           ? op == ControlOp.transferOwnership &&
                 groupId != null &&
                 target != null &&
                 role == null &&
-                text == null &&
+                (version == 25 || text == null) &&
                 epochDescriptor == null &&
                 channel == null &&
                 channelControl == null &&
@@ -1235,7 +1251,9 @@ class ControlEntry {
             version != 20 &&
             version != 21 &&
             version != 22 &&
-            version != 23) ||
+            version != 23 &&
+            version != 24 &&
+            version != 25) ||
         author is! String ||
         seq is! int ||
         prev is! String ||

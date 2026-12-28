@@ -13,8 +13,15 @@ bumps may change behaviour a user notices.
 - Public search can find a listed community from its first verified
   announcement. Owners can opt in up to eight ordinary text channel names
   per community on this device. Search results point to the community.
-  Channel messages stay with members. Replicas can answer while the owner
-  is offline, and previous announcements may remain valid for two hours.
+  Channel messages stay with members. Subscribers and members can renew
+  availability for the signed list until the owner descriptor expires
+  (up to seven days). A signed withdrawal stops renewal once received.
+- Community owners can appoint a successor and two trusted members.
+  Both must approve and the successor must claim ownership. This can
+  happen even while the owner is online. Public succession proofs include
+  signer IDs and signed control references. All participants need updated
+  clients. Without an appointment, members can start a private continuation
+  linked to the original, with separate membership and history.
 
 ## [0.14.14] - 2026-12-27
 

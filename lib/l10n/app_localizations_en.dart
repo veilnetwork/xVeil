@@ -761,6 +761,54 @@ class AppL10nEn extends AppL10n {
       'Other nodes can share the profile, public feed and a link to join without approval. You cannot change this setting after creation.';
 
   @override
+  String get spaceActionAppointed => 'Appointed a successor';
+
+  @override
+  String get spaceActionRevoked => 'Revoked the appointment';
+
+  @override
+  String get spaceActionApproved => 'Approved succession';
+
+  @override
+  String get spaceContinuity => 'Community continuity';
+
+  @override
+  String get spaceSuccessionHint =>
+      'Both trusted members must approve before the successor takes ownership. They can do this even while the owner is online. In public search, proof of transfer includes signer IDs and control log references.';
+
+  @override
+  String get spaceSuccessor => 'Successor';
+
+  @override
+  String get spaceWitness => 'Trusted member';
+
+  @override
+  String get spaceAppoint => 'Appoint successor';
+
+  @override
+  String get spaceCancelPlan => 'Revoke appointment';
+
+  @override
+  String get spaceApprovePlan => 'Approve transfer';
+
+  @override
+  String get spaceClaimPlan => 'Take ownership';
+
+  @override
+  String get spaceFork => 'Create continuation';
+
+  @override
+  String get spaceForkHint =>
+      'Create a separate private community with a link to the original. Members, messages and files stay in the original.';
+
+  @override
+  String get spaceOrigin => 'Original community';
+
+  @override
+  String get spacePlanMissing =>
+      'No successor appointed. The owner needs three other members to set up succession.';
+
+  @override
   String get spaceChannelList => 'List channel in search';
 
   @override
@@ -768,11 +816,11 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get spaceChannelListHint =>
-      'Anyone can find the community by this channel name. Messages remain members-only. This device can list up to 8 channels per community.';
+      'Anyone can find the community by this channel name. Subscribers and members may share up to 8 signed names. Channel messages remain members-only.';
 
   @override
   String get spaceChannelUnlistHint =>
-      'This device will stop listing the name. Copies can remain searchable for up to two hours.';
+      'This device will publish a withdrawal. Other nodes may continue sharing the old listing for up to seven days.';
 
   @override
   String get spaceChannelListingFailed =>

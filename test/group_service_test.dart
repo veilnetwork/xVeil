@@ -24849,6 +24849,257 @@ void main() {
   );
 
   test(
+    'independent member snapshots converge on succession without the owner',
+    () async {
+      Future<GroupService> open(int seed) async {
+        final store = FakeHvContainer().storage();
+        await store.open(password: 'pw', createIfMissing: true);
+        final service = GroupService(store, _AuthorityFakeSigner(_id(seed)));
+        addTearDown(service.dispose);
+        return service;
+      }
+
+      final creator = await open(1);
+      final next = await open(2);
+      final a = await open(3);
+      final b = await open(4);
+      final id = await creator.createSpace('Original');
+      for (final s in [next, a, b]) {
+        expect(
+          await creator.addControlOp(
+            id,
+            ControlOp.addMember,
+            target: s.selfId,
+            role: GroupRole.member,
+          ),
+          isTrue,
+        );
+      }
+      expect(
+        await creator.appointSpaceSuccessor(
+          id,
+          next.selfId,
+          a.selfId,
+          b.selfId,
+        ),
+        isTrue,
+      );
+      Future<void> sync(GroupService from, GroupService to) async {
+        expect(
+          await to.ingestSnapshot(
+            from.snapshotJson((await from.load(id))!),
+            sender: from.selfId,
+          ),
+          isTrue,
+        );
+      }
+
+      for (final s in [next, a, b]) {
+        await sync(creator, s);
+      }
+      final digest = (await next.spaceSuccession(id))!.digest!;
+      expect(await a.confirmSpaceSuccession(id, digest), isTrue);
+      expect(await b.confirmSpaceSuccession(id, digest), isTrue);
+      await sync(b, next);
+      expect(await next.confirmSpaceSuccession(id, digest), isFalse);
+      await sync(a, next);
+      expect(await next.confirmSpaceSuccession(id, digest), isTrue);
+      for (final s in [a, b]) {
+        await sync(next, s);
+        expect((await s.stateOf(id))!.roleOf(next.selfId), GroupRole.owner);
+      }
+    },
+  );
+
+  test(
+    'two witnesses and the nominated successor preserve the original space',
+    () async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final services = [
+        for (var seed = 1; seed <= 5; seed++)
+          GroupService(storage, _AuthorityFakeSigner(_id(seed))),
+      ];
+      for (final service in services) {
+        addTearDown(service.dispose);
+      }
+      final [creator, next, a, b, outsider] = services;
+      final id = await creator.createSpace(
+        'Original',
+        visibility: SpaceVisibility.public,
+        discoverable: true,
+      );
+      for (final s in services.skip(1)) {
+        expect(
+          await creator.addControlOp(
+            id,
+            ControlOp.addMember,
+            target: s.selfId,
+            role: GroupRole.member,
+          ),
+          isTrue,
+        );
+      }
+      Future<bool> appoint() =>
+          creator.appointSpaceSuccessor(id, next.selfId, a.selfId, b.selfId);
+      expect(
+        await creator.appointSpaceSuccessor(
+          id,
+          next.selfId,
+          a.selfId,
+          a.selfId,
+        ),
+        isFalse,
+      );
+      expect(await appoint(), isTrue);
+      final invalid = (await a.spaceSuccession(id))!.digest!;
+      expect(await a.confirmSpaceSuccession(id, invalid), isTrue);
+      expect(await b.leaveGroup(id), isTrue);
+      expect((await next.spaceSuccession(id))!.appointment, isNull);
+      expect(
+        await creator.addControlOp(
+          id,
+          ControlOp.addMember,
+          target: b.selfId,
+          role: GroupRole.member,
+        ),
+        isTrue,
+      );
+      expect(await b.confirmSpaceSuccession(id, invalid), isFalse);
+      expect(await appoint(), isTrue);
+      final old = (await a.spaceSuccession(id))!.digest!;
+      expect(await a.confirmSpaceSuccession(id, old), isTrue);
+      expect(await a.confirmSpaceSuccession(id, old), isFalse);
+      expect(await outsider.confirmSpaceSuccession(id, old), isFalse);
+      expect(await next.confirmSpaceSuccession(id, old), isFalse);
+      expect(await creator.cancelSpaceSuccession(id, old), isTrue);
+      expect(await appoint(), isTrue);
+      expect(await b.confirmSpaceSuccession(id, old), isFalse);
+      final current = (await b.spaceSuccession(id))!.digest!;
+      expect(await b.confirmSpaceSuccession(id, current), isTrue);
+      expect(await next.confirmSpaceSuccession(id, current), isFalse);
+      expect(await a.confirmSpaceSuccession(id, current), isTrue);
+      expect(await next.confirmSpaceSuccession(id, current), isTrue);
+      expect((await next.stateOf(id))!.roleOf(next.selfId), GroupRole.owner);
+      expect((await next.stateOf(id))!.roleOf(creator.selfId), GroupRole.admin);
+      expect(await next.confirmSpaceSuccession(id, current), isFalse);
+      final payload = await next.buildSpacePublicDiscoveryPayload(id);
+      expect(payload, isNotNull);
+      final restored = SpacePublicDiscoveryPayload.fromBytes(
+        payload!.toBytes(),
+      )!;
+      expect(
+        restored.verifyAt(
+          DateTime.now().millisecondsSinceEpoch,
+          _AuthorityFakeSigner(_id(1)).verifyDetached,
+        ),
+        isTrue,
+      );
+      expect(restored.descriptor.publisher, next.selfId);
+      final proof = restored.descriptor.authorityChain.single.successionProof!;
+      proof[1].signature[0] ^= 1;
+      expect(
+        restored.descriptor.authorityChain.single.verifyFor(
+          spaceId: id,
+          expectedPreviousOwner: creator.selfId,
+          descriptorIssuedAtMs: restored.descriptor.issuedAtMs,
+          verify: _AuthorityFakeSigner(_id(1)).verifyDetached,
+        ),
+        isFalse,
+      );
+      final fork = await a.continueSpace(id, 'Continuation');
+      expect(fork, isNotNull);
+      expect(fork, isNot(id));
+      expect((await a.stateOf(fork!))!.members, hasLength(1));
+      expect((await a.load(fork))!.manifest.description, contains(id.hex));
+      expect((await a.stateOf(id))!.members, hasLength(5));
+    },
+  );
+
+  test(
+    'public subscriber relays owner listing and respects withdrawal',
+    () async {
+      final transport = _FakeSpaceDiscoveryTransport()
+        ..returnUnrelatedRecords = false;
+      final ownerStore = FakeHvContainer().storage();
+      final readerStore = FakeHvContainer().storage();
+      await ownerStore.open(password: 'o', createIfMissing: true);
+      await readerStore.open(password: 'r', createIfMissing: true);
+      late GroupService reader;
+      final author = _DiscoveryFakeSigner(17);
+      final subscriber = _DiscoveryFakeSigner(18);
+      final publisher = GroupService(
+        ownerStore,
+        author,
+        spaceDiscoveryTransport: transport,
+        sendPublicFeedChunk: (_, data) async {
+          reader.handlePublicFeedObjectChunk(author.selfId, data);
+        },
+      );
+      reader = GroupService(
+        readerStore,
+        subscriber,
+        spaceDiscoveryTransport: transport,
+        sendPublicFeedRequest: (_, data) async {
+          await publisher.handlePublicFeedObjectRequest(
+            subscriber.selfId,
+            data,
+          );
+        },
+      );
+      addTearDown(() => reader.dispose());
+      addTearDown(publisher.dispose);
+      final id = await publisher.createSpace(
+        'Parent',
+        visibility: SpaceVisibility.public,
+        discoverable: true,
+      );
+      final cid = await publisher.createChannel(
+        id,
+        name: 'Lighthouse',
+        kind: SpaceChannelKind.text,
+      );
+      final c = (await publisher.channelsOf(
+        id,
+      )).singleWhere((c) => c.channelId == cid);
+      expect(await publisher.setChannelSearchListing(c, true), isTrue);
+      await publisher.publishPublicSpaceDiscovery();
+      final result = (await reader.searchPublicSpaceDiscovery(
+        'Lighthouse',
+      )).single;
+      expect(await reader.subscribeToPublicSpaceDiscovery(result), isNotNull);
+      await reader.publishPublicSpaceDiscovery();
+      transport.records.clear();
+      await reader.dispose();
+      reader = GroupService(
+        readerStore,
+        subscriber,
+        spaceDiscoveryTransport: transport,
+      );
+      await reader.publishPublicSpaceDiscovery();
+      final relayed = (await reader.searchPublicSpaceDiscovery(
+        'Lighthouse',
+      )).single;
+      expect(relayed.holders.single.holder, reader.selfId);
+      expect(relayed.descriptor.publisher, publisher.selfId);
+      expect(await publisher.setChannelSearchListing(c, false), isTrue);
+      await publisher.publishPublicSpaceDiscovery();
+      await reader.publishPublicSpaceDiscovery();
+      transport.records.clear();
+      await reader.publishPublicSpaceDiscovery();
+      expect(await reader.searchPublicSpaceDiscovery('Lighthouse'), isEmpty);
+      expect(await reader.unsubscribeFromPublicSpace(id), isTrue);
+      transport.records.clear();
+      await reader.publishPublicSpaceDiscovery();
+      expect(transport.records, isEmpty);
+      expect(
+        await readerStore.getSetting('space.channelRelay.v1.${id.hex}'),
+        anyOf(isNull, isEmpty),
+      );
+    },
+  );
+
+  test(
     'channel search needs owner consent for the exact public name',
     () async {
       final network = _FakeSpaceDiscoveryTransport()

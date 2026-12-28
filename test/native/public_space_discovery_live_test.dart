@@ -431,6 +431,10 @@ void main() {
           reason: 'the genesis publisher must be revoked immediately',
         );
 
+        expect(
+          await nextOwner.groups.setChannelSearchListing(channel, true),
+          isTrue,
+        );
         await _waitUntil(() async {
           final sweep = await nextOwner.groups.publishPublicSpaceDiscovery();
           return sweep.spacesPublished >= 1 && sweep.failures == 0;
@@ -522,6 +526,22 @@ void main() {
           await subscriber.groups.load(spaceId),
           isNull,
           reason: 'public-only reading must not mint fake membership',
+        );
+        await _waitUntil(
+          () async {
+            await subscriber.groups.publishPublicSpaceDiscovery();
+            final hits = await nextOwner.groups.searchPublicSpaceDiscovery(
+              'bulletin',
+              timeout: const Duration(seconds: 3),
+            );
+            return hits.any(
+              (hit) =>
+                  hit.descriptor.publisher == publisherId &&
+                  hit.matchedChannels.contains(channel.name) &&
+                  hit.holders.any((h) => h.holder == readerId),
+            );
+          },
+          reason: 'public subscriber did not relay the signed channel listing',
         );
         final mentioned = subscription!.feed.posts.singleWhere(
           (post) => post.postId == authored!.postId,

@@ -1667,6 +1667,7 @@ GroupFoldResult _foldControlLogOnce({
     ),
   };
   var epoch = 0;
+  final succession = SpaceSuccession(owner);
   var policyVersion = 0;
   SpaceAccessPolicy? accessPolicy;
   final accessPolicyHistory = <SpaceAccessPolicy>[];
@@ -2012,7 +2013,10 @@ GroupFoldResult _foldControlLogOnce({
           revocationRecord?.action.kind.removesMembership == true,
       allowDelegatedPolicy: e.version == 20,
     );
-    final authorized = e.op == ControlOp.revokeModeration
+    final successionRow = e.version == 24 || e.version == 25;
+    final authorized = successionRow
+        ? succession.permits(e, (id) => members.containsKey(id.hex))
+        : e.op == ControlOp.revokeModeration
         ? revocationRecord != null &&
               revocationRecord.revokedAtMs == null &&
               revocationRecord.action.target == e.target &&
@@ -2042,7 +2046,7 @@ GroupFoldResult _foldControlLogOnce({
         sealedHead != null &&
         e.seq == sealedHead.seq &&
         controlEntryHash(e) == sealedHead.hash;
-    if (!authorized && !sealedByOwner) {
+    if (!authorized && (successionRow || !sealedByOwner)) {
       // VOID, and still at its place on the author's chain — see
       // [GroupFoldResult.unauthorized]. The row is applied to nothing; what it
       // keeps is the position its author's next row binds by hash, so a refusal
@@ -2076,7 +2080,7 @@ GroupFoldResult _foldControlLogOnce({
         rejected.add(e);
         continue;
       }
-    } else if (e.text != null) {
+    } else if (e.text != null && !successionRow) {
       rejected.add(e);
       continue;
     }
@@ -2512,9 +2516,11 @@ GroupFoldResult _foldControlLogOnce({
         final m = members[e.target!.hex]!;
         members[e.target!.hex] = m.copyWith(role: e.role);
       case ControlOp.transferOwnership:
-        final previousOwner = members[e.author.hex]!;
+        final previousOwner = members[succession.owner.hex]!;
         final nextOwner = members[e.target!.hex]!;
-        members[e.author.hex] = previousOwner.copyWith(role: GroupRole.admin);
+        members[succession.owner.hex] = previousOwner.copyWith(
+          role: GroupRole.admin,
+        );
         members[e.target!.hex] = nextOwner.copyWith(
           role: GroupRole.owner,
           muted: false,
@@ -2529,6 +2535,7 @@ GroupFoldResult _foldControlLogOnce({
         epoch++;
         epochDescriptor = usableDescriptor;
       case ControlOp.setPolicy:
+        if (e.version == 24) break;
         final next = e.accessPolicy;
         if (next != null) {
           accessPolicy = next;
@@ -2727,6 +2734,7 @@ GroupFoldResult _foldControlLogOnce({
     }
     lastSeq[e.author.hex] = e.seq;
     lastEntry[e.author.hex] = e;
+    succession.accept(e);
     accepted.add(e);
   }
 

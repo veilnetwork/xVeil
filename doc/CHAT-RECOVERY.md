@@ -322,13 +322,17 @@ devices sync, both will show one version of the note.
 In **Communities**, the magnifying glass searches your local list.
 Select the identity that created the community and enter its name.
 The globe with a magnifying glass opens **Find public communities**.
-This requires network access. Searching by name needs two independent
-holders of the listing. An exact community ID needs only one.
+One valid signed announcement is enough for name or exact ID lookup.
+You need a network connection. Desktop nodes can also reach the Veil DHT
+over Yggdrasil without Veil relays.
 
-On desktop, search also works without Veil relays when nodes connect over
-Yggdrasil and participate in the Veil DHT. If you are the only holder,
-share the exact ID with a contact. Once they subscribe to the public feed
-and their node republishes the listing, others can find it by name.
+To list an ordinary text channel, the owner selects **List channel in
+search** when creating it or in its menu. Each device can list up to eight
+names per community. After renaming a channel, opt in again. Channel
+messages stay with members. Members and public subscribers can redistribute
+the signed names while the owner's community descriptor is valid, up to
+seven days. Individual availability records last up to two hours. Offline
+nodes can miss a withdrawal and keep sharing an older list until it expires.
 
 When creating a public community in the new form, you can enable
 **List in public search**. The initial signed record fixes this choice.
@@ -336,6 +340,28 @@ Community settings show whether search is enabled. If it is off, an
 administrator can select **Public join link → Create link**. The recipient
 selects **Join with link**. Anyone with the link can join when an
 administrator is online.
+
+## If the community owner becomes unavailable
+
+Beforehand, update all participating clients. In community settings open
+**Community continuity**. The owner chooses a successor and two other
+trusted members. Verify the three IDs before confirming. The owner can
+revoke the appointment. If one of the three leaves, the owner must make
+a new appointment.
+
+When a handover is needed, each trusted member opens the same settings
+and approves the transfer. After both approvals reach the successor,
+the successor selects **Take ownership**. The community keeps its ID.
+The previous owner becomes an administrator. A public transfer proof
+includes the signers' IDs and signed log references. There is no waiting
+period or automatic test of the owner's absence. The three people can
+complete the handover even if the owner is online.
+
+Without an appointment, a member can choose **Create continuation**.
+This creates a private community with a new ID and a reference to the
+original in settings. Invite people separately. The original, its members
+and its history remain separate. Existing retention rules still apply.
+Content lost from every device cannot be recovered through succession.
 
 ## If Mainline DHT bootstrap servers are unreachable
 

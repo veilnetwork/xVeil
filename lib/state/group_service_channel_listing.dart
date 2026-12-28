@@ -91,33 +91,97 @@ extension SpaceChannelListing on GroupService {
         return true;
       });
 
+  String _listingCacheKey(NodeId id) => 'space.channelRelay.v1.${id.hex}';
+
+  SpaceDiscoveryCarrierRoute _listingRoute(NodeId id) =>
+      SpaceDiscoveryCarrierRoute.search(
+        spaceDiscoverySearchTokenHash('channel-list:${id.hex}'),
+      );
+
   Future<SpacePublicDiscoveryPayload?> _channelListing(
     SpacePublicDiscoveryPayload base,
   ) async {
-    final id = base.descriptor.spaceId;
-    if (base.descriptor.publisher != selfId) return null;
-    final approved = await _approved(id);
-    if (approved.isEmpty) return null;
-    final names = {
-      for (final c in await _eligibleChannels(id) ?? <SpaceChannel>[])
-        if (approved.contains(_approval(c))) c.name,
-    }.toList()..sort();
-    if (names.isEmpty) return null;
-    final unsigned = SpacePublicDiscoveryPayload(
-      descriptor: base.descriptor,
-      holder: base.holder,
-      channelNames: names,
-    );
-    final signed = SpacePublicDiscoveryPayload(
-      descriptor: base.descriptor,
-      holder: base.holder,
-      channelNames: names,
-      channelSignature: _signer.signDetached(unsigned.channelBytes()).signature,
-    );
-    if (!signed.verifyAt(_now(), _signer.verifyDetached) ||
-        signed.toBytes().length > kSpaceDiscoveryCarrierPayloadMaxBytes) {
-      throw StateError('Cannot publish the signed channel listing');
+    final descriptor = base.descriptor;
+    final id = descriptor.spaceId;
+    final key = _listingCacheKey(id);
+    final stored = await _storage.getSetting(key);
+    SpacePublicDiscoveryPayload? best;
+    // Retain only public metadata. Never persist an old holder's availability
+    // or use another node's key to sign the new carrier.
+    final envelope = base.toJson();
+    void consider(Map data) {
+      final candidate = SpacePublicDiscoveryPayload.fromJson({
+        ...data,
+        ...envelope,
+        'v': 3,
+      });
+      if (candidate == null ||
+          !candidate.verifyAt(_now(), _signer.verifyDetached)) {
+        return;
+      }
+      final stamp = candidate.channelIssuedAtMs!;
+      if (best == null ||
+          stamp > best!.channelIssuedAtMs! ||
+          (stamp == best!.channelIssuedAtMs &&
+              candidate.channelNames.isEmpty)) {
+        best = candidate;
+      }
     }
-    return signed;
+
+    if (stored != null && stored.isNotEmpty) {
+      try {
+        final data = jsonDecode(stored);
+        if (data is Map) consider(data);
+      } on FormatException {
+        // A corrupt cache never authorizes a listing.
+      }
+    }
+    if (descriptor.publisher == selfId) {
+      final approved = await _approved(id);
+      final names = {
+        for (final c in await _eligibleChannels(id) ?? <SpaceChannel>[])
+          if (approved.contains(_approval(c))) c.name,
+      }.toList()..sort();
+      if (names.isEmpty && best == null) return null;
+      final issued = max(_now(), (best?.channelIssuedAtMs ?? 0) + 1);
+      final unsigned = SpacePublicDiscoveryPayload(
+        descriptor: descriptor,
+        holder: base.holder,
+        channelNames: names,
+        channelIssuedAtMs: issued,
+      );
+      best = null;
+      consider({
+        'names': names,
+        'namesIssuedAt': issued,
+        'namesSignature': base64Encode(
+          _signer.signDetached(unsigned.channelBytes()).signature,
+        ),
+      });
+      if (best == null) throw StateError('Cannot sign channel listing');
+    } else {
+      final rows = await _resolvePublicDiscoveryRoute(
+        _listingRoute(id),
+        timeout: const Duration(seconds: 2),
+      );
+      for (final row in rows) {
+        if (row.channelIssuedAtMs != null &&
+            row.descriptor.descriptorHash == descriptor.descriptorHash) {
+          consider(row.toJson());
+        }
+      }
+    }
+    final listing = best;
+    if (listing == null) return null;
+    if (listing.toBytes().length > kSpaceDiscoveryCarrierPayloadMaxBytes) {
+      throw StateError('Channel listing too large');
+    }
+    final encoded = jsonEncode({
+      'names': listing.channelNames,
+      'namesIssuedAt': listing.channelIssuedAtMs,
+      'namesSignature': base64Encode(listing.channelSignature!),
+    });
+    if (encoded != stored) await _storage.putSetting(key, encoded);
+    return listing;
   }
 }

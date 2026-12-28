@@ -137,6 +137,70 @@ class _DelayedSettingsStorage extends HiddenVolumeStorage {
 }
 
 void main() {
+  testWidgets(
+    'continuity requires three distinct members and explicit consent',
+    (tester) async {
+      final storage = FakeHvContainer().storage();
+      await storage.open(password: 'pw', createIfMissing: true);
+      final service = GroupService(storage, _Signer(_id(10)));
+      addTearDown(service.dispose);
+      final id = await service.createSpace('Continuity');
+      for (final seed in [11, 12, 13]) {
+        expect(
+          await service.addControlOp(
+            id,
+            ControlOp.addMember,
+            target: _id(seed),
+            role: GroupRole.member,
+          ),
+          isTrue,
+        );
+      }
+      await tester.binding.setSurfaceSize(const Size(390, 740));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [groupServiceProvider.overrideWithValue(service)],
+          child: MaterialApp(
+            localizationsDelegates: AppL10n.localizationsDelegates,
+            supportedLocales: AppL10n.supportedLocales,
+            home: SpaceSettingsScreen(spaceIdHex: id.hex),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Future<void> tap(String key) async {
+        final item = find.byKey(ValueKey('space-continuity$key'));
+        await tester.ensureVisible(item);
+        await tester.pumpAndSettle();
+        await tester.tap(item);
+        await tester.pumpAndSettle();
+      }
+
+      await tap('');
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('space-continuity-appoint')),
+            )
+            .onPressed,
+        isNull,
+      );
+      for (var i = 0; i < 3; i++) {
+        await tap('-member-$i');
+        await tester.tap(find.textContaining(_id(i + 11).short).last);
+        await tester.pumpAndSettle();
+      }
+      await tap('-appoint');
+      expect((await service.spaceSuccession(id))!.appointment, isNull);
+      await tap('-apply');
+      final plan = (await service.spaceSuccession(id))!;
+      expect(plan.successor, _id(11));
+      expect(plan.witnesses, [_id(12), _id(13)]);
+      expect(plan.ready, isFalse);
+    },
+  );
+
   testWidgets('Space settings retain an asynchronous snapshot', (tester) async {
     final storage = _DelayedSettingsStorage();
     await storage.open(password: 'pw', createIfMissing: true);

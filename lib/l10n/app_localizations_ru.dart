@@ -761,6 +761,54 @@ class AppL10nRu extends AppL10n {
       'Другие узлы смогут распространять профиль, публичную ленту и ссылку для вступления без одобрения. После создания этот выбор изменить нельзя.';
 
   @override
+  String get spaceActionAppointed => 'Назначил преемника';
+
+  @override
+  String get spaceActionRevoked => 'Отозвал назначение преемника';
+
+  @override
+  String get spaceActionApproved => 'Подтвердил передачу преемнику';
+
+  @override
+  String get spaceContinuity => 'Преемственность сообщества';
+
+  @override
+  String get spaceSuccessionHint =>
+      'Оба доверенных участника должны подтвердить передачу, затем преемник принимает права. Это возможно и при активном владельце. В публичном поиске доказательство передачи содержит ID подписантов и ссылки на записи журнала управления.';
+
+  @override
+  String get spaceSuccessor => 'Преемник';
+
+  @override
+  String get spaceWitness => 'Доверенный участник';
+
+  @override
+  String get spaceAppoint => 'Назначить преемника';
+
+  @override
+  String get spaceCancelPlan => 'Отозвать назначение';
+
+  @override
+  String get spaceApprovePlan => 'Подтвердить передачу';
+
+  @override
+  String get spaceClaimPlan => 'Принять управление';
+
+  @override
+  String get spaceFork => 'Создать продолжение';
+
+  @override
+  String get spaceForkHint =>
+      'Будет создано отдельное закрытое сообщество со ссылкой на оригинал. Участники, сообщения и файлы останутся в исходном сообществе.';
+
+  @override
+  String get spaceOrigin => 'Исходное сообщество';
+
+  @override
+  String get spacePlanMissing =>
+      'Преемник не назначен. Для назначения владельцу нужны ещё три участника.';
+
+  @override
   String get spaceChannelList => 'Показать канал в поиске';
 
   @override
@@ -768,11 +816,11 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get spaceChannelListHint =>
-      'Любой сможет найти сообщество по этому названию канала. Сообщения останутся доступны только участникам. Название публикуется с этого устройства, до 8 каналов на сообщество.';
+      'Любой сможет найти сообщество по названию канала. Подписчики и участники смогут раздавать до 8 подписанных названий. Сообщения канала доступны только участникам.';
 
   @override
   String get spaceChannelUnlistHint =>
-      'Это устройство перестанет публиковать название. Копии объявления в сети могут оставаться в поиске до двух часов.';
+      'Это устройство опубликует отзыв. Другие узлы могут раздавать прежнее объявление до семи дней.';
 
   @override
   String get spaceChannelListingFailed =>

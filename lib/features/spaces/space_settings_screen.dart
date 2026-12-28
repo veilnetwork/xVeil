@@ -25,6 +25,8 @@ import '../../state/messaging.dart' show conversationsProvider;
 import '../chat/chat_actions.dart';
 import 'space_avatar.dart';
 
+part 'space_continuity.dart';
+
 enum _SpaceMemberAction {
   unmute,
   promote,
@@ -1589,6 +1591,46 @@ class _SpaceSettingsScreenState extends ConsumerState<SpaceSettingsScreen> {
                                     )
                                   : null,
                             ),
+                            if (state.isActive)
+                              ListTile(
+                                key: const ValueKey('space-continuity'),
+                                leading: const Icon(
+                                  Icons.supervisor_account_outlined,
+                                ),
+                                title: Text(l.spaceContinuity),
+                                onTap: () => _showContinuity(
+                                  context,
+                                  service,
+                                  spaceId,
+                                  members,
+                                  (id) => _memberLabel(
+                                    l,
+                                    service,
+                                    id,
+                                    conversations,
+                                  ),
+                                  () =>
+                                      mounted &&
+                                      _spaceId == spaceId &&
+                                      identical(
+                                        ref.read(groupServiceProvider),
+                                        service,
+                                      ),
+                                ),
+                              ),
+                            if (RegExp(
+                              r'^xveil://space/origin/[0-9a-f]{64}$',
+                            ).hasMatch(bundle?.manifest.description ?? ''))
+                              ListTile(
+                                leading: const Icon(Icons.link),
+                                title: Text(l.spaceOrigin),
+                                subtitle: Text(
+                                  bundle!.manifest.description!.split('/').last,
+                                ),
+                                onTap: () => context.push(
+                                  '/space/${bundle.manifest.description!.split('/').last}',
+                                ),
+                              ),
                             if (bundle?.manifest.visibility ==
                                 SpaceVisibility.public)
                               ListTile(

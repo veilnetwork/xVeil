@@ -23,6 +23,9 @@ enum SpaceActionKind {
   memberLeft,
   roleChanged,
   ownershipTransferred,
+  successorAppointed,
+  successionRevoked,
+  successionApproved,
   memberMuted,
   memberUnmuted,
   memberBanned,
@@ -165,6 +168,16 @@ SpaceActionDescriptor describeControlEntry(ControlEntry entry) {
         target: entry.target,
       );
     case ControlOp.setPolicy:
+      if (entry.version == 24) {
+        return SpaceActionDescriptor(
+          kind: entry.text == 'cancel'
+              ? SpaceActionKind.successionRevoked
+              : entry.text!.startsWith('approve:')
+              ? SpaceActionKind.successionApproved
+              : SpaceActionKind.successorAppointed,
+          requiredPermission: SpacePermission.manageRoles,
+        );
+      }
       // The access policy is the role table itself.
       return SpaceActionDescriptor(
         kind: SpaceActionKind.accessPolicyChanged,

@@ -22,12 +22,9 @@ typedef SpacePublicSignatureVerifier =
       required Uint8List signature,
     });
 
-/// Minimal public projection of one accepted V6 ownership transfer.
-///
-/// The signature is the original control-entry signature, but the public wire
-/// exposes only the fields needed to reconstruct those exact signed bytes.
-/// Roster, roles, policy contents, channels and the rest of the control log
-/// never cross the discovery boundary.
+/// A direct transfer carries the previous owner's V6 signature. A succession
+/// carries the four original signed rows (appointment, two approvals, claim).
+/// Those rows expose signer IDs and causal references to public readers.
 class SpacePublicAuthorityLink {
   SpacePublicAuthorityLink({
     required this.previousOwner,
@@ -39,7 +36,37 @@ class SpacePublicAuthorityLink {
     required this.previousOwnerPublicKey,
     required this.signature,
     this.seen,
+    this.successionProof,
   });
+
+  final List<ControlEntry>? successionProof;
+
+  static SpacePublicAuthorityLink? fromSuccession(List<ControlEntry> proof) {
+    if (proof.length != 4 ||
+        proof.take(3).any((e) => e.version != 24) ||
+        proof.last.version != 25 ||
+        proof.any(
+          (e) =>
+              !e.isStructurallyValid ||
+              e.authorPubKey.length != 32 ||
+              e.signature.length != 64,
+        )) {
+      return null;
+    }
+    final claim = proof.last;
+    return SpacePublicAuthorityLink(
+      previousOwner: proof.first.author,
+      nextOwner: claim.author,
+      authorSeq: claim.seq,
+      authorPreviousHash: claim.prevHash,
+      policyVersion: claim.policyVersion,
+      transferredAtMs: claim.createdAtMs,
+      previousOwnerPublicKey: proof.first.authorPubKey,
+      signature: claim.signature,
+      seen: claim.seen,
+      successionProof: List.unmodifiable(proof),
+    );
+  }
 
   static const int version = 1;
 
@@ -98,17 +125,48 @@ class SpacePublicAuthorityLink {
     required NodeId expectedPreviousOwner,
     required int descriptorIssuedAtMs,
     required SpacePublicSignatureVerifier verify,
-  }) =>
-      isStructurallyValid &&
-      previousOwner == expectedPreviousOwner &&
-      transferredAtMs <=
-          descriptorIssuedAtMs + kSpacePublicClockSkew.inMilliseconds &&
-      verify(
+    String term = 'genesis',
+  }) {
+    final deadline =
+        descriptorIssuedAtMs + kSpacePublicClockSkew.inMilliseconds;
+    if (!isStructurallyValid ||
+        previousOwner != expectedPreviousOwner ||
+        transferredAtMs > deadline) {
+      return false;
+    }
+    final proof = successionProof;
+    if (proof == null) {
+      return verify(
         signer: previousOwner,
         publicKey: previousOwnerPublicKey,
         message: transferCanonicalBytes(spaceId),
         signature: signature,
       );
+    }
+    final link = fromSuccession(proof);
+    if (link == null ||
+        link.previousOwner != previousOwner ||
+        link.nextOwner != nextOwner ||
+        !_sameBytes(link.signature, signature)) {
+      return false;
+    }
+    final plan = SpaceSuccession(previousOwner)..term = term;
+    for (final entry in proof) {
+      if (entry.groupId != spaceId ||
+          entry.createdAtMs > deadline ||
+          !plan.permits(entry, (_) => true) ||
+          !verify(
+            signer: entry.author,
+            publicKey: entry.authorPubKey,
+            message: entry.canonicalBytes(),
+            signature: entry.signature,
+          )) {
+        return false;
+      }
+      plan.accept(entry);
+    }
+    return plan.owner == nextOwner;
+  }
 
   Map<String, dynamic> toJson() => {
     'v': version,
@@ -222,11 +280,27 @@ List<SpacePublicAuthorityLink>? buildSpacePublicAuthorityChain({
   required Iterable<ControlEntry> acceptedControl,
 }) {
   var currentOwner = genesisOwner;
+  final plan = SpaceSuccession(genesisOwner);
   final result = <SpacePublicAuthorityLink>[];
   for (final entry in acceptedControl) {
-    if (entry.op != ControlOp.transferOwnership) continue;
-    if (entry.groupId != spaceId || entry.author != currentOwner) return null;
-    final link = SpacePublicAuthorityLink.fromControlEntry(entry);
+    if (entry.op != ControlOp.transferOwnership) {
+      plan.accept(entry);
+      continue;
+    }
+    if (entry.groupId != spaceId) return null;
+    SpacePublicAuthorityLink? link;
+    if (entry.version == 25) {
+      if (!plan.permits(entry, (_) => true)) return null;
+      link = SpacePublicAuthorityLink.fromSuccession([
+        plan.appointment!,
+        for (final id in plan.witnesses) plan.approvals[id]!,
+        entry,
+      ]);
+    } else {
+      if (entry.author != currentOwner) return null;
+      link = SpacePublicAuthorityLink.fromControlEntry(entry);
+    }
+    plan.accept(entry);
     if (link == null) return null;
     result.add(link);
     if (result.length > kSpacePublicAuthorityMaxLinks) return null;
@@ -376,8 +450,10 @@ class SpacePublicDescriptor {
 
   bool _verifyAuthorityChain(SpacePublicSignatureVerifier verify) {
     var currentOwner = genesisManifest.owner;
+    var term = 'genesis';
     for (final link in authorityChain) {
       if (!link.verifyFor(
+        term: term,
         spaceId: spaceId,
         expectedPreviousOwner: currentOwner,
         descriptorIssuedAtMs: issuedAtMs,
@@ -385,6 +461,7 @@ class SpacePublicDescriptor {
       )) {
         return false;
       }
+      term = crypto.sha256.convert(link.signature).toString();
       currentOwner = link.nextOwner;
     }
     return currentOwner == publisher;
@@ -713,6 +790,7 @@ class SpacePublicDiscoveryPayload {
     required this.holder,
     this.channelNames = const [],
     this.channelSignature,
+    this.channelIssuedAtMs,
   });
 
   final SpacePublicDescriptor descriptor;
@@ -723,23 +801,34 @@ class SpacePublicDiscoveryPayload {
   static const maxChannels = 8;
   final List<String> channelNames;
   final Uint8List? channelSignature;
+  // v3 binds the owner's list to the descriptor, independently of the
+  // short-lived holder. A newer signed empty list withdraws all names.
+  final int? channelIssuedAtMs;
 
   Uint8List channelBytes() => Uint8List.fromList(
     utf8.encode(
       jsonEncode([
-        'xveil.space.channel-names.v1',
+        channelIssuedAtMs == null
+            ? 'xveil.space.channel-names.v1'
+            : 'xveil.space.channel-names.v2',
         descriptor.descriptorHash,
-        base64Encode(holder.signature),
+        channelIssuedAtMs ?? base64Encode(holder.signature),
         channelNames,
       ]),
     ),
   );
 
   Map<String, dynamic> toJson() => {
-    'v': channelNames.isEmpty ? 1 : 2,
+    'v': channelIssuedAtMs != null
+        ? 3
+        : channelNames.isEmpty
+        ? 1
+        : 2,
+    if (channelIssuedAtMs != null) 'namesIssuedAt': channelIssuedAtMs,
     'descriptor': descriptor.toJson(),
     'holder': holder.toJson(),
-    if (channelNames.isNotEmpty) 'names': channelNames,
+    if (channelNames.isNotEmpty || channelIssuedAtMs != null)
+      'names': channelNames,
     if (channelSignature != null)
       'namesSignature': base64Encode(channelSignature!),
   };
@@ -752,11 +841,16 @@ class SpacePublicDiscoveryPayload {
       holder.descriptorHash == descriptor.descriptorHash &&
       holder.publicFeedManifestHash == descriptor.publicFeedManifestHash &&
       holder.verifyAt(nowMs, verify) &&
-      (channelNames.isEmpty
+      (channelNames.isEmpty && channelIssuedAtMs == null
           ? channelSignature == null
-          : holder.holder == descriptor.publisher &&
+          : (channelIssuedAtMs == null
+                    ? holder.holder == descriptor.publisher
+                    : channelIssuedAtMs! > 0 &&
+                          channelIssuedAtMs! <=
+                              nowMs + kSpacePublicClockSkew.inMilliseconds &&
+                          channelIssuedAtMs! < descriptor.expiresAtMs) &&
                 channelSignature?.length == 64 &&
-                _validNames(channelNames) &&
+                (channelNames.isEmpty || _validNames(channelNames)) &&
                 verify(
                   signer: descriptor.publisher,
                   publicKey: descriptor.publisherPublicKey,
@@ -777,13 +871,15 @@ class SpacePublicDiscoveryPayload {
 
   static SpacePublicDiscoveryPayload? fromJson(Object? value) {
     if (value is! Map) return null;
-    final listing = value['v'] == 2;
+    final relay = value['v'] == 3;
+    final listing = relay || value['v'] == 2;
     if ((!listing && value['v'] != 1) ||
         !_hasOnlyKeys(value, {
           'v',
           'descriptor',
           'holder',
           if (listing) ...['names', 'namesSignature'],
+          if (relay) 'namesIssuedAt',
         })) {
       return null;
     }
@@ -806,10 +902,12 @@ class SpacePublicDiscoveryPayload {
     final signature = value['namesSignature'];
     if (names is! List ||
         names.any((s) => s is! String) ||
-        !_validNames(names.cast<String>()) ||
+        (!(relay && names.isEmpty) && !_validNames(names.cast<String>())) ||
         signature is! String ||
         signature.length != 88 ||
-        holder.holder != descriptor.publisher) {
+        (relay
+            ? value['namesIssuedAt'] is! int
+            : holder.holder != descriptor.publisher)) {
       return null;
     }
     try {
@@ -818,6 +916,7 @@ class SpacePublicDiscoveryPayload {
         holder: holder,
         channelNames: List<String>.unmodifiable(names),
         channelSignature: base64Decode(signature),
+        channelIssuedAtMs: value['namesIssuedAt'] as int?,
       );
     } on FormatException {
       return null;
@@ -974,6 +1073,20 @@ Uint8List _encodeSpacePublicAuthorityChain(
       'exceeds public authority limit',
     );
   }
+  if (rows.any((link) => link.successionProof != null)) {
+    return Uint8List.fromList([
+      0x58,
+      0x41,
+      3,
+      ...utf8.encode(
+        jsonEncode([
+          for (final row in rows)
+            row.successionProof?.map((e) => e.toJson()).toList() ??
+                row.toJson(),
+        ]),
+      ),
+    ]);
+  }
   // XA1 predates ControlEntry.seen. Keep its exact bytes for legacy chains;
   // XA2 adds a length-prefixed UTF-8 field to every link so the original
   // control signature can be reconstructed, including null versus empty.
@@ -1021,6 +1134,32 @@ List<SpacePublicAuthorityLink>? _decodeSpacePublicAuthorityChain(
 ) {
   if (bytes.length < 4 || bytes.length > kSpacePublicDiscoveryPayloadMaxBytes) {
     return null;
+  }
+  if (_sameBytes(bytes.sublist(0, 3), [0x58, 0x41, 3])) {
+    final rows = jsonDecode(utf8.decode(bytes.sublist(3)));
+    if (rows is! List || rows.length > kSpacePublicAuthorityMaxLinks) {
+      return null;
+    }
+    final links = <SpacePublicAuthorityLink>[];
+    for (final row in rows) {
+      SpacePublicAuthorityLink? link;
+      if (row is List) {
+        if (row.length != 4) return null;
+        final proof = row
+            .map(ControlEntry.fromJson)
+            .whereType<ControlEntry>()
+            .toList();
+        link = SpacePublicAuthorityLink.fromSuccession(proof);
+      } else {
+        link = SpacePublicAuthorityLink.fromJson(row);
+      }
+      if (link == null) return null;
+      links.add(link);
+    }
+    if (!_sameBytes(bytes, _encodeSpacePublicAuthorityChain(links))) {
+      return null;
+    }
+    return links;
   }
   final causal = _sameBytes(
     bytes.sublist(0, 3),

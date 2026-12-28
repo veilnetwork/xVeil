@@ -115,6 +115,7 @@ import 'space_observability.dart';
 
 part 'group_service_types.dart';
 part 'group_service_channel_listing.dart';
+part 'group_service_succession.dart';
 part 'group_service_signers.dart';
 part 'group_service_channel_keys.dart';
 part 'group_service_channel_queries.dart';
@@ -2869,6 +2870,20 @@ class GroupService implements ArchiveGroups {
       );
       if (refreshed != null) return refreshed;
     }
+    // A public-only subscriber retains the signed feed across restarts.
+    // Re-attest it while valid even if all previous DHT carriers expired.
+    final snapshot = _publicSubscriptionSnapshots[spaceId.hex];
+    if (snapshot != null &&
+        await _localSpaceAcceptsPublicDescriptor(
+          spaceId,
+          snapshot.package.descriptor,
+        )) {
+      final refreshed = _signVerifiedPublicHolder(
+        descriptor: snapshot.package.descriptor,
+        feed: snapshot.package.projection,
+      );
+      if (refreshed != null) return refreshed;
+    }
     final route = SpaceDiscoveryCarrierRoute.direct(spaceId);
     final payloads = await _resolvePublicDiscoveryRoute(
       route,
@@ -2980,12 +2995,16 @@ class GroupService implements ArchiveGroups {
         final listing = await _channelListing(payload);
         if (listing != null) {
           final terms = spaceChannelPublishedSearchTerms(listing.channelNames);
-          for (final term in terms) {
+          for (final route in [
+            _listingRoute(payload.descriptor.spaceId),
+            for (final term in terms)
+              SpaceDiscoveryCarrierRoute.search(
+                spaceChannelSearchTokenHash(term),
+              ),
+          ]) {
             records.add(
               SpaceDiscoveryCarrier.sign(
-                route: SpaceDiscoveryCarrierRoute.search(
-                  spaceChannelSearchTokenHash(term),
-                ),
+                route: route,
                 payload: listing,
                 holder: NodeId(blake3Hash(_signer.selfPubKey)),
                 holderPublicKey: _signer.selfPubKey,
@@ -3280,7 +3299,8 @@ class GroupService implements ArchiveGroups {
       final payload = SpacePublicDiscoveryPayload.fromBytes(carrier.payload);
       if (payload == null) continue;
       final identity =
-          '${payload.descriptor.descriptorHash}:${payload.holder.holder.hex}';
+          '${payload.descriptor.descriptorHash}:${payload.holder.holder.hex}:'
+          '${payload.channelIssuedAtMs}';
       if (seen.add(identity)) payloads.add(payload);
       // Five bounded holder slots from five replicas plus our local samples.
       // Keep all of them until verified authority/quorum merge; stopping at
@@ -4458,6 +4478,7 @@ class GroupService implements ArchiveGroups {
     bool? sovereignManifestValid,
   }) {
     if (!e.isStructurallyValid) return false;
+    if (e.version >= 24 && !manifest.isSpace) return false;
     if ((e.version == 17 ||
             e.version == 18 ||
             e.version == 19 ||
@@ -11180,6 +11201,7 @@ class GroupService implements ArchiveGroups {
   Future<bool> _addControlOp(
     NodeId groupId,
     ControlOp op, {
+    bool succession = false,
     NodeId? target,
     GroupRole? role,
     String? text,
@@ -11317,7 +11339,9 @@ class GroupService implements ArchiveGroups {
       ControlEntry signMutation(int seq, String prevHash, String? seen) =>
           _signer.signControl(
             ControlEntry(
-              version: authorityBoundary != null
+              version: succession
+                  ? (op == ControlOp.transferOwnership ? 25 : 24)
+                  : authorityBoundary != null
                   ? 22
                   : lifecycleTransition != null
                   ? lifecycleTransition.recoveryDeadlineMs == null

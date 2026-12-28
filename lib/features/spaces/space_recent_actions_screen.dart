@@ -41,6 +41,9 @@ String spaceActionTitle(
     l.spaceActionSpaceProfileMediaChanged,
   SpaceActionKind.rulesPublished => l.spaceActionRulesPublished,
   SpaceActionKind.rulesAccepted => l.spaceActionRulesAccepted(member),
+  SpaceActionKind.successorAppointed => l.spaceActionAppointed,
+  SpaceActionKind.successionRevoked => l.spaceActionRevoked,
+  SpaceActionKind.successionApproved => l.spaceActionApproved,
   SpaceActionKind.accessPolicyChanged => l.spaceActionAccessPolicyChanged,
   SpaceActionKind.retentionChanged => l.spaceActionRetentionChanged,
   SpaceActionKind.spaceArchived => l.spaceActionSpaceArchived,
@@ -102,6 +105,9 @@ IconData _actionIcon(SpaceActionKind kind) => switch (kind) {
   SpaceActionKind.memberRemoved ||
   SpaceActionKind.memberLeft => Icons.person_outline,
   SpaceActionKind.roleChanged ||
+  SpaceActionKind.successorAppointed ||
+  SpaceActionKind.successionRevoked ||
+  SpaceActionKind.successionApproved ||
   SpaceActionKind.ownershipTransferred ||
   SpaceActionKind.authorityWithdrawn ||
   SpaceActionKind.authorityReturned ||

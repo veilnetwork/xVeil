@@ -766,6 +766,54 @@ class AppL10nEs extends AppL10n {
       'Otros nodos podrán compartir el perfil, las publicaciones públicas y un enlace para unirse sin aprobación. Esta opción no se puede cambiar después de crear la comunidad.';
 
   @override
+  String get spaceActionAppointed => 'Designó un sucesor';
+
+  @override
+  String get spaceActionRevoked => 'Revocó la designación';
+
+  @override
+  String get spaceActionApproved => 'Aprobó la sucesión';
+
+  @override
+  String get spaceContinuity => 'Continuidad de la comunidad';
+
+  @override
+  String get spaceSuccessionHint =>
+      'Ambas personas de confianza deben aprobar antes de que el sucesor asuma el control. Pueden hacerlo aunque el propietario esté en línea. La prueba pública incluye los identificadores de los firmantes y referencias al registro de control.';
+
+  @override
+  String get spaceSuccessor => 'Sucesor';
+
+  @override
+  String get spaceWitness => 'Persona de confianza';
+
+  @override
+  String get spaceAppoint => 'Designar sucesor';
+
+  @override
+  String get spaceCancelPlan => 'Revocar designación';
+
+  @override
+  String get spaceApprovePlan => 'Aprobar transferencia';
+
+  @override
+  String get spaceClaimPlan => 'Asumir el control';
+
+  @override
+  String get spaceFork => 'Crear continuación';
+
+  @override
+  String get spaceForkHint =>
+      'Se creará una comunidad privada separada con un enlace al original. Los miembros, mensajes y archivos permanecerán en el original.';
+
+  @override
+  String get spaceOrigin => 'Comunidad original';
+
+  @override
+  String get spacePlanMissing =>
+      'Sin sucesor. El propietario necesita otros tres miembros para designarlo.';
+
+  @override
   String get spaceChannelList => 'Mostrar el canal en la búsqueda';
 
   @override
@@ -773,11 +821,11 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get spaceChannelListHint =>
-      'Cualquiera podrá encontrar la comunidad por el nombre del canal. Solo los miembros podrán leer los mensajes. Este dispositivo puede publicar hasta 8 canales por comunidad.';
+      'Cualquiera podrá encontrar la comunidad por el nombre del canal. Suscriptores y miembros podrán compartir hasta 8 nombres firmados. Solo los miembros podrán leer los mensajes.';
 
   @override
   String get spaceChannelUnlistHint =>
-      'Este dispositivo dejará de publicar el nombre. Las copias pueden aparecer en las búsquedas hasta dos horas más.';
+      'Este dispositivo publicará la retirada. Otros nodos pueden seguir compartiendo el anuncio anterior hasta siete días.';
 
   @override
   String get spaceChannelListingFailed =>

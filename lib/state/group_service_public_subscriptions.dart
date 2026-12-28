@@ -380,7 +380,9 @@ class _PublicSubscriptions {
         final next = Set<String>.of(index.ids)..remove(spaceId.hex);
         await _owner._savePublicSubscriptionIndex(next);
         _owner._publicSubscriptionSnapshots.remove(spaceId.hex);
+        _owner._publishedPublicSpaceDescriptors.remove(spaceId.hex);
         try {
+          await _owner._storage.putSetting(_owner._listingCacheKey(spaceId), '');
           await _owner._storage.putSetting(
             _owner._spaceSubscriptionKey(spaceId),
             '',

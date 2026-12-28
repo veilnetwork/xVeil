@@ -1383,6 +1383,96 @@ abstract class AppL10n {
   /// **'Other nodes can share the profile, public feed and a link to join without approval. You cannot change this setting after creation.'**
   String get spaceSearchConsent;
 
+  /// No description provided for @spaceActionAppointed.
+  ///
+  /// In en, this message translates to:
+  /// **'Appointed a successor'**
+  String get spaceActionAppointed;
+
+  /// No description provided for @spaceActionRevoked.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoked the appointment'**
+  String get spaceActionRevoked;
+
+  /// No description provided for @spaceActionApproved.
+  ///
+  /// In en, this message translates to:
+  /// **'Approved succession'**
+  String get spaceActionApproved;
+
+  /// No description provided for @spaceContinuity.
+  ///
+  /// In en, this message translates to:
+  /// **'Community continuity'**
+  String get spaceContinuity;
+
+  /// No description provided for @spaceSuccessionHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Both trusted members must approve before the successor takes ownership. They can do this even while the owner is online. In public search, proof of transfer includes signer IDs and control log references.'**
+  String get spaceSuccessionHint;
+
+  /// No description provided for @spaceSuccessor.
+  ///
+  /// In en, this message translates to:
+  /// **'Successor'**
+  String get spaceSuccessor;
+
+  /// No description provided for @spaceWitness.
+  ///
+  /// In en, this message translates to:
+  /// **'Trusted member'**
+  String get spaceWitness;
+
+  /// No description provided for @spaceAppoint.
+  ///
+  /// In en, this message translates to:
+  /// **'Appoint successor'**
+  String get spaceAppoint;
+
+  /// No description provided for @spaceCancelPlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoke appointment'**
+  String get spaceCancelPlan;
+
+  /// No description provided for @spaceApprovePlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Approve transfer'**
+  String get spaceApprovePlan;
+
+  /// No description provided for @spaceClaimPlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Take ownership'**
+  String get spaceClaimPlan;
+
+  /// No description provided for @spaceFork.
+  ///
+  /// In en, this message translates to:
+  /// **'Create continuation'**
+  String get spaceFork;
+
+  /// No description provided for @spaceForkHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Create a separate private community with a link to the original. Members, messages and files stay in the original.'**
+  String get spaceForkHint;
+
+  /// No description provided for @spaceOrigin.
+  ///
+  /// In en, this message translates to:
+  /// **'Original community'**
+  String get spaceOrigin;
+
+  /// No description provided for @spacePlanMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'No successor appointed. The owner needs three other members to set up succession.'**
+  String get spacePlanMissing;
+
   /// No description provided for @spaceChannelList.
   ///
   /// In en, this message translates to:
@@ -1398,13 +1488,13 @@ abstract class AppL10n {
   /// No description provided for @spaceChannelListHint.
   ///
   /// In en, this message translates to:
-  /// **'Anyone can find the community by this channel name. Messages remain members-only. This device can list up to 8 channels per community.'**
+  /// **'Anyone can find the community by this channel name. Subscribers and members may share up to 8 signed names. Channel messages remain members-only.'**
   String get spaceChannelListHint;
 
   /// No description provided for @spaceChannelUnlistHint.
   ///
   /// In en, this message translates to:
-  /// **'This device will stop listing the name. Copies can remain searchable for up to two hours.'**
+  /// **'This device will publish a withdrawal. Other nodes may continue sharing the old listing for up to seven days.'**
   String get spaceChannelUnlistHint;
 
   /// No description provided for @spaceChannelListingFailed.
