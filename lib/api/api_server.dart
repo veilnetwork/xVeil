@@ -476,6 +476,11 @@ Map<String, dynamic> openApiSpec({
             'independentHolders',
           ],
           'properties': {
+            'matchedChannels': {
+              'type': 'array',
+              'maxItems': 8,
+              'items': {'type': 'string', 'maxLength': 100},
+            },
             'spaceId': {'type': 'string', 'pattern': r'^[0-9a-f]{64}$'},
             'name': {'type': 'string', 'maxLength': 160},
             'description': {'type': 'string', 'maxLength': 4096},

@@ -114,6 +114,7 @@ import 'group_epoch_service.dart';
 import 'space_observability.dart';
 
 part 'group_service_types.dart';
+part 'group_service_channel_listing.dart';
 part 'group_service_signers.dart';
 part 'group_service_channel_keys.dart';
 part 'group_service_channel_queries.dart';
@@ -1126,6 +1127,7 @@ class GroupService implements ArchiveGroups {
   bool _spaceDiscoveryPublishRunning = false;
   bool _spaceDiscoveryPublishWakeRequested = false;
   bool _spaceDiscoveryChangesBound = false;
+  int _spaceListingRevision = 0;
   final _spaceDiscoveryPublicationElapsed = startContinuousElapsedClock();
   @visibleForTesting
   Duration Function()? debugSpaceDiscoveryPublicationElapsed;
@@ -2971,6 +2973,31 @@ class GroupService implements ArchiveGroups {
         failures += routes.length;
         continue;
       }
+      // A failure in the optional listing cannot suppress the parent routes.
+      final listingRevision = _spaceListingRevision;
+      var listingFailed = false;
+      try {
+        final listing = await _channelListing(payload);
+        if (listing != null) {
+          final terms = spaceChannelPublishedSearchTerms(listing.channelNames);
+          for (final term in terms) {
+            records.add(
+              SpaceDiscoveryCarrier.sign(
+                route: SpaceDiscoveryCarrierRoute.search(
+                  spaceChannelSearchTokenHash(term),
+                ),
+                payload: listing,
+                holder: NodeId(blake3Hash(_signer.selfPubKey)),
+                holderPublicKey: _signer.selfPubKey,
+                sign: _signer.signDetached,
+              ).toBytes(),
+            );
+          }
+        }
+      } catch (_) {
+        listingFailed = true;
+        failures++;
+      }
       var publishedForSpace = 0;
       // Four concurrent native calls keep the first publication responsive
       // without opening one runtime/fan-out for every prefix at once.
@@ -2997,7 +3024,9 @@ class GroupService implements ArchiveGroups {
         }
       }
       if (publishedForSpace > 0) spacesPublished++;
-      if (publishedForSpace == records.length) {
+      if (!listingFailed &&
+          publishedForSpace == records.length &&
+          listingRevision == _spaceListingRevision) {
         _publishedPublicSpaceDescriptors[payload.descriptor.spaceId.hex] = (
           descriptorHash: payload.descriptor.descriptorHash,
           publishedAt: publishNow,
@@ -3040,12 +3069,12 @@ class GroupService implements ArchiveGroups {
     timeout: timeout,
   ))?.descriptor;
 
-  /// Search the public index. Global results require the same owner descriptor
-  /// hash to be observed from at least two independent holder identities.
+  /// A verified owner descriptor and one signed availability announcement
+  /// suffice for discovery. Callers may require additional independent copies.
   Future<List<SpacePublicDiscoveryResult>> searchPublicSpaceDiscovery(
     String query, {
     Duration timeout = const Duration(seconds: 8),
-    int minimumIndependentHolders = 2,
+    int minimumIndependentHolders = 1,
   }) async {
     final outcome = await searchPublicSpaceDiscoveryOutcome(
       query,
@@ -3056,12 +3085,12 @@ class GroupService implements ArchiveGroups {
   }
 
   /// Search plus a bounded availability/quorum diagnostic for interactive
-  /// clients. One-holder matches never become results for global search; they
-  /// only produce [SpacePublicDiscoverySearchStatus.partialQuorum].
+  /// clients. Only an explicitly stricter availability threshold can yield
+  /// [SpacePublicDiscoverySearchStatus.partialQuorum].
   Future<SpacePublicDiscoverySearchOutcome> searchPublicSpaceDiscoveryOutcome(
     String query, {
     Duration timeout = const Duration(seconds: 8),
-    int minimumIndependentHolders = 2,
+    int minimumIndependentHolders = 1,
   }) async {
     final terms = spaceDiscoveryQueryTerms(query);
     if (terms.isEmpty) {
@@ -3086,12 +3115,14 @@ class GroupService implements ArchiveGroups {
       final end = min(offset + 2, terms.length);
       final batches = await Future.wait([
         for (final term in terms.sublist(offset, end))
-          _resolvePublicDiscoveryRouteWithAvailability(
-            SpaceDiscoveryCarrierRoute.search(
-              spaceDiscoverySearchTokenHash(term),
+          for (final hash in [
+            spaceDiscoverySearchTokenHash,
+            spaceChannelSearchTokenHash,
+          ])
+            _resolvePublicDiscoveryRouteWithAvailability(
+              SpaceDiscoveryCarrierRoute.search(hash(term)),
+              timeout: timeout,
             ),
-            timeout: timeout,
-          ),
       ]);
       for (final batch in batches) {
         routeAvailable = routeAvailable || batch.available;
@@ -3128,7 +3159,7 @@ class GroupService implements ArchiveGroups {
   Future<List<SpacePublicDescriptor>> searchPublicSpaces(
     String query, {
     Duration timeout = const Duration(seconds: 8),
-    int minimumIndependentHolders = 2,
+    int minimumIndependentHolders = 1,
   }) async => [
     for (final result in await searchPublicSpaceDiscovery(
       query,
@@ -3151,11 +3182,16 @@ class GroupService implements ArchiveGroups {
       nowMs: nowMs,
       verify: _signer.verifyDetached,
       minimumIndependentHolders: minimumIndependentHolders,
-      query: query ?? '',
     );
+    // Filter after authority and freshness selection, so an older name
+    // cannot bring back a superseded owner or descriptor.
+    final normalized = normalizeSpaceDiscoverySearchText(query ?? '');
+    bool matches(String value) =>
+        normalizeSpaceDiscoverySearchText(value).contains(normalized);
     final results = <SpacePublicDiscoveryResult>[];
     for (final descriptor in descriptors) {
       final holders = <String, SpacePublicHolderAnnouncement>{};
+      final matched = <String>{};
       for (final payload in rows) {
         final holder = payload.holder;
         if (payload.descriptor.descriptorHash != descriptor.descriptorHash ||
@@ -3167,12 +3203,28 @@ class GroupService implements ArchiveGroups {
           continue;
         }
         holders[holder.holder.hex] = holder;
+        if (normalized.isNotEmpty &&
+            payload.channelNames.isNotEmpty &&
+            payload.verifyAt(nowMs, _signer.verifyDetached)) {
+          matched.addAll(payload.channelNames.where(matches));
+        }
+      }
+      if (matched.isEmpty &&
+          !matches(descriptor.name) &&
+          !matches(descriptor.description)) {
+        continue;
       }
       final ordered = holders.values.toList()
         ..sort((left, right) => left.holder.hex.compareTo(right.holder.hex));
       if (ordered.length >= minimumIndependentHolders) {
         results.add(
-          SpacePublicDiscoveryResult(descriptor: descriptor, holders: ordered),
+          SpacePublicDiscoveryResult(
+            descriptor: descriptor,
+            holders: ordered,
+            matchedChannels: matched.take(
+              SpacePublicDiscoveryPayload.maxChannels,
+            ),
+          ),
         );
       }
     }
@@ -3450,7 +3502,8 @@ class GroupService implements ArchiveGroups {
 
   void _nudgePublicSpaceDiscovery() {
     if (_disposed || _spaceDiscoveryTransport == null) return;
-    _spaceDiscoveryNudgeTimer?.cancel();
+    // Continuous chat traffic must not postpone a new listing forever.
+    if (_spaceDiscoveryNudgeTimer?.isActive == true) return;
     _spaceDiscoveryNudgeTimer = Timer(
       const Duration(seconds: 2),
       () => unawaited(

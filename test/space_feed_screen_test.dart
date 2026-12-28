@@ -864,6 +864,15 @@ void main() {
         visibility: SpaceVisibility.public,
         discoverable: true,
       );
+      final channelId = await ownerService.createChannel(
+        spaceId,
+        name: 'Evening bulletin',
+        kind: SpaceChannelKind.text,
+      );
+      final channel = (await ownerService.channelsOf(
+        spaceId,
+      )).singleWhere((c) => c.channelId == channelId);
+      expect(await ownerService.setChannelSearchListing(channel, true), isTrue);
       await ownerService.publishSpacePost(
         spaceId,
         title: 'Verified history',
@@ -905,7 +914,7 @@ void main() {
       expect(queryField.decoration?.labelText, 'Search');
       expect(
         find.bySemanticsLabel(
-          'Search by name, or paste an exact node_id from a trusted source.',
+          'Enter at least two characters of a community or channel name, or the exact community node_id.',
         ),
         findsOneWidget,
       );
@@ -915,10 +924,17 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
-      expect(
-        find.textContaining('not yet have enough independent verified holders'),
-        findsOneWidget,
+      expect(find.text('Exact discovery garden'), findsOneWidget);
+      expect(find.textContaining('One source.'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const ValueKey('public-space-discovery-query')),
+        'bulletin',
       );
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(find.text('Exact discovery garden'), findsOneWidget);
+      expect(find.textContaining('Evening bulletin'), findsOneWidget);
+      expect(await readerService.load(spaceId), isNull);
 
       await tester.enterText(
         find.byKey(const ValueKey('public-space-discovery-query')),

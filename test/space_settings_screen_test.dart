@@ -824,6 +824,69 @@ void main() {
     },
   );
 
+  testWidgets('listing a channel name requires a separate owner confirmation', (
+    tester,
+  ) async {
+    final storage = FakeHvContainer().storage();
+    await storage.open(password: 'pw', createIfMissing: true);
+    final service = GroupService(storage, _Signer(_id(71)));
+    addTearDown(service.dispose);
+    final id = await service.createSpace(
+      'Channel lab',
+      visibility: SpaceVisibility.public,
+      discoverable: true,
+    );
+    final channelId = await service.createChannel(
+      id,
+      name: 'Evening news',
+      kind: SpaceChannelKind.text,
+    );
+    final channel = (await service.channelsOf(
+      id,
+    )).singleWhere((c) => c.channelId == channelId);
+    await tester.binding.setSurfaceSize(const Size(390, 740));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [groupServiceProvider.overrideWithValue(service)],
+        child: MaterialApp(
+          localizationsDelegates: AppL10n.localizationsDelegates,
+          supportedLocales: AppL10n.supportedLocales,
+          home: SpaceScreen(spaceIdHex: id.hex),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> tap(String key) async {
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+    }
+
+    for (final enable in [true, false]) {
+      await tap('space-channel-manage-${channel.channelId.hex}');
+      await tap('space-channel-discovery-action');
+      expect(await service.channelSearchListing(channel), !enable);
+      await tap('space-channel-discovery-confirm');
+      expect(await service.channelSearchListing(channel), enable);
+    }
+    await tester.tap(find.byType(FloatingActionButton));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('space-channel-name')),
+      'Another bulletin',
+    );
+    final box = find.byKey(const ValueKey('space-channel-create-listing'));
+    expect(tester.widget<CheckboxListTile>(box).value, isFalse);
+    await tester.ensureVisible(box);
+    await tester.pumpAndSettle();
+    await tap('space-channel-create-listing');
+    await tap('space-channel-save');
+    final created = (await service.channelsOf(
+      id,
+    )).singleWhere((c) => c.name == 'Another bulletin');
+    expect(await service.channelSearchListing(created), isTrue);
+  });
+
   testWidgets('Space channels support categories, history and restore', (
     tester,
   ) async {
@@ -961,6 +1024,10 @@ void main() {
         find.byKey(ValueKey('space-channel-manage-${channelId!.hex}')),
       );
       await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('space-channel-discovery-action')),
+        findsNothing,
+      );
       await tester.tap(
         find.byKey(const ValueKey('space-channel-retention-action')),
       );

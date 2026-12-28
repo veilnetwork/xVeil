@@ -1398,6 +1398,8 @@ final class GroupApiAdapter {
       // Holder identities are routing internals. The API exposes only the
       // independently verified availability count needed to explain quorum.
       'independentHolders': result.holders.length,
+      if (result.matchedChannels.isNotEmpty)
+        'matchedChannels': result.matchedChannels,
     };
   }
 

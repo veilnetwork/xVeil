@@ -80,10 +80,13 @@ class SpaceScreen extends ConsumerWidget {
           channel.channelId.hex,
     };
     if (!canCreateAtRoot && allowedCategoryIds.isEmpty) return;
+    final canList = await service.canListChannelNames(spaceId);
+    if (!context.mounted) return;
     final result = await _showChannelEditor(
       context,
       channels: channels,
       members: state.members.values,
+      canList: canList,
       canCreateAtRoot: canCreateAtRoot,
       allowedCategoryIds: allowedCategoryIds,
     );
@@ -103,7 +106,22 @@ class SpaceScreen extends ConsumerWidget {
       access: result.access,
       members: result.members,
     );
-    if (created == null && context.mounted) {
+    if (created != null && result.listInSearch) {
+      final match = (await service.channelsOf(spaceId))
+          .where((c) => c.channelId == created && c.name == result.name)
+          .firstOrNull;
+      final listed =
+          match != null && await service.setChannelSearchListing(match, true);
+      if (!context.mounted) return;
+      final l = AppL10n.of(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            listed ? l.spaceChannelListed : l.spaceChannelListingFailed,
+          ),
+        ),
+      );
+    } else if (created == null && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(AppL10n.of(context).spaceOperationFailed)),
       );
@@ -116,12 +134,14 @@ class SpaceScreen extends ConsumerWidget {
     SpaceChannel? current,
     Iterable<GroupMember> members = const <GroupMember>[],
     bool canCreateAtRoot = true,
+    bool canList = false,
     Set<String>? allowedCategoryIds,
   }) async {
     final l = AppL10n.of(context);
     var name = current?.name ?? '';
     var description = current?.description ?? '';
     var kind = current?.kind ?? SpaceChannelKind.text;
+    var listInSearch = false;
     var access = current?.access ?? SpaceChannelAccess.space;
     var categoryHex = current?.categoryId?.hex ?? '';
     var history = current?.history ?? SpaceChannelHistory.fromJoin;
@@ -205,6 +225,7 @@ class SpaceScreen extends ConsumerWidget {
                             if (value == null) return;
                             setDialogState(() {
                               kind = value;
+                              listInSearch = false;
                               if (kind == SpaceChannelKind.category) {
                                 access = SpaceChannelAccess.space;
                                 categoryHex = '';
@@ -237,6 +258,7 @@ class SpaceScreen extends ConsumerWidget {
                             if (value == null) return;
                             setDialogState(() {
                               access = value;
+                              listInSearch = false;
                               if (access != SpaceChannelAccess.space &&
                                   kind == SpaceChannelKind.category) {
                                 kind = SpaceChannelKind.text;
@@ -245,6 +267,18 @@ class SpaceScreen extends ConsumerWidget {
                             });
                           },
                   ),
+                  if (canList &&
+                      kind == SpaceChannelKind.text &&
+                      access == SpaceChannelAccess.space)
+                    CheckboxListTile(
+                      key: const ValueKey('space-channel-create-listing'),
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(l.spaceChannelList),
+                      subtitle: Text(l.spaceChannelListHint),
+                      value: listInSearch,
+                      onChanged: (v) =>
+                          setDialogState(() => listInSearch = v == true),
+                    ),
                   if (access == SpaceChannelAccess.space &&
                       kind != SpaceChannelKind.category) ...[
                     const SizedBox(height: 12),
@@ -362,6 +396,7 @@ class SpaceScreen extends ConsumerWidget {
                     description: description,
                     kind: kind,
                     access: access,
+                    listInSearch: listInSearch,
                     categoryId: categoryHex.isEmpty
                         ? null
                         : NodeId.fromHex(categoryHex),
@@ -478,6 +513,8 @@ class SpaceScreen extends ConsumerWidget {
     required bool canManageRetention,
   }) async {
     final l = AppL10n.of(context);
+    final listed = await service.channelSearchListing(channel);
+    if (!context.mounted) return;
     final action = await showAppModalBottomSheet<_SpaceChannelAction>(
       context: context,
       builder: (sheet) => SafeArea(
@@ -489,6 +526,13 @@ class SpaceScreen extends ConsumerWidget {
               title: Text(l.spaceChannelEdit),
               onTap: () => Navigator.of(sheet).pop(_SpaceChannelAction.edit),
             ),
+            if (listed != null)
+              ListTile(
+                key: const ValueKey('space-channel-discovery-action'),
+                leading: const Icon(Icons.travel_explore_outlined),
+                title: Text(listed ? l.spaceChannelUnlist : l.spaceChannelList),
+                onTap: () => Navigator.pop(sheet, _SpaceChannelAction.listing),
+              ),
             if (channel.access != SpaceChannelAccess.space)
               ListTile(
                 key: const ValueKey('space-channel-members-action'),
@@ -547,6 +591,39 @@ class SpaceScreen extends ConsumerWidget {
     if (action == null || !context.mounted) return;
     var applied = false;
     switch (action) {
+      case _SpaceChannelAction.listing:
+        if (listed == null) return;
+        final confirm = await showDialog<bool>(
+          context: context,
+          builder: (dialog) => AlertDialog(
+            title: Text(channel.name),
+            content: Text(
+              listed ? l.spaceChannelUnlistHint : l.spaceChannelListHint,
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog, false),
+                child: Text(MaterialLocalizations.of(dialog).cancelButtonLabel),
+              ),
+              FilledButton(
+                key: const ValueKey('space-channel-discovery-confirm'),
+                onPressed: () => Navigator.pop(dialog, true),
+                child: Text(listed ? l.spaceChannelUnlist : l.spaceChannelList),
+              ),
+            ],
+          ),
+        );
+        if (confirm != true || !context.mounted) return;
+        applied = await service.setChannelSearchListing(channel, !listed);
+        if (applied && context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                listed ? l.spaceChannelUnlisted : l.spaceChannelListed,
+              ),
+            ),
+          );
+        }
       case _SpaceChannelAction.retention:
         final saved = await _pickChannelRetention(
           context,
@@ -1197,6 +1274,7 @@ class SpaceScreen extends ConsumerWidget {
 }
 
 enum _SpaceChannelAction {
+  listing,
   members,
   rotateKey,
   retention,
@@ -1212,6 +1290,7 @@ class _SpaceChannelDraft {
     required this.description,
     required this.kind,
     required this.access,
+    required this.listInSearch,
     required this.categoryId,
     required this.history,
     required this.historySinceMs,
@@ -1222,6 +1301,7 @@ class _SpaceChannelDraft {
   final String description;
   final SpaceChannelKind kind;
   final SpaceChannelAccess access;
+  final bool listInSearch;
   final NodeId? categoryId;
   final SpaceChannelHistory history;
   final int? historySinceMs;

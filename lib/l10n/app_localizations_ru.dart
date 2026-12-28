@@ -761,8 +761,42 @@ class AppL10nRu extends AppL10n {
       'Другие узлы смогут распространять профиль, публичную ленту и ссылку для вступления без одобрения. После создания этот выбор изменить нельзя.';
 
   @override
+  String get spaceChannelList => 'Показать канал в поиске';
+
+  @override
+  String get spaceChannelUnlist => 'Убрать канал из поиска';
+
+  @override
+  String get spaceChannelListHint =>
+      'Любой сможет найти сообщество по этому названию канала. Сообщения останутся доступны только участникам. Название публикуется с этого устройства, до 8 каналов на сообщество.';
+
+  @override
+  String get spaceChannelUnlistHint =>
+      'Это устройство перестанет публиковать название. Копии объявления в сети могут оставаться в поиске до двух часов.';
+
+  @override
+  String get spaceChannelListingFailed =>
+      'Канал создан. Не удалось сохранить настройку поиска. Проверьте название и лимит в 8 каналов.';
+
+  @override
+  String get spaceChannelListed =>
+      'Название появится в поиске после распространения объявления.';
+
+  @override
+  String get spaceChannelUnlisted => 'Публикация названия остановлена.';
+
+  @override
+  String spaceChannelMatches(String names) {
+    return 'Каналы в сообществе — $names. Для чтения вступите в сообщество.';
+  }
+
+  @override
+  String get spaceSingleSource =>
+      'Один источник. Если он не в сети, лента может быть недоступна.';
+
+  @override
   String get spaceSearchEnabled =>
-      'Поиск разрешён. Для выдачи по названию нужны два независимых распространителя.';
+      'Поиск включён. Для публикации названий каналов откройте меню нужного канала.';
 
   @override
   String get spaceSearchDisabled =>
@@ -1206,11 +1240,12 @@ class AppL10nRu extends AppL10n {
   String get spaceDiscoveryTitle => 'Публичные сообщества';
 
   @override
-  String get spaceDiscoveryHint => 'Название или точный node_id';
+  String get spaceDiscoveryHint =>
+      'Название сообщества, канала или точный node_id';
 
   @override
   String get spaceDiscoveryIdle =>
-      'Ищите по названию или вставьте точный node_id из доверенного источника.';
+      'Введите название сообщества или канала от двух символов либо точный node_id сообщества.';
 
   @override
   String get spaceDiscoverySearching => 'Ищу проверенные публичные сообщества';
@@ -1230,7 +1265,7 @@ class AppL10nRu extends AppL10n {
 
   @override
   String get spaceDiscoveryNoVerifiedResults =>
-      'Нет публичных сообществ с подтверждённым кворумом распространителей.';
+      'Подходящих публичных объявлений не найдено.';
 
   @override
   String get spaceDiscoveryUnavailable =>

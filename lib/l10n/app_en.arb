@@ -245,7 +245,23 @@
   "spaceVisibilityPublicHint": "Posts can be shared publicly.",
   "spaceSearchListing": "List in public search",
   "spaceSearchConsent": "Other nodes can share the profile, public feed and a link to join without approval. You cannot change this setting after creation.",
-  "spaceSearchEnabled": "Search is enabled. Name searches require two independent holders.",
+  "spaceChannelList": "List channel in search",
+  "spaceChannelUnlist": "Remove channel from search",
+  "spaceChannelListHint": "Anyone can find the community by this channel name. Messages remain members-only. This device can list up to 8 channels per community.",
+  "spaceChannelUnlistHint": "This device will stop listing the name. Copies can remain searchable for up to two hours.",
+  "spaceChannelListingFailed": "Channel created. Could not save the search setting. Check the name and the 8-channel limit.",
+  "spaceChannelListed": "The channel name will appear once the listing spreads.",
+  "spaceChannelUnlisted": "This device stopped listing the name.",
+  "spaceChannelMatches": "Matching channels — {names}. Join the community to read them.",
+  "spaceSingleSource": "One source. The feed may be unavailable while it is offline.",
+  "@spaceChannelMatches": {
+    "placeholders": {
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "spaceSearchEnabled": "Search is on. Use a channel’s menu to list its name.",
   "spaceSearchDisabled": "Search was disabled at creation. Share a link or invitation.",
   "spaceVisibilityPrivateHint": "Membership is by invitation and community content is encrypted for current members.",
   "spaceVisibilitySecretHint": "Invitations hide the community name; content is encrypted and the community is never searchable.",
@@ -392,8 +408,8 @@
   "spacePublicUnsubscribeConfirm": "Remove this public subscription and its offline snapshot from this device?",
   "spaceDiscoveryAction": "Find public communities",
   "spaceDiscoveryTitle": "Find public communities",
-  "spaceDiscoveryHint": "Name or exact node_id",
-  "spaceDiscoveryIdle": "Search by name, or paste an exact node_id from a trusted source.",
+  "spaceDiscoveryHint": "Community or channel name, or exact node_id",
+  "spaceDiscoveryIdle": "Enter at least two characters of a community or channel name, or the exact community node_id.",
   "spaceDiscoverySearching": "Searching verified public communities",
   "spaceDiscoveryResults": "{count, plural, one{1 verified community} other{{count} verified communities}}",
   "@spaceDiscoveryResults": {
@@ -403,7 +419,7 @@
       }
     }
   },
-  "spaceDiscoveryNoVerifiedResults": "No public community reached verified holder quorum.",
+  "spaceDiscoveryNoVerifiedResults": "No matching public listings found.",
   "spaceDiscoveryUnavailable": "Public discovery is unavailable. Check the connection and try again.",
   "spaceDiscoveryPartialQuorum": "A matching announcement was found, but it does not yet have enough independent verified holders.",
   "spaceDiscoveryPosts": "{count, plural, =0{No publications} one{1 publication} other{{count} publications}}",

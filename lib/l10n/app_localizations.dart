@@ -1383,10 +1383,64 @@ abstract class AppL10n {
   /// **'Other nodes can share the profile, public feed and a link to join without approval. You cannot change this setting after creation.'**
   String get spaceSearchConsent;
 
+  /// No description provided for @spaceChannelList.
+  ///
+  /// In en, this message translates to:
+  /// **'List channel in search'**
+  String get spaceChannelList;
+
+  /// No description provided for @spaceChannelUnlist.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove channel from search'**
+  String get spaceChannelUnlist;
+
+  /// No description provided for @spaceChannelListHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Anyone can find the community by this channel name. Messages remain members-only. This device can list up to 8 channels per community.'**
+  String get spaceChannelListHint;
+
+  /// No description provided for @spaceChannelUnlistHint.
+  ///
+  /// In en, this message translates to:
+  /// **'This device will stop listing the name. Copies can remain searchable for up to two hours.'**
+  String get spaceChannelUnlistHint;
+
+  /// No description provided for @spaceChannelListingFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Channel created. Could not save the search setting. Check the name and the 8-channel limit.'**
+  String get spaceChannelListingFailed;
+
+  /// No description provided for @spaceChannelListed.
+  ///
+  /// In en, this message translates to:
+  /// **'The channel name will appear once the listing spreads.'**
+  String get spaceChannelListed;
+
+  /// No description provided for @spaceChannelUnlisted.
+  ///
+  /// In en, this message translates to:
+  /// **'This device stopped listing the name.'**
+  String get spaceChannelUnlisted;
+
+  /// No description provided for @spaceChannelMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'Matching channels — {names}. Join the community to read them.'**
+  String spaceChannelMatches(String names);
+
+  /// No description provided for @spaceSingleSource.
+  ///
+  /// In en, this message translates to:
+  /// **'One source. The feed may be unavailable while it is offline.'**
+  String get spaceSingleSource;
+
   /// No description provided for @spaceSearchEnabled.
   ///
   /// In en, this message translates to:
-  /// **'Search is enabled. Name searches require two independent holders.'**
+  /// **'Search is on. Use a channel’s menu to list its name.'**
   String get spaceSearchEnabled;
 
   /// No description provided for @spaceSearchDisabled.
@@ -2184,13 +2238,13 @@ abstract class AppL10n {
   /// No description provided for @spaceDiscoveryHint.
   ///
   /// In en, this message translates to:
-  /// **'Name or exact node_id'**
+  /// **'Community or channel name, or exact node_id'**
   String get spaceDiscoveryHint;
 
   /// No description provided for @spaceDiscoveryIdle.
   ///
   /// In en, this message translates to:
-  /// **'Search by name, or paste an exact node_id from a trusted source.'**
+  /// **'Enter at least two characters of a community or channel name, or the exact community node_id.'**
   String get spaceDiscoveryIdle;
 
   /// No description provided for @spaceDiscoverySearching.
@@ -2208,7 +2262,7 @@ abstract class AppL10n {
   /// No description provided for @spaceDiscoveryNoVerifiedResults.
   ///
   /// In en, this message translates to:
-  /// **'No public community reached verified holder quorum.'**
+  /// **'No matching public listings found.'**
   String get spaceDiscoveryNoVerifiedResults;
 
   /// No description provided for @spaceDiscoveryUnavailable.

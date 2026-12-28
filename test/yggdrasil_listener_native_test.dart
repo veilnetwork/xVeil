@@ -2306,14 +2306,16 @@ void main() {
           });
         }
         if (index == 2) {
-          await waitFor('one holder withheld', () async {
+          await waitFor('owner alone is searchable', () async {
             final outcome = await group.searchPublicSpaceDiscoveryOutcome(
               name,
               timeout: timeout,
             );
-            expect(outcome.results, isEmpty);
-            return outcome.status ==
-                SpacePublicDiscoverySearchStatus.partialQuorum;
+            if (outcome.results.isEmpty) return false;
+            final entry = outcome.results.single;
+            expect(entry.holders.map((h) => h.holder), [ids.first]);
+            expect(entry.descriptor.publisher, ids.first);
+            return outcome.status == SpacePublicDiscoverySearchStatus.available;
           });
         }
         await barrier('single');
@@ -2330,6 +2332,7 @@ void main() {
             final outcome = await group.searchPublicSpaceDiscoveryOutcome(
               name.toLowerCase(),
               timeout: timeout,
+              minimumIndependentHolders: 2,
             );
             if (outcome.results.isEmpty) return false;
             final entry = outcome.results.single;

@@ -761,8 +761,42 @@ class AppL10nEn extends AppL10n {
       'Other nodes can share the profile, public feed and a link to join without approval. You cannot change this setting after creation.';
 
   @override
+  String get spaceChannelList => 'List channel in search';
+
+  @override
+  String get spaceChannelUnlist => 'Remove channel from search';
+
+  @override
+  String get spaceChannelListHint =>
+      'Anyone can find the community by this channel name. Messages remain members-only. This device can list up to 8 channels per community.';
+
+  @override
+  String get spaceChannelUnlistHint =>
+      'This device will stop listing the name. Copies can remain searchable for up to two hours.';
+
+  @override
+  String get spaceChannelListingFailed =>
+      'Channel created. Could not save the search setting. Check the name and the 8-channel limit.';
+
+  @override
+  String get spaceChannelListed =>
+      'The channel name will appear once the listing spreads.';
+
+  @override
+  String get spaceChannelUnlisted => 'This device stopped listing the name.';
+
+  @override
+  String spaceChannelMatches(String names) {
+    return 'Matching channels — $names. Join the community to read them.';
+  }
+
+  @override
+  String get spaceSingleSource =>
+      'One source. The feed may be unavailable while it is offline.';
+
+  @override
   String get spaceSearchEnabled =>
-      'Search is enabled. Name searches require two independent holders.';
+      'Search is on. Use a channel’s menu to list its name.';
 
   @override
   String get spaceSearchDisabled =>
@@ -1200,11 +1234,12 @@ class AppL10nEn extends AppL10n {
   String get spaceDiscoveryTitle => 'Find public communities';
 
   @override
-  String get spaceDiscoveryHint => 'Name or exact node_id';
+  String get spaceDiscoveryHint =>
+      'Community or channel name, or exact node_id';
 
   @override
   String get spaceDiscoveryIdle =>
-      'Search by name, or paste an exact node_id from a trusted source.';
+      'Enter at least two characters of a community or channel name, or the exact community node_id.';
 
   @override
   String get spaceDiscoverySearching => 'Searching verified public communities';
@@ -1222,7 +1257,7 @@ class AppL10nEn extends AppL10n {
 
   @override
   String get spaceDiscoveryNoVerifiedResults =>
-      'No public community reached verified holder quorum.';
+      'No matching public listings found.';
 
   @override
   String get spaceDiscoveryUnavailable =>

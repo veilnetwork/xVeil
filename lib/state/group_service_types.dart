@@ -430,7 +430,11 @@ class SpacePublicDiscoveryResult {
   SpacePublicDiscoveryResult({
     required this.descriptor,
     required Iterable<SpacePublicHolderAnnouncement> holders,
-  }) : holders = List<SpacePublicHolderAnnouncement>.unmodifiable(holders);
+    Iterable<String> matchedChannels = const [],
+  }) : matchedChannels = List<String>.unmodifiable(matchedChannels),
+       holders = List<SpacePublicHolderAnnouncement>.unmodifiable(holders);
+
+  final List<String> matchedChannels;
 
   final SpacePublicDescriptor descriptor;
   final List<SpacePublicHolderAnnouncement> holders;

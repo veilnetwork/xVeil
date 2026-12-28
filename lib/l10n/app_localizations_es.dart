@@ -766,8 +766,42 @@ class AppL10nEs extends AppL10n {
       'Otros nodos podrán compartir el perfil, las publicaciones públicas y un enlace para unirse sin aprobación. Esta opción no se puede cambiar después de crear la comunidad.';
 
   @override
+  String get spaceChannelList => 'Mostrar el canal en la búsqueda';
+
+  @override
+  String get spaceChannelUnlist => 'Quitar el canal de la búsqueda';
+
+  @override
+  String get spaceChannelListHint =>
+      'Cualquiera podrá encontrar la comunidad por el nombre del canal. Solo los miembros podrán leer los mensajes. Este dispositivo puede publicar hasta 8 canales por comunidad.';
+
+  @override
+  String get spaceChannelUnlistHint =>
+      'Este dispositivo dejará de publicar el nombre. Las copias pueden aparecer en las búsquedas hasta dos horas más.';
+
+  @override
+  String get spaceChannelListingFailed =>
+      'Canal creado. No se pudo guardar la opción de búsqueda. Comprueba el nombre y el límite de 8 canales.';
+
+  @override
+  String get spaceChannelListed =>
+      'El nombre aparecerá cuando se distribuya el anuncio.';
+
+  @override
+  String get spaceChannelUnlisted => 'Se dejó de publicar el nombre.';
+
+  @override
+  String spaceChannelMatches(String names) {
+    return 'Canales encontrados — $names. Únete a la comunidad para leerlos.';
+  }
+
+  @override
+  String get spaceSingleSource =>
+      'Una fuente. El contenido puede no estar disponible si se desconecta.';
+
+  @override
   String get spaceSearchEnabled =>
-      'Búsqueda habilitada. La búsqueda por nombre requiere dos distribuidores independientes.';
+      'Búsqueda activada. Usa el menú de cada canal para publicar su nombre.';
 
   @override
   String get spaceSearchDisabled =>
@@ -1208,11 +1242,12 @@ class AppL10nEs extends AppL10n {
   String get spaceDiscoveryTitle => 'Buscar comunidades públicas';
 
   @override
-  String get spaceDiscoveryHint => 'Nombre o node_id exacto';
+  String get spaceDiscoveryHint =>
+      'Nombre de comunidad o canal, o node_id exacto';
 
   @override
   String get spaceDiscoveryIdle =>
-      'Busca por nombre o pega un node_id exacto de una fuente de confianza.';
+      'Escribe dos o más caracteres del nombre de la comunidad o del canal, o el node_id exacto de la comunidad.';
 
   @override
   String get spaceDiscoverySearching =>
@@ -1231,7 +1266,7 @@ class AppL10nEs extends AppL10n {
 
   @override
   String get spaceDiscoveryNoVerifiedResults =>
-      'Ninguna comunidad pública alcanzó el quórum de portadores verificados.';
+      'No se encontraron anuncios públicos coincidentes.';
 
   @override
   String get spaceDiscoveryUnavailable =>

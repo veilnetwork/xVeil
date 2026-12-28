@@ -15,6 +15,7 @@ import 'package:xveil/data/veil_stack.dart'
     show kXVeilDebugMetricsDefine, kXVeilDebugHookDefine;
 import 'package:xveil/domain/chat.dart';
 import 'package:xveil/domain/group.dart';
+import 'package:xveil/domain/space_channel.dart';
 import 'package:xveil/domain/message_mention.dart';
 import 'package:xveil/domain/space_invite.dart';
 import 'package:xveil/domain/space_discovery.dart';
@@ -321,6 +322,43 @@ void main() {
           visibility: SpaceVisibility.public,
           discoverable: true,
         );
+        await _waitUntil(() async {
+          final sweep = await owner.groups.publishPublicSpaceDiscovery();
+          if (!sweep.complete) return false;
+          final results = await subscriber.groups.searchPublicSpaceDiscovery(
+            query,
+            timeout: const Duration(seconds: 3),
+          );
+          if (results.isEmpty) return false;
+          expect(results.single.descriptor.spaceId, spaceId);
+          expect(results.single.holders.single.holder, ownerId);
+          return true;
+        }, reason: 'a new public listing needs no second holder or first post');
+        final channelId = await owner.groups.createChannel(
+          spaceId,
+          name: 'Evening bulletin',
+          kind: SpaceChannelKind.text,
+        );
+        final channel = (await owner.groups.channelsOf(
+          spaceId,
+        )).singleWhere((c) => c.channelId == channelId);
+        expect(
+          await owner.groups.setChannelSearchListing(channel, true),
+          isTrue,
+        );
+        await _waitUntil(() async {
+          final sweep = await owner.groups.publishPublicSpaceDiscovery();
+          if (!sweep.complete) return false;
+          final hits = await subscriber.groups.searchPublicSpaceDiscovery(
+            'bulletin',
+            timeout: const Duration(seconds: 3),
+          );
+          if (hits.isEmpty) return false;
+          expect(hits.single.descriptor.spaceId, spaceId);
+          expect(hits.single.matchedChannels, [channel.name]);
+          expect(await subscriber.groups.load(spaceId), isNull);
+          return true;
+        }, reason: 'single-owner channel name did not reach the public index');
         expect(await owner.groups.inviteToSpace(spaceId, publisherId), isTrue);
         PendingSpaceInvite? incomingInvite;
         await _waitUntil(() async {
@@ -617,7 +655,39 @@ void main() {
         final telemetryLower = telemetry.toString().toLowerCase();
         expect(telemetryLower, isNot(contains(query)));
         expect(telemetryLower, isNot(contains(canary.toLowerCase())));
+        expect(telemetryLower, isNot(contains(channel.name.toLowerCase())));
         await reader.close();
+
+        // No local search cache can answer this query. The reader was down
+        // for the entire publication, and the sole signer goes away before
+        // it boots. Only a separate, non-member DHT replica stays online.
+        final unattended = await owner.groups.createSpace(
+          'Offline publisher',
+          visibility: SpaceVisibility.public,
+          discoverable: true,
+        );
+        final secondChannelId = await owner.groups.createChannel(
+          unattended,
+          name: 'Evening lighthouse',
+          kind: SpaceChannelKind.text,
+        );
+        final secondChannel = (await owner.groups.channelsOf(
+          unattended,
+        )).singleWhere((c) => c.channelId == secondChannelId);
+        expect(
+          await owner.groups.setChannelSearchListing(secondChannel, true),
+          isTrue,
+        );
+        await _waitUntil(() async {
+          final rows = await nextOwner.groups.searchPublicSpaceDiscovery(
+            'lighthouse',
+            timeout: const Duration(seconds: 3),
+          );
+          return rows.any((row) => row.descriptor.spaceId == unattended);
+        }, reason: 'replica did not receive the new channel listing');
+        expect(await nextOwner.groups.load(unattended), isNull);
+        await owner.close();
+        genesis = null;
         reader = await HeadlessRuntime.start(
           config: readerConfig,
           password: password,
@@ -633,6 +703,20 @@ void main() {
           ),
           hasLength(1),
         );
+        final rebooted = reader;
+        await _join(rebooted, nextOwner);
+        await _waitUntil(() async {
+          final rows = await rebooted.groups.searchPublicSpaceDiscovery(
+            'lighthouse',
+            timeout: const Duration(seconds: 3),
+          );
+          if (rows.isEmpty) return false;
+          expect(rows.single.descriptor.spaceId, unattended);
+          expect(rows.single.matchedChannels, [secondChannel.name]);
+          expect(rows.single.holders.single.holder, ownerId);
+          return true;
+        }, reason: 'channel name unavailable with its sole publisher offline');
+        expect(await rebooted.groups.load(unattended), isNull);
         await reader.close();
         expect(Directory(readerConfig.runtimeDir).listSync(), isEmpty);
         expect(

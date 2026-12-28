@@ -217,6 +217,19 @@ _boundHolder({
 }
 
 void main() {
+  test('all eight listed names share the channel route budget', () {
+    final names = List.generate(
+      SpacePublicDiscoveryPayload.maxChannels,
+      (i) => '${i}channel newsflash$i',
+    );
+    final terms = spaceChannelPublishedSearchTerms(names);
+    expect(terms, hasLength(32));
+    expect(terms, containsAll(names));
+    for (final name in names) {
+      expect(terms, containsAll(name.split(' ')));
+    }
+  });
+
   test('public descriptor round-trips an allowlisted signed projection', () {
     const now = 1000000;
     final descriptor = _descriptor(now: now);

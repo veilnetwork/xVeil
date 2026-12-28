@@ -24849,7 +24849,180 @@ void main() {
   );
 
   test(
-    'public discovery publishes native routes and keeps global search quorum',
+    'channel search needs owner consent for the exact public name',
+    () async {
+      final network = _FakeSpaceDiscoveryTransport()
+        ..returnUnrelatedRecords = false;
+      Future<GroupService> open(int seed) async {
+        final store = FakeHvContainer().storage();
+        await store.open(password: 'pw', createIfMissing: true);
+        final service = GroupService(
+          store,
+          _DiscoveryFakeSigner(seed),
+          spaceDiscoveryTransport: network,
+        );
+        addTearDown(service.dispose);
+        return service;
+      }
+
+      final owner = await open(17);
+      final reader = await open(18);
+      final id = await owner.createSpace(
+        'Parent',
+        visibility: SpaceVisibility.public,
+        discoverable: true,
+      );
+      Future<SpaceChannel> create(NodeId space, String name) async {
+        final channelId = await owner.createChannel(
+          space,
+          name: name,
+          kind: SpaceChannelKind.text,
+          description: 'PrivateDescriptionCanary',
+        );
+        return (await owner.channelsOf(
+          space,
+        )).singleWhere((c) => c.channelId == channelId);
+      }
+
+      final channel = await create(id, 'Вечерние новости');
+      final other = await create(id, 'UnlistedCanary');
+      final unlisted = await owner.createSpace(
+        'Unlisted',
+        visibility: SpaceVisibility.public,
+      );
+      expect(
+        await owner.setChannelSearchListing(
+          await create(unlisted, 'Secret'),
+          true,
+        ),
+        isFalse,
+      );
+      expect(await reader.setChannelSearchListing(channel, true), isFalse);
+      expect(await owner.channelSearchListing(channel), isFalse);
+      expect((await owner.publishPublicSpaceDiscovery()).complete, isTrue);
+      expect(await reader.searchPublicSpaces('новости'), isEmpty);
+      expect(await owner.setChannelSearchListing(channel, true), isTrue);
+      expect(await owner.channelSearchListing(channel), isTrue);
+      expect(
+        (await owner.publishPublicSpaceDiscovery(
+          forceHolderRefresh: false,
+        )).complete,
+        isTrue,
+      );
+      final result = (await reader.searchPublicSpaceDiscovery(
+        'НОВОСТИ',
+      )).single;
+      expect(result.descriptor.spaceId, id);
+      expect(result.matchedChannels, [channel.name]);
+      expect(result.holders, hasLength(1));
+      expect(
+        (await reader.searchPublicSpaceDiscovery(
+          'Parent',
+        )).single.matchedChannels,
+        isEmpty,
+      );
+      expect(await reader.searchPublicSpaces(other.name), isEmpty);
+      expect(await reader.listSpaces(), isEmpty);
+      for (final record in network.records) {
+        final bytes = SpaceDiscoveryCarrier.fromBytes(record)!.payload;
+        final wire = utf8.decode(bytes);
+        expect(wire, isNot(contains('PrivateDescriptionCanary')));
+        expect(wire, isNot(contains(other.name)));
+        expect(wire, isNot(contains(channel.channelId.hex)));
+        final payload = SpacePublicDiscoveryPayload.fromBytes(bytes)!;
+        if (payload.channelNames.isEmpty) continue;
+        final tampered = SpacePublicDiscoveryPayload.fromJson({
+          ...payload.toJson(),
+          'names': ['forged'],
+        })!;
+        expect(
+          tampered.verifyAt(
+            DateTime.now().millisecondsSinceEpoch,
+            _DiscoveryFakeSigner(17).verifyDetached,
+          ),
+          isFalse,
+        );
+      }
+      expect(await owner.setChannelSearchListing(channel, false), isTrue);
+      network.records.clear();
+      await owner.publishPublicSpaceDiscovery();
+      expect(await reader.searchPublicSpaces('новости'), isEmpty);
+      expect(await owner.setChannelSearchListing(channel, true), isTrue);
+      expect(
+        await owner.updateChannel(id, channel.copyWith(name: 'NewPrivateName')),
+        isTrue,
+      );
+      expect(await owner.setChannelSearchListing(channel, true), isFalse);
+      network.records.clear();
+      await owner.publishPublicSpaceDiscovery();
+      expect(await reader.searchPublicSpaces('NewPrivateName'), isEmpty);
+    },
+  );
+
+  test(
+    'solo public listing survives owner disconnect without exposing posts',
+    () async {
+      final ownerStore = FakeHvContainer().storage();
+      final readerStore = FakeHvContainer().storage();
+      await ownerStore.open(password: 'owner', createIfMissing: true);
+      await readerStore.open(password: 'reader', createIfMissing: true);
+      final network = _FakeSpaceDiscoveryTransport()
+        ..returnUnrelatedRecords = false;
+      final publisher = GroupService(
+        ownerStore,
+        _DiscoveryFakeSigner(17),
+        spaceDiscoveryTransport: network,
+      );
+      final reader = GroupService(
+        readerStore,
+        _DiscoveryFakeSigner(18),
+        spaceDiscoveryTransport: network,
+      );
+      addTearDown(reader.dispose);
+      final id = await publisher.createSpace(
+        'Открытый Сад',
+        visibility: SpaceVisibility.public,
+        discoverable: true,
+      );
+      await publisher.createSpace(
+        'Открытый Двор',
+        visibility: SpaceVisibility.public,
+      );
+      expect(
+        await publisher.publishSpacePost(
+          id,
+          title: 'PostTitleCanary',
+          body: 'PostBodyCanary',
+        ),
+        isNotNull,
+      );
+      expect(
+        (await publisher.publishPublicSpaceDiscovery()).spacesPublished,
+        1,
+      );
+      publisher.dispose();
+      for (final record in network.records) {
+        final payload = SpaceDiscoveryCarrier.fromBytes(record)!.payload;
+        expect(utf8.decode(payload), isNot(contains('PostTitleCanary')));
+        expect(utf8.decode(payload), isNot(contains('PostBodyCanary')));
+      }
+      final result = await reader.searchPublicSpaceDiscoveryOutcome('САД');
+      expect(result.status, SpacePublicDiscoverySearchStatus.available);
+      expect(result.results.single.descriptor.spaceId, id);
+      expect(result.results.single.holders, hasLength(1));
+      expect(await reader.searchPublicSpaces('откр'), hasLength(1));
+      expect(await reader.searchPublicSpaces('Двор'), isEmpty);
+      expect(await reader.listSpaces(), isEmpty);
+      expect(await reader.publicSpaceSubscriptions(), isEmpty);
+      for (final record in network.records) {
+        record[record.length - 1] ^= 1;
+      }
+      expect(await reader.searchPublicSpaces('сад'), isEmpty);
+    },
+  );
+
+  test(
+    'public discovery publishes routes and supports a stricter holder threshold',
     () async {
       final storage = FakeHvContainer().storage();
       await storage.open(password: 'owner', createIfMissing: true);
@@ -24932,12 +25105,15 @@ void main() {
       expect(routeWire, isNot(contains('откр')));
       expect(routeWire, isNot(contains('Открытый Сад')));
       expect(
-        await service.searchPublicSpaces('откр'),
+        await service.searchPublicSpaces('откр', minimumIndependentHolders: 2),
         isEmpty,
         reason:
             'one publishing identity must not satisfy global discovery quorum',
       );
-      final partial = await service.searchPublicSpaceDiscoveryOutcome('откр');
+      final partial = await service.searchPublicSpaceDiscoveryOutcome(
+        'откр',
+        minimumIndependentHolders: 2,
+      );
       expect(partial.status, SpacePublicDiscoverySearchStatus.partialQuorum);
       expect(
         partial.results,

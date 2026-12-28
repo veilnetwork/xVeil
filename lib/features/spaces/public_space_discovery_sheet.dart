@@ -7,6 +7,7 @@ import '../common/safe_modal_sheet.dart';
 import '../../core/ids.dart';
 import '../../core/diagnostic_journal.dart';
 import '../../core/diagnostic_space_discovery.dart';
+import '../../domain/space_channel.dart';
 import '../../domain/space_discovery_search.dart';
 import '../../l10n/app_localizations.dart';
 import '../../state/group_service_providers.dart';
@@ -139,7 +140,29 @@ class _PublicSpaceDiscoverySheetState
   Future<void> _openOrSubscribe(SpacePublicDiscoveryResult result) async {
     final id = result.descriptor.spaceId.hex;
     if (_memberIds.contains(id)) {
-      Navigator.of(context).pop('/space/$id');
+      var route = '/space/$id';
+      final groups = ref.read(groupServiceProvider);
+      if (groups != null && result.matchedChannels.length == 1) {
+        final generation = _generation;
+        final channels = await groups.channelsOf(result.descriptor.spaceId);
+        if (!mounted ||
+            generation != _generation ||
+            !identical(groups, ref.read(groupServiceProvider))) {
+          return;
+        }
+        // A public name is a hint, never a channel ID or an access grant.
+        final matches = channels.where(
+          (c) =>
+              c.kind == SpaceChannelKind.text &&
+              c.access == SpaceChannelAccess.space &&
+              !c.archived &&
+              c.name == result.matchedChannels.single,
+        );
+        if (matches.length == 1) {
+          route += '/channel/${matches.single.channelId.hex}';
+        }
+      }
+      Navigator.of(context).pop(route);
       return;
     }
     if (_subscriptionIds.contains(id)) {
@@ -296,6 +319,15 @@ class _PublicSpaceDiscoverySheetState
                                     title: Text(descriptor.name),
                                     subtitle: Text(
                                       [
+                                        if (result.matchedChannels.isNotEmpty)
+                                          if (_memberIds.contains(id))
+                                            result.matchedChannels.join(', ')
+                                          else
+                                            l.spaceChannelMatches(
+                                              result.matchedChannels.join(', '),
+                                            ),
+                                        if (result.holders.length == 1)
+                                          l.spaceSingleSource,
                                         if (descriptor.description.isNotEmpty)
                                           descriptor.description,
                                         [
@@ -307,7 +339,7 @@ class _PublicSpaceDiscoverySheetState
                                           ),
                                         ].join(' · '),
                                       ].join('\n'),
-                                      maxLines: 4,
+                                      maxLines: 7,
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                   ),

@@ -8,6 +8,14 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+### Added
+
+- Public search can find a listed community from its first verified
+  announcement. Owners can opt in up to eight ordinary text channel names
+  per community on this device. Search results point to the community.
+  Channel messages stay with members. Replicas can answer while the owner
+  is offline, and previous announcements may remain valid for two hours.
+
 ## [0.14.14] - 2026-12-27
 
 ### Added

@@ -711,15 +711,37 @@ class SpacePublicDiscoveryPayload {
   const SpacePublicDiscoveryPayload({
     required this.descriptor,
     required this.holder,
+    this.channelNames = const [],
+    this.channelSignature,
   });
 
   final SpacePublicDescriptor descriptor;
   final SpacePublicHolderAnnouncement holder;
 
+  // Separate owner-signed search routes keep v1 descriptors, exact lookup
+  // and public feed replication compatible with existing readers.
+  static const maxChannels = 8;
+  final List<String> channelNames;
+  final Uint8List? channelSignature;
+
+  Uint8List channelBytes() => Uint8List.fromList(
+    utf8.encode(
+      jsonEncode([
+        'xveil.space.channel-names.v1',
+        descriptor.descriptorHash,
+        base64Encode(holder.signature),
+        channelNames,
+      ]),
+    ),
+  );
+
   Map<String, dynamic> toJson() => {
-    'v': 1,
+    'v': channelNames.isEmpty ? 1 : 2,
     'descriptor': descriptor.toJson(),
     'holder': holder.toJson(),
+    if (channelNames.isNotEmpty) 'names': channelNames,
+    if (channelSignature != null)
+      'namesSignature': base64Encode(channelSignature!),
   };
 
   Uint8List toBytes() => Uint8List.fromList(utf8.encode(jsonEncode(toJson())));
@@ -729,12 +751,40 @@ class SpacePublicDiscoveryPayload {
       holder.spaceId == descriptor.spaceId &&
       holder.descriptorHash == descriptor.descriptorHash &&
       holder.publicFeedManifestHash == descriptor.publicFeedManifestHash &&
-      holder.verifyAt(nowMs, verify);
+      holder.verifyAt(nowMs, verify) &&
+      (channelNames.isEmpty
+          ? channelSignature == null
+          : holder.holder == descriptor.publisher &&
+                channelSignature?.length == 64 &&
+                _validNames(channelNames) &&
+                verify(
+                  signer: descriptor.publisher,
+                  publicKey: descriptor.publisherPublicKey,
+                  message: channelBytes(),
+                  signature: channelSignature!,
+                ));
+
+  static bool _validNames(List<String> names) =>
+      names.isNotEmpty &&
+      names.length <= maxChannels &&
+      names.toSet().length == names.length &&
+      names.every(
+        (n) =>
+            n.length <= 100 &&
+            n.trim().isNotEmpty &&
+            !RegExp(r'[\x00-\x1f\x7f]').hasMatch(n),
+      );
 
   static SpacePublicDiscoveryPayload? fromJson(Object? value) {
-    if (value is! Map ||
-        !_hasOnlyKeys(value, const {'v', 'descriptor', 'holder'}) ||
-        value['v'] != 1) {
+    if (value is! Map) return null;
+    final listing = value['v'] == 2;
+    if ((!listing && value['v'] != 1) ||
+        !_hasOnlyKeys(value, {
+          'v',
+          'descriptor',
+          'holder',
+          if (listing) ...['names', 'namesSignature'],
+        })) {
       return null;
     }
     final descriptor = SpacePublicDescriptor.fromJson(value['descriptor']);
@@ -746,7 +796,32 @@ class SpacePublicDiscoveryPayload {
         holder.publicFeedManifestHash != descriptor.publicFeedManifestHash) {
       return null;
     }
-    return SpacePublicDiscoveryPayload(descriptor: descriptor, holder: holder);
+    if (!listing) {
+      return SpacePublicDiscoveryPayload(
+        descriptor: descriptor,
+        holder: holder,
+      );
+    }
+    final names = value['names'];
+    final signature = value['namesSignature'];
+    if (names is! List ||
+        names.any((s) => s is! String) ||
+        !_validNames(names.cast<String>()) ||
+        signature is! String ||
+        signature.length != 88 ||
+        holder.holder != descriptor.publisher) {
+      return null;
+    }
+    try {
+      return SpacePublicDiscoveryPayload(
+        descriptor: descriptor,
+        holder: holder,
+        channelNames: List<String>.unmodifiable(names),
+        channelSignature: base64Decode(signature),
+      );
+    } on FormatException {
+      return null;
+    }
   }
 
   static SpacePublicDiscoveryPayload? fromBytes(Uint8List bytes) {

@@ -82,3 +82,22 @@ Uint8List spaceDiscoverySearchTokenHash(String normalizedTerm) =>
           )
           .bytes,
     );
+
+/// The colon cannot occur in a normalized v1 term. A channel never crowds
+/// the parent off its original route, even when their names are identical.
+Uint8List spaceChannelSearchTokenHash(String normalizedTerm) =>
+    spaceDiscoverySearchTokenHash('channel:$normalizedTerm');
+
+/// Share the route budget across names. Full names come first, followed
+/// by complete words and then prefixes from each channel in turn.
+List<String> spaceChannelPublishedSearchTerms(List<String> names) {
+  final groups = names.map(spaceDiscoveryPublishedSearchTerms).toList();
+  final terms = <String>{};
+  for (var i = 0; i < kSpaceDiscoveryPublishedSearchTermLimit; i++) {
+    for (final group in groups) {
+      if (i < group.length) terms.add(group[i]);
+      if (terms.length == 32) return terms.toList();
+    }
+  }
+  return terms.toList();
+}
