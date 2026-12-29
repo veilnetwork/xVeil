@@ -8,6 +8,14 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+### Fixed
+
+- The local API stops serving attachments after a profile change or removal
+  of the last live reference, including during a download. Files kept only
+  for cloud trash recovery stay recoverable without granting download access.
+- The browser profile worker closes a session only once and ignores delayed
+  callbacks after shutdown.
+
 ## [0.14.15] - 2026-12-28
 
 ### Added

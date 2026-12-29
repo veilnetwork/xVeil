@@ -33,7 +33,9 @@ class AttachmentDownloads {
     Duration ttl = const Duration(seconds: 30),
     Duration refreshFloor = const Duration(seconds: 5),
     int Function()? elapsedMs,
-  }) : _ttl = ttl.inMilliseconds,
+    bool Function()? current,
+  }) : _current = current ?? _always,
+       _ttl = ttl.inMilliseconds,
        _floor = refreshFloor.inMilliseconds,
        _elapsedMs = elapsedMs ?? _startElapsedMs();
 
@@ -47,45 +49,88 @@ class AttachmentDownloads {
   final int _floor;
   final int Function() _elapsedMs;
 
+  static bool _always() => true;
+  final bool Function() _current;
   Set<String> _referenced = const {};
   int? _refreshedAtTickMs;
+  bool Function() _valid = _always;
+  Future<void>? _refreshing;
 
-  /// Whether [fileId] is an attachment this identity actually holds a
-  /// reference to.
   Future<bool> mayServe(String fileId) async {
-    if (fileId.isEmpty) return false;
+    if (fileId.isEmpty || !_current()) return false;
     final refreshedAt = _refreshedAtTickMs;
     final age = refreshedAt == null ? null : _elapsedMs() - refreshedAt;
-    if (age == null || age < 0 || age > _ttl) await _refresh();
-    if (_referenced.contains(fileId)) return true;
-    // A miss on a stale-ish set may simply be an attachment that arrived after
-    // the last walk. One refresh, no more often than the floor allows.
-    if (_elapsedMs() - _refreshedAtTickMs! > _floor) {
-      await _refresh();
-      return _referenced.contains(fileId);
+    if (_refreshing != null ||
+        age == null ||
+        age < 0 ||
+        age > _ttl ||
+        !_valid() ||
+        (!_referenced.contains(fileId) && age > _floor)) {
+      await (_refreshing ??= _refresh().whenComplete(() => _refreshing = null));
     }
-    return false;
+    return _current() && _valid() && _referenced.contains(fileId);
   }
 
-  /// [storedBlobSource], gated by [mayServe]. Null reads exactly like "no such
-  /// file", which is what an unauthorised id should look like from outside.
+  /// Pin the original session across the size read and each range read.
   Future<ApiBlobSource?> open(
     String fileId, {
     String contentType = 'application/octet-stream',
   }) async {
     if (!await mayServe(fileId)) return null;
-    return storedBlobSource(_storage, fileId, contentType: contentType);
+    final store = _storage;
+    if (!_current() || !_valid()) return null;
+    final session = store is AttachmentReadFence
+        ? (store as AttachmentReadFence).captureAttachmentSession()
+        : _always;
+    bool sameSession() => _current() && session();
+    // An unrelated deletion should not abort a large transfer. Recheck
+    // references after a change, but never move a stream to another store.
+    bool allowed() => sameSession() && _valid() && _referenced.contains(fileId);
+
+    final source = await storedBlobSource(
+      _storage,
+      fileId,
+      contentType: contentType,
+    );
+    if (source == null || !allowed()) return null;
+    return ApiBlobSource(
+      size: source.size,
+      contentType: source.contentType,
+      read: (offset, length) async {
+        if (!sameSession()) return null;
+        if (!_valid() || _refreshing != null) await mayServe(fileId);
+        if (!allowed()) return null;
+        final chunk = await source.read(offset, length);
+        if (!sameSession()) return null;
+        if (!_valid() || _refreshing != null) await mayServe(fileId);
+        return allowed() ? chunk : null;
+      },
+    );
   }
 
   Future<void> _refresh() async {
+    // Publish atomically so a normal refresh does not interrupt an active
+    // stream. A failed walk installs only a bounded negative cache.
+    Set<String> next = const {};
+    bool Function() fence = _always;
     try {
-      final snapshot = await _storage.sharedContentReferenceSnapshot();
-      _referenced = snapshot.referencedContentIds;
+      final store = _storage;
+      final valid = store is AttachmentReadFence
+          ? (store as AttachmentReadFence).captureAttachmentReadFence()
+          : _always;
+      if (!valid()) return;
+      final snapshot = await store.sharedContentReferenceSnapshot();
+      if (!snapshot.complete || !_current() || !valid()) return;
+      next = Set.unmodifiable(
+        snapshot.downloadableContentIds ?? snapshot.referencedContentIds,
+      );
+      fence = valid;
     } catch (_) {
-      // Leave the previous answer in place: failing open would serve the very
-      // blobs this exists to withhold, and failing closed on a transient error
-      // would break ordinary downloads.
+      // The store may have closed while its inventory was being read.
+    } finally {
+      _referenced = next;
+      _valid = fence;
+      _refreshedAtTickMs = _elapsedMs();
     }
-    _refreshedAtTickMs = _elapsedMs();
   }
 }

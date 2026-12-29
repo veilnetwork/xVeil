@@ -1207,16 +1207,31 @@ final class RatchetSnapshotReservationTooLarge implements Exception {
 String ratchetReservationSettingKey(Uint8List conversationKey) =>
     'ratchet_reserve:${[for (final b in conversationKey) b.toRadixString(16).padLeft(2, '0')].join()}';
 
+/// Capture before walking attachment references. A session switch, erasure
+/// or publication of a new cloud index invalidates a previous observation.
+abstract interface class AttachmentReadFence {
+  /// Remains pinned to one open storage session across range reads.
+  bool Function() captureAttachmentSession();
+
+  /// Invalidated by changes to the references within that session.
+  bool Function() captureAttachmentReadFence();
+}
+
 /// Storage-owned half of a global MediaObject reachability scan.
 final class SharedContentReferenceSnapshot {
   const SharedContentReferenceSnapshot({
     required this.storedContentIds,
     required this.referencedContentIds,
+    this.downloadableContentIds,
     required this.complete,
   });
 
   final Set<String> storedContentIds;
   final Set<String> referencedContentIds;
+
+  /// When present, only these references authorize direct API downloads.
+  /// GC additionally retains local trash and recovery-only index slots.
+  final Set<String>? downloadableContentIds;
   final bool complete;
 }
 

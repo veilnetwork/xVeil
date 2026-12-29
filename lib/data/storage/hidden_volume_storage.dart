@@ -177,6 +177,7 @@ class HiddenVolumeStorage
         HistoryConversationIdsReader,
         IncomingContentSourceLookup,
         MessageSendReadFence,
+        AttachmentReadFence,
         MessageHistoryWindowReader,
         GroupOutboxReader,
         GuardedOutboxRetirement {
@@ -687,7 +688,17 @@ class HiddenVolumeStorage
           utf8.decode(existing, allowMalformed: true) == value) {
         return;
       }
-      await store.commit([PutOp(Ns.settings, settingKey, _sk(value))]);
+      final publishesIndex =
+          key == 'cloud.index.v1.active' || key == 'cloud.index.v1';
+      if (publishesIndex) _cloudIndexWrites++;
+      try {
+        await store.commit([PutOp(Ns.settings, settingKey, _sk(value))]);
+      } finally {
+        if (publishesIndex) {
+          _cloudIndexWrites--;
+          _cloudIndexEpoch++;
+        }
+      }
     });
   }
 
@@ -6518,11 +6529,19 @@ class HiddenVolumeStorage
           }
         }
       }
-      final cloud = await _cloudIndexContentIds();
+      final downloadable = <String>{};
+      final cloud = await _cloudIndexContentIds(downloadable: downloadable);
+      // Usually the same set. Only allocate a second full inventory when
+      // some bytes are retained solely for local recovery.
+      final hasRecoveryOnly = downloadable.length != cloud.contentIds.length;
+      if (hasRecoveryOnly) downloadable.addAll(referenced);
       referenced.addAll(cloud.contentIds);
       return SharedContentReferenceSnapshot(
         storedContentIds: Set.unmodifiable(stored),
         referencedContentIds: Set.unmodifiable(referenced),
+        downloadableContentIds: hasRecoveryOnly
+            ? Set.unmodifiable(downloadable)
+            : null,
         complete: cloud.complete,
       );
     } catch (_) {
@@ -6599,8 +6618,9 @@ class HiddenVolumeStorage
   /// live as a chat attachment. Parse the storage codec locally to keep the
   /// storage layer independent of the cloud domain, and accept only the exact
   /// bounded v1 shape + a 64-hex cid. Malformed rows retain nothing.
-  Future<({Set<String> contentIds, bool complete})>
-  _cloudIndexContentIds() async {
+  Future<({Set<String> contentIds, bool complete})> _cloudIndexContentIds({
+    Set<String>? downloadable,
+  }) async {
     final live = <String>{};
     try {
       // CLOUD-3 materialized views moved out of the ~4 KiB settings record
@@ -6622,7 +6642,7 @@ class HiddenVolumeStorage
       final active = activeRaw == null
           ? null
           : utf8.decode(activeRaw, allowMalformed: true);
-      bool collect(Uint8List raw) {
+      bool collect(Uint8List raw, {bool published = false}) {
         try {
           final rows = jsonDecode(utf8.decode(raw, allowMalformed: true));
           if (rows is! List || rows.length > 100000) return false;
@@ -6652,6 +6672,13 @@ class HiddenVolumeStorage
             final cid = payload['cid'];
             if (cid is! String || !cidPattern.hasMatch(cid)) return false;
             live.add(cid);
+            final key = event['id'];
+            if (published &&
+                key is String &&
+                !key.startsWith('trash:') &&
+                !payload.containsKey('trash')) {
+              downloadable?.add(cid);
+            }
           }
           return true;
         } catch (_) {
@@ -6677,7 +6704,7 @@ class HiddenVolumeStorage
 
       if (active == 'a' || active == 'b') {
         final current = await slotBytes(active!);
-        if (current != null && collect(current)) {
+        if (current != null && collect(current, published: true)) {
           return (contentIds: live, complete: true);
         }
         final fallback = await slotBytes(active == 'a' ? 'b' : 'a');
@@ -8863,6 +8890,28 @@ class HiddenVolumeStorage
   int _messageErasureEpoch = 0, _messageErasures = 0;
   int _contactPreferenceEpoch = 0;
   bool _writingContactPreferences = false;
+
+  int _cloudIndexEpoch = 0, _cloudIndexWrites = 0;
+
+  @override
+  bool Function() captureAttachmentSession() {
+    final store = _as;
+    final session = _storageReadEpoch;
+    return () => !_invalidStorageReadSession(store, session);
+  }
+
+  @override
+  bool Function() captureAttachmentReadFence() {
+    final session = captureAttachmentSession();
+    final erasure = _messageErasureEpoch;
+    final index = _cloudIndexEpoch;
+    return () =>
+        session() &&
+        _messageErasures == 0 &&
+        erasure == _messageErasureEpoch &&
+        _cloudIndexWrites == 0 &&
+        index == _cloudIndexEpoch;
+  }
 
   @override
   bool Function() captureMessageSendReadFence() {

@@ -5,6 +5,7 @@
 // `kk`/`ckk`, and `cloud.capabilities.registry.v2` carries provider seeds. A
 // read-only token, whose whole purpose is reading messages, could name them.
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -16,7 +17,23 @@ const _attachment =
 const _unreferenced =
     'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 
-class _Store implements Storage {
+class _Store implements Storage, AttachmentReadFence {
+  int revision = 0, session = 0;
+  @override
+  bool Function() captureAttachmentSession() {
+    final original = session;
+    return () => original == session;
+  }
+
+  bool complete = true, fail = false;
+  Completer<void>? blocked;
+
+  @override
+  bool Function() captureAttachmentReadFence() {
+    final seen = revision;
+    return () => revision == seen;
+  }
+
   _Store(this.referenced);
 
   Set<String> referenced;
@@ -32,10 +49,12 @@ class _Store implements Storage {
   Future<SharedContentReferenceSnapshot>
   sharedContentReferenceSnapshot() async {
     snapshots++;
+    await blocked?.future;
+    if (fail) throw StateError("offline");
     return SharedContentReferenceSnapshot(
       storedContentIds: files.keys.toSet(),
       referencedContentIds: referenced,
-      complete: true,
+      complete: complete,
     );
   }
 
@@ -59,6 +78,70 @@ class _Store implements Storage {
 }
 
 void main() {
+  test('expired grants cannot survive failed or partial inventory', () async {
+    var now = 0;
+    final store = _Store({_attachment});
+    final downloads = AttachmentDownloads(store, elapsedMs: () => now);
+    expect(await downloads.mayServe(_attachment), isTrue);
+    now = 31000;
+    store.fail = true;
+    expect(await downloads.mayServe(_attachment), isFalse);
+    store.fail = false;
+    store.complete = false;
+    now += 6000;
+    expect(await downloads.mayServe(_attachment), isFalse);
+    store.complete = true;
+    now += 6000;
+    expect(await downloads.mayServe(_attachment), isTrue);
+  });
+
+  test('overlapping scans share work and discard a revoked result', () async {
+    final store = _Store({_attachment})..blocked = Completer<void>();
+    final downloads = AttachmentDownloads(store);
+    final readers = List.generate(12, (_) => downloads.mayServe(_attachment));
+    store.revision++;
+    store.blocked!.complete();
+    expect(await Future.wait(readers), everyElement(isFalse));
+    expect(store.snapshots, 1);
+  });
+
+  test('revocation invalidates a warm cache and an open stream', () async {
+    final store = _Store({_attachment});
+    final downloads = AttachmentDownloads(store);
+    final source = await downloads.open(_attachment);
+    store.referenced = {};
+    store.revision++;
+    expect(await source!.read(0, 3), isNull);
+    expect(await downloads.open(_attachment), isNull);
+  });
+
+  test(
+    'recheck a changed inventory without switching an open stream',
+    () async {
+      final store = _Store({_attachment, _unreferenced});
+      final downloads = AttachmentDownloads(store);
+      final source = await downloads.open(_attachment);
+      store.referenced = {_attachment};
+      store.revision++;
+      expect(await source!.read(0, 3), [1, 2, 3]);
+      expect(store.snapshots, 2);
+      store.session++;
+      store.revision++;
+      expect(await source.read(0, 3), isNull);
+    },
+  );
+
+  test('a profile switch during a range read discards its bytes', () async {
+    final store = _Store({_attachment});
+    var active = true;
+    final downloads = AttachmentDownloads(store, current: () => active);
+    final source = await downloads.open(_attachment);
+    final read = source!.read(0, 3);
+    active = false;
+    expect(await read, isNull);
+    expect(await downloads.open(_attachment), isNull);
+  });
+
   test('an attachment a message references is served', () async {
     final store = _Store({_attachment});
     final downloads = AttachmentDownloads(store);
@@ -85,54 +168,60 @@ void main() {
     expect(await AttachmentDownloads(store).open(_unreferenced), isNull);
   });
 
-  test('an attachment that arrives after the walk becomes downloadable',
-      () async {
-    var clock = 1000;
-    final store = _Store({_attachment});
-    final downloads = AttachmentDownloads(store, elapsedMs: () => clock);
+  test(
+    'an attachment that arrives after the walk becomes downloadable',
+    () async {
+      var clock = 1000;
+      final store = _Store({_attachment});
+      final downloads = AttachmentDownloads(store, elapsedMs: () => clock);
 
-    expect(await downloads.open(_unreferenced), isNull);
-    store.referenced = {_attachment, _unreferenced};
+      expect(await downloads.open(_unreferenced), isNull);
+      store.referenced = {_attachment, _unreferenced};
 
-    // Within the refresh floor the answer is still the cached one…
-    clock += 1000;
-    expect(await downloads.open(_unreferenced), isNull);
+      // Within the refresh floor the answer is still the cached one…
+      clock += 1000;
+      expect(await downloads.open(_unreferenced), isNull);
 
-    // …and past it, one walk picks the new attachment up.
-    clock += 6000;
-    expect(await downloads.open(_unreferenced), isNotNull);
-  });
+      // …and past it, one walk picks the new attachment up.
+      clock += 6000;
+      expect(await downloads.open(_unreferenced), isNotNull);
+    },
+  );
 
-  test('normal attachment inventory refresh has an elapsed upper bound',
-      () async {
-    var tick = 0;
-    final store = _Store({_attachment});
-    final downloads = AttachmentDownloads(store, elapsedMs: () => tick);
-    expect(await downloads.open(_attachment), isNotNull);
-    expect(store.snapshots, 1);
-    // The normal local reference inventory changes after the first read.
-    store.referenced = {_unreferenced};
-    tick = 30001;
-    expect(await downloads.open(_unreferenced), isNotNull);
-    expect(store.snapshots, 2);
-    expect(await downloads.open(_attachment), isNull);
-  });
+  test(
+    'normal attachment inventory refresh has an elapsed upper bound',
+    () async {
+      var tick = 0;
+      final store = _Store({_attachment});
+      final downloads = AttachmentDownloads(store, elapsedMs: () => tick);
+      expect(await downloads.open(_attachment), isNotNull);
+      expect(store.snapshots, 1);
+      // The normal local reference inventory changes after the first read.
+      store.referenced = {_unreferenced};
+      tick = 30001;
+      expect(await downloads.open(_unreferenced), isNotNull);
+      expect(store.snapshots, 2);
+      expect(await downloads.open(_attachment), isNull);
+    },
+  );
 
-  test('a caller asking for ids that do not exist cannot drive a scan each time',
-      () async {
-    var clock = 1000;
-    final store = _Store({_attachment});
-    final downloads = AttachmentDownloads(store, elapsedMs: () => clock);
+  test(
+    'a caller asking for ids that do not exist cannot drive a scan each time',
+    () async {
+      var clock = 1000;
+      final store = _Store({_attachment});
+      final downloads = AttachmentDownloads(store, elapsedMs: () => clock);
 
-    for (var i = 0; i < 20; i++) {
-      expect(await downloads.open('c' * 64), isNull);
-      clock += 100; // 2 seconds of hammering, under the floor
-    }
+      for (var i = 0; i < 20; i++) {
+        expect(await downloads.open('c' * 64), isNull);
+        clock += 100; // 2 seconds of hammering, under the floor
+      }
 
-    expect(
-      store.snapshots,
-      lessThanOrEqualTo(2),
-      reason: 'the message log must not be walked once per request',
-    );
-  });
+      expect(
+        store.snapshots,
+        lessThanOrEqualTo(2),
+        reason: 'the message log must not be walked once per request',
+      );
+    },
+  );
 }

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'support/expect_before.dart';
+import 'package:xveil/api/attachment_downloads.dart';
 import 'package:xveil/core/document_export.dart';
 import 'package:xveil/core/ids.dart';
 import 'package:xveil/data/storage/fake_kv_log_store.dart';
@@ -4906,7 +4907,17 @@ void main() {
         readRange: _reader(bytes),
       );
 
+      final downloads = AttachmentDownloads(storage);
+      final original = await downloads.open(item.contentId!);
+      expect(original, isNotNull);
       await service.deleteItem(item.id);
+      expect(await original!.read(0, 1), isNull);
+      expect(await downloads.open(item.contentId!), isNull);
+      expect(
+        (await storage.sharedContentReferenceSnapshot()).referencedContentIds,
+        contains(item.contentId),
+      );
+
       expect(await service.listItems(), isEmpty);
       final trashed = await service.trashedItems();
       expect(trashed.single.item.id, item.id);
@@ -4923,6 +4934,7 @@ void main() {
       );
 
       expect(await service.restoreItem(item.id), isTrue);
+      expect(await downloads.open(item.contentId!), isNotNull);
       expect(await service.trashedItems(), isEmpty);
       final restored = (await service.listItems()).single;
       expect(restored.id, item.id);

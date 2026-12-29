@@ -76,6 +76,8 @@ class ApiServerController extends Notifier<ApiConfig> {
   ApiConfig build() {
     ref.onDispose(() {
       _identityGeneration++;
+      _attachmentsFor = null;
+      _attachmentsStore = null;
       unawaited(_server?.stop());
       // Retarget, NOT `close()`. A dispose callback registered inside a
       // notifier's `build` runs on every REBUILD — an identity switch is one —
@@ -490,7 +492,14 @@ class ApiServerController extends Notifier<ApiConfig> {
     final cached = _attachmentsFor;
     if (cached != null && identical(storage, _attachmentsStore)) return cached;
     _attachmentsStore = storage;
-    return _attachmentsFor = AttachmentDownloads(storage);
+    final generation = _identityGeneration;
+    return _attachmentsFor = AttachmentDownloads(
+      storage,
+      current: () =>
+          ref.mounted &&
+          generation == _identityGeneration &&
+          identical(ref.read(storageProvider), storage),
+    );
   }
 
   Future<ApiBlobSource?> _loadFile(String fileId) => _attachments.open(fileId);

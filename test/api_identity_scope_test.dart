@@ -158,8 +158,9 @@ void main() {
       final api = container.read(apiServerControllerProvider.notifier);
       await _waitForToken(container, 'token-a');
 
+      final original = await api.loadFileForTest(fileA);
       expect(
-        await api.loadFileForTest(fileA),
+        original,
         isNotNull,
         reason: "identity A cannot download its own attachment",
       );
@@ -173,6 +174,7 @@ void main() {
         second,
       );
       await _waitForToken(container, 'token-b');
+      expect(await original!.read(0, 3), isNull);
 
       expect(
         await api.loadFileForTest(fileB),
@@ -186,6 +188,8 @@ void main() {
             "identity B's token reached identity A's attachment — the "
             'isolation between identities is the whole of this API',
       );
+      await second.clearMessages(NodeId.fromHex('33' * 32));
+      expect(await api.loadFileForTest(fileB), isNull);
     },
   );
 }

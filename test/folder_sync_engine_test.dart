@@ -424,6 +424,53 @@ void main() {
     }
   });
 
+  test(
+    'duplicate remote names leave the base untouched while neighbours sync',
+    () async {
+      cloud.seed('a.txt', 'first');
+      await engine.runOnce(pair);
+      final original = (await store.state(pair.id)).base.single;
+      cloud.seed('a.txt', 'second');
+      cloud.files['another-id'] = const RemoteFile(
+        path: 'a.txt',
+        itemId: 'other',
+        contentId: 'cid-third',
+        size: 5,
+        modifiedAtMs: 2,
+      );
+      cloud.seed('b.txt', 'safe');
+      cloud.calls.clear();
+      final report = await engine.runOnce(pair);
+      expect(report.ambiguous, {'a.txt'});
+      expect(disk.files, {'a.txt': 'first', 'b.txt': 'safe'});
+      expect(cloud.calls, ['download:item-b.txt']);
+      final saved = (await store.state(pair.id)).base.singleWhere(
+        (f) => f.path == 'a.txt',
+      );
+      expect(saved.contentId, original.contentId);
+    },
+  );
+
+  test('a mismatched retained manifest cannot authorize replacement', () async {
+    final proof = _ProofCloud();
+    engine = FolderSyncEngine(proof, disk, store, () => 7);
+    disk.files['a.txt'] = 'base';
+    await engine.runOnce(pair);
+    final original = (await store.state(pair.id)).base.single;
+    proof.seed('a.txt', 'peer');
+    proof.manifests[original.contentId] =
+        proof.manifests[proof.files['a.txt']!.contentId]!;
+    disk.files['a.txt'] = 'edit';
+    final report = await engine.runOnce(pair);
+    expect(report.applied, isEmpty);
+    expect(disk.files['a.txt'], 'edit');
+    expect(
+      (await store.state(pair.id)).base.single.contentId,
+      original.contentId,
+    );
+    expect((await store.state(pair.id)).readIssue?.path, 'a.txt');
+  });
+
   test('temporarily unavailable retained manifest defers only its path', () async {
     final proof = _ProofCloud();
     var wall = 7;

@@ -87,7 +87,7 @@ function checkpoint(db, key, previous, next) {
 // moves. Elapsed only counts while this page runs, so rotation is slower than the
 // wall period, never faster - the native rule already advances only on observed
 // elapsed time.
-async function accrue(db, key, state, clock, credential) {
+async function accrue(db, key, state, clock, credential, active) {
   if (state.refused) return state;
   const observed = clock.elapsed_secs();
   if (observed === 0) return state;
@@ -99,6 +99,8 @@ async function accrue(db, key, state, clock, credential) {
   }
   const epoch = checkpoint_epoch(sealed, key);
   const saved = await checkpoint(db, key, state.sealed, sealed);
+  // Checkpoint I/O can finish after the session released its WASM handles.
+  if (!active()) return null;
   if (saved.refused) return saved;
   if (epoch > state.epoch) {
     if (!credential.rotate_mailbox(epoch, BigInt(EPOCH_OVERLAP))) return { refused: true };
@@ -110,7 +112,7 @@ async function accrue(db, key, state, clock, credential) {
 
 let pairing;
 self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid } }) => {
-  let db, profile;
+  let db, profile, finish;
   try {
     await init();
     db = await database();
@@ -173,16 +175,41 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
     // Accrue observed time once a minute. Rotation happens only when the epoch
     // actually moves, and a refused record is left untouched rather than repaired.
     const vaultDb = db;
-    let saving = false;
-    const epochTimer = setInterval(async () => {
-      if (saving) return;
+    db = null; // From here the session owns the connection, including on failure.
+    let saving = false, ended = false, epochTimer, expiryTimer;
+    finish = reason => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(expiryTimer);
+      clearInterval(epochTimer);
+      self.onmessage = null;
+      // Abort callbacks can synchronously re-enter the session.
+      try { globalThis.stopVeil?.(); } finally {
+        epochClock.free();
+        credential.free();
+        vaultDb.close();
+        postMessage(reason);
+        self.close();
+      }
+    };
+    const sessionMs = Math.min(3600000, Number(credential.expires())*1000 - Date.now());
+    const until = performance.now() + sessionMs;
+    function active() {
+      if (!ended && performance.now() >= until) finish("expired");
+      return !ended;
+    }
+    if (!active()) return;
+    expiryTimer = setTimeout(() => finish("expired"), sessionMs);
+    epochTimer = setInterval(async () => {
+      if (saving || !active()) return;
       saving = true;
       try {
-        const next = await accrue(vaultDb, checkpointKey, epochState, epochClock, credential);
-        if (next.refused) {
-          clearInterval(epochTimer);
-          return postMessage("epoch:refused");
+        const next = await accrue(vaultDb, checkpointKey, epochState, epochClock, credential, active);
+        if (!active()) {
+          next?.clock?.free();
+          return;
         }
+        if (next.refused) return finish("epoch:refused");
         if (next.clock) {
           epochClock.free();
           epochClock = next.clock;
@@ -190,8 +217,7 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
         }
         epochState = next;
       } catch {
-        clearInterval(epochTimer);
-        postMessage("storage");
+        finish("storage");
       } finally { saving = false; }
     }, 60000);
     // Keep native group policy independent of Flutter rendering and FFI.
@@ -202,20 +228,11 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
       const app = await policy.compileStreaming(fetch("./protocol/space.wasm"));
       (await app.instantiate({})).invokeMain();
     } catch { /* No signed channel preview without native policy. */ }
+    if (!active()) return;
     await import("./discovery.js");
-    const sessionMs = Math.min(3600000, Number(credential.expires())*1000 - Date.now());
-    const until = performance.now() + sessionMs;
-    function expire() {
-      clearInterval(epochTimer);
-      epochClock.free();
-      globalThis.stopVeil();
-      credential.free();
-      postMessage("expired");
-      self.close();
-    }
-    setTimeout(expire, sessionMs);
+    if (!active()) return;
     self.onmessage = ({ data }) => {
-      if (performance.now() >= until) return expire();
+      if (!active()) return;
       if (typeof data?.target === "string") globalThis.sendVeil(data.target, data.action, data.body);
       if (typeof data?.find === "string") globalThis.findVeil(data.find,data.selection);
       if (data?.clearSelection) globalThis.clearVeilSelection(data.selection);
@@ -226,7 +243,7 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
     // the UI's 30-second storage watchdog. Network deadlines now apply.
     postMessage({connecting:true});
     globalThis.startVeil(login.name, login.key, login.address, login.pin, (state,selection) => {
-      if (performance.now() >= until) return expire();
+      if (!active()) return;
       if (state === "online") {
         const pk = btoa(String.fromCharCode(...credential.contact_public_key()));
         const algo = {0:"ed25519",3:"ed25519+falcon512",4:"ed25519+falcon1024"}[credential.master_algo()];
@@ -235,9 +252,9 @@ self.onmessage = async ({ data: { create, password, login, prepare, pair, hybrid
       if (typeof state==="string" && (state.startsWith("lookup:") || state.startsWith("chat:")))
         return postMessage({dialogEvent:state,selection});
       postMessage(state === "invalid" ? "address" : state);
-    }, credential, db, groupPin, login.fallback === true);
-    db = null; // Held by the session until worker termination.
+    }, credential, vaultDb, groupPin, login.fallback === true);
   } catch {
+    if (finish) return finish("storage");
     postMessage("storage");
   } finally {
     profile?.free();
