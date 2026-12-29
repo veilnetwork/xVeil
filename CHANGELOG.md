@@ -8,6 +8,15 @@ bumps may change behaviour a user notices.
 
 ## [Unreleased]
 
+## [0.14.16] - 2026-12-29
+
+### Changed
+
+- Updated hidden-volume to 2.8.1. The storage format and the FFI interface
+  are unchanged.
+- Separated folder sync version checks, file transfers and conflict decisions
+  so each can be reviewed independently.
+
 ### Fixed
 
 - The local API stops serving attachments after a profile change or removal

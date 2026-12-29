@@ -100,3 +100,16 @@ test("an echoed offer cannot replace the sender's saved file", async () => {
   assert.equal(JSON.parse(a.chat.snapshot()).lines.length, 1);
   assert.deepEqual(Buffer.from((await a.chat.save(id)).bytes), sample);
 });
+
+test("offers cover the first byte above inline and the exact 16 MiB ceiling", () => {
+  const max = 16 * 1024 * 1024;
+  for (const size of [128 * 1024 + 1, max]) {
+    const sender = side();
+    const data = Buffer.alloc(size, 0x37).toString("base64");
+    assert.ok(sender.chat.action(peer, "offer", JSON.stringify({name:"x", data})));
+    const offer = JSON.parse(sender.frames[0].b);
+    assert.equal(offer.size, size);
+    assert.equal(validate(offer).id, offer.id);
+  }
+  assert.equal(manifest("x", Buffer.alloc(max + 1), "a", 1, 524288), undefined);
+});

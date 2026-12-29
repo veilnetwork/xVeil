@@ -1047,6 +1047,10 @@ abstract interface class Storage {
   ///
   /// When [complete] is false a caller MUST NOT delete anything: a malformed or
   /// unreadable durable root is uncertainty, not proof that its blobs are dead.
+  /// Download authorization also requires a complete snapshot. A failed
+  /// scan revokes cached grants. Pin the identity and capture the storage
+  /// fence before scanning, then discard the result if either changes.
+  /// Only live references authorize reads, including subsequent ranges.
   Future<SharedContentReferenceSnapshot> sharedContentReferenceSnapshot();
 
   /// True iff a blob is already stored under [fileId] — a cheap existence check
